@@ -3,7 +3,6 @@
 
 export const updatesZhCN: Record<string, string> = {
   Updates: "更新",
-  "Updates · Droppen {{version}}": "更新 · Droppen {{version}}",
   "Droppen {{version}} is ready · see what's new": "Droppen {{version}} 已就绪 · 看看新内容",
   "Downloading Droppen {{version}}…": "正在下载 Droppen {{version}}…",
   "Updates need attention": "更新需要处理 · 点开看看",
@@ -43,7 +42,6 @@ export const updatesZhCN: Record<string, string> = {
   "Updates are handled by the Droppen app.": "更新由 Droppen App 负责。",
   "Installing…": "正在安装…",
   "Restarting…": "正在重启…",
-  "This version's release notes are on GitHub.": "这个版本的更新说明在 GitHub 上。",
   "up to date": "已是最新",
   "is ready": "已就绪",
   "Downloading…": "正在下载…",

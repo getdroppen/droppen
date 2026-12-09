@@ -19,7 +19,6 @@ import { cloudCode } from "../build/local-boot.js";
 import { sourceFiles } from "./screen-text.js";
 import { cloudDevicesJa, cloudDevicesZhCN, cloudDevicesZhTW } from "../src/i18n/cloud-devices.js";
 import { crossDeviceJa, crossDeviceZhCN, crossDeviceZhTW } from "../src/i18n/cross-device.js";
-import { hostsJa, hostsZhCN, hostsZhTW } from "../src/i18n/hosts.js";
 import { ja } from "../src/i18n/ja.js";
 import langCloudJa from "../src/i18n/lang-cloud-ja.js";
 import langCloudZhCN from "../src/i18n/lang-cloud-zh-CN.js";
@@ -31,7 +30,6 @@ import langWelcomeZhTW from "../src/i18n/lang-welcome-zh-TW.js";
 import langZhCN from "../src/i18n/lang-zh-CN.js";
 import langZhTW from "../src/i18n/lang-zh-TW.js";
 import { linkJa, linkZhCN, linkZhTW } from "../src/i18n/link.js";
-import { moveJa, moveZhCN, moveZhTW } from "../src/i18n/move.js";
 import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboarding.js";
 import { setupJa, setupZhCN, setupZhTW } from "../src/i18n/setup.js";
 import { signOutJa, signOutZhCN, signOutZhTW } from "../src/i18n/sign-out.js";
@@ -51,8 +49,6 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cloud-devices": cloudDevicesZhCN,
     "sign-out": signOutZhCN,
     updates: updatesZhCN,
-    hosts: hostsZhCN,
-    move: moveZhCN,
     setup: setupZhCN,
     welcome: welcomeZhCN,
     main: zhCN,
@@ -64,8 +60,6 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cloud-devices": cloudDevicesZhTW,
     "sign-out": signOutZhTW,
     updates: updatesZhTW,
-    hosts: hostsZhTW,
-    move: moveZhTW,
     setup: setupZhTW,
     welcome: welcomeZhTW,
     main: zhTW,
@@ -77,8 +71,6 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cloud-devices": cloudDevicesJa,
     "sign-out": signOutJa,
     updates: updatesJa,
-    hosts: hostsJa,
-    move: moveJa,
     setup: setupJa,
     welcome: welcomeJa,
     main: ja,

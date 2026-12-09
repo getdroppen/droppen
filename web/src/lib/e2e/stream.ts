@@ -34,7 +34,6 @@ import {
   type MachineKey,
   MAX_BODY,
   MAX_CT,
-  MAX_PLAINTEXT,
   RecordError,
   type SignedHead,
   streamId,
@@ -51,7 +50,6 @@ export const FMT_DRAFT_V1 = 4;
 export const MAX_PAGES = 1024;
 const PAGE_HEADER = 1 + 2 + 4;
 const TAG_LEN = 16;
-export const MAX_PAGE_BODY = MAX_PLAINTEXT - PAGE_HEADER;
 export const MAX_PAGE_LEN = 4 + 12 + 4 + MAX_CT;
 const PAGE_AAD = utf8("rh/v1 page\0");
 const EPHEMERAL_AAD = utf8("rh/v1 ephemeral\0");

@@ -16,10 +16,6 @@
  */
 import { type Bytes, bytes, concat, DecodeError, Reader, Writer } from "./bytes";
 
-export const BRIDGE_CLOSE_DONE = 0;
-export const BRIDGE_CLOSE_BAD_REQUEST = 4400;
-export const BRIDGE_CLOSE_FORBIDDEN = 4403;
-export const BRIDGE_CLOSE_UPSTREAM = 4502;
 export const BRIDGE_MAX_MESSAGE = 32 * 1024 * 1024;
 export const BRIDGE_MAX_HEADERS = 64;
 const MAX_FIELD = 4096;

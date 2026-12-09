@@ -8,8 +8,6 @@
  * `main.tsx` so `www.droppen.app` does not pull `CloudApp` and the E2E client.
  */
 export { CloudApp } from "./features/cloud/cloud-app";
-export { MovePage } from "./features/move";
-export { startLegacy } from "./features/hosts/legacy";
 // Keep cloud-frame in the hub static set (PRECACHE_CLOUD + modulepreload)
 // while keeping it strictly out of the local boot chunk (`build/local-boot.ts`).
 import "./plugins/cloud-frame";

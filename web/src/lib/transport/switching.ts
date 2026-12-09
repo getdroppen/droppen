@@ -15,6 +15,7 @@
  * the new side recognises is resumed rather than re-sent. The caller re-runs
  * the app's queries (`invalidateQueries`).
  */
+import { expBackoff } from "@/lib/backoff";
 import { connLog, maskId } from "@/lib/connection-log";
 import type { LinkState, PresenceState } from "@/lib/hub/link";
 import type { MachineStatus } from "@/lib/hub/machine";
@@ -198,7 +199,7 @@ export interface ModeControllerOptions {
 }
 
 /** 2 s doubling to 30 s. */
-export const channelRetryMs = (attempt: number) => Math.min(2000 * 2 ** attempt, 30_000);
+export const channelRetryMs = (attempt: number) => expBackoff(attempt, 2000, 30_000);
 
 /**
  * Watches the machine's presence, the hub link and the channel, and moves the

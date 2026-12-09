@@ -51,9 +51,6 @@ import { constantStore } from "@/lib/machines/store";
 import { offlineTransport, type OfflineOptions, type OfflineSource } from "@/lib/transport/offline";
 import { SwitchingTransport } from "@/lib/transport/switching";
 import i18next from "i18next";
-import { requestImage } from "@/components/image-lightbox";
-import { DiagramRendering, Markdown } from "@/components/markdown";
-import { MermaidBlock } from "@/components/mermaid-block";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Input } from "@/components/ui/input";
@@ -72,7 +69,6 @@ import { NO_PROGRESS, type StreamProgress } from "@/lib/hub/streams";
 import { setCurrentShell } from "@/lib/machines/registry";
 import type { AppShell, MachineInfo } from "@/lib/machines/runtime";
 import { DeviceRow, type DeviceRowView } from "@/features/cloud/device-row";
-import LandingPage from "@/features/landing/landing";
 import { SectionHead } from "@/features/cloud/ui";
 import type { FeedOpening } from "@/features/sessions/session-feed-pool";
 import { SessionOpening } from "@/features/sessions/session-opening";
@@ -318,207 +314,6 @@ function AgentsFixture() {
           </DialogContent>
         </Dialog>
       )}
-    </div>
-  );
-}
-
-/**
- * A transcript of the diagram types the message renderer must draw, plus one
- * fence that cannot be drawn. The blocks are the real `<Markdown>` component
- * under the same `DiagramRendering` provider a session view supplies, so the
- * fixture exercises the engine, the picture and the code fallback.
- */
-const DIAGRAMS: ReadonlyArray<readonly [name: string, source: string]> = [
-  [
-    "flowchart (subgraph and labels)",
-    `flowchart TD
-  A[Client] --> B{Access token?}
-  B -->|yes| C[Hub]
-  B -->|no| D[Login]
-  subgraph Cloud [Cloud]
-    C --> E[(Database)]
-  end`,
-  ],
-  [
-    "sequence",
-    `sequenceDiagram
-  participant C as Client
-  participant H as Hub
-  C->>H: GET /v1/sessions
-  H-->>C: 200 JSON`,
-  ],
-  [
-    "class",
-    `classDiagram
-  class Agent {
-    +run(task) string
-  }
-  class Session {
-    +id string
-  }
-  Agent --> Session : owns`,
-  ],
-  [
-    "state",
-    `stateDiagram-v2
-  [*] --> Idle
-  Idle --> Working: start
-  Working --> Idle: done`,
-  ],
-  [
-    "er",
-    `erDiagram
-  AGENT ||--o{ SESSION : runs
-  AGENT {
-    string id
-    string name
-  }
-  SESSION {
-    string id
-    string title
-  }`,
-  ],
-  [
-    "gantt",
-    `gantt
-  title Release
-  dateFormat YYYY-MM-DD
-  section Build
-  Compile :a1, 2026-01-01, 3d
-  Test :a2, after a1, 2d`,
-  ],
-  [
-    "pie",
-    `pie title Messages
-  "Claude" : 60
-  "Codex" : 30
-  "Other" : 10`,
-  ],
-  [
-    "mindmap",
-    `mindmap
-  root((Droppen))
-    Sessions
-      Transcript
-    Devices
-      Remote`,
-  ],
-  [
-    "timeline",
-    `timeline
-  title Releases
-  2025 : v0.1
-  2026 : v0.2 : v0.3`,
-  ],
-  [
-    "gitGraph",
-    `gitGraph
-  commit id: "init"
-  branch feat
-  checkout feat
-  commit id: "diagram"
-  checkout main
-  merge feat`,
-  ],
-  ["invalid fence (the code block)", "flowchart TD\n  A--"],
-];
-
-function DiagramsFixture() {
-  return (
-    <div data-fixture-root="" className="@container/settings mx-auto max-w-3xl p-4">
-      <header className="mb-3 flex h-8 items-center border-b border-border text-[13px] font-semibold">Transcript</header>
-      <DiagramRendering.Provider value>
-        {DIAGRAMS.map(([name, source]) => (
-          <section key={name} data-audit-row={name} className="border-b border-border py-3">
-            <div className="mb-1 font-mono text-2xs text-muted">{name}</div>
-            <Markdown text={"```mermaid\n" + source + "\n```"} />
-          </section>
-        ))}
-      </DiagramRendering.Provider>
-    </div>
-  );
-}
-
-/**
- * The pictures a transcript message draws, through the real `<Markdown>`: one
- * from the web the reader has not asked for (its card, which this page never
- * fetches), the same kind once asked for (a picture this server serves, asked
- * for before the first paint), one inside a link, and a src nothing can draw
- * (the failure card the first one is drawn like).
- */
-const LOADED_IMAGE = `${location.origin}/og.png`;
-const IMAGES: ReadonlyArray<readonly [name: string, text: string]> = [
-  ["web image, not asked for", "The quarterly chart: ![quarterly chart](https://images.example.com/chart.png?q=report)"],
-  ["web image, after load image", `The cover: ![Droppen cover](${LOADED_IMAGE})`],
-  ["web image inside a link", "[![build](https://img.shields.io/badge/build-passing-111111)](https://github.com/getdroppen/droppen) is green."],
-  ["src nothing can draw", "See ![architecture](docs/arch.png) in the repository."],
-];
-
-function ImagesFixture() {
-  return (
-    <div data-fixture-root="" className="@container/settings mx-auto max-w-3xl p-4">
-      <header className="mb-3 flex h-8 items-center border-b border-border text-[13px] font-semibold">Transcript</header>
-      {IMAGES.map(([name, text]) => (
-        <section key={name} data-audit-row={name} className="border-b border-border py-3">
-          <div className="mb-1 font-mono text-2xs text-muted">{name}</div>
-          <Markdown text={text} />
-        </section>
-      ))}
-    </div>
-  );
-}
-
-/**
- * The fences from the security review's reproduction (`/tmp/pele-eval/rv/`),
- * plus one normal diagram. They are rendered through the real `MermaidBlock`
- * (the transcript's diagram block) rather than through Markdown, so a
- * long-task measurement sees the diagram engine's own work and not the
- * markdown parser's. The normal diagram is first in the queue.
- */
-const HOSTILE: ReadonlyArray<readonly [name: string, source: string]> = (() => {
-  const range = (n: number, make: (i: number) => string, sep = "\n") => Array.from({ length: n }, (_, i) => make(i)).join(sep);
-  const tasks = (n: number) => range(n, (i) => `T${i} :2024-01-01, 1d`);
-  return [
-    ["normal diagram (renders)", "flowchart TD\n  A[Start] --> B[End]"],
-    ["gantt dateFormat [x20000, 150 tasks", "gantt\ndateFormat " + "[".repeat(20000) + "YYYY-MM-DD\nsection S\n" + tasks(150)],
-    [
-      "venn union of 3231 sets",
-      "venn-beta\n" + range(3231, (i) => `set S${i}`) + "\nunion " + range(3231, (i) => `S${i}`, ",") + '["all"]',
-    ],
-    ["pie accDescr 48k spaces", 'pie\naccDescr {\nx' + " ".repeat(48000) + 'y\n}\n"a": 1'],
-    ["over the 50k source cap", "flowchart TD\n%%x\n" + "\n".repeat(400000) + "A-->B"],
-    // Five cached adversarial fences from the round-2 review: 32,000 spaces
-    // + x + 17,900 spaces, under both caps. The theme toggle must not re-scan
-    // them (one linear pass at mount; the cache is consulted first after).
-    ...Array.from({ length: 5 }, (_, i) => [
-      `whitespace guard ${i + 1}`,
-      `pie\n"a${i}": 1\n%%` + " ".repeat(32_000) + "x" + " ".repeat(17_900) + "\n",
-    ] as const),
-  ];
-})();
-
-function HostileFixture() {
-  return (
-    <div data-fixture-root="" className="@container/settings mx-auto max-w-3xl p-4">
-      <header className="mb-3 flex h-8 items-center border-b border-border text-[13px] font-semibold">Transcript</header>
-      {HOSTILE.map(([name, source]) => (
-        <section key={name} data-audit-row={name} className="border-b border-border py-3">
-          <div className="mb-1 font-mono text-2xs text-muted">{name}</div>
-          <MermaidBlock
-            code={source}
-            // The block receives the full source; the harness shows only a
-            // bounded stand-in for the code, or the page would lay out tens
-            // of thousands of preformatted lines while the measurement runs.
-            fallback={
-              <pre className="my-1.5 overflow-x-auto border border-border bg-raised px-2.5 py-2">
-                <code className="block font-mono text-2xs leading-[18px]">
-                  {source.length > 2_000 ? `source of ${source.length} chars (not laid out in this harness)` : source}
-                </code>
-              </pre>
-            }
-          />
-        </section>
-      ))}
     </div>
   );
 }
@@ -1161,237 +956,6 @@ async function mountSessionFromCopy(): Promise<void> {
   await renderRoutedSession(COPY_MACHINE, COPY_SESSION, COPY_SHELL);
 }
 
-/*
- * The display audit fixture (`?fixture=session-audit`): one synthetic session
- * carrying the shapes a transcript audit has to look at — a wide table, long
- * code and inline code, a failed step inside a folded group, completed /
- * background / exit-code statuses, a question and its answered receipt, a
- * compaction seam, an interruption, a system line filed as a user message and
- * a cross-session wrapper as the title. Nothing here is real session data.
- *
- * `&phase=after` appends steps to the trailing group, to show a folded run
- * growing while the view stays put; `&state=working` says a turn is in flight.
- * The page is scrolled to the top after mounting so the offer, the jump button
- * and the first rows are the subject.
- */
-const auditPath = "/home/studio/projects/demo";
-const AUDIT_MACHINE = "studio-mac";
-const AUDIT_SESSION = "9f4c1d20-6a3b-4c7e-8d15-2b0a5e9f3c71";
-const AUDIT_ENVELOPE = `<cross-session-message from="uds:/tmp/droppen-ff.sock" from-name="droppen-ff" from-mode="prompting">`;
-/** What the server's `title_line` makes of that envelope: the sender's words. */
-const AUDIT_TITLE = "The cursor argument is agreed in #318; keep the blocked row until it lands.";
-const AUDIT_BASE: TranscriptItem[] = [
-  copyItem(0, "user", "text", "[Droppen] This session switched from account a***@example.com to b***@example.com.\n\nThe weekly quota is used up; continue from the interruption."),
-  copyItem(1, "assistant", "thinking", "The status table is the widest thing on this page: three columns of prose, every cell a sentence. Read it before the release notes so the rows line up with what shipped."),
-  copyItem(2, "assistant", "text", "I will start from the release notes and then read the status table, without fetching it again."),
-  copyItem(3, "assistant", "tool_use", "List the release notes", {
-    toolName: "Bash",
-    toolUseId: "a-1",
-    detail: "gh release list --repo example/service --limit 20 --json tagName,publishedAt,isDraft",
-  }),
-  copyItem(4, "user", "tool_result", "v6.1.0 2026-11-24T09:10:00Z\nv6.0.3 2026-11-19T15:42:00Z\nv6.0.2 2026-11-12T08:03:00Z", { resultOf: "a-1" }),
-  copyItem(5, "assistant", "thinking", "The table will say which DCs still run 6.0.0; those are the rows that matter. Everything else is release housekeeping."),
-  copyItem(6, "assistant", "tool_use", "Open the status table", {
-    toolName: "Bash",
-    toolUseId: "a-2",
-    detail: "curl -sS --fail-with-body https://status.example.com/api/rows?limit=50",
-  }),
-  copyItem(7, "user", "tool_result", "Exit code: 1", { resultOf: "a-2", isError: true, detail: "curl: (22) the requested URL returned error: 502" }),
-  copyItem(8, "assistant", "text", "The endpoint answered 502, so I am reading the table from the previous answer instead of asking again."),
-  copyItem(9, "user", "text", "Use the rows from the last answer. Do not re-fetch the table."),
-  copyItem(10, "assistant", "text", "### 状态总览（发布、回滚、旁路）\n\n| Surface | What changed | State |\n| --- | --- | --- |\n| relay | the idle timeout follows the heartbeat; three missed beats instead of a fixed minute | merged into main, waiting for the release train |\n| control | the review state is recognised by its own name, and pausing a lane no longer drops the queue | in review; the reviewer asked for one more test |\n| dashboard | the status table is paged by the server, so a long history no longer loads every row | blocked on the API shape above |\n| ledger | the retry budget is derived from the RTT sample instead of a constant | merged; the nightly soak run is still green |"),
-  copyItem(11, "assistant", "text", "Run the audit before the table is regenerated:\n\n```sh\n./scripts/audit --check --with-a-very-long-flag=status-table --another-long-flag=every-row --output=/tmp/audit-report.jsonl\nssh deploy@host.example.com 'cd /srv/demo && ./scripts/audit --dry-run --with-a-very-long-flag=status-table --json'\n```\n"),
-  copyItem(12, "assistant", "text", "The same run inline: `./scripts/audit --check --with-a-very-long-flag=status-table --another-long-flag=every-row` is what CI calls."),
-  copyItem(13, "assistant", "tool_use", "How should the review state be recognised?", {
-    toolName: "AskUserQuestion",
-    toolUseId: "a-3",
-    question: [
-      {
-        header: "Review state",
-        multiSelect: false,
-        question: "How should the review state be recognised?",
-        options: [
-          { label: "By the state name, automatically", description: "The state's own name carries it; an unmapped name stays local." },
-          { label: "Chosen by hand per team", description: "One more setting, and a team that never sets it maps nothing." },
-        ],
-      },
-    ],
-  }),
-  copyItem(14, "user", "tool_result", "Your questions have been answered: \"How should the review state be recognised?\"=\"By the state name, automatically (recommended)\". You can now continue with these answers in mind.", { resultOf: "a-3" }),
-  copyItem(15, "assistant", "text", "Confirmed: the state name carries it, and an unmapped name stays local.\n\n| Field | Value |\n| --- | --- |\n| review | open |\n| unmapped | local only |"),
-  copyItem(15.5, "system", "compact", "", { meta: "auto · 42,000 → 17,000 tokens" }),
-  copyItem(16, "system", "text", "Interrupted"),
-  copyItem(17, "assistant", "thinking", "Resuming after the interruption. The remaining rows are the ledger and the release train, in that order."),
-  copyItem(18, "assistant", "tool_use", "Read the release train config", {
-    toolName: "Read",
-    toolUseId: "a-4",
-    detail: "config/release-train.toml",
-  }),
-  copyItem(19, "user", "tool_result", "1  [train]\n2  cadence = \"weekly\"\n3  freeze = [\"friday\"]\n4  lanes = [\"relay\", \"control\", \"dashboard\", \"ledger\"]\n5  soak = \"nightly\"", { resultOf: "a-4" }),
-  copyItem(20, "assistant", "tool_use", "Format the generated report", {
-    toolName: "Bash",
-    toolUseId: "a-5",
-    detail: "jq -r '.rows[] | [.surface, .state] | @tsv' /tmp/audit-report.jsonl",
-  }),
-  copyItem(21, "user", "tool_result", "relay\tmerged\ncontrol\tin review\ndashboard\tblocked\nledger\tmerged", { resultOf: "a-5" }),
-  copyItem(22, "assistant", "tool_use", "Re-run the soak for the ledger", {
-    toolName: "Bash",
-    toolUseId: "a-6",
-    background: true,
-    detail: "scripts/soak --lane ledger --minutes 30",
-  }),
-  copyItem(23, "assistant", "thinking", "The ledger soak is in the background; the rest can carry on. Nothing else is waiting on it."),
-  copyItem(24, "assistant", "tool_use", "Update the rollout notes", {
-    toolName: "Edit",
-    toolUseId: "a-7",
-    detail: "docs/rollout.md",
-  }),
-  copyItem(25, "user", "tool_result", "The file docs/rollout.md has been updated.", { resultOf: "a-7" }),
-  copyItem(26, "assistant", "text", "The table is the last thing that needs a decision. The blocked row cannot move until the API shape is agreed, and the two merged rows are already on the train — everything else on this page is either waiting for the release window or done."),
-  copyItem(27, "user", "text", "Fine. Keep the blocked row visible and open the review when the API shape lands."),
-  copyItem(28, "assistant", "text", "Understood. The blocked row stays at the top of the table and the review opens the moment the shape is agreed.\n\nThe release train already holds the two merged rows. The soak is still running in the background; its receipt will land below when it ends, and the last table will be regenerated from that receipt."),
-  copyItem(28.5, "assistant", "thinking", "The table can wait for the soak; start the dashboard doc now."),
-  copyItem(28.6, "assistant", "tool_use", "Open the dashboard doc", {
-    toolName: "Read",
-    toolUseId: "a-7b",
-    detail: "docs/status.md",
-  }),
-  copyItem(28.7, "user", "tool_result", "1  # Status\n2\n3  The table is generated from the soak.", { resultOf: "a-7b" }),
-  copyItem(29, "assistant", "thinking", "The soak receipt is still out; while it runs, check the blocked row for the shape the table needs."),
-  copyItem(30, "assistant", "tool_use", "Check the soak receipt", {
-    toolName: "Bash",
-    toolUseId: "a-8",
-    detail: "cat /tmp/soak-ledger.jsonl | tail -5",
-  }),
-  copyItem(31, "assistant", "tool_use", "Rewrite the blocked row", {
-    toolName: "Edit",
-    toolUseId: "a-9",
-    detail: "docs/status.md",
-  }),
-  copyItem(32, "user", "tool_result", "The file docs/status.md has been updated.", { resultOf: "a-9" }),
-];
-/** `&phase=after`: more steps in the same trailing run, so its counter grows. */
-const AUDIT_MORE: TranscriptItem[] = [
-  copyItem(33, "assistant", "thinking", "The receipt is late; read the paging branch for the shape the row needs instead of waiting."),
-  copyItem(34, "assistant", "tool_use", "Read the paging branch", {
-    toolName: "Bash",
-    toolUseId: "a-10",
-    detail: "git show origin/status-table-paging --stat",
-  }),
-  copyItem(35, "user", "tool_result", " docs/status.md | 12 +++++---\n 1 file changed, 7 insertions(+), 5 deletions(-)", { resultOf: "a-10" }),
-  copyItem(36, "assistant", "thinking", "The branch is small and only touches the doc; the shape itself is unchanged."),
-  copyItem(37, "assistant", "tool_use", "Compare the paging branch with main", {
-    toolName: "Bash",
-    toolUseId: "a-11",
-    detail: "git diff main...origin/status-table-paging -- docs/status.md",
-  }),
-  copyItem(38, "user", "tool_result", "the branch adds the cursor argument and leaves every existing caller alone", { resultOf: "a-11" }),
-  copyItem(38.5, "user", "text", `${AUDIT_ENVELOPE}\n\nThe cursor argument is agreed in #318; keep the blocked row until it lands.\n</cross-session-message>`),
-];
-const auditPhase = query.get("phase") === "after" ? [...AUDIT_BASE, ...AUDIT_MORE] : AUDIT_BASE;
-const auditWorking = query.get("state") === "working";
-const AUDIT_ROW: SessionSummary = createSessionSummary({
-  ...COPY_ROW,
-  id: AUDIT_SESSION,
-  title: AUDIT_TITLE,
-  cwd: auditPath,
-  filePath: `${auditPath}/.claude/projects/demo/${AUDIT_SESSION}.jsonl`,
-  gitBranch: "main",
-  sizeBytes: 61_004,
-  status: auditWorking ? "running" : "idle",
-  activity: auditWorking ? "working" : "idle",
-  agentName: "droppen-e1",
-  updatedAt: "2026-11-08T09:31:00Z",
-});
-const AUDIT_QUESTION: components["schemas"]["SessionQuestion"] = {
-  requestId: "q-1",
-  toolUseId: "a-3",
-  state: "answered",
-  createdAt: "2026-11-08T09:25:00Z",
-  answeredAt: "2026-11-08T09:26:00Z",
-  answeredBy: null,
-  answers: { "How should the review state be recognised?": "By the state name, automatically (recommended)" },
-  response: null,
-  questions: [
-    {
-      header: "Review state",
-      multiSelect: false,
-      question: "How should the review state be recognised?",
-      options: [
-        { label: "By the state name, automatically", description: "The state's own name carries it; an unmapped name stays local." },
-        { label: "Chosen by hand per team", description: "One more setting, and a team that never sets it maps nothing." },
-      ],
-    },
-  ],
-};
-const AUDIT_RECORD: SessionRecord = createSessionRecord(AUDIT_ROW, auditPhase, {
-  cliChoice: COPY_RECORD.cliChoice,
-  injection: auditWorking
-    ? { state: "running", startedAt: "2026-11-08T09:30:00Z", finishedAt: null, interrupted: false, error: null }
-    : null,
-  contextTokens: 42_000,
-  contextWindow: 200_000,
-  claudeRoot: "managed",
-  account: COPY_ACCOUNT,
-  questions: [AUDIT_QUESTION],
-});
-const AUDIT_STATE: FeedCopy = {
-  started: true,
-  startIndex: 0,
-  endIndex: auditPhase.length,
-  items: auditPhase,
-  fp: "audit-fp",
-  prefixFp: sessionPrefixFingerprint(AUDIT_RECORD.sigSeq, auditPhase.length),
-};
-const isAudit = (source: string, id: string) => source === "claude" && id === AUDIT_SESSION;
-const AUDIT_MIRROR = {
-  row: (source: string, id: string) => (isAudit(source, id) ? AUDIT_ROW : undefined),
-  sessionNow: (source: string, id: string) => (isAudit(source, id) ? { source, id, state: AUDIT_STATE, seq: 3, freshestMs: COPY_AS_OF } : null),
-  whenLoaded: async () => undefined,
-  sessionHeld: async (source: string, id: string) => AUDIT_MIRROR.sessionNow(source, id),
-};
-const AUDIT_SHELL = {
-  ...COPY_SHELL,
-  machine: (key: string | null | undefined) => (key === AUDIT_MACHINE ? { mirror: AUDIT_MIRROR, transport: { current: "live" } } : null),
-};
-
-async function mountSessionAudit(): Promise<void> {
-  const server = mountCopyMockMachine(AUDIT_MACHINE, AUDIT_RECORD, {
-    live: true,
-    info: { key: AUDIT_MACHINE, name: AUDIT_MACHINE, state: "online", since: 0, canManage: true, live: "live" },
-  });
-  server.setErrorInterceptor((_request, url) => {
-    if (url.pathname === `/api/sessions/claude/${AUDIT_SESSION}/first-unread`) {
-      return Response.json({ index: 41, count: 13 });
-    }
-    if (url.pathname === `/api/sessions/claude/${AUDIT_SESSION}/seen`) {
-      return Response.json({ accepted: true, previousReadAt: "2026-11-08T09:10:00.000Z" });
-    }
-    return null;
-  });
-  await renderRoutedSession(AUDIT_MACHINE, AUDIT_SESSION, AUDIT_SHELL);
-  // Open at the bottom so the visit's arrival report is made, then move to
-  // the top: that is where the audit's rows (and the first-unread offer) are.
-  setTimeout(() => {
-    const sc = document.querySelector<HTMLElement>(".transcript-scroll");
-    if (sc) sc.scrollTop = sc.scrollHeight;
-  }, 50);
-  for (const ms of [900, 1200, 1700]) {
-    setTimeout(() => document.querySelector<HTMLElement>(".transcript-scroll")?.scrollTo({ top: 0 }), ms);
-  }
-}
-
-// The agents, diagrams, images and session-opening fixtures' words go through
-// i18n (counts, "5 min ago", the diagram and picture controls' labels, what an
-// opening session waits for): English unless `&lang=` names another of the
-// app's languages.
-
-// The landing page in full, with the hub's switches at their defaults and no
-// release to look up: the page's own composition, for a live screenshot.
-function LandingFixture() {
-  return <LandingPage release={null} />;
-}
-
 // Fixture copy goes through i18n (including cloud and welcome fixtures):
 // mark both on-demand bundles active so every fixture's `applyLanguage` awaits them.
 void loadLanguageBundle("cloud");
@@ -1423,8 +987,6 @@ if (fixture === "new-chat") {
   await mountNoCopy();
 } else if (fixture === "session-from-copy") {
   await mountSessionFromCopy();
-} else if (fixture === "session-audit") {
-  await mountSessionAudit();
 } else if (fixture === "welcome") {
   await mountWelcome(query);
 } else if (fixture === "desktop-app") {
@@ -1432,35 +994,15 @@ if (fixture === "new-chat") {
 } else if (fixture === "updates") {
   await mountUpdates(query);
 } else {
-  if (fixture === "agents" || fixture === "diagrams" || fixture === "hostile" || fixture === "images" || fixture === "session-opening" || fixture === "landing")
+  if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
-  if (fixture === "images") {
-    // Cloud mode is the hub's marker in the shell (`lib/hub/config.ts`),
-    // where no picture from elsewhere is ever asked for.
-    if (query.get("cloud")) {
-      const marker = document.createElement("meta");
-      marker.name = "droppen-hub";
-      marker.content = "wss://hub.example";
-      document.head.prepend(marker);
-    } else {
-      requestImage(LOADED_IMAGE);
-    }
-  }
   createRoot(document.getElementById("root")!).render(
     fixture === "devices" ? (
       <DevicesFixture />
     ) : fixture === "agents" ? (
       <AgentsFixture />
-    ) : fixture === "diagrams" ? (
-      <DiagramsFixture />
-    ) : fixture === "hostile" ? (
-      <HostileFixture />
-    ) : fixture === "images" ? (
-      <ImagesFixture />
     ) : fixture === "session-opening" ? (
       <SessionOpeningFixture />
-    ) : fixture === "landing" ? (
-      <LandingFixture />
     ) : (
       <SettingsFixture />
     ),

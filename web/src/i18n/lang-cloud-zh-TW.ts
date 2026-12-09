@@ -4,15 +4,11 @@
  * (`index.ts`), never blocking the local app's first paint.
  */
 import { cloudDevicesZhTW } from "./cloud-devices.zh-TW";
-import { hostsZhTW } from "./hosts.zh-TW";
-import { moveZhTW } from "./move.zh-TW";
 import { signOutZhTW } from "./sign-out.zh-TW";
 
 const translations: Record<string, string> = {
   ...cloudDevicesZhTW,
   ...signOutZhTW,
-  ...hostsZhTW,
-  ...moveZhTW,
 };
 
 export default translations;

@@ -23,6 +23,7 @@
  * Everything here is pure: the provider in `screens.tsx` holds the state, the
  * timers and the requests, and asks this module what each event means.
  */
+import { expBackoff } from "@/lib/backoff";
 import { firstLeafId, hasLeaf, newPaneId, type PaneNode, type PaneTreeState } from "./pane-tree";
 
 /** A screen as the server sends it, as far as syncing is concerned. */
@@ -152,7 +153,7 @@ export function reduceSync(sync: ScreenSync, event: SyncEvent): ScreenSync {
 
 /** How long to wait before retrying a failed save: 1 s, doubling, capped at 30 s. */
 export function retryDelay(failures: number): number {
-  return Math.min(1000 * 2 ** Math.max(0, failures - 1), 30_000);
+  return expBackoff(failures - 1, 1000, 30_000);
 }
 
 /** What a save's answer means for the screen. */

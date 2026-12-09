@@ -51,15 +51,13 @@ export const HUB_PAGES = "/src/hub-pages.ts";
 const CLOUD_CODE: [pattern: RegExp, what: string][] = [
   [/\/src\/hub-pages\.ts$/, "what a hub serves"],
   [/\/src\/(?:features\/cloud\/|lib\/machines\/shells\/hub\.ts$|lib\/transport\/switching\.ts$|features\/machines\/device-facts\.ts$|lib\/page-resume\.ts$|components\/prefs-controls\.tsx$)/, "cloud mode's app"],
-  [/\/src\/(?:lib\/hub\/(?!(?:config|hosts|boot-url)\.ts$)|api\/hub\.ts$)/, "the hub client"],
+  [/\/src\/(?:lib\/hub\/(?!(?:config|hosts)\.ts$)|api\/hub\.ts$)/, "the hub client"],
   [/\/src\/(?:lib\/e2e\/(?!(?:bytes|keys|field)\.ts$)|lib\/transport\/p2p\.ts$)/, "the end-to-end protocol"],
   [/\/src\/features\/link\/(?:link-popup\.tsx|add-host\.ts)$/, "droppen.app's half of a computer's sign-in"],
   [/\/src\/features\/landing\/(?!(?:route)\.ts$)/, "the public pages"],
   [/\/src\/components\/ui\/(?:accordion|card|sheet|table)\.tsx$/, "the public pages' kit"],
-  [/\/src\/(?:features\/move\/|lib\/move\/(?!types\.ts$))/, "the browser key move"],
-  [/\/src\/features\/hosts\//, "the hub origin's move notice"],
   [/\/src\/plugins\/(?:cloud-frame\.tsx|cloud-bridge\.ts)$/, "cloud mode's plugin frame"],
-  [/\/src\/i18n\/(?:lang-cloud-|cloud-devices|sign-out|hosts|move)/, "cloud mode's translations"],
+  [/\/src\/i18n\/(?:lang-cloud-|cloud-devices|sign-out)/, "cloud mode's translations"],
 ];
 
 /** What of cloud mode `id` is when the local app's boot may not hold it, else `null`. */

@@ -330,27 +330,3 @@ export function agentHub(marker: string): string {
 export function notInstallable(doc: Pick<Document, "querySelectorAll"> | undefined = globalThis.document): void {
   for (const el of doc?.querySelectorAll('link[rel="manifest"], meta[name="apple-mobile-web-app-capable"], meta[name="mobile-web-app-capable"]') ?? []) el.remove();
 }
-
-/**
- * The two ends of the browser key move — the hub's own name root, where a
- * browser's device was set up before the app moved, and the app host —
- * whenever the hub names an app host of its own and this page is on one of
- * the two, whatever the origin does with the app's pages (`apex_mode`): the
- * root's `/move` page (the sending side of a move the app host asks for)
- * works while the root still serves the app, so the move can be tried before
- * the cutover. `null` otherwise.
- */
-export function moveOrigins(pageOrigin: string = globalThis.location?.origin ?? ""): { legacy: string; app: string } | null {
-  const hosts = state.hosts;
-  if (!hosts?.app) return null;
-  // The legacy side is the hub's name root, not its machine origin: the API
-  // may answer on `api.` while the browsers' devices wait at `droppen.app`.
-  // A root that is the origin's own host keeps its authority (a loopback
-  // test hub's port).
-  const own = webOf(hosts.origin);
-  const root = hubRoot(hosts);
-  const legacy = new URL(own).hostname === root ? own : webOf(`wss://${root}`);
-  if (hosts.app === legacy) return null;
-  const page = pageOrigin.toLowerCase();
-  return page === legacy || page === hosts.app ? { legacy, app: hosts.app } : null;
-}

@@ -9,7 +9,6 @@
 import { type Bytes, concat, DecodeError, fromUtf8, Reader, Writer } from "./bytes";
 import { decodeSealedRecord, encodeSealedRecord, type SealedRecord } from "./record";
 
-export const CLIENT_PATH = "/v1/client";
 export const HEADER_LEN = 7;
 export const MAX_FRAME_LEN = 64 * 1024;
 export const MAX_PAYLOAD_LEN = MAX_FRAME_LEN - HEADER_LEN;

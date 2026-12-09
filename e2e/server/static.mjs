@@ -3,25 +3,7 @@
 // headers, so the server must serve the file rather than a hardcoded policy.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
-
-const TYPES = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".webmanifest": "application/manifest+json",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".ico": "image/x-icon",
-  ".wasm": "application/wasm",
-  ".woff2": "font/woff2",
-  ".txt": "text/plain; charset=utf-8",
-  ".map": "application/json; charset=utf-8",
-};
+import { MIME_TYPES } from "../../scripts/lib/static-server.mjs";
 
 /**
  * A Cloudflare `_headers` file: a path pattern on a line of its own, then its
@@ -95,7 +77,7 @@ export function createStatic(root) {
         return res.end("not found");
       }
     }
-    const type = TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
+    const type = MIME_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream";
     // One header per name: `_headers` keys arrive capitalized (`Content-Type`)
     // and must replace the extension guess, not sit beside it (a duplicate
     // content-type makes `res.headers.get("content-type")` useless to the page,
