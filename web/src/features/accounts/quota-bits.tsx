@@ -128,6 +128,77 @@ export function QuotaGauges({ windows }: { windows: QuotaWindow[] }) {
   );
 }
 
+/**
+ * Inline quota progress bars for Settings › Agents & accounts rows: shows each
+ * active window's remaining percentage, reset countdown, and 4px fuel bar in a
+ * 2-column grid instead of a generic "enabled" checkmark.
+ */
+export function AccountQuotaBars({
+  windows,
+  updatedAt,
+  dimmed = false,
+  className,
+}: {
+  windows: readonly QuotaWindow[] | null | undefined;
+  updatedAt?: string | null;
+  dimmed?: boolean;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const live = activeWindows(windows);
+  if (live.length === 0) return null;
+  const age = quotaAge(updatedAt);
+  const stale = age === "stale";
+  const staleTitle =
+    stale && updatedAt
+      ? `${t("stale")} · ${t("read {{ago}} ago", { ago: formatRelative(updatedAt) })}`
+      : undefined;
+
+  return (
+    <div
+      data-account-quota=""
+      title={staleTitle}
+      className={cn(
+        "grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2",
+        (dimmed || stale) && "opacity-60",
+        className,
+      )}
+    >
+      {live.map((w) => {
+        const remaining = Math.max(0, Math.min(100, w.remainingPercent));
+        const rounded = Math.round(remaining);
+        const resetRel = w.resetsAt ? formatUntil(w.resetsAt) : "";
+        const resetAbs = formatResetAt(w.resetsAt);
+        const signal = remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
+        const pctColor = remaining <= 10 ? "text-danger" : remaining <= 30 ? "text-warn-fg" : "text-fg";
+        const rowTitle = w.resetsAt
+          ? `${w.label}: ${rounded}% ${t("left")} · ${resetAbs ? `${resetAbs} (${new Date(w.resetsAt).toLocaleString()})` : new Date(w.resetsAt).toLocaleString()}`
+          : `${w.label}: ${rounded}% ${t("left")}`;
+
+        return (
+          <div key={`${w.label} ${w.windowMinutes}`} data-quota-window={w.label} title={rowTitle} className="min-w-0">
+            <div className="flex items-baseline justify-between gap-2 font-mono text-2xs leading-4">
+              <span className="min-w-0 truncate text-muted">{w.label}</span>
+              <span className="flex shrink-0 items-baseline gap-1 tabular-nums">
+                <span data-signal={signal} className={pctColor}>
+                  {rounded}%
+                </span>
+                {resetRel && <span className="text-faint">· {resetRel}</span>}
+              </span>
+            </div>
+            <div data-signal="quota" className="mt-1 h-1 w-full overflow-hidden bg-border">
+              <div
+                className={cn("h-full", remainingTone(remaining))}
+                style={{ width: remaining > 0 ? `max(2px, ${remaining}%)` : "0%" }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** One active "5h" / "weekly" / "weekly (opus)" row of the popover overview. */
 export function QuotaWindowRow({ w }: { w: QuotaWindow }) {
   const { t } = useTranslation();

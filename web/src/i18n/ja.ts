@@ -1235,5 +1235,7 @@ export const ja: Record<string, string> = {
   "quota · auto-rotation": "クォータ監視 · 自動ローテーション",
   "API key · gateway": "API キー · ゲートウェイ",
   "API key · endpoint": "API キー · エンドポイント",
+  "checking quota…": "クォータ同期中…",
+  "no active quota windows": "有効なクォータ枠なし",
   "runs on your own Antigravity login": "このデバイスの Antigravity ログインで実行",
 };

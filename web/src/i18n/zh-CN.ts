@@ -1234,5 +1234,7 @@ export const zhCN: Record<string, string> = {
   "quota · auto-rotation": "额度监控 · 自动轮换",
   "API key · gateway": "API Key · 网关变量",
   "API key · endpoint": "API Key · 自定义端点",
+  "checking quota…": "正在同步额度…",
+  "no active quota windows": "暂无活跃额度窗口",
   "runs on your own Antigravity login": "使用这台设备的本地 Antigravity 登录",
 };

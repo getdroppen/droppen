@@ -23,6 +23,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAccountOrder } from "@/features/accounts/account-order";
 import { localLoginHint } from "@/features/accounts/account-picker";
 import { activeRests, limitEventsKey, restSignal } from "@/features/accounts/account-rest";
+import { AccountQuotaBars } from "@/features/accounts/quota-bits";
 import { RestChip } from "@/features/accounts/rest-chip";
 import {
   accountsForProvider,
@@ -52,6 +53,7 @@ import {
   type Account,
   type AccountList,
   type AccountProvider,
+  type AccountQuota,
   type AccountUsageState,
   type LocalLogin,
   type UsageNotice,
@@ -454,6 +456,7 @@ export function AccountRow({
   isDefault,
   usage,
   notice,
+  accountQuota,
   onMakeDefault,
   onEnableUsage,
   onReauth,
@@ -488,6 +491,8 @@ export function AccountRow({
    * idle-time fallback lost, and reads faint rather than as an alarm.
    */
   notice: UsageNotice;
+  /** Latest quota reading for this account, when available. */
+  accountQuota?: AccountQuota;
   onMakeDefault: () => void;
   onEnableUsage: () => void;
   onReauth: () => void;
@@ -578,7 +583,14 @@ export function AccountRow({
     },
   });
 
-  const hasUsageLine = usage !== "not_applicable";
+  const liveWindows = activeWindows(accountQuota?.windows);
+  const hasQuotaBars = liveWindows.length > 0;
+  const showEmptyQuotaHint = usage === "ready" && !hasQuotaBars;
+  const hasUsageLine =
+    usage === "unavailable" ||
+    usage === "login_needed" ||
+    usage === "login_expired" ||
+    showEmptyQuotaHint;
   const hasMetaStrip = hasUsageLine || hasCompact;
   const isFirst = index === 0;
   const isLast = index !== undefined && total !== undefined && index >= total - 1;
@@ -727,12 +739,21 @@ export function AccountRow({
               {envKeys.join(", ")}
             </div>
           )}
+          {hasQuotaBars && (
+            <AccountQuotaBars
+              windows={accountQuota?.windows}
+              updatedAt={accountQuota?.updatedAt}
+              dimmed={usage === "login_expired" && notice !== "login_expired_idle"}
+              className="mt-2"
+            />
+          )}
           {hasMetaStrip && (
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-              {usage === "ready" && (
-                <span data-signal="ok" className="inline-flex items-center gap-1 text-xs leading-5 text-ok">
-                  <CheckIcon className="size-3 shrink-0" />
-                  {provider === "agy" ? t("signed in · quota active") : t("usage enabled")}
+              {showEmptyQuotaHint && (
+                <span className="font-mono text-2xs leading-5 text-faint">
+                  {accountQuota?.updatedAt === null || accountQuota === undefined
+                    ? t("checking quota…")
+                    : t("no active quota windows")}
                 </span>
               )}
               {usage === "unavailable" && (
@@ -1177,10 +1198,12 @@ export function AccountsSection({
         ? (data?.defaultAgyAccountId ?? null)
         : (data?.defaultAccountId ?? null);
 
-  const usageForAccount = (account: Account): { usage: AccountUsageState; notice: UsageNotice } => {
+  const usageForAccount = (
+    account: Account,
+  ): { usage: AccountUsageState; notice: UsageNotice; accountQuota?: AccountQuota } => {
     const q = quota?.accounts.find((a) => a.id === account.id);
     const usage = accountUsageState(account.kind, account.usageEnabled, q?.error);
-    return { usage, notice: usageNotice(usage, q?.updatedAt, activeWindows(q?.windows).length > 0) };
+    return { usage, notice: usageNotice(usage, q?.updatedAt, activeWindows(q?.windows).length > 0), accountQuota: q };
   };
 
   // First account row matching a deep-linked provider gets the subtle left-edge highlight too.
