@@ -19,3 +19,9 @@ license = "AGPL-3.0-only"
 [workspace.lints.clippy]
 significant_drop_in_scrutinee = "deny"
 await_holding_lock = "deny"
+
+# Release builds only (dev/test stays untouched).
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

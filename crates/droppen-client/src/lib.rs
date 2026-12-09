@@ -38,6 +38,12 @@ pub fn now_ms() -> u64 {
     droppen_proto::clock::now_ms()
 }
 
+/// Install the workspace's single `rustls` crypto provider (`aws-lc-rs`) once
+/// per process. Idempotent and lock-free after the first call.
+pub fn ensure_tls_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Lower-case hex.
 pub fn hex(data: &[u8]) -> String {
     ::hex::encode(data)

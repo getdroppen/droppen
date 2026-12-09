@@ -28,6 +28,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # compile against a second copy of the trait its neighbours' schemas implement.
 gotcha = { version = "0.5.3", features = ["openapi"] }
 gotcha_core = { version = "0.5.3", default-features = false }
+# Single TLS crypto backend across the workspace: aws-lc-rs (already required
+# by str0m/dimpl DTLS), avoiding linking a second C/asm stack (`ring`).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 
 # Two causes of a program that waits on itself forever. In edition 2021 a
 # guard made in a match/if-let/while-let scrutinee lives until the end of the
@@ -58,3 +61,11 @@ opt-level = 3
 # above stay at opt-level 3.
 [profile.dev.package."*"]
 opt-level = 1
+
+# Release builds only (dev/test stays fast and unstripped): thin LTO, single
+# codegen unit and debuginfo stripping shrink release binaries and speed up
+# hot loops without impacting iterative development compiles.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

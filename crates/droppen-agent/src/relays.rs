@@ -372,6 +372,7 @@ impl reqwest::dns::Resolve for Resolver {
 /// The client relays are pinged with: no redirects, no proxy (it would
 /// resolve the name itself), names resolved by [`Resolver`].
 fn http_client(insecure: bool) -> Option<reqwest::Client> {
+    droppen_base::outbound::ensure_tls_provider();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())

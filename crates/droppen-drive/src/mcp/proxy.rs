@@ -760,6 +760,7 @@ mod tests {
     }
 
     fn make_http_client() -> reqwest::Client {
+        droppen_base::outbound::ensure_tls_provider();
         // The tests' upstreams are on this computer: no proxy.
         reqwest::Client::builder()
             .no_proxy()

@@ -277,6 +277,7 @@ mod guide {
     /// Nothing here reaches a command: every request is refused before one.
     #[tokio::test]
     async fn the_install_routes_refuse_everything_but_the_app_and_the_whitelist() {
+        droppen_base::outbound::ensure_tls_provider();
         let client = reqwest::Client::builder().no_proxy().build().expect("a client");
         // `token`: the bearer the app's window holds; the window's page sends
         // its own address as `Origin`, and reqwest sends `Host` from the URL.

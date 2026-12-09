@@ -196,7 +196,7 @@ fn login_sig(key: &ed25519_dalek::SigningKey, id: &str, hub: &str, nonce: [u8; 3
 
 /// The TLS provider for the link to the Hub (ring). Idempotent.
 pub fn tls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Dial the Hub and read its challenge: the socket and the nonce.

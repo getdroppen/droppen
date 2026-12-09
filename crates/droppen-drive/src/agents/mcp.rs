@@ -301,6 +301,7 @@ impl Credentials {
 /// (`HTTP_PROXY`, `ALL_PROXY`, …) would be handed it, and could not reach this
 /// computer's loopback address anyway.
 fn http_client() -> Result<reqwest::Client, String> {
+    droppen_base::outbound::ensure_tls_provider();
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .no_proxy()

@@ -91,6 +91,7 @@ async fn a_stream_read_ends_with_stream_unsub() {
         Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
     }));
     let link = Link::spawn(sink, futures_util::stream::pending::<Result<Message, tokio_tungstenite::tungstenite::Error>>(), "/v1/client");
+    droppen_client::ensure_tls_provider();
     let http = reqwest::Client::builder().no_proxy().build().expect("a client");
     let hub = HubUrl::parse("ws://127.0.0.1:1").unwrap();
     let pages = Pages {
@@ -151,6 +152,7 @@ async fn a_device_session_is_asked_for_in_the_documented_shape() {
     let (origin, served) = http_server(vec![json!({"nonce": hex(&NONCE)}), json!({"token": "tok", "expires_ms": 9})]).await;
     let hub = HubUrl::parse(&origin).unwrap();
     let key = SigningKey::from_bytes(&[3; 32]);
+    droppen_client::ensure_tls_provider();
     let http = reqwest::Client::builder().no_proxy().build().expect("a client");
     let minted = droppen_client::session::mint(&http, &hub, "a-1", "d-1", &key, 1_000).await.unwrap();
     assert_eq!(minted.expires_ms, Some(9));

@@ -47,7 +47,7 @@ regex = "1"
 # The BYO-API chat's outbound HTTP (`chats`). `default-features = false` drops
 # `default-tls` (native-tls/OpenSSL) so the binary keeps linking nothing but
 # rustls; `stream` is what makes the completion response readable chunk by chunk.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "charset", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "stream", "http2", "charset", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = "1"

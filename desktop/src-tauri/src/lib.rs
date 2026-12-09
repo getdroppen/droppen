@@ -242,6 +242,10 @@ pub fn run() {
             let store = LayeredStore::for_app(INSTANCE, keychain, dirs.credential_file());
             let shell = Shell::new(dirs.clone(), sidecar_path(), store, translocated, Box::new(AppUi { app: handle.clone() }));
             app.manage(Arc::clone(&shell));
+            // Start booting the sidecar in parallel with tray/updater/WKWebView
+            // setup. `AppUi` dispatches onto the main thread, so callbacks run
+            // only once `setup` returns and the main window exists.
+            shell.boot();
             // While the app finishes launching, the Apple event is the launch's.
             let launch = login_item::AppleEvent::current();
             log::info!(
@@ -284,7 +288,6 @@ pub fn run() {
             watch_signals(handle.clone());
             #[cfg(feature = "e2e")]
             testctl::start(&handle);
-            shell.boot();
             Ok(())
         })
         .build(context)

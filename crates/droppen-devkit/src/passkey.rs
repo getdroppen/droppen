@@ -9,8 +9,8 @@
 //! a test fixture, not a secret. Nothing here talks to a hub.
 
 use base64::Engine as _;
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, RSA_PKCS1_SHA256};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, RSA_PKCS1_SHA256};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -184,7 +184,7 @@ impl SoftPasskey {
             Alg::Ed25519 => Key::Ed(ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng)),
             Alg::Es256 => {
                 let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).expect("P-256 key");
-                Key::Ec(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).expect("P-256 key"))
+                Key::Ec(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).expect("P-256 key"))
             }
             Alg::Rs256 => {
                 let der = base64::engine::general_purpose::STANDARD
@@ -229,7 +229,7 @@ impl SoftPasskey {
                 ]
             }
             Key::Rsa(k) => {
-                let public: ring::rsa::PublicKeyComponents<Vec<u8>> = k.public().into();
+                let public: aws_lc_rs::rsa::PublicKeyComponents<Vec<u8>> = k.public_key().into();
                 vec![
                     (Cbor::Int(1), Cbor::Int(3)),
                     (Cbor::Int(3), Cbor::Int(-257)),
@@ -247,7 +247,7 @@ impl SoftPasskey {
             Key::Ed(k) => ed25519_dalek::Signer::sign(k, message).to_bytes().to_vec(),
             Key::Ec(k) => k.sign(&rng, message).expect("ECDSA").as_ref().to_vec(),
             Key::Rsa(k) => {
-                let mut sig = vec![0u8; k.public().modulus_len()];
+                let mut sig = vec![0u8; k.public_key().modulus_len()];
                 k.sign(&RSA_PKCS1_SHA256, &rng, message, &mut sig).expect("RSA");
                 sig
             }

@@ -4,6 +4,7 @@ use droppen_server::cli::{Cli, Command};
 use droppen_base::program::Name;
 
 fn main() -> std::process::ExitCode {
+    droppen_base::outbound::ensure_tls_provider();
     let command = Cli::parse_invoked().into_command();
     // `notify` is run by a session's `droppen-notify` script, and an agent
     // reads its errors under that name.

@@ -22,6 +22,13 @@ pub struct ShellState {
     /// before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_default: Option<LoginDefault>,
+    /// The login shell whose `PATH` is cached in [`Self::shell_path`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_path_shell: Option<String>,
+    /// Cached login-shell `PATH` from the previous start, reused immediately on
+    /// cold launch while refreshed in the background for the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_path: Option<String>,
 }
 
 impl ShellState {
@@ -52,6 +59,18 @@ impl ShellState {
             return Ok(false);
         }
         state.port = Some(port);
+        state.save(path)?;
+        Ok(true)
+    }
+
+    /// Cache the login shell's resolved `PATH` for the next cold start.
+    pub fn remember_shell_path(path: &Path, shell: &str, login_path: &str) -> io::Result<bool> {
+        let mut state = Self::load(path);
+        if state.shell_path_shell.as_deref() == Some(shell) && state.shell_path.as_deref() == Some(login_path) {
+            return Ok(false);
+        }
+        state.shell_path_shell = Some(shell.to_string());
+        state.shell_path = Some(login_path.to_string());
         state.save(path)?;
         Ok(true)
     }
@@ -107,6 +126,7 @@ mod tests {
         ShellState {
             port: Some(51_234),
             login_default: Some(LoginDefault::Applied),
+            ..Default::default()
         }
         .save(&path)
         .expect("save");
@@ -127,6 +147,7 @@ mod tests {
         let state = ShellState {
             port: Some(51_234),
             login_default: Some(LoginDefault::LeftAlone),
+            ..Default::default()
         };
         state.save(&path).expect("save");
         assert_eq!(ShellState::load(&path), state);
