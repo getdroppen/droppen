@@ -1218,4 +1218,40 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn valid_id_rejects_traversal_and_accepts_uuids() {
+        assert!(valid_id("11111111-2222-3333-4444-555555555555"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("../etc/passwd"));
+        assert!(!valid_id("has/slash"));
+        assert!(!valid_id("has space"));
+    }
+
+    #[tokio::test]
+    async fn latest_header_tracks_session_switch_and_reads_choice_and_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("sess.jsonl");
+        let content = "\
+{\"type\":\"session\",\"id\":\"s1\",\"agent\":\"agy\",\"agentSessionId\":\"a1\",\"cwd\":\"/work\",\"timestamp\":\"2026-01-01T00:00:00Z\"}\n\
+not valid json line that must be skipped\n\
+{\"type\":\"config\",\"model\":\"gemini-2.5-pro\",\"effort\":\"high\",\"permission\":\"auto\",\"timestamp\":\"2026-01-01T00:00:00Z\"}\n\
+{\"type\":\"usage\",\"used\":12000,\"size\":200000,\"timestamp\":\"2026-01-01T00:00:01Z\"}\n\
+{\"type\":\"session_switch\",\"agentSessionId\":\"a2\",\"timestamp\":\"2026-01-01T00:00:02Z\"}\n\
+{\"type\":\"config\",\"model\":\"claude-sonnet-4-6\",\"effort\":\"medium\",\"permission\":\"plan\",\"timestamp\":\"2026-01-01T00:00:02Z\"}\n";
+        tokio::fs::write(&path, content).await.expect("write");
+
+        let header = read_latest_header(&path).await.expect("header");
+        assert_eq!(header.agent_session_id.as_deref(), Some("a2"));
+        assert_eq!(header.cwd.as_deref(), Some("/work"));
+
+        let choice = read_cli_choice(&path).await.expect("cli choice");
+        assert_eq!(choice.model.0.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(choice.effort.0.as_deref(), Some("medium"));
+        assert_eq!(choice.permission.0.as_deref(), Some("plan"));
+
+        let ctx = read_acp_context(&path).await.expect("context usage");
+        assert_eq!(ctx.tokens, 12000);
+        assert_eq!(ctx.window, Some(200000));
+    }
 }
