@@ -93,7 +93,7 @@ pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Pat
         fallback_env: Some(fallback),
         not_found_error: Some("the `agy` CLI is not on PATH; install Antigravity CLI 1.5.26+ first"),
         install_hint: None,
-        guard: FsGuard::of(paths, workdir),
+        guard: FsGuard::of(paths),
     })
     .await
 }

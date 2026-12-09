@@ -381,7 +381,7 @@ jobs:
             client::tests::an_open_file_says_where_it_really_is \
             client::tests::a_fifo_is_refused_without_waiting_for_its_other_end \
             client::tests::a_swap_between_judging_and_opening_is_caught_once_open \
-            client::tests::the_databases_stay_out_of_reach_even_from_a_state_directory_itself \
+            client::tests::only_the_uploads_are_reached_even_from_a_state_directory_itself \
             2>&1 | tee "$RUNNER_TEMP/fs-guard.log"
           grep -q "a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos ... ok" "$RUNNER_TEMP/fs-guard.log"
 

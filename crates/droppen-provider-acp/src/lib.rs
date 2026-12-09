@@ -488,7 +488,7 @@ async fn launch(agent: &AcpAgent, workdir: &Path, paths: &Paths) -> Result<Start
         fallback_env: Some(agent.environment(acp_base_env(&paths.home))),
         not_found_error: None,
         install_hint: Some(INSTALL_HINT),
-        guard: FsGuard::of(paths, workdir),
+        guard: FsGuard::of(paths),
     })
     .await
 }
@@ -2431,6 +2431,9 @@ mod tests {
         let opened: Vec<&serde_json::Value> = calls.iter().filter(|call| call["method"] == "session/new").collect();
         assert_eq!(opened.len(), 2, "{calls:#?}");
         assert_ne!(opened[0]["pid"], opened[1]["pid"], "the second in a new process");
+        // r3 L-d (S14): the first process was ended before the second was
+        // asked to open the session, not merely given up on.
+        assert_eq!(opened[1]["othersAlive"], serde_json::json!([]), "{calls:#?}");
         assert_eq!(opened[0]["params"]["mcpServers"].as_array().map(Vec::len), Some(1));
         assert_eq!(opened[1]["params"]["mcpServers"].as_array().map(Vec::len), Some(0));
         let (_, file) = acp_store(&paths).locate_agent(&id).await.expect("transcript");

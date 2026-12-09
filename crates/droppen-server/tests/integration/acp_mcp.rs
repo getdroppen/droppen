@@ -383,6 +383,43 @@ async fn a_change_leaves_a_running_terminal_alone_until_the_next_turn() {
     server.stop().await;
 }
 
+/// r3 L-c, L-d (S9): a change of the servers ends an idle session's process
+/// at once, as an idle exit does: nothing starts it anew by itself, and the
+/// next message starts the agent again with the servers.
+#[tokio::test]
+async fn a_change_ends_an_idle_process_at_once() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let upstream = upstream(seen).await;
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let work = workdir(home.path(), "work");
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, "fake", &program, "").await;
+    let id = start(&server, "fake", &work, "hello").await;
+    wait_for(&server, &id, "the turn", finished).await;
+    assert_eq!(opened_with(&work).len(), 1);
+
+    add_server(&server, "example-memory", upstream, "/mcp").await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for(&server, &id, "the process to end", |detail| detail["summary"]["resident"].is_null()),
+    )
+    .await
+    .expect("ended at once, not when idle long enough");
+    assert_eq!(opened_with(&work).len(), 1, "not started anew by itself");
+
+    send(&server, &id, "hello again").await;
+    wait_for(&server, &id, "the next turn", |detail| {
+        finished(detail) && texts(detail).iter().filter(|(_, text)| text == "Hello from the agent").count() == 2
+    })
+    .await;
+    assert_eq!(
+        opened_with(&work).last().expect("reloaded"),
+        &("session/load".to_string(), vec!["droppen-agents".to_string(), "example-memory".to_string()])
+    );
+    server.stop().await;
+}
+
 /// Archiving a session ends its proxy tokens twice over: its process ends,
 /// and with it the nonce its tokens carry (r1 M3); and the session is
 /// revoked, which refuses even a token whose process is still held, here by
