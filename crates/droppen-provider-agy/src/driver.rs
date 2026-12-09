@@ -8,15 +8,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use agent_client_protocol_schema::v1::{
-    ContentBlock as WireContentBlock, RequestPermissionOutcome, SelectedPermissionOutcome, TextContent,
-};
+use agent_client_protocol_schema::v1::{RequestPermissionOutcome, SelectedPermissionOutcome};
 use droppen_accounts::rest::{self, Observation};
 use droppen_accounts::rotation::{self, AheadGuards, AheadPlan, Decision, Plan};
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
 use droppen_acp::protocol::{category, option_for, ConfigOption, PermissionOptionKindWire, SessionModes};
+use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript};
 use droppen_acp::transcript::{recent_handoff_context, Record, Translator};
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::Nullable;
@@ -29,80 +28,16 @@ use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, Rotatio
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState};
 use droppen_sessions::{Injection, InjectionRunState, Source, TurboLive};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::limits::classify_agy_error;
 use crate::login::agy_model_family;
 use crate::{launch_agy, AgyLaunchSpec};
 
-const STDERR_TAIL: usize = 4 * 1024;
 const CONFIG_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(60) };
 const TURBO_FLAG: &str = "--dangerously-skip-permissions";
 const TURBO_MODE: &str = "auto";
 const HANDOFF_CONTEXT_CHARS: usize = 6_000;
-
-/// Rolling tail of stderr from the `agy acp` child process.
-#[derive(Clone)]
-pub(crate) struct StderrTail(Arc<Mutex<Vec<u8>>>);
-
-impl StderrTail {
-    pub(crate) fn follow(mut stderr: tokio::process::ChildStderr) -> Self {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let writer = buf.clone();
-        tokio::spawn(async move {
-            let mut chunk = [0u8; 1024];
-            while let Ok(n) = stderr.read(&mut chunk).await {
-                if n == 0 {
-                    break;
-                }
-                if let Ok(mut guard) = writer.lock() {
-                    guard.extend_from_slice(&chunk[..n]);
-                    if guard.len() > STDERR_TAIL {
-                        let drop_n = guard.len() - STDERR_TAIL;
-                        guard.drain(..drop_n);
-                    }
-                }
-            }
-        });
-        Self(buf)
-    }
-
-    pub(crate) fn text(&self) -> String {
-        self.0
-            .lock()
-            .map(|guard| String::from_utf8_lossy(&guard).trim().to_string())
-            .unwrap_or_default()
-    }
-}
-
-/// Owned child process handle that terminates its process group on drop.
-pub(crate) struct Process {
-    child: Child,
-}
-
-impl Process {
-    pub(crate) fn new(child: Child) -> Self {
-        Self { child }
-    }
-
-    pub(crate) fn kill(&mut self) {
-        if let Some(pid) = self.child.id() {
-            // SAFETY: pid belongs to a child spawned in its own process group.
-            unsafe {
-                let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-            }
-        }
-        let _ = self.child.start_kill();
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
 
 /// One queued user message or internal rotation continuation.
 #[derive(Clone, Debug)]
@@ -356,7 +291,7 @@ pub(crate) struct Driver {
     pub(crate) session_id: String,
     pub(crate) agent_session_id: String,
     pub(crate) workdir: PathBuf,
-    pub(crate) transcript: PathBuf,
+    pub(crate) transcript: Transcript,
     pub(crate) host: Arc<RunHost>,
     pub(crate) runs: std::sync::Weak<crate::AgyRuns>,
     pub(crate) state: Arc<Mutex<State>>,
@@ -383,7 +318,7 @@ impl Driver {
         session_id: String,
         agent_session_id: String,
         workdir: PathBuf,
-        transcript: PathBuf,
+        transcript: Transcript,
         host: Arc<RunHost>,
         runs: std::sync::Weak<crate::AgyRuns>,
         state: Arc<Mutex<State>>,
@@ -424,11 +359,18 @@ impl Driver {
     }
 
     pub(crate) async fn run(mut self) {
-        let idle_grace = droppen_provider::idle_exit::DEFAULT_IDLE_EXIT;
-        let mut tick = tokio::time::interval(Duration::from_secs(5));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let env_override = droppen_provider::idle_exit::env_override();
+        let mut policy_rx = droppen_provider::idle_exit::subscribe();
+        let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
+        hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
+            let idle_grace = droppen_provider::idle_exit::effective_grace(
+                &self.host.paths,
+                env_override,
+                Source::Agy,
+                &self.session_id,
+            );
             tokio::select! {
                 cmd = self.cmds.recv() => {
                     match cmd {
@@ -471,17 +413,23 @@ impl Driver {
                         }
                     }
                 }
-                _ = tick.tick() => {
+                Ok(()) = policy_rx.changed() => {
+                    // Re-evaluate `idle_grace` on the next loop iteration.
+                }
+                _ = hold_tick.tick() => {
                     if self.hold.is_some() {
                         self.try_release_hold().await;
                     }
-                    if self.in_flight.is_none()
-                        && self.queue_is_empty()
-                        && self.hold.is_none()
-                        && !self.client.has_running_terminals()
-                        && self.idle_since.elapsed() >= idle_grace
-                    {
-                        break;
+                    if let Some(grace) = idle_grace {
+                        if self.in_flight.is_none()
+                            && self.queue_is_empty()
+                            && self.hold.is_none()
+                            && self.pending_permissions.is_empty()
+                            && !self.client.has_running_terminals()
+                            && self.idle_since.elapsed() >= grace
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -490,7 +438,7 @@ impl Driver {
         self.cancel_all_permissions().await;
         self.client.kill_all();
         self.conn.close().await;
-        self.process.kill();
+        self.process.kill().await;
         (self.on_exit)();
     }
 
@@ -651,15 +599,15 @@ impl Driver {
             .await;
         }
 
-        // Build ACP prompt content blocks.
-        let prompt_text = if next.images.is_empty() && next.files.is_empty() {
-            next.text.clone()
-        } else {
-            let attached: Vec<&String> = next.images.iter().chain(&next.files).collect();
-            let list = attached.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
-            format!("{}\n\n[{} attached file(s):]\n{list}", next.text, attached.len())
+        // Build ACP prompt content blocks matching the agent's advertised capabilities.
+        let caps = self.conn.prompt_capabilities();
+        let content = match build_prompt_blocks(&self.host.paths, &next.text, &next.images, &next.files, &caps).await {
+            Ok(content) => content,
+            Err(reason) => {
+                self.finish_failed(&next, &reason).await;
+                return;
+            }
         };
-        let content = vec![WireContentBlock::Text(TextContent::new(prompt_text))];
 
         let started_at = iso8601(SystemTime::now());
         {
@@ -1005,7 +953,7 @@ impl Driver {
         // new account finishes the interrupted turn seamlessly.
         if trigger == RotationTrigger::Limit {
             let mut prompt = rotation::continuation_prompt(&from.label, &to.label, &reason, until_text.as_deref(), &[]);
-            if let Some(recap) = recent_handoff_context(&self.transcript, HANDOFF_CONTEXT_CHARS).await {
+            if let Some(recap) = recent_handoff_context(self.transcript.path(), HANDOFF_CONTEXT_CHARS).await {
                 prompt.push_str("\n\nRecent conversation context before account switch:\n");
                 prompt.push_str(&recap);
             }
@@ -1122,7 +1070,7 @@ impl Driver {
     async fn respawn(&mut self, next_account: Option<String>, next_turbo: bool, new_native_session: bool) -> Result<(), InjectError> {
         self.client.kill_all();
         self.conn.close().await;
-        self.process.kill();
+        self.process.kill().await;
 
         let launch_spec = AgyLaunchSpec::resolve(&self.host, next_account.as_deref(), next_turbo).await?;
         let mut started = launch_agy(&launch_spec, &self.workdir, &self.host.paths.home).await?;
@@ -1361,23 +1309,8 @@ impl Driver {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).permission = next;
     }
 
-    async fn append_records(&self, records: &[Value]) {
-        if records.is_empty() {
-            return;
-        }
-        let mut buf = String::new();
-        for record in records {
-            if let Ok(line) = serde_json::to_string(record) {
-                buf.push_str(&line);
-                buf.push('\n');
-            }
-        }
-        if buf.is_empty() {
-            return;
-        }
-        if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(&self.transcript).await {
-            let _ = file.write_all(buf.as_bytes()).await;
-        }
+    async fn append_records(&mut self, records: &[Value]) {
+        self.transcript.append(records).await;
     }
 
     fn notify_turn(&self, outcome: InjectionRunState, error: Option<String>, interrupted: bool) {

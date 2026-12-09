@@ -450,6 +450,28 @@ impl RunHost {
         to
     }
 
+    /// Resolve which stored account (or `None` for local login) a spawn should
+    /// run under, honoring explicit [`AccountChoice`], falling back to `bound`
+    /// for an existing session, and otherwise to [`Self::start_account`] when
+    /// `options.use_default_account` is set.
+    pub async fn resolve_account(
+        &self,
+        provider: AccountProvider,
+        options: &SendOptions,
+        bound: Option<&str>,
+    ) -> Option<String> {
+        match &options.account {
+            AccountChoice::Local => None,
+            AccountChoice::Account(id) => Some(id.clone()),
+            AccountChoice::Rule(named) => self.rule_account(provider, named, options.model.as_deref()).await,
+            AccountChoice::Unset => match bound {
+                Some(bound) => Some(bound.to_string()),
+                None if options.use_default_account => self.start_account(provider, options.model.as_deref()).await,
+                None => None,
+            },
+        }
+    }
+
     /// A CLI's own words, fit to be stored and shown.
     ///
     /// Both layers, in the order that matters: the exact stored credentials
@@ -1323,8 +1345,11 @@ pub trait ProviderRuns: Send + Sync {
     fn cli_name(&self) -> &'static str;
 
     /// Whether the provider can read its part of `record`. A run it cannot is
-    /// one this version cannot read, and is not adopted.
-    fn readable(&self, record: &runs::RunRecord) -> bool;
+    /// one this version cannot read, and is not adopted. Defaults to `false`
+    /// for providers that do not journal restart-adoptable runs.
+    fn readable(&self, _record: &runs::RunRecord) -> bool {
+        false
+    }
 
     /// Whether `record` holds state of the provider's own that outlives its
     /// process: such a run is re-attached to through its shim while it lives,
@@ -1339,23 +1364,24 @@ pub trait ProviderRuns: Send + Sync {
     fn dead(&self, _record: runs::RunRecord) {}
 
     /// Drive again the process `record` names, whose shim answered: `link` is
-    /// its stdio, and `lease` its session's claim.
-    fn attach(self: Arc<Self>, record: runs::RunRecord, sidecars: shim::Sidecars, link: shim::Link, lease: gate::SessionLease);
+    /// its stdio, and `lease` its session's claim. Providers without a shim
+    /// drop the unexpected record with a warning.
+    fn attach(self: Arc<Self>, record: runs::RunRecord, _sidecars: shim::Sidecars, _link: shim::Link, _lease: gate::SessionLease) {
+        tracing::warn!(source = ?self.source(), session = %record.session_id, "unexpected shim run for non-shim provider; ignoring");
+    }
 
     /// Whether the session's transcript ends mid-turn, for a run whose process
-    /// went with the last server.
-    ///
-    /// Each CLI already has a "is this session in the middle of something"
-    /// reading, derived from the tail of its transcript, and it is exactly the
-    /// question here: a turn that ended with the assistant's answer is a turn
-    /// that completed, whereas one ending on the user's message or a tool call
-    /// never got its reply. Reusing it keeps one definition of mid-turn in the
-    /// codebase rather than two that can drift.
-    fn was_cut_short<'a>(&'a self, record: &'a runs::RunRecord) -> BoxFuture<'a, bool>;
+    /// went with the last server. Defaults to `false` for providers that do not
+    /// adopt orphaned runs.
+    fn was_cut_short<'a>(&'a self, _record: &'a runs::RunRecord) -> BoxFuture<'a, bool> {
+        Box::pin(std::future::ready(false))
+    }
 
     /// When session `id`'s transcript was last written, on the clock an
-    /// adopted run's watchdog counts progress by.
-    fn last_write<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<Instant>>;
+    /// adopted run's watchdog counts progress by. Defaults to `None`.
+    fn last_write<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Option<Instant>> {
+        Box::pin(std::future::ready(None))
+    }
 
     /// The sessions whose questions can still be answered in the turn that
     /// asked them: those whose process came back with them.

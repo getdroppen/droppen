@@ -215,6 +215,232 @@ pub fn effective_grace(
     Some(grace)
 }
 
+/// Shared idle-retirement child-guard state machine across Claude Code, Codex,
+/// ACP, and Antigravity drivers.
+///
+/// Tracks the asynchronous guard re-arm flag, deduplicated child-block logging,
+/// pre-first-turn startup child capture (`N3`), child-block ceiling tracking,
+/// and shared retirement semaphore jitter backoff (`L12` + `R3-D`).
+#[derive(Debug, Default)]
+pub struct IdleChildGuard {
+    was_blocked_by_async_guard: bool,
+    last_child_block_pids: Option<Vec<u32>>,
+    child_block_since: Option<Instant>,
+    startup_children: Option<crate::children::StartupChildren>,
+    startup_children_captured: bool,
+    idle_retire_backoff: Option<tokio::time::Instant>,
+}
+
+/// Decision returned by [`IdleChildGuard::evaluate_children`].
+#[derive(Debug)]
+pub enum ChildGuardOutcome {
+    /// No non-MCP children remain and no async guard just cleared: caller may
+    /// proceed to graceful retirement.
+    Clear,
+    /// An async guard cleared between the last probe and now: caller should
+    /// reset `idle_since = Instant::now()` and wait one full grace period.
+    ResetGrace,
+    /// Live non-MCP children (or a process-table read failure) block
+    /// retirement: caller should reset `idle_since = Instant::now()` and keep
+    /// the resident alive. `newly_logged_summary` is `Some` only when this
+    /// exact PID set has not been logged yet.
+    Blocked {
+        /// Human-readable summary of blocking children when newly observed.
+        newly_logged_summary: Option<String>,
+    },
+    /// Pre-first-turn startup children hit `max_hold`: caller should log,
+    /// surface `notice`, and proceed with retirement.
+    CeilingReached {
+        /// Configured ceiling duration.
+        cap: Duration,
+        /// How long the idle resident was held by startup children.
+        blocked_for: Duration,
+        /// Human-readable summary of the startup children.
+        summary: String,
+        /// User-facing notice formatted by [`crate::children::format_child_ceiling_notice`].
+        notice: String,
+    },
+}
+
+impl IdleChildGuard {
+    /// Create a guard for a freshly spawned (`adopted = false`) or adopted
+    /// (`adopted = true`) resident process. Adopted residents bypass startup
+    /// child capture because pre-first-turn state is unknown.
+    pub fn new(adopted: bool) -> Self {
+        Self {
+            startup_children_captured: adopted,
+            ..Self::default()
+        }
+    }
+
+    /// Reset startup-child capture state when respawning a fresh child process.
+    pub fn reset_for_respawn(&mut self) {
+        self.startup_children = None;
+        self.startup_children_captured = false;
+    }
+
+    /// Clear any pending retirement semaphore retry deadline at the start of
+    /// an idle check.
+    pub fn clear_backoff(&mut self) {
+        self.idle_retire_backoff = None;
+    }
+
+    /// Clear transient child-block and backoff state when the driver becomes
+    /// busy again.
+    pub fn on_busy(&mut self) {
+        self.child_block_since = None;
+        self.idle_retire_backoff = None;
+    }
+
+    /// Clear the startup child-block start timestamp (e.g. when entering a
+    /// busy state without touching backoff).
+    pub fn clear_child_block(&mut self) {
+        self.child_block_since = None;
+    }
+
+    /// Clear the async-guard re-arm flag (e.g. after a turn ends cleanly).
+    pub fn clear_async_guard(&mut self) {
+        self.was_blocked_by_async_guard = false;
+    }
+
+    /// Record that a provider-specific async guard (running terminal, active
+    /// background task, or active Codex subagent thread) blocked retirement.
+    pub fn note_async_guard_blocked(&mut self) {
+        self.child_block_since = None;
+        self.was_blocked_by_async_guard = true;
+    }
+
+    /// Whether pre-first-turn startup children still need to be captured for
+    /// the current child process.
+    pub fn needs_startup_capture(&self) -> bool {
+        !self.startup_children_captured
+    }
+
+    /// Store the captured pre-first-turn startup children for the current
+    /// child process.
+    pub fn record_startup_children(&mut self, children: Option<crate::children::StartupChildren>) {
+        self.startup_children_captured = true;
+        self.startup_children = children;
+    }
+
+    /// Compute the next wakeup deadline for an idle driver's `tokio::select!`.
+    ///
+    /// Caps idle sleeps at [`CROSS_PROCESS_CACHE_TTL`] when no `env_override`
+    /// is active so cross-process `config.db` edits take effect within ~30–60 s
+    /// without per-session SQLite polling (`N5` + `R3-E`).
+    pub fn next_deadline(
+        &self,
+        idle_since: Instant,
+        effective_grace: Option<Duration>,
+        env_override: Option<Option<Duration>>,
+    ) -> Option<tokio::time::Instant> {
+        if let Some(backoff) = self.idle_retire_backoff {
+            return Some(backoff);
+        }
+        match effective_grace {
+            Some(after) => {
+                let target = tokio::time::Instant::from_std(idle_since + after);
+                let capped = if env_override.is_none() {
+                    target.min(tokio::time::Instant::now() + CROSS_PROCESS_CACHE_TTL)
+                } else {
+                    target
+                };
+                Some(capped)
+            }
+            None if env_override != Some(None) => Some(tokio::time::Instant::now() + CROSS_PROCESS_CACHE_TTL),
+            None => None,
+        }
+    }
+
+    /// Try to acquire a shared idle-retirement permit (`L12` + `R3-D`). On
+    /// contention, schedules a jittered retry backoff and returns `None`.
+    pub fn try_acquire_retire_permit(
+        &mut self,
+        host: &crate::RunHost,
+        session_id: &str,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        match host.retire_semaphore().clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                self.idle_retire_backoff = Some(tokio::time::Instant::now() + retire_backoff(session_id));
+                None
+            }
+        }
+    }
+
+    /// Evaluate the result of listing live non-MCP descendant processes and
+    /// advance the guard state machine.
+    pub fn evaluate_children(
+        &mut self,
+        result: Result<Vec<crate::children::ChildProcess>, ()>,
+        max_hold: Option<Duration>,
+    ) -> ChildGuardOutcome {
+        match result {
+            Ok(list) if list.is_empty() => {
+                self.last_child_block_pids = None;
+                self.child_block_since = None;
+                if self.was_blocked_by_async_guard {
+                    self.was_blocked_by_async_guard = false;
+                    ChildGuardOutcome::ResetGrace
+                } else {
+                    ChildGuardOutcome::Clear
+                }
+            }
+            Ok(list) => {
+                // N3: only pre-first-turn startup children are eligible for the
+                // fallback ceiling; turn-spawned background commands are never
+                // terminated by idle exit.
+                let all_startup = self
+                    .startup_children
+                    .as_ref()
+                    .is_some_and(|startup| startup.all_are_startup(&list));
+                let ceiling_reached = if all_startup {
+                    let blocked_since = *self.child_block_since.get_or_insert_with(Instant::now);
+                    max_hold.and_then(|cap| (blocked_since.elapsed() >= cap).then_some((cap, blocked_since.elapsed())))
+                } else {
+                    self.child_block_since = None;
+                    None
+                };
+                let summary = list
+                    .iter()
+                    .map(|c| c.safe_label())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if let Some((cap, blocked_for)) = ceiling_reached {
+                    let notice = crate::children::format_child_ceiling_notice(cap, &summary);
+                    self.was_blocked_by_async_guard = false;
+                    self.last_child_block_pids = None;
+                    self.child_block_since = None;
+                    ChildGuardOutcome::CeilingReached {
+                        cap,
+                        blocked_for,
+                        summary,
+                        notice,
+                    }
+                } else {
+                    let pids: Vec<u32> = list.iter().map(|c| c.pid).collect();
+                    let newly_logged_summary = if self.last_child_block_pids.as_deref() != Some(pids.as_slice()) {
+                        self.last_child_block_pids = Some(pids);
+                        Some(summary)
+                    } else {
+                        None
+                    };
+                    self.was_blocked_by_async_guard = true;
+                    ChildGuardOutcome::Blocked { newly_logged_summary }
+                }
+            }
+            Err(()) => {
+                // Fail closed when the process table cannot be read (never overridden by ceiling).
+                self.child_block_since = None;
+                self.was_blocked_by_async_guard = true;
+                ChildGuardOutcome::Blocked {
+                    newly_logged_summary: None,
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

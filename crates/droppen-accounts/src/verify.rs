@@ -271,8 +271,7 @@ mod tests {
             Ok(AccountLaunch {
                 provider: self.provider,
                 env: kind.vars(secret, env),
-                codex_args: Vec::new(),
-                agy_args: Vec::new(),
+                extra_args: Vec::new(),
             })
         }
 
@@ -280,53 +279,6 @@ mod tests {
             let values = secrets.iter().map(|value| value.to_string()).collect();
             self.calls.lock().expect("calls").push((self.provider, values));
             Box::pin(async { Verdict::Valid })
-        }
-
-        fn app_server_call<'a>(
-            &'a self,
-            _program: &'a std::path::Path,
-            _cwd: &'a std::path::Path,
-            _env: &'a droppen_base::process_env::Env,
-            _method: &'a str,
-            _timeout: std::time::Duration,
-        ) -> Option<BoxFuture<'a, Option<serde_json::Value>>> {
-            None
-        }
-
-        fn local_quota<'a>(&'a self, _roots: &'a crate::quota::ProbeRoots) -> Option<BoxFuture<'a, Option<crate::quota::CodexQuota>>> {
-            None
-        }
-
-        fn rotates(&self) -> bool {
-            false
-        }
-
-        fn model_family(&self, _model: Option<&str>) -> Option<&'static str> {
-            None
-        }
-
-        fn reads_per_login(&self) -> bool {
-            false
-        }
-
-        fn probe<'a>(
-            &'a self,
-            _roots: &'a crate::quota::ProbeRoots,
-            _config_dir: Option<&'a std::path::Path>,
-        ) -> Option<BoxFuture<'a, crate::quota::UsageProbe>> {
-            None
-        }
-
-        fn local_plan<'a>(&'a self, _paths: &'a Paths) -> Option<BoxFuture<'a, crate::login::LocalPlan>> {
-            None
-        }
-
-        fn plan_label(&self, _subscription: Option<&str>, _tier: Option<&str>) -> Option<String> {
-            None
-        }
-
-        fn local_state(&self, _refused_at: Option<i64>, _local_reading: &crate::quota::readings::SharedReading) -> crate::local_login::LocalLoginState {
-            crate::local_login::LocalLoginState::Unknown
         }
     }
 

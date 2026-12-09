@@ -9,6 +9,7 @@ pub mod client;
 pub mod conn;
 pub mod options;
 pub mod protocol;
+pub mod runtime;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};

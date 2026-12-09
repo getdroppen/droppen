@@ -27,7 +27,7 @@ use droppen_provider::common::{busy_message, new_uuid, session_workdir, Phase, Q
 use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
 use droppen_sessions::archive::ArchiveError;
 use droppen_provider::{
-    require_provider, runs, shim, AccountChoice, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry,
+    require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry,
     Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt,
     StdioMcpServer, WrittenAt,
 };
@@ -594,14 +594,9 @@ impl CodexRuns {
         droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Codex, id)
     }
 
-    /// Whether `DROPPEN_RESIDENT_IDLE_MS=0` explicitly disabled idle exit process-wide.
-    pub(crate) fn is_idle_disabled_by_env(&self) -> bool {
-        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") == Some(None)
-    }
-
-    /// Whether an explicit `DROPPEN_RESIDENT_IDLE_MS` override is active.
-    pub(crate) fn has_idle_env_override(&self) -> bool {
-        self.idle_exit_override.lock().expect("idle_exit_override poisoned").is_some()
+    /// Process-level `DROPPEN_RESIDENT_IDLE_MS` override, if any.
+    pub(crate) fn idle_env_override(&self) -> Option<Option<Duration>> {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned")
     }
 
     #[cfg(test)]
@@ -756,11 +751,6 @@ impl Provider for Codex {
         self.runs.clone()
     }
 
-    // A thread switches accounts in place: its login is a binding, not a root.
-    fn continue_on_account<'a>(&'a self, _id: &'a str, _new_id: &'a str) -> BoxFuture<'a, Result<std::path::PathBuf, droppen_provider::ContinueError>> {
-        Box::pin(std::future::ready(Err(droppen_provider::ContinueError::Unsupported)))
-    }
-
     fn models(&self) -> &dyn droppen_provider::models::Models {
         &self.models
     }
@@ -889,18 +879,7 @@ impl Codex {
             Some(id) => self.runs.host.accounts.session_account_id(id).await,
             None => None,
         };
-        let chosen = match &options.account {
-            AccountChoice::Local => None,
-            AccountChoice::Account(id) => Some(id.clone()),
-            AccountChoice::Rule(named) => self.runs.host.rule_account(AccountProvider::Codex, named, options.model.as_deref()).await,
-            AccountChoice::Unset => match bound.clone() {
-                Some(bound) => Some(bound),
-                // The configured default, or — with none, and `~/.codex` known to
-                // be signed out — a codex account in the pool, if one is free.
-                None if options.use_default_account => self.runs.host.start_account(AccountProvider::Codex, options.model.as_deref()).await,
-                None => None,
-            },
-        };
+        let chosen = self.runs.host.resolve_account(AccountProvider::Codex, options, bound.as_deref()).await;
         let Some(account_id) = chosen else { return Ok(None) };
         let launch = self.runs.host.accounts.account_env(&account_id).await?;
         require_provider(&launch, AccountProvider::Codex)?;
@@ -1434,7 +1413,7 @@ impl CodexRuns {
         // [`crate::login::CodexBaseUrl::provider_args`].
         let launch = account.as_ref().map(|account| &account.launch);
         let mut args: Vec<String> = vec!["app-server".into()];
-        args.extend(launch.into_iter().flat_map(|launch| launch.codex_args.iter().cloned()));
+        args.extend(launch.into_iter().flat_map(|launch| launch.extra_args.iter().cloned()));
         // Inject `droppen-agents` stdio MCP for ordinary sessions (never
         // instant chats). Credentials live in a `0600` private file named by
         // `DROPPEN_AGENTS_CONFIG` so the capability token never appears in
@@ -1528,7 +1507,7 @@ impl CodexRuns {
                 // the flag is what a `codex exec` probe proves works, and naming it
                 // on the thread as well costs nothing if the flag already took.
                 model_provider: launch
-                    .is_some_and(|launch| !launch.codex_args.is_empty())
+                    .is_some_and(|launch| !launch.extra_args.is_empty())
                     .then_some(crate::login::CODEX_PROVIDER_ID),
                 base_instructions: options.chat.then_some(CHAT_SYSTEM_PROMPT),
             };
@@ -1698,12 +1677,7 @@ impl CodexRuns {
             retiring: false,
             retire_wait: RETIRE_EXIT_WAIT,
             idle_since: None,
-            was_blocked_by_async_guard: false,
-            last_child_block_pids: None,
-            child_block_since: None,
-            startup_children: None,
-            startup_children_captured: adopted,
-            idle_retire_backoff: None,
+            idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(adopted),
             last_subagent_warn: None,
         };
         tokio::spawn(driver.run());

@@ -3,21 +3,22 @@
 
 use futures_util::future::BoxFuture;
 
-use droppen_accounts::login::{LocalPlan, Login};
+use droppen_accounts::login::{local_state_from_reading, LocalPlan, Login};
 use droppen_accounts::local_login::LocalLoginState;
 use droppen_accounts::quota::readings::SharedReading;
 use crate::quota::ClaudeUsageProbeExt;
 use droppen_accounts::rotation::FAMILIES;
-use droppen_accounts::quota::{CliTextExt, CodexQuota, ProbeRoots, QuotaProbeError, UsageProbe};
+use droppen_accounts::quota::{CliTextExt, ProbeRoots, UsageProbe};
+#[cfg(test)]
+use droppen_accounts::quota::QuotaProbeError;
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider};
 use droppen_base::env_block::EnvVar;
 use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT, PROBE_TIMEOUT};
 use crate::claude_roots::ClaudeRoots;
-use droppen_base::process_env::{apply_env, claude_env, clean_env_bare, resolve_on_path, Env};
+use droppen_base::process_env::{apply_env, claude_env, clean_env_bare, resolve_on_path};
 use droppen_instance::paths::Paths;
 use serde_json::Value;
 use std::path::Path;
-use std::time::Duration;
 
 /// What `ANTHROPIC_BASE_URL` is called, for a claude account that names one.
 pub const CLAUDE_BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
@@ -185,8 +186,7 @@ impl Login for ClaudeCodeLogin {
         Ok(AccountLaunch {
             provider: AccountProvider::Claude,
             env: kind.vars(secret, env),
-            codex_args: Vec::new(),
-            agy_args: Vec::new(),
+            extra_args: Vec::new(),
         })
     }
 
@@ -203,19 +203,7 @@ impl Login for ClaudeCodeLogin {
     /// login). Ties go to the refusal, the direction that costs a click rather
     /// than a failed session.
     fn local_state(&self, refused_at: Option<i64>, local_reading: &SharedReading) -> LocalLoginState {
-        let refused_by_probe = match (local_reading.probe_error, local_reading.probe_error_at_ms) {
-            // `probe_failed` only says the reading did not happen.
-            (Some(QuotaProbeError::NotLoggedIn), Some(at)) => Some(at),
-            _ => None,
-        };
-        let refused = refused_at.max(refused_by_probe);
-        let worked = local_reading.newest().map(|window| window.read_at_ms);
-        match (refused, worked) {
-            (Some(refused), Some(worked)) if worked > refused => LocalLoginState::SignedIn,
-            (Some(_), _) => LocalLoginState::SignedOut,
-            (None, Some(_)) => LocalLoginState::SignedIn,
-            (None, None) => LocalLoginState::Unknown,
-        }
+        local_state_from_reading(refused_at, local_reading)
     }
 
     /// `claude -p /usage` against that config root ([`ClaudeUsageProbeExt::claude_usage`]).
@@ -268,24 +256,6 @@ impl Login for ClaudeCodeLogin {
             Some(caps) => format!("{base} {}x", &caps[1]),
             None => base,
         })
-    }
-
-    /// None: claude's quota is read per login, by [`Login::probe`] and by its
-    /// sessions.
-    fn local_quota<'a>(&'a self, _roots: &'a ProbeRoots) -> Option<BoxFuture<'a, Option<CodexQuota>>> {
-        None
-    }
-
-    /// None: claude has no app server; its login is asked on its command line.
-    fn app_server_call<'a>(
-        &'a self,
-        _program: &'a Path,
-        _cwd: &'a Path,
-        _env: &'a Env,
-        _method: &'a str,
-        _timeout: Duration,
-    ) -> Option<BoxFuture<'a, Option<Value>>> {
-        None
     }
 
     /// A claude session moves, on a limit and off a resting default.
@@ -466,8 +436,7 @@ mod tests {
                 ("ANTHROPIC_AUTH_TOKEN".to_string(), "hunter2-gateway-issued-value".to_string()),
                 (CLAUDE_BASE_URL_ENV.to_string(), base_url.to_string()),
             ],
-            codex_args: Vec::new(),
-            agy_args: Vec::new(),
+            extra_args: Vec::new(),
         }
     }
 
@@ -511,8 +480,7 @@ mod tests {
         let oauth = AccountLaunch {
             provider: AccountProvider::Claude,
             env: vec![("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "sk-ant-oat01-whatever".to_string())],
-            codex_args: Vec::new(),
-            agy_args: Vec::new(),
+            extra_args: Vec::new(),
         };
         assert!(!oauth.base_url_has_v1());
         let verdict = Verdict::Invalid("the token was refused".to_string());

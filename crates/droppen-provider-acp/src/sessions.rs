@@ -66,7 +66,6 @@ pub use droppen_acp::transcript::{
 use droppen_acp::transcript::cli_choice_through;
 #[cfg(test)]
 use droppen_base::time::iso8601;
-use droppen_base::time::mtime_ms;
 use droppen_instance::paths::Paths;
 use droppen_sessions::util::TranscriptItem;
 #[cfg(test)]
@@ -263,31 +262,13 @@ pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) 
     let mut purged = Purged::default();
     let transcripts = AcpTranscripts::of(paths);
     for agent in transcripts.agent_dirs().await {
-        let Ok(mut entries) = tokio::fs::read_dir(transcripts.dir().join(&agent).join("archived")).await else {
-            continue;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else {
-                continue;
-            };
-            let Ok(metadata) = entry.metadata().await else { continue };
-            if !metadata.is_file() || mtime_ms(&metadata) as i64 > cutoff_ms || skip(&id) {
-                continue;
-            }
-            match tokio::fs::remove_file(&path).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    tracing::warn!(session = %id, %error, "cannot delete an archived ACP transcript");
-                    continue;
-                }
-            }
-            purged.add(&id, metadata.len());
-        }
+        droppen_acp::transcript::purge_archived_dir(
+            &transcripts.dir().join(&agent).join("archived"),
+            cutoff_ms,
+            skip,
+            &mut purged,
+        )
+        .await;
     }
     purged
 }

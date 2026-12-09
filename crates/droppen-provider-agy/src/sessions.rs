@@ -9,9 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use droppen_acp::transcript::{
-    parse_transcript, read_acp_context, read_cli_choice, spoken_texts, summary_of_file, valid_id,
+    parse_transcript, purge_archived_dir, read_acp_context, read_cli_choice, spoken_texts, summary_of_file, valid_id,
 };
-use droppen_base::time::mtime_ms;
 use droppen_instance::paths::Paths;
 use droppen_sessions::{
     DiskPresence, Purged, SessionStatus, SessionSummary, Source, Transcripts,
@@ -94,32 +93,7 @@ impl AgyTranscripts {
 /// session with work in flight.
 pub async fn purge_archived(paths: &Paths, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync)) -> Purged {
     let mut purged = Purged::default();
-    let dir = AgyTranscripts::of(paths).dir().join("archived");
-    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
-        return purged;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
-            continue;
-        };
-        let Ok(metadata) = entry.metadata().await else { continue };
-        if !metadata.is_file() || mtime_ms(&metadata) as i64 > cutoff_ms || skip(&id) {
-            continue;
-        }
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(session = %id, %error, "cannot delete archived AGY transcript");
-                continue;
-            }
-        }
-        purged.add(&id, metadata.len());
-    }
+    purge_archived_dir(&AgyTranscripts::of(paths).dir().join("archived"), cutoff_ms, skip, &mut purged).await;
     purged
 }
 

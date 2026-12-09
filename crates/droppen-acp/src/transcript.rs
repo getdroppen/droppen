@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use droppen_base::time::iso8601;
+use droppen_base::time::{iso8601, mtime_ms};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::identity::ServerId;
 use droppen_instance::paths::Paths;
@@ -14,7 +14,7 @@ use droppen_sessions::util::{
     first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role,
     ToolDisplay, TranscriptItem, TurboChange,
 };
-use droppen_sessions::{SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -992,4 +992,40 @@ pub async fn recent_handoff_context(file_path: &Path, max_chars: usize) -> Optio
         joined = format!("…{}", &joined[cut..]);
     }
     Some(joined)
+}
+
+/// Delete archived `.jsonl` transcripts inside `dir` whose file mtime is at or
+/// before `cutoff_ms`, skipping any session id for which `skip(id)` is true,
+/// and accumulating removed files into `purged`.
+pub async fn purge_archived_dir(
+    dir: &Path,
+    cutoff_ms: i64,
+    skip: &(dyn Fn(&str) -> bool + Sync),
+    purged: &mut Purged,
+) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        let Ok(metadata) = entry.metadata().await else { continue };
+        if !metadata.is_file() || mtime_ms(&metadata) as i64 > cutoff_ms || skip(&id) {
+            continue;
+        }
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(session = %id, %error, "cannot delete archived ACP transcript");
+                continue;
+            }
+        }
+        purged.add(&id, metadata.len());
+    }
 }

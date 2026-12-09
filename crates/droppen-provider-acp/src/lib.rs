@@ -74,8 +74,9 @@ use droppen_http::error::ApiError;
 use droppen_base::process_env::{clean_env_bare, resolve_on_path};
 use client::Client;
 use conn::Conn;
+use droppen_acp::runtime::{Process, StderrTail, Transcript};
 pub(crate) use driver::Handle;
-use driver::{Cmd, Delivery, Driver, Message, Process, State, StderrTail};
+use driver::{Cmd, Delivery, Driver, Message, State};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -629,7 +630,7 @@ impl Drop for Starting<'_> {
 struct Open {
     agent_session: String,
     started: Started,
-    transcript: driver::Transcript,
+    transcript: Transcript,
     options: Vec<ConfigOption>,
     /// Its `models.availableModels`, for each model's own effort ladder.
     available_models: Vec<String>,
@@ -757,14 +758,9 @@ impl AcpRuns {
         droppen_provider::idle_exit::effective_grace(&self.host.paths, env_override, Source::Acp, id)
     }
 
-    /// Whether `DROPPEN_RESIDENT_IDLE_MS=0` explicitly disabled idle exit process-wide.
-    pub(crate) fn is_idle_disabled_by_env(&self) -> bool {
-        *self.idle_exit_override.lock().expect("idle_exit_override poisoned") == Some(None)
-    }
-
-    /// Whether an explicit `DROPPEN_RESIDENT_IDLE_MS` override is active.
-    pub(crate) fn has_idle_env_override(&self) -> bool {
-        self.idle_exit_override.lock().expect("idle_exit_override poisoned").is_some()
+    /// Process-level `DROPPEN_RESIDENT_IDLE_MS` override, if any.
+    pub(crate) fn idle_env_override(&self) -> Option<Option<Duration>> {
+        *self.idle_exit_override.lock().expect("idle_exit_override poisoned")
     }
 
     /// Effective startup child-block fallback ceiling (N3).
@@ -817,15 +813,6 @@ impl ProviderRuns for AcpRuns {
         true
     }
 
-    // No ACP run names a shim: an agent is not started behind one.
-    fn attach(self: Arc<Self>, record: droppen_provider::runs::RunRecord, _sidecars: droppen_provider::shim::Sidecars, _link: droppen_provider::shim::Link, _lease: droppen_provider::gate::SessionLease) {
-        tracing::warn!(session = %record.session_id, "an ACP run names a shim; it is let go");
-    }
-
-    fn was_cut_short<'a>(&'a self, _record: &'a droppen_provider::runs::RunRecord) -> BoxFuture<'a, bool> {
-        Box::pin(std::future::ready(false))
-    }
-
     fn last_write<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<std::time::Instant>> {
         Box::pin(async move { AcpTranscripts::of(&self.host.paths).locate(id).await?.1.written_at().await })
     }
@@ -866,11 +853,6 @@ impl Provider for Acp {
 
     fn runs(&self) -> Arc<dyn ProviderRuns> {
         self.runs.clone()
-    }
-
-    // An agent runs on its own configuration and takes no account.
-    fn continue_on_account<'a>(&'a self, _id: &'a str, _new_id: &'a str) -> BoxFuture<'a, Result<std::path::PathBuf, droppen_provider::ContinueError>> {
-        Box::pin(std::future::ready(Err(droppen_provider::ContinueError::Unsupported)))
     }
 
     fn models(&self) -> &dyn droppen_provider::models::Models {
@@ -1794,7 +1776,7 @@ impl AcpRuns {
         } else {
             String::new()
         };
-        let Ok(mut transcript) = driver::Transcript::open(file).await else {
+        let Ok(mut transcript) = Transcript::open(file).await else {
             return false;
         };
         let mut records = Vec::new();
@@ -1875,7 +1857,7 @@ impl AcpRuns {
             .as_ref()
             .and_then(|choice| choice.permission.0.as_deref())
             == Some(turbo::ID);
-        let mut transcript = driver::Transcript::open(&file)
+        let mut transcript = Transcript::open(&file)
             .await
             .map_err(|error| InjectError::Internal(error.to_string()))?;
         if fresh {
@@ -2019,12 +2001,7 @@ impl AcpRuns {
             recorded_choice: None,
             workdir,
             word: starting.handle.turbo_word(),
-            was_blocked_by_async_guard: false,
-            last_child_block_pids: None,
-            child_block_since: None,
-            startup_children: None,
-            startup_children_captured: false,
-            idle_retire_backoff: None,
+            idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
         };
         if turbo_failed {
             driver.turbo_unavailable();

@@ -13,24 +13,10 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { domTree, installLiveDom, propsOf, until } from "./live-dom.js";
+import { propsOf, until } from "./live-dom.js";
+import { bootLiveTest, flush, noopSocket } from "./live-harness.js";
 
-const container = installLiveDom();
-(globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalOrigin.1")] = new URL("http://device.test");
-const flush = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
-// DialogContent portals into document.body, so query across the whole body.
-const { all, first } = domTree(container.ownerDocument.body);
-
-const i18next = (await import("i18next")).default;
-const { initReactI18next } = await import("react-i18next");
-await i18next.use(initReactI18next).init({ lng: "en", resources: {}, keySeparator: false, nsSeparator: false, interpolation: { escapeValue: false } });
-const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const router = await import("@tanstack/react-router");
-const { MachineProvider } = await import("../src/lib/machines/context.js");
-const { LOCAL } = await import("../src/lib/machines/key.js");
-const registry = await import("../src/lib/machines/registry.js");
-const { constantStore } = await import("../src/lib/machines/store.js");
+const { container, all, first, i18next, openLocalMachine, mountTree } = await bootLiveTest({ queryBody: true });
 const { AccountsSection } = await import("../src/features/settings/accounts-section.js");
 const accounts = await import("../src/features/accounts/use-accounts.js");
 const { zhCN } = await import("../src/i18n/zh-CN.js");
@@ -151,38 +137,13 @@ function device(sent: Sent[], ignores = false, gate?: Promise<void>): Transport 
       return answer === undefined ? Response.json({ error: "not here" }, { status: 404 }) : Response.json(answer);
     },
     socketUrl: async (path) => path,
-    openSocket: () => ({ readyState: 0, binaryType: "blob", send() {}, close() {}, onopen: null, onmessage: null, onclose: null }),
+    openSocket: noopSocket,
   };
 }
 
 async function mount(_provider: "claude" | "codex", sent: Sent[], ignores = false, gate?: Promise<void>) {
-  registry.setShell("local", LOCAL);
-  registry.openMachine(LOCAL, device(sent, ignores, gate), {
-    info: constantStore({ key: LOCAL, name: "studio", state: "online" as const, since: 0, canManage: true, live: "live" as const }),
-    ensureLive: () => undefined,
-    hold: () => () => undefined,
-    dispose: () => undefined,
-  });
-  const errors: unknown[] = [];
-  const root = createRoot(container as never, {
-    onUncaughtError: (error) => void errors.push(error),
-    onCaughtError: (error) => void errors.push(error),
-  });
-  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const routes = router.createRouter({
-    routeTree: router.createRootRoute({ component: () => <AccountsSection /> }),
-    history: router.createMemoryHistory({ initialEntries: ["/settings"] }),
-  });
-  await routes.load();
-  root.render(
-    <QueryClientProvider client={queries}>
-      <MachineProvider machine={LOCAL}>
-        <router.RouterProvider router={routes} />
-      </MachineProvider>
-    </QueryClientProvider>,
-  );
-  await flush();
-  return { root, errors };
+  openLocalMachine(device(sent, ignores, gate));
+  return mountTree(<AccountsSection />, { initialEntries: ["/settings"] });
 }
 
 const row = (id: string) => first((n) => n.getAttribute("data-account-row") === id);

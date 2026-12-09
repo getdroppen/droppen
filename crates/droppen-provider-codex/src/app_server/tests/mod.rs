@@ -202,12 +202,7 @@ impl Harness {
             // process, so the live branch would otherwise wait out the lot.
             retire_wait: Duration::from_millis(100),
             idle_since: None,
-            was_blocked_by_async_guard: false,
-            last_child_block_pids: None,
-            child_block_since: None,
-            startup_children: None,
-            startup_children_captured: false,
-            idle_retire_backoff: None,
+            idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
             last_subagent_warn: None,
         };
         Self {

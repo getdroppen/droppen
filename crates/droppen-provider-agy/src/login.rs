@@ -1,19 +1,16 @@
 //! Antigravity (`agy`)'s [`Login`] implementation for [`droppen_accounts`].
 
 use std::path::Path;
-use std::time::Duration;
 
 use droppen_accounts::local_login::LocalLoginState;
-use droppen_accounts::login::{LocalPlan, Login};
+use droppen_accounts::login::{local_state_from_reading, Login};
 use droppen_accounts::quota::readings::SharedReading;
-use droppen_accounts::quota::{CodexQuota, ProbeRoots, QuotaProbeError, UsageProbe};
+use droppen_accounts::quota::{ProbeRoots, UsageProbe};
 use droppen_accounts::store::{agy_gemini_dir_in, AccountError, AccountKind, AccountLaunch, AccountProvider};
 use droppen_accounts::verify::Verdict;
 use droppen_base::env_block::EnvVar;
-use droppen_base::process_env::Env;
 use droppen_instance::paths::Paths;
 use futures_util::future::BoxFuture;
-use serde_json::Value;
 
 use crate::quota::{probe_agy_usage, AGY_FILE_TOKEN_ENV};
 
@@ -42,14 +39,12 @@ impl Login for AgyLogin {
             AccountKind::NativeLogin => Ok(AccountLaunch {
                 provider: AccountProvider::Agy,
                 env: vec![(AGY_FILE_TOKEN_ENV.to_string(), "1".to_string())],
-                codex_args: Vec::new(),
-                agy_args: Vec::new(),
+                extra_args: Vec::new(),
             }),
             AccountKind::Env => Ok(AccountLaunch {
                 provider: AccountProvider::Agy,
                 env: kind.vars(secret, env),
-                codex_args: Vec::new(),
-                agy_args: vec!["--disable-telemetry".to_string()],
+                extra_args: vec!["--disable-telemetry".to_string()],
             }),
             AccountKind::OauthToken => Err(AccountError::Invalid(
                 "an Antigravity account uses native login or an environment block, not a Claude OAuth token".to_string(),
@@ -71,8 +66,7 @@ impl Login for AgyLogin {
                 Ok(AccountLaunch {
                     provider: AccountProvider::Agy,
                     env: vec![(AGY_FILE_TOKEN_ENV.to_string(), "1".to_string())],
-                    codex_args: Vec::new(),
-                    agy_args: vec![
+                    extra_args: vec![
                         "--gemini-dir".to_string(),
                         gemini_dir.to_string_lossy().into_owned(),
                         "--disable-telemetry".to_string(),
@@ -96,47 +90,11 @@ impl Login for AgyLogin {
     }
 
     fn local_state(&self, refused_at: Option<i64>, local_reading: &SharedReading) -> LocalLoginState {
-        let reading_at = local_reading.newest().map(|w| w.read_at_ms);
-        let probe_signed_out_at = (local_reading.probe_error == Some(QuotaProbeError::NotLoggedIn))
-            .then_some(local_reading.probe_error_at_ms.or(local_reading.probed_at_ms))
-            .flatten();
-        let signed_out_at = match (refused_at, probe_signed_out_at) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        match (reading_at, signed_out_at) {
-            (Some(read), Some(out)) if read > out => LocalLoginState::SignedIn,
-            (_, Some(_)) => LocalLoginState::SignedOut,
-            (Some(_), None) => LocalLoginState::SignedIn,
-            (None, None) => LocalLoginState::Unknown,
-        }
+        local_state_from_reading(refused_at, local_reading)
     }
 
     fn probe<'a>(&'a self, roots: &'a ProbeRoots, config_dir: Option<&'a Path>) -> Option<BoxFuture<'a, UsageProbe>> {
         Some(Box::pin(probe_agy_usage(roots, config_dir)))
-    }
-
-    fn local_plan<'a>(&'a self, _paths: &'a Paths) -> Option<BoxFuture<'a, LocalPlan>> {
-        None
-    }
-
-    fn plan_label(&self, _subscription: Option<&str>, _tier: Option<&str>) -> Option<String> {
-        None
-    }
-
-    fn local_quota<'a>(&'a self, _roots: &'a ProbeRoots) -> Option<BoxFuture<'a, Option<CodexQuota>>> {
-        None
-    }
-
-    fn app_server_call<'a>(
-        &'a self,
-        _program: &'a Path,
-        _cwd: &'a Path,
-        _env: &'a Env,
-        _method: &'a str,
-        _timeout: Duration,
-    ) -> Option<BoxFuture<'a, Option<Value>>> {
-        None
     }
 
     fn rotates(&self) -> bool {
@@ -175,7 +133,7 @@ mod tests {
             .expect("launch");
         assert_eq!(launch.provider, AccountProvider::Agy);
         assert!(launch.env.iter().any(|(k, v)| k == AGY_FILE_TOKEN_ENV && v == "1"));
-        assert_eq!(launch.agy_args[0], "--gemini-dir");
-        assert!(launch.agy_args[1].ends_with(&format!("accounts/{id}/agy/.gemini")));
+        assert_eq!(launch.extra_args[0], "--gemini-dir");
+        assert!(launch.extra_args[1].ends_with(&format!("accounts/{id}/agy/.gemini")));
     }
 }

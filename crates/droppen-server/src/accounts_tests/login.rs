@@ -52,7 +52,7 @@ fn a_launch_hands_claude_the_block_and_translates_it_for_codex() {
 
     let oauth = ClaudeCodeLogin.spawn_env(AccountKind::OauthToken, "tok", &[]).expect("oauth");
     assert_eq!(pairs(&oauth), vec![("CLAUDE_CODE_OAUTH_TOKEN", "tok")]);
-    assert!(oauth.codex_args.is_empty());
+    assert!(oauth.extra_args.is_empty());
 
     // Claude takes the block exactly as typed — including a setup with no
     // recognisable credential variable in it at all, which is what Bedrock
@@ -67,7 +67,7 @@ fn a_launch_hands_claude_the_block_and_translates_it_for_codex() {
         pairs(&claude),
         vec![("ANTHROPIC_AUTH_TOKEN", "bearer"), ("ANTHROPIC_BASE_URL", "https://gw/v1")]
     );
-    assert!(claude.codex_args.is_empty());
+    assert!(claude.extra_args.is_empty());
     assert!(ClaudeCodeLogin.spawn_env(
         AccountKind::Env,
         "",
@@ -82,7 +82,7 @@ fn a_launch_hands_claude_the_block_and_translates_it_for_codex() {
         vec![("OPENAI_API_KEY", "sk-codex"), ("DROPPEN_CODEX_API_KEY", "sk-codex")]
     );
     assert_eq!(
-        codex.codex_args,
+        codex.extra_args,
         vec![
             "-c".to_string(),
             "model_providers.remote_hand={name=\"remote-hand\",base_url=\"https://api.openai.com/v1\",env_key=\"DROPPEN_CODEX_API_KEY\",wire_api=\"responses\"}".to_string(),
@@ -91,7 +91,7 @@ fn a_launch_hands_claude_the_block_and_translates_it_for_codex() {
         ]
     );
     assert!(
-        !codex.codex_args.iter().any(|arg| arg.contains("sk-codex")),
+        !codex.extra_args.iter().any(|arg| arg.contains("sk-codex")),
         "a command line is world-readable in `ps`"
     );
 
@@ -104,9 +104,9 @@ fn a_launch_hands_claude_the_block_and_translates_it_for_codex() {
     )
     .expect("a block that overrides nothing");
     assert!(
-        blank.codex_args[1].contains(&format!("base_url=\"{CODEX_DEFAULT_BASE_URL}\"")),
+        blank.extra_args[1].contains(&format!("base_url=\"{CODEX_DEFAULT_BASE_URL}\"")),
         "{:?}",
-        blank.codex_args
+        blank.extra_args
     );
 
     // `CODEX_API_KEY` is the fallback, and `OPENAI_BASE_URL` moves the provider.
@@ -121,9 +121,9 @@ fn a_launch_hands_claude_the_block_and_translates_it_for_codex() {
         &("DROPPEN_CODEX_API_KEY".to_string(), "sk-relay".to_string())
     );
     assert!(
-        relay.codex_args[1].contains("base_url=\"https://relay.example.com/v1\""),
+        relay.extra_args[1].contains("base_url=\"https://relay.example.com/v1\""),
         "{:?}",
-        relay.codex_args
+        relay.extra_args
     );
     // `OPENAI_API_KEY` wins when both are present.
     let both = CodexLogin.spawn_env(

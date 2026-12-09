@@ -145,7 +145,7 @@ impl Driver {
                 }
                 self.idle_since = None;
                 self.cancel_boot_retire_waiter();
-                self.was_blocked_by_async_guard = false;
+                self.idle_guard.clear_async_guard();
                 if let Some(hold) = self.take_hold() {
                     self.release_hold(hold, Some(&pending), "a new message was sent");
                 }
@@ -1648,8 +1648,7 @@ impl Driver {
             self.cwd = recipe.workdir.clone();
         }
         self.started_at_wall = Some(SystemTime::now());
-        self.startup_children = None;
-        self.startup_children_captured = false;
+        self.idle_guard.reset_for_respawn();
         self.recipe = Some(recipe.clone());
         self.ready = false;
         // A replacement is a fresh process with nothing behind it: its shim has
