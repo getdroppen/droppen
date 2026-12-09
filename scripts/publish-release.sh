@@ -335,7 +335,7 @@ if [ -z "$DESKTOP_LINUX" ]; then
   done
 fi
 SERVER_ASSETS=()
-for tarball in "$SERVER"/droppen-"$VERSION"-*.tar.gz "$SERVER"/remote-hand-"$VERSION"-*.tar.gz; do
+for tarball in "$SERVER"/droppen-"$VERSION"-*.tar.gz; do
   [ -f "$tarball" ] && SERVER_ASSETS+=("$tarball")
 done
 [ "${#SERVER_ASSETS[@]}" -gt 0 ] || die "$SERVER has no droppen-$VERSION-*.tar.gz: it was staged for another version"
@@ -347,7 +347,7 @@ for name in install.sh INSTALL-macos.txt INSTALL-linux.txt web-manifest.sigstore
 done
 STRAY=$(cd "$SERVER" && ls | grep -v -x -e NOTES.md -e SHA256SUMS -e LICENSE -e THIRD_PARTY_NOTICES -e web-manifest.json \
   -e install.sh -e INSTALL-macos.txt -e INSTALL-linux.txt -e web-manifest.sigstore.json -e "droppen-$VERSION\.sigstore\.json" \
-  -e 'SHA256SUMS-server\.sig' -e "droppen-$VERSION-.*\.tar\.gz" -e "remote-hand-$VERSION-.*\.tar\.gz" || true)
+  -e 'SHA256SUMS-server\.sig' -e "droppen-$VERSION-.*\.tar\.gz" || true)
 [ -z "$STRAY" ] || die "$SERVER holds files release-public.sh does not make: $(echo "$STRAY" | tr '\n' ' ')"
 # SHA256SUMS lists exactly the tarballs, and they match.
 LISTED=$(awk '{ n = $2; sub(/^\*/, "", n); sub(/^\.\//, "", n); print n }' "$SERVER/SHA256SUMS" | LC_ALL=C sort)

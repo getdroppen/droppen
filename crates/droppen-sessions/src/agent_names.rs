@@ -134,20 +134,10 @@ fn join_with_suffix(base: &str, suffix: &str) -> String {
 /// SQLite transaction; subsequent observations for the same session are no-ops
 /// so repeated cold `--resume` peer-name rotations never accumulate aliases.
 pub fn observe(paths: &Paths, source: Source, id: &str, name: &str) {
-    observe_with_seed(paths, source, id, name, None);
-}
-
-/// Like [`observe`], preferring `legacy_seed` (for example a pre-upgrade
-/// `agent-meta.agent_name`) when initializing a session that has no persisted
-/// canonical name yet so its display name does not jump on upgrade.
-pub fn observe_with_seed(paths: &Paths, source: Source, id: &str, name: &str, legacy_seed: Option<&str>) {
-    let seed = legacy_seed.map(str::trim).filter(|s| is_valid_agent_name(s));
-    let candidate = name.trim();
-    let base = match seed {
-        Some(seed) => seed,
-        None if is_valid_agent_name(candidate) => candidate,
-        None => return,
-    };
+    let base = name.trim();
+    if !is_valid_agent_name(base) {
+        return;
+    }
 
     let key = local_key(source, id);
     let cache_key = (paths.instance_db(), key.clone());
@@ -183,31 +173,6 @@ pub fn observe_with_seed(paths: &Paths, source: Source, id: &str, name: &str, le
                 if let Ok(other) = serde_json::from_str::<StoredAgentNames>(&raw) {
                     if let Some(primary) = other.primary() {
                         taken.insert(primary.to_string());
-                    }
-                }
-            }
-        }
-        // For new sessions (no legacy `agent-meta` seed), also reserve
-        // `scope::AGENT_META.agentName` values for pre-upgrade sessions that
-        // have not yet been migrated into `SESSION_AGENT_NAMES` so a new
-        // session cannot steal an unobserved legacy session's name.
-        // When `seed.is_some()` (a legacy session migrating its own meta name),
-        // only already-claimed `SESSION_AGENT_NAMES` rows count as taken so
-        // when two pre-upgrade sessions shared a duplicate meta name the first
-        // one migrated keeps the unsuffixed name instead of both jumping.
-        if seed.is_none() {
-            let mut stmt = tx.prepare("SELECT key, value FROM kv WHERE scope = ?1 AND key != ?2")?;
-            let mut rows = stmt.query((scope::AGENT_META, &key))?;
-            while let Some(row) = rows.next()? {
-                let raw: String = row.get(1)?;
-                if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) {
-                    if let Some(legacy_name) = meta
-                        .get("agentName")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        taken.insert(legacy_name.to_string());
                     }
                 }
             }
@@ -368,65 +333,6 @@ mod tests {
         assert_eq!(first.primary(), Some("droppen-2b"));
         assert_eq!(second.primary(), Some("droppen-2b-a1b2"));
         assert_ne!(first.primary(), second.primary());
-    }
-
-    #[test]
-    fn legacy_meta_seed_prevents_display_name_jump_on_upgrade() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::new(dir.path().to_path_buf());
-
-        observe_with_seed(&paths, Source::Claude, "legacy-1", "droppen-99", Some("droppen-a5"));
-        let stored = get(&paths, Source::Claude, "legacy-1").expect("stored");
-        assert_eq!(stored.primary(), Some("droppen-a5"), "legacy meta name seeds primary");
-    }
-
-    #[test]
-    fn legacy_agent_meta_names_are_reserved_in_taken_set() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::new(dir.path().to_path_buf());
-
-        // Pre-upgrade session has only `scope::AGENT_META` (`agentName`) and
-        // has not yet been observed into `SESSION_AGENT_NAMES`.
-        db(&paths).kv_set(
-            scope::AGENT_META,
-            "claude/legacy-9999",
-            r#"{"createdBy":"claude/boss","reportTo":"claude/boss","createdAt":"2026-01-01T00:00:00Z","agentName":"droppen-2b"}"#,
-        );
-
-        // A brand-new session arriving with derived name `droppen-2b` must NOT
-        // steal the unobserved legacy session's name.
-        observe(&paths, Source::Claude, "abcd1234-new", "droppen-2b");
-        let new_stored = get(&paths, Source::Claude, "abcd1234-new").expect("new stored");
-        assert_eq!(new_stored.primary(), Some("droppen-2b-abcd"));
-
-        // When the legacy session later runs, it keeps its original display name
-        // without jumping.
-        observe_with_seed(&paths, Source::Claude, "legacy-9999", "droppen-ff", Some("droppen-2b"));
-        let legacy_stored = get(&paths, Source::Claude, "legacy-9999").expect("legacy stored");
-        assert_eq!(legacy_stored.primary(), Some("droppen-2b"));
-    }
-
-    #[test]
-    fn duplicate_legacy_meta_names_let_first_session_keep_unsuffixed_name() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let paths = Paths::new(dir.path().to_path_buf());
-
-        // Two pre-upgrade sessions share the same legacy `agent-meta.agentName`.
-        for id in ["aaaa1111", "bbbb2222"] {
-            db(&paths).kv_set(
-                scope::AGENT_META,
-                &format!("claude/{id}"),
-                r#"{"createdBy":"claude/boss","reportTo":"claude/boss","createdAt":"2026-01-01T00:00:00Z","agentName":"repo-5b"}"#,
-            );
-        }
-
-        // First legacy session migrated keeps the original unsuffixed name;
-        // only the second gets disambiguated.
-        observe_with_seed(&paths, Source::Claude, "aaaa1111", "repo-99", Some("repo-5b"));
-        observe_with_seed(&paths, Source::Claude, "bbbb2222", "repo-88", Some("repo-5b"));
-
-        assert_eq!(get(&paths, Source::Claude, "aaaa1111").unwrap().primary(), Some("repo-5b"));
-        assert_eq!(get(&paths, Source::Claude, "bbbb2222").unwrap().primary(), Some("repo-5b-bbbb"));
     }
 
     #[test]

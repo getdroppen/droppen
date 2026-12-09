@@ -24,23 +24,18 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 NEW_NAME=droppen
 # release-public.sh's, so the two say the same.
 GLIBC_MAX=$(sed -n 's/^GLIBC_MAX=//p' "$HERE/release-public.sh")
-OLD_ASSETS_UNTIL=$(sed -n 's/^OLD_ASSETS_UNTIL=//p' "$HERE/release-public.sh")
-[ -n "$GLIBC_MAX" ] && [ -n "$OLD_ASSETS_UNTIL" ] || { echo "release-notes: cannot read GLIBC_MAX and OLD_ASSETS_UNTIL in release-public.sh" >&2; exit 2; }
+[ -n "$GLIBC_MAX" ] || { echo "release-notes: cannot read GLIBC_MAX in release-public.sh" >&2; exit 2; }
 
 ROWS="| \`$NEW_NAME-${VERSION}-macos-aarch64.tar.gz\` | Apple silicon |
 | \`$NEW_NAME-${VERSION}-macos-x86_64.tar.gz\` | Intel Mac |
 | \`$NEW_NAME-${VERSION}-macos-universal.tar.gz\` | either Mac |"
-OLD_ROWS="\`remote-hand-${VERSION}-macos-{aarch64,x86_64,universal}.tar.gz\`"
 PLATFORMS="macOS (Apple silicon and Intel)"
 if [ "$LINUX" = 1 ]; then
   ROWS="$ROWS
 | \`$NEW_NAME-${VERSION}-linux-x86_64.tar.gz\` | Linux x86_64, glibc ${GLIBC_MAX}+ |
 | \`$NEW_NAME-${VERSION}-linux-aarch64.tar.gz\` | Linux aarch64, glibc ${GLIBC_MAX}+ |"
-  OLD_ROWS="$OLD_ROWS and \`remote-hand-${VERSION}-linux-{x86_64,aarch64}.tar.gz\`"
   PLATFORMS="$PLATFORMS and Linux"
 fi
-ROWS="$ROWS
-| $OLD_ROWS | the same server under its old name only, for older copies of the installer (on every release until at least $OLD_ASSETS_UNTIL) |"
 # The installer's signed checksums: publish-release.sh publishes them exactly
 # when the release's install.sh pins a release key (SUMS_KEY).
 # release-public.sh names the install.sh it staged; release.yml's release job

@@ -64,12 +64,9 @@
 #   6. smoke-tests every slice this Mac can run (.github/scripts/smoke-macos.sh)
 #      and both Linux binaries on Debian 10 in Docker (smoke-linux.sh);
 #   7. fuses a universal binary with lipo and packages universal, aarch64 and
-#      x86_64 macOS tarballs, and x86_64 and aarch64 Linux ones, each twice
-#      (docs/local-aggregator.md §7.2):
+#      x86_64 macOS tarballs, and x86_64 and aarch64 Linux ones:
 #        droppen-<version>-<os>-<arch>.tar.gz      `droppen`, `remote-hand-server`
 #                                                  (a hard link: one file, stored once)
-#        remote-hand-<version>-<os>-<arch>.tar.gz  `remote-hand-server`, as before,
-#                                                  for installers that know only it
 #      plus `INSTALL.txt`, `LICENSE` (AGPL-3.0) and `THIRD_PARTY_NOTICES`, listed
 #      by name, with COPYFILE_DISABLE=1 — and `SHA256SUMS` over every tarball,
 #      and LICENSE, THIRD_PARTY_NOTICES, the ref's scripts/install.sh (the
@@ -119,11 +116,7 @@
 # The install script itself (scripts/install.sh, published with every release
 # as its file install.sh: https://github.com/getdroppen/droppen/releases/latest/download/install.sh,
 # which https://droppen.app/install.sh serves once Droppen Hub is built from
-# the release) downloads `SHA256SUMS` and then
-# `droppen-<version>-<macos|linux>-<arch>.tar.gz`, or, when that is missing,
-# `remote-hand-<version>-<macos|linux>-<arch>.tar.gz` — which every older copy
-# of it (and README's by-hand steps) asks for: keep publishing both names until
-# at least OLD_ASSETS_UNTIL below.
+# the release) downloads `SHA256SUMS` and `droppen-<version>-<macos|linux>-<arch>.tar.gz`.
 set -euo pipefail
 
 RELEASE_DIE_NAME='release-public'
@@ -175,10 +168,6 @@ LEGACY_NAME=remote-hand-server
 # The command people type, and the real file in the tarball: installers at or
 # above the upgrade floor take `droppen` from it, and run it.
 NEW_NAME=droppen
-# The old tarball names stay on every release until at least this date (three
-# months after the first release that also had the new ones).
-# shellcheck disable=SC2034 # scripts/release-notes.sh reads it from here
-OLD_ASSETS_UNTIL=2027-01-31
 ABOUT_VERSION=0.9.2
 # Strings no public binary may contain: the private repositories' names (the
 # source as it is today, and the closed Hub's repository after the split).
@@ -444,36 +433,27 @@ fi
 say "package"
 # The INSTALL.txt line that says what the tarball holds.
 CONTENTS_NEW="\`droppen\` and \`remote-hand-server\` in this archive are one file."
-CONTENTS_OLD="\`remote-hand-server\` in this archive is the same program as \`droppen\`."
-# package <binary> <os> <arch> <group> <INSTALL template>: both tarballs of one
-# binary. Members by name, not `.`: the archive holds `droppen`, not
-# `./droppen`. COPYFILE_DISABLE keeps `._*` AppleDouble files out, --no-xattrs
-# the macOS attributes GNU tar warns about on Linux, and the owner is root
-# rather than whoever ran this. The supervisor resolves
-# `<data>/bin/remote-hand-server`, so that name inside both is load-bearing.
+# package <binary> <os> <arch> <group> <INSTALL template>. Members by name, not
+# `.`: the archive holds `droppen`, not `./droppen`. COPYFILE_DISABLE keeps
+# `._*` AppleDouble files out, --no-xattrs the macOS attributes GNU tar warns
+# about on Linux, and the owner is root rather than whoever ran this. The
+# supervisor resolves `<data>/bin/remote-hand-server`, so that hard link inside
+# the archive is load-bearing.
 package() {
-  local bin=$1 os=$2 arch=$3 group=$4 template=$5 new old
+  local bin=$1 os=$2 arch=$3 group=$4 template=$5 new
   new=$WORK/pkg/$NEW_NAME-$os-$arch
-  old=$WORK/pkg/remote-hand-$os-$arch
-  mkdir -p "$new" "$old"
+  mkdir -p "$new"
   cp "$bin" "$new/$NEW_NAME"
   chmod 755 "$new/$NEW_NAME"
   # A hard link: the tarball stores the second name as a link to the first.
   ln "$new/$NEW_NAME" "$new/$LEGACY_NAME"
-  cp "$bin" "$old/$LEGACY_NAME"
-  chmod 755 "$old/$LEGACY_NAME"
   # The templates from this checkout, not from the ref: they point at the
   # public repository, which an older tag's copy predates.
   sed -e "s/@ARCH@/${arch}/" -e "s/@CONTENTS@/${CONTENTS_NEW}/" "$template" > "$new/INSTALL.txt"
-  sed -e "s/@ARCH@/${arch}/" -e "s/@CONTENTS@/${CONTENTS_OLD}/" "$template" > "$old/INSTALL.txt"
-  for dir in "$new" "$old"; do
-    cp "$LICENSE_FILE" "$dir/LICENSE"
-    cp "$NOTICES" "$dir/THIRD_PARTY_NOTICES"
-  done
+  cp "$LICENSE_FILE" "$new/LICENSE"
+  cp "$NOTICES" "$new/THIRD_PARTY_NOTICES"
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname "$group" \
     -czf "$STAGE/$NEW_NAME-${VERSION}-${os}-${arch}.tar.gz" -C "$new" "$NEW_NAME" "$LEGACY_NAME" INSTALL.txt LICENSE THIRD_PARTY_NOTICES
-  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname "$group" \
-    -czf "$STAGE/remote-hand-${VERSION}-${os}-${arch}.tar.gz" -C "$old" "$LEGACY_NAME" INSTALL.txt LICENSE THIRD_PARTY_NOTICES
 }
 for template in INSTALL.txt.in INSTALL-linux.txt.in; do
   grep -q '@CONTENTS@' "$REPO/.github/scripts/$template" || die "$template has no @CONTENTS@ line"
@@ -520,7 +500,6 @@ for tarball in "$STAGE"/*.tar.gz; do
   name=$(basename "$tarball" .tar.gz)
   case "$name" in
     "$NEW_NAME-$VERSION-"*) family=$NEW_NAME; members=("$NEW_NAME" "$LEGACY_NAME") ;;
-    "remote-hand-$VERSION-"*) family=remote-hand; members=("$LEGACY_NAME") ;;
     *) die "an unexpected tarball: $name" ;;
   esac
   platform=${name#"$family-$VERSION-"}
@@ -544,11 +523,6 @@ for i in "${!CHECK_PIDS[@]}"; do
   sed "s|^|${CHECK_NAMES[$i]}: |" "$WORK/check-${CHECK_NAMES[$i]}.log"
 done
 [ "${#CHECK_FAILED[@]}" = 0 ] || die "the checks of ${CHECK_FAILED[*]} failed (above)"
-# Both families of each platform, or neither.
-for tarball in "$STAGE/remote-hand-$VERSION-"*.tar.gz; do
-  name=$(basename "$tarball")
-  [ -f "$STAGE/$NEW_NAME-${name#remote-hand-}" ] || die "$name has no $NEW_NAME-${name#remote-hand-}"
-done
 
 say "smoke tests: the unpacked droppen"
 # The program run by its new name, from the new tarball; the old tarball's is

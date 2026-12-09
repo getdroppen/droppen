@@ -1,8 +1,7 @@
 //! What the app remembers between launches, in `state.json`: the port it last
-//! ran the server on (see [`crate::port`] for why that matters), an old login
-//! account still to be removed, whether *Start at Login*'s default was
-//! applied, and nothing secret. A file that is missing or unreadable is a
-//! first launch, not an error.
+//! ran the server on (see [`crate::port`] for why that matters), whether
+//! *Start at Login*'s default was applied, and nothing secret. A file that is
+//! missing or unreadable is a first launch, not an error.
 
 use std::io;
 use std::path::Path;
@@ -18,12 +17,6 @@ pub struct ShellState {
     /// The loopback port the server last ran on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    /// The account an earlier login of the app used, which the app removes
-    /// once its `droppen-app` login has signed in
-    /// ([`crate::accounts::Cli::retire`]). Written before the new login is
-    /// kept, so a start cut short in between still finishes the job.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaced_login: Option<String>,
     /// What became of *Start at Login*'s default
     /// ([`crate::login_item::default_at_launch`]); absent in an install from
     /// before it.
@@ -113,18 +106,12 @@ mod tests {
         let path = root.path().join("state.json");
         ShellState {
             port: Some(51_234),
-            replaced_login: Some("ada".into()),
             login_default: Some(LoginDefault::Applied),
         }
         .save(&path)
         .expect("save");
         assert!(ShellState::remember_port(&path, 18_721).expect("remember"));
         assert_eq!(ShellState::load(&path).port, Some(18_721));
-        assert_eq!(
-            ShellState::load(&path).replaced_login.as_deref(),
-            Some("ada"),
-            "the rest of the state is kept"
-        );
         assert_eq!(ShellState::load(&path).login_default, Some(LoginDefault::Applied));
         assert!(!ShellState::remember_port(&path, 18_721).expect("again"), "nothing to write");
         // A first launch has no file yet.
@@ -139,7 +126,6 @@ mod tests {
         let path = root.path().join("nested/state.json");
         let state = ShellState {
             port: Some(51_234),
-            replaced_login: Some("ada".into()),
             login_default: Some(LoginDefault::LeftAlone),
         };
         state.save(&path).expect("save");

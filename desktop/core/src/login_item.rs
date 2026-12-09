@@ -94,38 +94,6 @@ pub trait Service {
     fn unregister(&self) -> Result<(), String>;
 }
 
-/// The old launch agent, or a fake.
-pub trait Legacy {
-    /// Whether its file is there, which is what *on* meant in the app.
-    fn present(&self) -> bool;
-    /// Whether the user switched it off in System Settings → Login Items
-    /// (`SMAppService.statusForLegacyURL` says `requiresApproval`): the file
-    /// is there, but it does not run.
-    fn switched_off(&self) -> bool;
-    /// Remove its file; one already gone is no error.
-    fn remove(&self) -> io::Result<()>;
-}
-
-/// The old launch agent's file. Whether it was switched off is macOS's to
-/// say, so the app wraps this in a [`Legacy`] that asks.
-#[derive(Debug, Clone)]
-pub struct LegacyFile(pub PathBuf);
-
-impl LegacyFile {
-    /// Whether the file is there.
-    pub fn present(&self) -> bool {
-        self.0.exists()
-    }
-
-    /// Remove it; one already gone is no error.
-    pub fn remove(&self) -> io::Result<()> {
-        match std::fs::remove_file(&self.0) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
-    }
-}
-
 /// An XDG autostart entry: the file, and what it starts.
 ///
 /// The desktop reads it at login, so it is also a [`Service`]: there while
@@ -244,7 +212,10 @@ impl AutostartFile {
 
     /// Remove it; one already gone is no error.
     pub fn remove(&self) -> io::Result<()> {
-        LegacyFile(self.path.clone()).remove()
+        match std::fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     }
 }
 
@@ -373,86 +344,19 @@ impl Backend {
     }
 }
 
-/// What [`migrate`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Migration {
-    /// There is no old launch agent: nothing to do.
-    Nothing,
-    /// The old one was on: the app is registered (with this status now) and
-    /// the old file removed.
-    Moved(Status),
-    /// The app was already registered — an earlier move stopped before the
-    /// file went: the file removed.
-    Finished(Status),
-    /// The user had switched the old one off in System Settings: it was off,
-    /// so nothing is registered, and the file removed.
-    SwitchedOff,
-    /// macOS would not register the app: the old launch agent stays, so the
-    /// app still opens at login, and the next launch tries again.
-    Kept(String),
-    /// Registered, but the old file could not be removed; the next launch
-    /// tries again (the app opens once either way: it is single-instance).
-    NotRemoved(Status, String),
-}
-
-/// Carry an install that has the old launch agent over to `service`, once.
+/// Turn *Start at Login* on or off; what the platform says afterwards.
 ///
-/// The file is there only while *Start at Login* was on, so its presence is
-/// the choice to keep — unless the user switched the old item off in System
-/// Settings, which is off: remove the file and register nothing. Otherwise
-/// register, then remove the file. Registered and still waiting for approval
-/// counts as moved — the choice is recorded with macOS, and the menu says it
-/// needs approval. If registering fails the file stays, so a failure never
-/// turns *Start at Login* off.
-pub fn migrate(service: &dyn Service, legacy: &dyn Legacy) -> Migration {
-    if !legacy.present() {
-        return Migration::Nothing;
-    }
-    let before = service.status();
-    if !before.registered() && legacy.switched_off() {
-        return match legacy.remove() {
-            Ok(()) => Migration::SwitchedOff,
-            Err(error) => Migration::NotRemoved(before, error.to_string()),
-        };
-    }
-    let (status, moved_now) = if before.registered() {
-        (before, false)
-    } else {
-        let result = service.register();
-        let after = service.status();
-        match result {
-            // Asking for approval comes back as an error with the item
-            // registered: that is a move all the same.
-            _ if after.registered() => (after, true),
-            Ok(()) => return Migration::Kept(format!("registered, but macOS says {after:?}")),
-            Err(error) => return Migration::Kept(error),
-        }
-    };
-    match legacy.remove() {
-        Ok(()) if moved_now => Migration::Moved(status),
-        Ok(()) => Migration::Finished(status),
-        Err(error) => Migration::NotRemoved(status, error.to_string()),
-    }
-}
-
-/// Turn *Start at Login* on or off; what macOS says afterwards.
-///
-/// Off also removes an old launch agent still there, so nothing opens the
-/// app at login once the user said not to. An error is returned only if the
-/// item did not end up as asked: registering into *needs approval* is on (the
-/// menu says what is missing), and unregistering what was not registered is
-/// off.
-pub fn set(service: &dyn Service, legacy: &dyn Legacy, on: bool) -> Result<Status, String> {
+/// An error is returned only if the item did not end up as asked: registering
+/// into *needs approval* is on (the menu says what is missing), and
+/// unregistering what was not registered is off.
+pub fn set(service: &dyn Service, on: bool) -> Result<Status, String> {
     let result = if on { service.register() } else { service.unregister() };
-    let removed = if on { Ok(()) } else { legacy.remove() };
     let status = service.status();
     match result {
-        Ok(()) | Err(_) if status.registered() == on => {}
-        Ok(()) => return Err(format!("macOS says {status:?}")),
-        Err(error) => return Err(error),
+        Ok(()) | Err(_) if status.registered() == on => Ok(status),
+        Ok(()) => Err(format!("macOS says {status:?}")),
+        Err(error) => Err(error),
     }
-    removed.map_err(|error| format!("cannot remove the old login item: {error}"))?;
-    Ok(status)
 }
 
 /// What became of *Start at Login*'s default, kept in `state.json`
@@ -486,14 +390,12 @@ pub enum FirstLaunch {
     TurnOn,
 }
 
-/// The login item as a launch found it, before the launch moved, repointed
-/// or removed anything ([`migrate`] removes an old launch agent the user
-/// switched off, which must still read as the user's own choice).
+/// The login item as a launch found it, before the launch repointed anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Before {
-    /// The old launch agent's file was there.
-    pub legacy_present: bool,
-    /// What it counted as ([`effective`] for `SMAppService`).
+    /// A login-item entry file was already present (e.g. a Linux autostart entry).
+    pub entry_present: bool,
+    /// What the platform reported.
     pub status: Status,
 }
 
@@ -526,7 +428,7 @@ pub fn first_launch(found: Option<&ShellState>, ran_before: impl FnOnce() -> boo
         None if ran_before() => return FirstLaunch::LeaveAlone,
         None => {}
     }
-    if before.legacy_present || before.status.registered() {
+    if before.entry_present || before.status.registered() {
         FirstLaunch::LeaveAlone
     } else if translocated {
         FirstLaunch::Wait
@@ -594,17 +496,6 @@ pub fn ran_here_before_files(home: &Path, credential_file: &Path) -> bool {
 /// answers; one that cannot be read is logged and reads as nothing there.
 pub fn ran_here_before(home: &Path, credential_file: &Path, store: &crate::credentials::LayeredStore) -> bool {
     ran_here_before_files(home, credential_file) || store.load().0.is_some()
-}
-
-/// The status to show: `service`'s, except that an old launch agent still
-/// there and not switched off (a move macOS refused, to be tried again at the
-/// next launch) opens the app at login all the same, so it is on.
-pub fn effective(service: Status, legacy: &dyn Legacy) -> Status {
-    if !service.registered() && legacy.present() && !legacy.switched_off() {
-        Status::Enabled
-    } else {
-        service
-    }
 }
 
 /// What the menu shows for *Start at Login*.
@@ -754,148 +645,13 @@ mod tests {
         }
     }
 
-    /// The old launch agent: a real file in a scratch home, and what macOS
-    /// would say about it.
-    struct OldAgent {
-        _root: tempfile::TempDir,
-        file: LegacyFile,
-        switched_off: bool,
-    }
-
-    impl Legacy for OldAgent {
-        fn present(&self) -> bool {
-            self.file.present()
-        }
-        fn switched_off(&self) -> bool {
-            self.switched_off
-        }
-        fn remove(&self) -> io::Result<()> {
-            self.file.remove()
-        }
-    }
-
-    fn old_agent(present: bool, switched_off: bool) -> OldAgent {
-        let root = tempfile::tempdir().expect("tempdir");
-        let path = root.path().join("Library/LaunchAgents/app.droppen.desktop.plist");
-        if present {
-            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-            std::fs::write(&path, "<plist/>").expect("write");
-        }
-        OldAgent {
-            _root: root,
-            file: LegacyFile(path),
-            switched_off,
-        }
-    }
-
-    #[test]
-    fn no_old_launch_agent_means_nothing_to_move() {
-        let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(false, false);
-        assert_eq!(migrate(&service, &legacy), Migration::Nothing);
-        assert!(service.calls().is_empty(), "off stays off: nothing registered");
-        assert_eq!(service.status(), Status::NotRegistered);
-    }
-
-    #[test]
-    fn an_old_launch_agent_that_was_on_is_registered_then_removed() {
-        let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(true, false);
-        assert_eq!(migrate(&service, &legacy), Migration::Moved(Status::Enabled));
-        assert_eq!(service.calls(), ["register"]);
-        assert!(!legacy.present(), "the old file is gone");
-        // The next launch has nothing left to do.
-        assert_eq!(migrate(&service, &legacy), Migration::Nothing);
-        assert_eq!(service.calls(), ["register"]);
-    }
-
-    #[test]
-    fn an_old_launch_agent_switched_off_in_system_settings_stays_off() {
-        let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(true, true);
-        assert_eq!(migrate(&service, &legacy), Migration::SwitchedOff);
-        assert!(service.calls().is_empty(), "nothing registered");
-        assert!(!legacy.present(), "the old file is gone");
-        assert_eq!(service.status(), Status::NotRegistered);
-        // Before the move it did not count as on either.
-        let legacy = old_agent(true, true);
-        assert_eq!(effective(Status::NotRegistered, &legacy), Status::NotRegistered);
-    }
-
-    #[test]
-    fn a_move_that_needs_approval_is_a_move() {
-        let mut service = FakeService::new(Status::NotRegistered);
-        service.after_register = Status::RequiresApproval;
-        service.register_error = Some("Operation not permitted".into());
-        let legacy = old_agent(true, false);
-        assert_eq!(migrate(&service, &legacy), Migration::Moved(Status::RequiresApproval));
-        assert!(!legacy.present());
-        assert_eq!(shown(service.status(), false, false).note, Some(Note::NeedsApproval));
-    }
-
-    #[test]
-    fn a_refused_registration_keeps_the_old_launch_agent() {
-        let mut service = FakeService::new(Status::NotRegistered);
-        service.register_error = Some("Invalid code signature".into());
-        let legacy = old_agent(true, false);
-        assert_eq!(migrate(&service, &legacy), Migration::Kept("Invalid code signature".into()));
-        assert!(legacy.present(), "the app still opens at login the old way");
-
-        // Registered "successfully" into a status that is not registered: kept too.
-        let mut service = FakeService::new(Status::NotRegistered);
-        service.after_register = Status::NotFound;
-        assert!(matches!(migrate(&service, &legacy), Migration::Kept(_)));
-        assert!(legacy.present());
-    }
-
-    #[test]
-    fn a_move_cut_short_before_the_file_went_is_finished() {
-        let service = FakeService::new(Status::Enabled);
-        let legacy = old_agent(true, false);
-        assert_eq!(migrate(&service, &legacy), Migration::Finished(Status::Enabled));
-        assert!(service.calls().is_empty(), "not registered twice");
-        assert!(!legacy.present());
-
-        // Even if the old one was switched off since: the new one is the
-        // user's choice now.
-        let legacy = old_agent(true, true);
-        assert_eq!(migrate(&service, &legacy), Migration::Finished(Status::Enabled));
-        assert!(service.calls().is_empty());
-    }
-
-    #[test]
-    fn a_file_that_cannot_be_removed_is_reported_and_left_for_next_time() {
-        struct Stuck(bool);
-        impl Legacy for Stuck {
-            fn present(&self) -> bool {
-                true
-            }
-            fn switched_off(&self) -> bool {
-                self.0
-            }
-            fn remove(&self) -> io::Result<()> {
-                Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only"))
-            }
-        }
-        let service = FakeService::new(Status::NotRegistered);
-        assert!(matches!(migrate(&service, &Stuck(false)), Migration::NotRemoved(Status::Enabled, _)));
-        // The next launch only removes it.
-        assert!(matches!(migrate(&service, &Stuck(false)), Migration::NotRemoved(Status::Enabled, _)));
-        assert_eq!(service.calls(), ["register"]);
-
-        let service = FakeService::new(Status::NotRegistered);
-        assert!(matches!(migrate(&service, &Stuck(true)), Migration::NotRemoved(Status::NotRegistered, _)));
-        assert!(service.calls().is_empty());
-    }
-
     #[test]
     fn turning_it_on_and_off_says_what_macos_says() {
         let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(false, false);
-        assert_eq!(set(&service, &legacy, true), Ok(Status::Enabled));
-        assert_eq!(set(&service, &legacy, false), Ok(Status::NotRegistered));
+        assert_eq!(set(&service, true), Ok(Status::Enabled));
+        assert_eq!(set(&service, false), Ok(Status::NotRegistered));
         // Off when it was not registered is off, not an error.
-        assert_eq!(set(&service, &legacy, false), Ok(Status::NotRegistered));
+        assert_eq!(set(&service, false), Ok(Status::NotRegistered));
         assert_eq!(service.calls(), ["register", "unregister", "unregister"]);
     }
 
@@ -904,57 +660,27 @@ mod tests {
         let mut service = FakeService::new(Status::NotRegistered);
         service.after_register = Status::RequiresApproval;
         service.register_error = Some("Operation not permitted".into());
-        let legacy = old_agent(false, false);
-        assert_eq!(set(&service, &legacy, true), Ok(Status::RequiresApproval));
+        assert_eq!(set(&service, true), Ok(Status::RequiresApproval));
 
         let mut service = FakeService::new(Status::NotRegistered);
         service.register_error = Some("Invalid code signature".into());
-        assert_eq!(set(&service, &legacy, true), Err("Invalid code signature".into()));
+        assert_eq!(set(&service, true), Err("Invalid code signature".into()));
 
         let mut service = FakeService::new(Status::Enabled);
         service.unregister_error = Some("Internal failure".into());
-        assert_eq!(set(&service, &legacy, false), Err("Internal failure".into()));
-    }
-
-    #[test]
-    fn off_also_removes_an_old_launch_agent_still_there() {
-        let service = FakeService::new(Status::Enabled);
-        let legacy = old_agent(true, false);
-        assert_eq!(set(&service, &legacy, false), Ok(Status::NotRegistered));
-        assert!(!legacy.present());
-    }
-
-    #[test]
-    fn an_old_launch_agent_left_by_a_refused_move_still_counts_as_on() {
-        let on = old_agent(true, false);
-        let none = old_agent(false, false);
-        assert_eq!(effective(Status::NotRegistered, &on), Status::Enabled);
-        assert_eq!(effective(Status::NotFound, &on), Status::Enabled);
-        assert_eq!(effective(Status::NotRegistered, &none), Status::NotRegistered);
-        assert_eq!(effective(Status::RequiresApproval, &on), Status::RequiresApproval);
-        assert_eq!(effective(Status::NotFound, &none), Status::NotFound);
-
-        // And turning it off removes it, so it reads as off.
-        let service = FakeService::new(Status::NotRegistered);
-        assert_eq!(set(&service, &on, false), Ok(Status::NotRegistered));
-        assert_eq!(effective(service.status(), &on), Status::NotRegistered);
+        assert_eq!(set(&service, false), Err("Internal failure".into()));
     }
 
     /// One launch of a Developer ID build, in the app's own order
-    /// (`LoginItem::prepare`): note the login item as found, move an old
-    /// launch agent over (not from a temporary copy), then decide the default
-    /// from what was found, turning on through `set` as the app does.
-    /// `ran_before`: whether anything else of an earlier install is here.
-    fn launch(state_file: &Path, service: &FakeService, legacy: &OldAgent, translocated: bool, ran_before: bool) -> FirstLaunch {
+    /// (`LoginItem::prepare`): note the login item as found, then decide the
+    /// default from what was found, turning on through `set` as the app does.
+    fn launch(state_file: &Path, service: &FakeService, translocated: bool, ran_before: bool) -> FirstLaunch {
         let before = Before {
-            legacy_present: legacy.present(),
-            status: effective(service.status(), legacy),
+            entry_present: false,
+            status: service.status(),
         };
-        if !translocated {
-            migrate(service, legacy);
-        }
         default_at_launch(state_file, || ran_before, before, translocated, || {
-            set(service, legacy, true).expect("on");
+            set(service, true).expect("on");
         })
     }
 
@@ -963,25 +689,24 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let state_file = root.path().join("state.json");
         let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(false, false);
 
-        assert_eq!(launch(&state_file, &service, &legacy, false, false), FirstLaunch::TurnOn);
+        assert_eq!(launch(&state_file, &service, false, false), FirstLaunch::TurnOn);
         assert_eq!(service.status(), Status::Enabled);
         assert_eq!(service.calls(), ["register"]);
         assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::Applied));
 
         // The user turns it off: no later launch turns it on again, though by
         // now the instance and the login are there too.
-        assert_eq!(set(&service, &legacy, false), Ok(Status::NotRegistered));
+        assert_eq!(set(&service, false), Ok(Status::NotRegistered));
         for _ in 0..2 {
-            assert_eq!(launch(&state_file, &service, &legacy, false, true), FirstLaunch::Decided);
+            assert_eq!(launch(&state_file, &service, false, true), FirstLaunch::Decided);
         }
         assert_eq!(service.status(), Status::NotRegistered);
         assert_eq!(service.calls(), ["register", "unregister"]);
 
         // Nor after the rest of the state is written, as later launches do.
         ShellState::remember_port(&state_file, 18_700).expect("port");
-        assert_eq!(launch(&state_file, &service, &legacy, false, true), FirstLaunch::Decided);
+        assert_eq!(launch(&state_file, &service, false, true), FirstLaunch::Decided);
         assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::Applied));
     }
 
@@ -992,67 +717,32 @@ mod tests {
         // Earlier launches wrote state.json (the port), with no record.
         ShellState::remember_port(&state_file, 51_234).expect("port");
         let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(false, false);
-        assert_eq!(launch(&state_file, &service, &legacy, false, false), FirstLaunch::LeaveAlone);
+        assert_eq!(launch(&state_file, &service, false, false), FirstLaunch::LeaveAlone);
         assert!(service.calls().is_empty(), "off stays off");
         let state = ShellState::load(&state_file);
         assert_eq!(state.login_default, Some(LoginDefault::LeftAlone));
         assert_eq!(state.port, Some(51_234), "the rest is kept");
-        assert_eq!(launch(&state_file, &service, &legacy, false, false), FirstLaunch::Decided);
-        assert!(service.calls().is_empty());
-    }
-
-    #[test]
-    fn an_old_launch_agent_switched_off_stays_off_even_with_no_state_json() {
-        // The Application Support folder went (cleared, a reinstall), but the
-        // old launch agent the user switched off in System Settings is still
-        // there. The move removes its file first; the default is decided
-        // from what was there before it, so off stays off.
-        let root = tempfile::tempdir().expect("tempdir");
-        let state_file = root.path().join("state.json");
-        let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(true, true);
-        assert_eq!(launch(&state_file, &service, &legacy, false, false), FirstLaunch::LeaveAlone);
-        assert!(!legacy.present(), "the move removed the old file");
-        assert!(service.calls().is_empty(), "and nothing is registered");
-        assert_eq!(service.status(), Status::NotRegistered);
-        assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::LeftAlone));
-        // The next launch finds no file, nothing registered: still decided.
-        assert_eq!(launch(&state_file, &service, &legacy, false, false), FirstLaunch::Decided);
+        assert_eq!(launch(&state_file, &service, false, false), FirstLaunch::Decided);
         assert!(service.calls().is_empty());
     }
 
     #[test]
     fn a_new_install_that_has_a_login_item_already_keeps_it_as_it_is() {
-        // An old launch agent that was on: the move registers the app, and the
-        // default has nothing to add.
-        let root = tempfile::tempdir().expect("tempdir");
-        let state_file = root.path().join("state.json");
-        let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(true, false);
-        assert_eq!(launch(&state_file, &service, &legacy, false, false), FirstLaunch::LeaveAlone);
-        assert_eq!(service.calls(), ["register"], "registered once, by the move");
-        assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::LeftAlone));
-
         // Registered already, waiting for approval: not registered again.
         let root = tempfile::tempdir().expect("tempdir");
         let state_file = root.path().join("state.json");
         let service = FakeService::new(Status::RequiresApproval);
-        let legacy = old_agent(false, false);
-        assert_eq!(launch(&state_file, &service, &legacy, false, false), FirstLaunch::LeaveAlone);
+        assert_eq!(launch(&state_file, &service, false, false), FirstLaunch::LeaveAlone);
         assert!(service.calls().is_empty());
+        assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::LeftAlone));
     }
 
     #[test]
     fn an_earlier_install_without_its_state_json_is_left_as_it_is() {
-        // No state.json and no login item, but the app's login or its
-        // server's instance is here: it ran before, and the user may have
-        // turned start at login off since.
         let root = tempfile::tempdir().expect("tempdir");
         let state_file = root.path().join("state.json");
         let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(false, false);
-        assert_eq!(launch(&state_file, &service, &legacy, false, true), FirstLaunch::LeaveAlone);
+        assert_eq!(launch(&state_file, &service, false, true), FirstLaunch::LeaveAlone);
         assert!(service.calls().is_empty());
         assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::LeftAlone));
     }
@@ -1062,17 +752,16 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let state_file = root.path().join("state.json");
         let service = FakeService::new(Status::NotRegistered);
-        let legacy = old_agent(false, false);
-        assert_eq!(launch(&state_file, &service, &legacy, true, false), FirstLaunch::Wait);
+        assert_eq!(launch(&state_file, &service, true, false), FirstLaunch::Wait);
         assert!(service.calls().is_empty(), "a login item would point at the copy");
         assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::Pending));
         // That launch showed its window and started the server, so state.json
         // has a port by now, and the instance and the login are there.
         ShellState::remember_port(&state_file, 18_700).expect("port");
-        assert_eq!(launch(&state_file, &service, &legacy, true, true), FirstLaunch::Wait);
+        assert_eq!(launch(&state_file, &service, true, true), FirstLaunch::Wait);
 
         // Moved to Applications: still the new install it was, turned on now.
-        assert_eq!(launch(&state_file, &service, &legacy, false, true), FirstLaunch::TurnOn);
+        assert_eq!(launch(&state_file, &service, false, true), FirstLaunch::TurnOn);
         assert_eq!(service.status(), Status::Enabled);
         assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::Applied));
         assert_eq!(ShellState::load(&state_file).port, Some(18_700));
@@ -1084,24 +773,23 @@ mod tests {
         let state_file = root.path().join("state.json");
         let mut service = FakeService::new(Status::NotRegistered);
         service.register_error = Some("Invalid code signature".into());
-        let legacy = old_agent(false, false);
         let before = Before {
-            legacy_present: false,
+            entry_present: false,
             status: service.status(),
         };
         let decided = default_at_launch(&state_file, || false, before, false, || {
-            assert!(set(&service, &legacy, true).is_err());
+            assert!(set(&service, true).is_err());
         });
         assert_eq!(decided, FirstLaunch::TurnOn);
         assert_eq!(ShellState::load(&state_file).login_default, Some(LoginDefault::Applied));
         // The menu shows it off; the next launch does not try again.
-        assert_eq!(launch(&state_file, &service, &legacy, false, true), FirstLaunch::Decided);
+        assert_eq!(launch(&state_file, &service, false, true), FirstLaunch::Decided);
         assert_eq!(service.calls(), ["register"]);
     }
 
     #[test]
     fn the_decision_by_itself() {
-        let found = |legacy_present, status| Before { legacy_present, status };
+        let found = |entry_present, status| Before { entry_present, status };
         let off = found(false, Status::NotRegistered);
         let none = ShellState::default();
         let with = |record| ShellState {

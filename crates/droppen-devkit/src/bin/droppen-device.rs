@@ -80,12 +80,6 @@ impl Session {
         Ok(chain.machine(machine).ok_or("no such machine in the chain")?.info.sign_key)
     }
 
-    /// Whether the account's chain holds a v3 entry (and so takes v3 entries only).
-    async fn v3(&mut self) -> Result<bool> {
-        self.device.sync_chain().await?;
-        Ok(self.device.chain().ok_or("no chain")?.is_v3())
-    }
-
     async fn run(&mut self, line: &str) -> Result<String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
@@ -111,16 +105,10 @@ impl Session {
                 if offer.account != self.device_account() {
                     return Err("the offer is for another account".into());
                 }
-                if self.v3().await? {
-                    self.device
-                        .add_and_deliver3(&offer.device, offer.sign_key, offer.dh_key, &offer.secret, true)
-                        .await?;
-                } else {
-                    #[allow(deprecated)]
-                    self.device
-                        .add_and_deliver(&offer.device, offer.sign_key, offer.dh_key, &offer.secret)
-                        .await?;
-                }
+                self.device.sync_chain().await?;
+                self.device
+                    .add_and_deliver3(&offer.device, offer.sign_key, offer.dh_key, &offer.secret, true)
+                    .await?;
                 self.attest_now().await?;
                 Ok(format!("added {} and delivered the user keys", offer.device))
             }
@@ -130,22 +118,10 @@ impl Session {
                 Ok(format!("added {device} by code and delivered the user keys"))
             }
             ["enroll"] => {
-                let v3 = self.v3().await?;
-                // Chain v3: the first machine key goes under a user key this
-                // device holds (or a new one, while the newest is stale) —
-                // known before a code is issued, as the web checks it before
-                // it commits the host.
-                if v3 {
-                    self.device.usable_user_key()?;
-                }
+                self.device.sync_chain().await?;
+                self.device.usable_user_key()?;
                 let code = self.device.new_enrollment().await?;
                 println!("CODE {code}");
-                if !v3 {
-                    #[allow(deprecated)]
-                    let machine = self.device.complete_enrollment(&code, Duration::from_secs(600)).await?;
-                    self.reset_link();
-                    return Ok(format!("enrolled machine {}", machine.id));
-                }
                 // Chain v3: the host joins with its first machine key epoch in
                 // the same batch (`[AddDevice3{host}, KeyEpochs]`), never an
                 // admin (review D1); the key goes into the keyring (`enroll_host3`)
@@ -166,15 +142,9 @@ impl Session {
                 Ok(format!("approved {device} at seq {seq}"))
             }
             ["remove", device] => {
-                // Chain v3: the user key turns over only if the device ever held it.
-                let (uk, rotated, failed) = if self.v3().await? {
-                    let r = self.device.remove_and_rotate3(device).await?;
-                    (r.uk_epoch, r.machines, r.failed)
-                } else {
-                    #[allow(deprecated)]
-                    let (uk, rotated) = self.device.remove_and_rotate(device).await?;
-                    (Some(uk), rotated, Vec::new())
-                };
+                self.device.sync_chain().await?;
+                let r = self.device.remove_and_rotate3(device).await?;
+                let (uk, rotated, failed) = (r.uk_epoch, r.machines, r.failed);
                 self.attest_now().await?;
                 let mut delivered = Vec::new();
                 for (machine, epoch, mk) in rotated {

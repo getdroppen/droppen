@@ -1,7 +1,7 @@
-//! Cloud's routes and the remote-view gate (`droppen_cloud`) on the state the
+//! Cloud's routes and the remote-view gate (`crate::cloud`) on the state the
 //! server builds (`crate::api::test_support`); some serve it and attach the
 //! link the way `app` does. They reach cloud's insides through
-//! `droppen_cloud::testing`.
+//! `crate::cloud::testing`.
 
 use std::sync::Arc;
 
@@ -15,9 +15,9 @@ use droppen_http::error::ApiError;
 use droppen_http::extract::ApiJson;
 
 use crate::api::AppState;
-use droppen_cloud::link_handoff::{self, PageOrigin};
-use droppen_cloud::testing::{CloudStateTesting, CloudTesting, HubWebsTesting, TestAttempt};
-use droppen_cloud::*;
+use crate::cloud::link_handoff::{self, PageOrigin};
+use crate::cloud::testing::{CloudStateTesting, CloudTesting, HubWebsTesting, TestAttempt};
+use crate::cloud::*;
 
 fn attempt(owner: &str, expires_ms: u64) -> Option<TestAttempt> {
     Some(TestAttempt {
@@ -460,11 +460,11 @@ async fn droppen_app_s_answer_comes_back_through_the_browser_bound_to_its_attemp
 
     let reply = serde_json::json!({"code": valid_code(), "email": "me@example.com"});
     // The first attempt is gone: its answer finds nothing.
-    let (_, sealed) = droppen_cloud::testing::answer(&url, &reply, None);
+    let (_, sealed) = crate::cloud::testing::answer(&url, &reply, None);
     let res = give_back(first, sealed.clone()).await.unwrap();
     assert_eq!(res.status(), 404);
     // A page that never saw the address cannot answer for it (login CSRF), and uses nothing up.
-    let (_, forged) = droppen_cloud::testing::answer(&url, &reply, Some([0; 16]));
+    let (_, forged) = crate::cloud::testing::answer(&url, &reply, Some([0; 16]));
     let res = give_back(attempt.clone(), forged).await.unwrap();
     assert_eq!(res.status(), 403);
     assert_eq!(error_of(res.json().await.unwrap()), "bad_reply");
@@ -513,7 +513,7 @@ async fn opened_from_a_page(home: &std::path::Path, hub: Option<String>, enroll:
 }
 
 /// [`opened_from_a_page`], asking the hub where its app is when
-/// `discover` ([`droppen_cloud::hub_web`]).
+/// `discover` ([`crate::cloud::hub_web`]).
 async fn opened_from_a_page_with(home: &std::path::Path, hub: Option<String>, enroll: bool, discover: bool) -> (AppState, LinkAttempt) {
     let (state, addr) = crate::api::test_support::served(home).await;
     state.cloud.hub_webs.set_discover(discover);
@@ -572,12 +572,12 @@ fn linked(state: &AppState) {
 }
 
 /// The sign-in opens where the hub says its app is
-/// (`/.well-known/droppen-hub`, [`droppen_cloud::hub_web`]): the popup's
+/// (`/.well-known/droppen-hub`, [`crate::cloud::hub_web`]): the popup's
 /// origin, the hand-off address and the status the page opens the popup
 /// from — while the agent keeps signing in to the hub itself.
 #[tokio::test]
 async fn the_sign_in_opens_the_app_origin_the_hub_names() {
-    use droppen_cloud::testing::{hub_answering, port};
+    use crate::cloud::testing::{hub_answering, port};
     let (hub, asked) = hub_answering(|hub| {
         let doc = serde_json::json!({"origin": hub, "app": format!("http://my.localhost:{}", port(hub))});
         (200, None, doc.to_string())
@@ -595,7 +595,7 @@ async fn the_sign_in_opens_the_app_origin_the_hub_names() {
     // The answer through the browser is bound to the page's origin, not
     // to the host droppen.app's page was on: it opens as before.
     let reply = serde_json::json!({"code": valid_code()});
-    let (attempt, sealed) = droppen_cloud::testing::answer(&url, &reply, None);
+    let (attempt, sealed) = crate::cloud::testing::answer(&url, &reply, None);
     let held = state.cloud.live_attempt().expect("the attempt");
     assert_eq!(attempt, held.id);
     assert!(held.handoff.as_ref().unwrap().open(&attempt, &link_handoff::sealed_bytes(&sealed).unwrap()).is_ok());
@@ -616,7 +616,7 @@ async fn while_it_enrolls_the_page_that_waits_sees_the_answer_was_taken() {
     let (state, opened) = opened_from_a_page(home.path(), Some(hub), false).await;
     let url = opened.handoff_url.clone().expect("opened from a page");
     let reply = serde_json::json!({"code": valid_code()});
-    let (_, sealed) = droppen_cloud::testing::answer(&url, &reply, None);
+    let (_, sealed) = crate::cloud::testing::answer(&url, &reply, None);
     let before = CloudState::from_ref(&state).status_for(Some("alice")).await;
     assert!(before.attempt.is_some() && before.handoff.is_none());
 
@@ -672,11 +672,11 @@ async fn only_a_reply_that_opens_learns_the_device_is_in_an_account() {
         )
     };
 
-    let (_, forged) = droppen_cloud::testing::answer(&url, &reply, Some([0; 16]));
+    let (_, forged) = crate::cloud::testing::answer(&url, &reply, Some([0; 16]));
     assert_eq!(code_of(give_back(forged).await.unwrap_err()), (403, "bad_reply".into()));
     assert!(state.cloud.live_attempt().is_some(), "a refusal leaves the attempt be");
 
-    let (_, sealed) = droppen_cloud::testing::answer(&url, &reply, None);
+    let (_, sealed) = crate::cloud::testing::answer(&url, &reply, None);
     assert_eq!(code_of(give_back(sealed).await.unwrap_err()), (409, "already_enrolled".into()));
     assert!(state.cloud.live_attempt().is_none(), "used up");
     let seen = CloudState::from_ref(&state).status_for(Some("alice")).await.handoff.expect("an outcome");

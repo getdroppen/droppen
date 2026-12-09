@@ -113,14 +113,6 @@
           "name": "droppen-agent",
           "about": "The machine and device roles: link, aggregator, chain, relays, direct path, streams, rotation; owns the StreamSource and LinkHost ports.",
           "mayUse": []
-        },
-        {
-          "name": "droppen-cloud",
-          "about": "The Droppen-link routes, the remote-view gate and link control. The StreamSource the link copies sessions from is the entry's (stream_source), so cloud names no sessions code.",
-          "mayUse": [
-            "droppen-agent",
-            "droppen-auth"
-          ]
         }
       ]
     },

@@ -219,17 +219,6 @@ impl Sidecars {
         &self.socket
     }
 
-    /// Every socket a shim of this session may have bound, current spelling
-    /// first.
-    ///
-    /// [`attach`] asks for this rather than [`Sidecars::socket`]: a resident
-    /// started before the `/tmp` fallback folder was renamed keeps running
-    /// across the upgrade, and the old folder's socket is the only way back to
-    /// it.
-    pub fn socket_candidates(&self) -> [PathBuf; 2] {
-        droppen_pty::sidecar::socket_candidates(&self.dir, &self.id)
-    }
-
     /// Where claude's last words go if it dies.
     pub fn stderr(&self) -> PathBuf {
         self.dir.join(format!("{}.stderr", self.id))
@@ -1175,38 +1164,22 @@ pub async fn attach(sidecars: &Sidecars) -> Result<Link, LinkError> {
     if sidecars.tombstoned() {
         return Err(corpse("it has already written a tombstone"));
     }
-    // The current fallback folder, then the pre-rename one: a resident
-    // started before the rename is still running and its socket is the only
-    // way to reach it. A candidate is dialled only from a folder this process
-    // may use — the `/tmp` name can be squatted, and the kernel's peer check
-    // inside `connect` is the second line of that defence, not the first.
-    let candidates = sidecars.socket_candidates();
     let socket = match droppen_pty::sidecar::adopted_socket(&sidecars.dir, &sidecars.id) {
         Some(socket) => socket,
         None => {
-            // No socket to use. If one exists anyway, its folder failed the
-            // check: say so rather than dial it. With none at all, dial the
-            // current spelling so the error names the path this release
-            // would have used.
-            if let Some(squatted) = candidates.iter().find(|socket| socket.exists()) {
+            let candidate = sidecars.socket().to_path_buf();
+            if candidate.exists() {
                 return Err(LinkError::Connect(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!(
                         "refusing the session shim socket {}: its /tmp folder is not this user's 0700 directory",
-                        squatted.display()
+                        candidate.display()
                     ),
                 )));
             }
-            candidates[0].clone()
+            candidate
         }
     };
-    if socket != candidates[0] {
-        tracing::info!(
-            session = %sidecars.id(),
-            socket = %socket.display(),
-            "re-attaching to a shim bound before the socket fallback folder was renamed"
-        );
-    }
     let link = connect(&socket, ATTACH_PATIENCE).await?;
     if sidecars.tombstoned() {
         return Err(corpse("it wrote a tombstone while we were connecting"));

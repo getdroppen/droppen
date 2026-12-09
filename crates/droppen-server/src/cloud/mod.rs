@@ -66,8 +66,8 @@ pub mod gateway;
 pub mod hub_web;
 mod link;
 pub mod link_handoff;
-#[cfg(any(test, feature = "test-support"))]
-pub mod testing;
+#[cfg(test)]
+pub(crate) mod testing;
 
 pub use access::remote_viewer;
 pub use file::LinkFile;
@@ -940,7 +940,7 @@ impl CloudState {
 mod tests {
     use std::collections::BTreeMap;
 
-    use crate::link_handoff::{self, Handoff};
+    use crate::cloud::link_handoff::{self, Handoff};
     use super::file::CloudFile;
 
     use super::*;
@@ -1138,7 +1138,7 @@ mod tests {
     /// takes none, is refused — and a refusal leaves the attempt be.
     #[test]
     fn an_answer_through_the_browser_is_refused_once_the_attempt_expired() {
-        let machine = crate::link_handoff::HandoffMachine {
+        let machine = crate::cloud::link_handoff::HandoffMachine {
             hostname: "laptop".into(),
             sign_key: [1; 32],
             dh_key: [2; 32],
@@ -1146,7 +1146,7 @@ mod tests {
         };
         let handoff = Handoff::new("https://droppen.app", "a1", 1_000, "http://127.0.0.1:8700", &machine);
         let reply = serde_json::json!({"code": valid_code()});
-        let (_, sealed) = crate::link_handoff::answer(handoff.url(), &reply, None);
+        let (_, sealed) = crate::cloud::link_handoff::answer(handoff.url(), &reply, None);
         let sealed = link_handoff::sealed_bytes(&sealed).unwrap();
         let with = |handoff: Option<Handoff>| attempt("alice", 1_000).map(|a| Attempt { handoff, ..a });
         let mut slot = with(Some(handoff.clone()));
@@ -1221,25 +1221,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::for_instance(dir.path().to_path_buf(), "wanttest");
         std::fs::create_dir_all(paths.instance_dir()).unwrap();
-        let file = crate::LinkFile::of(&paths).path();
+        let file = crate::cloud::LinkFile::of(&paths).path();
         // Enrolled from the command line: no file, on.
-        assert!(crate::LinkFile::of(&paths).wants_aggregator());
+        assert!(crate::cloud::LinkFile::of(&paths).wants_aggregator());
         let write = |v: serde_json::Value| std::fs::write(&file, v.to_string()).unwrap();
         // Signed in from the local settings, with aggregation (the default): on.
         write(serde_json::json!({"owner": "alice", "aggregate": true, "linkedAt": 5}));
-        assert!(crate::LinkFile::of(&paths).wants_aggregator());
+        assert!(crate::cloud::LinkFile::of(&paths).wants_aggregator());
         // Without it, or turned off by a release from before (no `aggregatorOff`): off.
         write(serde_json::json!({"owner": "alice", "aggregate": false, "linkedAt": 5}));
-        assert!(!crate::LinkFile::of(&paths).wants_aggregator());
+        assert!(!crate::cloud::LinkFile::of(&paths).wants_aggregator());
         // Turned off: off, whatever else.
         write(serde_json::json!({"aggregate": true, "aggregatorOff": true}));
-        assert!(!crate::LinkFile::of(&paths).wants_aggregator());
+        assert!(!crate::cloud::LinkFile::of(&paths).wants_aggregator());
         // A file with no sign-in in it (an owner set before any): on.
         write(serde_json::json!({"remoteAccess": {}}));
-        assert!(crate::LinkFile::of(&paths).wants_aggregator());
+        assert!(crate::cloud::LinkFile::of(&paths).wants_aggregator());
         // A file that does not parse may be the owner's "off": off (N3).
         std::fs::write(&file, b"{\"aggregatorOff\": tr").unwrap();
-        assert!(!crate::LinkFile::of(&paths).wants_aggregator());
+        assert!(!crate::cloud::LinkFile::of(&paths).wants_aggregator());
     }
 
     /// The aggregator's [`droppen_agent::aggregator::Switch`] is `cloud.json` as it is

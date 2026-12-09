@@ -15,10 +15,9 @@
 //! so it writes no autostart entry either.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use droppen_desktop_core::dirs::ShellDirs;
-use droppen_desktop_core::login_item::{self as core, Backend, Before, FirstLaunch, Legacy, LegacyFile, Migration, Status};
+use droppen_desktop_core::login_item::{self as core, Backend, Before, FirstLaunch, Status};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -33,7 +32,6 @@ pub const OFFERED: bool = !cfg!(all(feature = "e2e", target_os = "linux"));
 /// would have left its login, and Linux's autostart entry. Managed state.
 pub struct LoginItem {
     backend: Backend,
-    legacy: OldAgent,
     state_file: PathBuf,
     home: PathBuf,
     credential_file: PathBuf,
@@ -100,10 +98,6 @@ impl LoginItem {
         }
         Self {
             backend,
-            legacy: OldAgent {
-                file: LegacyFile(droppen_desktop_core::dirs::login_item(&dirs.home)),
-                said: Mutex::new(None),
-            },
             state_file: dirs.state_file(),
             home: dirs.home.clone(),
             credential_file: dirs.credential_file(),
@@ -121,13 +115,10 @@ impl LoginItem {
     /// launch from where it was moved does it.
     pub fn prepare<R: Runtime>(&self, app: &AppHandle<R>, translocated: bool) {
         let before = Before {
-            // A login item of any kind means the user already chose: on macOS
-            // the old launch agent, on Linux the entry — even one they
-            // switched off in their desktop's startup settings.
-            legacy_present: self.legacy.present() || (cfg!(target_os = "linux") && self.autostart.present()),
+            entry_present: cfg!(target_os = "linux") && self.autostart.present(),
             status: self.status(app),
         };
-        self.move_or_repoint(app, translocated);
+        self.repoint(app, translocated);
         self.apply_default(app, before, translocated);
     }
 
@@ -163,7 +154,7 @@ impl LoginItem {
             FirstLaunch::LeaveAlone => log::info!(
                 "start at login: left as it is ({:?}, a login item {}); its default is only for a new install",
                 before.status,
-                if before.legacy_present { "there" } else { "none" }
+                if before.entry_present { "there" } else { "none" }
             ),
             FirstLaunch::Wait => log::info!("start at login: on by default once the app runs from where it is moved"),
         }
@@ -177,30 +168,11 @@ impl LoginItem {
         core::ran_here_before_files(&self.home, &self.credential_file)
     }
 
-    fn move_or_repoint<R: Runtime>(&self, app: &AppHandle<R>, translocated: bool) {
+    fn repoint<R: Runtime>(&self, app: &AppHandle<R>, translocated: bool) {
         match self.backend {
             Backend::LaunchAgent => repoint_launch_agent(app, translocated),
             Backend::XdgAutostart => repoint_autostart(&self.autostart),
-            Backend::None => {}
-            Backend::AppService if translocated => {
-                if self.legacy.present() {
-                    log::info!("start at login: the old launch agent is moved once the app runs from where it was moved");
-                }
-            }
-            Backend::AppService => match core::migrate(&MainApp, &self.legacy) {
-                Migration::Nothing => {}
-                Migration::Moved(status) => {
-                    log::info!("start at login: the old launch agent was on; the app is now a login item ({status:?}) and the agent is removed")
-                }
-                Migration::Finished(status) => log::info!("start at login: removed the old launch agent left after the move ({status:?})"),
-                Migration::SwitchedOff => {
-                    log::info!("start at login: the old launch agent was switched off in System Settings; removed it, and start at login stays off")
-                }
-                Migration::Kept(error) => log::warn!("start at login: macOS would not take the login item ({error}); the old launch agent stays"),
-                Migration::NotRemoved(status, error) => {
-                    log::warn!("start at login: the old launch agent could not be removed ({error}); the login item is {status:?}")
-                }
-            },
+            Backend::AppService | Backend::None => {}
         }
     }
 
@@ -208,7 +180,7 @@ impl LoginItem {
     /// while their file is there.
     pub fn status<R: Runtime>(&self, app: &AppHandle<R>) -> Status {
         match self.backend {
-            Backend::AppService => core::effective(core::Service::status(&MainApp), &self.legacy),
+            Backend::AppService => core::Service::status(&MainApp),
             Backend::LaunchAgent if app.autolaunch().is_enabled().unwrap_or(false) => Status::Enabled,
             Backend::LaunchAgent => Status::NotRegistered,
             Backend::XdgAutostart => core::Service::status(&self.autostart),
@@ -224,7 +196,7 @@ impl LoginItem {
                 log::info!("start at login: an end-to-end build keeps none");
                 false
             }
-            Backend::XdgAutostart => match core::set(&self.autostart, &self.legacy, on) {
+            Backend::XdgAutostart => match core::set(&self.autostart, on) {
                 Ok(status) => {
                     log::info!("start at login: {word} ({status:?})");
                     true
@@ -234,7 +206,7 @@ impl LoginItem {
                     false
                 }
             },
-            Backend::AppService => match core::set(&MainApp, &self.legacy, on) {
+            Backend::AppService => match core::set(&MainApp, on) {
                 Ok(status) => {
                     log::info!("start at login: {word} ({status:?})");
                     true
@@ -301,36 +273,6 @@ fn repoint_autostart(entry: &core::AutostartFile) {
     }
 }
 
-/// The old launch agent: its file, and what macOS last said about it.
-struct OldAgent {
-    file: LegacyFile,
-    /// Asked on every status read while the file is there and nothing is
-    /// registered (a refused move): logged only when the answer changes.
-    said: Mutex<Option<Status>>,
-}
-
-impl Legacy for OldAgent {
-    fn present(&self) -> bool {
-        self.file.present()
-    }
-
-    /// `SMAppService.statusForLegacyURL` of the file: `requiresApproval` is
-    /// what macOS says of an item the user switched off in Login Items.
-    fn switched_off(&self) -> bool {
-        let status = legacy_status(&self.file.0);
-        let mut said = self.said.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if *said != Some(status) {
-            log::info!("start at login: macOS says the old launch agent is {status:?}");
-            *said = Some(status);
-        }
-        status == Status::RequiresApproval
-    }
-
-    fn remove(&self) -> std::io::Result<()> {
-        self.file.remove()
-    }
-}
-
 /// `SMAppService.mainApp`. Not in an end-to-end build, nor off macOS (where the
 /// backend is never [`Backend::AppService`]).
 struct MainApp;
@@ -363,18 +305,6 @@ impl core::Service for MainApp {
     fn unregister(&self) -> Result<(), String> {
         Err("not in an end-to-end build".into())
     }
-}
-
-#[cfg(all(target_os = "macos", not(feature = "e2e")))]
-fn legacy_status(plist: &Path) -> Status {
-    use objc2_foundation::{NSString, NSURL};
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&plist.to_string_lossy()));
-    Status::from_raw(unsafe { objc2_service_management::SMAppService::statusForLegacyURL(&url) }.0)
-}
-
-#[cfg(any(feature = "e2e", not(target_os = "macos")))]
-fn legacy_status(_plist: &Path) -> Status {
-    Status::NotRegistered
 }
 
 #[cfg(all(target_os = "macos", not(feature = "e2e")))]

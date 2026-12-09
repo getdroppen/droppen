@@ -425,8 +425,8 @@ fn waiting_for_a_device(st: &AgentState) -> bool {
 /// What the server's tests of a running link reach (`api::cloud_control`):
 /// the link this control runs, the restart hook it hands the link, and the
 /// expiry of an enrollment's code.
-#[cfg(any(test, feature = "test-support"))]
-impl crate::testing::ControlTesting for Control {
+#[cfg(test)]
+impl crate::cloud::testing::ControlTesting for Control {
     fn running_link(&self) -> std::sync::MutexGuard<'_, Option<Running>> {
         self.running.lock().unwrap()
     }

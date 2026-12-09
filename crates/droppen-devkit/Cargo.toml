@@ -6,16 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 description = "A headless Droppen device for tests: signs up at a hub, keeps a device chain, enrolls machines and opens end-to-end channels"
 
-# The direct-path measurement probe (`src/bin/droppen-p2p-probe.rs`): a WebRTC
-# DataChannel peer for `web/dev/p2p-probe.html`. Behind a feature so the
-# hub's tests, which link this crate, never build a WebRTC stack.
-[[bin]]
-name = "droppen-p2p-probe"
-path = "src/bin/droppen-p2p-probe.rs"
-required-features = ["p2p-probe"]
-
 [features]
-p2p-probe = ["dep:str0m"]
 # The headless device's direct-path client (str0m through `droppen-proto/rtc`),
 # for an end-to-end run's direct leg. Off by default so the hub's tests, which
 # link this crate, never build a WebRTC stack.
@@ -39,13 +30,8 @@ base64 = "0.22"
 rand = "0.8"
 zeroize = "1"
 serde_json = { workspace = true }
-# Sans-IO WebRTC (ICE, DTLS, SCTP) for the p2p probe, on pure-Rust crypto.
-str0m = { version = "0.24", default-features = false, features = ["rust-crypto"], optional = true }
 
 [dev-dependencies]
-# The `rottest` example serialises its state file with derive macros; the
-# library itself uses `serde_json` only.
-serde = { version = "1", features = ["derive"] }
 # An in-memory hub for the tests of the device's flows (`tests/v3_flows.rs`):
 # the version the root crate already links.
 axum = "0.8"

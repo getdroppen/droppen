@@ -53,31 +53,27 @@ impl Harness {
 /// it passes, fails or panics on an early assertion.
 struct FallbackCase {
     dir: PathBuf,
-    sockets: [PathBuf; 2],
+    socket: PathBuf,
 }
 
 impl FallbackCase {
     fn new(tag: &str) -> FallbackCase {
         let dir = PathBuf::from(format!("/tmp/{}/{tag}", "d".repeat(90)));
-        let sockets = Sidecars::new(&dir, "9f8e7d6c5b4a39281706").socket_candidates();
-        for socket in &sockets {
-            if let Some(folder) = socket.parent() {
-                let _ = std::fs::remove_dir_all(folder);
-                let _ = std::fs::remove_file(folder);
-            }
+        let socket = Sidecars::new(&dir, "9f8e7d6c5b4a39281706").socket().to_path_buf();
+        if let Some(folder) = socket.parent() {
+            let _ = std::fs::remove_dir_all(folder);
+            let _ = std::fs::remove_file(folder);
         }
         let _ = std::fs::remove_dir_all(&dir);
-        FallbackCase { dir, sockets }
+        FallbackCase { dir, socket }
     }
 }
 
 impl Drop for FallbackCase {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
-        for socket in &self.sockets {
-            if let Some(folder) = socket.parent() {
-                let _ = std::fs::remove_dir_all(folder);
-            }
+        if let Some(folder) = self.socket.parent() {
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }
@@ -405,60 +401,20 @@ async fn attaching_to_nothing_at_all_is_an_error_rather_than_a_hang() {
     assert!(matches!(error, LinkError::Connect(_)), "{error:?}");
 }
 
-/// A resident started before the fallback folder was renamed keeps its
-/// socket under the old spelling; attach has to reach that shim, not give
-/// up because the new folder is empty.
-#[tokio::test]
-async fn attaching_finds_a_shim_that_bound_under_the_old_tmp_folder() {
-    let case = FallbackCase::new("attached-old");
-    let sidecars = Sidecars::new(&case.dir, "9f8e7d6c5b4a39281706");
-    sidecars.prepare().expect("prepare");
-    let [current, legacy] = sidecars.socket_candidates();
-    assert!(current.to_string_lossy().starts_with("/tmp/droppen-"), "this case needs the fallback");
-
-    let shim = tokio::spawn(
-        Args {
-            socket: current.clone(),
-            stderr_file: sidecars.stderr(),
-            exit_file: sidecars.exit(),
-            buffer_bytes: DEFAULT_BUFFER_BYTES,
-            command: "/bin/sh".to_string(),
-            args: vec!["-c".to_string(), "exec /bin/cat".to_string()],
-        }
-        .run(),
-    );
-    for _ in 0..200 {
-        if current.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(current.exists(), "the shim binds under the current spelling");
-    std::fs::rename(current.parent().expect("current folder"), legacy.parent().expect("old folder"))
-        .expect("move the shim's folder to its old spelling");
-
-    let mut link = attach(&sidecars).await.expect("attach through the old folder");
-    link.send_line("still here").await.expect("send");
-    assert_eq!(next(&mut link).await, Output::Line("still here".into()));
-    assert!(legacy.exists(), "it really is the old folder's socket that answered");
-    drop(link);
-    shim.abort();
-}
-
 /// A `/tmp` folder another user could have made first is not dialled, even
 /// when a socket in it answers: the refusal comes back instead of another
 /// process receiving claude's stdin.
 #[tokio::test]
-async fn attaching_does_not_dial_a_socket_in_a_squatted_old_folder() {
+async fn attaching_does_not_dial_a_socket_in_a_squatted_folder() {
     use std::os::unix::fs::PermissionsExt;
 
     let case = FallbackCase::new("attached-squatted");
     let sidecars = Sidecars::new(&case.dir, "9f8e7d6c5b4a39281706");
-    let [_, legacy] = sidecars.socket_candidates();
-    let folder = legacy.parent().expect("old folder").to_path_buf();
-    std::fs::create_dir(&folder).expect("pre-create the old folder");
+    let sock = sidecars.socket();
+    let folder = sock.parent().expect("fallback folder").to_path_buf();
+    std::fs::create_dir(&folder).expect("pre-create the fallback folder");
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).expect("widen it");
-    let listener = std::os::unix::net::UnixListener::bind(&legacy).expect("a socket in it");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).expect("a socket in it");
 
     let error = attach(&sidecars).await.expect_err("a squatted folder is not dialled");
     assert!(
@@ -583,15 +539,6 @@ fn the_sidecars_agree_on_a_directory_and_keep_the_socket_addressable() {
         moved.socket().to_string_lossy().starts_with("/tmp/droppen-"),
         "the address does not fit beside the other files: {}",
         moved.socket().display()
-    );
-    let [current, legacy] = moved.socket_candidates();
-    assert!(
-        current.to_string_lossy().starts_with("/tmp/droppen-"),
-        "a new shim binds under the new name"
-    );
-    assert!(
-        legacy.to_string_lossy().starts_with("/tmp/remote-hand-"),
-        "a shim that survived the rename is still looked for under the old one"
     );
     assert!(moved.exit().starts_with(&deep), "the files that say what a session is never move");
 }

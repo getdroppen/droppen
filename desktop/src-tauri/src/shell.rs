@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use droppen_desktop_core::accounts::{self, Cli, Ensured, Retired, APP_ACCOUNT};
+use droppen_desktop_core::accounts::{self, Cli, Ensured, APP_ACCOUNT};
 use droppen_desktop_core::credentials::{generate_password, Credential, LayeredStore};
 use droppen_desktop_core::dirs::ShellDirs;
 use droppen_desktop_core::env_path::{self, AiClis};
@@ -143,9 +143,6 @@ struct Inner {
     /// Set when the server exited because another server holds the instance:
     /// the pid that holder wrote, if any.
     held_by: Option<Option<u32>>,
-    /// The account an earlier login of the app used, to remove once the
-    /// `droppen-app` login has signed in (kept in the app state too).
-    replaced_login: Option<String>,
 }
 
 /// Why a login could not be had.
@@ -266,7 +263,6 @@ impl Shell {
                 handed_off: None,
                 budget: Budget::FULL,
                 held_by: None,
-                replaced_login: None,
             }),
             ui,
             connecting: Mutex::new(()),
@@ -428,7 +424,7 @@ impl Shell {
         }
 
         // The instance must be the app's own before anything touches it.
-        let fresh = match instance::ownership(&self.instance_dir) {
+        match instance::ownership(&self.instance_dir) {
             Ownership::NotOurs => {
                 return Err(format!(
                     "This device already has a Droppen server instance called \"{INSTANCE}\" that the Droppen app did not create ({}). \
@@ -436,13 +432,12 @@ impl Shell {
                     self.instance_dir.display()
                 ))
             }
-            Ownership::Ours => false,
+            Ownership::Ours => {}
             Ownership::New => {
                 instance::claim_new(&self.instance_dir).map_err(|error| format!("Droppen could not create its server folder: {error}"))?;
                 log::info!("created instance {INSTANCE} at {}", self.instance_dir.display());
-                true
             }
-        };
+        }
         match instance::lock_state(&self.instance_dir) {
             Ok(LockState::Free) => {}
             Ok(LockState::Held(holder)) => return Err(held_message(holder)),
@@ -506,35 +501,11 @@ impl Shell {
             Some(credential) => log::info!("using the stored login for {} ({found:?})", credential.username),
             None => log::info!("no stored login ({found:?}): making the app's account"),
         }
-        // An earlier build's login (named after the macOS login name) is
-        // recorded before the new login replaces it, so its account is removed
-        // even if this start is cut short after that — and if the record cannot
-        // be saved, this run still removes it once signed in (it is kept in
-        // memory too), while the account is app-internal from here on and so
-        // never holds the instance behind a login nobody can pass.
-        let login_name = accounts::legacy_username(std::env::var("USER").ok().as_deref());
-        let mut recorded_replaced: Option<String> = {
-            let _guard = self.state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            ShellState::load(&state_file).replaced_login
-        };
-        let record = |old: &str| {
-            log::info!("the app's earlier login is {old}, from before its account was {APP_ACCOUNT}: moving to {APP_ACCOUNT}");
-            recorded_replaced = Some(old.to_string());
-            let _guard = self.state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut state = ShellState::load(&state_file);
-            state.replaced_login = Some(old.to_string());
-            if let Err(error) = state.save(&state_file) {
-                log::warn!("cannot save the app state (the old login is removed this run all the same): {error}");
-            }
-        };
-        let ready = accounts::ready_login(&cli, stored, &login_name, record, |credential| {
+        let ready = accounts::ready_login(&cli, stored, |credential| {
             self.store
                 .save(credential)
                 .map_err(|error| format!("Droppen could not keep its login: {error}"))
         })?;
-        if let Ensured::Migrated { password_reset } = ready.ensured {
-            log_migrated(APP_ACCOUNT, password_reset);
-        }
         match ready.kept_in {
             Some(kind) => log::info!("account {APP_ACCOUNT} {:?}, password kept in the {kind}", ready.ensured),
             None if ready.ensured != Ensured::Existed => log::info!("account {APP_ACCOUNT}: {:?}", ready.ensured),
@@ -544,18 +515,6 @@ impl Shell {
         if self.inner().quitting {
             return Err("Droppen is quitting.".into());
         }
-        // Until the marker records it, every start finishes the cleanup an
-        // older build's first start may have left: that build inherited the
-        // machine-wide accounts, and a start cut short before removing them
-        // must not leave them for good. A new instance has none.
-        if fresh || instance::needs_pruning(&self.instance_dir) {
-            let removed = cli.prune_others(&credential.username)?;
-            if !removed.is_empty() {
-                log::info!("new instance: removed {} inherited account(s): {}", removed.len(), removed.join(", "));
-            }
-            instance::mark_pruned(&self.instance_dir).map_err(|error| format!("Droppen could not record its server folder's state: {error}"))?;
-            log::info!("instance {INSTANCE} has only the app's account ({})", credential.username);
-        }
 
         {
             let mut inner = self.inner();
@@ -564,7 +523,6 @@ impl Shell {
             }
             inner.path = path.clone();
             inner.credential = Some(credential);
-            inner.replaced_login = recorded_replaced;
         }
         // Whatever an earlier server wrote must not vouch for this one.
         instance::forget_port(&self.instance_dir);
@@ -805,44 +763,7 @@ impl Shell {
         }
         self.ui.hand_off(web::Handoff::new(port, &login.token, entry, asking, next));
         self.inner().handed_off = Some(Instant::now());
-        self.retire_replaced_login(port);
         Ok(())
-    }
-
-    /// Once the `droppen-app` login has signed in, remove the account the
-    /// login it replaced used — that one account, named by the old stored
-    /// login and nothing else, and only while it is app-internal: a user
-    /// account of that name may be a person's own by now, and is left alone
-    /// ([`accounts::Retired::Kept`]). A failure is logged and tried again at
-    /// the next sign-in.
-    fn retire_replaced_login(&self, port: u16) {
-        let (old, signed_in_as, path) = {
-            let inner = self.inner();
-            let signed_in_as = inner.credential.as_ref().map(|credential| credential.username.clone());
-            (inner.replaced_login.clone(), signed_in_as, inner.path.clone())
-        };
-        let Some(old) = old else { return };
-        if signed_in_as.as_deref() != Some(APP_ACCOUNT) || old == APP_ACCOUNT {
-            return;
-        }
-        match self.cli(&path, port).retire(&old) {
-            Ok(retired) => {
-                match retired {
-                    Retired::Removed => log::info!("removed {old}, the app's earlier login account: the app signs in as {APP_ACCOUNT}"),
-                    Retired::Gone => log::info!("{old}, the app's earlier login account, is already gone"),
-                    Retired::Kept => log::warn!("{old} is a user account now, not the app's earlier login: left alone"),
-                }
-                self.inner().replaced_login = None;
-                let state_file = self.dirs.state_file();
-                let _guard = self.state_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                let mut state = ShellState::load(&state_file);
-                state.replaced_login = None;
-                if let Err(error) = state.save(&state_file) {
-                    log::warn!("cannot save the app state: {error}");
-                }
-            }
-            Err(error) => log::warn!("could not remove {old}, the app's earlier login account (tried again at the next sign-in): {error}"),
-        }
     }
 
     /// *Open in Browser*: the page in this device's default browser, signed in
@@ -1027,9 +948,7 @@ impl Shell {
             username: username.to_string(),
             password: generate_password().map_err(|error| format!("Droppen could not make a password: {error}"))?,
         };
-        if let Ensured::Migrated { password_reset } = cli.ensure(&credential, true)? {
-            log_migrated(username, password_reset);
-        }
+        cli.ensure(&credential, true)?;
         let kind = self
             .store
             .save(&credential)
@@ -1168,16 +1087,6 @@ fn needs_login(has_token: bool, failed: bool, shown_port: Option<u16>, port: u16
 /// at `asked` — which then has it already.
 fn handed_off_since(handed_off: Option<Instant>, asked: Instant) -> bool {
     handed_off.is_some_and(|at| at > asked)
-}
-
-/// Log that the app's account was a user account and is now app-internal: an
-/// account made before the app's login was app-internal can carry the app's
-/// name.
-fn log_migrated(username: &str, password_reset: bool) {
-    log::info!(
-        "account {username} was a user account; it is now the app's app-internal one (user mark-app), {}",
-        if password_reset { "with a new password" } else { "password kept" }
-    );
 }
 
 /// What to tell the person when another server holds the app's instance.
