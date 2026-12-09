@@ -599,7 +599,9 @@ impl QuotaCache {
         let cache = self.clone();
         runtime.spawn(async move {
             tokio::time::sleep(after).await;
-            let _ = tokio::task::spawn_blocking(move || cache.flush(&login, true)).await;
+            if let Err(error) = tokio::task::spawn_blocking(move || cache.flush(&login, true)).await {
+                tracing::warn!(%error, "quota: scheduled cache flush task failed");
+            }
         });
     }
 
@@ -742,19 +744,24 @@ impl QuotaCache {
         }
         let reading_file = target.reading_file.clone();
         let login_copy = login.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        if let Err(error) = tokio::task::spawn_blocking(move || {
             if let Err(error) = readings::update(&reading_file, |shared| shared.record_probe(probe, started_at)) {
                 tracing::warn!(login = ?login_copy, %error, "quota: cannot record a probe");
             }
         })
-        .await;
+        .await
+        {
+            tracing::warn!(%error, "quota: record_probe blocking task failed");
+        }
     }
 
     /// Give every login the fallback probe is due for its probe, without
     /// waiting for any of them.
     pub async fn sweep(self: &Arc<Self>, store: &crate::store::AccountsStore) {
         let cache = self.clone();
-        let _ = tokio::task::spawn_blocking(move || cache.flush_due()).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || cache.flush_due()).await {
+            tracing::warn!(%error, "quota: sweep cache flush task failed");
+        }
         for (login, provider) in probe_logins(&store.list().await) {
             let _ = self.fallback_for(&login, provider);
         }

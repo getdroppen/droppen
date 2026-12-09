@@ -506,7 +506,9 @@ impl UsersStore {
     async fn mirror(&self) {
         let file = self.snapshot();
         let path = self.path.clone();
-        let _ = tokio::task::spawn_blocking(move || write_mirror(&path, &file)).await;
+        if let Err(error) = tokio::task::spawn_blocking(move || write_mirror(&path, &file)).await {
+            tracing::warn!(%error, "users.json mirror task failed");
+        }
     }
 
     /// Create an account.

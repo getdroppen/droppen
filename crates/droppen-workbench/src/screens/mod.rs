@@ -822,7 +822,7 @@ mod stored_bytes {
     impl droppen_http::refresh::RefreshSink for Frames {
         fn request_refresh(&self, _: Option<(&dyn std::fmt::Display, &str)>) {}
         fn publish(&self, frame: String) {
-            self.0.lock().unwrap().push(frame);
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).push(frame);
         }
     }
 
@@ -835,7 +835,7 @@ mod stored_bytes {
         feed.announce_changed("screen-1", 4, true);
         feed.announce_list(7);
         assert_eq!(
-            *frames.0.lock().unwrap(),
+            *frames.0.lock().unwrap_or_else(|e| e.into_inner()),
             [
                 r#"{"type":"screens:changed","id":"screen-1","revision":3}"#,
                 r#"{"type":"screens:changed","id":"screen-1","revision":4,"deleted":true}"#,

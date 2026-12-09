@@ -501,7 +501,7 @@ impl Drop for Starting<'_> {
             return;
         }
         let key = self.runs.host.key_of(Source::Acp, &self.id);
-        let mut servers = self.runs.acp_servers.lock().unwrap();
+        let mut servers = self.runs.acp_servers.lock().unwrap_or_else(|e| e.into_inner());
         if servers.get(&key).is_some_and(|handle| handle.shares(&self.handle.shared())) {
             match self.replaced.take() {
                 Some(replaced) => servers.insert(key, replaced),
@@ -663,7 +663,7 @@ impl ProviderRuns for AcpRuns {
     fn permission_holders(&self) -> Vec<String> {
         self.acp_servers
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter_map(|(key, handle)| {
                 handle
@@ -823,7 +823,7 @@ impl AcpRuns {
     /// the list is to show, and the state of every one's run.
     pub(crate) fn acp_driver_states(&self, states: &mut DriverStatesBuilder) {
         // Already keyed `key_of`, so the keys go in as they are.
-        let acp: Vec<(String, Handle)> = self.acp_servers.lock().unwrap().iter().map(|(key, h)| (key.clone(), h.clone())).collect();
+        let acp: Vec<(String, Handle)> = self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(key, h)| (key.clone(), h.clone())).collect();
         for (key, handle) in acp.iter().filter(|(_, h)| h.visible()) {
             states.resident(key.clone(), handle.info());
         }
@@ -1078,7 +1078,7 @@ impl AcpRuns {
     /// Whether a turn of the agent `agent` is running, in any of its sessions,
     /// or a message is waiting for one.
     fn acp_agent_busy(&self, agent: &str) -> bool {
-        self.acp_servers.lock().unwrap().values().any(|handle| handle.runs_on(agent) && handle.busy())
+        self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values().any(|handle| handle.runs_on(agent) && handle.busy())
     }
 
     /// Remove the configured agent `agent` unless a turn of it is running or a
@@ -1127,7 +1127,7 @@ impl AcpRuns {
     /// they are done. Under the spawn gate, so no message is handed to a
     /// process in between ([`Handle::takes_messages`]).
     fn renew_acp_processes(&self, agent: &str) {
-        for handle in self.acp_servers.lock().unwrap().values() {
+        for handle in self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values() {
             if handle.runs_on(agent) && handle.alive() {
                 handle.retire();
                 if !handle.busy() {
@@ -1192,7 +1192,7 @@ impl AcpRuns {
     }
 
     pub(crate) fn acp_handle(&self, id: &str) -> Option<Handle> {
-        self.acp_servers.lock().unwrap().get(&self.host.key_of(Source::Acp, id)).cloned()
+        self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).get(&self.host.key_of(Source::Acp, id)).cloned()
     }
 
     /// Start a new session on the configured agent `agent` in `cwd`, with its
@@ -1371,7 +1371,7 @@ impl AcpRuns {
     fn acp_starting(&self, agent: &AcpAgent, id: &str, message: Message) -> (Starting<'_>, Delivery) {
         let (tx, rx) = mpsc::unbounded_channel();
         let key = self.host.key_of(Source::Acp, id);
-        let mut servers = self.acp_servers.lock().unwrap();
+        let mut servers = self.acp_servers.lock().unwrap_or_else(|e| e.into_inner());
         let handle = Handle::new(tx, &agent.id, servers.get(&key));
         // The first message of a process about to start: nothing is queued
         // ahead of it, and nothing is in flight to stop.
@@ -1441,7 +1441,7 @@ impl AcpRuns {
             // A message started it again meanwhile.
             return Err(busy());
         }
-        self.acp_servers.lock().unwrap().remove(&self.host.key_of(Source::Acp, id));
+        self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.host.key_of(Source::Acp, id));
         // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
         // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).

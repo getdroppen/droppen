@@ -1751,7 +1751,7 @@ impl Sync {
                 tracing::info!(stream = %short(&row.stream), "a session not in the list: keeping its copy, to re-encrypt once it is back");
                 self.retry_at.insert(row.stream, Instant::now() + GONE_RETRY);
             } else {
-                tracing::debug!(stream = %short(&row.stream), %error, "cannot re-encrypt a stream yet");
+                tracing::warn!(stream = %short(&row.stream), %error, "cannot re-encrypt a stream yet");
                 self.retry_at.insert(row.stream, Instant::now() + REENCRYPT_RETRY);
             }
         }

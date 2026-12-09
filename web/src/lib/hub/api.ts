@@ -334,8 +334,9 @@ export class HubApi {
     let fresh: string | null = null;
     try {
       fresh = await this.renew(opts.token);
-    } catch {
+    } catch (error) {
       // the 401 stands
+      console.warn("hub session renew failed", error);
     }
     return fresh ? go(fresh) : res;
   }
@@ -416,8 +417,9 @@ export class HubApi {
     let fresh: string | null = null;
     try {
       fresh = await this.renew(opts.token);
-    } catch {
+    } catch (error) {
       // the 401 stands
+      console.warn("hub session renew failed", error);
     }
     return HubApi.done(fresh ? await send(fresh) : out);
   }

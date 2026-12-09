@@ -486,7 +486,9 @@ impl Transcripts for AcpTranscriptSource {
     fn watch_dirs<'a>(&'a self, paths: &'a Paths) -> BoxFuture<'a, Vec<PathBuf>> {
         Box::pin(async move {
             let dir = self.store(paths).dir();
-            let _ = tokio::fs::create_dir_all(&dir).await;
+            if let Err(error) = tokio::fs::create_dir_all(&dir).await {
+                tracing::warn!(path = %dir.display(), %error, "cannot create ACP transcripts directory");
+            }
             vec![dir]
         })
     }
