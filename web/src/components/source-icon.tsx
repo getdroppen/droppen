@@ -1,8 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
-import { cn } from "@/lib/cn";
+import { GlyphIcon, type Glyph } from "@/components/glyph";
 import type { MachineKey } from "@/lib/machines/key";
-import type { Glyph } from "@/components/glyph";
 import { ACP_GLYPH, useAcpAgentLook, type AcpAgentLook } from "@/features/sessions/acp-agent-icons";
 
 type Source = components["schemas"]["Source"];
@@ -51,10 +50,9 @@ export function SourceIcon({
   );
 }
 
-function CliSourceIcon({ source, className }: { source: Source; className?: string }) {
+function CliSourceIcon({ source, className }: { source: Exclude<Source, "acp">; className?: string }) {
   const { t } = useTranslation();
-  const glyph = GLYPH[source];
-  return <SourceGlyph source={source} paths={[glyph.path]} label={t(glyph.label)} className={className} />;
+  return <GlyphIcon glyph={cliGlyph(source)} label={t(GLYPH[source].label)} dataSource={source} className={className} />;
 }
 
 /** What an ACP agent is called on screen, and that it is gone when it is. */
@@ -68,7 +66,7 @@ export function useAcpAgentLabel(look: AcpAgentLook): string {
 function AcpSourceIcon({ agent, machine, className }: { agent: string | null | undefined; machine?: MachineKey; className?: string }) {
   const look = useAcpAgentLook(agent, machine);
   const label = useAcpAgentLabel(look);
-  return <SourceGlyph source="acp" viewBox={look.glyph.viewBox} paths={look.glyph.paths} label={label} className={className} />;
+  return <GlyphIcon glyph={look.glyph} label={label} dataSource="acp" className={className} />;
 }
 
 /**
@@ -82,32 +80,9 @@ export function AcpAgentChip({ agent, machine }: { agent: string | null | undefi
   const name = look.name ?? t(GLYPH.acp.label);
   return (
     <span data-acp-agent={agent ?? ""} className="flex min-w-0 items-center gap-1 font-mono text-2xs text-muted" title={label}>
-      <SourceGlyph source="acp" viewBox={look.glyph.viewBox} paths={look.glyph.paths} label={name} />
+      <GlyphIcon glyph={look.glyph} label={name} dataSource="acp" />
       <span className="truncate">{name}</span>
       {look.removed && <span className="shrink-0 text-faint">{t("removed")}</span>}
     </span>
-  );
-}
-
-function SourceGlyph({
-  source,
-  viewBox = "0 0 24 24",
-  paths,
-  label,
-  className,
-}: {
-  source: Source;
-  viewBox?: string;
-  paths: readonly string[];
-  label: string;
-  className?: string;
-}) {
-  return (
-    <svg role="img" aria-label={label} viewBox={viewBox} fill="currentColor" className={cn("size-3 shrink-0", className)} data-source={source}>
-      <title>{label}</title>
-      {paths.map((d, index) => (
-        <path key={index} d={d} />
-      ))}
-    </svg>
   );
 }

@@ -31,7 +31,17 @@ export function parseSvgGlyph(id: string, svg: string): Glyph | null {
   return { id, viewBox, paths };
 }
 
-export function GlyphIcon({ glyph, label, className }: { glyph: Glyph; label?: string; className?: string }) {
+export function GlyphIcon({
+  glyph,
+  label,
+  className,
+  dataSource,
+}: {
+  glyph: Glyph;
+  label?: string;
+  className?: string;
+  dataSource?: string;
+}) {
   return (
     <svg
       role={label ? "img" : undefined}
@@ -41,6 +51,7 @@ export function GlyphIcon({ glyph, label, className }: { glyph: Glyph; label?: s
       fill="currentColor"
       className={cn("size-3 shrink-0", className)}
       data-glyph={glyph.id}
+      data-source={dataSource}
     >
       {label && <title>{label}</title>}
       {glyph.paths.map((d, index) => (

@@ -7,18 +7,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use agent_client_protocol_schema::v1::{RequestPermissionOutcome, SelectedPermissionOutcome};
 use tokio::sync::{mpsc, oneshot};
 
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
+use droppen_acp::permissions::PermissionQueue;
 use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript};
-use crate::protocol::{category, option_for, ConfigOption, SessionModes, SessionUpdate, ToolKind};
+use crate::protocol::{category, option_for, ConfigOption, SessionModes, SessionUpdate};
 use crate::agents::AcpAgent;
-use droppen_provider::permissions::{self, PermissionSpec};
 use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
 use crate::sessions::{Record, Translator};
-use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState};
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_base::time::iso8601;
 
@@ -512,12 +510,6 @@ pub(crate) enum Cmd {
 }
 
 /// One `session/request_permission` currently awaiting the user's choice.
-pub(super) struct OpenPermission {
-    request_id: String,
-    options: Vec<PermissionOption>,
-    reply: oneshot::Sender<RequestPermissionOutcome>,
-}
-
 /// Why a message's model or effort was not set.
 enum Unset {
     /// The agent has no such value, or refused it: the message fails, and the
@@ -551,7 +543,7 @@ pub(super) struct Driver {
     /// Incoming `session/request_permission` requests from the ACP client task.
     pub(super) perm_rx: mpsc::UnboundedReceiver<IncomingPermission>,
     /// Permission prompts this session is currently blocked on, oldest first.
-    pub(super) pending_permissions: Vec<OpenPermission>,
+    pub(super) pending_permissions: PermissionQueue,
     /// Its handle's count of messages on their way ([`Handle::deliver`]).
     pub(super) in_flight: Arc<AtomicUsize>,
     /// Its handle's [`Handle::retire`].
@@ -1587,154 +1579,43 @@ impl Driver {
     }
 
     fn open_permission(&mut self, incoming: IncomingPermission) {
-        let request_id = droppen_provider::common::new_uuid();
-        let tool = incoming.params.tool_call.as_ref();
-        let tool_call_id = tool.map(|t| t.tool_call_id.clone()).filter(|id| !id.is_empty());
-        let tool_name = tool.and_then(|t| t.kind).map(|kind| match kind {
-            ToolKind::Execute => "shell",
-            ToolKind::Read => "read",
-            ToolKind::Edit => "edit",
-            ToolKind::Delete => "delete",
-            ToolKind::Move => "move",
-            ToolKind::Search => "search",
-            ToolKind::Fetch => "fetch",
-            ToolKind::Think => "think",
-            ToolKind::Other => "tool",
-        });
-        let raw_title = tool
-            .and_then(|t| t.title.as_deref())
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .unwrap_or(tool_name.unwrap_or("Tool permission"));
-        let title = permissions::clip_label(raw_title, |s| self.redact(s));
-        let input = tool
-            .and_then(|t| t.raw_input.as_ref())
-            .and_then(|v| permissions::format_input_preview(v, |s| self.redact(s)));
-        let options: Vec<PermissionOption> = incoming
-            .params
-            .options
-            .into_iter()
-            .filter(|opt| !opt.option_id.trim().is_empty())
-            .map(|opt| {
-                let kind = PermissionOptionKind::from(opt.kind);
-                let label = if opt.name.trim().is_empty() {
-                    opt.option_id.clone()
-                } else {
-                    permissions::clip_label(&opt.name, |s| self.redact(s))
-                };
-                PermissionOption {
-                    id: opt.option_id,
-                    name: label,
-                    kind,
-                }
+        let env = self.agent.env.clone();
+        let runs = self.runs.clone();
+        if self
+            .pending_permissions
+            .open(&self.runs.host, Source::Acp, &self.id, incoming, move |s| {
+                let redacted = runs.host.redact(s);
+                droppen_base::process_env::redact_values(&redacted, env.iter().map(|v| v.value.as_str()))
             })
-            .collect();
-        if options.is_empty() {
-            let _ = incoming.reply.send(RequestPermissionOutcome::Cancelled);
-            return;
+        {
+            self.sync_permission_state();
+            self.publish();
+            self.runs.host.announce(Source::Acp, &self.id);
         }
-        let spec = PermissionSpec {
-            request_id: request_id.clone(),
-            session_id: self.id.clone(),
-            tool_call_id,
-            title: title.clone(),
-            tool_name: tool_name.map(str::to_owned),
-            reason: None,
-            input,
-            options: options.clone(),
-        };
-        let fresh = self.runs.host.permissions().open(&spec, permissions::now_ms());
-        if fresh {
-            if let Some(alerts) = self.runs.host.alerts.get() {
-                alerts.question(
-                    self.runs.host.paths.clone(),
-                    Source::Acp,
-                    self.id.clone(),
-                    permissions::headline(&title),
-                );
-            }
-        }
-        self.pending_permissions.push(OpenPermission {
-            request_id,
-            options,
-            reply: incoming.reply,
-        });
-        self.sync_permission_state();
-        self.publish();
-        self.runs.host.announce(Source::Acp, &self.id);
     }
 
     fn respond_permission(&mut self, request_id: &str, reply: PermissionReply, by: Option<String>) -> PermissionOutcome {
-        let Some(at) = self.pending_permissions.iter().position(|p| p.request_id == request_id) else {
-            return PermissionOutcome::Unknown;
-        };
-        let (to, selected, wire_outcome) = match reply {
-            PermissionReply::Select(option_id) => {
-                if !self.pending_permissions[at].options.iter().any(|opt| opt.id == option_id) {
-                    return PermissionOutcome::Invalid(format!("unknown permission option: {option_id}"));
-                }
-                (
-                    PermissionState::Resolved,
-                    Some(option_id.clone()),
-                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
-                )
-            }
-            PermissionReply::DenyWithReason { option_id: Some(option_id), .. } => {
-                let Some(option) = self.pending_permissions[at].options.iter().find(|opt| opt.id == option_id) else {
-                    return PermissionOutcome::Invalid(format!("unknown permission option: {option_id}"));
-                };
-                if matches!(option.kind, PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways) {
-                    return PermissionOutcome::Invalid(format!("cannot deny with allow option: {option_id}"));
-                }
-                (
-                    PermissionState::Resolved,
-                    Some(option_id.clone()),
-                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
-                )
-            }
-            PermissionReply::DenyWithReason { option_id: None, .. } | PermissionReply::Cancel => {
-                (PermissionState::Cancelled, None, RequestPermissionOutcome::Cancelled)
-            }
-        };
-        let store = self.runs.host.permissions();
-        let now = permissions::now_ms();
-        let stored = match store.resolve(request_id, to, selected.as_deref(), None, by.as_deref(), now) {
-            Ok(stored) => stored,
-            Err(Some(current)) => {
-                let open = self.pending_permissions.remove(at);
-                let _ = open.reply.send(RequestPermissionOutcome::Cancelled);
-                self.sync_permission_state();
-                self.publish();
-                self.runs.host.announce(Source::Acp, &self.id);
-                return PermissionOutcome::Resolved(current.wire());
-            }
-            Err(None) => return PermissionOutcome::Unknown,
-        };
-        let open = self.pending_permissions.remove(at);
-        let _ = open.reply.send(wire_outcome);
-        self.sync_permission_state();
-        self.publish();
-        self.runs.host.announce(Source::Acp, &self.id);
-        PermissionOutcome::Delivered(stored.wire())
+        let (outcome, changed) = self
+            .pending_permissions
+            .resolve(&self.runs.host, request_id, reply, by);
+        if changed {
+            self.sync_permission_state();
+            self.publish();
+            self.runs.host.announce(Source::Acp, &self.id);
+        }
+        outcome
     }
 
     fn cancel_permissions(&mut self) {
-        if self.pending_permissions.is_empty() {
-            return;
+        if self.pending_permissions.cancel_all(&self.runs.host) {
+            self.sync_permission_state();
+            self.publish();
+            self.runs.host.announce(Source::Acp, &self.id);
         }
-        let store = self.runs.host.permissions();
-        let now = permissions::now_ms();
-        for open in self.pending_permissions.drain(..) {
-            store.close(&open.request_id, PermissionState::Cancelled, now);
-            let _ = open.reply.send(RequestPermissionOutcome::Cancelled);
-        }
-        self.sync_permission_state();
-        self.publish();
-        self.runs.host.announce(Source::Acp, &self.id);
     }
 
     fn sync_permission_state(&mut self) {
-        self.state.permission = self.pending_permissions.first().map(|p| p.request_id.clone());
+        self.state.permission = self.pending_permissions.front_id();
     }
 }
 
