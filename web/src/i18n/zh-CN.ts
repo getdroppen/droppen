@@ -742,6 +742,7 @@ export const zhCN: Record<string, string> = {
   "auto-rotation": "参与自动轮换",
   "in the pool, a session moves to another pool account when its account hits a limit, and sessions from other pool accounts may move here; off keeps this account out in both directions":
     "参与轮换时，这个账号上的会话在额度用完时会被移到池里另一个账号继续；池里其他账号的会话也可能被移到这里。关闭则两个方向都不参与。",
+  "advanced settings": "高级设置",
   "auto-compact window": "自动压缩窗口",
   "default for new sessions": "新会话默认账号",
   "{{provider}} accounts": "{{provider}} 账号",

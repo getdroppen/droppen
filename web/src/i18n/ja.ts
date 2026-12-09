@@ -743,6 +743,7 @@ export const ja: Record<string, string> = {
   "auto-rotation": "自動ローテーションに参加",
   "in the pool, a session moves to another pool account when its account hits a limit, and sessions from other pool accounts may move here; off keeps this account out in both directions":
     "ローテーション対象のとき、このアカウントのセッションは上限に達するとプール内の別アカウントに移って続行し、他のアカウントのセッションがここへ移ることもあります。オフにすると両方向とも対象外になります。",
+  "advanced settings": "詳細設定",
   "auto-compact window": "自動圧縮ウィンドウ",
   "default for new sessions": "新規セッションの既定アカウント",
   "{{provider}} accounts": "{{provider}} アカウント",
