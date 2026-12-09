@@ -2,10 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowsClockwiseIcon,
   DotsSixVerticalIcon,
-  LockSimpleIcon,
   PencilSimpleIcon,
   PlusIcon,
-  SlidersHorizontalIcon,
   WarningIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
@@ -98,62 +96,6 @@ function AccountLabel({ account }: { account: Account }) {
 }
 
 /**
- * Quiet clickable summary shown on an account row only when its auto-compact
- * window is explicitly configured or controlled by the account's env block.
- * Default accounts stay uncluttered; all Claude accounts can open the modal
- * from the row's `⋯` menu under "advanced settings".
- */
-function CompactWindowBadge({
-  account,
-  onOpen,
-}: {
-  account: Account;
-  onOpen: () => void;
-}) {
-  const { t } = useTranslation();
-  const saved = account.autoCompactWindow ?? null;
-  const locked = compactWindowSetByBlock(account);
-  if (!locked && saved === null) return null;
-  const capped = !locked && saved !== null && compactWindowCappedByBlock(account);
-  const state = locked ? "block" : "set";
-
-  return (
-    <button
-      type="button"
-      data-compact-trigger={state}
-      onClick={onOpen}
-      title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
-      className="inline-flex max-w-full min-w-0 items-center gap-1.5 border border-border bg-raised px-1.5 py-0.5 font-mono text-2xs leading-4 text-muted hover:border-border-strong hover:text-fg pointer-coarse:min-h-8 pointer-coarse:px-2"
-    >
-      {locked ? (
-        <LockSimpleIcon className="size-3 shrink-0 text-faint" />
-      ) : (
-        <SlidersHorizontalIcon className="size-3 shrink-0 text-faint" />
-      )}
-      <span className="shrink-0 font-sans-text">{t("auto-compact window")}</span>
-      <span className="text-faint" aria-hidden="true">·</span>
-      {locked ? (
-        <span className="truncate">
-          {saved !== null
-            ? `${t("env block")} · ${t("{{window}} unused", { window: formatCompactWindow(saved) })}`
-            : t("env block")}
-        </span>
-      ) : (
-        <span className="inline-flex min-w-0 items-center gap-1 truncate tabular-nums text-fg">
-          <span>{formatCompactWindow(saved!)}</span>
-          {capped && (
-            <>
-              <span className="text-faint" aria-hidden="true">·</span>
-              <span className="font-sans-text text-muted">{t("may be capped")}</span>
-            </>
-          )}
-        </span>
-      )}
-    </button>
-  );
-}
-
-/**
  * One managed account row in the unified list (and reused by `web/ui-audit/quota.tsx`).
  *
  * Desktop (`>= 44rem`): 5-column aligned grid:
@@ -233,7 +175,7 @@ export function AccountRow({
   const hasCompact = compactWindowShown(account);
   const compactSaved = account.autoCompactWindow ?? null;
   const compactLocked = hasCompact && compactWindowSetByBlock(account);
-  const hasCompactBadge = hasCompact && (compactSaved !== null || compactLocked);
+  const compactCapped = hasCompact && !compactLocked && compactSaved !== null && compactWindowCappedByBlock(account);
   const hasRotation = accountRotationToggleShown(account);
   const confirmId = `delete-confirm-${account.id}`;
 
@@ -294,7 +236,7 @@ export function AccountRow({
     usage === "login_needed" ||
     usage === "login_expired" ||
     showEmptyQuotaHint;
-  const hasMetaStrip = hasUsageLine || (hasCompactBadge && Boolean(onOpenAdvanced));
+  const hasMetaStrip = hasUsageLine;
   const isFirst = index === 0;
   const isLast = index !== undefined && total !== undefined && index >= total - 1;
 
@@ -316,7 +258,9 @@ export function AccountRow({
                 ? `${t("auto-compact window")} · ${t("env block")} · ${t("{{window}} unused", { window: formatCompactWindow(compactSaved) })}`
                 : `${t("auto-compact window")} · ${t("env block")}`
               : compactSaved !== null
-                ? `${t("auto-compact window")} · ${formatCompactWindow(compactSaved)}`
+                ? compactCapped
+                  ? `${t("auto-compact window")} · ${formatCompactWindow(compactSaved)} · ${t("may be capped")}`
+                  : `${t("auto-compact window")} · ${formatCompactWindow(compactSaved)}`
                 : undefined,
             onSelect: onOpenAdvanced,
           },
@@ -506,9 +450,6 @@ export function AccountRow({
                       ? t("log in to usage again")
                       : t("enable usage")}
                 </button>
-              )}
-              {hasCompactBadge && onOpenAdvanced && (
-                <CompactWindowBadge account={account} onOpen={onOpenAdvanced} />
               )}
             </div>
           )}

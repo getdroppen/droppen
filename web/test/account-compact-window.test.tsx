@@ -186,7 +186,6 @@ async function mount(_provider: "claude" | "codex", sent: Sent[], ignores = fals
 }
 
 const row = (id: string) => first((n) => n.getAttribute("data-account-row") === id);
-const compactTrigger = (id: string) => row(id)?.querySelector("[data-compact-trigger]") as HTMLButtonElement | null | undefined;
 const modal = (id: string) => first((n) => n.getAttribute("data-account-advanced") === id);
 const field = (id: string) => first((n) => n.hasAttribute("data-compact-window") && !!n.querySelector(`#compact-window-${id}`));
 const input = (id: string) => first((n) => n.id === `compact-window-${id}`) as HTMLInputElement | undefined;
@@ -214,15 +213,10 @@ async function openRowMenu(id: string) {
 
 async function openAdvanced(id: string) {
   await until(`row ${id}`, () => !!row(id));
-  const badge = compactTrigger(id);
-  if (badge) {
-    propsOf(badge as never).onClick!({});
-  } else {
-    await openRowMenu(id);
-    const item = first((n) => n.getAttribute("data-testid") === `advanced-${id}`) as HTMLElement | undefined;
-    assert.ok(item, `advanced settings menu item for ${id}`);
-    item.click();
-  }
+  await openRowMenu(id);
+  const item = first((n) => n.getAttribute("data-testid") === `advanced-${id}`) as HTMLElement | undefined;
+  assert.ok(item, `advanced settings menu item for ${id}`);
+  item.click();
   await until(`advanced modal for ${id}`, () => !!modal(id) && !!input(id));
 }
 
@@ -246,24 +240,18 @@ async function type(id: string, value: string, key: "Enter" | "Escape" = "Enter"
   await flush();
 }
 
-test("configured/env-locked Claude rows show a quiet badge, default rows stay clean, and the Advanced modal renders all 5 states", async (t) => {
+test("account rows stay uncluttered and the ⋯ menu opens the Advanced modal across all 5 states", async (t) => {
   const sent: Sent[] = [];
   const { root, errors } = await mount("claude", sent);
   t.after(() => root.unmount());
   await until("the rows", () => !!row(PLAIN) && !!row(OVERRIDDEN));
 
-  // No inline compact editor exists in the list.
+  // No inline compact editor or row badge exists in the list.
   assert.equal(all().filter((n) => n.hasAttribute("data-compact-window")).length, 0, "no inline editor in rows");
+  assert.equal(all().filter((n) => n.hasAttribute("data-compact-trigger")).length, 0, "no inline compact button in rows");
   // Env accounts do not print their raw env variable names on the row.
   assert.doesNotMatch(row(OWN)?.textContent ?? "", /ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_AUTO_COMPACT_WINDOW/);
   assert.doesNotMatch(row(CODEX)?.textContent ?? "", /OPENAI_API_KEY/);
-  // Default Claude account stays uncluttered (no row badge).
-  assert.equal(compactTrigger(PLAIN), null, "default account has no inline compact badge");
-  // Configured and env-locked accounts surface concise clickable badges.
-  assert.match(compactTrigger(SET)?.textContent ?? "", /auto-compact window.*500k/);
-  assert.match(compactTrigger(OWN)?.textContent ?? "", /auto-compact window.*env block/);
-  assert.match(compactTrigger(CAPPED)?.textContent ?? "", /auto-compact window.*800k.*may be capped/);
-  assert.match(compactTrigger(OVERRIDDEN)?.textContent ?? "", /auto-compact window.*env block · 500k unused/);
 
   // 1) Default Claude account via `⋯` → Advanced settings
   await openAdvanced(PLAIN);
@@ -367,8 +355,9 @@ test("presets, Save, and Enter save the window in tokens, an empty box clears it
   assert.equal(patches(sent).length, 1, "the window it already has");
   await closeAdvanced(PLAIN);
 
-  // Now PLAIN shows its badge on the row!
-  assert.match(compactTrigger(PLAIN)?.textContent ?? "", /auto-compact window.*500k/);
+  // Opening the ⋯ menu now shows the saved window in the Advanced settings hint.
+  await openRowMenu(PLAIN);
+  assert.match(first((n) => n.getAttribute("data-testid") === `advanced-${PLAIN}`)?.textContent ?? "", /auto-compact window · 500k/);
 
   // Clear SET via Enter on empty input
   await openAdvanced(SET);
@@ -377,7 +366,6 @@ test("presets, Save, and Enter save the window in tokens, an empty box clears it
   assert.deepEqual(patches(sent)[1], [`/api/accounts/${SET}`, { autoCompactWindow: null }]);
   await until("the cleared state", () => field(SET)?.getAttribute("data-compact-window") === "default");
   await closeAdvanced(SET);
-  assert.equal(compactTrigger(SET), null, "cleared account hides the row badge");
   assert.deepEqual(errors, []);
 });
 
