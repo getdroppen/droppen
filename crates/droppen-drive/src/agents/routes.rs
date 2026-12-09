@@ -1237,6 +1237,60 @@ impl ResolvedTarget {
     }
 }
 
+fn stable_name_of<'a>(
+    key: &str,
+    all_names: &'a HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
+    all_meta: &'a HashMap<String, AgentSessionMeta>,
+) -> Option<&'a str> {
+    all_names
+        .get(key)
+        .and_then(|stored| stored.primary())
+        .or_else(|| all_meta.get(key).and_then(|m| m.agent_name.as_deref()).filter(|s| !s.is_empty()))
+}
+
+fn is_live_name_claimed_by_other(
+    key: &str,
+    name: &str,
+    all_names: &HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
+    all_meta: &HashMap<String, AgentSessionMeta>,
+) -> bool {
+    all_names
+        .iter()
+        .any(|(other_k, stored)| other_k != key && stored.primary() == Some(name))
+        || all_meta.iter().any(|(other_k, meta)| {
+            other_k != key && !all_names.contains_key(other_k) && meta.agent_name.as_deref() == Some(name)
+        })
+}
+
+/// Session snapshot and validated caller loaded once at the start of each
+/// agent-bus handler.
+pub(super) struct AgentRequestCtx {
+    pub bindings: BTreeMap<String, String>,
+    pub sessions: Vec<SessionSummary>,
+    pub caller_summary: Option<SessionSummary>,
+}
+
+impl AgentRequestCtx {
+    pub(super) async fn load(
+        drive: &crate::Drive,
+        caller: &AgentsCaller,
+        scope: ScopeFilter,
+    ) -> Result<Self, ApiError> {
+        let bindings = drive.accounts.session_account_map().await;
+        let drivers = drive.providers.driver_states();
+        let sessions = drive
+            .transcripts
+            .list_and_filter(&drive.paths, &bindings, &drivers, None, None, scope)
+            .await;
+        let caller_summary = validate_caller(drive, caller, Some(&sessions)).await?;
+        Ok(Self {
+            bindings,
+            sessions,
+            caller_summary,
+        })
+    }
+}
+
 /// Unified target resolver supporting `<source>/<id>`, `agentName`, `@agentName`,
 /// and freshly spawned live residents whose transcript has not hit disk yet.
 pub(super) async fn resolve_target(
@@ -1295,19 +1349,12 @@ pub(super) async fn resolve_target(
     // `<dir>-<2hex>` derived names (`unique canonical hit > unique live hit > 409`)
     // so another session rolling a colliding derived name in the same directory
     // can never silently hijack messages addressed to an offline canonical owner.
-    let stable_name_of = |k: &str| -> Option<&str> {
-        all_names
-            .get(k)
-            .and_then(|stored| stored.primary())
-            .or_else(|| all_meta.get(k).and_then(|m| m.agent_name.as_deref()).filter(|s| !s.is_empty()))
-    };
-
     let mut matches: Vec<ResolvedTarget> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
 
     for summary in sessions {
         let k = key_of(summary.source, &summary.id);
-        if stable_name_of(&k) == Some(name) && seen_keys.insert(k) {
+        if stable_name_of(&k, &all_names, all_meta) == Some(name) && seen_keys.insert(k) {
             matches.push(ResolvedTarget::Summary(Box::new((*summary).clone())));
         }
     }
@@ -1315,7 +1362,7 @@ pub(super) async fn resolve_target(
     // Fallback to `agent-meta` / persisted canonical name + live resident for
     // freshly spawned sessions whose transcript has not hit disk yet.
     for (k, meta) in all_meta {
-        if stable_name_of(k) != Some(name) || seen_keys.contains(k) {
+        if stable_name_of(k, &all_names, all_meta) != Some(name) || seen_keys.contains(k) {
             continue;
         }
         let Some(parsed) = AgentsCaller::parse(k) else {
@@ -1362,15 +1409,7 @@ pub(super) async fn resolve_target(
     for summary in sessions {
         if summary.agent_name.as_deref() == Some(name) {
             let k = key_of(summary.source, &summary.id);
-            let claimed_by_other = all_names
-                .iter()
-                .any(|(other_k, stored)| other_k != &k && stored.primary() == Some(name))
-                || all_meta.iter().any(|(other_k, meta)| {
-                    other_k != &k
-                        && !all_names.contains_key(other_k)
-                        && meta.agent_name.as_deref() == Some(name)
-                });
-            if claimed_by_other {
+            if is_live_name_claimed_by_other(&k, name, &all_names, all_meta) {
                 continue;
             }
             if live_seen.insert(k) {
@@ -1580,14 +1619,11 @@ pub async fn list_agents(
         ScopeFilter::Owned
     };
 
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, scope_filter)
-        .await;
-
-    let caller_summary = validate_caller(drive, &caller, Some(&sessions)).await?;
+    let AgentRequestCtx {
+        bindings,
+        sessions,
+        caller_summary,
+    } = AgentRequestCtx::load(drive, &caller, scope_filter).await?;
 
     let pending_perms = drive.injections.host.permissions().all_pending();
     let pending_questions = drive.injections.host.questions().all_pending();
@@ -1744,14 +1780,11 @@ pub async fn send_agent_message(
     ApiJson(body): ApiJson<SendAgentMessageBody>,
 ) -> Result<Json<SendAgentMessageResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    let caller_summary = validate_caller(drive, &caller, Some(&sessions)).await?;
+    let AgentRequestCtx {
+        sessions,
+        caller_summary,
+        ..
+    } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let message = body.message.trim();
     if message.is_empty() {
@@ -1961,14 +1994,7 @@ pub async fn cancel_agent_queued_message(
     ApiJson(body): ApiJson<CancelQueuedMessageBody>,
 ) -> Result<Json<CancelQueuedMessageResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    validate_caller(drive, &caller, Some(&sessions)).await?;
+    let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let qid = body.qid.trim();
     if qid.is_empty() {
@@ -2087,15 +2113,8 @@ async fn read_transcript_common(
     include_tools: Option<bool>,
 ) -> Result<Json<ReadAgentTranscriptResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
     // Read-only access admits non-chat external sessions as well as owned sessions.
-    let sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::All)
-        .await;
-
-    validate_caller(drive, &caller, Some(&sessions)).await?;
+    let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
     let limit = limit.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT).clamp(1, MAX_TRANSCRIPT_LIMIT);
     let include_tools = include_tools.unwrap_or(false);
@@ -2277,14 +2296,11 @@ pub async fn start_agent_session(
     ApiJson(body): ApiJson<StartAgentSessionBody>,
 ) -> Result<Json<StartAgentSessionResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let owned_sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    let caller_summary = validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+    let AgentRequestCtx {
+        sessions: owned_sessions,
+        caller_summary,
+        ..
+    } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let initial_prompt = body.initial_prompt.trim();
     if initial_prompt.is_empty() {
@@ -2337,7 +2353,7 @@ pub async fn start_agent_session(
         return Err(ApiError::bad_request("cwd is required"));
     }
     let resolved_cwd =
-        droppen_files::resolve_safe(&drive.paths, Some(cwd_raw)).map_err(|e| e.into_api("invalid working directory"))?;
+        droppen_workbench::files::resolve_safe(&drive.paths, Some(cwd_raw)).map_err(|e| e.into_api("invalid working directory"))?;
     if !tokio::fs::metadata(&resolved_cwd)
         .await
         .map(|m| m.is_dir())
@@ -2914,14 +2930,10 @@ pub async fn list_pending(
     ApiQuery(query): ApiQuery<ListPendingQuery>,
 ) -> Result<Json<ListPendingResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let owned_sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+    let AgentRequestCtx {
+        sessions: owned_sessions,
+        ..
+    } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let eligible: Vec<&SessionSummary> = owned_sessions
         .iter()
@@ -3080,14 +3092,11 @@ pub async fn answer_agent_permission(
     ApiJson(body): ApiJson<AnswerAgentPermissionBody>,
 ) -> Result<Json<AnswerAgentPermissionResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let owned_sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    let caller_summary = validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+    let AgentRequestCtx {
+        sessions: owned_sessions,
+        caller_summary,
+        ..
+    } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let reason = validate_reason(&body.reason)?;
     let request_id = body.request_id.trim();
@@ -3292,14 +3301,11 @@ pub async fn answer_agent_question(
     ApiJson(body): ApiJson<AnswerAgentQuestionBody>,
 ) -> Result<Json<AnswerAgentQuestionResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let owned_sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    let caller_summary = validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+    let AgentRequestCtx {
+        sessions: owned_sessions,
+        caller_summary,
+        ..
+    } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let reason = validate_reason(&body.reason)?;
     let request_id = body.request_id.trim();
@@ -3514,14 +3520,10 @@ pub async fn archive_agent_session(
     ApiJson(body): ApiJson<ArchiveAgentSessionBody>,
 ) -> Result<Json<ArchiveAgentSessionResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let owned_sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+    let AgentRequestCtx {
+        sessions: owned_sessions,
+        ..
+    } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
     let reason = validate_reason(&body.reason)?;
 
     let eligible_targets: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
@@ -3683,6 +3685,57 @@ pub async fn archive_agent_session(
         .map_err(|_| ApiError::internal("archive session task failed"))?
 }
 
+struct AgentBusyCounts {
+    running: bool,
+    queued: usize,
+    pending_permissions: usize,
+    pending_questions: usize,
+}
+
+impl AgentBusyCounts {
+    fn snapshot(
+        drive: &crate::Drive,
+        target_source: Source,
+        target_id: &str,
+        summary_busy: bool,
+        resident: Option<&droppen_sessions::ResidentInfo>,
+        include_resident_phase: bool,
+    ) -> Self {
+        let queued = resident.map_or(0, |r| r.queued as usize);
+        let phase_busy = include_resident_phase
+            && resident.is_some_and(|r| r.phase != droppen_sessions::ResidentPhase::Idle);
+        let running = drive.providers.is_running(target_source, target_id) || phase_busy || summary_busy;
+        let caps = drive.providers.capabilities(target_source);
+        let pending_permissions = if caps.permissions {
+            drive.injections.host.permissions().pending_for(target_id).len()
+        } else {
+            0
+        };
+        let pending_questions = if caps.questions {
+            drive.injections.host.questions().pending_for(target_id).len()
+        } else {
+            0
+        };
+        Self {
+            running,
+            queued,
+            pending_permissions,
+            pending_questions,
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.running || self.queued > 0 || self.pending_permissions > 0 || self.pending_questions > 0
+    }
+
+    fn conflict(&self, target_ref: &str) -> ApiError {
+        ApiError::conflict(format!(
+            "target session {target_ref} is busy (running={}, queued={}, pendingPermissions={}, pendingQuestions={}); pass force=true to interrupt and archive",
+            self.running, self.queued, self.pending_permissions, self.pending_questions
+        ))
+    }
+}
+
 fn check_agent_archive_busy(
     drive: &crate::Drive,
     target_source: Source,
@@ -3691,25 +3744,8 @@ fn check_agent_archive_busy(
     summary_busy: bool,
     resident: Option<&droppen_sessions::ResidentInfo>,
 ) -> Option<ApiError> {
-    let queued_count = resident.map_or(0, |r| r.queued as usize);
-    let running = drive.providers.is_running(target_source, target_id) || summary_busy;
-    let caps = drive.providers.capabilities(target_source);
-    let pending_permissions = if caps.permissions {
-        drive.injections.host.permissions().pending_for(target_id).len()
-    } else {
-        0
-    };
-    let pending_questions = if caps.questions {
-        drive.injections.host.questions().pending_for(target_id).len()
-    } else {
-        0
-    };
-    let is_busy = running || queued_count > 0 || pending_permissions > 0 || pending_questions > 0;
-    is_busy.then(|| {
-        ApiError::conflict(format!(
-            "target session {target_ref} is busy (running={running}, queued={queued_count}, pendingPermissions={pending_permissions}, pendingQuestions={pending_questions}); pass force=true to interrupt and archive"
-        ))
-    })
+    let counts = AgentBusyCounts::snapshot(drive, target_source, target_id, summary_busy, resident, false);
+    counts.is_busy().then(|| counts.conflict(target_ref))
 }
 
 fn format_delegated_agent_busy_error(
@@ -3721,38 +3757,20 @@ fn format_delegated_agent_busy_error(
     provider_msg: String,
 ) -> ApiError {
     let resident = drive.providers.resident_info(target_source, target_id);
-    let queued_count = resident.as_ref().map_or(0, |r| r.queued as usize);
     let has_background = resident
         .as_ref()
         .is_some_and(|r| r.background > 0 || r.awaiting_background);
-    let caps = drive.providers.capabilities(target_source);
-    let pending_permissions = if caps.permissions {
-        drive.injections.host.permissions().pending_for(target_id).len()
-    } else {
-        0
-    };
-    let pending_questions = if caps.questions {
-        drive.injections.host.questions().pending_for(target_id).len()
-    } else {
-        0
-    };
-    let mut running = drive.providers.is_running(target_source, target_id)
-        || resident
-            .as_ref()
-            .is_some_and(|r| r.phase != droppen_sessions::ResidentPhase::Idle)
-        || summary_busy;
+    let mut counts = AgentBusyCounts::snapshot(drive, target_source, target_id, summary_busy, resident.as_ref(), true);
     // Background-only refusal matches main: `force=true` does not stop tracked
     // background tasks, so preserve the provider's explanation rather than
     // suggesting `force=true`.
-    if !running && queued_count == 0 && pending_permissions == 0 && pending_questions == 0 {
+    if !counts.is_busy() {
         if has_background {
             return ApiError::conflict(provider_msg);
         }
-        running = true;
+        counts.running = true;
     }
-    ApiError::conflict(format!(
-        "target session {target_ref} is busy (running={running}, queued={queued_count}, pendingPermissions={pending_permissions}, pendingQuestions={pending_questions}); pass force=true to interrupt and archive"
-    ))
+    counts.conflict(target_ref)
 }
 
 /// Resolve an archived owned target by `<source>/<id>`, `agentName`, or `@agentName`.
@@ -3788,11 +3806,7 @@ fn resolve_archived_target(
     let mut seen: HashSet<String> = HashSet::new();
     for s in archived {
         let key = key_of(s.source, &s.id);
-        let stable = all_names
-            .get(&key)
-            .and_then(|stored| stored.primary())
-            .or_else(|| all_meta.get(&key).and_then(|m| m.agent_name.as_deref()).filter(|n| !n.is_empty()));
-        if stable == Some(name) && seen.insert(key) {
+        if stable_name_of(&key, all_names, all_meta) == Some(name) && seen.insert(key) {
             matches.push((s.source, s.id.clone()));
         }
     }
@@ -3816,15 +3830,7 @@ fn resolve_archived_target(
     for s in archived {
         if s.agent_name.as_deref() == Some(name) {
             let key = key_of(s.source, &s.id);
-            let claimed_by_other = all_names
-                .iter()
-                .any(|(other_k, stored)| other_k != &key && stored.primary() == Some(name))
-                || all_meta.iter().any(|(other_k, meta)| {
-                    other_k != &key
-                        && !all_names.contains_key(other_k)
-                        && meta.agent_name.as_deref() == Some(name)
-                });
-            if claimed_by_other {
+            if is_live_name_claimed_by_other(&key, name, all_names, all_meta) {
                 continue;
             }
             if live_seen.insert(key) {
@@ -3855,14 +3861,11 @@ pub async fn unarchive_agent_session(
     ApiJson(body): ApiJson<UnarchiveAgentSessionBody>,
 ) -> Result<Json<UnarchiveAgentSessionResponse>, ApiError> {
     let drive = &state.drive;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
-    let owned_sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::Owned)
-        .await;
-
-    validate_caller(drive, &caller, Some(&owned_sessions)).await?;
+    let AgentRequestCtx {
+        bindings,
+        sessions: owned_sessions,
+        ..
+    } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let reason = body
         .reason

@@ -25,15 +25,15 @@ use droppen_drive::mcp::McpState;
 use droppen_cloud::CloudState;
 use droppen_drive::DriveState;
 use droppen_drive::feed::global::{ClaudeDirs, EventsState};
-use droppen_files::FilesState;
+use droppen_workbench::files::FilesState;
 use droppen_notify::notify::NotifyState;
 use droppen_plugins::routes::PluginsState;
 use droppen_workbench::prefs::PrefsState;
 use droppen_notify::push::PushState;
 use droppen_drive::schedule::ScheduleState;
 use droppen_workbench::screens::ScreensState;
-use droppen_supervisor::selfupdate::SelfUpdateState;
-use droppen_setup::SetupState;
+use crate::selfupdate::SelfUpdateState;
+use crate::setup::SetupState;
 use droppen_sessions::stats::StatsState;
 use droppen_workbench::terminals::TerminalsState;
 

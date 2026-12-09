@@ -11,6 +11,7 @@
 //! which this crate cannot link to.
 
 pub mod apps;
+pub mod files;
 pub mod prefs;
 pub mod screens;
 pub mod terminals;

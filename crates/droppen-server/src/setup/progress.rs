@@ -325,8 +325,8 @@ pub async fn put_progress(State(state): State<SetupState>, ApiJson(body): ApiJso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::fixture::Fixture;
-    use crate::testing::{guide, setup_state};
+    use crate::setup::runner::fixture::Fixture;
+    use crate::setup::testing::{guide, setup_state};
 
     #[test]
     fn the_wire_shape_is_the_guide_s() {

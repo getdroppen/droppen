@@ -1201,7 +1201,7 @@ fn forget_for_a_fresh_identity(paths: &Paths, now: u64) -> Result<MachineIdentit
         return Err("crashed after archiving (test)".into());
     }
     FileSeedStore::for_instance(&files).discard_all_staged()?;
-    droppen_aggregator::forget_all(paths)?;
+    crate::aggregator::forget_all(paths)?;
     files.forget_enrollment()?;
     let (identity, created) = super::load_or_create(paths)?;
     if !created {

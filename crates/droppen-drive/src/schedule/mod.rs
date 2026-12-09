@@ -62,7 +62,7 @@
 //!
 //! One row each in [`droppen_instance::db`]'s `scheduled_tasks`, in this instance's state
 //! database. `scheduled-tasks.json` was written for a while after the move, so
-//! that a `droppen_supervisor::supervisor` demotion to a `.prev` binary — one that had
+//! that a `droppen_server::supervisor` demotion to a `.prev` binary — one that had
 //! never heard of the database — would not come back having forgotten every
 //! task, which is a silent feature outage. No binary that old is left to
 //! demote to, and the file is no longer read: one left on disk is inert.
@@ -460,7 +460,7 @@ fn sanitize_name(value: Option<&str>, fallback: &str) -> String {
 /// to tell, and the person who could fix it is asleep. The same two checks
 /// `POST /api/sessions/new` makes, in the same order.
 async fn validated_cwd(paths: &Paths, cwd: &str) -> Result<String, ApiError> {
-    let resolved = droppen_files::resolve_safe(paths, Some(cwd)).map_err(|error| error.into_api("invalid working directory"))?;
+    let resolved = droppen_workbench::files::resolve_safe(paths, Some(cwd)).map_err(|error| error.into_api("invalid working directory"))?;
     if !tokio::fs::metadata(&resolved).await.map(|meta| meta.is_dir()).unwrap_or(false) {
         return Err(ApiError::bad_request(format!("not a directory: {}", resolved.display())));
     }

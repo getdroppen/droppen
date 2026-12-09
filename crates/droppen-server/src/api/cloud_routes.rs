@@ -50,7 +50,7 @@ async fn leaving_or_turning_aggregation_off_deletes_the_whole_aggregator_directo
             token_sha256: None,
         }))
     };
-    let dir = droppen_aggregator::dir(&state.cloud.paths());
+    let dir = droppen_agent::aggregator::dir(&state.cloud.paths());
     let fill = || {
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["keys.json", "copies.db", "device-key.json"] {
@@ -78,24 +78,6 @@ async fn leaving_or_turning_aggregation_off_deletes_the_whole_aggregator_directo
         .await
         .unwrap();
     assert!(!dir.exists(), "disconnecting deletes them too");
-}
-
-/// A pre-chain-v3 pending key is deleted at boot, whatever the link state,
-/// so an install that carries the leftover does not report `pending` (and
-/// hide the other devices' copies) for ever.
-#[tokio::test]
-async fn a_pre_chain_v3_pending_key_is_not_pending_after_the_next_boot() {
-    let home = tempfile::tempdir().unwrap();
-    let state = crate::api::test_support::state(home.path()).await;
-    let key = droppen_aggregator::key_path(&state.cloud.paths());
-    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
-    std::fs::write(&key, b"{}").unwrap();
-    assert_eq!(CloudState::from_ref(&state).status_for(None).await.aggregator.state, "pending");
-
-    // The next boot builds the state from the same home again.
-    let rebooted = crate::api::test_support::state(home.path()).await;
-    assert!(!key.exists(), "the leftover key is deleted at startup");
-    assert_ne!(CloudState::from_ref(&rebooted).status_for(None).await.aggregator.state, "pending");
 }
 
 /// `docs/host-identity-rotation.md` §3.8 「只剩退役钥时」:

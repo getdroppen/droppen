@@ -6,10 +6,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use droppen_accounts::login::Logins;
-use droppen_auth::{AgentsCredential, Auth, NotifyCredential};
+use droppen_auth::{Auth, LoopbackCredentials};
 use droppen_base::text::sha256_hex;
 use droppen_http::config::AuthSettings;
-use droppen_http::identity::{AgentsGrant, NotifyGrant};
 use droppen_http::openapi_ext::Optional;
 use droppen_instance::instance::{InstanceDirs, DEFAULT_INSTANCE};
 use droppen_instance::paths::ClaudeRoot;
@@ -33,51 +32,6 @@ use crate::Drive;
 
 /// Status receipts, on this harness.
 mod status;
-
-struct NoNotify;
-impl NotifyCredential for NoNotify {
-    fn is_notify_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
-        false
-    }
-    fn caller<'a>(
-        &'a self,
-        _: &'a Paths,
-        _: &'a str,
-        _: &'a gotcha::axum::http::HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<NotifyGrant>> + Send + 'a>> {
-        Box::pin(std::future::ready(None))
-    }
-}
-
-struct NoAgents;
-impl AgentsCredential for NoAgents {
-    fn is_agents_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
-        false
-    }
-    fn caller<'a>(
-        &'a self,
-        _: &'a Paths,
-        _: &'a str,
-        _: &'a gotcha::axum::http::HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<AgentsGrant>> + Send + 'a>> {
-        Box::pin(std::future::ready(None))
-    }
-}
-
-struct NoMcpProxy;
-impl droppen_auth::McpProxyCredential for NoMcpProxy {
-    fn is_mcp_proxy_request(&self, _: &gotcha::axum::http::Method, _: &str) -> bool {
-        false
-    }
-    fn caller<'a>(
-        &'a self,
-        _: &'a Paths,
-        _: &'a str,
-        _: &'a gotcha::axum::http::HeaderMap,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>> + Send + 'a>> {
-        Box::pin(std::future::ready(Err(droppen_http::identity::McpProxyRefusal::Invalid)))
-    }
-}
 
 #[derive(Clone)]
 struct MockSession {
@@ -762,7 +716,7 @@ fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>)
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
     let instance = InstanceDirs::new(&paths.data_dir(), DEFAULT_INSTANCE).expect("instance");
-    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents), Arc::new(NoMcpProxy));
+    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, LoopbackCredentials::none());
     let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
     let mut sources = TranscriptSources::default();
     for source in [Source::Claude, Source::Codex, Source::Acp] {

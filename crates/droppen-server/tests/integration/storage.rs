@@ -88,11 +88,7 @@ async fn prefs_round_trip_and_leave_no_file_behind() {
         ]
     );
 
-    // And nothing wrote the file back. That is the inversion of the byte
-    // assertion this test used to make, and it is worth keeping as an assertion
-    // rather than a comment: `prefs.json` is an input to the one-time import, so
-    // a save that rewrote it is a save a hand-restored file could not survive.
-    assert!(!droppen_workbench::prefs::PrefsStore::of(&server.paths).file().exists(), "no file is created where there was none");
+    assert!(!server.paths.config_dir().join("prefs.json").exists(), "no prefs.json file is created");
 
     server.stop().await;
 }
@@ -100,13 +96,11 @@ async fn prefs_round_trip_and_leave_no_file_behind() {
 #[tokio::test]
 async fn an_unreadable_field_costs_only_itself() {
     let server = common::TestServer::start_with(|home| {
-        let config = home.join(".config/remote-hand");
-        std::fs::create_dir_all(&config).expect("config dir");
-        std::fs::write(
-            config.join("prefs.json"),
-            r#"{"sessionGrouping":"directory","fontSize":"gigantic","language":"kl"}"#,
-        )
-        .expect("seed prefs");
+        let paths = droppen_instance::paths::Paths::new(home.to_path_buf());
+        let db = droppen_instance::db::at(paths.config_db());
+        db.kv_set(droppen_instance::db::scope::PREFS, "sessionGrouping", "directory");
+        db.kv_set(droppen_instance::db::scope::PREFS, "fontSize", "gigantic");
+        db.kv_set(droppen_instance::db::scope::PREFS, "language", "kl");
     })
     .await;
 

@@ -448,7 +448,7 @@ pub async fn codex_status(runner: &Arc<dyn Runner>, probe: &Probe, path: &Path) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::fixture::Fixture;
+    use crate::setup::runner::fixture::Fixture;
     use std::os::unix::fs::PermissionsExt;
 
     fn marker(path: &Path) {
@@ -580,7 +580,7 @@ mod tests {
         let (_home, probe, fixture) = scene();
         fixture.answer("claude --version", RunOutput::exited(0, "1.0.88 (Claude Code)\n", ""));
         let runner: Arc<dyn Runner> = fixture.clone();
-        let claude = tool(&runner, &probe, ToolId::Claude, &crate::testing::StandInLogin(droppen_accounts::store::AccountProvider::Claude)).await;
+        let claude = tool(&runner, &probe, ToolId::Claude, &crate::setup::testing::StandInLogin(droppen_accounts::store::AccountProvider::Claude)).await;
         assert_eq!(claude.version.as_deref(), Some("1.0.88"));
         assert!(!claude.supported);
         assert_eq!(claude.login.state, LoginState::Unknown);
@@ -603,7 +603,7 @@ mod tests {
         };
         let fixture = Fixture::new();
         let runner: Arc<dyn Runner> = fixture.clone();
-        let detection = detect(&runner, &probe, &crate::testing::StandInLogin(droppen_accounts::store::AccountProvider::Claude)).await;
+        let detection = detect(&runner, &probe, &crate::setup::testing::StandInLogin(droppen_accounts::store::AccountProvider::Claude)).await;
         assert!(detection.tools.iter().all(|tool| tool.found.is_none() && !tool.supported));
         assert_eq!(detection.helpers.git, GitState::Missing, "no git on the PATH off a Mac");
         assert!(fixture.lines().is_empty(), "nothing to ask: {:?}", fixture.lines());

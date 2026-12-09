@@ -250,7 +250,7 @@ pub async fn practice_folder(State(state): State<SetupState>) -> Result<WithStat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::fixture::Fixture;
+    use crate::setup::runner::fixture::Fixture;
 
     #[test]
     fn a_practice_folder_is_always_a_new_empty_one() {
@@ -305,7 +305,7 @@ mod tests {
     #[tokio::test]
     async fn the_route_remembers_the_practice_folder_it_made() {
         let home = tempfile::tempdir().expect("tempdir");
-        let state = crate::testing::setup_state(home.path(), crate::testing::guide(home.path(), Fixture::new(), None));
+        let state = crate::setup::testing::setup_state(home.path(), crate::setup::testing::guide(home.path(), Fixture::new(), None));
         let first = practice_folder(State(state.clone())).await.expect("made").into_inner().0.path;
         let again = practice_folder(State(state.clone())).await.expect("again").into_inner().0.path;
         assert_eq!(again, first, "still empty: the same folder");

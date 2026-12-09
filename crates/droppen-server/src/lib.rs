@@ -59,8 +59,11 @@ pub mod desktop_app;
 pub mod export;
 #[cfg(test)]
 mod provider_tests;
+pub mod selfupdate;
+pub mod setup;
 #[cfg(test)]
 mod setup_tests;
 pub mod shutdown;
 pub mod static_files;
 pub mod stream_source;
+pub mod supervisor;

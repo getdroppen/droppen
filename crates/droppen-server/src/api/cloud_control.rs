@@ -90,7 +90,7 @@ async fn a_new_enrollment_never_reopens_the_old_streams_store() {
 /// What a link needs, for a server of these paths that listens nowhere.
 fn link_env(paths: &Paths) -> LinkEnv {
     let instance = droppen_instance::instance::InstanceDirs::new(&paths.data_dir(), paths.instance()).unwrap();
-    let auth = droppen_auth::Auth::new(paths, &instance, &droppen_http::config::AuthSettings::default(), false, std::sync::Arc::new(crate::app::NotifyTokens), std::sync::Arc::new(crate::app::AgentsTokens), std::sync::Arc::new(crate::app::McpProxyTokens));
+    let auth = droppen_auth::Auth::new(paths, &instance, &droppen_http::config::AuthSettings::default(), false, crate::app::loopback_credentials());
     LinkEnv {
         addr: "127.0.0.1:9".parse().unwrap(),
         credential: "test".into(),
@@ -125,7 +125,7 @@ async fn an_unfinished_deletion_of_the_copies_is_finished_at_start() {
     let mut held = std::fs::File::open(left.join("copies.db")).unwrap();
     let control = Control::new(paths.clone());
     control.attach(link_env(&paths));
-    droppen_aggregator::finish_deletions(Duration::from_secs(5)).await;
+    droppen_agent::aggregator::finish_deletions(Duration::from_secs(5)).await;
     assert!(!left.exists(), "swept at start");
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut held, &mut bytes).unwrap();

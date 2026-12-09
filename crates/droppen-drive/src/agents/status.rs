@@ -2507,14 +2507,9 @@ pub async fn subscribe_agent_status(
 ) -> Result<Json<SubscribeStatusResponse>, ApiError> {
     let drive = &state.drive;
     let events = parse_events(&body.events)?;
-    let bindings = drive.accounts.session_account_map().await;
-    let drivers = drive.providers.driver_states();
     // `read_session`'s reach, exactly: owned and external non-chat sessions.
-    let sessions = drive
-        .transcripts
-        .list_and_filter(&drive.paths, &bindings, &drivers, None, None, ScopeFilter::All)
-        .await;
-    validate_caller(drive, &caller, Some(&sessions)).await?;
+    let super::routes::AgentRequestCtx { sessions, .. } =
+        super::routes::AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
     let eligible: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);

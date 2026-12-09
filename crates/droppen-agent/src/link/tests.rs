@@ -2329,9 +2329,9 @@ async fn the_hub_saying_removed_is_not_a_removal() {
 async fn the_verified_chain_removing_this_machine_stops_the_link() {
     let mut a = account();
     // The other devices' keys it held as a device go with it.
-    let mut keys = droppen_aggregator::keys::HostKeys::load(&a.shared.paths, "a-1", "m-1").unwrap();
+    let mut keys = crate::aggregator::keys::HostKeys::load(&a.shared.paths, "a-1", "m-1").unwrap();
     keys.put("m-2", 0, &[2; 32]).unwrap();
-    assert!(droppen_aggregator::keys::path(&a.shared.paths).exists());
+    assert!(crate::aggregator::keys::path(&a.shared.paths).exists());
     let rm = a
         .hub
         .draft(Signer::Device("d-1".into()), Action::RemoveMachine("m-1".into()), 3_000)
@@ -2347,7 +2347,7 @@ async fn the_verified_chain_removing_this_machine_stops_the_link() {
     assert!(a.shared.state.lock().unwrap().removed());
     assert!(a.shared.cancel.is_cancelled(), "the link stops");
     assert!(AgentState::load(&a.shared.files).unwrap().unwrap().removed(), "and stays stopped");
-    assert!(!droppen_aggregator::dir(&a.shared.paths).exists(), "the other devices' keys are gone");
+    assert!(!crate::aggregator::dir(&a.shared.paths).exists(), "the other devices' keys are gone");
 }
 
 /// Stopping a link — also one that already ended on its own, which is
@@ -2381,7 +2381,7 @@ async fn stopping_a_link_that_ended_ends_its_device_role_too() {
         task: tokio::spawn(async {}),
         sync_task: tokio::spawn(async {}),
         control: Some(control),
-        control_status: Arc::new(Mutex::new(droppen_aggregator::controller::Status::default())),
+        control_status: Arc::new(Mutex::new(crate::aggregator::controller::Status::default())),
         copies: Some(copies),
         copies_status: Arc::default(),
     };
@@ -2409,11 +2409,11 @@ async fn a_removed_machine_does_not_start_and_its_other_devices_keys_go() {
         assert!(st.removed());
     }
     a.shared.save();
-    let mut keys = droppen_aggregator::keys::HostKeys::load(&a.shared.paths, "a-1", "m-1").unwrap();
+    let mut keys = crate::aggregator::keys::HostKeys::load(&a.shared.paths, "a-1", "m-1").unwrap();
     keys.put("m-2", 0, &[2; 32]).unwrap();
     let refused = startable(&a.shared.paths).err().expect("a removed machine does not start");
     assert!(refused.contains("removed"), "{refused}");
-    assert!(!droppen_aggregator::dir(&a.shared.paths).exists(), "the other devices' keys are gone");
+    assert!(!crate::aggregator::dir(&a.shared.paths).exists(), "the other devices' keys are gone");
 }
 
 /// A host's mailbox is shared between its
@@ -2993,7 +2993,7 @@ fn h2_self_activated_and_unapproved_recovery_or_passkey_devices_never_get_names(
     use std::collections::BTreeMap;
 
     use super::alerts::{account_change_with_names, alert_account_changes, collect_device_names};
-    use droppen_aggregator::controller::device_may_be_named;
+    use crate::aggregator::controller::device_may_be_named;
     use droppen_proto::chain::{passkey_proof_body, DeviceV3, Flags, PasskeySlot, RECOVERY_DELAY_MS};
     use droppen_proto::sig;
 
@@ -3282,7 +3282,7 @@ fn l1_l2_l6_sanitizes_control_bidi_chars_respects_300_char_budget_and_keeps_this
 #[test]
 fn n2_transitive_trust_blocks_devices_approved_or_added_by_self_activated_admin() {
     use super::alerts::{alert_account_changes, collect_device_names};
-    use droppen_aggregator::controller::device_may_be_named;
+    use crate::aggregator::controller::device_may_be_named;
     use droppen_proto::chain::{passkey_proof_body, DeviceV3, Flags, PasskeySlot, RECOVERY_DELAY_MS};
     use droppen_proto::sig;
 

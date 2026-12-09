@@ -1080,7 +1080,7 @@ async fn messages_and_receipts_pass_six_hops_and_stop_at_the_depth_cap_and_the_p
 fn restart(dir: &Path, cfg: &Arc<Mutex<HarnessConfig>>) -> DriveState {
     let paths = Arc::new(Paths::new(dir.to_path_buf()));
     let instance = InstanceDirs::new(&paths.data_dir(), DEFAULT_INSTANCE).expect("instance");
-    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, Arc::new(NoNotify), Arc::new(NoAgents), Arc::new(NoMcpProxy));
+    let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, LoopbackCredentials::none());
     let mut sources = TranscriptSources::default();
     for source in [Source::Claude, Source::Codex] {
         sources.register(Arc::new(MockReader { source, cfg: cfg.clone() }));

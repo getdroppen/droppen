@@ -198,7 +198,7 @@ pub fn image_media_type(bytes: &[u8]) -> Option<&'static str> {
 /// The lexical spelling is normalised first and must be under the uploads
 /// directory (the uploads directory itself is not a file). The canonical
 /// target is then checked separately, so a symlink planted inside uploads
-/// cannot lead out of it. This mirrors `droppen_files::FileRoots`'s fence
+/// cannot lead out of it. This mirrors `droppen_workbench::files::FileRoots`'s fence
 /// without depending on the files crate; the canonical path is what callers
 /// read.
 pub fn fenced_upload(paths: &Paths, requested: &str) -> Result<PathBuf, ChatAttachmentError> {

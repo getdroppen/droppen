@@ -116,18 +116,13 @@ impl RemoteHandApp {
         // locked and the one the handlers see agree by construction: both
         // read the same two config fields.
         let instance = Arc::new(InstanceDirs::new(&paths.data_dir(), &instance).map_err(GotchaError::message)?);
-        // A pending aggregator key from before chain v3 is deleted once at
-        // boot, whatever the link and cloud state: nothing in this build
-        // writes it, and while it exists the status route would keep
-        // reporting `pending` for ever.
-        droppen_aggregator::sweep_legacy_key(paths.as_ref());
         let cancel = CancellationToken::new();
         // Attachments uploaded but never sent accumulate; sweep stale unsent
         // staging uploads at boot and periodically while the server runs, off
         // the startup path so a slow disk cannot delay the listener. Sent
         // uploads carry a marker and stay with their sessions.
         tokio::spawn({
-            let roots = droppen_files::FileRoots::of(&paths);
+            let roots = droppen_workbench::files::FileRoots::of(&paths);
             let paths = paths.clone();
             let cancel = cancel.clone();
             async move {
@@ -146,15 +141,7 @@ impl RemoteHandApp {
                 }
             }
         });
-        let auth = droppen_auth::Auth::new(
-            &paths,
-            &instance,
-            &auth_settings,
-            false,
-            Arc::new(NotifyTokens),
-            Arc::new(AgentsTokens),
-            Arc::new(McpProxyTokens),
-        );
+        let auth = droppen_auth::Auth::new(&paths, &instance, &auth_settings, false, loopback_credentials());
         let logins = logins();
         let drive = droppen_drive::Drive::new(paths.clone(), &instance, auth, transcript_sources(), register_providers, logins.clone(), NotifyDecoration::new(paths.clone(), instance.as_ref().clone()));
         drive.agents.configure(&config.app.agents);
@@ -193,7 +180,7 @@ impl RemoteHandApp {
             usage_logins: droppen_provider_claude_code::usage_login::UsageLogins::new(),
             terminals: droppen_workbench::terminals::Registry::new(paths.clone(), instance.clone()),
             apps: droppen_workbench::apps::Registry::new(paths.clone(), instance.clone()),
-            setup: droppen_setup::Setup::new(paths.clone(), &logins),
+            setup: crate::setup::Setup::new(paths.clone(), &logins),
             listen_port: Arc::new(std::sync::OnceLock::new()),
             paths,
             instance,
@@ -333,24 +320,13 @@ impl RemoteHandApp {
         let lock = if self.skip_lock {
             None
         } else {
-            let lock = InstanceLock::acquire(&dirs).map_err(droppen_supervisor::supervisor::typed_instance_error)?;
+            let lock = InstanceLock::acquire(&dirs).map_err(crate::supervisor::typed_instance_error)?;
             tracing::info!(instance = dirs.name(), lock = %lock.path().display(), "instance locked");
             Some(Arc::new(lock))
         };
         // `skip_lock` still needs the tree to exist: `state` builds a terminal
         // registry rooted in it either way.
         dirs.create().map_err(GotchaError::message)?;
-
-        // The model price table moved from `~/.remote-hand/model-prices.json`
-        // to the config folder, which is the root a second install may point
-        // elsewhere. The move belongs here and nowhere else: under the
-        // instance lock, because two servers booting together must not race
-        // the same rename, and after the `skip_lock` check, because a
-        // lock-less test server must not move a user's file.
-        if lock.is_some() {
-            let prices = droppen_sessions::stats::usage::PriceOverride::of(&paths);
-            prices.migrate_legacy().await;
-        }
 
         let state = self.state(&config).await?;
         if let Some(lock) = &lock {
@@ -395,16 +371,8 @@ impl RemoteHandApp {
                 // different things: this one clears a file left by a process that
                 // was killed outright, and the per-upgrade one keeps a server that
                 // is never restarted from accumulating them.
-                droppen_supervisor::selfupdate::store::BinStore::new(&paths).sweep_staging();
-                // The Claude root remote-hand owns may still be at the path
-                // every instance shared before roots were per-instance; the
-                // `default` instance claims it here, before anything lists a
-                // session out of either place. Renaming a directory two servers
-                // could be reading is an owner's move, so it sits behind the
-                // same lock every adoption below does.
-                droppen_provider_claude_code::claude_roots::migrate_legacy_root(&paths);
-                // After the move, so a legacy root's leftovers are swept too:
-                // an adoption by an earlier build, interrupted between its copy
+                crate::selfupdate::store::BinStore::new(&paths).sweep_staging();
+                // An adoption by an earlier build, interrupted between its copy
                 // and its rename, leaves a full transcript nothing will ever
                 // list.
                 droppen_provider_claude_code::sessions::claude::continuation::sweep_partial_continuations(&paths);
@@ -715,7 +683,7 @@ impl Prepared {
     /// server, whose process can go on for a while after the serve task has
     /// returned. When the serve task fails on its own, nothing has cancelled
     /// the background tasks, and the scheduler's `fire` writes the instance
-    /// directory. Meanwhile `up` (`droppen_supervisor::supervisor`) starts a successor as
+    /// directory. Meanwhile `up` (`crate::supervisor`) starts a successor as
     /// soon as the flock is free, because it counts on the flock going only
     /// when its holder dies. Held here, it does.
     ///
@@ -752,7 +720,7 @@ impl Prepared {
                 .await;
             // A deletion of the other devices' copies still running (the
             // aggregator turned off just before) gets a moment to finish.
-            droppen_aggregator::finish_deletions(std::time::Duration::from_secs(5)).await;
+            droppen_agent::aggregator::finish_deletions(std::time::Duration::from_secs(5)).await;
             // A setup code is only good while its server runs; the file must
             // not outlive it and be read back as if it still worked.
             auth.setup.disarm();
@@ -874,37 +842,42 @@ impl droppen_drive::feed::global::PluginStatuses for PluginHost {
     }
 }
 
-/// `POST /api/notify`'s capability as [`droppen_notify::notify`] checks it: the token
-/// it mints per session, verified against its stored secret, and the
-/// [`droppen_notify::notify::NotifyCaller`] the notify handler reads back out of the
-/// request's [`droppen_http::identity::NotifyGrant`].
-pub(crate) struct NotifyTokens;
+/// Wire all three route-scoped loopback capabilities into [`droppen_auth::Auth`].
+pub(crate) fn loopback_credentials() -> droppen_auth::LoopbackCredentials {
+    droppen_auth::LoopbackCredentials {
+        notify: Arc::new(NotifyTokens),
+        agents: Arc::new(AgentsTokens),
+        mcp_proxy: Arc::new(McpProxyTokens),
+    }
+}
 
-impl droppen_auth::NotifyCredential for NotifyTokens {
-    fn is_notify_request(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
+struct NotifyTokens;
+impl droppen_auth::CapabilityCredential<Option<droppen_http::identity::NotifyGrant>> for NotifyTokens {
+    fn matches(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
         droppen_notify::notify::is_notify_request(method, path)
     }
 
-    fn caller<'a>(
+    fn verify<'a>(
         &'a self,
         paths: &'a Paths,
         instance: &'a str,
         headers: &'a gotcha::axum::http::HeaderMap,
     ) -> futures_util::future::BoxFuture<'a, Option<droppen_http::identity::NotifyGrant>> {
-        Box::pin(async move { droppen_notify::notify::caller(paths, instance, headers).await.map(droppen_http::identity::NotifyGrant::new) })
+        Box::pin(async move {
+            droppen_notify::notify::caller(paths, instance, headers)
+                .await
+                .map(droppen_http::identity::NotifyGrant::new)
+        })
     }
 }
 
-/// `/api/agents/*`'s loopback session capability as [`droppen_drive::agents`]
-/// checks it, carried to handlers inside [`droppen_http::identity::AgentsGrant`].
-pub(crate) struct AgentsTokens;
-
-impl droppen_auth::AgentsCredential for AgentsTokens {
-    fn is_agents_request(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
+struct AgentsTokens;
+impl droppen_auth::CapabilityCredential<Option<droppen_http::identity::AgentsGrant>> for AgentsTokens {
+    fn matches(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
         droppen_drive::agents::is_agents_request(method, path)
     }
 
-    fn caller<'a>(
+    fn verify<'a>(
         &'a self,
         paths: &'a Paths,
         instance: &'a str,
@@ -918,16 +891,15 @@ impl droppen_auth::AgentsCredential for AgentsTokens {
     }
 }
 
-/// `/api/mcp-proxy/{id}`'s loopback `rhm1` capability as [`droppen_drive::mcp`]
-/// checks it, carried to handlers inside [`droppen_http::identity::McpProxyGrant`].
-pub(crate) struct McpProxyTokens;
-
-impl droppen_auth::McpProxyCredential for McpProxyTokens {
-    fn is_mcp_proxy_request(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
+struct McpProxyTokens;
+impl droppen_auth::CapabilityCredential<Result<droppen_http::identity::McpProxyGrant, droppen_http::identity::McpProxyRefusal>>
+    for McpProxyTokens
+{
+    fn matches(&self, method: &gotcha::axum::http::Method, path: &str) -> bool {
         droppen_drive::mcp::is_mcp_proxy_request(method, path)
     }
 
-    fn caller<'a>(
+    fn verify<'a>(
         &'a self,
         paths: &'a Paths,
         instance: &'a str,
@@ -1419,7 +1391,7 @@ mod tests {
         fn no_source_the_module_runs_names_a_credential_path() {
             let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
             let mut checked = 0;
-            for entry in std::fs::read_dir(src.join("../../droppen-setup/src")).expect("crates/droppen-setup/src") {
+            for entry in std::fs::read_dir(src.join("setup")).expect("crates/droppen-server/src/setup") {
                 let path = entry.expect("entry").path();
                 if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
                     continue;

@@ -15,7 +15,7 @@ description = "The Droppen server's drive: starting, sending to and answering se
 droppen-accounts = { path = "../droppen-accounts" }
 droppen-auth = { path = "../droppen-auth" }
 droppen-base = { path = "../droppen-base" }
-droppen-files = { path = "../droppen-files" }
+droppen-workbench = { path = "../droppen-workbench" }
 droppen-http = { path = "../droppen-http" }
 droppen-instance = { path = "../droppen-instance" }
 droppen-notify = { path = "../droppen-notify" }

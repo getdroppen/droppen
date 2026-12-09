@@ -12,7 +12,6 @@ description = "The Droppen server's panes and layout around sessions: web termin
 [dependencies]
 droppen-auth = { path = "../droppen-auth" }
 droppen-base = { path = "../droppen-base" }
-droppen-files = { path = "../droppen-files" }
 droppen-http = { path = "../droppen-http" }
 droppen-instance = { path = "../droppen-instance" }
 # A plugin pane names its plugin by id (`screens`).
@@ -46,6 +45,7 @@ uuid = { version = "1", features = ["v4"] }
 droppen-base = { path = "../droppen-base", features = ["test-support"] }
 # A link whose frames are all queued at once (`droppen_pty::client::Link::preloaded`).
 droppen-pty = { path = "../droppen-pty", features = ["test-support"] }
+filetime = "0.2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 # A client for the terminal socket in its route tests.

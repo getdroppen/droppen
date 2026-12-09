@@ -8,7 +8,7 @@
 
 use gotcha::axum::extract::FromRequestParts;
 use gotcha::axum::http::request::Parts;
-use gotcha::axum::http::{header, HeaderMap, Method, StatusCode};
+use gotcha::axum::http::{HeaderMap, Method, StatusCode};
 
 use droppen_base::process_env::{AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_http::error::ApiError;
@@ -143,20 +143,10 @@ pub fn verify_token_with_secret(secret: &[u8], instance: &str, token: &str) -> O
     AgentsCaller::parse(&key)
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let token = token.trim();
-    (!token.is_empty()).then_some(token)
-}
-
 /// Verify the `Authorization: Bearer rha1...` header on a request without
 /// creating a signing secret if none exists yet.
 pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Option<AgentsCaller> {
-    let offered = bearer(headers)?;
+    let offered = droppen_http::bearer(headers)?;
     let secret = droppen_notify::notify::store::read_secret(paths).await?;
     verify_token_with_secret(&secret, instance, offered)
 }

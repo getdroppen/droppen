@@ -32,13 +32,10 @@ fn registered_in_source() -> std::collections::BTreeSet<(String, String)> {
     let root = manifest.parent().and_then(|crates| crates.parent()).expect("the repository root");
     let mut dirs = vec![
         manifest.join("src"),
-        root.join("crates/droppen-supervisor/src"),
         root.join("crates/droppen-auth/src"),
-        root.join("crates/droppen-files/src"),
         root.join("crates/droppen-workbench/src"),
         root.join("crates/droppen-plugins/src"),
         root.join("crates/droppen-accounts/src"),
-        root.join("crates/droppen-setup/src"),
         root.join("crates/droppen-sessions/src"),
         root.join("crates/droppen-agent/src"),
         root.join("crates/droppen-cloud/src"),

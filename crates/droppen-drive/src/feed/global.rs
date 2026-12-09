@@ -661,13 +661,13 @@ pub async fn events_ws(
     // A bridged device is droppen.app, and plugins are this computer's own
     // (`docs/plugins/runtime.md` §5): read the flag before `who` is consumed.
     let cloud = who.0.as_ref().is_some_and(|identity| identity.username.starts_with("cloud:"));
-    let login = who.0.and_then(|identity| identity.token_sha256.map(|digest| (identity.username, digest)));
+    let login = who.login();
     upgrade.on_upgrade(move |socket| run_socket(socket, state, options, login, cloud))
 }
 
 /// How often a feed socket opened by a login looks again at whether that
 /// login is still signed in.
-pub const LOGIN_RECHECK: Duration = Duration::from_secs(5);
+pub use droppen_auth::LOGIN_RECHECK;
 
 /// Query for the global socket; see [`super::mux`]. Strings, read leniently,
 /// for the reason the session socket's are: a socket a browser cannot open
@@ -733,18 +733,14 @@ where
     // subscription detaches before the list feed does.
     let (mut subscriptions, mut session_frames) = Subscriptions::new(state.feeds.clone(), state.drive.clone());
     let mut heartbeat = droppen_http::Heartbeat::default();
-    let mut recheck = tokio::time::interval_at(Instant::now() + LOGIN_RECHECK, LOGIN_RECHECK);
-    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let ended = state.drive.auth.clone().watch_login(login);
+    tokio::pin!(ended);
     let mut signed_out = false;
     loop {
         tokio::select! {
-            _ = recheck.tick(), if login.is_some() => {
-                if let Some((user, digest)) = &login {
-                    if !state.drive.auth.login_stands(user, digest).await {
-                        signed_out = true;
-                        break;
-                    }
-                }
+            () = &mut ended => {
+                signed_out = true;
+                break;
             }
             frame = attachment.next_frame() => match frame {
                 Some(frame) => {
@@ -811,11 +807,7 @@ where
     drop(attachment);
     if signed_out {
         tracing::info!("feed socket: its login was signed out; closing it");
-        let close = gotcha::axum::extract::ws::CloseFrame {
-            code: 4401,
-            reason: "signed out".into(),
-        };
-        let _ = send_within(&mut sender, Message::Close(Some(close)), limit, shutdown).await;
+        let _ = send_within(&mut sender, Message::Close(Some(droppen_auth::signed_out_frame())), limit, shutdown).await;
     }
     close_within(&mut sender, CLOSE_LIMIT, shutdown).await;
 }

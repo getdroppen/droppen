@@ -18,7 +18,7 @@
 //! fallback for what the shell did not say (or when it would not answer). The
 //! shell first, so the server runs the `node` and `claude` the user's terminal
 //! runs: nvm's, say, rather than Homebrew's. The server appends the folders
-//! adopted in Settings after all of it (`with_overlay` in `droppen_setup::locate`).
+//! adopted in Settings after all of it (`with_overlay` in `droppen_server::setup::locate`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

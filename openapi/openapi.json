@@ -6629,7 +6629,7 @@
             "type": "string"
           },
           "serverVersion": {
-            "description": "Exactly which build this is: the crate version, plus the commit it was\nbuilt from. A client that watches this can tell that the server it is\ntalking to has been replaced under it — see `droppen_supervisor::selfupdate`.",
+            "description": "Exactly which build this is: the crate version, plus the commit it was\nbuilt from. A client that watches this can tell that the server it is\ntalking to has been replaced under it — see `droppen_server::selfupdate`.",
             "type": "string"
           },
           "tempDirs": {

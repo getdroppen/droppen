@@ -646,7 +646,7 @@ impl Controller {
         let mut after = 0i64;
         for _ in 0..MAX_PAGES {
             let page = self.client.as_mut().expect("a client").mailbox(after).await?;
-            let full = page.len() >= crate::hub::MAIL_PAGE;
+            let full = page.len() >= crate::aggregator::hub::MAIL_PAGE;
             for mail in page {
                 after = after.max(mail.id);
                 if self.keys.is_none() {
