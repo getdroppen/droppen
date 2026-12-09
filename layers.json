@@ -195,11 +195,31 @@
           ]
         },
         {
+          "name": "droppen-acp",
+          "about": "Shared ACP protocol client, JSON-RPC stdio connection, option parser, and JSONL transcript engine.",
+          "mayUse": [
+            "droppen-provider",
+            "droppen-sessions"
+          ]
+        },
+        {
           "name": "droppen-provider-acp",
           "about": "Every configured ACP agent, from data.",
           "mayUse": [
             "droppen-provider",
+            "droppen-acp",
             "droppen-sessions"
+          ]
+        },
+        {
+          "name": "droppen-provider-agy",
+          "about": "Antigravity (agy): ACP-backed session driver, native-login accounts, PTY login wizard, quota probing, and automatic account rotation.",
+          "mayUse": [
+            "droppen-provider",
+            "droppen-acp",
+            "droppen-sessions",
+            "droppen-accounts",
+            "droppen-workbench"
           ]
         },
         {
@@ -229,7 +249,7 @@
     }
   ],
   "sourceMatches": {
-    "about": "Matches of Source::Claude, Source::Codex or Source::Acp in code built outside tests, in every file under the server's and each workspace crate's `src`, the crates exempt names aside. Outside them Source is only the key that picks a provider, so the number may only go down. The server's source scans (provider_tests::gate) parse each file, count the matches and hold them to count; check-layers prints it. Three are Source::as_str's own arms in droppen-sessions, the wire names. Two stay on purpose: schedule's task_at reads a stored task's source by name (\"codex\" as Codex, anything else as Claude Code), because decoding it through the providers would put the provider registry into the task store.",
+    "about": "Matches of Source::Claude, Source::Codex, Source::Agy or Source::Acp in code built outside tests, in every file under the server's and each workspace crate's `src`, the crates exempt names aside. Outside them Source is only the key that picks a provider, so the number may only go down. The server's source scans (provider_tests::gate) parse each file, count the matches and hold them to count; check-layers prints it. Four are Source::as_str's own arms in droppen-sessions, the wire names; seven are AccountProvider::source / for_source in droppen-accounts; three stay in schedule's task_at (\"codex\"/\"agy\"/default Claude), because decoding it through the providers would put the provider registry into the task store.",
     "exempt": [
       {
         "crate": "droppen-provider-claude-code",
@@ -242,9 +262,13 @@
       {
         "crate": "droppen-provider-acp",
         "why": "The ACP agents' provider: it answers for Source::Acp."
+      },
+      {
+        "crate": "droppen-provider-agy",
+        "why": "Antigravity's provider: it answers for Source::Agy."
       }
     ],
-    "count": 10
+    "count": 14
   },
   "outside": {
     "about": "Workspace members that are not the server's crates: the relay, as a library and as its binary, and the developer kit. Each uses the crates of the open layers and the others outside, and no crate of the layers depends on one of them.",
@@ -264,22 +288,25 @@
       "to": [
         "droppen-provider-claude-code",
         "droppen-provider-codex",
-        "droppen-provider-acp"
+        "droppen-provider-acp",
+        "droppen-provider-agy"
       ]
     },
     {
       "name": "the implementations and drive do not see one another",
-      "why": "The three implementations and drive stand side by side on the provider base and do not see one another.",
+      "why": "The four implementations and drive stand side by side on the provider base and do not see one another.",
       "from": [
         "droppen-provider-claude-code",
         "droppen-provider-codex",
         "droppen-provider-acp",
+        "droppen-provider-agy",
         "droppen-drive"
       ],
       "to": [
         "droppen-provider-claude-code",
         "droppen-provider-codex",
         "droppen-provider-acp",
+        "droppen-provider-agy",
         "droppen-drive"
       ]
     },

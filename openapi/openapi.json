@@ -192,7 +192,8 @@
         "description": "How an account authenticates.",
         "enum": [
           "oauth_token",
-          "env"
+          "env",
+          "native_login"
         ],
         "type": "string"
       },
@@ -289,6 +290,11 @@
             "nullable": true,
             "type": "string"
           },
+          "defaultAgyAccountId": {
+            "description": "Account new Antigravity (`agy`) sessions follow; `null` is none, as for claude.",
+            "nullable": true,
+            "type": "string"
+          },
           "defaultCodexAccountId": {
             "description": "Account new codex sessions follow; `null` is none, as for claude.",
             "nullable": true,
@@ -310,7 +316,8 @@
         "description": "Which CLI an account's credential is for.",
         "enum": [
           "claude",
-          "codex"
+          "codex",
+          "agy"
         ],
         "type": "string"
       },
@@ -336,6 +343,10 @@
           "label": {
             "description": "Its display name.",
             "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/AccountProvider",
+            "description": "Which CLI this account authenticates."
           },
           "source": {
             "$ref": "#/components/schemas/QuotaReadingSource",
@@ -928,6 +939,63 @@
         },
         "required": [
           "enabled"
+        ],
+        "type": "object"
+      },
+      "AgyLoginStarted": {
+        "description": "`POST /api/accounts/{id}/agy-login` response.",
+        "properties": {
+          "terminalId": {
+            "description": "Attach this terminal to drive the interactive `agy acp --login` flow.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "terminalId"
+        ],
+        "type": "object"
+      },
+      "AgyQuota": {
+        "description": "The user's own Antigravity (`agy`) login quota windows.",
+        "nullable": true,
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/QuotaReadingSource",
+            "description": "Where the newest window was read; absent when there are no windows."
+          },
+          "updatedAt": {
+            "description": "ISO-8601 of the reading.",
+            "nullable": true,
+            "type": "string"
+          },
+          "windows": {
+            "description": "The rolling windows.",
+            "items": {
+              "$ref": "#/components/schemas/QuotaWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "updatedAt",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "AgyVerifyResult": {
+        "description": "`POST /api/accounts/{id}/agy-verify` response.",
+        "properties": {
+          "loggedIn": {
+            "description": "Whether the account's isolated Antigravity directory holds a live login.",
+            "type": "boolean"
+          },
+          "message": {
+            "description": "Optional human-readable diagnostic when verification failed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loggedIn"
         ],
         "type": "object"
       },
@@ -3033,8 +3101,12 @@
         "type": "string"
       },
       "LocalLogins": {
-        "description": "Both CLIs' local logins, as `AccountList.local` reports them.",
+        "description": "Every first-class CLI's local login, as `AccountList.local` reports them.",
         "properties": {
+          "agy": {
+            "$ref": "#/components/schemas/LocalLogin",
+            "description": "The user's own `~/.gemini` (Antigravity)."
+          },
           "claude": {
             "$ref": "#/components/schemas/LocalLogin",
             "description": "The user's own `~/.claude`."
@@ -4642,6 +4714,10 @@
               "$ref": "#/components/schemas/AccountQuota"
             },
             "type": "array"
+          },
+          "agy": {
+            "$ref": "#/components/schemas/AgyQuota",
+            "description": "Antigravity local login, or `null`."
           },
           "claude": {
             "$ref": "#/components/schemas/ClaudeQuota",
@@ -6948,6 +7024,7 @@
         "enum": [
           "claude",
           "codex",
+          "agy",
           "acp"
         ],
         "type": "string"
@@ -8419,6 +8496,122 @@
           }
         },
         "summary": "Update an account",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/api/accounts/{id}/agy-login": {
+      "post": {
+        "deprecated": false,
+        "description": "Start an interactive terminal running `agy acp --gemini-dir <account>/.gemini --login`.",
+        "operationId": "start_agy_login",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyLoginStarted"
+                }
+              }
+            },
+            "description": "Terminal started for interactive Antigravity sign-in"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Account not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Account is not an Antigravity native-login account"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Could not start the login terminal"
+          }
+        },
+        "summary": "Start Antigravity interactive login for an account",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/api/accounts/{id}/agy-verify": {
+      "post": {
+        "deprecated": false,
+        "description": "Verify an Antigravity native-login account by running `agy usage --json`\nagainst its isolated directory, populating its quota windows immediately.",
+        "operationId": "verify_agy_login",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyVerifyResult"
+                }
+              }
+            },
+            "description": "Verification result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Account not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Account is not an Antigravity native-login account"
+          }
+        },
+        "summary": "Verify Antigravity login for an account",
         "tags": [
           "accounts"
         ]

@@ -39,6 +39,8 @@ use droppen_base::time::iso8601;
 pub const LOCAL_CLAUDE: &str = "local:claude";
 /// The rows for a codex session on the machine's own login.
 pub const LOCAL_CODEX: &str = "local:codex";
+/// The rows for an Antigravity (`agy`) session on the machine's own login.
+pub const LOCAL_AGY: &str = "local:agy";
 /// How many events the log keeps; the oldest go first.
 pub const EVENTS_CAP: i64 = 500;
 /// How much of what the CLI said an event keeps, in characters.
@@ -64,6 +66,7 @@ pub fn account_key(account: Option<&str>, provider: AccountProvider) -> String {
         _ => match provider {
             AccountProvider::Claude => LOCAL_CLAUDE.to_string(),
             AccountProvider::Codex => LOCAL_CODEX.to_string(),
+            AccountProvider::Agy => LOCAL_AGY.to_string(),
         },
     }
 }
@@ -89,7 +92,7 @@ pub fn claude_limit_account(account: Option<&str>, root: Option<droppen_instance
 
 /// Whether `id` names the machine's own login rather than a stored account.
 pub fn is_local(id: &str) -> bool {
-    id == LOCAL_CLAUDE || id == LOCAL_CODEX
+    id == LOCAL_CLAUDE || id == LOCAL_CODEX || id == LOCAL_AGY
 }
 
 /// One account resting, as `Account.rest` reports it.

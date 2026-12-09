@@ -164,8 +164,15 @@ fn an_account_with_its_probe_off_still_shows_what_its_sessions_read() {
     assert!(quotas[2].windows.is_empty(), "nothing has read the third yet");
     assert_eq!(quotas[2].source.0, None);
 
-    // The fallback looks after the local login and the opted-in account only.
-    assert_eq!(probe_logins(&accounts), [UsageLogin::Local, UsageLogin::Account(on.id.clone())]);
+    // The fallback looks after the local logins and the opted-in account only.
+    assert_eq!(
+        probe_logins(&accounts),
+        [
+            (UsageLogin::Local, AccountProvider::Claude),
+            (UsageLogin::AgyLocal, AccountProvider::Agy),
+            (UsageLogin::Account(on.id.clone()), AccountProvider::Claude),
+        ]
+    );
     assert!(cache.in_flight.lock().expect("lock").is_empty());
 }
 
@@ -446,6 +453,7 @@ async fn a_session_window_recorded_while_a_probe_is_in_flight_survives_the_snaps
             },
         }),
         codex: Logins::stand_ins().codex,
+        agy: Logins::stand_ins().agy,
     };
     let paths = Arc::new(Paths::new(home.path().to_path_buf()));
     let cache = Arc::new(QuotaCache::new(paths.clone(), logins));

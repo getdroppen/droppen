@@ -186,6 +186,7 @@ impl Login for ClaudeCodeLogin {
             provider: AccountProvider::Claude,
             env: kind.vars(secret, env),
             codex_args: Vec::new(),
+            agy_args: Vec::new(),
         })
     }
 
@@ -466,6 +467,7 @@ mod tests {
                 (CLAUDE_BASE_URL_ENV.to_string(), base_url.to_string()),
             ],
             codex_args: Vec::new(),
+            agy_args: Vec::new(),
         }
     }
 
@@ -510,6 +512,7 @@ mod tests {
             provider: AccountProvider::Claude,
             env: vec![("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "sk-ant-oat01-whatever".to_string())],
             codex_args: Vec::new(),
+            agy_args: Vec::new(),
         };
         assert!(!oauth.base_url_has_v1());
         let verdict = Verdict::Invalid("the token was refused".to_string());

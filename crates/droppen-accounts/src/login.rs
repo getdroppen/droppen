@@ -37,6 +37,24 @@ pub trait Login: Send + Sync {
     /// refuses to keep.
     fn spawn_env(&self, kind: AccountKind, secret: &str, env: &[EnvVar]) -> Result<AccountLaunch, AccountError>;
 
+    /// What one stored account puts into a spawn of this CLI, with access to
+    /// the machine's [`Paths`] and the account's own UUID.
+    ///
+    /// CLIs whose credentials live in per-account files on disk (such as
+    /// Antigravity native logins under `<data>/accounts/<id>/agy/.gemini`)
+    /// override this to pass the account's isolated directory; every other CLI
+    /// uses [`Self::spawn_env`].
+    fn spawn_launch(
+        &self,
+        _paths: &Paths,
+        _account_id: &str,
+        kind: AccountKind,
+        secret: &str,
+        env: &[EnvVar],
+    ) -> Result<AccountLaunch, AccountError> {
+        self.spawn_env(kind, secret, env)
+    }
+
     /// Spend one real request proving the credential `launch` was built from
     /// works: one run of this CLI with it, in a scratch home of its own, so the
     /// only login in reach is the one being checked.
@@ -126,6 +144,8 @@ pub struct Logins {
     pub claude: Arc<dyn Login>,
     /// Codex's login.
     pub codex: Arc<dyn Login>,
+    /// Antigravity (`agy`)'s login.
+    pub agy: Arc<dyn Login>,
 }
 
 impl Logins {
@@ -134,6 +154,7 @@ impl Logins {
         match provider {
             AccountProvider::Claude => &self.claude,
             AccountProvider::Codex => &self.codex,
+            AccountProvider::Agy => &self.agy,
         }
     }
 
@@ -146,6 +167,7 @@ impl Logins {
         Self {
             claude: Arc::new(StandIn(AccountProvider::Claude)),
             codex: Arc::new(StandIn(AccountProvider::Codex)),
+            agy: Arc::new(StandIn(AccountProvider::Agy)),
         }
     }
 }
@@ -161,6 +183,7 @@ impl Login for StandIn {
             provider: self.0,
             env: kind.vars(secret, env),
             codex_args: Vec::new(),
+            agy_args: Vec::new(),
         })
     }
 

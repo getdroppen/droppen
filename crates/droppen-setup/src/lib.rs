@@ -1191,6 +1191,7 @@ pub mod testing {
                 provider: self.0,
                 env: env.iter().map(|var| (var.key.clone(), var.value.clone())).collect(),
                 codex_args: Vec::new(),
+                agy_args: Vec::new(),
             })
         }
 
@@ -1263,6 +1264,7 @@ pub mod testing {
         Logins {
             claude: Arc::new(StandInLogin(droppen_accounts::store::AccountProvider::Claude)),
             codex: Arc::new(StandInLogin(droppen_accounts::store::AccountProvider::Codex)),
+            agy: Arc::new(StandInLogin(droppen_accounts::store::AccountProvider::Agy)),
         }
     }
 

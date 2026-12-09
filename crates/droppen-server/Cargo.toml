@@ -62,6 +62,9 @@ droppen-provider = { path = "../droppen-provider" }
 # The ACP agents' provider: their runs, their routes, their model list and
 # their transcripts. The entry registers it.
 droppen-provider-acp = { path = "../droppen-provider-acp" }
+# Antigravity's first-class provider: its ACP-backed session driver, transcripts,
+# model list, quota probe, PTY login wizard, and automatic account rotation.
+droppen-provider-agy = { path = "../droppen-provider-agy" }
 # Codex's provider: its app-server driver, its threads and their claims, its
 # model list, quota reading and login. The entry registers it.
 droppen-provider-codex = { path = "../droppen-provider-codex" }

@@ -33,6 +33,7 @@ async fn a_credential_checked_as_the_other_clis_gets_the_mismatch_body() {
     let swapped = login::Logins {
         claude: real.codex.clone(),
         codex: real.claude.clone(),
+        agy: real.agy.clone(),
     };
     state.accounts = Arc::new(store::AccountsStore::new(state.paths.clone(), swapped));
     let body = AccountCreate {

@@ -68,6 +68,8 @@ pub enum Source {
     Claude,
     /// OpenAI Codex.
     Codex,
+    /// Antigravity CLI (`agy`).
+    Agy,
     /// An agent run over the Agent Client Protocol: any of the agents the user
     /// configured (`acp_agent`); which one is the session's
     /// [`SessionSummary::acp_agent`].
@@ -80,6 +82,7 @@ impl Source {
         match self {
             Source::Claude => "claude",
             Source::Codex => "codex",
+            Source::Agy => "agy",
             Source::Acp => "acp",
         }
     }

@@ -216,6 +216,19 @@ impl FromRef<AppState> for UsageLoginState {
     }
 }
 
+impl FromRef<AppState> for droppen_provider_agy::auth_login::AgyLoginState {
+    fn from_ref(state: &AppState) -> Self {
+        let providers = state.drive.providers.clone();
+        Self {
+            accounts: state.drive.accounts.clone(),
+            quota: state.drive.quota.clone(),
+            terminals: state.terminals.clone(),
+            paths: state.paths.clone(),
+            recheck_holds: Arc::new(move || providers.recheck_holds()),
+        }
+    }
+}
+
 impl FromRef<AppState> for DriveState {
     fn from_ref(state: &AppState) -> Self {
         Self {

@@ -49,6 +49,11 @@ fn acp_only(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegistry>)
     providers.register(Arc::new(droppen_provider_acp::Acp::new(registry.clone())));
 }
 
+/// Antigravity alone.
+fn agy_only(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegistry>) {
+    providers.register(Arc::new(droppen_provider_agy::Agy::new(registry.clone())));
+}
+
 /// A session row of `source` that ran on the ACP agent `agent`, if any.
 fn row(source: &str, agent: Option<&str>) -> SessionSummary {
     serde_json::from_value(serde_json::json!({
@@ -110,7 +115,12 @@ fn a_second_live_provider_registry_on_one_host_is_refused() {
     let again = ProviderRegistry::new(injections.clone(), crate::app::register_providers);
     assert!(again.provider::<droppen_provider_acp::Acp>().is_some());
     drop(again);
-    let register: [(Source, fn(&mut ProviderRegistry, &Arc<InjectionRegistry>)); 3] = [(Source::Claude, claude_only), (Source::Codex, codex_only), (Source::Acp, acp_only)];
+    let register: [(Source, fn(&mut ProviderRegistry, &Arc<InjectionRegistry>)); 4] = [
+        (Source::Claude, claude_only),
+        (Source::Codex, codex_only),
+        (Source::Acp, acp_only),
+        (Source::Agy, agy_only),
+    ];
     for (source, register) in register {
         let why = refusal(|| {
             ProviderRegistry::new(injections.clone(), |providers, injections| {
@@ -140,7 +150,7 @@ async fn only_claude_code_continues_a_session_on_an_account() {
     const NEW: &str = "22222222-2222-4222-8222-222222222222";
     std::fs::write(local.join(format!("{STUCK}.jsonl")), format!("{{\"sessionId\":\"{STUCK}\"}}\n")).expect("transcript");
 
-    for source in [Source::Codex, Source::Acp] {
+    for source in [Source::Codex, Source::Acp, Source::Agy] {
         let refused = providers.continue_on_account(source, STUCK, NEW).await;
         assert!(matches!(refused, Err(droppen_provider::ContinueError::Unsupported)), "{source}: {refused:?}");
     }
@@ -166,7 +176,7 @@ fn a_source_no_provider_runs_is_refused() {
             error.body()["error"].as_str().unwrap_or_default().to_string()
         })
     };
-    for source in [Source::Claude, Source::Codex, Source::Acp] {
+    for source in [Source::Claude, Source::Codex, Source::Acp, Source::Agy] {
         for agent in [None, Some("fake")] {
             assert_eq!(refusal(&none, source, agent), Some(format!("no provider runs {source} sessions")), "{source} {agent:?}");
         }
@@ -272,7 +282,7 @@ fn a_new_session_names_an_acp_agent_exactly_when_it_is_one() {
     assert_eq!(refusal(Source::Acp, Some("Fake")).as_deref(), Some("invalid ACP agent id: Fake"));
     assert_eq!(refusal(Source::Acp, Some("other")).as_deref(), Some("no ACP agent \"other\" is configured"));
     assert_eq!(refusal(Source::Acp, Some("fake")), None);
-    for source in [Source::Claude, Source::Codex] {
+    for source in [Source::Claude, Source::Codex, Source::Agy] {
         assert_eq!(refusal(source, None), None, "{source}");
         for agent in ["fake", "../fake"] {
             assert_eq!(refusal(source, Some(agent)).as_deref(), Some("acpAgent is only for ACP sessions"), "{source} {agent}");
@@ -292,7 +302,7 @@ fn a_session_is_blocked_only_when_its_acp_agent_is_gone() {
         providers.send_block(&row("acp", None)).as_deref(),
         Some("this ACP session does not say which agent it ran on")
     );
-    for source in ["claude", "codex"] {
+    for source in ["claude", "codex", "agy"] {
         assert_eq!(providers.send_block(&row(source, Some("gone"))), None, "{source}");
         assert_eq!(providers.send_block(&row(source, None)), None, "{source}");
     }
@@ -318,7 +328,7 @@ async fn each_provider_archives_its_own_sessions() {
 
     let other = tempfile::tempdir().expect("tempdir");
     let none = providers_from(other.path(), |_, _| {});
-    for source in [Source::Claude, Source::Codex, Source::Acp] {
+    for source in [Source::Claude, Source::Codex, Source::Acp, Source::Agy] {
         assert_eq!(none.archive(source, "x").await, Err(format!("no provider runs {source} sessions")), "{source}");
     }
     assert!(droppen_provider_claude_code::sessions::claude::archive::archived_ids(&Paths::new(other.path().to_path_buf())).is_empty(), "nothing was archived");

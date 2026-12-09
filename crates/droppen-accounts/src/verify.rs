@@ -225,6 +225,7 @@ impl Logins {
         let (secret, env) = match credential {
             Credential::Oauth(secret) => (secret.as_str(), Vec::new()),
             Credential::Env(env) => ("", env.clone()),
+            Credential::NativeLogin => return Ok(Verdict::Valid),
         };
         // A block that cannot be turned into a spawn is refused outright rather
         // than probed: there is nothing to run. Only codex can say this, and only
@@ -271,6 +272,7 @@ mod tests {
                 provider: self.provider,
                 env: kind.vars(secret, env),
                 codex_args: Vec::new(),
+                agy_args: Vec::new(),
             })
         }
 
@@ -335,6 +337,7 @@ mod tests {
         let logins = Logins {
             claude: Arc::new(Recording { provider: claude, calls: calls.clone() }),
             codex: Arc::new(Recording { provider: codex, calls: calls.clone() }),
+            agy: Arc::new(Recording { provider: AccountProvider::Agy, calls: calls.clone() }),
         };
         (logins, calls)
     }
