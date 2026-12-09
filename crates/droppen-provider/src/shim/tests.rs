@@ -1251,3 +1251,126 @@ async fn after_midline_gap_preserves_complete_json_object_lines_and_skips_non_js
         );
     }
 }
+
+#[tokio::test]
+async fn phase2_discard_chunks_larger_than_tail_window_feed_every_byte_to_scanner() {
+    // Production `DISCARD_CHUNK` (64 KiB) is larger than `MAX_GAP_MARKER_LEN` (69 B),
+    // which exercises `TailWindow::push`'s `slice.len() >= MAX_GAP_MARKER_LEN` branch
+    // while `self.len > 0`. Sweep `shift` across the `raw -> discard[0]` seam so
+    // `,"id":42` lands inside the buffered 69 B window when a >=69 B chunk arrives.
+    const MAX_LINE: usize = 128;
+    const DISCARD_CHUNK: usize = 100;
+    assert!(DISCARD_CHUNK >= MAX_GAP_MARKER_LEN);
+
+    for shift in 0..120usize {
+        let mut rpc_line = Vec::new();
+        rpc_line.extend_from_slice(b"{\"blob\":\"");
+        rpc_line.extend(std::iter::repeat_n(b'a', shift));
+        rpc_line.extend_from_slice(b"\",\"id\":42,\"pad\":\"");
+        rpc_line.extend(std::iter::repeat_n(b'p', 220));
+        rpc_line.extend_from_slice(b"\"}\n");
+        let rpc_len = rpc_line.len() as u64;
+
+        let events = run_reader(&rpc_line, MAX_LINE, DISCARD_CHUNK).await;
+        assert_eq!(
+            events,
+            vec![(
+                Output::Oversized {
+                    bytes: rpc_len,
+                    has_rpc_id: true,
+                },
+                rpc_len,
+            )],
+            "missing top-level id across >=69 B discard seam at shift={shift}"
+        );
+
+        let mut notif_line = Vec::new();
+        notif_line.extend_from_slice(b"{\"method\":\"notice\",\"blob\":\"");
+        notif_line.extend(std::iter::repeat_n(b'b', shift));
+        notif_line.extend_from_slice(b"\",\"item\":{\"id\":\"nested\"},\"pad\":\"");
+        notif_line.extend(std::iter::repeat_n(b'q', 220));
+        notif_line.extend_from_slice(b"\"}\n");
+        let notif_len = notif_line.len() as u64;
+
+        let events = run_reader(&notif_line, MAX_LINE, DISCARD_CHUNK).await;
+        assert_eq!(
+            events,
+            vec![(
+                Output::Oversized {
+                    bytes: notif_len,
+                    has_rpc_id: false,
+                },
+                notif_len,
+            )],
+            "false top-level id across >=69 B discard seam at shift={shift}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn after_midline_gap_resets_after_phase2_oversized_headless_tail() {
+    const MAX_LINE: usize = 128;
+    const DISCARD_CHUNK: usize = 100;
+
+    let mut wire = Vec::new();
+
+    // 1. Mid-line gap sets `after_midline_gap = true`.
+    let head = b"{\"id\":1,\"blob\":\"aaaa";
+    let from = head.len() as u64;
+    let to = 10_000u64;
+    wire.extend_from_slice(head);
+    wire.extend_from_slice(&gap_marker(from, to));
+
+    // 2. Oversized (> MAX_LINE) headless tail completes in Phase 2 and MUST reset
+    //    `after_midline_gap` back to `false` (while itself reporting `has_rpc_id = false`).
+    let mut headless_tail = Vec::new();
+    headless_tail.extend_from_slice(b"{\"id\":\"nested-tail\",\"d\":\"");
+    headless_tail.extend(std::iter::repeat_n(b'x', 180));
+    headless_tail.extend_from_slice(b"\"}\n");
+    let tail_end = to + headless_tail.len() as u64;
+    wire.extend_from_slice(&headless_tail);
+
+    // 3. A subsequent genuine oversized RPC response MUST report `has_rpc_id = true`,
+    //    proving `after_midline_gap` was reset after Phase 2.
+    let mut next_rpc = Vec::new();
+    next_rpc.extend_from_slice(b"{\"id\":7,\"result\":\"");
+    next_rpc.extend(std::iter::repeat_n(b'r', 180));
+    next_rpc.extend_from_slice(b"\"}\n");
+    let rpc_end = tail_end + next_rpc.len() as u64;
+    wire.extend_from_slice(&next_rpc);
+
+    // 4. And a following plain-text line is delivered normally.
+    let plain = b"plain-after-reset\n";
+    let plain_end = rpc_end + plain.len() as u64;
+    wire.extend_from_slice(plain);
+
+    let events = run_reader(&wire, MAX_LINE, DISCARD_CHUNK).await;
+    assert_eq!(
+        events,
+        vec![
+            (
+                Output::Oversized {
+                    bytes: from,
+                    has_rpc_id: true,
+                },
+                from,
+            ),
+            (Output::Gap { from, to }, to),
+            (
+                Output::Oversized {
+                    bytes: headless_tail.len() as u64,
+                    has_rpc_id: false,
+                },
+                tail_end,
+            ),
+            (
+                Output::Oversized {
+                    bytes: next_rpc.len() as u64,
+                    has_rpc_id: true,
+                },
+                rpc_end,
+            ),
+            (Output::Line("plain-after-reset".into()), plain_end),
+        ]
+    );
+}
