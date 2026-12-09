@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
-use crate::protocol::{category, option_for, ConfigOption, PermissionOptionKindWire, PromptCapabilities, SessionModes, SessionUpdate, ToolKind};
+use crate::protocol::{category, option_for, ConfigOption, PromptCapabilities, SessionModes, SessionUpdate, ToolKind};
 use crate::agents::AcpAgent;
 use droppen_provider::permissions::{self, PermissionSpec};
 use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
@@ -1983,13 +1983,7 @@ impl Driver {
             .into_iter()
             .filter(|opt| !opt.option_id.trim().is_empty())
             .map(|opt| {
-                let kind = match opt.kind {
-                    PermissionOptionKindWire::AllowOnce => PermissionOptionKind::AllowOnce,
-                    PermissionOptionKindWire::AllowAlways => PermissionOptionKind::AllowAlways,
-                    PermissionOptionKindWire::RejectOnce => PermissionOptionKind::RejectOnce,
-                    PermissionOptionKindWire::RejectAlways => PermissionOptionKind::RejectAlways,
-                    PermissionOptionKindWire::Other => PermissionOptionKind::Other,
-                };
+                let kind = PermissionOptionKind::from(opt.kind);
                 let label = if opt.name.trim().is_empty() {
                     opt.option_id.clone()
                 } else {

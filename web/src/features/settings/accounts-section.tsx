@@ -18,6 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { useAccountOrder } from "@/features/accounts/account-order";
 import { localLoginHint } from "@/features/accounts/account-picker";
 import { activeRests, limitEventsKey, restSignal } from "@/features/accounts/account-rest";
+import { CLI_PROVIDERS, PROVIDER_SPEC } from "@/features/accounts/providers";
 import { AccountQuotaBars } from "@/features/accounts/quota-bits";
 import { RestChip } from "@/features/accounts/rest-chip";
 import {
@@ -62,7 +63,6 @@ import { PROVIDER_NAME } from "@/lib/provider-name";
 
 const DEFAULT_AUTOMATIC = "__automatic__";
 const DEFAULT_LOCAL = "__local__";
-const CLI_PROVIDERS: readonly AccountProvider[] = ["claude", "codex", "agy"];
 
 function AccountLabel({ account }: { account: Account }) {
   const machine = useMachine();
@@ -819,20 +819,8 @@ export function AccountsSection({
     },
   });
 
-  const localDir: Record<AccountProvider, string | undefined> = {
-    claude: settings?.claudeDir,
-    codex: settings?.codexDir,
-    agy: "~/.gemini/antigravity-cli",
-  };
-
-  // `?? null` for the refresh where a new web build is talking to a server
-  // that has no Codex or Antigravity default yet.
-  const defaultIdFor = (provider: AccountProvider): string | null =>
-    provider === "codex"
-      ? (data?.defaultCodexAccountId ?? null)
-      : provider === "agy"
-        ? (data?.defaultAgyAccountId ?? null)
-        : (data?.defaultAccountId ?? null);
+  const localDir = (provider: AccountProvider): string | undefined => PROVIDER_SPEC[provider].localDir(settings);
+  const defaultIdFor = (provider: AccountProvider): string | null => PROVIDER_SPEC[provider].defaultId(data);
 
   const usageForAccount = (
     account: Account,
@@ -885,7 +873,7 @@ export function AccountsSection({
                 accounts={accountsForProvider(orderedAccounts, provider)}
                 defaultId={defaultIdFor(provider)}
                 local={localLoginOf(data, provider)}
-                localDir={localDir[provider]}
+                localDir={localDir(provider)}
                 highlighted={highlightedProvider === provider}
                 onMakeDefault={(accountId, automatic) => setDefault.mutate({ accountId, provider, automatic })}
               />

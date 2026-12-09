@@ -507,15 +507,7 @@ impl Driver {
         let pool = rotation::pool_of(accounts, &self.runs.host.quota, AccountProvider::Claude).await;
         let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
         match rotation::choose(&pool, from, bound.as_deref(), family, switches, rest::now_ms()) {
-            Plan::Switch(id) => Choice::Switch(
-                pool.iter()
-                    .find(|account| account.id == id)
-                    .map(|account| AccountRef {
-                        id: account.id.clone(),
-                        label: account.label.clone(),
-                    })
-                    .unwrap_or_else(|| AccountRef { label: id.clone(), id }),
-            ),
+            Plan::Switch(id) => Choice::Switch(rotation::account_ref(&pool, &id)),
             Plan::NoCandidate => Choice::Nowhere(RotationOutcome::NoCandidate),
             Plan::CapReached => Choice::Nowhere(RotationOutcome::CapReached),
         }
@@ -882,15 +874,7 @@ impl Driver {
                 false
             }
             AheadPlan::Switch(to, near) => {
-                let named = |id: &str| AccountRef {
-                    id: id.to_string(),
-                    label: pool
-                        .iter()
-                        .find(|account| account.id == id)
-                        .map(|account| account.label.clone())
-                        .unwrap_or_else(|| id.to_string()),
-                };
-                let (from, to) = (named(&from_id), named(&to));
+                let (from, to) = (rotation::account_ref(&pool, &from_id), rotation::account_ref(&pool, &to));
                 match self.switch_ahead(&live, &from, &to, &near).await {
                     Ok(()) => true,
                     Err(error) => {

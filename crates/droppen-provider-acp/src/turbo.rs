@@ -33,12 +33,8 @@ use std::path::Path;
 use crate::agents::AcpAgent;
 
 pub(crate) use droppen_provider::models::TURBO_PERMISSION as ID;
-
-/// What the composer calls it.
-pub(crate) const LABEL: &str = "Turbo";
-
-/// What choosing it means, beside its name in the composer.
-pub(crate) const DESCRIPTION: &str = "Restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks";
+#[cfg(test)]
+pub(crate) use droppen_acp::options::TURBO_DESCRIPTION as DESCRIPTION;
 
 /// What Turbo is for one agent.
 #[derive(Debug, PartialEq, Eq)]

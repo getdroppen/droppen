@@ -1,19 +1,19 @@
 //! An ACP agent's model list: the values of the `model` option it publishes.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, ModelRule, Models, ModelsQuery, PermissionModeInfo, StartedOn};
+use droppen_acp::options::{build_models, build_permissions};
+pub use droppen_acp::options::ACP_MODEL_PATTERN;
+pub(crate) use droppen_acp::options::Ladders;
+#[cfg(test)]
+use droppen_http::openapi_ext::Optional;
+#[cfg(test)]
+use droppen_provider::models::PermissionModeInfo;
+use droppen_provider::models::{ModelList, ModelListSource, ModelRule, Models, ModelsQuery, StartedOn};
 use crate::AcpRuns;
-use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
-
-/// A model id as an ACP agent spells it: `provider:model`, where the model
-/// half is often a path (`openrouter:vendor/name`). Still nothing that could
-/// read as a flag or hold a space; the agent checks it against its own list.
-pub const ACP_MODEL_PATTERN: &str = r"^[A-Za-z0-9][[:word:].:/@+-]*$";
 
 /// The ACP agents' models, for [`Models`]: each agent's own list, asked of the
 /// agent ([`AcpRuns::acp_options`]).
@@ -76,228 +76,6 @@ impl AcpModels {
             default_permission: default_permission.into(),
         }
     }
-}
-
-/// Turn an agent's fresh session options (and optional `models.availableModels`
-/// ids) into the composer's [`ModelInfo`] list and hidden count.
-///
-/// When an agent publishes both a session-level `thought_level` option and
-/// `models.availableModels` containing `{modelId}-{effort}` variants (as
-/// Antigravity does), each model gets its own exact effort ladder instead of
-/// inheriting the default model's ladder: e.g. `claude-opus-5-5` keeps
-/// `low..high` without `xhigh`, and `gpt-oss-120b-medium` gets `[]`.
-///
-/// When an agent publishes no `thought_level` option at all, and no ladder per
-/// model, every model gets `Some(vec![])` (`[]`) rather than `None`, so the
-/// composer knows the model has no effort ladder and hides the picker instead
-/// of inventing a fallback.
-fn build_models(
-    options: &[crate::protocol::ConfigOption],
-    available_models: &[String],
-    shown: impl Fn(&str) -> String,
-    usable: impl Fn(&str) -> bool,
-) -> (Vec<ModelInfo>, u32) {
-    use crate::protocol::{category, option_for};
-
-    let ladders = Ladders::new(options, available_models, &usable);
-    let offered = option_for(options, category::MODEL).map(|model| model.values()).unwrap_or_default();
-    let models: Vec<ModelInfo> = offered
-        .iter()
-        .filter(|value| usable(&value.value))
-        .map(|value| {
-            let ladder = ladders.of(&value.value);
-            ModelInfo {
-                id: value.value.clone(),
-                label: Nullable((!value.name.is_empty() && value.name != value.value).then(|| shown(&value.name))),
-                efforts: Nullable(Some(ladder.efforts)),
-                default_effort: Nullable(ladder.default),
-            }
-        })
-        .collect();
-    let hidden = u32::try_from(offered.len() - models.len()).unwrap_or(u32::MAX);
-    (models, hidden)
-}
-
-/// Each model's effort ladder, as an agent's session options say it: its own
-/// where `models.availableModels` lists `{modelId}-{effort}` variants (as
-/// Antigravity does), else the rungs of the session's `thought_level` option.
-pub(crate) struct Ladders {
-    /// The `thought_level` option's rungs, for the model the session runs;
-    /// empty when it publishes none.
-    base: Vec<String>,
-    /// The rung the option stands on.
-    current: Option<String>,
-    /// Each model's own rungs, by model id, in the order the agent lists them
-    /// (empty for a model listed bare: it takes none); `None` for an agent
-    /// whose list follows no variant convention.
-    own: Option<HashMap<String, Vec<String>>>,
-}
-
-/// One model's rungs, as [`Ladders::of`] reads them.
-pub(crate) struct Ladder {
-    /// The efforts it takes; empty for a model that takes none.
-    pub(crate) efforts: Vec<String>,
-    /// The one it runs at when none is picked, when that is known.
-    pub(crate) default: Option<String>,
-    /// Whether the agent published these for this model. Otherwise they are
-    /// the session's own, which the model is assumed to share — until a
-    /// session switched to it says otherwise.
-    pub(crate) own: bool,
-}
-
-impl Ladders {
-    /// The ladders `options` and `available_models` describe, with only the
-    /// rungs `usable` keeps.
-    ///
-    /// A listed id is a variant of the longest model id it extends by `-`,
-    /// and its rung what follows; one that is itself a model id (a model may
-    /// be named after another, as `gemini-pro-orchestrator-neon` is) is that
-    /// model, listed bare. A model's own rungs are its variants' — not
-    /// narrowed to the session's, which are the rungs of the model it runs —
-    /// once one of them is one of the session's rungs; a session with none
-    /// takes a suffix two models share for one instead. A list that only
-    /// looks like variants (a model the `model` option leaves out, named after
-    /// one it has: `-preview`, `-latest`) makes no rung up.
-    pub(crate) fn new(options: &[crate::protocol::ConfigOption], available_models: &[String], usable: impl Fn(&str) -> bool) -> Self {
-        use crate::protocol::{category, option_for};
-
-        let effort = option_for(options, category::THOUGHT_LEVEL);
-        let base: Vec<String> = effort
-            .map(|effort| effort.values().iter().map(|value| value.value.clone()).filter(|value| usable(value)).collect())
-            .unwrap_or_default();
-        let current = effort.and_then(|effort| effort.current_value.clone()).filter(|value| usable(value));
-        let models: Vec<&str> = option_for(options, category::MODEL)
-            .map(|model| model.values().into_iter().map(|value| value.value.as_str()).collect())
-            .unwrap_or_default();
-        let mut bare: Vec<&str> = Vec::new();
-        let mut suffixes: HashMap<&str, Vec<String>> = HashMap::new();
-        for listed in available_models {
-            if let Some(model) = models.iter().find(|model| **model == listed.as_str()) {
-                bare.push(model);
-                continue;
-            }
-            let extended = models
-                .iter()
-                .filter(|model| listed.len() > model.len() + 1 && listed.starts_with(*model) && listed.as_bytes()[model.len()] == b'-')
-                .max_by_key(|model| model.len());
-            if let Some(model) = extended {
-                suffixes.entry(model).or_default().push(listed[model.len() + 1..].to_string());
-            }
-        }
-        // The rungs the agent names: the session's — or, when it has none, any
-        // two models share, which with a ladder to go by would also read a
-        // shared `-preview` as one.
-        let mut named: HashSet<&str> = base.iter().map(String::as_str).collect();
-        if named.is_empty() {
-            let mut seen: HashSet<&str> = HashSet::new();
-            for rung in suffixes.values().flat_map(|rungs| rungs.iter().map(String::as_str).collect::<HashSet<_>>()) {
-                if !seen.insert(rung) {
-                    named.insert(rung);
-                }
-            }
-        }
-        let mut own: HashMap<String, Vec<String>> = HashMap::new();
-        for (model, rungs) in &suffixes {
-            if rungs.iter().any(|rung| named.contains(rung.as_str())) {
-                let mut rungs: Vec<String> = rungs.iter().filter(|rung| usable(rung)).cloned().collect();
-                // The session's order first, as the composer has always shown it.
-                rungs.sort_by_key(|rung| base.iter().position(|known| known == rung).unwrap_or(usize::MAX));
-                own.insert((*model).to_string(), rungs);
-            }
-        }
-        let variants = !own.is_empty();
-        if variants {
-            for model in bare {
-                own.entry(model.to_string()).or_default();
-            }
-        }
-        Self {
-            base,
-            current,
-            own: variants.then_some(own),
-        }
-    }
-
-    /// The rungs `model` takes.
-    pub(crate) fn of(&self, model: &str) -> Ladder {
-        match self.own.as_ref().and_then(|own| own.get(model)) {
-            Some(efforts) => Ladder {
-                default: self.current.clone().filter(|current| efforts.contains(current)),
-                efforts: efforts.clone(),
-                own: true,
-            },
-            None => Ladder {
-                efforts: self.base.clone(),
-                default: self.current.clone(),
-                own: false,
-            },
-        }
-    }
-}
-
-/// Turn an agent's `mode` configuration option — or, when absent, its legacy
-/// top-level `modes` block — into the composer's [`PermissionModeInfo`] list
-/// and default mode id.
-///
-/// An agent whose skip-all flag is known (`turbo`, [`crate::turbo::skip`])
-/// is offered Turbo after its own modes; one of the agent's own that is spelled
-/// the same is left out, as it could not be told apart. Every other agent shows
-/// no Turbo. Turbo is never the default: that is the agent's own mode, as a
-/// fresh session of it reports it. An agent that publishes no modes gets no list
-/// at all, so there is no Turbo to pick either: a list of Turbo alone would have
-/// to start in it.
-fn build_permissions(
-    options: &[crate::protocol::ConfigOption],
-    modes: Option<&crate::protocol::SessionModes>,
-    turbo: bool,
-    shown: impl Fn(&str) -> String,
-    usable: impl Fn(&str) -> bool,
-) -> (Vec<PermissionModeInfo>, Option<String>) {
-    use crate::protocol::{category, option_for};
-
-    let (raw_items, raw_current): (Vec<(&str, &str)>, Option<&str>) = if let Some(opt) = option_for(options, category::MODE) {
-        (
-            opt.values().into_iter().map(|v| (v.value.as_str(), v.name.as_str())).collect(),
-            opt.current_value.as_deref(),
-        )
-    } else if let Some(modes) = modes {
-        (
-            modes.available_modes.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect(),
-            (!modes.current_mode_id.is_empty()).then_some(modes.current_mode_id.as_str()),
-        )
-    } else {
-        return (Vec::new(), None);
-    };
-
-    let mut seen = std::collections::HashSet::new();
-    let mut permissions: Vec<PermissionModeInfo> = raw_items
-        .into_iter()
-        .filter(|(id, _)| usable(id) && droppen_provider::models::valid_permission(id) && !crate::turbo::is(id) && seen.insert(*id))
-        .map(|(id, name)| {
-            let label = (!name.is_empty() && name != id)
-                .then(|| shown(name))
-                .filter(|label| !label.is_empty() && label != id);
-            PermissionModeInfo {
-                id: id.to_string(),
-                label: Optional(label),
-                description: Optional(None),
-                dangerous: Optional(droppen_provider::models::is_dangerous_permission(id).then_some(true)),
-            }
-        })
-        .collect();
-    let default_permission = raw_current
-        .filter(|current| permissions.iter().any(|p| p.id == *current))
-        .map(str::to_owned)
-        .or_else(|| permissions.first().map(|p| p.id.clone()));
-    if turbo && !permissions.is_empty() {
-        permissions.push(PermissionModeInfo {
-            id: crate::turbo::ID.to_string(),
-            label: Optional(Some(crate::turbo::LABEL.to_string())),
-            description: Optional(Some(crate::turbo::DESCRIPTION.to_string())),
-            dangerous: Optional(Some(true)),
-        });
-    }
-    (permissions, default_permission)
 }
 
 impl Models for AcpModels {

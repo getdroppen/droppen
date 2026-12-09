@@ -510,7 +510,8 @@ fn kind_name(kind: ToolKind) -> &'static str {
     }
 }
 
-fn tool_name(kind: &str) -> &'static str {
+/// Human-readable display name for an ACP tool kind.
+pub fn tool_name(kind: &str) -> &'static str {
     match kind {
         "execute" => "shell",
         "read" => "read",
@@ -831,7 +832,8 @@ pub async fn read_cli_choice(file_path: &Path) -> Option<droppen_sessions::CliCh
     cli_choice_through(file_path, len).await
 }
 
-async fn cli_choice_through(file_path: &Path, len: u64) -> Option<droppen_sessions::CliChoice> {
+/// Read the newest `config` record up to byte offset `len` in `file_path`.
+pub async fn cli_choice_through(file_path: &Path, len: u64) -> Option<droppen_sessions::CliChoice> {
     let known = CHOICES.get(file_path).filter(|(read, _)| *read <= len);
     if let Some((read, choice)) = &known {
         if *read == len {

@@ -24,6 +24,7 @@ import { GlyphIcon } from "@/components/glyph";
 import { Sheet } from "@/components/sheet";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
+import { CLI_PROVIDERS, isCliProvider } from "@/features/accounts/providers";
 import { useAccounts, useQuota, type AccountProvider } from "@/features/accounts/use-accounts";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
 import { ACP_GLYPH } from "@/features/sessions/acp-agent-icons";
@@ -221,7 +222,7 @@ export function AgentsSection() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [acpAddRequest, setAcpAddRequest] = useState(0);
   const [highlightedProvider, setHighlightedProvider] = useState<AccountProvider | null>(
-    target === "claude" || target === "codex" || target === "agy" ? target : null,
+    isCliProvider(target) ? target : null,
   );
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -244,11 +245,8 @@ export function AgentsSection() {
   const acpQuery = useAcpAgents();
   const { data: acp } = acpQuery;
 
-  const claudeSignal = accountsSignal(accounts, quota, "claude");
-  const codexSignal = accountsSignal(accounts, quota, "codex");
-  const agySignal = accountsSignal(accounts, quota, "agy");
   const acpSig = acpSignal(acp?.agents);
-  const totalSignal = combineSignals(claudeSignal, codexSignal, agySignal, acpSig);
+  const totalSignal = combineSignals(...CLI_PROVIDERS.map((p) => accountsSignal(accounts, quota, p)), acpSig);
 
   const accountsReady = Boolean(accounts);
   const settingsReady = Boolean(settingsQuery.data);
@@ -271,7 +269,7 @@ export function AgentsSection() {
   }, []);
 
   const focusAndScrollTarget = useCallback((provider: AgentsProvider, { focusTarget }: { focusTarget: boolean }) => {
-    if (provider === "claude" || provider === "codex" || provider === "agy") {
+    if (isCliProvider(provider)) {
       const row = document.getElementById(`default-row-${provider}`);
       const firstAccount = document.querySelector<HTMLElement>(`[data-account-row][data-provider="${provider}"]`);
       const anchor = row ?? firstAccount ?? document.getElementById("provider-accounts");
@@ -303,7 +301,7 @@ export function AgentsSection() {
     if (handledTargetRef.current === key) return;
     handledTargetRef.current = key;
     userScrolledRef.current = false;
-    setHighlightedProvider(target === "claude" || target === "codex" || target === "agy" ? target : null);
+    setHighlightedProvider(isCliProvider(target) ? target : null);
     focusAndScrollTarget(target, { focusTarget: !(target === "acp" && openAgent) });
 
     // On a cold start, queries above the target may still be in flight and
@@ -351,8 +349,7 @@ export function AgentsSection() {
         const active = document.activeElement;
         const focusAtFallback =
           !active || active === document.body || active.id === "provider-heading-accounts";
-        const focusRow =
-          (pending === "claude" || pending === "codex") && focusAtFallback;
+        const focusRow = isCliProvider(pending) && focusAtFallback;
         focusAndScrollTarget(pending, { focusTarget: focusRow });
       }
       recordAlignedScrollTop();

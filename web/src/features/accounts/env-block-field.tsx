@@ -17,18 +17,16 @@ import { cn } from "@/lib/cn";
  */
 
 /** What each CLI does with the block, said once beside the box. */
-const HELP: Record<AccountProvider, string> = {
+const HELP: Partial<Record<AccountProvider, string>> = {
   claude:
     "The whole block is injected into the claude process this account starts. Common: ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, ANTHROPIC_MODEL.",
   codex:
     "OPENAI_API_KEY becomes the api key of the model provider Droppen defines for codex, and OPENAI_BASE_URL its base url; everything else is injected as-is.",
-  agy: "Antigravity accounts sign in through `agy acp --login` rather than an environment block.",
 };
 
-const PLACEHOLDER: Record<AccountProvider, string> = {
+const PLACEHOLDER: Partial<Record<AccountProvider, string>> = {
   claude: "ANTHROPIC_AUTH_TOKEN=sk-…\nANTHROPIC_BASE_URL=https://…",
   codex: "OPENAI_API_KEY=sk-…\nOPENAI_BASE_URL=https://api.openai.com/v1",
-  agy: "",
 };
 
 /** The first problem with the block, named with the line it is on. */
@@ -111,7 +109,7 @@ export function EnvBlockField({
         rows={6}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={PLACEHOLDER[provider]}
+        placeholder={PLACEHOLDER[provider] ?? ""}
         className={cn(
           "w-full resize-y rounded border border-border bg-raised px-2 py-1.5 font-mono text-2xs text-fg",
           "placeholder:text-faint focus:border-accent/60 focus:outline-none",
@@ -119,7 +117,7 @@ export function EnvBlockField({
         )}
       />
       {hint && <span className="text-2xs text-faint">{hint}</span>}
-      <span className="text-2xs text-faint">{t(HELP[provider])}</span>
+      {HELP[provider] && <span className="text-2xs text-faint">{t(HELP[provider])}</span>}
       {shown && <IssueText issue={shown} />}
       {warning && <WarningText warning={warning} />}
     </label>

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
+import { PROVIDER_SPEC } from "@/features/accounts/providers";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey, SessionRef } from "@/lib/machines/key";
 import { apiFor } from "@/lib/machines/registry";
@@ -258,12 +259,7 @@ export function defaultAccountIdFor(
   provider: AccountProvider,
 ): string | null {
   if (!list) return null;
-  const id =
-    (provider === "codex"
-      ? list.defaultCodexAccountId
-      : provider === "agy"
-        ? list.defaultAgyAccountId
-        : list.defaultAccountId) ?? null;
+  const id = PROVIDER_SPEC[provider].defaultId(list);
   if (!id) return null;
   return list.accounts.some((account) => account.id === id && accountProvider(account) === provider)
     ? id
@@ -278,9 +274,7 @@ export function defaultAccountIdFor(
  * having done it: an OAuth session that expired, a `/logout` in a terminal.
  */
 export function localLoginOf(list: AccountList | undefined, provider: AccountProvider): LocalLogin | null {
-  const local = list?.local;
-  if (!local) return null;
-  return (provider === "codex" ? local.codex : provider === "agy" ? local.agy : local.claude) ?? null;
+  return PROVIDER_SPEC[provider].localLogin(list);
 }
 
 /**
@@ -429,7 +423,7 @@ export function accountEnvKeys(account: Pick<Account, "envKeys">): string[] {
  * too old to rotate at all, and a toggle there would change nothing.
  */
 export function accountRotationToggleShown(account: Pick<Account, "provider" | "rotation">): boolean {
-  return accountProvider(account) !== "codex" && typeof account.rotation === "boolean";
+  return PROVIDER_SPEC[accountProvider(account)].hasRotation && typeof account.rotation === "boolean";
 }
 
 /** The auto-compact windows the server takes, in tokens: the range Claude Code itself accepts. */
@@ -484,7 +478,7 @@ export const SMALL_CONTEXT_WINDOW = 200_000;
 
 /** Whether an account's sessions can be given an auto-compact window at all: a Claude account's. */
 export function compactWindowShown(account: Pick<Account, "provider">): boolean {
-  return accountProvider(account) === "claude";
+  return PROVIDER_SPEC[accountProvider(account)].hasAutoCompact;
 }
 
 /** Whether an env account's block sets the window itself, which then wins over the setting. */

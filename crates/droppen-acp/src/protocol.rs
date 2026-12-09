@@ -699,6 +699,18 @@ pub enum PermissionOptionKindWire {
     Other,
 }
 
+impl From<PermissionOptionKindWire> for droppen_sessions::delivery::PermissionOptionKind {
+    fn from(kind: PermissionOptionKindWire) -> Self {
+        match kind {
+            PermissionOptionKindWire::AllowOnce => Self::AllowOnce,
+            PermissionOptionKindWire::AllowAlways => Self::AllowAlways,
+            PermissionOptionKindWire::RejectOnce => Self::RejectOnce,
+            PermissionOptionKindWire::RejectAlways => Self::RejectAlways,
+            PermissionOptionKindWire::Other => Self::Other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
