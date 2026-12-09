@@ -1,0 +1,48 @@
+[package]
+name = "droppen-provider-agy"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Antigravity (agy) first-class provider for the Droppen server: ACP-backed session driver, native-login accounts, PTY login wizard, quota probing, and automatic account rotation"
+
+# First-class Antigravity provider: implements droppen-provider's Provider and
+# Run ports, droppen-accounts' Login port, and droppen-sessions' Transcripts
+# port over the shared droppen-acp protocol engine. Names no other CLI's crate.
+[dependencies]
+droppen-accounts = { path = "../droppen-accounts" }
+droppen-acp = { path = "../droppen-acp" }
+droppen-base = { path = "../droppen-base" }
+droppen-http = { path = "../droppen-http" }
+droppen-instance = { path = "../droppen-instance" }
+droppen-provider = { path = "../droppen-provider" }
+droppen-sessions = { path = "../droppen-sessions" }
+droppen-workbench = { path = "../droppen-workbench" }
+agent-client-protocol-schema = { version = "1.13", default-features = false }
+futures-util = "0.3"
+gotcha = { workspace = true }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+tempfile = "3"
+thiserror = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[features]
+test-support = ["droppen-accounts/test-support", "droppen-provider/test-support", "droppen-sessions/test-support"]
+
+[dev-dependencies]
+droppen-accounts = { path = "../droppen-accounts", features = ["test-support"] }
+droppen-base = { path = "../droppen-base", features = ["test-support"] }
+droppen-provider = { path = "../droppen-provider", features = ["test-support"] }
+droppen-sessions = { path = "../droppen-sessions", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+
+[lints.rust]
+missing_docs = "deny"
+unreachable_pub = "deny"
+
+[lints.clippy]
+significant_drop_in_scrutinee = "deny"
+await_holding_lock = "deny"

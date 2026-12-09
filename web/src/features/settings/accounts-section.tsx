@@ -1,21 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowsClockwiseIcon,
-  CaretRightIcon,
-  CheckIcon,
-  CircleNotchIcon,
   DotsSixVerticalIcon,
-  LockSimpleIcon,
   PencilSimpleIcon,
   PlusIcon,
   WarningIcon,
 } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { SourceIcon } from "@/components/source-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { RowMenu, type RowMenuItem } from "@/components/ui/row-menu";
 import { SelectField } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
@@ -23,28 +18,23 @@ import { Switch } from "@/components/ui/switch";
 import { useAccountOrder } from "@/features/accounts/account-order";
 import { localLoginHint } from "@/features/accounts/account-picker";
 import { activeRests, limitEventsKey, restSignal } from "@/features/accounts/account-rest";
+import { AccountQuotaBars } from "@/features/accounts/quota-bits";
 import { RestChip } from "@/features/accounts/rest-chip";
 import {
   accountsForProvider,
   accountsKey,
-  accountEnvKeys,
   accountKindLabel,
   accountProvider,
   accountRotationToggleShown,
   accountUsageState,
   activeWindows,
-  AUTO_COMPACT_WINDOW_ENV,
-  compactTriggerAt,
   compactWindowCappedByBlock,
   compactWindowSetByBlock,
   compactWindowShown,
   formatCompactWindow,
   localLoginOf,
   localLoginSignedOut,
-  MAX_CONTEXT_TOKENS_ENV,
-  parseCompactWindow,
   quotaKey,
-  SMALL_CONTEXT_WINDOW,
   useAccounts,
   usageNotice,
   useQuota,
@@ -52,11 +42,13 @@ import {
   type Account,
   type AccountList,
   type AccountProvider,
+  type AccountQuota,
   type AccountUsageState,
   type LocalLogin,
   type UsageNotice,
 } from "@/features/accounts/use-accounts";
 import { useComposerStart } from "@/features/sessions/composer-controls";
+import { AccountAdvancedDialog } from "@/features/settings/account-advanced-dialog";
 import { ReauthDialog, UsageLoginDialog } from "@/features/settings/account-wizards";
 import { AddAccountModal } from "@/features/settings/add-account-modal";
 import { InlineEdit } from "@/features/settings/inline-edit";
@@ -64,14 +56,13 @@ import { SETTING_LABEL_CLASS, SettingsNote } from "@/features/settings/layout";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
 import { useSortableList } from "@/features/settings/use-sortable-list";
 import { cn } from "@/lib/cn";
-import { isImeKeydown } from "@/lib/ime";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 
 const DEFAULT_AUTOMATIC = "__automatic__";
 const DEFAULT_LOCAL = "__local__";
-const CLI_PROVIDERS: readonly AccountProvider[] = ["claude", "codex"];
+const CLI_PROVIDERS: readonly AccountProvider[] = ["claude", "codex", "agy"];
 
 function AccountLabel({ account }: { account: Account }) {
   const machine = useMachine();
@@ -104,342 +95,6 @@ function AccountLabel({ account }: { account: Account }) {
   );
 }
 
-/** How long the collapsed auto-compact summary shows `saved` before clearing. */
-export const COMPACT_SAVED_SUMMARY_MS = 4_000;
-
-function useCompactWindowEditor(account: Account) {
-  const machine = useMachine();
-  const api = useApi();
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const saved = account.autoCompactWindow ?? null;
-  // What is being typed; `null` is the box showing what is saved.
-  const [draft, setDraft] = useState<string | null>(null);
-  // What the last save did, for the note after it: a window saved (or a
-  // cleared one, which the CLI's default then replaces), or a window cleared
-  // that the block was overriding anyway, which changes nothing a session does.
-  const [savedNow, setSavedNow] = useState<"saved" | "cleared-overridden" | null>(null);
-  const locked = compactWindowSetByBlock(account);
-  const text = locked ? (saved === null ? "" : formatCompactWindow(saved)) : (draft ?? (saved === null ? "" : formatCompactWindow(saved)));
-  const typed = parseCompactWindow(text);
-  const invalid = !locked && "issue" in typed;
-  const invalidReason =
-    invalid && "issue" in typed
-      ? typed.issue === "range"
-        ? t("from 100k to 1M tokens")
-        : t("a number of tokens, such as 500k or 500000")
-      : null;
-
-  const save = useMutation({
-    mutationFn: async (autoCompactWindow: number | null) => {
-      const res = await api.PATCH("/api/accounts/{id}", {
-        params: { path: { id: account.id } },
-        body: { autoCompactWindow },
-      });
-      if (res.error) throw new Error(res.error.error);
-      // A device whose Droppen predates the setting ignores it, and answers
-      // with the account as it was.
-      if ((res.data?.autoCompactWindow ?? null) !== autoCompactWindow) {
-        throw new Error(t("Droppen on this device is too old for this setting; update it first"));
-      }
-      return res.data;
-    },
-    onSuccess: (updated, autoCompactWindow) => {
-      setDraft(null);
-      setSavedNow(locked && autoCompactWindow === null ? "cleared-overridden" : "saved");
-      if (updated) {
-        queryClient.setQueryData<AccountList>(accountsKey(machine), (list) => (list ? withAccount(list, updated) : list));
-      } else {
-        void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
-      }
-    },
-  });
-
-  // Nothing is sent for a box that says nothing new, or nothing usable (the
-  // line beside it says why), or while the last save is still on its way.
-  const commit = () => {
-    if (draft === null || "issue" in typed || save.isPending) return;
-    if (typed.tokens === saved) {
-      setDraft(null);
-      return;
-    }
-    save.mutate(typed.tokens);
-  };
-
-  const savedNoteText =
-    savedNow !== null && draft === null && !save.isError
-      ? savedNow === "cleared-overridden"
-        ? t("cleared: this account has no window of its own; {{name}} in its environment block still applies", { name: AUTO_COMPACT_WINDOW_ENV })
-        : t("saved: new sessions use it at once; a running session restarts with its next message to use it, one with background tasks once they finish")
-      : null;
-
-  const clearSaved = useCallback(() => setSavedNow(null), []);
-
-  return {
-    saved,
-    locked,
-    draft,
-    text,
-    typed,
-    invalid,
-    invalidReason,
-    savedNow,
-    savedNoteText,
-    isPending: save.isPending,
-    error: save.isError ? save.error.message : null,
-    onDraftChange: (value: string) => {
-      if (save.isPending) return;
-      setDraft(value);
-      setSavedNow(null);
-      save.reset();
-    },
-    onRevert: () => {
-      // Never reset an in-flight mutation on Escape, or saving/error feedback disappears.
-      if (save.isPending) return;
-      setDraft(null);
-      save.reset();
-    },
-    clearSaved,
-    commit,
-    clearOverridden: () => {
-      if (!save.isPending) save.mutate(null);
-    },
-  };
-}
-
-type CompactWindowEditor = ReturnType<typeof useCompactWindowEditor>;
-
-/**
- * Concise single-line summary for an account's auto-compact window on the
- * collapsed row; clicking toggles the full inline editor below the row so the
- * long estimate / env explanation never repeats across every account.
- */
-function CompactWindowToggle({
-  account,
-  open,
-  controlsId,
-  editor,
-  onToggle,
-}: {
-  account: Account;
-  open: boolean;
-  controlsId: string;
-  editor: CompactWindowEditor;
-  onToggle: () => void;
-}) {
-  const { t } = useTranslation();
-  const saved = account.autoCompactWindow ?? null;
-  const locked = compactWindowSetByBlock(account);
-  const capped = !locked && saved !== null && compactWindowCappedByBlock(account);
-  const state = locked ? "block" : saved === null ? "default" : "set";
-
-  return (
-    <button
-      type="button"
-      data-compact-toggle={state}
-      aria-expanded={open}
-      aria-controls={controlsId}
-      onClick={onToggle}
-      title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
-      className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs leading-5 text-muted hover:text-fg pointer-coarse:min-h-9 pointer-coarse:py-1.5"
-    >
-      <CaretRightIcon className={cn("size-3 shrink-0 text-faint transition-transform", open && "rotate-90")} />
-      <span className="shrink-0">{t("auto-compact window")}</span>
-      <span className="text-faint" aria-hidden="true">·</span>
-      {locked ? (
-        <span className={cn("inline-flex min-w-0 items-center gap-1 truncate font-mono text-2xs", saved !== null ? "text-muted" : "text-faint")}>
-          <LockSimpleIcon className="size-3 shrink-0" />
-          <span className="truncate">
-            {saved !== null
-              ? `${t("env block")} · ${t("{{window}} unused", { window: formatCompactWindow(saved) })}`
-              : t("env block")}
-          </span>
-        </span>
-      ) : saved !== null ? (
-        <span className="inline-flex min-w-0 items-center gap-1 truncate">
-          <span className="font-mono text-2xs font-medium tabular-nums text-fg">{formatCompactWindow(saved)}</span>
-          {capped && <span className="text-xs text-faint">· {t("may be capped")}</span>}
-        </span>
-      ) : (
-        <span className="truncate text-xs text-faint">{t("CLI default")}</span>
-      )}
-      {!open &&
-        (editor.isPending ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted">
-            <CircleNotchIcon className="size-3 shrink-0 animate-spin" />
-            {t("saving…")}
-          </span>
-        ) : editor.error ? (
-          <span data-signal="failed" className="inline-flex shrink-0 items-center gap-1 text-xs text-danger" title={editor.error}>
-            <WarningIcon className="size-3 shrink-0" />
-            {t("save failed")}
-          </span>
-        ) : editor.invalidReason ? (
-          <span data-signal="warn" className="inline-flex shrink-0 items-center gap-1 text-xs text-warn-fg" title={editor.invalidReason}>
-            <WarningIcon className="size-3 shrink-0" />
-            {t("unsaved")}
-          </span>
-        ) : editor.savedNoteText ? (
-          <span data-signal="ok" className="inline-flex shrink-0 items-center gap-1 text-xs text-ok" title={editor.savedNoteText}>
-            <CheckIcon className="size-3 shrink-0" />
-            {t("saved")}
-          </span>
-        ) : null)}
-    </button>
-  );
-}
-
-/**
- * A Claude account's auto-compact window: the context size, in tokens, the CLI
- * measures its automatic compaction against (its own
- * `CLAUDE_CODE_AUTO_COMPACT_WINDOW`). Typed as `500k` or `500000`, saved on
- * Enter or when the box loses focus; an empty box is no window of the
- * account's own, which leaves the CLI to its default. Beside it, about where
- * the CLI then compacts: an estimate of the CLI's own rule, never sent.
- *
- * Greyed out when the env block sets the variable itself, because that is the
- * value the CLI reads; a window saved before that is still shown, as not in
- * use, and can be cleared. A block that declares the model's context window
- * caps the setting, which is said rather than worked out here.
- *
- * The box stays focusable while a save is in flight (read-only, not
- * disabled) and says when what is typed is not a window. Only what a screen
- * reader should hear is in a live region: a warning, a failed save, the
- * saved note. The estimate changes with every key and is read with the box
- * instead (`aria-describedby`). Clearing an overridden window leaves focus
- * on the line that says what still applies.
- */
-function CompactWindowField({ account, editor }: { account: Account; editor: CompactWindowEditor }) {
-  const { t } = useTranslation();
-  const hintRef = useRef<HTMLSpanElement>(null);
-  const { saved, locked, text, typed, invalid, invalidReason, savedNow, savedNoteText, isPending, error } = editor;
-  const id = `compact-window-${account.id}`;
-
-  // The clear button goes once its window does: focus goes to the line that
-  // says what applies now, rather than to the page.
-  const wasClearedRef = useRef(savedNow === "cleared-overridden");
-  useEffect(() => {
-    const isCleared = savedNow === "cleared-overridden";
-    if (isCleared && !wasClearedRef.current) hintRef.current?.focus();
-    wasClearedRef.current = isCleared;
-  }, [savedNow]);
-
-  let hint: ReactNode = null;
-  if (locked) {
-    hint =
-      saved === null ? (
-        <SettingsNote mono={false} tone="muted" className="text-xs leading-5">
-          {t("set by {{name}} in this account's environment block; change it there", { name: AUTO_COMPACT_WINDOW_ENV })}
-        </SettingsNote>
-      ) : (
-        <SettingsNote mono={false} tone="muted" className="text-xs leading-5">
-          {t("{{window}} is saved but not used: {{name}} in this account's environment block overrides it", {
-            window: formatCompactWindow(saved),
-            name: AUTO_COMPACT_WINDOW_ENV,
-          })}
-        </SettingsNote>
-      );
-  } else if ("issue" in typed) {
-    // Said in the live region below instead.
-  } else if (typed.tokens === null) {
-    hint = (
-      <SettingsNote mono={false} tone="muted" className="text-xs leading-5">
-        {t("empty: the CLI's own default")}
-      </SettingsNote>
-    );
-  } else {
-    const onLarge = compactTriggerAt(typed.tokens).toLocaleString("en-US");
-    hint = (
-      <SettingsNote mono={false} tone="muted" className="text-xs leading-5 tabular-nums">
-        {typed.tokens > SMALL_CONTEXT_WINDOW
-          ? t("compacts at about {{tokens}} tokens on a 1M-context model, about {{small}} on a 200k one (an estimate: the CLI decides)", {
-              tokens: onLarge,
-              small: compactTriggerAt(SMALL_CONTEXT_WINDOW).toLocaleString("en-US"),
-            })
-          : t("compacts at about {{tokens}} tokens (an estimate: the CLI decides)", { tokens: onLarge })}
-        {compactWindowCappedByBlock(account) && (
-          <>
-            {" · "}
-            {t("{{name}} in the environment block caps it when smaller", { name: MAX_CONTEXT_TOKENS_ENV })}
-          </>
-        )}
-      </SettingsNote>
-    );
-  }
-  const problem = error ? (
-    <SettingsNote mono={false} tone="danger" className="text-xs leading-5">
-      {error}
-    </SettingsNote>
-  ) : invalidReason ? (
-    <SettingsNote mono={false} tone="warn" className="text-xs leading-5">
-      {invalidReason}
-    </SettingsNote>
-  ) : null;
-
-  return (
-    <div data-compact-window={locked ? "block" : saved === null ? "default" : "set"} className="flex w-full flex-col gap-1.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <label
-          htmlFor={id}
-          className="text-xs font-medium text-fg"
-          title={t("the context size Claude Code measures automatic compaction against, for this account's sessions")}
-        >
-          {t("auto-compact window")}
-        </label>
-        <Input
-          id={id}
-          value={text}
-          disabled={locked}
-          readOnly={isPending}
-          aria-busy={isPending || undefined}
-          aria-invalid={invalid || undefined}
-          inputMode="text"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={locked ? t("env block") : t("CLI default")}
-          aria-describedby={`${id}-hint ${id}-problem`}
-          onChange={(e) => editor.onDraftChange(e.target.value)}
-          onBlur={editor.commit}
-          onKeyDown={(e) => {
-            if (isImeKeydown(e)) return;
-            if (e.key === "Enter") {
-              e.preventDefault();
-              editor.commit();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              editor.onRevert();
-            }
-          }}
-          className="w-28 font-mono disabled:cursor-not-allowed disabled:bg-raised disabled:text-faint"
-        />
-        {locked && saved !== null && (
-          <Button
-            variant="secondary"
-            aria-disabled={isPending || undefined}
-            onClick={editor.clearOverridden}
-            title={t("clear the saved window")}
-          >
-            {t("clear")}
-          </Button>
-        )}
-      </div>
-      <span id={`${id}-hint`} ref={hintRef} tabIndex={-1} className="block min-w-0 max-w-3xl">
-        {!problem && hint}
-      </span>
-      <span id={`${id}-problem`} role="status" className={problem ? "block min-w-0 max-w-3xl" : "sr-only"}>
-        {problem}
-      </span>
-      <span role="status" className={savedNoteText ? "block min-w-0 max-w-3xl" : "sr-only"}>
-        {savedNoteText && (
-          <SettingsNote mono={false} tone="ok" className="text-xs leading-5">
-            {savedNoteText}
-          </SettingsNote>
-        )}
-      </span>
-    </div>
-  );
-}
-
 /**
  * One managed account row in the unified list (and reused by `web/ui-audit/quota.tsx`).
  *
@@ -454,9 +109,11 @@ export function AccountRow({
   isDefault,
   usage,
   notice,
+  accountQuota,
   onMakeDefault,
   onEnableUsage,
   onReauth,
+  onOpenAdvanced,
   as = "div",
   sortable = false,
   index,
@@ -488,9 +145,12 @@ export function AccountRow({
    * idle-time fallback lost, and reads faint rather than as an alarm.
    */
   notice: UsageNotice;
+  /** Latest quota reading for this account, when available. */
+  accountQuota?: AccountQuota;
   onMakeDefault: () => void;
   onEnableUsage: () => void;
   onReauth: () => void;
+  onOpenAdvanced?: () => void;
   as?: "div" | "li";
   sortable?: boolean;
   index?: number;
@@ -511,23 +171,13 @@ export function AccountRow({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
-  const [compactOpen, setCompactOpen] = useState(false);
-  const compactEditor = useCompactWindowEditor(account);
-  const envKeys = accountEnvKeys(account);
   const rests = activeRests(account);
   const hasCompact = compactWindowShown(account);
+  const compactSaved = account.autoCompactWindow ?? null;
+  const compactLocked = hasCompact && compactWindowSetByBlock(account);
+  const compactCapped = hasCompact && !compactLocked && compactSaved !== null && compactWindowCappedByBlock(account);
   const hasRotation = accountRotationToggleShown(account);
-  const compactPanelId = `compact-panel-${account.id}`;
   const confirmId = `delete-confirm-${account.id}`;
-
-  // Briefly surface `saved` on the collapsed summary, then clear it so it does
-  // not linger until refresh; while expanded, the saved note stays visible
-  // until the next edit (matching the original always-expanded behavior).
-  useEffect(() => {
-    if (compactOpen || compactEditor.savedNow === null) return;
-    const timer = setTimeout(() => compactEditor.clearSaved(), COMPACT_SAVED_SUMMARY_MS);
-    return () => clearTimeout(timer);
-  }, [compactOpen, compactEditor.savedNow, compactEditor.clearSaved]);
 
   // Clears one rest by its scope; the reply is the whole list, rests and all.
   const clearRest = useMutation({
@@ -578,8 +228,15 @@ export function AccountRow({
     },
   });
 
-  const hasUsageLine = usage !== "not_applicable";
-  const hasMetaStrip = hasUsageLine || hasCompact;
+  const liveWindows = activeWindows(accountQuota?.windows);
+  const hasQuotaBars = liveWindows.length > 0;
+  const showEmptyQuotaHint = usage === "ready" && !hasQuotaBars;
+  const hasUsageLine =
+    usage === "unavailable" ||
+    usage === "login_needed" ||
+    usage === "login_expired" ||
+    showEmptyQuotaHint;
+  const hasMetaStrip = hasUsageLine;
   const isFirst = index === 0;
   const isLast = index !== undefined && total !== undefined && index >= total - 1;
 
@@ -590,6 +247,25 @@ export function AccountRow({
       blocked: isDefault ? t("already default") : null,
       onSelect: onMakeDefault,
     },
+    ...(hasCompact && onOpenAdvanced
+      ? [
+          {
+            id: `advanced-${account.id}`,
+            label: t("advanced settings"),
+            blocked: null,
+            hint: compactLocked
+              ? compactSaved !== null
+                ? `${t("auto-compact window")} · ${t("env block")} · ${t("{{window}} unused", { window: formatCompactWindow(compactSaved) })}`
+                : `${t("auto-compact window")} · ${t("env block")}`
+              : compactSaved !== null
+                ? compactCapped
+                  ? `${t("auto-compact window")} · ${formatCompactWindow(compactSaved)} · ${t("may be capped")}`
+                  : `${t("auto-compact window")} · ${formatCompactWindow(compactSaved)}`
+                : undefined,
+            onSelect: onOpenAdvanced,
+          },
+        ]
+      : []),
     ...(onMove
       ? [
           {
@@ -702,7 +378,7 @@ export function AccountRow({
           </div>
         </div>
 
-        {/* Main info column: editable label, default badge, email/env keys, usage & compact, rest chips. */}
+        {/* Main info column: editable label, default badge, email, quota bars, compact badge, rest chips. */}
         <div
           className={cn(
             "row-start-2 min-w-0 @min-[44rem]/account:col-span-1 @min-[44rem]/account:row-start-1",
@@ -722,17 +398,21 @@ export function AccountRow({
               {account.email}
             </div>
           )}
-          {envKeys.length > 0 && (
-            <div className="mt-0.5 truncate font-mono text-2xs leading-4 text-faint" title={envKeys.join(", ")}>
-              {envKeys.join(", ")}
-            </div>
+          {hasQuotaBars && (
+            <AccountQuotaBars
+              windows={accountQuota?.windows}
+              updatedAt={accountQuota?.updatedAt}
+              dimmed={usage === "login_expired" && notice !== "login_expired_idle"}
+              className="mt-1.5"
+            />
           )}
           {hasMetaStrip && (
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-              {usage === "ready" && (
-                <span data-signal="ok" className="inline-flex items-center gap-1 text-xs leading-5 text-ok">
-                  <CheckIcon className="size-3 shrink-0" />
-                  {t("usage enabled")}
+              {showEmptyQuotaHint && (
+                <span className="font-mono text-2xs leading-5 text-faint">
+                  {accountQuota?.updatedAt === null || accountQuota === undefined
+                    ? t("checking quota…")
+                    : t("no active quota windows")}
                 </span>
               )}
               {usage === "unavailable" && (
@@ -748,37 +428,28 @@ export function AccountRow({
                 ) : (
                   <span data-signal="warn" className="inline-flex items-center gap-1 text-xs leading-5 text-warn-fg">
                     <WarningIcon className="size-3 shrink-0" />
-                    {t("usage login expired")}
+                    {provider === "agy" ? t("sign-in expired") : t("usage login expired")}
                   </span>
                 ))}
               {(usage === "login_needed" || usage === "login_expired") && (
                 <button
                   type="button"
                   onClick={onEnableUsage}
-                  title={t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")}
+                  title={
+                    provider === "agy"
+                      ? t("Sign in to this Antigravity account via `agy acp --login` to run sessions and read quota")
+                      : t("Optional: log this account in to /usage so Droppen can still refresh its quota while idle")
+                  }
                   className="inline-flex items-center text-xs font-medium leading-5 text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg pointer-coarse:min-h-9 pointer-coarse:py-1.5"
                 >
-                  {usage === "login_expired" ? t("log in to usage again") : t("enable usage")}
+                  {provider === "agy"
+                    ? usage === "login_expired"
+                      ? t("sign in to Antigravity again")
+                      : t("sign in")
+                    : usage === "login_expired"
+                      ? t("log in to usage again")
+                      : t("enable usage")}
                 </button>
-              )}
-              {hasCompact && (
-                <>
-                  <CompactWindowToggle
-                    account={account}
-                    open={compactOpen}
-                    controlsId={compactPanelId}
-                    editor={compactEditor}
-                    onToggle={() => {
-                      if (!compactOpen) compactEditor.clearSaved();
-                      setCompactOpen((v) => !v);
-                    }}
-                  />
-                  {!compactOpen && (
-                    <span data-compact-status="" role="status" className="sr-only">
-                      {compactEditor.error ?? compactEditor.invalidReason ?? compactEditor.savedNoteText ?? ""}
-                    </span>
-                  )}
-                </>
               )}
             </div>
           )}
@@ -851,16 +522,24 @@ export function AccountRow({
         >
           <Button
             variant="ghost"
-            onClick={onReauth}
+            onClick={account.kind === "native_login" ? onEnableUsage : onReauth}
             title={
               account.kind === "env"
                 ? t("edit this account's environment variables")
-                : t("replace this account's credential, keeping its sessions")
+                : account.kind === "native_login"
+                  ? t("sign in to this Antigravity account in its isolated directory")
+                  : t("replace this account's credential, keeping its sessions")
             }
             className="px-2"
           >
             {account.kind === "env" ? <PencilSimpleIcon className="size-3.5" /> : <ArrowsClockwiseIcon className="size-3.5" />}
-            {account.kind === "env" ? t("edit") : t("re-auth")}
+            {account.kind === "env"
+              ? t("edit")
+              : account.kind === "native_login"
+                ? account.usageEnabled
+                  ? t("re-auth")
+                  : t("sign in")
+                : t("re-auth")}
           </Button>
           <RowMenu id={`account-${account.id}`} items={menuItems} />
         </div>
@@ -888,12 +567,6 @@ export function AccountRow({
               {t("cancel")}
             </Button>
           </div>
-        </div>
-      )}
-
-      {hasCompact && compactOpen && (
-        <div id={compactPanelId} className={cn("mt-3 border-t border-border pt-3", subPanelIndent)}>
-          <CompactWindowField account={account} editor={compactEditor} />
         </div>
       )}
 
@@ -1115,9 +788,11 @@ export function AccountsSection({
   const [recentAddedId, setRecentAddedId] = useState<string | null>(null);
   const [usageFor, setUsageFor] = useState<Account | null>(null);
   const [reauthFor, setReauthFor] = useState<Account | null>(null);
+  const [advancedForId, setAdvancedForId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
   const rawAccounts = data?.accounts ?? [];
+  const advancedFor = advancedForId ? (rawAccounts.find((a) => a.id === advancedForId) ?? null) : null;
   const { orderedAccounts, reorder, move, setOrder } = useAccountOrder(rawAccounts, data !== undefined, isFetching);
 
   const { dragState, announcement, announceMove, startPointerDrag, onHandleKeyDown, onHandleBlur } = useSortableList({
@@ -1147,17 +822,24 @@ export function AccountsSection({
   const localDir: Record<AccountProvider, string | undefined> = {
     claude: settings?.claudeDir,
     codex: settings?.codexDir,
+    agy: "~/.gemini/antigravity-cli",
   };
 
   // `?? null` for the refresh where a new web build is talking to a server
-  // that has no Codex default yet.
+  // that has no Codex or Antigravity default yet.
   const defaultIdFor = (provider: AccountProvider): string | null =>
-    provider === "codex" ? (data?.defaultCodexAccountId ?? null) : (data?.defaultAccountId ?? null);
+    provider === "codex"
+      ? (data?.defaultCodexAccountId ?? null)
+      : provider === "agy"
+        ? (data?.defaultAgyAccountId ?? null)
+        : (data?.defaultAccountId ?? null);
 
-  const usageForAccount = (account: Account): { usage: AccountUsageState; notice: UsageNotice } => {
+  const usageForAccount = (
+    account: Account,
+  ): { usage: AccountUsageState; notice: UsageNotice; accountQuota?: AccountQuota } => {
     const q = quota?.accounts.find((a) => a.id === account.id);
     const usage = accountUsageState(account.kind, account.usageEnabled, q?.error);
-    return { usage, notice: usageNotice(usage, q?.updatedAt, activeWindows(q?.windows).length > 0) };
+    return { usage, notice: usageNotice(usage, q?.updatedAt, activeWindows(q?.windows).length > 0), accountQuota: q };
   };
 
   // First account row matching a deep-linked provider gets the subtle left-edge highlight too.
@@ -1271,6 +953,7 @@ export function AccountsSection({
                     onMakeDefault={() => setDefault.mutate({ accountId: account.id, provider })}
                     onEnableUsage={() => setUsageFor(account)}
                     onReauth={() => setReauthFor(account)}
+                    onOpenAdvanced={compactWindowShown(account) ? () => setAdvancedForId(account.id) : undefined}
                     sortable
                     index={index}
                     total={orderedAccounts.length}
@@ -1313,9 +996,11 @@ export function AccountsSection({
         onAdded={(id) => {
           if (id) setRecentAddedId(id);
         }}
+        onStartAgyLogin={(account) => setUsageFor(account)}
       />
       <UsageLoginDialog account={usageFor} onOpenChange={(open) => !open && setUsageFor(null)} />
       <ReauthDialog account={reauthFor} onOpenChange={(open) => !open && setReauthFor(null)} />
+      <AccountAdvancedDialog account={advancedFor} onOpenChange={(open) => !open && setAdvancedForId(null)} />
     </div>
   );
 }

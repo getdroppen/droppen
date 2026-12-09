@@ -1575,7 +1575,7 @@ export function createMockServer(
   });
 
   router.on("get", "/api/accounts/start", ({ query }) => {
-    const provider = query.provider === "codex" ? "codex" : "claude";
+    const provider = query.provider === "codex" ? "codex" : query.provider === "agy" ? "agy" : "claude";
     return startAccountFor(state.accounts, provider, query.model ?? null);
   });
 
@@ -1595,6 +1595,19 @@ export function createMockServer(
             }
           : {}),
       };
+    } else if (provider === "agy") {
+      state.accounts = {
+        ...state.accounts,
+        defaultAgyAccountId: body.accountId ?? null,
+        ...(local
+          ? {
+              local: {
+                ...local,
+                agy: { ...(local.agy ?? { state: "unknown", rest: [] }), isDefault: body.accountId === null && body.automatic !== true },
+              },
+            }
+          : {}),
+      };
     } else {
       state.accounts = {
         ...state.accounts,
@@ -1610,6 +1623,25 @@ export function createMockServer(
       };
     }
     return state.accounts;
+  });
+
+  router.on("post", "/api/accounts/{id}/agy-login", ({ params, reply }) => {
+    if (!state.accounts.accounts.some((a) => a.id === params.id)) {
+      return reply(404, { error: "account_not_found" });
+    }
+    return { terminalId: `term-agy-login-${params.id}` };
+  });
+
+  router.on("post", "/api/accounts/{id}/agy-verify", ({ params, reply }) => {
+    const existing = state.accounts.accounts.find((a) => a.id === params.id);
+    if (!existing) {
+      return reply(404, { error: "account_not_found" });
+    }
+    state.accounts = {
+      ...state.accounts,
+      accounts: state.accounts.accounts.map((a) => (a.id === params.id ? { ...a, usageEnabled: true } : a)),
+    };
+    return { loggedIn: true };
   });
 
   router.on("get", "/api/accounts/limit-events", () => state.accountLimitEvents);
@@ -1682,6 +1714,8 @@ export function createMockServer(
       defaultAccountId: state.accounts.defaultAccountId === params.id ? null : state.accounts.defaultAccountId,
       defaultCodexAccountId:
         state.accounts.defaultCodexAccountId === params.id ? null : state.accounts.defaultCodexAccountId,
+      defaultAgyAccountId:
+        state.accounts.defaultAgyAccountId === params.id ? null : state.accounts.defaultAgyAccountId,
     };
     return { accepted: true };
   });

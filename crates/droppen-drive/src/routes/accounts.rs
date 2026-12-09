@@ -68,6 +68,11 @@ pub async fn bind_session_account(
         return bind_in_place_session(&state, source, provider, &id, account_id).await;
     }
     let found = state.drive.transcripts.find_root(&state.paths, source, &id).await;
+    if found.is_none() {
+        // Providers with rotations whose transcripts do not live in a Claude
+        // root (such as Antigravity) switch accounts in place.
+        return bind_in_place_session(&state, source, provider, &id, account_id).await;
+    }
     // Scoped to claude, because the binding table holds both CLIs' rows: a
     // codex thread id posted here would otherwise skip the not-found check on
     // the strength of its *codex* binding, and then overwrite it.

@@ -58,11 +58,12 @@ fn the_local_rests_are_reported_with_the_state() {
     let now = 1_000 * MINUTE;
     refuse_local_claude(&log, now);
 
-    let logins = crate::app::logins().local_logins(&log, &read_at(now - MINUTE), now + MINUTE);
+    let logins = crate::app::logins().local_logins(&log, &read_at(now - MINUTE), &SharedReading::default(), now + MINUTE);
     assert_eq!(logins.claude.state, LocalLoginState::SignedOut);
     assert_eq!(logins.claude.rest.len(), 1);
     assert_eq!(logins.claude.rest[0].class, LimitClass::Auth);
     assert_eq!(logins.codex, LocalLogin::default(), "the other CLI's login is not touched");
+    assert_eq!(logins.agy, LocalLogin::default(), "AGY's local login is not touched");
 }
 
 /// Each CLI's state is weighed by its own login: Claude Code's reads the
@@ -80,13 +81,14 @@ fn each_local_login_is_weighed_by_its_own_clis_login() {
         ..Default::default()
     };
     assert_eq!(
-        logins.local_logins(&log, &probed, now).claude.state,
+        logins.local_logins(&log, &probed, &SharedReading::default(), now).claude.state,
         LocalLoginState::SignedOut,
         "the probe finding nobody signed in is enough on its own"
     );
 
     refuse_local_claude(&log, now - 2 * MINUTE);
-    let healed = logins.local_logins(&log, &read_at(now - MINUTE), now);
+    let healed = logins.local_logins(&log, &read_at(now - MINUTE), &SharedReading::default(), now);
     assert_eq!(healed.claude.state, LocalLoginState::SignedIn, "a reading newer than the refusal");
     assert_eq!(healed.codex.state, LocalLoginState::Unknown, "claude's reading says nothing about codex's login");
+    assert_eq!(healed.agy.state, LocalLoginState::Unknown, "claude's reading says nothing about agy's login");
 }

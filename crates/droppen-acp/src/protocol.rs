@@ -288,7 +288,7 @@ impl SessionModes {
 }
 
 /// Read the legacy top-level `modes` block of an answer, leniently: unreadable
-/// entries are skipped and the list is bounded to [`MAX_SELECT_VALUES`].
+/// entries are skipped and the list is bounded to `MAX_SELECT_VALUES`.
 /// Returns `None` when `modes` is absent or has no usable `availableModes`.
 pub fn session_modes(answer: &Value) -> Option<SessionModes> {
     let modes = answer.get("modes")?.as_object()?;

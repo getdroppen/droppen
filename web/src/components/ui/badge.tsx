@@ -9,6 +9,7 @@ const badgeVariants = cva(
         default: "text-muted",
         claude: "tracking-[0.08em] text-muted uppercase",
         codex: "tracking-[0.08em] text-muted uppercase",
+        agy: "tracking-[0.08em] text-muted uppercase",
         outline: "text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
       },
     },

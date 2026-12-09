@@ -32,6 +32,7 @@ async fn a_login_filed_under_the_other_cli_is_refused_before_its_check() {
     let swapped = Logins {
         claude: real.codex.clone(),
         codex: real.claude.clone(),
+        agy: real.agy.clone(),
     };
     let block = Credential::Env(parse_env_block("OPENAI_API_KEY=codex-test-key").expect("block"));
     let refused = swapped.verify_secret(&paths, AccountProvider::Claude, &block).await;

@@ -47,15 +47,15 @@
 //! worth keeping for it.
 
 pub mod agents;
-mod client;
-mod conn;
 mod driver;
 pub mod models;
-pub mod protocol;
+pub use droppen_acp::protocol;
 pub mod sessions;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod turbo;
+
+use droppen_acp::{acp_base_env, client, conn};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -71,7 +71,7 @@ use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
 use crate::sessions::{has_conversation, read_header, AcpTranscripts, Record, Translator};
 use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
-use droppen_base::process_env::{clean_env_bare, resolve_on_path, Env};
+use droppen_base::process_env::{clean_env_bare, resolve_on_path};
 use client::Client;
 use conn::Conn;
 pub(crate) use driver::Handle;
@@ -495,35 +495,6 @@ fn apply_cold_picks(
     }
     outcome
 }
-/// Append the standard user and system tool directories (`~/.local/bin`,
-/// Homebrew, etc.) after `current`, preserving `current`'s order and
-/// deduplicating entries.
-fn augment_path(current: &str, home: &Path) -> String {
-    let mut dirs: Vec<String> = current.split(':').filter(|dir| !dir.is_empty()).map(str::to_string).collect();
-    let mut seen: std::collections::HashSet<String> = dirs.iter().cloned().collect();
-    for dir in droppen_search_path::base_dirs(home) {
-        let dir = dir.to_string_lossy().into_owned();
-        if seen.insert(dir.clone()) {
-            dirs.push(dir);
-        }
-    }
-    dirs.join(":")
-}
-
-/// The base environment for looking up, checking and launching an ACP agent:
-/// [`clean_env_bare`] with standard user/system tool directories (such as
-/// `~/.local/bin` and Homebrew) appended as fallback on `PATH` so CLIs
-/// installed outside a minimal launchd/systemd `PATH` are still found.
-pub(crate) fn acp_base_env(home: &Path) -> Env {
-    let mut env = clean_env_bare();
-    let current = env.get("PATH").map(String::as_str).unwrap_or("");
-    let augmented = augment_path(current, home);
-    if !augmented.is_empty() {
-        env.insert("PATH".to_string(), augmented);
-    }
-    env
-}
-
 /// An agent process, started and connected, before any session is open.
 struct Started {
     process: Process,
@@ -2062,17 +2033,10 @@ impl AcpRuns {
     }
 }
 
-/// The working directory as ACP wants it: absolute.
-fn absolute(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// What a session's replay is made of, for the caller to translate.
-pub(crate) type Replay = Vec<crate::protocol::SessionUpdate>;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use droppen_acp::augment_path;
     use crate::sessions::tests::unstamped;
     use droppen_instance::paths::Paths;
     use serde_json::json;

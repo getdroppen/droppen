@@ -22,11 +22,13 @@ const HELP: Record<AccountProvider, string> = {
     "The whole block is injected into the claude process this account starts. Common: ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, ANTHROPIC_MODEL.",
   codex:
     "OPENAI_API_KEY becomes the api key of the model provider Droppen defines for codex, and OPENAI_BASE_URL its base url; everything else is injected as-is.",
+  agy: "Antigravity accounts sign in through `agy acp --login` rather than an environment block.",
 };
 
 const PLACEHOLDER: Record<AccountProvider, string> = {
   claude: "ANTHROPIC_AUTH_TOKEN=sk-…\nANTHROPIC_BASE_URL=https://…",
   codex: "OPENAI_API_KEY=sk-…\nOPENAI_BASE_URL=https://api.openai.com/v1",
+  agy: "",
 };
 
 /** The first problem with the block, named with the line it is on. */

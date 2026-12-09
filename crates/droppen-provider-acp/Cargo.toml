@@ -11,6 +11,7 @@ description = "The Droppen server's ACP provider: every configured Agent Client 
 # the sessions, the HTTP kit, the instance and the base helpers, and names no
 # module of the server: the entry registers it and serves its agents' routes.
 [dependencies]
+droppen-acp = { path = "../droppen-acp" }
 droppen-base = { path = "../droppen-base" }
 droppen-http = { path = "../droppen-http" }
 droppen-instance = { path = "../droppen-instance" }
@@ -42,6 +43,7 @@ test-support = []
 # The steps of a spawn, the turn alerts and an injection registry on the
 # accounts' stand-in logins (`droppen_provider::testing`), for this
 # provider's own tests.
+droppen-acp = { path = "../droppen-acp", features = ["test-support"] }
 droppen-provider = { path = "../droppen-provider", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 

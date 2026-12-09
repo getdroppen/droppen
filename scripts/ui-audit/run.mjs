@@ -2970,7 +2970,7 @@ async function auditAccounts(theme, view, context) {
         const handle = el.querySelector("[data-drag-handle]");
         const hb = handle?.getBoundingClientRect();
         const nameBtn = el.querySelector('button[title*="rename account"]');
-        const toggle = el.querySelector("[data-compact-toggle]");
+        const menuBtn = el.querySelector('[data-testid^="actions-account-"]');
         return {
           id: el.getAttribute("data-account-row"),
           provider: el.getAttribute("data-provider"),
@@ -2983,7 +2983,7 @@ async function auditAccounts(theme, view, context) {
           handleRoleDesc: handle?.getAttribute("aria-roledescription") ?? null,
           handleHeight: hb ? Math.round(hb.height) : null,
           nameFontSize: nameBtn ? getComputedStyle(nameBtn).fontSize : null,
-          toggleHeight: toggle ? Math.round(toggle.getBoundingClientRect().height) : null,
+          menuHeight: menuBtn ? Math.round(menuBtn.getBoundingClientRect().height) : null,
         };
       };
       const allAccountRows = [...root.querySelectorAll("[data-account-list] [data-account-row]")].map(mapRow);
@@ -3025,23 +3025,7 @@ async function auditAccounts(theme, view, context) {
         failed: Boolean(h.querySelector('[data-signal="failed"]')),
         headingSize: h.querySelector("h2") ? getComputedStyle(h.querySelector("h2")).fontSize : null,
       }));
-      const toggles = [...root.querySelectorAll('[data-account-row][data-provider="claude"] [data-compact-toggle]')].map((el) =>
-        el.getAttribute("data-compact-toggle"),
-      );
-      const fields = [...root.querySelectorAll('[data-account-row][data-provider="claude"] [data-compact-window]')].map((el) => {
-        const input = el.querySelector("input");
-        const box = el.getBoundingClientRect();
-        const inputStyle = input ? getComputedStyle(input) : null;
-        return {
-          state: el.getAttribute("data-compact-window"),
-          text: (el.textContent ?? "").trim(),
-          value: input?.value ?? null,
-          disabled: input?.disabled ?? null,
-          inputHeight: input ? Math.round(input.getBoundingClientRect().height) : null,
-          inputFontSize: inputStyle?.fontSize ?? null,
-          inside: box.left >= rootBox.left - 0.5 && box.right <= rootBox.right + 0.5,
-        };
-      });
+      const inlineCompact = root.querySelectorAll("[data-compact-toggle], [data-compact-trigger], [data-compact-window]").length;
       const localSignedOut = Boolean(root.querySelector('[data-local-signed-out][data-signal="warn"]'));
       const quotaWarn = Boolean(
         [...root.querySelectorAll('[data-account-row] [data-signal="warn"]')].find((el) => /weekly limit/i.test(el.textContent ?? "")),
@@ -3060,8 +3044,7 @@ async function auditAccounts(theme, view, context) {
         allAccountRows,
         rows,
         codexRows,
-        toggles,
-        fields,
+        inlineCompact,
         localSignedOut,
         quotaWarn,
       };
@@ -3072,8 +3055,8 @@ async function auditAccounts(theme, view, context) {
   const initial = await measureVisuals();
   await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });
 
-  // Verify two-step `+ add` modal across all 4 types:
-  // - Step 1 lists all 4 types (claude-oauth, claude-env, codex-env, acp)
+  // Verify two-step `+ add` modal across all 5 types:
+  // - Step 1 lists all 5 types (claude-oauth, claude-env, codex-env, agy-native, acp)
   // - Each account Step 2 opens with a back button and exactly 1 visible primary button (V10)
   // - Picking ACP hands off cleanly to AgentDialog with focus inside AgentDialog (not stolen back to `+ add`)
   // - Escape closes both AgentDialog and AddAccountModal cleanly.
@@ -3083,7 +3066,7 @@ async function auditAccounts(theme, view, context) {
     [...document.querySelectorAll("[data-add-type]")].map((b) => b.getAttribute("data-add-type")),
   );
   const step2Checks = {};
-  for (const type of ["claude-oauth", "claude-env", "codex-env"]) {
+  for (const type of ["claude-oauth", "claude-env", "codex-env", "agy-native"]) {
     await page.locator(`[data-add-type="${type}"]`).click();
     await page.waitForSelector(`[data-add-modal-step="${type}"]`);
     step2Checks[type] = await page.evaluate(() => ({
@@ -3161,18 +3144,58 @@ async function auditAccounts(theme, view, context) {
     await page.mouse.move(0, 0);
   }
 
-  // Expand all auto-compact window disclosures and inspect their fields.
-  const toggleLocators = page.locator('[data-fixture-root] [data-account-row][data-provider="claude"] [data-compact-toggle]');
-  const toggleCount = await toggleLocators.count();
-  for (let i = 0; i < toggleCount; i++) {
-    await toggleLocators.nth(i).click();
-  }
-  await page.waitForTimeout(150);
-  await fitHeight();
-  const expanded = await measureVisuals();
-  for (const state of ["set", "block"]) {
-    const field = page.locator(`[data-fixture-root] [data-compact-window="${state}"]`).first();
-    if (await field.count()) await snap(field.locator("xpath=ancestor::*[@data-account-row]"), { path: `${out}/accounts-${state}-${theme}-${view.name}.png`, animations: "disabled" });
+  // Helper: open a Claude account's Advanced settings modal via its `⋯` menu.
+  const openAdvancedModal = async (accountId) => {
+    await page.locator(`[data-testid="actions-account-${accountId}"]`).click();
+    await page.locator(`[data-testid="advanced-${accountId}"]`).click();
+    await page.waitForSelector(`[data-account-advanced="${accountId}"]`);
+    await page.waitForTimeout(80);
+  };
+  const closeAdvancedModal = async () => {
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(80);
+    if (await page.locator("[data-account-advanced]").count()) {
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(80);
+    }
+  };
+
+  // Inspect the Advanced settings modal across every Claude account row.
+  const modalFields = [];
+  const snappedStates = new Set();
+  for (const claudeRow of initial.rows) {
+    await openAdvancedModal(claudeRow.id);
+    const info = await page.evaluate((id) => {
+      const dialog = document.querySelector(`[data-account-advanced="${id}"]`)?.closest('[role="dialog"]');
+      const el = document.querySelector(`[data-account-advanced="${id}"] [data-compact-window]`);
+      const input = el?.querySelector("input");
+      const dialogBox = dialog?.getBoundingClientRect();
+      const box = el?.getBoundingClientRect();
+      const inputStyle = input ? getComputedStyle(input) : null;
+      const dialogPrimaries = dialog
+        ? [...dialog.querySelectorAll('[data-variant="primary"]')].filter((e) => e.getBoundingClientRect().width > 0).length
+        : 0;
+      return {
+        id,
+        state: el?.getAttribute("data-compact-window") ?? null,
+        text: (el?.textContent ?? "").trim(),
+        value: input?.value ?? null,
+        disabled: input?.disabled ?? null,
+        inputHeight: input ? Math.round(input.getBoundingClientRect().height) : null,
+        inputFontSize: inputStyle?.fontSize ?? null,
+        inside: Boolean(box && dialogBox && box.left >= dialogBox.left - 0.5 && box.right <= dialogBox.right + 0.5),
+        dialogPrimaries,
+      };
+    }, claudeRow.id);
+    modalFields.push(info);
+    if ((info.state === "set" || info.state === "block") && !snappedStates.has(info.state)) {
+      snappedStates.add(info.state);
+      await snap(page.locator(`[data-account-advanced="${claudeRow.id}"]`).locator("xpath=ancestor::*[@role='dialog']"), {
+        path: `${out}/accounts-${info.state}-${theme}-${view.name}.png`,
+        animations: "disabled",
+      });
+    }
+    await closeAdvancedModal();
   }
 
   // Expand the shared limit log and verify its events and visual compliance.
@@ -3187,16 +3210,19 @@ async function auditAccounts(theme, view, context) {
     limitLogCount = await page.locator("[data-fixture-root] [data-limit-log] li").count();
     limitLogVisual = await measureVisuals();
   }
-  results.push({ mode: "accounts", theme, viewport: view.name, initial, expanded, limitLogCount, hover, addModalCheck });
+  results.push({ mode: "accounts", theme, viewport: view.name, initial, modalFields, limitLogCount, hover, addModalCheck });
 
-  // The states typing brings, on the first account's row: a box that holds no
-  // window, a saved one, clearing an overridden window, and an old device.
+  // The states typing brings inside the Advanced settings modal: invalid draft,
+  // saving a window, clearing an overridden window, and old-device refusal.
   const typedStates = {};
-  const box = page.locator("[data-fixture-root] [data-compact-window] input").first();
-  if (await box.count()) {
-    const row = page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=ancestor::*[@data-account-row]");
+  const firstClaudeId = initial.rows[0]?.id;
+  const spareClaudeId = initial.rows[4]?.id;
+  if (firstClaudeId) {
+    await openAdvancedModal(firstClaudeId);
+    const dialog = page.locator(`[data-account-advanced="${firstClaudeId}"]`).locator("xpath=ancestor::*[@role='dialog']");
+    const box = page.locator(`[data-account-advanced="${firstClaudeId}"] [data-compact-window] input`);
     await box.fill("50k");
-    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="warn"]');
+    await page.waitForSelector(`[data-account-advanced="${firstClaudeId}"] [role=status] [data-signal="warn"]`);
     typedStates.warn = await box.evaluate((el) => ({
       invalid: el.getAttribute("aria-invalid"),
       hint: (el.getAttribute("aria-describedby") ?? "")
@@ -3204,34 +3230,41 @@ async function auditAccounts(theme, view, context) {
         .map((id) => document.getElementById(id)?.textContent ?? "")
         .join(" "),
     }));
-    await snap(row, { path: `${out}/accounts-warn-${theme}-${view.name}.png`, animations: "disabled" });
+    await snap(dialog, { path: `${out}/accounts-warn-${theme}-${view.name}.png`, animations: "disabled" });
     await box.press("Escape");
     await box.fill("600k");
     await box.press("Enter");
-    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="ok"]');
-    typedStates.saved = await row.locator('[role=status] [data-signal="ok"]').first().innerText();
-    await snap(row, { path: `${out}/accounts-saved-${theme}-${view.name}.png`, animations: "disabled" });
-    const overridden = page.locator('[data-fixture-root] [data-compact-window="block"]').last();
-    if (await overridden.locator("button").count()) {
-      await overridden.locator("button").click();
-      await overridden.locator('[role=status] [data-signal="ok"]').waitFor();
-      typedStates.cleared = await overridden.locator('[role=status] [data-signal="ok"]').innerText();
+    await page.waitForSelector(`[data-account-advanced="${firstClaudeId}"] [role=status] [data-signal="ok"]`);
+    typedStates.saved = await page.locator(`[data-account-advanced="${firstClaudeId}"] [role=status] [data-signal="ok"]`).first().innerText();
+    await snap(dialog, { path: `${out}/accounts-saved-${theme}-${view.name}.png`, animations: "disabled" });
+    await closeAdvancedModal();
+  }
+  if (spareClaudeId) {
+    await openAdvancedModal(spareClaudeId);
+    const dialog = page.locator(`[data-account-advanced="${spareClaudeId}"]`).locator("xpath=ancestor::*[@role='dialog']");
+    const clearBtn = page.locator(`[data-account-advanced="${spareClaudeId}"] [data-compact-window="block"] button`);
+    if (await clearBtn.count()) {
+      await clearBtn.click();
+      await page.locator(`[data-account-advanced="${spareClaudeId}"] [role=status] [data-signal="ok"]`).waitFor();
+      typedStates.cleared = await page.locator(`[data-account-advanced="${spareClaudeId}"] [role=status] [data-signal="ok"]`).innerText();
       typedStates.clearedFocus = await page.evaluate(() => document.activeElement?.id ?? "");
-      await snap(overridden.locator("xpath=ancestor::*[@data-account-row]"), { path: `${out}/accounts-cleared-${theme}-${view.name}.png`, animations: "disabled" });
+      await snap(dialog, { path: `${out}/accounts-cleared-${theme}-${view.name}.png`, animations: "disabled" });
     }
+    await closeAdvancedModal();
+  }
+  if (firstClaudeId) {
     await page.goto(`${base}ui-audit/index.html?fixture=accounts&theme=${theme}&server=old`);
     await page.evaluate(() => document.fonts.ready);
-    await page.locator('[data-fixture-root] [data-account-row][data-provider="claude"] [data-compact-toggle]').first().click();
-    const oldBox = page.locator("[data-fixture-root] [data-compact-window] input").first();
+    await openAdvancedModal(firstClaudeId);
+    const dialog = page.locator(`[data-account-advanced="${firstClaudeId}"]`).locator("xpath=ancestor::*[@role='dialog']");
+    const oldBox = page.locator(`[data-account-advanced="${firstClaudeId}"] [data-compact-window] input`);
     await oldBox.waitFor();
     await oldBox.fill("500k");
     await oldBox.press("Enter");
-    await page.waitForSelector('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]');
-    typedStates.error = await page.locator('[data-fixture-root] [data-compact-window] [role=status] [data-signal="failed"]').first().innerText();
-    await snap(page.locator("[data-fixture-root] [data-compact-window]").first().locator("xpath=ancestor::*[@data-account-row]"), {
-      path: `${out}/accounts-error-${theme}-${view.name}.png`,
-      animations: "disabled",
-    });
+    await page.waitForSelector(`[data-account-advanced="${firstClaudeId}"] [role=status] [data-signal="failed"]`);
+    typedStates.error = await page.locator(`[data-account-advanced="${firstClaudeId}"] [role=status] [data-signal="failed"]`).first().innerText();
+    await snap(dialog, { path: `${out}/accounts-error-${theme}-${view.name}.png`, animations: "disabled" });
+    await closeAdvancedModal();
   }
   results.push({ mode: "accounts-typed", theme, viewport: view.name, ...typedStates });
 
@@ -3266,7 +3299,6 @@ async function auditAccounts(theme, view, context) {
 
   for (const [label, snapData] of [
     ["initial", initial],
-    ["expanded", expanded],
     ...(limitLogVisual ? [["limit-log", limitLogVisual]] : []),
   ]) {
     if (snapData.overflow.doc > snapData.overflow.win + 1) fail(`accounts.${label}.overflow`, snapData.overflow, "no horizontal overflow");
@@ -3277,14 +3309,14 @@ async function auditAccounts(theme, view, context) {
   }
   if (
     initial.sections.join(",") !== "accounts,acp,chat" ||
-    initial.defaultRows.map((d) => d.provider).join(",") !== "claude,codex" ||
+    initial.defaultRows.map((d) => d.provider).join(",") !== "claude,codex,agy" ||
     initial.defaultRows.some((d) => !d.hasSelect) ||
     initial.legacyTabs !== 0
   ) {
     fail(
       "accounts.unified-page",
       { sections: initial.sections, defaultRows: initial.defaultRows, legacyTabs: initial.legacyTabs },
-      "unified accounts section (with claude & codex default selects), acp, chat on one page with 0 legacy tabs",
+      "unified accounts section (with claude, codex & agy default selects), acp, chat on one page with 0 legacy tabs",
     );
   }
   if (
@@ -3314,11 +3346,11 @@ async function auditAccounts(theme, view, context) {
     fail("accounts.type-and-handles", initial.allAccountRows, "every row renders a leading type column and sortable drag handle");
   }
   if (initial.acpCards !== 3) fail("accounts.acp-card-count", initial.acpCards, "3 synthetic ACP cards");
-  const step2Ok = ["claude-oauth", "claude-env", "codex-env"].every(
+  const step2Ok = ["claude-oauth", "claude-env", "codex-env", "agy-native"].every(
     (type) => addModalCheck.step2Checks?.[type]?.hasBack && addModalCheck.step2Checks?.[type]?.dialogPrimaries === 1,
   );
   if (
-    addModalCheck.step1Types.join(",") !== "claude-oauth,claude-env,codex-env,acp" ||
+    addModalCheck.step1Types.join(",") !== "claude-oauth,claude-env,codex-env,agy-native,acp" ||
     !step2Ok ||
     !addModalCheck.acpHandoff?.addModalClosed ||
     !addModalCheck.acpHandoff?.acpDialogOpen ||
@@ -3328,7 +3360,7 @@ async function auditAccounts(theme, view, context) {
     fail(
       "accounts.add-modal",
       addModalCheck,
-      "two-step + add modal lists all 4 types, opens Step 2 for every account type (with back button & 1 primary) and ACP AgentDialog, and closes cleanly on Escape",
+      "two-step + add modal lists all 5 types, opens Step 2 for every account type (with back button & 1 primary) and ACP AgentDialog, and closes cleanly on Escape",
     );
   }
   if (!addModalCheck.acpHandoff?.focusOnFirstPreset || !addModalCheck.focusReturnedToAdd) {
@@ -3364,12 +3396,12 @@ async function auditAccounts(theme, view, context) {
   }
   if (
     view.name === "mobile" &&
-    (initial.rows.some((r) => (r.toggleHeight ?? 0) < 36) || initial.allAccountRows.some((r) => (r.handleHeight ?? 0) < 36))
+    initial.allAccountRows.some((r) => (r.menuHeight ?? 0) < 36 || (r.handleHeight ?? 0) < 36)
   ) {
     fail(
-      "accounts.mobile-compact-touch",
-      { toggles: initial.rows.map((r) => r.toggleHeight), handles: initial.allAccountRows.map((r) => r.handleHeight) },
-      ">= 36px touch targets for compact toggle and drag handle on phones",
+      "accounts.mobile-touch",
+      { menus: initial.allAccountRows.map((r) => r.menuHeight), handles: initial.allAccountRows.map((r) => r.handleHeight) },
+      ">= 36px touch targets for row menu button and drag handle on phones",
     );
   }
   if (view.name === "desktop") {
@@ -3392,30 +3424,28 @@ async function auditAccounts(theme, view, context) {
       fail("accounts.session-header.rest-chip-height", row, "RestChip keeps 18px height aligned with adjacent SessionAccountBadge trigger");
     }
   }
-  if (initial.fields.length !== 0) fail("accounts.collapsed-default", initial.fields.length, "auto-compact editors stay collapsed until toggled");
-  if (initial.toggles.join(",") !== "default,set,block,set,block,default") {
-    fail("accounts.toggles", initial.toggles, "one auto-compact toggle per Claude account: default, set, block, set, block, default");
-  }
+  if (initial.inlineCompact !== 0) fail("accounts.no-inline-compact", initial.inlineCompact, "no inline auto-compact buttons or editors in account rows");
   if (!initial.localSignedOut) fail("accounts.local-signed-out", initial.localSignedOut, "signed-out local login alert is shown with data-signal=warn");
   if (!initial.quotaWarn) fail("accounts.quota-alert", initial.quotaWarn, "weekly limit alert is shown with data-signal=warn");
   if (limitLogCount < 3) fail("accounts.limit-log", limitLogCount, "expanding limit log reveals >= 3 synthetic entries");
 
-  const states = expanded.fields.map((f) => f.state);
+  const states = modalFields.map((f) => f.state);
   if (states.join(",") !== "default,set,block,set,block,default") {
-    fail("accounts.fields", states, "one expanded auto-compact window field per Claude account: default, set, block, set, block, default");
+    fail("accounts.fields", states, "Advanced modal shows each Claude account's auto-compact state: default, set, block, set, block, default");
   }
-  const [plain, team, relay, gateway, spare, sandbox] = expanded.fields;
+  const [plain, team, relay, gateway, spare, sandbox] = modalFields;
   if (spare && !(spare.disabled && spare.value === "500k" && /saved but not used/.test(spare.text))) fail("accounts.overridden", spare, "a window the block overrides is shown, as not in use");
   if (typedStates.warn?.invalid !== "true" || !/from 100k to 1M tokens/.test(typedStates.warn?.hint ?? "")) fail("accounts.warn", typedStates.warn, "50k: aria-invalid and the range, in the line the box points at");
   if (!/^saved: new sessions use it at once/.test(typedStates.saved ?? "")) fail("accounts.saved", typedStates.saved, "a live note says when the window takes effect");
   if (!/too old for this setting/.test(typedStates.error ?? "")) fail("accounts.old-device", typedStates.error, "a device too old for the setting is said, not claimed saved");
   if (!/^cleared: .* still applies$/.test(typedStates.cleared ?? "")) fail("accounts.cleared", typedStates.cleared, "clearing an overridden window says the block still applies");
-  if (!/-hint$/.test(typedStates.clearedFocus ?? "")) fail("accounts.cleared-focus", typedStates.clearedFocus, "focus on the line beside the box after the clear button goes");
+  if (!/-hint$/.test(typedStates.clearedFocus ?? "")) fail("accounts.cleared-focus", typedStates.clearedFocus, "focus on the line below the box after the clear button goes");
   if (team && !/compacts at about 467,000 tokens/.test(team.text)) fail("accounts.estimate", team.text, "a 500k window says it compacts at about 467,000 tokens");
   if (relay && !(relay.disabled && /CLAUDE_CODE_AUTO_COMPACT_WINDOW/.test(relay.text))) fail("accounts.block-owned", relay, "greyed out, naming the block's variable");
   if (gateway && !/CLAUDE_CODE_MAX_CONTEXT_TOKENS/.test(gateway.text)) fail("accounts.capped", gateway.text, "says the declared context window caps it");
-  for (const field of expanded.fields) {
-    if (!field.inside) fail("accounts.field-width", field, "the field wraps within the content width");
+  for (const field of modalFields) {
+    if (!field.inside) fail("accounts.field-width", field, "the field wraps within the dialog width");
+    if (field.dialogPrimaries > 1) fail("accounts.modal-primary-count", field, "V10: at most 1 visible primary button in Advanced modal");
     const height = view.name === "mobile" ? 40 : 32;
     if (field.inputHeight !== height) fail("accounts.input-height", field, `a ${height}px form input`);
     if (view.name === "mobile" && field.inputFontSize !== "16px") fail("accounts.input-font", field, "16px on a phone, so iOS does not zoom");

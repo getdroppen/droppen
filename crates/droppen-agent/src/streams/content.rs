@@ -447,6 +447,8 @@ struct AccountsDigest<'a> {
     accounts: Vec<AccountDigest<'a>>,
     default_account_id: &'a Value,
     default_codex_account_id: &'a Value,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    default_agy_account_id: &'a Value,
     local: Option<LocalLogins<'a>>,
 }
 
@@ -457,9 +459,11 @@ impl<'a> AccountsDigest<'a> {
             accounts: answer["accounts"].as_array().into_iter().flatten().map(AccountDigest::of).collect(),
             default_account_id: &answer["defaultAccountId"],
             default_codex_account_id: &answer["defaultCodexAccountId"],
+            default_agy_account_id: &answer["defaultAgyAccountId"],
             local: local.is_object().then(|| LocalLogins {
                 claude: LocalLogin::of(&local["claude"]),
                 codex: LocalLogin::of(&local["codex"]),
+                agy: LocalLogin::of(&local["agy"]),
             }),
         }
     }
@@ -501,6 +505,8 @@ impl<'a> AccountDigest<'a> {
 struct LocalLogins<'a> {
     claude: Option<LocalLogin<'a>>,
     codex: Option<LocalLogin<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agy: Option<LocalLogin<'a>>,
 }
 
 /// One local login in [`LocalLogins`].

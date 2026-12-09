@@ -274,7 +274,7 @@ test("unified page renders page header, default bar, sortable accounts list, sha
   assert.equal(document.querySelectorAll('[data-variant="primary"]').length, 1, "sole primary + add button at rest");
   assert.deepEqual(
     [...document.querySelectorAll<HTMLElement>("[data-default-row]")].map((el) => el.getAttribute("data-default-row")),
-    ["claude", "codex"],
+    ["claude", "codex", "agy"],
     "compact default bar has one row per CLI",
   );
   assert.deepEqual(
@@ -283,7 +283,7 @@ test("unified page renders page header, default bar, sortable accounts list, sha
     "leading type column shows both Claude OAuth and Codex env in one unified list",
   );
   assert.equal(document.querySelectorAll("[data-limit-log]").length, 1, "one shared CLI limit log");
-  assert.equal($("[data-limit-log] [data-label]")?.textContent?.trim(), "Claude Code & Codex", "shared limit log carries an explicit scope label");
+  assert.equal($("[data-limit-log] [data-label]")?.textContent?.trim(), "Claude Code, Codex & Antigravity", "shared limit log carries an explicit scope label");
   assert.equal(scrolled.length, 0, "opening without a target stays at the top");
 
   assert.match($('[data-acp-card="bub"]')!.textContent!, /Bub.*bub --acp.*API_TOKEN.*ready to run.*checked 2 min ago/);
@@ -625,7 +625,7 @@ test("two-step + add modal supports back navigation, Escape close, Codex env cre
   await until("step 1 visible", () => !!$('[data-add-modal-step="pick"]'));
   assert.deepEqual(
     [...document.querySelectorAll<HTMLElement>("[data-add-type]")].map((b) => b.getAttribute("data-add-type")),
-    ["claude-oauth", "claude-env", "codex-env", "acp"],
+    ["claude-oauth", "claude-env", "codex-env", "agy-native", "acp"],
   );
 
   // Step 2 (Claude OAuth): offers wizard & paste, back button returns to Step 1 and restores focus.

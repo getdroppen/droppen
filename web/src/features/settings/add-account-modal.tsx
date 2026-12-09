@@ -10,7 +10,7 @@
  * OAuth tokens are write-only; env blocks are sent on add and only read back
  * when explicitly opening an account's env editor (`GET /api/accounts/{id}/env`).
  */
-import { ArrowLeftIcon, CaretRightIcon, CircleNotchIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowRightIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -32,16 +32,16 @@ import {
 } from "@/features/accounts/use-accounts";
 import { ACP_GLYPH } from "@/features/sessions/acp-agent-icons";
 import { CapturePanel, useCaptureSettled, WIZARD_WIDE } from "@/features/settings/account-wizards";
-import { SETTING_LABEL_CLASS, SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
 
 type AccountConflict = components["schemas"]["AccountConflict"];
 type SetupTokenStarted = components["schemas"]["SetupTokenStarted"];
 
-export type AddEntryType = "claude-oauth" | "claude-env" | "codex-env" | "acp";
+export type AddEntryType = "claude-oauth" | "claude-env" | "codex-env" | "agy-native" | "acp";
 
-type Step = "pick" | "claude-oauth" | "claude-env" | "codex-env";
+type Step = "pick" | "claude-oauth" | "claude-env" | "codex-env" | "agy-native";
 /**
  * How a Claude OAuth credential gets here. The wizard is not a separate server
  * kind — it is the OAuth mode driven from this app instead of from a token the
@@ -58,13 +58,15 @@ class DuplicateAccountError extends Error {
   }
 }
 
-const MODAL_WIDTH = "w-[min(28rem,calc(100vw-2rem))]";
+const MODAL_PICK_WIDTH = "w-[min(36rem,calc(100vw-2rem))]";
+const MODAL_FORM_WIDTH = "w-[min(28rem,calc(100vw-2rem))]";
 
 export function AddAccountModal({
   open,
   onOpenChange,
   onSelectAcp,
   onAdded,
+  onStartAgyLogin,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -72,6 +74,8 @@ export function AddAccountModal({
   onSelectAcp?: () => void;
   /** Called with the newly added account id (when known) so the list can highlight it. */
   onAdded?: (accountId: string | null) => void;
+  /** Hand off directly to the Antigravity PTY login dialog once the native-login account is created. */
+  onStartAgyLogin?: (account: components["schemas"]["Account"]) => void;
 }) {
   const { t } = useTranslation();
   const api = useApi();
@@ -103,8 +107,8 @@ export function AddAccountModal({
     onSuccess: (data) => setCapture(data),
   });
 
-  const provider: AccountProvider = step === "codex-env" ? "codex" : "claude";
-  const kind: AccountKind = step === "claude-oauth" ? "oauth_token" : "env";
+  const provider: AccountProvider = step === "codex-env" ? "codex" : step === "agy-native" ? "agy" : "claude";
+  const kind: AccountKind = step === "claude-oauth" ? "oauth_token" : step === "agy-native" ? "native_login" : "env";
   // Parsed on every keystroke: the server applies the same rules, and a line
   // number is only useful while the line is still on screen.
   const block = parseEnvBlock(env, provider);
@@ -117,8 +121,9 @@ export function AddAccountModal({
           provider,
           kind,
           // One or the other, never both: the block is the credential for an
-          // env account, the token is for an OAuth one.
-          ...(kind === "env" ? { env } : { secret: secret.trim() }),
+          // env account, the token is for an OAuth one, and native_login signs
+          // in interactively in its own directory next.
+          ...(kind === "env" ? { env } : kind === "oauth_token" ? { secret: secret.trim() } : {}),
         },
       });
       if (res.error) {
@@ -137,6 +142,12 @@ export function AddAccountModal({
       void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
       void queryClient.invalidateQueries({ queryKey: quotaKey(machine) });
       onAdded?.(data?.id ?? null);
+      if (kind === "native_login" && data) {
+        handingOffRef.current = true;
+        onOpenChange(false);
+        onStartAgyLogin?.(data);
+        return;
+      }
       // The account is in the list above either way; the dialog stays open only
       // to say that nothing proved the credential works.
       if (data?.unverified) {
@@ -200,85 +211,149 @@ export function AddAccountModal({
         ? t("add Claude Code · OAuth")
         : step === "claude-env"
           ? t("add Claude Code · env")
-          : t("add Codex · env");
+          : step === "agy-native"
+            ? t("add Antigravity · login")
+            : t("add Codex · env");
 
-  const credentialReady = kind === "env" ? block.issue === null : secret.trim() !== "";
+  const credentialReady = kind === "native_login" ? true : kind === "env" ? block.issue === null : secret.trim() !== "";
   const formReady = label.trim() !== "" && credentialReady && !addAccount.isPending;
 
-  const choices: Array<{
-    id: AddEntryType;
-    title: string;
+  const accountChoices: Array<{
+    id: Exclude<AddEntryType, "acp">;
+    name: string;
+    method: string;
     badge?: string;
     description: string;
-    icon: "claude" | "codex" | "acp";
+    capabilities: string;
+    icon: "claude" | "codex" | "agy";
   }> = [
     {
       id: "claude-oauth",
-      title: "Claude Code · OAuth",
+      name: "Claude Code",
+      method: "OAuth",
       badge: t("Recommended"),
-      description: t("authorize via wizard or paste an OAuth token; supports quota monitoring and auto-rotation"),
+      description: t("Authorize via setup wizard or paste an OAuth token."),
+      capabilities: t("quota · auto-rotation"),
       icon: "claude",
     },
     {
       id: "claude-env",
-      title: "Claude Code · env",
-      description: t("provide ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, or gateway variables"),
+      name: "Claude Code",
+      method: "env",
+      description: t("Inject ANTHROPIC_API_KEY, base URL, or custom gateway variables."),
+      capabilities: t("API key · gateway"),
       icon: "claude",
     },
     {
       id: "codex-env",
-      title: "Codex · env",
-      description: t("provide OPENAI_API_KEY / CODEX_API_KEY and optional endpoint variables"),
+      name: "Codex",
+      method: "env",
+      description: t("Inject OPENAI_API_KEY / CODEX_API_KEY and optional endpoint variables."),
+      capabilities: t("API key · endpoint"),
       icon: "codex",
     },
-    ...(onSelectAcp
-      ? [
-          {
-            id: "acp" as const,
-            title: t("ACP agent"),
-            description: t("connect an external stdio agent that speaks the Agent Client Protocol"),
-            icon: "acp" as const,
-          },
-        ]
-      : []),
+    {
+      id: "agy-native",
+      name: "Antigravity",
+      method: "login",
+      description: t("Sign in via agy in an isolated account directory."),
+      capabilities: t("quota · auto-rotation"),
+      icon: "agy",
+    },
   ];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title={title}
-        className={capture ? WIZARD_WIDE : MODAL_WIDTH}
+        className={capture ? WIZARD_WIDE : step === "pick" ? MODAL_PICK_WIDTH : MODAL_FORM_WIDTH}
         finalFocus={() => (handingOffRef.current ? false : true)}
       >
         {step === "pick" ? (
-          <div data-add-modal-step="pick" className="flex flex-col gap-2">
-            <SettingsHint>{t("Choose what to add. Managed accounts appear in the unified list; ACP agents appear below.")}</SettingsHint>
-            <div className="flex flex-col">
-              {choices.map((choice, idx) => (
+          <div data-add-modal-step="pick" className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span data-label="" className="label-caps text-2xs text-muted">
+                  {t("managed accounts")}
+                </span>
+                <span className="text-2xs text-faint">{t("added to the unified account list")}</span>
+              </div>
+              <div className="grid grid-cols-1 gap-px border border-border bg-border sm:grid-cols-2">
+                {accountChoices.map((choice, idx) => (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    autoFocus={idx === 0}
+                    data-add-type={choice.id}
+                    onClick={() => pickType(choice.id)}
+                    className="group flex min-h-28 w-full min-w-0 flex-col justify-between bg-bg p-3 text-left transition-colors hover:bg-hover"
+                  >
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="flex size-8 shrink-0 items-center justify-center border border-border bg-raised text-fg transition-colors group-hover:border-border-strong">
+                            <SourceIcon source={choice.icon} className="size-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-semibold leading-4 text-fg">{choice.name}</span>
+                              <Badge variant="default">{choice.method}</Badge>
+                            </div>
+                          </div>
+                        </div>
+                        {choice.badge && (
+                          <Badge variant="outline" className="shrink-0">
+                            {choice.badge}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-2xs leading-4 text-muted">{choice.description}</p>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-border pt-2 font-mono text-2xs text-faint">
+                      <span className="truncate">{choice.capabilities}</span>
+                      <ArrowRightIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+                      />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {onSelectAcp && (
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span data-label="" className="label-caps text-2xs text-muted">
+                    {t("external agents")}
+                  </span>
+                  <span className="text-2xs text-faint">{t("shown in the ACP section below")}</span>
+                </div>
                 <button
-                  key={choice.id}
                   type="button"
-                  autoFocus={idx === 0}
-                  data-add-type={choice.id}
-                  onClick={() => pickType(choice.id)}
-                  className="relative -mt-px flex min-h-12 w-full min-w-0 items-center gap-2.5 border border-border bg-bg px-2.5 py-2 text-left first:mt-0 hover:bg-hover"
+                  data-add-type="acp"
+                  onClick={() => pickType("acp")}
+                  className="group flex w-full min-w-0 items-center gap-3 border border-border bg-bg p-3 text-left transition-colors hover:bg-hover"
                 >
-                  {choice.icon === "acp" ? (
-                    <GlyphIcon glyph={ACP_GLYPH} className="size-4 shrink-0 text-fg" />
-                  ) : (
-                    <SourceIcon source={choice.icon} className="size-4 shrink-0 text-fg" />
-                  )}
+                  <span className="flex size-8 shrink-0 items-center justify-center border border-border bg-raised text-fg transition-colors group-hover:border-border-strong">
+                    <GlyphIcon glyph={ACP_GLYPH} className="size-4" />
+                  </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-1.5">
-                      <span className={SETTING_LABEL_CLASS}>{choice.title}</span>
-                      {choice.badge && <Badge variant="outline">{choice.badge}</Badge>}
+                      <span className="text-xs font-semibold leading-4 text-fg">{t("ACP agent")}</span>
+                      <Badge variant="default">stdio</Badge>
                     </span>
-                    <span className="mt-0.5 block text-2xs leading-4 text-faint">{choice.description}</span>
+                    <span className="mt-0.5 block text-2xs leading-4 text-muted">
+                      {t("connect an external stdio agent that speaks the Agent Client Protocol")}
+                    </span>
                   </span>
-                  <CaretRightIcon aria-hidden="true" className="size-3 shrink-0 text-faint" />
+                  <ArrowRightIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+                  />
                 </button>
-              ))}
-            </div>
+              </div>
+            )}
           </div>
         ) : (
           <div data-add-modal-step={step} className="flex flex-col gap-3">
@@ -377,7 +452,13 @@ export function AddAccountModal({
                     placeholder={t("work account")}
                   />
                 </SettingField>
-                {kind === "env" ? (
+                {kind === "native_login" ? (
+                  <SettingsHint>
+                    {t(
+                      "Creates an isolated Antigravity account directory and opens `agy acp --login` here so you can sign in with Google. Supports quota monitoring and auto-rotation.",
+                    )}
+                  </SettingsHint>
+                ) : kind === "env" ? (
                   <EnvBlockField
                     provider={provider}
                     value={env}
@@ -412,7 +493,7 @@ export function AddAccountModal({
                 <div className="flex items-center gap-1.5 pt-1">
                   <Button variant="primary" disabled={!formReady} onClick={() => addAccount.mutate()}>
                     {addAccount.isPending && <CircleNotchIcon className="size-3 animate-spin" />}
-                    {t("add account")}
+                    {kind === "native_login" ? t("add & sign in") : t("add account")}
                   </Button>
                   <Button onClick={() => onOpenChange(false)}>{t("cancel")}</Button>
                 </div>

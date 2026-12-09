@@ -21,6 +21,7 @@ use gotcha::{ConfigWrapper, Gotcha, GotchaContext, GotchaError, GotchaResult, Op
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+use droppen_provider_agy::login::AgyLogin;
 use droppen_provider_claude_code::login::ClaudeCodeLogin;
 use droppen_provider_codex::login::CodexLogin;
 use droppen_accounts::login::Logins;
@@ -787,6 +788,7 @@ pub fn transcript_sources() -> TranscriptSources {
     let mut sources = TranscriptSources::default();
     sources.register(Arc::new(droppen_provider_claude_code::sessions::claude::ClaudeCodeSessions));
     sources.register(Arc::new(droppen_provider_codex::sessions::codex::CodexSessions));
+    sources.register(Arc::new(droppen_provider_agy::sessions::AgySessions));
     sources.register(Arc::new(droppen_provider_acp::sessions::AcpSessions));
     sources
 }
@@ -797,6 +799,7 @@ pub fn transcript_sources() -> TranscriptSources {
 pub fn register_providers(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegistry>) {
     providers.register(Arc::new(droppen_provider_claude_code::resident::ClaudeCode::new(registry.clone())));
     providers.register(Arc::new(droppen_provider_codex::app_server::Codex::new(registry.clone())));
+    providers.register(Arc::new(droppen_provider_agy::Agy::new(registry.clone())));
     providers.register(Arc::new(droppen_provider_acp::Acp::new(registry.clone())));
 }
 
@@ -806,6 +809,7 @@ pub fn logins() -> Logins {
     Logins {
         claude: Arc::new(ClaudeCodeLogin),
         codex: Arc::new(CodexLogin),
+        agy: Arc::new(AgyLogin),
     }
 }
 
@@ -1072,7 +1076,7 @@ mod tests {
 
         let transcripts: Vec<Source> = transcript_sources().iter().map(|reader| reader.source()).collect();
         assert_eq!(providers.sources().collect::<Vec<_>>(), transcripts);
-        assert_eq!(transcripts, [Source::Claude, Source::Codex, Source::Acp], "every source has both");
+        assert_eq!(transcripts, [Source::Claude, Source::Codex, Source::Agy, Source::Acp], "every source has both");
     }
 
     /// A session's Claude root is found by Claude Code's reader alone: with a
@@ -1337,6 +1341,7 @@ mod tests {
                         |status| (status == SessionStatus::Running).then_some("session is currently running"),
                     ),
                     Source::Acp => ("this ACP session was started elsewhere; continue it where it was started", |_| None),
+                    Source::Agy => ("this Antigravity session was started elsewhere; continue it where it was started", |_| None),
                 };
                 assert_eq!(
                     sources.sendability(source, SessionScope::External, SessionStatus::Idle, false, false),

@@ -49,7 +49,22 @@ export function restAppliesToModel(rest: Pick<AccountRest, "scope">, model: stri
   if (rest.scope === REST_SCOPE_ALL) return true;
   if (!model) return false;
   const scope = rest.scope.toLowerCase();
-  return scope === modelFamily(model).toLowerCase() || scope === model.toLowerCase();
+  const lower = model.toLowerCase();
+  if (scope === "gemini") return lower.includes("gemini");
+  if (scope === "3p") {
+    return (
+      lower.includes("claude") ||
+      lower.includes("opus") ||
+      lower.includes("sonnet") ||
+      lower.includes("haiku") ||
+      lower.includes("gpt") ||
+      lower.includes("3p") ||
+      lower.startsWith("o1") ||
+      lower.startsWith("o3") ||
+      lower.startsWith("o4")
+    );
+  }
+  return scope === modelFamily(model).toLowerCase() || scope === lower;
 }
 
 /**

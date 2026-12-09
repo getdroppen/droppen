@@ -354,6 +354,10 @@ fn credential_of(kind: AccountKind, secret: Option<&str>, env: Option<&str>) -> 
         (AccountKind::Env, None, Some(env)) => droppen_base::env_block::parse_env_block(env)
             .map(Credential::Env)
             .map_err(|error| store_error(error.into(), "cannot read the environment block")),
+        (AccountKind::NativeLogin, None, None) => Ok(Credential::NativeLogin),
+        (AccountKind::NativeLogin, _, _) => Err(ApiError::bad_request(
+            "a native_login account takes neither a token nor an environment block; sign in through its login wizard after creating it",
+        )),
         (AccountKind::OauthToken, _, Some(_)) | (AccountKind::Env, Some(_), _) => Err(ApiError::bad_request(
             "an OAuth account takes a token and an env account takes an environment block; send one, not both",
         )),
@@ -386,7 +390,11 @@ pub async fn create_account(State(state): State<AccountsState>, ApiJson(body): A
     // combination that could never spawn is not worth a round trip to a vendor.
     store::validate_pairing(provider, body.kind).map_err(|error| store_error(error, "cannot store account"))?;
     let credential = credential_of(body.kind, body.secret.as_deref(), body.env.as_deref())?;
-    let unchecked = require_working(&state, provider, &credential).await?;
+    let unchecked = if matches!(credential, Credential::NativeLogin) {
+        None
+    } else {
+        require_working(&state, provider, &credential).await?
+    };
     state
         .accounts
         .create_with(&body.label, provider, credential, body.rotation.0)

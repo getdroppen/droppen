@@ -233,6 +233,7 @@ impl Login for CodexLogin {
             provider: AccountProvider::Codex,
             env: vars,
             codex_args,
+            agy_args: Vec::new(),
         })
     }
 
@@ -369,6 +370,7 @@ mod tests {
             provider: AccountProvider::Codex,
             env: vec![("OPENAI_API_KEY".to_string(), "not-a-real-key".to_string())],
             codex_args: CodexBaseUrl::vendor_default().provider_args(),
+            agy_args: Vec::new(),
         };
         let verdict = CodexLogin.verify(&paths, &launch, &[]).await;
         assert_eq!(

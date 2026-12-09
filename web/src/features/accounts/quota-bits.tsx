@@ -9,6 +9,7 @@ import {
   usageNotice,
   type AccountQuota,
   type AccountUsageState,
+  type AgyQuota,
   type ClaudeQuota,
   type CodexQuotaSource,
   type QuotaReadingSource,
@@ -124,6 +125,83 @@ export function QuotaGauges({ windows }: { windows: QuotaWindow[] }) {
         );
       })}
     </>
+  );
+}
+
+/**
+ * Compact inline quota meters for Settings › Agents & accounts rows: each
+ * active window renders on a single tight line (`label  [40px×3px bar]  XX%`)
+ * with reset timestamps in the hover tooltip.
+ */
+export function AccountQuotaBars({
+  windows,
+  updatedAt,
+  dimmed = false,
+  className,
+}: {
+  windows: readonly QuotaWindow[] | null | undefined;
+  updatedAt?: string | null;
+  dimmed?: boolean;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const live = activeWindows(windows);
+  if (live.length === 0) return null;
+  const age = quotaAge(updatedAt);
+  const stale = age === "stale";
+  const staleTitle =
+    stale && updatedAt
+      ? `${t("stale")} · ${t("read {{ago}} ago", { ago: formatRelative(updatedAt) })}`
+      : undefined;
+  const multiRow = live.length > 2;
+
+  return (
+    <div
+      data-account-quota=""
+      title={staleTitle}
+      className={cn(
+        multiRow
+          ? "grid w-fit max-w-full grid-cols-1 gap-x-5 gap-y-1 sm:grid-cols-2"
+          : "flex flex-wrap items-center gap-x-4 gap-y-1",
+        (dimmed || stale) && "opacity-60",
+        className,
+      )}
+    >
+      {live.map((w) => {
+        const remaining = Math.max(0, Math.min(100, w.remainingPercent));
+        const rounded = Math.round(remaining);
+        const resetRel = w.resetsAt ? formatUntil(w.resetsAt) : "";
+        const resetAbs = formatResetAt(w.resetsAt);
+        const signal = remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
+        const pctColor = remaining <= 10 ? "text-danger" : remaining <= 30 ? "text-warn-fg" : "text-fg";
+        const rowTitle = w.resetsAt
+          ? `${w.label}: ${rounded}% ${t("left")} · ${resetRel}${resetAbs ? ` (${resetAbs})` : ""}`
+          : `${w.label}: ${rounded}% ${t("left")}`;
+
+        return (
+          <div
+            key={`${w.label} ${w.windowMinutes}`}
+            data-quota-window={w.label}
+            title={rowTitle}
+            className={cn(
+              "min-w-0 items-center gap-x-2 font-mono text-2xs leading-4",
+              multiRow ? "grid grid-cols-[minmax(0,1fr)_2.5rem_2.1rem]" : "inline-flex",
+            )}
+          >
+            <span className="min-w-0 truncate text-faint">{w.label}</span>
+            <span data-signal="quota" className="block h-[3px] w-10 shrink-0 overflow-hidden bg-border">
+              <span
+                className={cn("block h-full", remainingTone(remaining))}
+                style={{ width: remaining > 0 ? `max(2px, ${remaining}%)` : "0%" }}
+              />
+            </span>
+            <span data-signal={signal} className={cn("shrink-0 text-right tabular-nums", pctColor)}>
+              {rounded}%
+            </span>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -301,7 +379,7 @@ export function ClaudeQuotaOverview({
   accountId,
   activeNotice,
 }: {
-  local: ClaudeQuota | null;
+  local: ClaudeQuota | AgyQuota | null;
   accounts: AccountQuota[];
   /** Bound account for the current session; null/undefined means local login. */
   accountId?: string | null;
@@ -312,10 +390,11 @@ export function ClaudeQuotaOverview({
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
   const others = active ? accounts.filter((a) => a.id !== active.id) : accounts;
   const showLocal = !active || local !== null;
+  const localPlan = local && "plan" in local ? local.plan : null;
   const localBlock = showLocal ? (
     <QuotaBlock
       key="local"
-      title={local?.plan ? `${t("local login")} · ${local.plan}` : t("local login")}
+      title={localPlan ? `${t("local login")} · ${localPlan}` : t("local login")}
       windows={local?.windows ?? []}
       current={!accountId}
       updatedAt={local?.updatedAt ?? null}

@@ -485,7 +485,7 @@ const SHAPED: Readonly<Record<string, RegExp>> = {
  */
 const ROUTE_WORDS = new Set(
   (
-    "access account accounts acp add agents agg aggregator answer api api-chats apps archive auth batch cancel chain challenge " +
+    "access account accounts acp add agents agg aggregator agy-login agy-verify answer api api-chats apps archive auth batch cancel chain challenge " +
     "chat-provider chats check checklist claim client cloud code commands composer-prefs config connect continue default devices " +
     "dismiss disputes docs download email enabled enrollments env events fetch finish first-unread fs git github gone-cwds grant history " +
     "install interrupt keys limit-events link list local-open login logout mailbox main-device mcp-servers me media message messages models new " +
@@ -498,7 +498,7 @@ const ROUTE_WORDS = new Set(
 );
 
 /** The CLIs a session's `{source}` names (not secret, but a parameter all the same). */
-const SOURCES = new Set(["claude", "codex", "acp"]);
+const SOURCES = new Set(["claude", "codex", "agy", "acp"]);
 
 /** What the parameters after a literal are called, by the literal (or `parent/literal`); `{id}` otherwise. */
 const ROUTE_PARAMS: Record<string, readonly string[]> = {

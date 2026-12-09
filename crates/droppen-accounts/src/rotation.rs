@@ -82,7 +82,7 @@ pub const HAND_BINDING_GRACE_MS: i64 = 30 * 60 * 1000;
 
 /// The model families a limit can be scoped to, as [`super::limits`] names them.
 /// Which family a model is, is its CLI's to say ([`Login::model_family`]).
-pub const FAMILIES: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+pub const FAMILIES: [&str; 6] = ["fable", "opus", "sonnet", "haiku", "gemini", "3p"];
 
 // ------------------------------------------------------------ the rules
 
@@ -237,15 +237,36 @@ fn family_window(family: &str) -> Option<&'static str> {
         "opus" => Some("weekly (Opus)"),
         "sonnet" => Some("weekly (Sonnet only)"),
         "haiku" => Some("weekly (Haiku)"),
+        "gemini" => Some("weekly (Gemini)"),
+        "3p" => Some("weekly (Claude & GPT)"),
+        _ => None,
+    }
+}
+
+/// The 5-hour window of one family, when a CLI groups 5-hour limits by family
+/// (Antigravity's Gemini vs Claude/GPT quota pools).
+fn family_5h_window(family: &str) -> Option<&'static str> {
+    match family {
+        "gemini" => Some("5h (Gemini)"),
+        "3p" => Some("5h (Claude & GPT)"),
         _ => None,
     }
 }
 
 /// Whether a window of this label speaks for a session of `family`: `5h` and
-/// `weekly` always, a family's own weekly window only for that family's
-/// sessions. A session whose family is unknown has only the first two.
+/// `weekly` always, a family's own windows for that family's sessions (and
+/// AGY's grouped windows when `family` is unknown, so a model-less start checks
+/// all reported AGY pools conservatively).
 pub fn relevant(label: &str, family: Option<&str>) -> bool {
-    label == "5h" || label == "weekly" || family.and_then(family_window) == Some(label)
+    label == "5h"
+        || label == "weekly"
+        || family.and_then(family_window) == Some(label)
+        || family.and_then(family_5h_window) == Some(label)
+        || (family.is_none()
+            && matches!(
+                label,
+                "5h (Gemini)" | "weekly (Gemini)" | "5h (Claude & GPT)" | "weekly (Claude & GPT)"
+            ))
 }
 
 /// Where an account stands, by its reading.
@@ -373,6 +394,9 @@ pub struct Near {
 fn window_limit(label: &str) -> (LimitClass, String) {
     if label == "5h" {
         return (LimitClass::Session, SCOPE_ALL.to_string());
+    }
+    if let Some(family) = FAMILIES.into_iter().find(|family| family_5h_window(family) == Some(label)) {
+        return (LimitClass::Session, family.to_string());
     }
     let scope = FAMILIES
         .into_iter()
@@ -573,7 +597,7 @@ pub struct AccountStart {
 }
 
 /// The families a start's model can name, and none, as [`StartInputs::model_matters`] asks about them.
-const START_FAMILIES: [Option<&str>; 5] = [None, Some("fable"), Some("opus"), Some("sonnet"), Some("haiku")];
+const START_FAMILIES: [Option<&str>; 7] = [None, Some("fable"), Some("opus"), Some("sonnet"), Some("haiku"), Some("gemini"), Some("3p")];
 
 /// What [`start_choice`] reads, gathered once — everything but the model — so
 /// one answer can ask it about several models.

@@ -63,6 +63,8 @@ const DEFAULT_KEY: &str = "default-account-id";
 /// on one row: "which login do new codex threads follow" is its own question,
 /// and answering it must not rewrite the claude answer beside it.
 const DEFAULT_CODEX_KEY: &str = "default-codex-account-id";
+/// The same scalar for Antigravity (`agy`).
+const DEFAULT_AGY_KEY: &str = "default-agy-account-id";
 /// What either default key holds when somebody chose the machine's own login.
 ///
 /// Not the absence of a row: no row is "nobody chose", and a start that nobody
@@ -80,6 +82,8 @@ pub enum AccountProvider {
     Claude,
     /// Codex.
     Codex,
+    /// Antigravity (`agy`).
+    Agy,
 }
 
 impl Default for AccountProvider {
@@ -95,6 +99,7 @@ impl AccountProvider {
         match self {
             AccountProvider::Claude => droppen_sessions::Source::Claude,
             AccountProvider::Codex => droppen_sessions::Source::Codex,
+            AccountProvider::Agy => droppen_sessions::Source::Agy,
         }
     }
 
@@ -104,6 +109,7 @@ impl AccountProvider {
         match source {
             droppen_sessions::Source::Claude => Some(AccountProvider::Claude),
             droppen_sessions::Source::Codex => Some(AccountProvider::Codex),
+            droppen_sessions::Source::Agy => Some(AccountProvider::Agy),
             droppen_sessions::Source::Acp => None,
         }
     }
@@ -113,6 +119,7 @@ impl AccountProvider {
         match self {
             AccountProvider::Claude => DEFAULT_KEY,
             AccountProvider::Codex => DEFAULT_CODEX_KEY,
+            AccountProvider::Agy => DEFAULT_AGY_KEY,
         }
     }
 
@@ -121,6 +128,7 @@ impl AccountProvider {
         match self {
             AccountProvider::Claude => "claude",
             AccountProvider::Codex => "codex",
+            AccountProvider::Agy => "agy",
         }
     }
 }
@@ -132,14 +140,9 @@ pub enum AccountKind {
     /// A `claude setup-token` OAuth token, minted by the wizard.
     OauthToken,
     /// A block of environment variables the user typed, injected as they are.
-    ///
-    /// One free-form box rather than a field per credential, because the field
-    /// per credential was always a guess at somebody's setup. A gateway wants a
-    /// token and a base URL; Bedrock wants four variables and no token at all;
-    /// a relay wants a key under a name nothing here would have thought of.
-    /// What every one of them has in common is that the answer is "these
-    /// variables, in the child's environment", so that is what is stored.
     Env,
+    /// An isolated CLI-managed native login stored on disk under `<data>/accounts/<id>/`.
+    NativeLogin,
 }
 
 impl AccountKind {
@@ -150,6 +153,7 @@ impl AccountKind {
         match self {
             AccountKind::OauthToken => vec![(CLAUDE_OAUTH_ENV.to_string(), secret.to_string())],
             AccountKind::Env => env.iter().map(|var| (var.key.clone(), var.value.clone())).collect(),
+            AccountKind::NativeLogin => Vec::new(),
         }
     }
 }
@@ -209,9 +213,17 @@ fn block_sha256(env: &[EnvVar]) -> String {
 /// to mint one. A key in a block is the only credential remote-hand can inject.
 pub fn validate_pairing(provider: AccountProvider, kind: AccountKind) -> Result<(), AccountError> {
     match (provider, kind) {
-        (AccountProvider::Claude, _) | (AccountProvider::Codex, AccountKind::Env) => Ok(()),
+        (AccountProvider::Claude, AccountKind::OauthToken | AccountKind::Env)
+        | (AccountProvider::Codex, AccountKind::Env)
+        | (AccountProvider::Agy, AccountKind::NativeLogin | AccountKind::Env) => Ok(()),
         (AccountProvider::Codex, AccountKind::OauthToken) => Err(AccountError::Invalid(
             "a codex account is a block of environment variables: codex reads no OAuth token Droppen could inject".to_string(),
+        )),
+        (AccountProvider::Agy, AccountKind::OauthToken) => Err(AccountError::Invalid(
+            "an Antigravity account uses native login or an environment block, not a Claude OAuth token".to_string(),
+        )),
+        (AccountProvider::Claude | AccountProvider::Codex, AccountKind::NativeLogin) => Err(AccountError::Invalid(
+            "native_login accounts are only supported for Antigravity".to_string(),
         )),
     }
 }
@@ -297,6 +309,9 @@ pub struct AccountList {
     pub accounts: Vec<Account>,
     /// Account new codex sessions follow; `null` is none, as for claude.
     pub default_codex_account_id: Nullable<String>,
+    /// Account new Antigravity (`agy`) sessions follow; `null` is none, as for claude.
+    #[serde(default)]
+    pub default_agy_account_id: Nullable<String>,
     /// The machine's own login for each CLI — the one a session with no account
     /// runs on — and whether it can start a session right now. A picker uses it
     /// to stop offering a signed-out local login as the default.
@@ -306,21 +321,16 @@ pub struct AccountList {
 
 /// Everything one account contributes to a spawn, as its CLI's
 /// [`super::login::Login`] builds it.
-///
-/// Two halves because the two CLIs take a credential differently. Claude reads
-/// it out of the environment, so an account is one or two variables and nothing
-/// else. Codex reads nothing out of the environment by itself, so the variable
-/// has to be *introduced* to it on the command line — hence
-/// [`AccountLaunch::codex_args`], which is empty for every claude account and is
-/// the whole mechanism for a codex one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountLaunch {
     /// The CLI this launch is for; a spawn refuses the other one's account.
     pub provider: AccountProvider,
     /// Variables to add to the child's environment. Never logged.
     pub env: Vec<(String, String)>,
-    /// Extra argv for a `codex` spawn; always empty for claude.
+    /// Extra argv for a `codex` spawn; always empty for other CLIs.
     pub codex_args: Vec<String>,
+    /// Extra argv for an `agy` spawn (e.g. `--gemini-dir <dir>`); always empty for other CLIs.
+    pub agy_args: Vec<String>,
 }
 
 /// Everything that can go wrong in the store.
@@ -404,7 +414,8 @@ struct StoredAccount {
 /// billed differently, often another vendor's models — and codex sessions do
 /// not rotate at all.
 pub fn default_rotation(provider: AccountProvider, kind: AccountKind) -> bool {
-    provider == AccountProvider::Claude && kind == AccountKind::OauthToken
+    (provider == AccountProvider::Claude && kind == AccountKind::OauthToken)
+        || (provider == AccountProvider::Agy && kind == AccountKind::NativeLogin)
 }
 
 impl StoredAccount {
@@ -445,8 +456,10 @@ impl StoredAccount {
     /// The auto-compact window goes in last, as one more of the account's
     /// variables: a rotation swaps it with the rest of them, and a spawn that
     /// finds it set leaves it alone rather than filling in a window of its own.
-    fn launch(&self, logins: &Logins) -> Result<AccountLaunch, AccountError> {
-        let mut launch = logins.of(self.provider).spawn_env(self.kind, &self.secret, &self.env)?;
+    fn launch(&self, logins: &Logins, paths: &Paths) -> Result<AccountLaunch, AccountError> {
+        let mut launch = logins
+            .of(self.provider)
+            .spawn_launch(paths, &self.id, self.kind, &self.secret, &self.env)?;
         if launch.provider != self.provider {
             return Err(AccountError::ProviderMismatch {
                 account: self.provider,
@@ -502,6 +515,9 @@ struct AccountsFile {
     /// shape — but this shape is what the three tables are assembled into.
     #[serde(default)]
     default_codex_account_id: Option<String>,
+    /// Antigravity's default account.
+    #[serde(default)]
+    default_agy_account_id: Option<String>,
 }
 
 impl Default for AccountsFile {
@@ -512,6 +528,7 @@ impl Default for AccountsFile {
             accounts: Vec::new(),
             session_accounts: BTreeMap::new(),
             default_codex_account_id: None,
+            default_agy_account_id: None,
         }
     }
 }
@@ -573,6 +590,19 @@ pub fn usage_config_dir_in(paths: &Paths, id: &str) -> Result<PathBuf, AccountEr
     Ok(account_dir_in(paths, id)?.join("claude"))
 }
 
+/// `<data>/accounts/<id>/agy`: the account's isolated Antigravity home root
+/// (containing `.gemini/`).
+pub fn agy_home_dir_in(paths: &Paths, id: &str) -> Result<PathBuf, AccountError> {
+    Ok(account_dir_in(paths, id)?.join("agy"))
+}
+
+/// `<data>/accounts/<id>/agy/.gemini`: the account's `--gemini-dir` passed to
+/// `agy acp` so native file-backed OAuth tokens and per-account state stay
+/// isolated from `~/.gemini` and from other AGY accounts.
+pub fn agy_gemini_dir_in(paths: &Paths, id: &str) -> Result<PathBuf, AccountError> {
+    Ok(agy_home_dir_in(paths, id)?.join(".gemini"))
+}
+
 /// A random v4 uuid, lowercase and hyphenated — the shape `randomUUID()` emits.
 fn new_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -619,6 +649,7 @@ fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<StoredAccount>
     let provider = match object.get("provider").and_then(|v| v.as_str()).map(str::trim) {
         None | Some("") | Some("claude") => AccountProvider::Claude,
         Some("codex") => AccountProvider::Codex,
+        Some("agy") => AccountProvider::Agy,
         Some(other) => {
             tracing::warn!(account = %id, provider = %other, "an account for a CLI this build does not know is not an account");
             return None;
@@ -628,12 +659,13 @@ fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<StoredAccount>
     let secret = string("secret").filter(|s| !s.is_empty());
     let raw_kind = object.get("kind").and_then(|v| v.as_str()).map(str::trim);
 
-    // The three-way split: what this build writes, what v0.2.58 wrote, and
+    // The four-way split: what this build writes, what v0.2.58 wrote, and
     // anything else — which is a row from the future or a hand edit, and is not
     // an account this build may guess at.
     let (kind, env) = match raw_kind {
         None | Some("") | Some("oauth_token") => (AccountKind::OauthToken, Vec::new()),
         Some("env") => (AccountKind::Env, read_env(object.get("env"))),
+        Some("native_login") => (AccountKind::NativeLogin, Vec::new()),
         Some(legacy @ ("api_key" | "auth_token")) => {
             let Some(secret) = secret.as_deref() else {
                 tracing::warn!(account = %id, "a v1 key account with no key is not an account");
@@ -659,6 +691,7 @@ fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<StoredAccount>
             }
             String::new()
         }
+        AccountKind::NativeLogin => String::new(),
     };
     if let Err(error) = validate_pairing(provider, kind) {
         tracing::warn!(account = %id, %error, "an account naming a credential its CLI cannot take is not an account");
@@ -669,6 +702,7 @@ fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<StoredAccount>
         // Never the stored hash for an env account: a converted v1 row's hash is
         // of the bare token, and the duplicate check now compares blocks.
         AccountKind::Env => block_sha256(&env),
+        AccountKind::NativeLogin => string("secretSha256").unwrap_or_else(|| sha256_hex(&format!("native_login:{id}"))),
     };
     Some(StoredAccount {
         id: id.to_string(),
@@ -729,6 +763,7 @@ fn legacy_block(provider: AccountProvider, kind: &str, secret: &str, base_url: O
         AccountProvider::Claude if kind == "auth_token" => ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
         AccountProvider::Claude => ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
         AccountProvider::Codex => (CODEX_KEY_CANDIDATES[0], CODEX_BASE_URL_VAR),
+        AccountProvider::Agy => ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"),
     };
     let mut block = vec![EnvVar {
         key: key_var.to_string(),
@@ -836,6 +871,7 @@ impl AccountsStore {
         match provider {
             AccountProvider::Claude => file.default_account_id,
             AccountProvider::Codex => file.default_codex_account_id,
+            AccountProvider::Agy => file.default_agy_account_id,
         }
     }
 
@@ -847,27 +883,33 @@ impl AccountsStore {
             .is_some_and(|value| value == LOCAL_DEFAULT)
     }
 
-    /// The whole list plus both defaults, as `GET /api/accounts` returns it.
+    /// The whole list plus all CLI defaults, as `GET /api/accounts` returns it.
     pub async fn account_list(&self) -> AccountList {
         let file = self.snapshot();
         AccountList {
             default_account_id: Nullable(file.default_account_id.clone()),
             accounts: self.with_rests(file.accounts.iter().map(StoredAccount::to_public).collect()),
             default_codex_account_id: Nullable(file.default_codex_account_id.clone()),
+            default_agy_account_id: Nullable(file.default_agy_account_id.clone()),
             local: self.local_logins(),
         }
     }
 
     /// The machine's own logins, from this instance's rests and the machine's
-    /// shared reading of the local login. Two small reads, no spawn.
+    /// shared readings of the local logins. Small reads, no spawn.
     pub fn local_logins(&self) -> super::local_login::LocalLogins {
         let reading = super::quota::UsageLogin::Local
             .reading_file(&self.paths)
             .map(|path| super::quota::readings::load(&path))
             .unwrap_or_default();
-        let mut logins = self.logins.local_logins(&self.limit_log(), &reading, super::rest::now_ms());
+        let agy_reading = super::quota::UsageLogin::AgyLocal
+            .reading_file(&self.paths)
+            .map(|path| super::quota::readings::load(&path))
+            .unwrap_or_default();
+        let mut logins = self.logins.local_logins(&self.limit_log(), &reading, &agy_reading, super::rest::now_ms());
         logins.claude.is_default = self.local_is_default(AccountProvider::Claude);
         logins.codex.is_default = self.local_is_default(AccountProvider::Codex);
+        logins.agy.is_default = self.local_is_default(AccountProvider::Agy);
         logins
     }
 
@@ -916,18 +958,28 @@ impl AccountsStore {
         let (secret, env) = match credential {
             Credential::Oauth(secret) => (normalize_secret(&secret)?, Vec::new()),
             Credential::Env(env) => (String::new(), env),
+            Credential::NativeLogin => (String::new(), Vec::new()),
         };
+        let id = new_uuid();
         // Proved to be spawnable before it is stored: a codex block with no key
         // variable in it is a row nothing could ever start.
-        self.logins.of(provider).spawn_env(kind, &secret, &env)?;
+        self.logins.of(provider).spawn_launch(&self.paths, &id, kind, &secret, &env)?;
         let hash = match kind {
             AccountKind::OauthToken => sha256_hex(&secret),
             AccountKind::Env => block_sha256(&env),
+            AccountKind::NativeLogin => sha256_hex(&format!("native_login:{id}")),
         };
+        if kind == AccountKind::NativeLogin && provider == AccountProvider::Agy {
+            if let Ok(gemini_dir) = agy_gemini_dir_in(&self.paths, &id) {
+                if let Err(error) = ensure_private_dir(&gemini_dir) {
+                    return Err(AccountError::Io(format!("cannot prepare account login directory: {error}")));
+                }
+            }
+        }
 
         let now = now_iso();
         let account = StoredAccount {
-            id: new_uuid(),
+            id,
             label,
             kind,
             secret,
@@ -997,6 +1049,7 @@ impl AccountsStore {
                                 "this is an OAuth account: re-authorize it or paste a new token, not an environment block".to_string()
                             }
                             AccountKind::Env => "this is an env account: replace its environment block, not a token".to_string(),
+                            AccountKind::NativeLogin => "this is a native-login account: sign in through its login wizard instead of pasting a credential".to_string(),
                         })));
                     }
                     let (secret, env) = match credential {
@@ -1005,13 +1058,15 @@ impl AccountsStore {
                             Err(error) => return Ok(Err(error)),
                         },
                         Credential::Env(env) => (String::new(), env),
+                        Credential::NativeLogin => (String::new(), Vec::new()),
                     };
-                    if let Err(error) = self.logins.of(account.provider).spawn_env(account.kind, &secret, &env) {
+                    if let Err(error) = self.logins.of(account.provider).spawn_launch(&self.paths, id, account.kind, &secret, &env) {
                         return Ok(Err(error));
                     }
                     let hash = match account.kind {
                         AccountKind::OauthToken => sha256_hex(&secret),
                         AccountKind::Env => block_sha256(&env),
+                        AccountKind::NativeLogin => sha256_hex(&format!("native_login:{id}")),
                     };
                     if let Some(clash) = accounts
                         .iter()
@@ -1081,8 +1136,8 @@ impl AccountsStore {
                 }
                 tx.execute("DELETE FROM session_accounts WHERE account_id = ?1", (id,))?;
                 tx.execute(
-                    "DELETE FROM kv WHERE scope = ?1 AND key IN (?2, ?3) AND value = ?4",
-                    (SETTINGS_SCOPE, DEFAULT_KEY, DEFAULT_CODEX_KEY, id),
+                    "DELETE FROM kv WHERE scope = ?1 AND key IN (?2, ?3, ?4) AND value = ?5",
+                    (SETTINGS_SCOPE, DEFAULT_KEY, DEFAULT_CODEX_KEY, DEFAULT_AGY_KEY, id),
                 )?;
                 Ok(true)
             })
@@ -1293,7 +1348,9 @@ impl AccountsStore {
     /// for it. The one other caller that reads the block itself is
     /// [`Self::env_block`], which hands it back to the person editing it.
     pub async fn account_env(&self, id: &str) -> Result<AccountLaunch, AccountError> {
-        self.stored(id).ok_or_else(|| AccountError::NotFound(id.to_string()))?.launch(&self.logins)
+        self.stored(id)
+            .ok_or_else(|| AccountError::NotFound(id.to_string()))?
+            .launch(&self.logins, &self.paths)
     }
 
     /// An env account's whole block, as the text it was typed as.
@@ -1386,6 +1443,7 @@ fn load_file(conn: &Connection, now: &str) -> rusqlite::Result<AccountsFile> {
     };
     let default_account_id = default_of(DEFAULT_KEY)?;
     let default_codex_account_id = default_of(DEFAULT_CODEX_KEY)?;
+    let default_agy_account_id = default_of(DEFAULT_AGY_KEY)?;
     let mut statement = conn.prepare("SELECT session_id, account_id FROM session_accounts")?;
     let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
     let session_accounts = rows
@@ -1398,6 +1456,7 @@ fn load_file(conn: &Connection, now: &str) -> rusqlite::Result<AccountsFile> {
         accounts,
         session_accounts,
         default_codex_account_id,
+        default_agy_account_id,
     })
 }
 
@@ -1459,6 +1518,8 @@ pub enum Credential {
     Oauth(String),
     /// A parsed `KEY=VALUE` block.
     Env(Vec<EnvVar>),
+    /// An isolated native CLI login directory managed on disk.
+    NativeLogin,
 }
 
 impl Credential {
@@ -1467,6 +1528,7 @@ impl Credential {
         match self {
             Credential::Oauth(_) => AccountKind::OauthToken,
             Credential::Env(_) => AccountKind::Env,
+            Credential::NativeLogin => AccountKind::NativeLogin,
         }
     }
 
@@ -1475,7 +1537,25 @@ impl Credential {
         match self {
             Credential::Oauth(secret) => vec![secret.as_str()],
             Credential::Env(env) => env.iter().map(|var| var.value.as_str()).collect(),
+            Credential::NativeLogin => Vec::new(),
         }
+    }
+}
+
+fn ensure_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
     }
 }
 
@@ -1518,6 +1598,7 @@ mod tests {
         let swapped = Logins {
             claude: logins.codex.clone(),
             codex: logins.claude.clone(),
+            agy: logins.agy.clone(),
         };
         let store = AccountsStore::new(paths, swapped);
         // A block both CLIs could be started with, so storing it succeeds.

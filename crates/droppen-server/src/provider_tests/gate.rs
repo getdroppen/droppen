@@ -545,7 +545,7 @@ const RUN_FIELDS: [&str; 2] = ["journal", "drafts"];
 
 /// The `Source` variants that name a provider: outside the providers' crates
 /// a `Source` is only the key that picks one.
-const PROVIDER_SOURCES: [&str; 3] = ["Claude", "Codex", "Acp"];
+const PROVIDER_SOURCES: [&str; 4] = ["Claude", "Codex", "Acp", "Agy"];
 
 /// What `layers.json` records of the matches of [`PROVIDER_SOURCES`].
 #[derive(serde::Deserialize)]

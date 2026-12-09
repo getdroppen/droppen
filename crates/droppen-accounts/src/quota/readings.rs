@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{QuotaProbeError, QuotaWindow, UsageProbe, RATE_LIMIT_BACKOFF};
 use crate::rest::iso_ms;
-use crate::store::{account_dir_in, usage_config_dir_in};
+use crate::store::{account_dir_in, agy_home_dir_in, usage_config_dir_in, AccountProvider};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
 
@@ -101,6 +101,8 @@ pub enum QuotaReadingSource {
 pub enum UsageLogin {
     /// The user's own `~/.claude`.
     Local,
+    /// The user's own `~/.gemini` (Antigravity local login).
+    AgyLocal,
     /// A stored account, by uuid.
     Account(String),
 }
@@ -108,7 +110,9 @@ pub enum UsageLogin {
 /// Everything a probe of one login needs to know about the disk.
 #[derive(Debug, Clone)]
 pub struct ProbeTarget {
-    /// `CLAUDE_CONFIG_DIR` for the probe; `None` for the user's own login.
+    /// Which provider's [`crate::login::Login::probe`] runs against this target.
+    pub provider: AccountProvider,
+    /// Config/home directory for the probe; `None` for the user's own local login.
     pub config_dir: Option<PathBuf>,
     /// The machine-wide probe lock.
     pub lock: PathBuf,
@@ -122,27 +126,40 @@ impl UsageLogin {
     pub fn reading_file(&self, paths: &Paths) -> Option<PathBuf> {
         match self {
             UsageLogin::Local => Some(paths.data_dir().join("local-usage.json")),
+            UsageLogin::AgyLocal => Some(paths.data_dir().join("local-agy-usage.json")),
             UsageLogin::Account(id) => account_dir_in(paths, id).ok().map(|dir| dir.join("usage.json")),
         }
     }
 
     /// Where a probe of this login runs and what it locks.
-    ///
-    /// An account's lock sits in its usage login, `<data>/accounts/<id>/claude`,
-    /// which is exactly the directory whose refresh token it protects. The local
-    /// login's lock sits next to its reading file rather than in `~/.claude`:
-    /// the user's own root is never written to by this server.
     pub fn probe_target(&self, paths: &Paths) -> Option<ProbeTarget> {
+        self.probe_target_for(paths, AccountProvider::Claude)
+    }
+
+    /// Where a probe of this login runs and what it locks, for a specific
+    /// [`AccountProvider`].
+    pub fn probe_target_for(&self, paths: &Paths, provider: AccountProvider) -> Option<ProbeTarget> {
         let reading_file = self.reading_file(paths)?;
         Some(match self {
             UsageLogin::Local => ProbeTarget {
+                provider: AccountProvider::Claude,
                 config_dir: None,
                 lock: paths.data_dir().join("local-usage.probe.lock"),
                 reading_file,
             },
+            UsageLogin::AgyLocal => ProbeTarget {
+                provider: AccountProvider::Agy,
+                config_dir: None,
+                lock: paths.data_dir().join("local-agy-usage.probe.lock"),
+                reading_file,
+            },
             UsageLogin::Account(id) => {
-                let dir = usage_config_dir_in(paths, id).ok()?;
+                let dir = match provider {
+                    AccountProvider::Agy => agy_home_dir_in(paths, id).ok()?,
+                    AccountProvider::Claude | AccountProvider::Codex => usage_config_dir_in(paths, id).ok()?,
+                };
                 ProbeTarget {
+                    provider,
                     lock: probe_lock_path(&dir),
                     config_dir: Some(dir),
                     reading_file,

@@ -56,7 +56,7 @@ use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 
 use crate::login::{LocalPlan, Login, Logins};
-use crate::store::{Account, AccountKind};
+use crate::store::{Account, AccountKind, AccountProvider};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
 use droppen_base::time::now_ms;
@@ -143,6 +143,9 @@ pub struct AccountQuota {
     pub label: String,
     /// How it authenticates.
     pub kind: AccountKind,
+    /// Which CLI this account authenticates.
+    #[serde(default)]
+    pub provider: AccountProvider,
     /// Address of the login, when one is known.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub email: Optional<String>,
@@ -204,6 +207,19 @@ pub struct CodexQuota {
     pub blocked: Nullable<bool>,
 }
 
+/// The user's own Antigravity (`agy`) login quota windows.
+#[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyQuota {
+    /// ISO-8601 of the reading.
+    pub updated_at: Nullable<String>,
+    /// Where the newest window was read; absent when there are no windows.
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub source: Optional<QuotaReadingSource>,
+    /// The rolling windows.
+    pub windows: Vec<QuotaWindow>,
+}
+
 /// `GET /api/stats/quota`.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 pub struct Quota {
@@ -211,6 +227,9 @@ pub struct Quota {
     pub claude: Nullable<ClaudeQuota>,
     /// Codex, or `null`.
     pub codex: Nullable<CodexQuota>,
+    /// Antigravity local login, or `null`.
+    #[serde(default)]
+    pub agy: Nullable<AgyQuota>,
     /// One entry per stored account.
     pub accounts: Vec<AccountQuota>,
 }
@@ -388,20 +407,28 @@ impl UsageReading {
 type Pending = Shared<BoxFuture<'static, ()>>;
 
 impl Account {
-    /// Whether the fallback probe may run for this account at all: an OAuth
-    /// account that opted in. A pasted key or an env block has no usage login
-    /// to probe.
+    /// Whether the fallback probe may run for this account at all: a Claude
+    /// OAuth account or an Antigravity native-login account that opted in.
     fn probeable(&self) -> bool {
-        self.usage_enabled && self.kind == AccountKind::OauthToken
+        self.usage_enabled && matches!(self.kind, AccountKind::OauthToken | AccountKind::NativeLogin)
     }
 }
 
-/// Every login the fallback probe looks after: the user's own, then each
-/// probeable account.
-fn probe_logins(accounts: &[Account]) -> Vec<UsageLogin> {
-    std::iter::once(UsageLogin::Local)
-        .chain(accounts.iter().filter(|a| a.probeable()).map(|a| UsageLogin::Account(a.id.clone())))
-        .collect()
+/// Every login the fallback probe looks after: the local logins, then each
+/// probeable account with its provider.
+fn probe_logins(accounts: &[Account]) -> Vec<(UsageLogin, AccountProvider)> {
+    [
+        (UsageLogin::Local, AccountProvider::Claude),
+        (UsageLogin::AgyLocal, AccountProvider::Agy),
+    ]
+    .into_iter()
+    .chain(
+        accounts
+            .iter()
+            .filter(|a| a.probeable())
+            .map(|a| (UsageLogin::Account(a.id.clone()), a.provider)),
+    )
+    .collect()
 }
 
 /// `DROPPEN_USAGE_FALLBACK_MS`, or [`readings::DEFAULT_FALLBACK_AFTER`].
@@ -463,7 +490,7 @@ impl QuotaCache {
         if let Some(throttle) = throttles.get(login) {
             let pending = throttle.pending();
             shared.merge_session_stored(pending);
-            if *login == UsageLogin::Local {
+            if matches!(*login, UsageLogin::Local | UsageLogin::AgyLocal) {
                 shared.heal_not_logged_in_if_newer(pending);
             }
         }
@@ -526,7 +553,7 @@ impl QuotaCache {
     fn write_session(path: &Path, login: &UsageLogin, windows: &[readings::StoredWindow]) {
         if let Err(error) = readings::update(path, |shared| {
             shared.merge_session_stored(windows);
-            if *login == UsageLogin::Local {
+            if matches!(*login, UsageLogin::Local | UsageLogin::AgyLocal) {
                 shared.heal_not_logged_in_if_newer(windows);
             }
         }) {
@@ -580,7 +607,16 @@ impl QuotaCache {
     /// Start the fallback probe for one login when it is due, and return the run
     /// in flight so a caller can wait for it — or not.
     pub fn fallback(self: &Arc<Self>, login: &UsageLogin) -> Option<Pending> {
-        let target = login.probe_target(&self.paths)?;
+        let provider = match login {
+            UsageLogin::AgyLocal => AccountProvider::Agy,
+            _ => AccountProvider::Claude,
+        };
+        self.fallback_for(login, provider)
+    }
+
+    /// Start the fallback probe for one login of `provider` when it is due.
+    pub fn fallback_for(self: &Arc<Self>, login: &UsageLogin, provider: AccountProvider) -> Option<Pending> {
+        let target = login.probe_target_for(&self.paths, provider)?;
         let mut in_flight = self.in_flight.lock().expect("quota in-flight poisoned");
         if let Some(running) = in_flight.get(login) {
             return Some(running.clone());
@@ -623,6 +659,16 @@ impl QuotaCache {
         Some(pending)
     }
 
+    /// Record a freshly probed reading immediately (e.g. right after verifying
+    /// an AGY login) so the quota panel and rotation ranking see it without
+    /// waiting for the next background sweep.
+    pub fn record_probe(&self, login: &UsageLogin, probe: UsageProbe) {
+        let Some(path) = login.reading_file(&self.paths) else { return };
+        if let Err(error) = readings::update(&path, |shared| shared.record_probe(probe, now_ms())) {
+            tracing::warn!(login = ?login, %error, "quota: cannot record a probe");
+        }
+    }
+
     /// Probe one login, if no other process on this machine is probing it.
     async fn probe(&self, login: &UsageLogin, target: &readings::ProbeTarget) {
         // Held for the whole probe: this is what stops two processes refreshing
@@ -643,11 +689,9 @@ impl QuotaCache {
         if !self.fallback_due(login) {
             return;
         }
-        // The readings per login are claude's: a usage login is a `claude auth
-        // login`, and the local one is the user's own `~/.claude`.
         let roots = ProbeRoots::of(&self.paths);
-        let Some(run) = self.logins.claude.probe(&roots, target.config_dir.as_deref()) else {
-            tracing::warn!(login = ?login, "claude's login offers no /usage probe, so this login's readings are not refreshed");
+        let Some(run) = self.logins.of(target.provider).probe(&roots, target.config_dir.as_deref()) else {
+            tracing::debug!(login = ?login, provider = target.provider.label(), "login offers no usage probe, so this login's readings are not refreshed");
             return;
         };
         // Stamp the probe with its start instant so any session window that
@@ -672,8 +716,8 @@ impl QuotaCache {
     /// waiting for any of them.
     pub async fn sweep(self: &Arc<Self>, store: &crate::store::AccountsStore) {
         self.flush_due();
-        for login in probe_logins(&store.list().await) {
-            let _ = self.fallback(&login);
+        for (login, provider) in probe_logins(&store.list().await) {
+            let _ = self.fallback_for(&login, provider);
         }
     }
 
@@ -707,6 +751,7 @@ impl QuotaCache {
                     id: account.id.clone(),
                     label: account.label.clone(),
                     kind: account.kind,
+                    provider: account.provider,
                     email: account.email.clone(),
                     usage_enabled: account.usage_enabled,
                     windows: reading.windows,
@@ -737,20 +782,33 @@ impl QuotaCache {
         })
     }
 
-    /// The whole panel: the local login, Codex, and every stored account.
+    /// Reads only; call after the probes have had their budget.
+    fn agy_quota(&self) -> Option<AgyQuota> {
+        let reading = self.cached(&UsageLogin::AgyLocal);
+        if reading.windows.is_empty() {
+            return None;
+        }
+        Some(AgyQuota {
+            updated_at: Nullable(reading.updated_at),
+            source: Optional(reading.source),
+            windows: reading.windows,
+        })
+    }
+
+    /// The whole panel: the local logins, Codex, and every stored account.
     pub async fn collect(self: &Arc<Self>, store: &crate::store::AccountsStore) -> Quota {
         let accounts = store.list().await;
-        // One budget for every probe: the fallback probes that are due and the
-        // Codex refresh run together. Codex is in here rather than read inline
-        // because it is a CLI spawn too — see [`codex`] — and a spawn on the
-        // request path is exactly what this budget exists to bound.
-        let mut pending: Vec<Pending> = probe_logins(&accounts).iter().filter_map(|login| self.fallback(login)).collect();
+        let mut pending: Vec<Pending> = probe_logins(&accounts)
+            .iter()
+            .filter_map(|(login, provider)| self.fallback_for(login, *provider))
+            .collect();
         pending.extend(self.codex.refresh());
         Self::within_budget(pending).await;
 
         Quota {
             claude: Nullable(self.claude_quota().await),
             codex: Nullable(self.codex.cached()),
+            agy: Nullable(self.agy_quota()),
             accounts: self.account_quotas(&accounts),
         }
     }

@@ -33,19 +33,21 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot};
 
-use super::client::Client;
-use super::{absolute, InjectError, Replay};
+use crate::client::Client;
 use crate::protocol::{available_model_ids, config_options, session_modes, ConfigOption, InitializeResponse, PromptCapabilities, PromptResponse, SessionModes, SessionNotification};
+use crate::{absolute, Replay};
+use droppen_provider::InjectError;
 
 /// How long a write to the agent's stdin may block.
-const WRITE_TIMEOUT: std::time::Duration = if cfg!(test) {
+const WRITE_TIMEOUT: std::time::Duration = if cfg!(any(test, feature = "test-support")) {
     std::time::Duration::from_secs(5)
 } else {
     std::time::Duration::from_secs(30)
 };
 
 /// Something the agent said, in the order it said it.
-pub(super) enum Event {
+#[allow(clippy::large_enum_variant)]
+pub enum Event {
     /// A `session/update`.
     Update(SessionNotification),
     /// The answer to the `session/prompt` in flight: how the turn ended, or the
@@ -110,22 +112,22 @@ struct Pending {
 }
 
 /// A session [`Conn::open`] created or reopened.
-pub(super) struct Opened {
+pub struct Opened {
     /// Its id.
-    pub(super) id: String,
+    pub id: String,
     /// The history the agent replayed while reopening it.
-    pub(super) replay: Replay,
+    pub replay: Replay,
     /// Its configuration options as they stand.
-    pub(super) options: Vec<ConfigOption>,
+    pub options: Vec<ConfigOption>,
     /// Legacy `models.availableModels[].modelId` entries, when the agent reports
     /// them alongside `configOptions` (used to infer per-model effort ladders).
-    pub(super) available_models: Vec<String>,
+    pub available_models: Vec<String>,
     /// Legacy top-level `modes` block, when the agent reports one.
-    pub(super) modes: Option<SessionModes>,
+    pub modes: Option<SessionModes>,
 }
 
 /// One agent's connection.
-pub(super) struct Conn {
+pub struct Conn {
     writer: Writer,
     pending: Arc<Mutex<Pending>>,
     next: AtomicU64,
@@ -134,7 +136,7 @@ pub(super) struct Conn {
     /// Multimodal prompt capabilities advertised by the agent in `initialize`.
     prompt_capabilities: PromptCapabilities,
     /// What the agent says; see [`Event`].
-    pub(super) events: mpsc::UnboundedReceiver<Event>,
+    pub events: mpsc::UnboundedReceiver<Event>,
 }
 
 /// A line the agent wrote that is a JSON-RPC message.
@@ -152,7 +154,7 @@ fn error_text(error: &Value) -> String {
 
 impl Conn {
     /// Connect to the agent behind these pipes.
-    pub(super) async fn start(stdin: ChildStdin, stdout: ChildStdout, client: Arc<Client>) -> Result<Conn, InjectError> {
+    pub async fn start(stdin: ChildStdin, stdout: ChildStdout, client: Arc<Client>) -> Result<Conn, InjectError> {
         let writer = Writer(Arc::new(tokio::sync::Mutex::new(Some(stdin))));
         let pending = Arc::new(Mutex::new(Pending::default()));
         let (events_tx, events) = mpsc::unbounded_channel();
@@ -193,7 +195,7 @@ impl Conn {
     }
 
     /// Say who this client is and what it can do; the agent's answer.
-    pub(super) async fn initialize(&mut self) -> Result<Value, InjectError> {
+    pub async fn initialize(&mut self) -> Result<Value, InjectError> {
         let init = self
             .call(
                 AGENT_METHOD_NAMES.initialize,
@@ -212,12 +214,12 @@ impl Conn {
     }
 
     /// The multimodal prompt capabilities advertised by this agent during `initialize`.
-    pub(super) fn prompt_capabilities(&self) -> PromptCapabilities {
+    pub fn prompt_capabilities(&self) -> PromptCapabilities {
         self.prompt_capabilities.clone()
     }
 
     /// Initialize, then create or reopen the session, attaching any host MCP servers.
-    pub(super) async fn open(
+    pub async fn open(
         &mut self,
         id: Option<&str>,
         workdir: &Path,
@@ -243,7 +245,7 @@ impl Conn {
                     .await?;
                 let id = created["sessionId"]
                     .as_str()
-                    .filter(|id| crate::sessions::valid_id(id))
+                    .filter(|id| crate::transcript::valid_id(id))
                     .ok_or_else(|| InjectError::message("the agent returned no usable session id"))?;
                 Ok(Opened {
                     id: id.to_string(),
@@ -285,7 +287,7 @@ impl Conn {
     }
 
     /// Set one configuration option; the session's options as they now stand.
-    pub(super) async fn set_config_option(&self, id: &str, config_id: &str, value: &str) -> Result<Vec<ConfigOption>, InjectError> {
+    pub async fn set_config_option(&self, id: &str, config_id: &str, value: &str) -> Result<Vec<ConfigOption>, InjectError> {
         let answer = self
             .call(
                 AGENT_METHOD_NAMES.session_set_config_option,
@@ -296,7 +298,7 @@ impl Conn {
     }
 
     /// Set the session's mode via the legacy `session/set_mode` method.
-    pub(super) async fn set_mode(&self, id: &str, mode_id: &str) -> Result<(), InjectError> {
+    pub async fn set_mode(&self, id: &str, mode_id: &str) -> Result<(), InjectError> {
         self.call(
             AGENT_METHOD_NAMES.session_set_mode,
             SetSessionModeRequest::new(id.to_owned(), mode_id.to_owned()),
@@ -307,17 +309,20 @@ impl Conn {
 
     /// Forget a session, where the agent can: what a probe opened only to read
     /// its options is not a conversation anybody should find later.
-    pub(super) async fn close_session(&self, id: &str) {
-        if self.can_close {
-            if self.call(AGENT_METHOD_NAMES.session_close, CloseSessionRequest::new(id.to_owned())).await.is_err() {
-                // Not what it said: the agent's own words are not logged.
-                tracing::debug!("the agent did not close a probe session");
-            }
+    pub async fn close_session(&self, id: &str) {
+        if self.can_close
+            && self
+                .call(AGENT_METHOD_NAMES.session_close, CloseSessionRequest::new(id.to_owned()))
+                .await
+                .is_err()
+        {
+            // Not what it said: the agent's own words are not logged.
+            tracing::debug!("the agent did not close a probe session");
         }
     }
 
     /// Start a turn. Its end arrives as [`Event::Prompted`], after its updates.
-    pub(super) async fn prompt(&self, id: &str, content: Vec<ContentBlock>) -> Result<(), InjectError> {
+    pub async fn prompt(&self, id: &str, content: Vec<ContentBlock>) -> Result<(), InjectError> {
         let request = self.next_id();
         self.pending.lock().unwrap().prompt = Some(request.clone());
         let prompt = Request {
@@ -329,7 +334,7 @@ impl Conn {
     }
 
     /// Ask the agent to end the turn in flight.
-    pub(super) async fn cancel(&self, id: &str) -> Result<(), InjectError> {
+    pub async fn cancel(&self, id: &str) -> Result<(), InjectError> {
         let cancel = Notification {
             method: AGENT_METHOD_NAMES.session_cancel.into(),
             params: Some(CancelNotification::new(id.to_owned())),
@@ -338,7 +343,7 @@ impl Conn {
     }
 
     /// Close the agent's stdin: how an ACP agent over stdio is told to exit.
-    pub(super) async fn close(&mut self) {
+    pub async fn close(&mut self) {
         self.writer.close().await;
     }
 }

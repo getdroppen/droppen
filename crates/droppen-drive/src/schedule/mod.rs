@@ -333,6 +333,7 @@ fn task_at(entry: &Value, index: usize) -> ScheduledTask {
         // store, and the routes never store a task on a CLI that runs none.
         source: match entry.get("source").and_then(Value::as_str) {
             Some("codex") => Source::Codex,
+            Some("agy") => Source::Agy,
             _ => Source::Claude,
         },
         expr: string_at(entry, "expr"),

@@ -280,6 +280,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("POST", "/api/accounts/setup-token/{captureId}/code", Posture),
         ("POST", "/api/accounts/{id}/setup-token", Posture),
         ("POST", "/api/accounts/{id}/usage-login", Posture),
+        ("POST", "/api/accounts/{id}/agy-login", Posture),
+        ("POST", "/api/accounts/{id}/agy-verify", Posture),
         // Local sign-in: only whether it is on is anybody's to read.
         ("GET", "/api/auth/status", Use),
         ("POST", "/api/auth/login", Posture),

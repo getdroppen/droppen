@@ -88,6 +88,7 @@ async fn codex_reserves_under_the_gate_and_starts_and_retires_outside_it() {
             provider: AccountProvider::Codex,
             env: vec![],
             codex_args: vec![],
+            agy_args: vec![],
         },
     };
     codex(&providers).codex_deliver(gate, Some(&id), Some(&work), "again", &plain, Some(other))
@@ -363,6 +364,7 @@ async fn a_send_during_an_account_switch_waits_for_the_new_app_server() {
             provider: AccountProvider::Codex,
             env: vec![],
             codex_args: vec![],
+            agy_args: vec![],
         },
     };
     std::fs::write(work.join("init-hold"), "").expect("hold");
@@ -413,6 +415,7 @@ async fn the_last_turn_stays_on_view_while_a_codex_app_server_restarts_for_a_mes
             provider: AccountProvider::Codex,
             env: vec![],
             codex_args: vec![],
+            agy_args: vec![],
         },
     };
     let switched = {
@@ -488,6 +491,7 @@ async fn a_send_for_another_account_during_a_start_is_refused() {
             provider: AccountProvider::Codex,
             env: vec![],
             codex_args: vec![],
+            agy_args: vec![],
         },
     };
     let refused = tokio::time::timeout(
@@ -603,6 +607,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
             provider: AccountProvider::Codex,
             env: vec![],
             codex_args: crate::login::CodexBaseUrl::parse("https://api.example.test/v1").expect("a base URL").provider_args(),
+            agy_args: vec![],
         },
     };
     let chat = SendOptions {

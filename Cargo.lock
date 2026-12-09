@@ -1289,6 +1289,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "droppen-acp"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol-schema",
+ "droppen-base",
+ "droppen-http",
+ "droppen-instance",
+ "droppen-provider",
+ "droppen-search-path",
+ "droppen-sessions",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "droppen-agent"
 version = "0.1.0"
 dependencies = [
@@ -1665,6 +1684,7 @@ name = "droppen-provider-acp"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol-schema",
+ "droppen-acp",
  "droppen-base",
  "droppen-http",
  "droppen-instance",
@@ -1677,6 +1697,30 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "droppen-provider-agy"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol-schema",
+ "droppen-accounts",
+ "droppen-acp",
+ "droppen-base",
+ "droppen-http",
+ "droppen-instance",
+ "droppen-provider",
+ "droppen-sessions",
+ "droppen-workbench",
+ "futures-util",
+ "gotcha",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
 ]
@@ -1813,6 +1857,7 @@ dependencies = [
  "droppen-proto",
  "droppen-provider",
  "droppen-provider-acp",
+ "droppen-provider-agy",
  "droppen-provider-claude-code",
  "droppen-provider-codex",
  "droppen-pty",

@@ -64,6 +64,11 @@ fn claude_oauth_refusal(account: &Account, verb: &str) -> Option<String> {
     if account.provider == AccountProvider::Codex {
         return Some(format!("codex accounts hold a local API key, so there is no login to {verb}"));
     }
+    if account.provider == AccountProvider::Agy {
+        return Some(format!(
+            "Antigravity accounts sign in through `agy`, so there is no Claude login to {verb}"
+        ));
+    }
     (account.kind != AccountKind::OauthToken).then(|| "usage_not_supported".to_string())
 }
 

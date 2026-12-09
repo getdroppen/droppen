@@ -291,6 +291,24 @@ fn the_status_carries_each_local_logins_state_and_choice_but_not_its_rests() {
         !text.contains("OAuth session expired") && !text.contains("weekly limit"),
         "no rests, the accounts' nor the logins'"
     );
+
+    // When Antigravity fields are present, they travel with the same digest shape (minus rests).
+    let with_agy = serde_json::json!({
+        "accounts": [],
+        "defaultAccountId": null,
+        "defaultCodexAccountId": null,
+        "defaultAgyAccountId": "agy-1",
+        "local": {
+            "claude": {"state": "signed_in", "isDefault": false, "rest": []},
+            "codex": {"state": "unknown", "isDefault": false, "rest": []},
+            "agy": {"state": "signed_in", "isDefault": false, "rest": [{"scope": "gemini", "reason": "quota exhausted"}]},
+        },
+    });
+    let agy_body = StatusBody::new(1, Some("mac".into()), Some(0), None, Some(&with_agy), None, None).encode();
+    let agy_parsed = serde_json::from_slice::<Value>(&agy_body).unwrap();
+    assert_eq!(agy_parsed["accounts"]["defaultAgyAccountId"], "agy-1");
+    assert_eq!(agy_parsed["accounts"]["local"]["agy"], serde_json::json!({"state": "signed_in", "isDefault": false}));
+    assert!(!String::from_utf8(agy_body).unwrap().contains("quota exhausted"));
 }
 
 #[test]

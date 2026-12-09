@@ -348,10 +348,19 @@ export function accountList(stored: Record<string, unknown>) {
       })),
     defaultAccountId: typeof stored.defaultAccountId === "string" ? stored.defaultAccountId : null,
     defaultCodexAccountId: typeof stored.defaultCodexAccountId === "string" ? stored.defaultCodexAccountId : null,
+    defaultAgyAccountId: typeof stored.defaultAgyAccountId === "string" ? stored.defaultAgyAccountId : null,
     // Each local login's state and whether it was chosen as the default, when
     // the machine's status carries them (its rests it does not). Without them
     // the app reads the list as an older server's.
-    ...(isRecord(stored.local) ? { local: { claude: localLogin(stored.local.claude), codex: localLogin(stored.local.codex) } } : {}),
+    ...(isRecord(stored.local)
+      ? {
+          local: {
+            claude: localLogin(stored.local.claude),
+            codex: localLogin(stored.local.codex),
+            ...(stored.local.agy !== undefined ? { agy: localLogin(stored.local.agy) } : {}),
+          },
+        }
+      : {}),
   };
 }
 

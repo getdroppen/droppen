@@ -453,6 +453,7 @@ pub fn routes(router: ApiRouter) -> ApiRouter {
     let router = droppen_cloud::CloudState::routes(router);
     let router = droppen_cloud::gateway::routes(router);
     let router = droppen_drive::DriveState::routes(router);
+    let router = droppen_provider_agy::auth_login::AgyLoginState::routes(router);
     let router = droppen_drive::feed::global::EventsState::routes(router);
     let router = droppen_files::FilesState::routes(router);
     let router = droppen_files::media::routes(router);

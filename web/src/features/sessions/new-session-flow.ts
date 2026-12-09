@@ -2,14 +2,14 @@ import type { components } from "@/api/schema";
 
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 
-export type SessionSource = "claude" | "codex" | "acp";
+export type SessionSource = "claude" | "codex" | "agy" | "acp";
 
-/** The CLIs an instant chat runs on; the ACP agent has no chats. */
+/** The CLIs an instant chat runs on; ACP and Antigravity have no instant chats. */
 export type ChatSource = "claude" | "codex";
 
 /** Whether `value` names an agent a session can run on. */
 export function isSessionSource(value: unknown): value is SessionSource {
-  return value === "claude" || value === "codex" || value === "acp";
+  return value === "claude" || value === "codex" || value === "agy" || value === "acp";
 }
 
 /** The agent a new session runs on: a CLI, or one configured ACP agent by id. */

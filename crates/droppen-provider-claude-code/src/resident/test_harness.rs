@@ -70,7 +70,7 @@ impl Drop for Harness {
 pub(super) fn logins() -> droppen_accounts::login::Logins {
     droppen_accounts::login::Logins {
         claude: Arc::new(crate::login::ClaudeCodeLogin),
-        codex: droppen_accounts::login::Logins::stand_ins().codex,
+        ..droppen_accounts::login::Logins::stand_ins()
     }
 }
 

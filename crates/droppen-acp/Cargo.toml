@@ -1,0 +1,38 @@
+[package]
+name = "droppen-acp"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Shared Agent Client Protocol (ACP) wire client, connection, option parser, and transcript engine for ACP-backed Droppen providers"
+
+# Shared protocol engine under droppen-provider-acp and droppen-provider-agy.
+# Names no specific CLI or provider implementation.
+[dependencies]
+droppen-base = { path = "../droppen-base" }
+droppen-http = { path = "../droppen-http" }
+droppen-instance = { path = "../droppen-instance" }
+droppen-provider = { path = "../droppen-provider" }
+droppen-search-path = { path = "../droppen-search-path" }
+droppen-sessions = { path = "../droppen-sessions" }
+agent-client-protocol-schema = { version = "1.13", default-features = false }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[features]
+test-support = []
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+
+[lints.rust]
+missing_docs = "deny"
+unreachable_pub = "deny"
+
+[lints.clippy]
+significant_drop_in_scrutinee = "deny"
+await_holding_lock = "deny"
