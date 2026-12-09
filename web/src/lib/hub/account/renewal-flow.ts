@@ -54,7 +54,7 @@ import {
   STALE_GRACE_MS,
 } from "../deliver";
 import type { KeptRenewal, RenewalStash } from "../keyring";
-import type { AccountBasics } from "./basics";
+import { type AccountBasics, random32 } from "./basics";
 import { deviceFingerprint } from "./devices";
 import { AccountError } from "./errors";
 import { HOST_KEYS_WAIT } from "./limits";
@@ -62,7 +62,6 @@ import { answeredWithin, BUSY, CODE_WAIT_MS, RENEW_RESTARTS, RenewalError, type 
 import type { RenewalNotes } from "./renewal-notes";
 import type { FreshUserKey } from "./views";
 
-const random32 = () => crypto.getRandomValues(new Uint8Array(32));
 
 /** What host identity key renewal and pause management read of the account beyond its basics. */
 export interface RenewalFlowDeps {

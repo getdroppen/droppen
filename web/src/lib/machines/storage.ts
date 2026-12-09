@@ -39,7 +39,6 @@
  * (`DEVICE_KEYS` in `scripts/check-machine-keys.mjs`).
  */
 import { LOCAL, type MachineKey } from "./key";
-import { shellKind } from "./registry";
 
 /** The slice of `Storage` used here. */
 export interface KeyValueStorage {
@@ -48,10 +47,7 @@ export interface KeyValueStorage {
   removeItem(key: string): void;
 }
 
-/**
- * The prefix of a machine's browser state: an older build and a rollback read
- * it, so the keys keep their names.
- */
+/** The prefix of a machine's browser state. */
 const LEGACY = "rh.";
 
 /** The `localStorage`/`sessionStorage` key of `name` on `machine`: `rh.<name>` locally, `rh.m/<machine>/<name>` otherwise. */
@@ -59,70 +55,17 @@ export function machineStorageKey(machine: MachineKey, name: string): string {
   return machine === LOCAL ? `${LEGACY}${name}` : `${LEGACY}m/${encodeURIComponent(machine)}/${name}`;
 }
 
-/** Whether keys that name no machine are `machine`'s to take over: only where there is no local machine for them to be. */
-function claims(machine: MachineKey): boolean {
-  return machine !== LOCAL && shellKind() === "hub";
-}
-
-/**
- * The value a claim keeps when the machine's key and the key from before
- * machines had keys both hold one: given the machine's value and the old one.
- */
-export type ClaimResolver = (mine: string, old: string) => string;
-
-/**
- * The old value: right for anything only ever written through a claim — every
- * helper here, and `files-prefs.ts`. Each write claims first, which removes the
- * old key, so an old key that is there again was written after the last claim,
- * by a tab still on an older build, and is the newer of the two.
- */
-export const keepOld: ClaimResolver = (_mine, old) => old;
-
-/**
- * `machine`'s key for `name`, after moving a value kept under the key from
- * before machines had keys (`rh.<name>`) there, if this machine may take it
- * over. When the machine already has a value, `resolve` says which to keep
- * (the old one by default, {@link keepOld}); the old key goes either way.
- * Never throws: storage that cannot be read has nothing to move.
- */
-export function claimMachineItem(
-  storage: KeyValueStorage,
-  machine: MachineKey,
-  name: string,
-  resolve: ClaimResolver = keepOld,
-): string {
-  const key = machineStorageKey(machine, name);
-  if (!claims(machine)) return key;
-  const legacy = `${LEGACY}${name}`;
-  try {
-    const old = storage.getItem(legacy);
-    if (old === null) return key;
-    const mine = storage.getItem(key);
-    const kept = mine === null ? old : resolve(mine, old);
-    if (kept !== mine) storage.setItem(key, kept);
-    storage.removeItem(legacy);
-  } catch {
-    // blocked or full: the old key stays where it is
-  }
-  return key;
-}
-
-/** `name` on `machine`, taking over a value from before machines had keys (see {@link claimMachineItem}). */
-export function readMachineItem(
-  storage: KeyValueStorage,
-  machine: MachineKey,
-  name: string,
-  resolve?: ClaimResolver,
-): string | null {
-  return storage.getItem(claimMachineItem(storage, machine, name, resolve));
+/** Read `name` on `machine`. */
+export function readMachineItem(storage: KeyValueStorage, machine: MachineKey, name: string): string | null {
+  return storage.getItem(machineStorageKey(machine, name));
 }
 
 export function writeMachineItem(storage: KeyValueStorage, machine: MachineKey, name: string, value: string): void {
-  storage.setItem(claimMachineItem(storage, machine, name), value);
+  storage.setItem(machineStorageKey(machine, name), value);
 }
 
 export function removeMachineItem(storage: KeyValueStorage, machine: MachineKey, name: string): void {
-  storage.removeItem(claimMachineItem(storage, machine, name));
+  storage.removeItem(machineStorageKey(machine, name));
 }
 
 /** The device copy's IndexedDB key of `name` on `machine`: `name` itself locally, `m/<machine>/<name>` otherwise. */

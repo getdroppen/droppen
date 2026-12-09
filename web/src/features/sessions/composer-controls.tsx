@@ -133,15 +133,14 @@ function pickPermissionCandidate(input: {
   stored?: string | null;
   observed?: string | null;
   sourceDefault?: string | null;
-  legacy?: string;
   dangerous?: (value: string) => boolean;
 }): string | undefined {
   // Turbo is never where a new session starts: a default holding it is one an
   // older build wrote, and every ACP agent reads the same one.
   const notTurbo = (value: string | null | undefined) => (value === TURBO_PERMISSION ? undefined : (value ?? undefined));
   return input.existing
-    ? (input.stored ?? unlessDangerous(input.observed, input.dangerous) ?? unlessDangerous(input.legacy, input.dangerous))
-    : (notTurbo(input.sourceDefault) ?? notTurbo(input.legacy));
+    ? (input.stored ?? unlessDangerous(input.observed, input.dangerous))
+    : notTurbo(input.sourceDefault);
 }
 
 export function resolvePermission(input: {
@@ -149,7 +148,6 @@ export function resolvePermission(input: {
   stored?: string | null;
   observed?: string | null;
   sourceDefault?: string | null;
-  legacy?: string;
   cli: StaticCliSource;
 }): string {
   const chosen = pickPermissionCandidate(input);
@@ -172,7 +170,6 @@ export function resolveAcpPermission(input: {
   stored?: string | null;
   observed?: string | null;
   sourceDefault?: string | null;
-  legacy?: string;
   options: readonly { value: string; label: string; danger?: boolean }[];
   defaultPermission?: string | null;
 }): string {
@@ -567,20 +564,6 @@ export function useComposerChoice(
     },
   });
 
-  // Kept by the machine they were chosen for (`rh.composer.…` on the local machine).
-  // Lazily read at most once per `(machine, source, scope)` so typing or live
-  // renders never trigger synchronous `localStorage.getItem` on every render.
-  const legacyCache = useMemo(() => new Map<string, string | undefined>(), [machine, source, scope]);
-  const readLegacyCached = (name: string): string | undefined => {
-    if (legacyCache.has(name)) return legacyCache.get(name);
-    const val = readMachineItem(localStorage, machine, name) ?? undefined;
-    legacyCache.set(name, val);
-    return val;
-  };
-  const legacyScoped = (field: "model" | "effort" | "permission"): string | undefined =>
-    readLegacyCached(`composer.${field}.${source}${scope ? `.${scope}` : ""}`);
-  const legacy = (field: "model" | "effort" | "permission"): string | undefined =>
-    legacyScoped(field) ?? readLegacyCached(`composer.${field}.${source}`);
   const bulkEntry = prefsKey ? prefs?.sessions[prefsKey] : undefined;
   const sourceDefault = prefs?.defaults[source];
   // The bulk `GET /api/composer-prefs` snapshot is capped at the newest 300
@@ -628,7 +611,7 @@ export function useComposerChoice(
   const pick = (field: "model" | "effort"): string | undefined => {
     const actual = cliChoice?.[field] ?? null;
     if (actual && (cliIsFresher || entry?.[field] === undefined)) return actual;
-    return entry?.[field] ?? sourceDefault?.[field] ?? legacy(field);
+    return entry?.[field] ?? sourceDefault?.[field];
   };
 
   // Codex has one config root and no account to pick, so its key stays
@@ -701,7 +684,6 @@ export function useComposerChoice(
       stored: entry?.permission,
       observed: cliChoice?.permission,
       sourceDefault: sourceDefault?.permission,
-      legacy: legacyScoped("permission"),
       options: acpPermissionOptions,
       defaultPermission: modelData?.defaultPermission,
     });
@@ -738,7 +720,6 @@ export function useComposerChoice(
     stored: entry?.permission,
     observed: cliChoice?.permission,
     sourceDefault: sourceDefault?.permission,
-    legacy: legacyScoped("permission"),
     cli,
   });
   return {

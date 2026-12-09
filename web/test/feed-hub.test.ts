@@ -87,26 +87,6 @@ function harness(overrides: Partial<FeedHubDeps> = {}) {
   return { hub, sockets, frames, events };
 }
 
-test("a server that answers without hello carries no feeds, and every channel falls back", async (t) => {
-  const { hub, sockets, frames } = harness();
-  t.after(() => hub.stop());
-  await flush();
-  assert.equal(sockets[0]!.url, "/api/events?v=2&z=1");
-  const channel = hub.open({ source: "claude", id: "a" })!;
-  let closed = false;
-  channel.onclose = () => (closed = true);
-  sockets[0]!.open();
-  sockets[0]!.frame({ type: "settings", hostname: "h" });
-  assert.equal(hub.mode, "legacy");
-  assert.equal(closed, true, "the waiting channel is told to go and open its own socket");
-  assert.equal(hub.open({ source: "claude", id: "b" }), null, "and so is every later one");
-  assert.equal(frames[0]!.type, "settings", "the list half works as it always did");
-  // The subscription went out on open, before the server said what it was:
-  // an old server ignores anything said on this socket, and asking early is a
-  // round trip saved everywhere else. Nothing more is asked of it after that.
-  assert.deepEqual(sockets[0]!.sent.map((m) => m.type), ["sub"]);
-});
-
 test("hello subscribes every waiting feed in one message and routes their frames parsed", async (t) => {
   const { hub, sockets, frames } = harness();
   t.after(() => hub.stop());

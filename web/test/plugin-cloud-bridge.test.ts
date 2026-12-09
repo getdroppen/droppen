@@ -181,8 +181,11 @@ test("plugin panes are machine-scoped and support page-as-pane (Issue #299)", ()
   assert.equal(paneMachine(onOther, "home"), "dev-box");
   assert.equal(onOther.kind === "plugin" && onOther.machine, "dev-box");
 
-  // Legacy tasks checklist compresses to { kind: "tasks" } only on home with empty state.
-  assert.deepEqual(storePaneContent({ kind: "plugin", plugin: "tasks", pane: "checklist" }), { kind: "tasks" });
+  assert.deepEqual(storePaneContent({ kind: "plugin", plugin: "tasks", pane: "checklist" }), {
+    kind: "plugin",
+    plugin: "tasks",
+    pane: "checklist",
+  });
   assert.deepEqual(
     storePaneContent({ kind: "plugin", plugin: "tasks", pane: "checklist", machine: "dev-box" }),
     { kind: "plugin", plugin: "tasks", pane: "checklist", machine: "dev-box" },

@@ -1228,22 +1228,9 @@ export class SessionFeed {
 
         const requestedSig = data.sig;
         const requestedStartFp = data.startFp ?? null;
-        const controller = new AbortController();
+        const req = this.beginHistoryRequest();
+        const { controller, aborted } = req;
         activeController = controller;
-        this.historyAbort = controller;
-        const timer = setTimeout(() => {
-          if (this.historyAbort === controller) {
-            this.historyAbort = null;
-            controller.abort(HISTORY_TIMEOUT);
-          }
-        }, this.historyTimeoutMs);
-        const aborted = new Promise<never>((_, reject) => {
-          const onAbort = () => reject(controller.signal.reason);
-          if (controller.signal.aborted) onAbort();
-          else controller.signal.addEventListener("abort", onAbort, { once: true });
-        });
-        // Avoid an unhandled rejection if the request settles before abort fires.
-        aborted.catch(() => undefined);
 
         let retryReason: string | null = null;
         try {
@@ -1354,8 +1341,7 @@ export class SessionFeed {
                 : "history page did not match the current window";
           }
         } finally {
-          clearTimeout(timer);
-          if (this.historyAbort === controller) this.historyAbort = null;
+          req.done();
         }
 
         this.earlierBuffer = null;
@@ -1378,6 +1364,33 @@ export class SessionFeed {
         this.patch({ isLoadingEarlier: false });
       }
     }
+  }
+
+  /** Create a timed `AbortController` registered as `this.historyAbort` with a raceable abort promise. */
+  private beginHistoryRequest(): { controller: AbortController; aborted: Promise<never>; done(): void } {
+    const controller = new AbortController();
+    this.historyAbort = controller;
+    const timer = setTimeout(() => {
+      if (this.historyAbort === controller) {
+        this.historyAbort = null;
+        controller.abort(HISTORY_TIMEOUT);
+      }
+    }, this.historyTimeoutMs);
+    const aborted = new Promise<never>((_, reject) => {
+      const onAbort = () => reject(controller.signal.reason);
+      if (controller.signal.aborted) onAbort();
+      else controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    // Avoid an unhandled rejection if the request settles before abort fires.
+    aborted.catch(() => undefined);
+    return {
+      controller,
+      aborted,
+      done: () => {
+        clearTimeout(timer);
+        if (this.historyAbort === controller) this.historyAbort = null;
+      },
+    };
   }
 
   /**
@@ -1460,22 +1473,10 @@ export class SessionFeed {
       return;
     }
 
-    const controller = new AbortController();
-    this.historyAbort = controller;
+    const req = this.beginHistoryRequest();
+    const { controller, aborted } = req;
     this.loadingLater = true;
     this.patch({ isLoadingLater: true, laterHistoryError: null });
-    const timer = setTimeout(() => {
-      if (this.historyAbort === controller) {
-        this.historyAbort = null;
-        controller.abort(HISTORY_TIMEOUT);
-      }
-    }, this.historyTimeoutMs);
-    const aborted = new Promise<never>((_, reject) => {
-      const onAbort = () => reject(controller.signal.reason);
-      if (controller.signal.aborted) onAbort();
-      else controller.signal.addEventListener("abort", onAbort, { once: true });
-    });
-    aborted.catch(() => undefined);
     let updated: FeedState | null = null;
     try {
       const wantBefore = Math.min(data.totalItems, after + WINDOW_PAGE_SIZE * 2);
@@ -1535,8 +1536,7 @@ export class SessionFeed {
       }
       this.patch({ laterHistoryError: err instanceof Error ? err.message : String(err) });
     } finally {
-      clearTimeout(timer);
-      if (this.historyAbort === controller) this.historyAbort = null;
+      req.done();
       if (this.epoch === epoch && this.historyGeneration === gen) {
         this.loadingLater = false;
         this.patch({ isLoadingLater: false });
@@ -1561,23 +1561,11 @@ export class SessionFeed {
     this.savedScroll = null;
     const epoch = this.epoch;
     const gen = ++this.historyGeneration;
-    const controller = new AbortController();
-    this.historyAbort = controller;
+    const req = this.beginHistoryRequest();
+    const { controller, aborted } = req;
     this.loadingEarlier = true;
     this.loadingLater = false;
     this.patch({ isLoadingEarlier: true, isLoadingLater: false, historyError: null, laterHistoryError: null });
-    const timer = setTimeout(() => {
-      if (this.historyAbort === controller) {
-        this.historyAbort = null;
-        controller.abort(HISTORY_TIMEOUT);
-      }
-    }, this.historyTimeoutMs);
-    const aborted = new Promise<never>((_, reject) => {
-      const onAbort = () => reject(controller.signal.reason);
-      if (controller.signal.aborted) onAbort();
-      else controller.signal.addEventListener("abort", onAbort, { once: true });
-    });
-    aborted.catch(() => undefined);
     let updated: FeedState | null = null;
     try {
       const total = Math.max(data.totalItems, target + 1);
@@ -1619,8 +1607,7 @@ export class SessionFeed {
       }
       this.patch({ historyError: err instanceof Error ? err.message : String(err) });
     } finally {
-      clearTimeout(timer);
-      if (this.historyAbort === controller) this.historyAbort = null;
+      req.done();
       if (this.epoch === epoch && this.historyGeneration === gen) {
         this.loadingEarlier = false;
         this.patch({ isLoadingEarlier: false });

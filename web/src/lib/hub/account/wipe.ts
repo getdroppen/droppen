@@ -22,7 +22,7 @@ import {
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
 import { forgetRememberedHostNames } from "../host-names";
-import { forgetLocalWrapKey, type HostKeyVault, LEGACY_MACHINE_KEY_PREFIX, legacyMachineKeyName, type RenewalStash, type UserKeyVault } from "../keyring";
+import { forgetLocalWrapKey, type HostKeyVault, type RenewalStash, type UserKeyVault } from "../keyring";
 
 /** What a wipe could not forget, each step on its own (`CloudAccount.wipe`, `CloudAccount.wipeLocal`). */
 export class WipeError extends Error {
@@ -49,7 +49,6 @@ export async function forgetBrowser(input: {
   account: string;
   deviceId: string | null;
   vaults: [UserKeyVault, HostKeyVault, RenewalStash, { wipe(): Promise<void> }];
-  legacyHosts: string[];
   forgetSeen: () => Promise<void>;
 }): Promise<void> {
   const { store, storage, account, deviceId } = input;
@@ -69,20 +68,6 @@ export async function forgetBrowser(input: {
   await step("host keys", () => hostKeys.wipe());
   await step("renewals", () => renewalStash.wipe());
   await step("keyring copy", () => keyring.wipe());
-  await step("machine keys", async () => {
-    // M1/M2a's raw machine keys: every one the store lists, whether or not a
-    // chain names its host (a wipe without one too) — they are not kept per
-    // account, but nor are the device keys and the local wrap key that go
-    // above — and, in a store that cannot list, those of the hosts named.
-    const names = new Set((await store.list?.(LEGACY_MACHINE_KEY_PREFIX)) ?? []);
-    for (const host of input.legacyHosts) {
-      for (let epoch = 0; epoch < 64; epoch++) {
-        const name = legacyMachineKeyName(host, epoch);
-        if ((await store.get(name)) !== undefined) names.add(name);
-      }
-    }
-    for (const name of names) await store.delete(name);
-  });
   await step("pending re-encryptions", () => forgetPendingReencrypts(account));
   // The browser's notes (forgetting one never throws).
   const notes = [deviceKey(account), deviceSignKey(account), lostDeviceKey(account), lostWhyKey(account), afreshKey(account)];

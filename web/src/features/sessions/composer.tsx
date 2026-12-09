@@ -54,7 +54,6 @@ import {
   afterSend,
   classifySendFailure,
   headSendable,
-  mergeStoredOutboxes,
   newClientMessageId,
   prepareResend,
   readOutbox,
@@ -124,7 +123,7 @@ function usePersistedQueue(
       // Every older shape is read, every entry gets a message id, and one that
       // was in flight when the page went away comes back `unknown`.
       // An outbox an older tab wrote under the old key since is merged in.
-      return readOutbox(JSON.parse(readMachineItem(localStorage, session.machine, name, mergeStoredOutboxes) ?? "[]"));
+      return readOutbox(JSON.parse(readMachineItem(localStorage, session.machine, name) ?? "[]"));
     } catch {
       return [];
     }

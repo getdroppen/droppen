@@ -35,12 +35,11 @@ import { verifyBatch } from "../chain-policy";
 import { keyName, type Keyring, openRecoveryPackage, recoveryTag, type UserKeyVault } from "../keyring";
 import { recoverySecret } from "../recovery-words";
 import { checkpoints, type Held } from "../seen-store";
-import type { AccountBasics, AccountNote } from "./basics";
+import { type AccountBasics, type AccountNote, random32 } from "./basics";
 import type { ChainTrust } from "./chain-trust";
 import type { Standing } from "./devices";
 import { AccountError, noNewAccounts } from "./errors";
 
-const random32 = () => crypto.getRandomValues(new Uint8Array(32));
 
 /** What genesis and recovery flows read of the account beyond its basics. */
 export interface AccountRecoveryDeps {

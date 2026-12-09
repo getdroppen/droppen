@@ -110,65 +110,6 @@ export function readOutbox(parsed: unknown, mint: () => string = newClientMessag
   });
 }
 
-/**
- * Two stored outboxes of one session as one, for a claim that finds both the
- * machine's (`mine`) and one under the key from before machines had keys
- * (`old`), written by a tab still on an older build (`lib/machines/storage.ts`).
- * Either can be the newer — the outbox is written straight to the machine's
- * key, without claiming again — so neither replaces the other:
- *
- * - every entry of both is kept: the machine's in their order, then the old
- *   one's it does not have, in theirs. An entry is known by its
- *   `clientMessageId` (one from before ids, by its whole stored form), and the
- *   id travels with it, so an entry one side already sent is answered by the
- *   server, not run again (for the week the server remembers an id,
- *   `KEEP_FOR_MS` in `crates/droppen-provider/src/receipts.rs`);
- * - an entry on both sides is the machine's, unless the old tab may already
- *   have sent it (`sending`, `unknown`) while the machine's has not (`saved`):
- *   then the old one, so the server is asked about it before it goes again;
- * - a side that is not a stored outbox (not JSON, not a list) is not merged
- *   into anything, and the other side is kept as it was.
- *
- * Works on the stored form, before {@link readOutbox}, so nothing is minted
- * or rewritten that the next read would not do anyway.
- */
-export function mergeStoredOutboxes(mine: string, old: string): string {
-  const parse = (raw: string): unknown[] | null => {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : null;
-    } catch {
-      return null;
-    }
-  };
-  const ours = parse(mine);
-  const theirs = parse(old);
-  if (theirs === null) return mine;
-  if (ours === null) return old;
-  const field = (entry: unknown, name: string): unknown =>
-    typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>)[name] : undefined;
-  const identity = (entry: unknown): string => {
-    const id = field(entry, "clientMessageId");
-    return typeof id === "string" && id ? `id:${id}` : `raw:${JSON.stringify(entry)}`;
-  };
-  const maybeSent = (entry: unknown) => {
-    const state = field(entry, "state");
-    return state === "sending" || state === "unknown";
-  };
-  const notSent = (entry: unknown) => {
-    const state = field(entry, "state");
-    return state === undefined || state === "saved";
-  };
-  const merged = [...ours];
-  const at = new Map(ours.map((entry, index) => [identity(entry), index]));
-  for (const entry of theirs) {
-    const index = at.get(identity(entry));
-    if (index === undefined) merged.push(entry);
-    else if (maybeSent(entry) && notSent(merged[index])) merged[index] = entry;
-  }
-  return JSON.stringify(merged);
-}
-
 /** An entry's state, reading the absent one as what it means. */
 export function outboxState(entry: OutgoingMessage): OutboxState {
   return entry.state ?? "saved";

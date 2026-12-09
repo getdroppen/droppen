@@ -95,7 +95,7 @@ export interface HubHandlers {
   onClose(): void;
 }
 
-export type HubMode = "unknown" | "mux" | "legacy";
+export type HubMode = "unknown" | "mux";
 
 export const HEARTBEAT_MS = 25_000;
 export const SILENCE_MS = 60_000;
@@ -358,12 +358,8 @@ export class FeedHub {
     this.probeTimer = undefined;
   }
 
-  /**
-   * A channel for one session's feed, or `null` when it should open a socket
-   * of its own: a server that cannot carry feeds.
-   */
+  /** A channel for one session's feed on the multiplexed socket. */
   open(target: FeedTarget): FeedChannel | null {
-    if (this.mode === "legacy") return null;
     this.ensure();
     const channel = new Channel(this.nextSub++, target, this);
     this.channels.set(channel.sub, channel);
@@ -562,26 +558,16 @@ export class FeedHub {
     } catch {
       return;
     }
-    if (this.mode === "unknown") {
-      if (m.type === "hello") {
-        this.mode = "mux";
-        this.compressed = this.askedCompression && m.compress === "deflate-raw";
-        const waiting = [...this.channels.values()].filter((channel) => channel.readyState === 0);
-        // Normally all of them were asked for on open already.
-        this.request(waiting.filter((channel) => !channel.requested));
-        // The server answers every subscription in order on this socket, so a
-        // channel is as good as open once its request is understood.
-        for (const channel of waiting) channel.opened();
-        return;
-      }
-      // No hello: a server from before subscriptions. Its feeds are each a
-      // socket of their own, and the channels waiting here have to go and
-      // open one.
-      this.mode = "legacy";
-      for (const channel of [...this.channels.values()]) {
-        this.channels.delete(channel.sub);
-        channel.dropped();
-      }
+    if (this.mode === "unknown" && m.type === "hello") {
+      this.mode = "mux";
+      this.compressed = this.askedCompression && m.compress === "deflate-raw";
+      const waiting = [...this.channels.values()].filter((channel) => channel.readyState === 0);
+      // Normally all of them were asked for on open already.
+      this.request(waiting.filter((channel) => !channel.requested));
+      // The server answers every subscription in order on this socket, so a
+      // channel is as good as open once its request is understood.
+      for (const channel of waiting) channel.opened();
+      return;
     }
     if (typeof m.sub === "number") {
       // A frame of a channel that has since been closed is dropped: whatever

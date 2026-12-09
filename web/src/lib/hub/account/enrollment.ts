@@ -35,12 +35,11 @@ import {
   type RenewalCourier,
 } from "../deliver";
 import { type HostKeyVault, keyName, type Keyring, type UserKeyVault, wrapMachineKey } from "../keyring";
-import type { AccountBasics } from "./basics";
+import { type AccountBasics, random32 } from "./basics";
 import { joinAction, type Standing } from "./devices";
 import { AccountError, hostAdminRefused } from "./errors";
 import type { FreshUserKey } from "./views";
 
-const random32 = () => crypto.getRandomValues(new Uint8Array(32));
 
 /** `keys` with the `wanted` epochs first, then the rest newest first. */
 export function requestedFirst<T extends { epoch: number }>(keys: T[], wanted: ReadonlySet<number>): T[] {

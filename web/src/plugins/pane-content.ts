@@ -33,14 +33,8 @@ export function readPaneContent<C extends { kind: string }>(content: C): C | Plu
   return legacy ? { kind: "plugin", ...legacy } : content;
 }
 
-/** Content as the layout stores it: the legacy form while a rollback may still need it. */
-export function storePaneContent(content: PluginPaneContent): PluginPaneContent | { kind: string } {
-  const empty = !content.state || Object.keys(content.state).length === 0;
-  if (!content.machine && empty) {
-    for (const [kind, legacy] of Object.entries(LEGACY)) {
-      if (legacy.plugin === content.plugin && legacy.pane === content.pane) return { kind };
-    }
-  }
+/** Content as the layout stores it. */
+export function storePaneContent(content: PluginPaneContent): PluginPaneContent {
   return content;
 }
 
