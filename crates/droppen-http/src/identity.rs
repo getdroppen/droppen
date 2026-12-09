@@ -7,6 +7,7 @@
 //! it and notify reads it back, and neither may name the other.
 
 use std::any::Any;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 /// Who a request is, once the guard has decided.
@@ -24,71 +25,61 @@ pub struct AuthIdentity {
     pub token_sha256: Option<String>,
 }
 
-/// What the notify capability proved about a request, which the guard (the
-/// server's `auth::guard`) carries to the notify handler in the request
-/// extensions.
+/// An opaque capability proof carried from `droppen_auth::guard` to a
+/// subsystem's handlers in request extensions.
 ///
-/// The one type the guard inserts for that capability: what it holds is
-/// opaque to the guard, so whatever the capability's check proves stays
-/// inside it and can never stand in the extensions as an [`AuthIdentity`] or
-/// anything else a handler reads. Only code that can name the type it holds
-/// reads it back ([`NotifyGrant::get`]).
-#[derive(Clone)]
-pub struct NotifyGrant(Arc<dyn Any + Send + Sync>);
+/// Parameterized by a zero-sized marker `M` so each capability's grant has a
+/// distinct Rust type in Axum's `Extensions` map and can never satisfy
+/// [`AuthIdentity`] or another capability's extractor. Only code that can name
+/// the inner proof type `T` reads it back via [`CapabilityGrant::get`].
+pub struct CapabilityGrant<M> {
+    proof: Arc<dyn Any + Send + Sync>,
+    _marker: PhantomData<fn() -> M>,
+}
 
-impl NotifyGrant {
-    /// A grant holding what the capability proved.
-    pub fn new<T: Any + Send + Sync>(proof: T) -> Self {
-        Self(Arc::new(proof))
-    }
-
-    /// What the grant holds, if it is a `T`.
-    pub fn get<T: Any>(&self) -> Option<&T> {
-        self.0.downcast_ref()
+impl<M> Clone for CapabilityGrant<M> {
+    fn clone(&self) -> Self {
+        Self {
+            proof: Arc::clone(&self.proof),
+            _marker: PhantomData,
+        }
     }
 }
+
+impl<M> CapabilityGrant<M> {
+    /// Wrap what the capability check proved.
+    pub fn new<T: Any + Send + Sync>(proof: T) -> Self {
+        Self {
+            proof: Arc::new(proof),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Borrow the inner proof, if it has type `T`.
+    pub fn get<T: Any>(&self) -> Option<&T> {
+        self.proof.downcast_ref()
+    }
+}
+
+/// Type marker distinguishing [`NotifyGrant`] in request extensions.
+pub struct NotifyMarker;
+/// Type marker distinguishing [`AgentsGrant`] in request extensions.
+pub struct AgentsMarker;
+/// Type marker distinguishing [`McpProxyGrant`] in request extensions.
+pub struct McpProxyMarker;
+
+/// What the notify capability proved about a request, carried from
+/// `droppen_auth::guard` to notify handlers in request extensions.
+pub type NotifyGrant = CapabilityGrant<NotifyMarker>;
 
 /// What the local agent-bus capability proved about a request, carried from
-/// `droppen_auth::guard` to `/api/agents/*` handlers in the request extensions.
-///
-/// Distinct from both [`AuthIdentity`] and [`NotifyGrant`] so a peer-messaging
-/// token can never satisfy a user login check or a notification check.
-#[derive(Clone)]
-pub struct AgentsGrant(Arc<dyn Any + Send + Sync>);
-
-impl AgentsGrant {
-    /// A grant holding what the agent-bus capability proved.
-    pub fn new<T: Any + Send + Sync>(proof: T) -> Self {
-        Self(Arc::new(proof))
-    }
-
-    /// What the grant holds, if it is a `T`.
-    pub fn get<T: Any>(&self) -> Option<&T> {
-        self.0.downcast_ref()
-    }
-}
+/// `droppen_auth::guard` to `/api/agents/*` handlers in request extensions.
+pub type AgentsGrant = CapabilityGrant<AgentsMarker>;
 
 /// What the loopback MCP proxy capability (`rhm1`) proved about a request,
-/// carried from `droppen_auth::guard` to `/api/mcp-proxy/{id}` handlers in the
+/// carried from `droppen_auth::guard` to `/api/mcp-proxy/{id}` handlers in
 /// request extensions.
-///
-/// Distinct from [`AuthIdentity`], [`NotifyGrant`], and [`AgentsGrant`] so an
-/// MCP proxy token can never satisfy a user login check, a notification check,
-/// or an agent-bus check.
-#[derive(Clone)]
-pub struct McpProxyGrant(Arc<dyn Any + Send + Sync>);
-
-impl McpProxyGrant {
-    /// A grant holding what the MCP proxy capability proved.
-    pub fn new<T: Any + Send + Sync>(proof: T) -> Self {
-        Self(Arc::new(proof))
-    }
-
-    /// What the grant holds, if it is a `T`.
-    pub fn get<T: Any>(&self) -> Option<&T> {
-        self.0.downcast_ref()
-    }
-}
+pub type McpProxyGrant = CapabilityGrant<McpProxyMarker>;
 
 /// Why `droppen_auth::guard` refused a loopback MCP proxy capability (`rhm1`):
 /// the stable `error` code of the `401` it answers with, so a client can tell

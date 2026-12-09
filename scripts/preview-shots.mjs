@@ -16,11 +16,11 @@
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { startStaticServer as startSharedStaticServer } from "./lib/static-server.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,18 +45,6 @@ const STRICT_PREVIEW_CSP = [
   "frame-src 'none'",
   "frame-ancestors 'none'",
 ].join("; ");
-
-const MIME_TYPES = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".webp": "image/webp",
-  ".woff2": "font/woff2",
-  ".json": "application/json; charset=utf-8",
-};
 
 /**
  * Parse scenario `{ id, group, cloud }` records directly from
@@ -404,45 +392,13 @@ function loadPlaywright(repoRoot = REPO_ROOT) {
 }
 
 function startStaticServer(distDir) {
-  const server = http.createServer((req, res) => {
-    const rawPath = (req.url || "/").split("?", 1)[0];
-    let safeRel;
-    try {
-      safeRel = decodeURIComponent(rawPath);
-    } catch {
-      res.writeHead(400);
-      res.end("bad request");
-      return;
-    }
-    const candidate = path.resolve(distDir, safeRel === "/" ? "index.html" : safeRel.replace(/^\/+/, ""));
-    const rel = path.relative(distDir, candidate);
-    let filePath =
-      rel.startsWith("..") || path.isAbsolute(rel) || !fs.existsSync(candidate) || fs.statSync(candidate).isDirectory()
-        ? path.join(distDir, "index.html")
-        : candidate;
-    if (!fs.existsSync(filePath)) {
-      res.writeHead(404);
-      res.end("not found");
-      return;
-    }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
-      "content-type": MIME_TYPES[ext] || "application/octet-stream",
+  return startSharedStaticServer(distDir, {
+    cache: false,
+    spaFallback: true,
+    headers: {
       "content-security-policy": STRICT_PREVIEW_CSP,
       "cache-control": "no-store",
-    });
-    fs.createReadStream(filePath).pipe(res);
-  });
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        reject(new Error("Failed to bind preview static server"));
-        return;
-      }
-      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
-    });
+    },
   });
 }
 

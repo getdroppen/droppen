@@ -1993,7 +1993,7 @@ impl AcpRuns {
             shared: starting.handle.shared(),
             rx,
             perm_rx,
-            pending_permissions: Vec::new(),
+            pending_permissions: droppen_acp::permissions::PermissionQueue::default(),
             in_flight,
             retire,
             interrupted: false,

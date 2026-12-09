@@ -8,6 +8,7 @@
 pub mod client;
 pub mod conn;
 pub mod options;
+pub mod permissions;
 pub mod protocol;
 pub mod runtime;
 pub mod transcript;
