@@ -195,7 +195,7 @@ pub async fn read(paths: &Paths) -> OwnedSessions {
 /// will have rows that name another one.
 fn stored(db: &Db, local: &ServerId) -> OwnedSessions {
     db.read(|conn| {
-        let mut statement = conn.prepare("SELECT source, session_id, COALESCE(server_id, ?1) FROM owned_sessions")?;
+        let mut statement = conn.prepare_cached("SELECT source, session_id, COALESCE(server_id, ?1) FROM owned_sessions")?;
         let rows = statement.query_map([local.as_str()], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
         })?;

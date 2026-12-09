@@ -274,8 +274,10 @@ fn open_prepared(path: &Path, durability: Durability) -> rusqlite::Result<Connec
         None,
         "synchronous",
         match durability {
-            Durability::Committed => "FULL",
-            Durability::Rebuildable => "NORMAL",
+            // WAL + NORMAL is SQLite's recommended setting: process-crash safe
+            // with zero database corruption, without stalling every write
+            // transaction on a 5–30 ms per-commit fsync.
+            Durability::Committed | Durability::Rebuildable => "NORMAL",
         },
     )?;
     // The CLI subcommands open this file while the server holds it. Five seconds

@@ -344,13 +344,14 @@ impl Driver {
         let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
         hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+        let mut idle_grace = droppen_provider::idle_exit::effective_grace(
+            &self.host.paths,
+            env_override,
+            Source::Agy,
+            &self.session_id,
+        );
+
         loop {
-            let idle_grace = droppen_provider::idle_exit::effective_grace(
-                &self.host.paths,
-                env_override,
-                Source::Agy,
-                &self.session_id,
-            );
             tokio::select! {
                 cmd = self.cmds.recv() => {
                     match cmd {
@@ -394,7 +395,12 @@ impl Driver {
                     }
                 }
                 Ok(()) = policy_rx.changed() => {
-                    // Re-evaluate `idle_grace` on the next loop iteration.
+                    idle_grace = droppen_provider::idle_exit::effective_grace(
+                        &self.host.paths,
+                        env_override,
+                        Source::Agy,
+                        &self.session_id,
+                    );
                 }
                 _ = hold_tick.tick() => {
                     if self.hold.is_some() {

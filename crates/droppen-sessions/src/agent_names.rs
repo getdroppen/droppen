@@ -166,7 +166,7 @@ pub fn observe(paths: &Paths, source: Source, id: &str, name: &str) {
 
         let mut taken: HashSet<String> = HashSet::new();
         {
-            let mut stmt = tx.prepare("SELECT key, value FROM kv WHERE scope = ?1 AND key != ?2")?;
+            let mut stmt = tx.prepare_cached("SELECT key, value FROM kv WHERE scope = ?1 AND key != ?2")?;
             let mut rows = stmt.query((scope::SESSION_AGENT_NAMES, &key))?;
             while let Some(row) = rows.next()? {
                 let raw: String = row.get(1)?;

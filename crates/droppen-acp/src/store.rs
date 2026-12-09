@@ -7,13 +7,14 @@ use std::time::SystemTime;
 
 use droppen_instance::paths::Paths;
 use droppen_sessions::context::ContextUsage;
+use droppen_sessions::resume::Resumable;
 use droppen_sessions::util::TranscriptItem;
 use droppen_sessions::{CliChoice, DiskPresence, Purged, SessionSummary, Source, Transcripts};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::transcript::{
-    parse_transcript, purge_archived_dir, read_acp_context, read_cli_choice, spoken_texts, summary_of_file, valid_id,
+    parse_transcript, purge_archived_dir, read_acp_context, read_cli_choice, spoken_texts, summary_of_file, valid_id, AcpResumable,
 };
 
 /// Maximum length of an ACP agent id slug.
@@ -439,6 +440,10 @@ impl Transcripts for AcpTranscriptSource {
 
     fn parse<'a>(&'a self, _paths: &'a Paths, file_path: &'a Path) -> BoxFuture<'a, std::io::Result<Vec<TranscriptItem>>> {
         Box::pin(parse_transcript(file_path))
+    }
+
+    fn resumable(&self) -> Option<&dyn Resumable> {
+        Some(&AcpResumable)
     }
 
     fn cli_choice<'a>(&'a self, file_path: &'a Path) -> BoxFuture<'a, Option<CliChoice>> {

@@ -136,10 +136,13 @@ impl FinishExt for [SessionSummary] {
 fn verified_claude_runs(paths: &Paths) -> HashMap<String, (u32, Option<String>)> {
     let db = droppen_instance::db::at(paths.instance_db());
     db.read(|conn| {
-        let mut stmt = conn.prepare("SELECT payload FROM runs ORDER BY ordinal")?;
+        let mut stmt = conn.prepare_cached("SELECT payload FROM runs ORDER BY ordinal")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = HashMap::new();
         for json in rows.flatten() {
+            if !json.contains("\"claude\"") {
+                continue;
+            }
             let Ok(value) = serde_json::from_str::<Value>(&json) else {
                 continue;
             };
@@ -626,6 +629,10 @@ pub async fn claude_activity_status(file_path: &Path) -> SessionStatus {
     claude_activity(file_path).await.status
 }
 
+/// Bounded `(mtime, size)` cache for [`claude_activity`], so idle watched or
+/// live Claude sessions do not re-read up to 8 MiB of tail on every poll tick.
+static ACTIVITY_CACHE: LazyLock<FileCache<ClaudeActivity>> = LazyLock::new(|| FileCache::new(512));
+
 /// For a live session: waiting for user input, or still working — and if
 /// waiting, on a question?
 ///
@@ -644,19 +651,28 @@ pub async fn claude_activity_status(file_path: &Path) -> SessionStatus {
 /// doubling chunks, and [`STATUS_SCAN_BUDGET`] is where that stops.
 pub async fn claude_activity(file_path: &Path) -> ClaudeActivity {
     let settled = |status| ClaudeActivity { status, asking: false };
+    let stamp = tokio::fs::metadata(file_path)
+        .await
+        .ok()
+        .map(|meta| (mtime_ms(&meta), meta.len()));
+    if let Some((mtime, size)) = stamp {
+        if let Some(cached) = ACTIVITY_CACHE.get(file_path, mtime, size) {
+            return cached;
+        }
+    }
     let Ok(mut scan) = util::BackwardLines::open(file_path, STATUS_SCAN_BUDGET).await else {
         return settled(SessionStatus::Running);
     };
     // The results the walk has stepped over: what tells an answered question
     // from an open one once the walk reaches it.
     let mut answered = HashSet::new();
-    loop {
+    let result = loop {
         match scan.next_line().await {
             Ok(Some(line)) => {
                 let Some(entry) = try_parse(&line) else { continue };
                 if let Some(status) = decisive(&entry) {
                     let asking = status == SessionStatus::Waiting && unanswered_question(&entry, &answered);
-                    return ClaudeActivity { status, asking };
+                    break ClaudeActivity { status, asking };
                 }
                 answered.extend(answered_calls(&entry));
             }
@@ -665,13 +681,17 @@ pub async fn claude_activity(file_path: &Path) -> ClaudeActivity {
             // one direction that actually costs the user something.
             Ok(None) if scan.capped() => {
                 tracing::debug!(path = %file_path.display(), "no decisive transcript entry within the status scan budget");
-                return settled(SessionStatus::Running);
+                break settled(SessionStatus::Running);
             }
             // The whole file, and nobody has spoken: nothing is running.
-            Ok(None) => return settled(SessionStatus::Waiting),
+            Ok(None) => break settled(SessionStatus::Waiting),
             Err(_) => return settled(SessionStatus::Running),
         }
+    };
+    if let Some((mtime, size)) = stamp {
+        ACTIVITY_CACHE.put(file_path, mtime, size, result);
     }
+    result
 }
 
 /// Ids the user archived out of the list.
@@ -696,6 +716,21 @@ async fn root_transcripts(paths: &Paths, root: ClaudeRoot) -> Vec<(PathBuf, Stri
         }
     }
     files
+}
+
+/// Lightweight count of non-archived Claude sessions across both roots,
+/// without reading transcripts or probing live CLI processes.
+pub async fn count_claude_sessions(paths: &Paths) -> usize {
+    let archived = archived_ids(paths).await;
+    let mut ids: HashSet<String> = HashSet::new();
+    for root in ClaudeRoot::ALL {
+        for (_path, id) in root_transcripts(paths, root).await {
+            if !archived.contains(&id) {
+                ids.insert(id);
+            }
+        }
+    }
+    ids.len()
 }
 
 /// Every non-archived Claude session in either root, with live-process status
@@ -1327,13 +1362,23 @@ fn user_permission(entry: &serde_json::Map<String, Value>) -> Option<Option<Stri
     Some(entry.get("permissionMode").and_then(Value::as_str).map(str::to_owned))
 }
 
+/// Bounded `(mtime, size)` cache for [`read_claude_context`] (caching `None`
+/// too so sessions without usage entries do not re-read 128 KiB every 2 s).
+static CONTEXT_CACHE: LazyLock<FileCache<Option<ContextUsage>>> = LazyLock::new(|| FileCache::new(512));
+
 /// Claude's occupancy: the last main-chain assistant entry that carries a usage.
 ///
 /// Everything the request carried *in* counts — fresh input, what was replayed
 /// out of the cache, and what was written into it — because all three occupy the
 /// window. Sidechain entries are a subagent's own context, not this session's.
 async fn read_claude_context(file_path: &Path) -> Option<ContextUsage> {
+    let meta = tokio::fs::metadata(file_path).await.ok()?;
+    let (mtime, size) = (mtime_ms(&meta), meta.len());
+    if let Some(cached) = CONTEXT_CACHE.get(file_path, mtime, size) {
+        return cached;
+    }
     let lines = read_tail_lines(file_path, droppen_sessions::context::TAIL_BYTES).await.ok()?;
+    let mut found = None;
     for line in lines.iter().rev() {
         let Some(entry) = try_parse(line) else { continue };
         if entry.get("type").and_then(Value::as_str) != Some("assistant") || entry.get("isSidechain") == Some(&Value::Bool(true)) {
@@ -1349,10 +1394,12 @@ async fn read_claude_context(file_path: &Path) -> Option<ContextUsage> {
         let tokens = field("input_tokens") + field("cache_read_input_tokens") + field("cache_creation_input_tokens");
         if tokens > 0 {
             let model = message.get("model").and_then(Value::as_str).map(str::to_owned);
-            return Some(ContextUsage { tokens, window: None, model });
+            found = Some(ContextUsage { tokens, window: None, model });
+            break;
         }
     }
-    None
+    CONTEXT_CACHE.put(file_path, mtime, size, found.clone());
+    found
 }
 
 #[cfg(test)]

@@ -1,20 +1,25 @@
 //! Shared ACP JSONL transcript format: records, translation of ACP updates,
 //! parsing into [`TranscriptItem`]s, and header/choice/context reading.
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 use droppen_base::time::{iso8601, mtime_ms};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::identity::ServerId;
 use droppen_instance::paths::Paths;
 use droppen_sessions::context::ContextUsage;
+use droppen_sessions::item_log::ItemLog;
+use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
 use droppen_sessions::tool_display::diff_of;
 use droppen_sessions::util::{
-    first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileRef, ItemKind, Role,
-    ToolDisplay, TranscriptItem, TurboChange,
+    first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileCache, FileRef, ItemKind,
+    Role, ToolDisplay, TranscriptItem, TurboChange,
 };
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -586,45 +591,63 @@ fn acp_tool_fields(name: &str, title: &str, input: Option<&Value>) -> AcpToolDis
     }
 }
 
-/// Read a transcript into the items the session view draws.
-pub async fn parse_transcript(file_path: &Path) -> std::io::Result<Vec<TranscriptItem>> {
-    let text = tokio::fs::read(file_path).await?;
-    Ok(parse_lines(String::from_utf8_lossy(&text).lines()))
+/// Stateful incremental parser for ACP JSONL transcripts, shared by both
+/// whole-file parsing ([`parse_lines`]) and resumable parsing ([`AcpResumable`]).
+#[derive(Default)]
+struct AcpParser {
+    run: Option<(String, String, Option<String>)>,
+    /// Whether an in-progress `run` has been materialized as a provisional tail
+    /// item at the end of the [`ItemLog`] at EOF. Popped before resuming so
+    /// subsequent deltas or closing records continue the exact same run.
+    run_item_pushed: bool,
+    tools: HashMap<String, String>,
+    drawn: HashMap<String, usize>,
+    structured_headlines: HashSet<usize>,
 }
 
-/// [`parse_transcript`] over lines already read.
-pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> {
-    let mut items = Vec::new();
-    let mut run: Option<(String, String, Option<String>)> = None;
-    let mut tools: HashMap<String, String> = HashMap::new();
-    let mut drawn: HashMap<String, usize> = HashMap::new();
-    let mut structured_headlines: HashSet<usize> = HashSet::new();
-    let close_run = |run: &mut Option<(String, String, Option<String>)>, items: &mut Vec<TranscriptItem>| {
-        if let Some((kind, text, at)) = run.take() {
+impl AcpParser {
+    fn close_run(&mut self, items: &mut ItemLog) {
+        if let Some((kind, text, at)) = self.run.take() {
             items.push(agent_item(&kind, &text, at.as_deref()));
         }
-    };
-    for line in lines {
-        let Some(entry) = try_parse(line) else { continue };
+    }
+
+    fn prepare_resume(&mut self, items: &mut ItemLog) {
+        if self.run_item_pushed {
+            let _ = items.pop();
+            self.run_item_pushed = false;
+        }
+    }
+
+    fn materialize_open_run(&mut self, items: &mut ItemLog) {
+        if let Some((kind, text, at)) = &self.run {
+            items.push(agent_item(kind, text, at.as_deref()));
+            self.run_item_pushed = true;
+        }
+    }
+
+    fn feed_line(&mut self, items: &mut ItemLog, line: &str) {
+        let Some(entry) = try_parse(line) else { return };
         let at = entry.get("timestamp").and_then(Value::as_str);
         let field = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
         match field("type") {
             "delta" => {
                 let kind = if field("kind") == "thinking" { "thinking" } else { "text" };
-                if run.as_ref().is_some_and(|(running, _, _)| running != kind) {
-                    close_run(&mut run, &mut items);
+                if self.run.as_ref().is_some_and(|(running, _, _)| running != kind) {
+                    self.close_run(items);
                 }
-                run.get_or_insert_with(|| (kind.to_string(), String::new(), at.map(str::to_owned)))
+                self.run
+                    .get_or_insert_with(|| (kind.to_string(), String::new(), at.map(str::to_owned)))
                     .1
                     .push_str(field("text"));
             }
             kind @ ("assistant" | "thinking") => {
                 let kind = if kind == "assistant" { "text" } else { "thinking" };
-                let started = match run.take() {
+                let started = match self.run.take() {
                     Some((running, _, started)) if running == kind => started,
                     other => {
-                        run = other;
-                        close_run(&mut run, &mut items);
+                        self.run = other;
+                        self.close_run(items);
                         None
                     }
                 };
@@ -632,7 +655,7 @@ pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptIt
             }
             "session" | "session_switch" | "usage" | "config" => {}
             other => {
-                close_run(&mut run, &mut items);
+                self.close_run(items);
                 match other {
                     "user" => items.push(user_item(&entry, at)),
                     "tool_call" => {
@@ -641,36 +664,37 @@ pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptIt
                         let input = entry.get("input").filter(|input| !input.is_null());
                         let title = field("title");
                         let refine = entry.get("refine").and_then(Value::as_bool).unwrap_or(false);
-                        if let Some(&index) = drawn.get(&id).filter(|_| refine && !id.is_empty()) {
-                            let item = &mut items[index];
-                            let effective_name = if name != "tool" {
-                                name
-                            } else {
-                                item.tool_name.0.as_deref().unwrap_or("tool")
-                            };
-                            let display = acp_tool_fields(effective_name, title, input);
-                            if let Some(text) = display.text {
-                                if display.from_input || !structured_headlines.contains(&index) {
-                                    item.text = text;
+                        if let Some(&index) = self.drawn.get(&id).filter(|_| refine && !id.is_empty()) {
+                            if let Some(item) = items.get_mut(index) {
+                                let effective_name = if name != "tool" {
+                                    name
+                                } else {
+                                    item.tool_name.0.as_deref().unwrap_or("tool")
+                                };
+                                let display = acp_tool_fields(effective_name, title, input);
+                                if let Some(text) = display.text {
+                                    if display.from_input || !self.structured_headlines.contains(&index) {
+                                        item.text = text;
+                                    }
+                                }
+                                if display.from_input {
+                                    self.structured_headlines.insert(index);
+                                }
+                                if let Some(meta) = display.meta {
+                                    item.meta = Nullable(Some(meta));
+                                }
+                                if let Some(detail) = display.detail {
+                                    item.detail = Nullable(Some(detail));
+                                }
+                                if name != "tool" {
+                                    item.tool_name = Nullable(Some(name.to_string()));
+                                    self.tools.insert(id, name.to_string());
                                 }
                             }
-                            if display.from_input {
-                                structured_headlines.insert(index);
-                            }
-                            if let Some(meta) = display.meta {
-                                item.meta = Nullable(Some(meta));
-                            }
-                            if let Some(detail) = display.detail {
-                                item.detail = Nullable(Some(detail));
-                            }
-                            if name != "tool" {
-                                item.tool_name = Nullable(Some(name.to_string()));
-                                tools.insert(id, name.to_string());
-                            }
-                            continue;
+                            return;
                         }
                         let display = acp_tool_fields(name, title, input);
-                        tools.insert(id.clone(), name.to_string());
+                        self.tools.insert(id.clone(), name.to_string());
                         let mut item = make_tool_item(
                             Role::Assistant,
                             ItemKind::ToolUse,
@@ -686,9 +710,9 @@ pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptIt
                         item.tool_use_id = Some(id.clone()).filter(|id| !id.is_empty());
                         let index = items.len();
                         if display.from_input {
-                            structured_headlines.insert(index);
+                            self.structured_headlines.insert(index);
                         }
-                        drawn.insert(id, index);
+                        self.drawn.insert(id, index);
                         items.push(item);
                     }
                     "tool_result" => {
@@ -700,7 +724,7 @@ pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptIt
                             Role::User,
                             ItemKind::ToolResult,
                             ToolDisplay {
-                                tool_name: tools.get(&id).cloned(),
+                                tool_name: self.tools.get(&id).cloned(),
                                 text: if headline.is_empty() { "no output".to_string() } else { headline },
                                 detail: (!output.is_empty()).then(|| output.to_string()),
                                 is_error: field("status") == "failed",
@@ -762,8 +786,77 @@ pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptIt
             }
         }
     }
-    close_run(&mut run, &mut items);
-    items
+}
+
+/// Resumable incremental reader for ACP/AGY transcripts.
+pub struct AcpResumable;
+
+impl Resumable for AcpResumable {
+    fn read<'a>(&'a self, _paths: &'a Paths, _file_path: &'a Path, mut lines: ResumableLines) -> BoxFuture<'a, std::io::Result<Resumed>> {
+        Box::pin(async move {
+            let mut parser = AcpParser::default();
+            let mut log = ItemLog::new();
+            while let Some(line) = lines.next_line().await? {
+                parser.feed_line(&mut log, &line);
+            }
+            parser.materialize_open_run(&mut log);
+            let point = lines.point();
+            let (items, changed_from) = log.into_parts();
+            Ok(Resumed {
+                items,
+                changed_from,
+                point,
+                state: Box::new(parser),
+            })
+        })
+    }
+
+    fn resume<'a>(
+        &'a self,
+        _paths: &'a Paths,
+        _file_path: &'a Path,
+        mut lines: ResumableLines,
+        items: Vec<Arc<TranscriptItem>>,
+        state: Box<dyn Any + Send>,
+    ) -> BoxFuture<'a, std::io::Result<Option<Resumed>>> {
+        Box::pin(async move {
+            let Ok(mut parser) = state.downcast::<AcpParser>() else {
+                return Ok(None);
+            };
+            let mut log = ItemLog::resume(items);
+            parser.prepare_resume(&mut log);
+            while let Some(line) = lines.next_line().await? {
+                parser.feed_line(&mut log, &line);
+            }
+            parser.materialize_open_run(&mut log);
+            let point = lines.point();
+            let (items, changed_from) = log.into_parts();
+            Ok(Some(Resumed {
+                items,
+                changed_from,
+                point,
+                state: parser,
+            }))
+        })
+    }
+}
+
+/// Read a transcript into the items the session view draws.
+pub async fn parse_transcript(file_path: &Path) -> std::io::Result<Vec<TranscriptItem>> {
+    let text = tokio::fs::read(file_path).await?;
+    Ok(parse_lines(String::from_utf8_lossy(&text).lines()))
+}
+
+/// [`parse_transcript`] over lines already read.
+pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> {
+    let mut parser = AcpParser::default();
+    let mut log = ItemLog::new();
+    for line in lines {
+        parser.feed_line(&mut log, line);
+    }
+    parser.materialize_open_run(&mut log);
+    let (items, _) = log.into_parts();
+    items.into_iter().map(Arc::unwrap_or_clone).collect()
 }
 
 fn agent_item(kind: &str, text: &str, at: Option<&str>) -> TranscriptItem {
@@ -881,6 +974,19 @@ pub async fn has_conversation(file_path: &Path) -> bool {
         .any(|entry| !matches!(entry.get("type").and_then(Value::as_str), Some("session" | "session_switch")))
 }
 
+#[derive(Clone)]
+struct SummaryHead {
+    cwd: Option<String>,
+    created_at: Option<String>,
+    first_message: Option<String>,
+}
+
+/// Bounded `(mtime, size)` cache for parsed ACP transcript summary head fields.
+static SUMMARY_HEAD_CACHE: LazyLock<FileCache<SummaryHead>> = LazyLock::new(|| FileCache::new(512));
+
+/// Bounded `(mtime, size)` cache for [`read_acp_context`] (caching `None` too).
+static ACP_CONTEXT_CACHE: LazyLock<FileCache<Option<ContextUsage>>> = LazyLock::new(|| FileCache::new(512));
+
 /// Build the [`SessionSummary`] row for an ACP-format transcript file.
 pub async fn summary_of_file(
     paths: &Paths,
@@ -895,24 +1001,41 @@ pub async fn summary_of_file(
     if !metadata.is_file() {
         return None;
     }
+    let mtime = mtime_ms(&metadata);
+    let size = metadata.len();
     let modified = metadata.modified().map(iso8601).unwrap_or_default();
-    let head = read_head_lines(file_path, HEAD_BYTES).await.unwrap_or_default();
-    let mut cwd = None;
-    let mut created_at = None;
-    let mut first_message = None;
-    for entry in head.iter().filter_map(|line| try_parse(line)) {
-        let field = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
-        created_at = created_at.or_else(|| field("timestamp"));
-        match entry.get("type").and_then(Value::as_str) {
-            Some("session") => cwd = cwd.or_else(|| field("cwd")),
-            Some("user") => first_message = first_message.or_else(|| field("text").filter(|text| !text.trim().is_empty())),
-            _ => {}
+    let parsed = if let Some(cached) = SUMMARY_HEAD_CACHE.get(file_path, mtime, size) {
+        cached
+    } else {
+        let head = read_head_lines(file_path, HEAD_BYTES).await.unwrap_or_default();
+        let mut cwd = None;
+        let mut created_at = None;
+        let mut first_message = None;
+        for entry in head.iter().filter_map(|line| try_parse(line)) {
+            let field = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+            created_at = created_at.or_else(|| field("timestamp"));
+            match entry.get("type").and_then(Value::as_str) {
+                Some("session") => cwd = cwd.or_else(|| field("cwd")),
+                Some("user") => first_message = first_message.or_else(|| field("text").filter(|text| !text.trim().is_empty())),
+                _ => {}
+            }
+            if cwd.is_some() && first_message.is_some() {
+                break;
+            }
         }
-        if cwd.is_some() && first_message.is_some() {
-            break;
-        }
-    }
-    let title = titles.get(id).cloned().or(first_message).unwrap_or_else(|| "(untitled)".to_string());
+        let parsed = SummaryHead {
+            cwd,
+            created_at,
+            first_message,
+        };
+        SUMMARY_HEAD_CACHE.put(file_path, mtime, size, parsed.clone());
+        parsed
+    };
+    let title = titles
+        .get(id)
+        .cloned()
+        .or(parsed.first_message)
+        .unwrap_or_else(|| "(untitled)".to_string());
     Some(SessionSummary {
         pinned: false,
         id: id.to_string(),
@@ -920,12 +1043,12 @@ pub async fn summary_of_file(
         scope: SessionScope::Owned,
         server: ServerId::local(paths).to_string(),
         title: title_line(&title),
-        cwd: Nullable(cwd),
+        cwd: Nullable(parsed.cwd),
         repo_key: Nullable(None),
         git_branch: Nullable(None),
         updated_at: modified.clone(),
-        created_at: created_at.unwrap_or(modified),
-        size_bytes: metadata.len(),
+        created_at: parsed.created_at.unwrap_or(modified),
+        size_bytes: size,
         file_path: file_path.to_string_lossy().into_owned(),
         status: SessionStatus::Idle,
         activity: SessionActivity::Idle,
@@ -945,8 +1068,13 @@ pub async fn summary_of_file(
 
 /// An ACP agent's occupancy: the newest `usage` record.
 pub async fn read_acp_context(file_path: &Path) -> Option<ContextUsage> {
+    let meta = tokio::fs::metadata(file_path).await.ok()?;
+    let (mtime, size) = (mtime_ms(&meta), meta.len());
+    if let Some(cached) = ACP_CONTEXT_CACHE.get(file_path, mtime, size) {
+        return cached;
+    }
     let lines = read_tail_lines(file_path, droppen_sessions::context::TAIL_BYTES).await.ok()?;
-    lines.iter().rev().filter_map(|line| try_parse(line)).find_map(|entry| {
+    let found = lines.iter().rev().filter_map(|line| try_parse(line)).find_map(|entry| {
         if entry.get("type").and_then(Value::as_str) != Some("usage") {
             return None;
         }
@@ -955,7 +1083,9 @@ pub async fn read_acp_context(file_path: &Path) -> Option<ContextUsage> {
             window: entry.get("size").and_then(Value::as_u64).filter(|size| *size > 0),
             model: None,
         })
-    })
+    });
+    ACP_CONTEXT_CACHE.put(file_path, mtime, size, found.clone());
+    found
 }
 
 /// Extract a compact recent-conversation recap from an ACP transcript for
@@ -1027,5 +1157,65 @@ pub async fn purge_archived_dir(
             }
         }
         purged.add(&id, metadata.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resumable_parse_matches_whole_parse_across_deltas_and_refines() {
+        let dir = std::env::temp_dir().join(format!("droppen-acp-resume-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tempdir");
+        let path = dir.join("sess.jsonl");
+        let paths = Paths::new(dir.clone());
+
+        let chunks = [
+            "{\"type\":\"session\",\"id\":\"s1\",\"agent\":\"agy\",\"agentSessionId\":\"a1\",\"cwd\":\"/tmp\",\"timestamp\":\"2026-01-01T00:00:00Z\"}\n\
+             {\"type\":\"user\",\"text\":\"hi\",\"images\":[],\"files\":[],\"timestamp\":\"2026-01-01T00:00:01Z\"}\n\
+             {\"type\":\"delta\",\"kind\":\"text\",\"text\":\"Hel\",\"timestamp\":\"2026-01-01T00:00:02Z\"}\n",
+            "{\"type\":\"delta\",\"kind\":\"text\",\"text\":\"lo!\",\"timestamp\":\"2026-01-01T00:00:03Z\"}\n",
+            "{\"type\":\"assistant\",\"text\":\"Hello!\",\"timestamp\":\"2026-01-01T00:00:04Z\"}\n\
+             {\"type\":\"tool_call\",\"id\":\"c1\",\"title\":\"Read\",\"kind\":\"read\",\"timestamp\":\"2026-01-01T00:00:05Z\"}\n",
+            "{\"type\":\"tool_call\",\"id\":\"c1\",\"title\":\"Read main.rs\",\"kind\":\"read\",\"input\":{\"toolSummary\":\"Read main.rs\"},\"refine\":true,\"timestamp\":\"2026-01-01T00:00:06Z\"}\n\
+             {\"type\":\"tool_result\",\"id\":\"c1\",\"status\":\"completed\",\"output\":\"fn main() {}\",\"timestamp\":\"2026-01-01T00:00:07Z\"}\n\
+             {\"type\":\"turn_end\",\"stopReason\":\"end_turn\",\"timestamp\":\"2026-01-01T00:00:08Z\"}\n",
+        ];
+
+        let mut content = String::new();
+        let mut prev: Option<Resumed> = None;
+        for chunk in chunks {
+            content.push_str(chunk);
+            tokio::fs::write(&path, &content).await.expect("write");
+
+            let resumed = match prev.take() {
+                None => {
+                    let lines = ResumableLines::open(&path).await.expect("open");
+                    AcpResumable.read(&paths, &path, lines).await.expect("read")
+                }
+                Some(last) => {
+                    let lines = ResumableLines::reopen(&path, &last.point, droppen_sessions::resume::READ_ON_MAX)
+                        .await
+                        .expect("reopen io")
+                        .expect("reopen match");
+                    AcpResumable
+                        .resume(&paths, &path, lines, last.items, last.state)
+                        .await
+                        .expect("resume io")
+                        .expect("resume some")
+                }
+            };
+            let whole = parse_transcript(&path).await.expect("whole parse");
+            let resumed_items: Vec<TranscriptItem> = resumed.items.iter().map(|i| (**i).clone()).collect();
+            assert_eq!(
+                serde_json::to_value(&resumed_items).unwrap(),
+                serde_json::to_value(&whole).unwrap()
+            );
+            prev = Some(resumed);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

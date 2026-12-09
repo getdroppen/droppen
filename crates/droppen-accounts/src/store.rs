@@ -1216,7 +1216,7 @@ impl AccountsStore {
     pub async fn session_account_map(&self) -> BTreeMap<String, String> {
         self.db
             .read(|conn| {
-                let mut statement = conn.prepare(
+                let mut statement = conn.prepare_cached(
                     "SELECT b.session_id, b.account_id
                        FROM session_accounts b
                        JOIN accounts a ON a.id = b.account_id",
@@ -1400,7 +1400,7 @@ fn load_file(conn: &Connection, now: &str) -> rusqlite::Result<AccountsFile> {
     let default_account_id = default_of(DEFAULT_KEY)?;
     let default_codex_account_id = default_of(DEFAULT_CODEX_KEY)?;
     let default_agy_account_id = default_of(DEFAULT_AGY_KEY)?;
-    let mut statement = conn.prepare("SELECT session_id, account_id FROM session_accounts")?;
+    let mut statement = conn.prepare_cached("SELECT session_id, account_id FROM session_accounts")?;
     let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
     let session_accounts = rows
         .filter_map(Result::ok)
@@ -1425,7 +1425,7 @@ fn load_file(conn: &Connection, now: &str) -> rusqlite::Result<AccountsFile> {
 /// [`sanitize_account`], so a row a person has edited by hand degrades in
 /// exactly the way an entry in the file did.
 fn load_accounts(conn: &Connection, now: &str) -> rusqlite::Result<Vec<StoredAccount>> {
-    let mut statement = conn.prepare("SELECT payload FROM accounts ORDER BY rowid")?;
+    let mut statement = conn.prepare_cached("SELECT payload FROM accounts ORDER BY rowid")?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     Ok(rows
         .filter_map(Result::ok)
@@ -1984,7 +1984,7 @@ mod tests {
         store
             .db
             .read(|conn| {
-                let mut statement = conn.prepare("SELECT payload FROM accounts ORDER BY rowid")?;
+                let mut statement = conn.prepare_cached("SELECT payload FROM accounts ORDER BY rowid")?;
                 let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
                 Ok(rows.filter_map(Result::ok).collect())
             })

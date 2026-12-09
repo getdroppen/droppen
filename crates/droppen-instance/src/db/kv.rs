@@ -111,9 +111,8 @@ impl Db {
     /// One value, or nothing.
     pub fn kv_get(&self, scope: &str, key: &str) -> Option<String> {
         self.read(|conn| {
-            conn.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope, key), |row| {
-                row.get::<_, String>(0)
-            })
+            let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE scope = ?1 AND key = ?2")?;
+            stmt.query_row((scope, key), |row| row.get::<_, String>(0))
         })
         .ok()
     }
@@ -126,7 +125,7 @@ impl Db {
     /// cache in front of it.
     pub fn kv_scope(&self, scope: &str) -> BTreeMap<String, String> {
         self.read(|conn| {
-            let mut statement = conn.prepare("SELECT key, value FROM kv WHERE scope = ?1 ORDER BY key")?;
+            let mut statement = conn.prepare_cached("SELECT key, value FROM kv WHERE scope = ?1 ORDER BY key")?;
             let rows = statement.query_map((scope,), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
             Ok(rows.filter_map(Result::ok).collect())
         })

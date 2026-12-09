@@ -14,7 +14,7 @@ impl Db {
     /// returning database errors instead of silently degrading to an empty map.
     pub fn try_list_mcp_server_rows(&self) -> rusqlite::Result<BTreeMap<String, String>> {
         self.read(|conn| {
-            let mut stmt = conn.prepare("SELECT id, payload FROM mcp_servers ORDER BY id")?;
+            let mut stmt = conn.prepare_cached("SELECT id, payload FROM mcp_servers ORDER BY id")?;
             let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
             let mut out = BTreeMap::new();
             for row in rows {
@@ -36,8 +36,8 @@ impl Db {
     /// One stored MCP server payload by `id`, returning database errors to the caller.
     pub fn try_get_mcp_server_row(&self, id: &str) -> rusqlite::Result<Option<String>> {
         self.read(|conn| {
-            conn.query_row("SELECT payload FROM mcp_servers WHERE id = ?1", [id], |row| row.get::<_, String>(0))
-                .optional()
+            let mut stmt = conn.prepare_cached("SELECT payload FROM mcp_servers WHERE id = ?1")?;
+            stmt.query_row([id], |row| row.get::<_, String>(0)).optional()
         })
     }
 

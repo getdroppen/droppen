@@ -21,8 +21,7 @@ pub async fn session_history(
 ) -> Result<Json<SessionHistoryPage>, ApiError> {
     let drive = &state.drive;
     let not_found = || ApiError::not_found("session not found");
-    let state_now = feed::load_session_state(drive, source, &id).await.ok_or_else(not_found)?;
-    let file_path = PathBuf::from(&state_now.summary.file_path);
+    let file_path = drive.transcripts.find_file(&drive.paths, source, &id).await.ok_or_else(not_found)?;
     let sig = file_signature(&file_path).await.ok_or_else(not_found)?;
     let before = query.before as usize;
     let since = query.since.map(|since| since as usize);
