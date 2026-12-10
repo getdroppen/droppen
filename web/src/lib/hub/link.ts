@@ -441,19 +441,17 @@ export class HubLink extends SocketLink<LinkState> {
         this.scheduleClockSkewReconnect();
         return;
       }
-      if (ev.code === SIGN_IN_REFUSED) {
-        this.clockSkewBackoff.reset();
-        this.setClockSkew(null);
-        if (this.opts.renew && now - this.lastRenewMs > RENEW_EVERY_MS) {
-          // The session may have expired or been replaced: a fresh one for the next sign-in.
-          this.lastRenewMs = now;
-          connLog.emit("hub.renew");
-          void this.opts.renew().then(
-            () => this.scheduleReconnect(),
-            () => this.scheduleReconnect(),
-          );
-          return;
-        }
+      this.clockSkewBackoff.reset();
+      this.setClockSkew(null);
+      if (ev.code === SIGN_IN_REFUSED && this.opts.renew && now - this.lastRenewMs > RENEW_EVERY_MS) {
+        // The session may have expired or been replaced: a fresh one for the next sign-in.
+        this.lastRenewMs = now;
+        connLog.emit("hub.renew");
+        void this.opts.renew().then(
+          () => this.scheduleReconnect(),
+          () => this.scheduleReconnect(),
+        );
+        return;
       }
       this.scheduleReconnect();
     };

@@ -20,11 +20,12 @@ const { I18nextProvider } = await import("react-i18next");
 const { default: i18n } = await import("./i18n-all.js");
 const { generateDeviceKeys } = await import("../src/lib/e2e/index.js");
 const { HubApi, HubApiError, hubErrorKind } = await import("../src/lib/hub/api.js");
+const { AccountSession } = await import("../src/lib/hub/account/session.js");
 const {
   CLOCK_SKEW_BACKOFF_CAPS_MS,
   ClockJumpDetector,
   ClockSkewBackoff,
-  clockSkewFromError,
+  isClockSkewError,
   parseWsClockSkew,
 } = await import("../src/lib/hub/clock-skew.js");
 const { HubLink, SIGN_IN_REFUSED } = await import("../src/lib/hub/link.js");
@@ -98,7 +99,7 @@ test("HubApi parses 401 clock_skew server_time_ms and degrades cleanly when omit
   assert.equal(err1.code, "clock_skew");
   assert.equal(err1.serverTimeMs, serverTimeMs);
   assert.equal(hubErrorKind(err1), "clockSkew");
-  assert.deepEqual(clockSkewFromError(err1, serverTimeMs + 600_000), { serverTimeMs, offsetMs: 600_000 });
+  assert.equal(isClockSkewError(err1), true);
 
   // Older hub without server_time_ms
   const legacy = new HubApi("https://hub.test", async () =>
@@ -115,7 +116,8 @@ test("HubApi parses 401 clock_skew server_time_ms and degrades cleanly when omit
   }
   assert.ok(err2 instanceof HubApiError);
   assert.equal(err2.serverTimeMs, undefined);
-  assert.deepEqual(clockSkewFromError(err2, 1000), { serverTimeMs: null, offsetMs: null });
+  assert.equal(isClockSkewError(err2), true);
+  assert.equal(isClockSkewError(new HubApiError(401, "denied", "denied")), false);
 });
 
 test("HubLink clock_skew wake paths (manual wake, clock jump > 15s) and recovery clearing", async (t) => {
@@ -521,4 +523,232 @@ test("link-settings dual clock-skew notices render in all 4 languages without fa
     });
     assert.ok(relayHtml.includes(relayToken), `${lang} relay-only skew notice`);
   }
+});
+
+test("HubLink clears clockSkew on normal 4401 and 1006, resets backoff on jump, and stops watcher on stop()", async (t) => {
+  const keys = await generateDeviceKeys();
+  let wall = 1_700_000_600_000;
+  const mono = 1_000;
+  let mode: "clock_skew" | "denied" | "drop1006" = "clock_skew";
+  let connects = 0;
+  let renewCalls = 0;
+
+  class SequenceSocket {
+    binaryType = "blob";
+    readyState = 1;
+    onopen: ((ev: unknown) => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onclose: ((ev: { code?: number; reason?: string }) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+    constructor() {
+      connects++;
+      setTimeout(() => {
+        if (mode === "drop1006") {
+          this.onclose?.({ code: 1006, reason: "" });
+          return;
+        }
+        this.onmessage?.({ data: JSON.stringify({ t: "challenge", nonce: "88".repeat(32) }) });
+      }, 0);
+    }
+    send(data: string | ArrayBufferLike | ArrayBufferView): void {
+      if (typeof data !== "string") return;
+      if ((JSON.parse(data) as { t?: string }).t !== "login") return;
+      setTimeout(() => {
+        if (mode === "clock_skew") {
+          this.onmessage?.({ data: JSON.stringify({ t: "error", code: "clock_skew", message: "clock skew", server_time_ms: wall - 600_000 }) });
+          this.onclose?.({ code: SIGN_IN_REFUSED, reason: "clock skew" });
+        } else {
+          this.onmessage?.({ data: JSON.stringify({ t: "error", code: "denied", message: "denied" }) });
+          this.onclose?.({ code: SIGN_IN_REFUSED, reason: "denied" });
+        }
+      }, 0);
+    }
+    close(): void {}
+  }
+
+  const link = new HubLink({
+    url: "wss://hub.test/v1/client",
+    origin: "https://hub.test",
+    account: "a-1",
+    deviceId: "d-1",
+    token: "tok",
+    signKey: keys.sign.privateKey,
+    renew: async () => {
+      renewCalls++;
+    },
+    makeSocket: () => new SequenceSocket(),
+    now: () => wall,
+    mono: () => mono,
+    random: () => 1,
+    clockJumpCheckMs: 15,
+    clockJumpThresholdMs: 15_000,
+  });
+  t.after(() => link.stop());
+
+  // 1. clock_skew sets clockSkew and skips renew()
+  link.start();
+  await until(() => connects === 1 && link.state === "closed" && link.retryAt !== null);
+  assert.ok(link.clockSkew !== null);
+  assert.equal(renewCalls, 0);
+  assert.equal(link.retryAt! - wall, 30_000);
+
+  // 2. Subsequent normal 4401 clears clockSkew AND invokes renew() once
+  mode = "denied";
+  link.wake();
+  await until(() => connects === 2 && renewCalls === 1 && link.state === "closed");
+  assert.equal(link.clockSkew, null, "normal 4401 after clock_skew must clear clockSkew");
+
+  // 3. clock_skew followed by 1006 network drop must clear clockSkew so bar doesn't keep stale "clock off"
+  mode = "clock_skew";
+  link.wake();
+  await until(() => connects === 3 && link.state === "closed" && link.clockSkew !== null);
+  mode = "drop1006";
+  link.wake();
+  await until(() => connects === 4 && link.state === "closed");
+  assert.equal(link.clockSkew, null, "non-clock_skew 1006 close must clear clockSkew");
+
+  // 4. Clock jump resets clockSkewBackoff back to step 0 (30s at r=1) instead of advancing to step 1 (60s)
+  mode = "clock_skew";
+  link.wake();
+  await until(() => connects === 5 && link.state === "closed" && link.retryAt !== null);
+  assert.equal(link.retryAt! - wall, 30_000, "step 0 = 30s");
+  wall -= 60_000;
+  await until(() => connects === 6 && link.state === "closed" && link.retryAt !== null);
+  assert.equal(link.retryAt! - wall, 30_000, "clock jump must reset slow backoff back to step 0 (30s, not 60s)");
+
+  // 5. stop() clears jump watcher so subsequent clock jump triggers 0 reconnects
+  link.stop();
+  wall += 600_000;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(connects, 6, "stop() must clean up jump watcher");
+});
+
+test("AccountSession.schedule enters slow backoff on clock_skew and resets after a successful renewal", async () => {
+  const keys = await generateDeviceKeys();
+  const scheduledDelays: number[] = [];
+  const callbacks: Array<() => void> = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    scheduledDelays.push(ms ?? 0);
+    callbacks.push(fn);
+    return { unref: () => undefined } as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = (() => undefined) as typeof clearTimeout;
+
+  try {
+    let shouldFail = true;
+    const api = {
+      sessionChallenge: async () => new Uint8Array(32),
+      deviceSession: async () => {
+        if (shouldFail) throw new HubApiError(401, "clock_skew", "clock skew");
+        return { account: "a-1", token: "fresh", expiresMs: Date.now() + 60_000, device: "d-1" };
+      },
+    } as unknown as HubApi;
+
+    const session = new AccountSession(
+      { account: "a-1", deviceId: "d-1", emit: () => undefined },
+      {
+        api,
+        session: { account: "a-1", token: "stale", expiresMs: 0, device: "d-1" },
+        keys,
+        origin: "https://hub.test",
+        deviceSignNote: { read: () => null, write: () => undefined },
+        getRefusal: () => null,
+        setRefusalValue: () => undefined,
+        onKeepFresh: () => undefined,
+        onStop: () => undefined,
+        random: () => 0,
+      } as never,
+    );
+
+    session.keepSessionFresh();
+    // Initial schedule runs immediately (1000ms floor because expiresMs=0)
+    assert.equal(scheduledDelays.length, 1);
+
+    // Fire #1: hits clock_skew -> step 0 equal jitter with random=0 => 15_000ms (distinct from RENEW_RETRY_MS = 30_000ms!)
+    callbacks.shift()!();
+    await new Promise((r) => origSetTimeout(r, 30));
+    assert.equal(scheduledDelays.at(-1), 15_000, "schedule step 0 on clock_skew must use ClockSkewBackoff (15s at r=0)");
+
+    // Fire #2: hits clock_skew again -> step 1 => 30_000ms
+    callbacks.shift()!();
+    await new Promise((r) => origSetTimeout(r, 30));
+    assert.equal(scheduledDelays.at(-1), 30_000, "schedule step 1 on clock_skew advances to 30s");
+
+    // Fire #3: hits clock_skew again -> step 2 => 60_000ms (strictly > 30s RENEW_RETRY_MS!)
+    callbacks.shift()!();
+    await new Promise((r) => origSetTimeout(r, 30));
+    assert.equal(scheduledDelays.at(-1), 60_000, "schedule step 2 on clock_skew advances to 60s");
+
+    // Successful renewal resets backoff; next clock_skew starts at 15_000ms again
+    shouldFail = false;
+    await session.renewSession();
+    shouldFail = true;
+    // Force expiring again and fire scheduled timer
+    callbacks.length = 0;
+    scheduledDelays.length = 0;
+    (session as unknown as { deps: { session: { expiresMs: number } } }).deps.session.expiresMs = 0;
+    session.keepSessionFresh();
+    callbacks.shift()!();
+    await new Promise((r) => origSetTimeout(r, 30));
+    assert.equal(scheduledDelays.at(-1), 15_000, "successful renewSession must reset slow backoff back to 15s");
+    session.stopSession();
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+test("ClockSkewScreen parent re-render with fresh onRetry closure does not reset clock-jump baseline", async () => {
+  let retries = 0;
+  let wall = 1_700_000_600_000;
+  const mono = 1_000;
+  const now = () => wall;
+  const monoFn = () => mono;
+  const noopResume = () => () => undefined;
+
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <I18nextProvider i18n={i18n}>
+        <ClockSkewScreen
+          serverTimeMs={1_700_000_000_000}
+          detectedAtMs={wall}
+          onRetry={() => {
+            retries++;
+          }}
+          now={now}
+          mono={monoFn}
+          resume={noopResume}
+          jumpCheckMs={15}
+        />
+      </I18nextProvider>,
+    );
+  });
+
+  // Drift +10s (below 15s threshold), then parent re-renders with a brand-new inline onRetry closure
+  wall += 10_000;
+  await act(async () => {
+    root!.render(
+      <I18nextProvider i18n={i18n}>
+        <ClockSkewScreen
+          serverTimeMs={1_700_000_000_000}
+          detectedAtMs={1_700_000_600_000}
+          onRetry={() => {
+            retries += 10;
+          }}
+          now={now}
+          mono={monoFn}
+          resume={noopResume}
+          jumpCheckMs={15}
+        />
+      </I18nextProvider>,
+    );
+  });
+
+  // Drift another +6s (total +16s from original baseline, only +6s since re-render) -> must still trigger the LATEST onRetry!
+  wall += 6_000;
+  await until(() => retries === 10, 1_500);
+  assert.equal(retries, 10, "clock jump baseline must survive parent re-render and invoke latest onRetry");
 });

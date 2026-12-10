@@ -107,32 +107,47 @@ test("401 isolation #2: AccountSession.renewAfter401 does not setRefusal on 401 
       onStop: () => undefined,
     },
   );
-  const next = await session.renewAfter401("stale-tok");
-  assert.equal(next, null);
+  const next = await session.renewAfter401("stale-tok").catch((err: unknown) => err);
+  assert.ok(next instanceof HubApiError && next.code === "clock_skew", "renewAfter401 must rethrow clock_skew");
   assert.deepEqual(refusals, [], "clock_skew must never call setRefusal");
 });
 
-test("401 isolation #3: openAccount rethrows clock_skew without setting refusal or calling registerAfresh", async () => {
+test("401 isolation #3: openAccount rethrows clock_skew (direct and via bearer 401 -> renew) without setting refusal or calling registerAfresh", async () => {
   const store = new MemoryKeyStore();
   await loadDeviceKeys(store);
   const storage = memoryStorage();
   storage.setItem(deviceKey("a-1"), "d-existing");
 
   let registerCalls = 0;
-  const api = {
-    renew: null,
-    registerDevice: async () => {
+  let sessionCalls = 0;
+  const api = new HubApi("https://hub.test", async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url.includes("/v1/devices") && method === "POST") {
       registerCalls++;
-      return "d-new";
-    },
-    sessionChallenge: async () => new Uint8Array(32),
-    deviceSession: async () => {
-      throw new HubApiError(401, "clock_skew", "clock skew");
-    },
-    logout: async () => undefined,
-  } as unknown as HubApi;
+      return new Response(JSON.stringify({ id: "d-new" }), { status: 201, headers: { "content-type": "application/json" } });
+    }
+    if (url.includes("/v1/chain")) {
+      return new Response(JSON.stringify({ error: "unauthorized", message: "session expired" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/session/challenge")) {
+      return new Response(JSON.stringify({ nonce: "99".repeat(32) }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.endsWith("/v1/session")) {
+      sessionCalls++;
+      return new Response(JSON.stringify({ error: "clock_skew", message: "clock skew", server_time_ms: Date.now() - 600_000 }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 404 });
+  });
 
   const refusals: string[] = [];
+  // Case A: login token (session.device omitted) -> openAccount runs renewSession() directly -> 401 clock_skew
   await assert.rejects(
     openAccount(
       api,
@@ -140,30 +155,6 @@ test("401 isolation #3: openAccount rethrows clock_skew without setting refusal 
       store,
       { storage },
       (own, id, k) => {
-        const account = {
-          account: "a-1",
-          deviceId: id,
-          session: own,
-          keys: k,
-          keyring: { load: async () => undefined },
-          renewer: async () => null,
-          chain: { seq: 0 },
-          standing: "absent" as const,
-          pinned: false,
-          refusal: null,
-          lostDevice: null,
-          lostWhy: null,
-          renewSession: async () => {
-            throw new HubApiError(401, "clock_skew", "clock skew");
-          },
-          sync: async () => 0,
-          setRefusal: (r: string) => {
-            refusals.push(r);
-          },
-          confirmRemoval: async () => false,
-          stopSession: () => undefined,
-          settle: async () => undefined,
-        };
         const sessionFlow = new AccountSession(
           { account: "a-1", deviceId: id, emit: () => undefined },
           {
@@ -173,17 +164,95 @@ test("401 isolation #3: openAccount rethrows clock_skew without setting refusal 
             origin: "https://hub.test",
             deviceSignNote: { read: () => null, write: () => undefined },
             getRefusal: () => null,
-            setRefusalValue: () => undefined,
+            setRefusalValue: (r) => void refusals.push(r),
             onKeepFresh: () => undefined,
             onStop: () => undefined,
           },
         );
+        const account = {
+          account: "a-1",
+          deviceId: id,
+          session: own,
+          keys: k,
+          keyring: { load: async () => undefined },
+          renewer: (stale: string) => sessionFlow.renewAfter401(stale),
+          chain: { seq: 0 },
+          standing: "absent" as const,
+          pinned: false,
+          refusal: null,
+          lostDevice: null,
+          lostWhy: null,
+          renewSession: () => sessionFlow.renewSession(),
+          sync: async () => {
+            await api.chain(own.token, 0);
+            return 0;
+          },
+          setRefusal: (r: string) => {
+            refusals.push(r);
+          },
+          confirmRemoval: async () => false,
+          stopSession: () => undefined,
+          settle: async () => undefined,
+        };
+        return { account: account as never, session: sessionFlow };
+      },
+    ),
+    (err: unknown) => err instanceof HubApiError && err.code === "clock_skew",
+  );
+  // Case B: kept device session still valid by local clock -> sync() hits GET /v1/chain 401 -> renewAfter401 -> 401 clock_skew
+  await assert.rejects(
+    openAccount(
+      api,
+      { account: "a-1", token: "kept-tok", expiresMs: Date.now() + 30 * 60_000, device: "d-existing" },
+      store,
+      { storage },
+      (own, id, k) => {
+        const sessionFlow = new AccountSession(
+          { account: "a-1", deviceId: id, emit: () => undefined },
+          {
+            api,
+            session: own,
+            keys: k,
+            origin: "https://hub.test",
+            deviceSignNote: { read: () => null, write: () => undefined },
+            getRefusal: () => null,
+            setRefusalValue: (r) => void refusals.push(r),
+            onKeepFresh: () => undefined,
+            onStop: () => undefined,
+          },
+        );
+        const account = {
+          account: "a-1",
+          deviceId: id,
+          session: own,
+          keys: k,
+          keyring: { load: async () => undefined },
+          renewer: (stale: string) => sessionFlow.renewAfter401(stale),
+          chain: { seq: 0 },
+          standing: "absent" as const,
+          pinned: false,
+          refusal: null,
+          lostDevice: null,
+          lostWhy: null,
+          renewSession: () => sessionFlow.renewSession(),
+          sync: async () => {
+            await api.chain(own.token, 0);
+            return 0;
+          },
+          setRefusal: (r: string) => {
+            refusals.push(r);
+          },
+          confirmRemoval: async () => false,
+          stopSession: () => undefined,
+          settle: async () => undefined,
+        };
         return { account: account as never, session: sessionFlow };
       },
     ),
     (err: unknown) => err instanceof HubApiError && err.code === "clock_skew",
   );
   assert.equal(registerCalls, 0, "openAccount must never call registerAfresh on clock_skew");
+  assert.equal(sessionCalls, 2);
   assert.deepEqual(refusals, [], "openAccount must never set refusal on clock_skew");
 });
 
@@ -288,6 +357,202 @@ test("401 isolation #5: CloudApp enters ClockSkewScreen on 401 clock_skew withou
   assert.ok(loadSession(), "session must stay preserved in localStorage on clock_skew");
   assert.equal(container.querySelector('[data-testid="device-refused"]'), null, "must not show RefusedScreen");
   assert.ok(container.querySelector('[data-testid="clock-skew-retry"]'), "retry button must be shown");
+});
+
+test("bearer 401 unauthorized -> renew 401 clock_skew enters ClockSkewScreen, keeps session, 0 registerDevice, and backs off repeat 401s", async () => {
+  const store = new MemoryKeyStore();
+  await loadDeviceKeys(store);
+  // Local clock thinks the kept session is still valid (> 5 min left), while the hub expired it.
+  const keptSession = { account: "a-skew-bearer", token: "expired-on-hub", expiresMs: Date.now() + 30 * 60_000, device: "d-1" };
+  saveSession(keptSession);
+  localStorage.setItem(deviceKey("a-skew-bearer"), "d-1");
+  window.history.replaceState(null, "", "/sessions");
+
+  const serverTimeMs = Date.now() + 10 * 60_000;
+  let sessionPostCalls = 0;
+  let registerDeviceCalls = 0;
+  fetchHandler = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url.includes("/v1/devices") && method === "POST") {
+      registerDeviceCalls++;
+      return new Response(JSON.stringify({ id: "d-unexpected" }), { status: 201, headers: { "content-type": "application/json" } });
+    }
+    if (url.includes("/v1/chain") || url.includes("/v1/me")) {
+      return new Response(JSON.stringify({ error: "unauthorized", message: "session expired" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/session/challenge")) {
+      return new Response(JSON.stringify({ nonce: "66".repeat(32) }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.endsWith("/v1/session")) {
+      sessionPostCalls++;
+      return new Response(
+        JSON.stringify({ error: "clock_skew", message: "device clock is too far off", server_time_ms: serverTimeMs }),
+        { status: 401, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nextProvider i18n={i18n}>
+          <CloudApp store={store} keyReadRetryMs={[0]}>
+            <div data-testid="the-app" />
+          </CloudApp>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    );
+  });
+
+  const end = Date.now() + 5_000;
+  while (!container.querySelector('[data-testid="clock-skew-screen"]')) {
+    if (Date.now() > end) {
+      assert.fail(`expected ClockSkewScreen on bearer 401 -> clock_skew, got: ${container.innerHTML.slice(0, 600)}`);
+    }
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+  assert.ok(loadSession(), "kept session must not be cleared on bearer 401 -> clock_skew");
+  assert.equal(container.querySelector('[data-testid="device-refused"]'), null, "must not show RefusedScreen");
+  assert.equal(registerDeviceCalls, 0, "must never call registerDevice");
+  assert.equal(sessionPostCalls, 1, "must hit POST /v1/session at most once during boot");
+});
+
+test("real HubApi -> renewAfter401 propagates clock_skew, coalesces concurrent 401s, backs off repeat 401s, and isolates ChainFollower", async () => {
+  const keys = await generateDeviceKeys();
+  let nowMs = 1_700_000_000_000;
+  let sessionPostCalls = 0;
+  let challengeCalls = 0;
+  let sessionMode: "clock_skew" | "ok" = "clock_skew";
+  let meCalls = 0;
+
+  const api = new HubApi("https://hub.test", async (input) => {
+    const url = String(input);
+    if (url.endsWith("/v1/session/challenge")) {
+      challengeCalls++;
+      return new Response(JSON.stringify({ nonce: "77".repeat(32) }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.endsWith("/v1/session")) {
+      sessionPostCalls++;
+      if (sessionMode === "clock_skew") {
+        return new Response(
+          JSON.stringify({ error: "clock_skew", message: "clock off", server_time_ms: nowMs + 600_000 }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ account: "a-1", token: "fresh-tok", expires_ms: nowMs + 3_600_000, device: "d-1" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.includes("/v1/me") || url.includes("/v1/chain")) {
+      meCalls++;
+      return new Response(JSON.stringify({ error: "unauthorized", message: "session expired" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  const refusals: string[] = [];
+  const sessionObj = { account: "a-1", token: "stale-tok", expiresMs: nowMs + 30 * 60_000, device: "d-1" };
+  const session = new AccountSession(
+    { account: "a-1", deviceId: "d-1", emit: () => undefined },
+    {
+      api,
+      session: sessionObj,
+      keys,
+      origin: "https://hub.test",
+      deviceSignNote: { read: () => null, write: () => undefined },
+      getRefusal: () => (refusals[0] as never) ?? null,
+      setRefusalValue: (r) => void refusals.push(r),
+      onKeepFresh: () => undefined,
+      onStop: () => undefined,
+      now: () => nowMs,
+      random: () => 0,
+    } as never,
+  );
+  api.renew = (stale) => session.renewAfter401(stale);
+
+  // Two concurrent 401 calls + 3 sequential 401 calls inside the 15s slow-backoff window:
+  // all 5 must throw clock_skew (not unauthorized), with only ONE POST /v1/session total!
+  const [e1, e2] = await Promise.all([
+    api.me(sessionObj.token).catch((e: unknown) => e),
+    api.me(sessionObj.token).catch((e: unknown) => e),
+  ]);
+  assert.ok(e1 instanceof HubApiError && e1.code === "clock_skew", `concurrent #1 must get clock_skew, got ${String(e1)}`);
+  assert.ok(e2 instanceof HubApiError && e2.code === "clock_skew", `concurrent #2 must get clock_skew, got ${String(e2)}`);
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(api.me(sessionObj.token), (err: unknown) => err instanceof HubApiError && err.code === "clock_skew");
+  }
+  assert.equal(sessionPostCalls, 1, "repeat 401s inside slow-backoff window must not re-hit POST /v1/session");
+  assert.equal(challengeCalls, 1, "repeat 401s inside slow-backoff window must not re-hit challenge");
+  assert.deepEqual(refusals, []);
+  assert.ok(meCalls >= 5);
+
+  // Real ChainFollower path: sync() calls api.chain() which hits 401 -> renewAfter401 -> clock_skew -> must NOT call onRefused!
+  let stateCb: ((s: "connecting" | "open" | "closed") => void) | null = null;
+  let refusedCalls = 0;
+  const fakeLink: FollowLink = {
+    state: "open",
+    lastClose: null,
+    onState: (fn) => {
+      stateCb = fn;
+      return () => undefined;
+    },
+    onControl: () => () => undefined,
+    onChain: () => () => undefined,
+    sendControl: () => true,
+    attest: () => true,
+  };
+  const follower = new ChainFollower({
+    link: fakeLink,
+    account: {
+      refusal: null,
+      standing: "active",
+      chain: { seq: 1 },
+      forked: null,
+      isAdmin: true,
+      onChange: () => () => undefined,
+      sync: async () => {
+        await api.chain(sessionObj.token, 0);
+        return 0;
+      },
+      receiveMail: async () => undefined,
+      attestation: async () => ({ seq: 1 }),
+    } as never,
+    onRemoved: () => undefined,
+    onRefused: () => {
+      refusedCalls++;
+    },
+    attestEveryMs: 60_000,
+  });
+  follower.start();
+  try {
+    fakeLink.state = "closed";
+    fakeLink.lastClose = REMOVED_CLOSE;
+    stateCb?.("closed");
+    await follower.idle();
+    assert.equal(refusedCalls, 0, "ChainFollower must stay alive on real 401 -> renew clock_skew");
+    assert.equal(sessionPostCalls, 1, "ChainFollower sync inside backoff window still hits 0 extra POST /v1/session");
+  } finally {
+    follower.stop();
+  }
+
+  // Advance clock past the 15s backoff window -> retries POST /v1/session; once it succeeds, backoff resets!
+  nowMs += 16_000;
+  sessionMode = "ok";
+  const renewed = await session.renewAfter401(sessionObj.token);
+  assert.equal(renewed, "fresh-tok");
+  assert.equal(sessionPostCalls, 2, "after backoff window expires, renewAfter401 retries once");
 });
 
 test("HubLink skips renew() and uses slow backoff on WS error clock_skew + 4401", async (t) => {
@@ -412,6 +677,21 @@ test("link-settings shows Hub clock_skew, Relay-only clock_skew (while connected
   });
   assert.match(relaySkewHtml, /connected/, "must keep connected status row");
   assert.match(relaySkewHtml, /data-testid="droppen-relay-clock-skew"/, "must show relay-only clock skew warning even when connected === true");
+
+  // State 2 gate: Relay-only clock_skew must NOT show when connected === false
+  const disconnectedRelaySkewHtml = renderWithLink({
+    running: true,
+    connected: false,
+    sinceMs: null,
+    error: "offline",
+    refused: null,
+    relayClockSkewMs: -120_000,
+    relayServerTimeMs: 1_700_000_120_000,
+    alarms: [],
+    machines: 1,
+    devices: 2,
+  });
+  assert.doesNotMatch(disconnectedRelaySkewHtml, /data-testid="droppen-relay-clock-skew"/, "relay-only skew requires connected === true");
 
   // Old device (<= v0.2.155): none of the new fields exist
   const legacyHtml = renderWithLink({

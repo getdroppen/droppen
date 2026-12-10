@@ -22,6 +22,7 @@ import type { components } from "@/api/hub-schema";
 import { type Bytes, fromHex, hex, MAX_PAGE_LEN, RecordError, sha256, utf8 } from "@/lib/e2e";
 import { connLog, errorFields, routeTemplate } from "@/lib/connection-log";
 import { safeLocalStorage } from "@/lib/storage";
+import { isClockSkewError } from "./clock-skew";
 import { hubHttpOrigin } from "./config";
 import type { PageFetch } from "./streams";
 import type { AuthenticationResponseJSON, CreationOptionsJSON, PasskeyChallenge, RegistrationResponseJSON, RequestOptionsJSON } from "./passkey";
@@ -334,6 +335,7 @@ export class HubApi {
     try {
       fresh = await this.renew(opts.token);
     } catch (error) {
+      if (isClockSkewError(error)) throw error;
       // the 401 stands
       console.warn("hub session renew failed", error);
     }
@@ -413,6 +415,7 @@ export class HubApi {
     try {
       fresh = await this.renew(opts.token);
     } catch (error) {
+      if (isClockSkewError(error)) throw error;
       // the 401 stands
       console.warn("hub session renew failed", error);
     }

@@ -43,12 +43,14 @@ export function ClockSkewScreen({
   const { t } = useTranslation();
   const capturedAt = useRef(detectedAtMs ?? (now ?? Date.now)());
   const retrying = useRef(false);
+  const onRetryRef = useRef(onRetry);
+  onRetryRef.current = onRetry;
 
   const retryNow = useCallback(() => {
     if (retrying.current) return;
     retrying.current = true;
-    onRetry();
-  }, [onRetry]);
+    onRetryRef.current();
+  }, []);
 
   useEffect(() => {
     const offResume = resume(retryNow);

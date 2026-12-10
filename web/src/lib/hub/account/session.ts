@@ -6,7 +6,7 @@
  * refusals (`CloudAccount` documents the methods it hands to these).
  */
 import { type ChainState, type DeviceKeys, DeviceKeysUnreadable, hex, type KeyStore, loadDeviceKeys, signHubLogin } from "@/lib/e2e";
-import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubSession } from "../api";
+import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubApiError, type HubSession } from "../api";
 import { ClockSkewBackoff, isClockSkewError } from "../clock-skew";
 import {
   type AccountStorage,
@@ -40,6 +40,8 @@ export interface AccountSessionDeps {
   setRefusalValue(refusal: Refusal): void;
   onKeepFresh(): void;
   onStop(): void;
+  now?: () => number;
+  random?: () => number;
 }
 
 export class AccountSession {
@@ -48,6 +50,8 @@ export class AccountSession {
   private keepFreshFlag = false;
   private lastRenewal: { token: string; atMs: number } | null = null;
   private readonly clockSkewBackoff = new ClockSkewBackoff();
+  private skewUntilMs = 0;
+  private lastSkewError: HubApiError | null = null;
 
   constructor(
     private readonly basics: AccountBasics,
@@ -84,7 +88,7 @@ export class AccountSession {
       );
       const fresh = await this.deps.api.deviceSession({ account: this.basics.account, device: this.basics.deviceId, timeMs, nonce, signature });
       Object.assign(this.deps.session, fresh);
-      this.clockSkewBackoff.reset();
+      this.resetClockSkew();
       // The hub took these keys' signature for this id: they are the ones it was registered with.
       if (this.deps.deviceSignNote.read() === null) this.deps.deviceSignNote.write(hex(this.deps.keys.signPublic));
       this.deps.onSession?.({ ...this.deps.session });
@@ -95,25 +99,42 @@ export class AccountSession {
     return this.renewing;
   }
 
+  resetClockSkew(): void {
+    this.clockSkewBackoff.reset();
+    this.skewUntilMs = 0;
+    this.lastSkewError = null;
+  }
+
   async renewAfter401(stale: string): Promise<string | null> {
     if (this.deps.getRefusal()) return null;
     if (this.renewing) {
-      await this.renewing.catch(() => undefined);
+      let skewErr: HubApiError | null = null;
+      await this.renewing.catch((error: unknown) => {
+        if (isClockSkewError(error)) skewErr = error;
+      });
+      if (skewErr) throw skewErr;
       return this.deps.getRefusal() ? null : this.deps.session.token || null;
     }
-    if (stale !== this.deps.session.token && this.deps.session.token && !this.sessionExpiring()) return this.deps.session.token;
-    if (this.lastRenewal && this.lastRenewal.token === stale && Date.now() - this.lastRenewal.atMs < SECOND_REFUSAL_MS) {
+    const now = (this.deps.now ?? Date.now)();
+    if (stale !== this.deps.session.token && this.deps.session.token && !this.sessionExpiring(now)) return this.deps.session.token;
+    if (this.lastSkewError && now < this.skewUntilMs) throw this.lastSkewError;
+    if (this.lastRenewal && this.lastRenewal.token === stale && now - this.lastRenewal.atMs < SECOND_REFUSAL_MS) {
       this.setRefusal("denied");
       return null;
     }
     try {
       await this.renewSession();
     } catch (error) {
+      if (isClockSkewError(error)) {
+        this.lastSkewError = error;
+        this.skewUntilMs = (this.deps.now ?? Date.now)() + this.clockSkewBackoff.nextDelayMs(this.deps.random);
+        throw error;
+      }
       const refused = refusalOf(error);
       if (refused) this.setRefusal(refused);
       return null;
     }
-    this.lastRenewal = { token: this.deps.session.token, atMs: Date.now() };
+    this.lastRenewal = { token: this.deps.session.token, atMs: (this.deps.now ?? Date.now)() };
     return this.deps.session.token;
   }
 
@@ -136,6 +157,7 @@ export class AccountSession {
     this.keepFreshFlag = false;
     if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = null;
+    this.resetClockSkew();
     this.deps.onStop();
   }
 
@@ -152,8 +174,12 @@ export class AccountSession {
         this.renewSession().catch((error: unknown) => {
           const refused = refusalOf(error);
           if (refused) this.setRefusal(refused);
-          else if (isClockSkewError(error)) this.schedule(this.clockSkewBackoff.nextDelayMs());
-          else this.schedule(RENEW_RETRY_MS);
+          else if (isClockSkewError(error)) {
+            const delay = this.clockSkewBackoff.nextDelayMs(this.deps.random);
+            this.lastSkewError = error;
+            this.skewUntilMs = (this.deps.now ?? Date.now)() + delay;
+            this.schedule(delay);
+          } else this.schedule(RENEW_RETRY_MS);
         });
       },
       Math.min(wait, 6 * 60 * 60 * 1000),

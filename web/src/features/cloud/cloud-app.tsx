@@ -7,6 +7,7 @@ import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, in
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
 import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
 import { clearSession, HubApi, HubApiError, type HubSession, loadSession, saveSession } from "@/lib/hub/api";
+import { isClockSkewError } from "@/lib/hub/clock-skew";
 import { hubOrigin } from "@/lib/hub/config";
 import { HubLink } from "@/lib/hub/link";
 import { startConnectionLog } from "@/lib/connection-log";
@@ -352,7 +353,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       } catch (error) {
         if (stale()) return;
         const held: HeldSession = { api, token: (opened.current?.account === session.account && opened.current.session.token) || session.token, account: session.account, store };
-        if (error instanceof HubApiError && error.code === "clock_skew") {
+        if (isClockSkewError(error)) {
           return setPhase({ kind: "clockSkew", session, serverTimeMs: error.serverTimeMs ?? null, detectedAtMs: Date.now(), held });
         }
         if ((error instanceof HubApiError && error.status === 401) || (error instanceof AccountError && error.kind === "refused")) {

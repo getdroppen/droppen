@@ -14,7 +14,7 @@ import { HubApiError } from "./api-views";
 
 export { clockSkewParts, formatClockSkewSpan, type ClockSkewParts };
 
-export const CLOCK_SKEW_CODE = "clock_skew";
+const CLOCK_SKEW_CODE = "clock_skew";
 
 /** Equal-jitter backoff caps for `clock_skew` refusals: 30 s -> 60 s -> 120 s -> 300 s. */
 export const CLOCK_SKEW_BACKOFF_CAPS_MS = [30_000, 60_000, 120_000, 300_000] as const;
@@ -34,12 +34,12 @@ export interface ClockSkewInfo {
 }
 
 /** Validate a server epoch timestamp field (`server_time_ms`). */
-export function parseServerTimeMs(value: unknown): number | null {
+function parseServerTimeMs(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 /** Whether `error` is a `HubApiError` carrying `code === "clock_skew"`. */
-export function isClockSkewError(error: unknown): error is HubApiError {
+export function isClockSkewError(error: unknown): error is HubApiError & { readonly code: "clock_skew" } {
   return error instanceof HubApiError && error.code === CLOCK_SKEW_CODE;
 }
 
@@ -47,13 +47,6 @@ export function isClockSkewError(error: unknown): error is HubApiError {
 export function parseWsClockSkew(message: Record<string, unknown>, nowMs = Date.now()): ClockSkewInfo | null {
   if (message.t !== "error" || message.code !== CLOCK_SKEW_CODE) return null;
   const serverTimeMs = parseServerTimeMs(message.server_time_ms);
-  return { serverTimeMs, offsetMs: serverTimeMs !== null ? nowMs - serverTimeMs : null };
-}
-
-/** Extract `ClockSkewInfo` from a `HubApiError` when it is a `clock_skew` refusal. */
-export function clockSkewFromError(error: unknown, nowMs = Date.now()): ClockSkewInfo | null {
-  if (!isClockSkewError(error)) return null;
-  const serverTimeMs = parseServerTimeMs(error.serverTimeMs);
   return { serverTimeMs, offsetMs: serverTimeMs !== null ? nowMs - serverTimeMs : null };
 }
 
