@@ -17,7 +17,6 @@ import { SettingField, SettingsNote } from "@/features/settings/layout";
 import {
   buildMcpServerPatch,
   collectHeaderInputs,
-  formatMcpArgsText,
   hasPatchChanges,
   isPlainHttpNonLoopback,
   MAX_MCP_TIMEOUT_SECS,
@@ -33,7 +32,7 @@ import {
   type McpServerUpdate,
   type McpTransport,
 } from "./mcp-model";
-import { McpHttpFields, McpStdioFields } from "./mcp-transport-fields";
+import { makeArgRow, McpHttpFields, McpStdioFields } from "./mcp-transport-fields";
 
 export interface McpAgentOption {
   id: string;
@@ -55,12 +54,13 @@ function createInitialDraft(existing: McpServerInfo | null, defaultTransport: Mc
       headersMode: "replace",
       headers: [],
       command: "",
-      argsText: "",
-      argsDirty: false,
+      argsMode: "replace",
+      args: [],
       envMode: "replace",
       envText: "",
     };
   }
+  const hasVisibleArgs = existing.args !== undefined;
   return {
     id: existing.id,
     name: existing.name,
@@ -72,8 +72,8 @@ function createInitialDraft(existing: McpServerInfo | null, defaultTransport: Mc
     headersMode: "keep",
     headers: [],
     command: existing.command ?? "",
-    argsText: formatMcpArgsText(existing.args),
-    argsDirty: false,
+    argsMode: hasVisibleArgs ? "replace" : "keep",
+    args: hasVisibleArgs ? existing.args!.map((value) => makeArgRow(value)) : [],
     envMode: "keep",
     envText: "",
   };

@@ -4,13 +4,11 @@ import { agentsSearch, targetProvider } from "../src/features/settings/agents/ag
 import {
   buildMcpServerPatch,
   collectHeaderInputs,
-  formatMcpArgsText,
   formatStdioTarget,
   hasPatchChanges,
   isPlainHttpNonLoopback,
   mcpCheckFailed,
   mcpSignal,
-  parseMcpArgsText,
   parseMcpTimeout,
   slugFromMcpName,
   validateMcpServerId,
@@ -89,17 +87,64 @@ test("validateMcpUrl enforces http(s) scheme, host, and no embedded credentials"
   assert.equal(validateMcpUrl("http://127.0.0.1:8080/mcp"), null);
 });
 
-test("stdio args parsing splits strictly by newline, preserving spaces and commas inside single-line arguments", () => {
-  assert.deepEqual(parseMcpArgsText(""), []);
-  assert.deepEqual(parseMcpArgsText("   \n  \n"), []);
-  assert.deepEqual(parseMcpArgsText("--include=a,b"), ["--include=a,b"]);
-  assert.deepEqual(parseMcpArgsText("/path/My Docs"), ["/path/My Docs"]);
+test("stdio args rows preserve leading/trailing spaces, empty strings, and commas verbatim across create and edit", () => {
+  const localStdioWithEdgeArgs: McpServerInfo = {
+    id: "verbatim-mcp",
+    name: "Verbatim MCP",
+    enabled: true,
+    transport: "stdio",
+    command: "my-mcp",
+    args: [" foo ", "", "--include=a,b", "/path/My Docs"],
+    argsCount: 4,
+    headerNames: [],
+    envNames: [],
+    agents: [],
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-02T00:00:00Z",
+  };
+  const draft: McpFormDraft = {
+    id: localStdioWithEdgeArgs.id,
+    name: localStdioWithEdgeArgs.name,
+    transport: "stdio",
+    agents: [],
+    timeoutText: "",
+    url: "",
+    urlDirty: false,
+    headersMode: "keep",
+    headers: [],
+    command: "my-mcp",
+    argsMode: "replace",
+    args: [
+      { id: "a1", value: " foo " },
+      { id: "a2", value: "" },
+      { id: "a3", value: "--include=a,b" },
+      { id: "a4", value: "/path/My Docs" },
+    ],
+    envMode: "keep",
+    envText: "",
+  };
+
+  // Create preserves every argument verbatim (including leading/trailing whitespace and empty string)
+  assert.deepEqual(buildMcpServerPatch(draft, null).args, [
+    " foo ",
+    "",
+    "--include=a,b",
+    "/path/My Docs",
+  ]);
+
+  // Untouched local edit detects exact equality and omits `args` without trimming/mutating
+  assert.deepEqual(buildMcpServerPatch(draft, localStdioWithEdgeArgs), {});
+  assert.equal(hasPatchChanges(buildMcpServerPatch(draft, localStdioWithEdgeArgs)), false);
+
+  // Changing an argument to single empty string `[""]` or clearing to `[]` is represented losslessly
   assert.deepEqual(
-    parseMcpArgsText("-y\n@scope/mcp-server\n/path/with spaces,and,commas\n"),
-    ["-y", "@scope/mcp-server", "/path/with spaces,and,commas"],
+    buildMcpServerPatch({ ...draft, args: [{ id: "a1", value: "" }] }, localStdioWithEdgeArgs),
+    { args: [""] },
   );
-  assert.equal(formatMcpArgsText(["-y", "--port", "3000"]), "-y\n--port\n3000");
-  assert.equal(formatMcpArgsText(undefined), "");
+  assert.deepEqual(
+    buildMcpServerPatch({ ...draft, args: [] }, localStdioWithEdgeArgs),
+    { args: [] },
+  );
 });
 
 test("formatStdioTarget handles explicit args and cloud argsCount-only summaries", () => {
@@ -142,8 +187,8 @@ test("buildMcpServerPatch creates clean HTTP and stdio payloads without null cre
       { id: "2", name: "", value: "" },
     ],
     command: "",
-    argsText: "",
-    argsDirty: false,
+    argsMode: "replace",
+    args: [],
     envMode: "replace",
     envText: "",
   };
@@ -170,8 +215,11 @@ test("buildMcpServerPatch creates clean HTTP and stdio payloads without null cre
     headersMode: "replace",
     headers: [],
     command: "npx",
-    argsText: "-y\n@example/mcp",
-    argsDirty: true,
+    argsMode: "replace",
+    args: [
+      { id: "a1", value: "-y" },
+      { id: "a2", value: "@example/mcp" },
+    ],
     envMode: "replace",
     envText: "TOKEN=secret-val",
   };
@@ -200,8 +248,8 @@ test("buildMcpServerPatch edit mode preserves untouched credentials and cloud-hi
     headersMode: "keep",
     headers: [],
     command: "",
-    argsText: "",
-    argsDirty: false,
+    argsMode: "keep",
+    args: [],
     envMode: "keep",
     envText: "",
   };
@@ -234,8 +282,8 @@ test("buildMcpServerPatch edit mode preserves untouched credentials and cloud-hi
     headersMode: "keep",
     headers: [],
     command: "npx",
-    argsText: "",
-    argsDirty: false,
+    argsMode: "keep",
+    args: [],
     envMode: "keep",
     envText: "",
   };
@@ -264,8 +312,8 @@ test("replace mode with empty headers or empty/comment-only env omits the creden
     headersMode: "replace",
     headers: [{ id: "1", name: "", value: "" }],
     command: "",
-    argsText: "",
-    argsDirty: false,
+    argsMode: "keep",
+    args: [],
     envMode: "keep",
     envText: "",
   };
@@ -290,8 +338,8 @@ test("replace mode with empty headers or empty/comment-only env omits the creden
     headersMode: "keep",
     headers: [],
     command: sampleStdioCloudServer.command!,
-    argsText: "",
-    argsDirty: false,
+    argsMode: "keep",
+    args: [],
     envMode: "replace",
     envText: "",
   };
@@ -306,7 +354,7 @@ test("replace mode with empty headers or empty/comment-only env omits the creden
   );
 });
 
-test("editing cloud-hidden stdio args and clearing back to empty omits args instead of sending []", () => {
+test("editing cloud-hidden stdio args in replace mode with 0 rows omits args; clear mode sends []", () => {
   const base: McpFormDraft = {
     id: sampleStdioCloudServer.id,
     name: sampleStdioCloudServer.name,
@@ -318,17 +366,29 @@ test("editing cloud-hidden stdio args and clearing back to empty omits args inst
     headersMode: "keep",
     headers: [],
     command: sampleStdioCloudServer.command!,
-    argsText: "   \n  ",
-    argsDirty: true,
+    argsMode: "replace",
+    args: [],
     envMode: "keep",
     envText: "",
   };
-  const clearedBack = buildMcpServerPatch(base, sampleStdioCloudServer);
-  assert.deepEqual(clearedBack, {});
-  assert.equal("args" in clearedBack, false);
+  const emptyReplace = buildMcpServerPatch(base, sampleStdioCloudServer);
+  assert.deepEqual(emptyReplace, {});
+  assert.equal("args" in emptyReplace, false);
 
-  const replaced = buildMcpServerPatch({ ...base, argsText: "-y\n@example/new-mcp" }, sampleStdioCloudServer);
-  assert.deepEqual(replaced, { args: ["-y", "@example/new-mcp"] });
+  const explicitClear = buildMcpServerPatch({ ...base, argsMode: "clear" }, sampleStdioCloudServer);
+  assert.deepEqual(explicitClear, { args: [] });
+
+  const replaced = buildMcpServerPatch(
+    {
+      ...base,
+      args: [
+        { id: "a1", value: " -y " },
+        { id: "a2", value: "" },
+      ],
+    },
+    sampleStdioCloudServer,
+  );
+  assert.deepEqual(replaced, { args: [" -y ", ""] });
 });
 
 test("collectHeaderInputs rejects empty and whitespace-only header values", () => {

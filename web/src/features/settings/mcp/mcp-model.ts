@@ -105,36 +105,6 @@ export function validateMcpUrl(rawUrl: string): UrlValidationError | null {
   return null;
 }
 
-/**
- * Parse stdio command arguments from a multi-line text field:
- * one argument per non-empty trimmed line, preserving spaces and commas
- * inside each argument.
- */
-export function parseMcpArgsText(raw: string): string[] {
-  if (!raw.trim()) return [];
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-/**
- * True when an environment block contains at least one non-blank, non-comment
- * (`#`) line, matching the server's `parse_env_block` semantics.
- */
-export function hasEffectiveEnvEntries(raw: string): boolean {
-  const text = raw.replace(/^\uFEFF/, "");
-  return text.split(/\r?\n/).some((line) => {
-    const trimmed = line.trim();
-    return trimmed.length > 0 && !trimmed.startsWith("#");
-  });
-}
-
-/** Format an existing `args` array for editing in the multi-line textarea. */
-export function formatMcpArgsText(args: readonly string[] | undefined): string {
-  return args ? args.join("\n") : "";
-}
-
 /** Format a stdio command summary for a list row, falling back to `argsCount` on cloud views. */
 export function formatStdioTarget(
   server: Pick<McpServerInfo, "command" | "args" | "argsCount">,
@@ -147,6 +117,18 @@ export function formatStdioTarget(
     return { text: command, hiddenArgsCount: server.argsCount ?? 0 };
   }
   return { text: command, hiddenArgsCount: 0 };
+}
+
+/**
+ * True when an environment block contains at least one non-blank, non-comment
+ * (`#`) line, matching the server's `parse_env_block` semantics.
+ */
+export function hasEffectiveEnvEntries(raw: string): boolean {
+  const text = raw.replace(/^\uFEFF/, "");
+  return text.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !trimmed.startsWith("#");
+  });
 }
 
 export type TimeoutValidationError = "invalid";
@@ -169,7 +151,13 @@ export interface HeaderDraftRow {
   value: string;
 }
 
+export interface ArgDraftRow {
+  id: string;
+  value: string;
+}
+
 export type HeadersMode = "keep" | "replace" | "clear";
+export type ArgsMode = "keep" | "replace" | "clear";
 export type EnvMode = "keep" | "replace" | "clear";
 
 export interface McpFormDraft {
@@ -185,8 +173,8 @@ export interface McpFormDraft {
   headers: HeaderDraftRow[];
   // stdio fields
   command: string;
-  argsText: string;
-  argsDirty: boolean;
+  argsMode: ArgsMode;
+  args: ArgDraftRow[];
   envMode: EnvMode;
   envText: string;
 }
@@ -260,7 +248,7 @@ export function buildMcpServerPatch(
       if (headers.length > 0) body.headers = headers;
     } else {
       body.command = draft.command.trim();
-      const args = parseMcpArgsText(draft.argsText);
+      const args = draft.args.map((row) => row.value);
       if (args.length > 0) body.args = args;
       if (hasEffectiveEnvEntries(draft.envText)) body.env = draft.envText;
     }
@@ -298,13 +286,15 @@ export function buildMcpServerPatch(
     if (trimmedCommand !== (existing.command ?? "")) {
       body.command = trimmedCommand;
     }
-    if (draft.argsDirty) {
-      const nextArgs = parseMcpArgsText(draft.argsText);
-      if (existing.args === undefined) {
-        if (nextArgs.length > 0) {
-          body.args = nextArgs;
-        }
-      } else if (!sameStringList(nextArgs, existing.args)) {
+    if (existing.args === undefined) {
+      if (draft.argsMode === "clear") {
+        body.args = [];
+      } else if (draft.argsMode === "replace" && draft.args.length > 0) {
+        body.args = draft.args.map((row) => row.value);
+      }
+    } else {
+      const nextArgs = draft.args.map((row) => row.value);
+      if (!sameStringList(nextArgs, existing.args)) {
         body.args = nextArgs;
       }
     }

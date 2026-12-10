@@ -436,7 +436,10 @@ test("creates HTTP and stdio MCP servers, warns on non-loopback plain http://, a
   await setInputValue($<HTMLInputElement>("[data-mcp-id-input]"), "fs-tools");
   await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "FS Tools");
   await setInputValue($<HTMLInputElement>("[data-mcp-command-input]"), "npx");
-  await setInputValue($<HTMLTextAreaElement>("[data-mcp-args-input]"), "-y\n@example/fs-mcp");
+  await click($("[data-mcp-add-arg]"));
+  await setInputValue($<HTMLInputElement>('[data-mcp-arg-row="0"] input'), "-y");
+  await click($("[data-mcp-add-arg]"));
+  await setInputValue($<HTMLInputElement>('[data-mcp-arg-row="1"] input'), "@example/fs-mcp");
   await setInputValue($<HTMLTextAreaElement>("[data-mcp-env-input]"), "ROOT=/workspace");
 
   await click($("[data-mcp-submit]"));
@@ -560,17 +563,16 @@ test("replace mode with empty inputs and cloud-hidden args cleared back do not w
   const httpPut = sent.find((s) => s.method === "PUT" && s.path === "/api/mcp-servers/example-docs");
   assert.deepEqual(httpPut?.body, { name: "Docs Safe Rename" });
 
-  // stdio edit: click Replace variables with comment-only block + type then clear cloud-hidden args -> omit both
+  // stdio edit: click Replace variables with comment-only block + click Replace arguments with 0 rows -> omit both
   await click($('[data-mcp-edit="local-repo"]'));
   await until("stdio edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
   await click($("[data-mcp-replace-env]"));
   await setInputValue($<HTMLTextAreaElement>("[data-mcp-env-input]"), "# comment only\n   ");
-  await setInputValue($<HTMLTextAreaElement>("[data-mcp-args-input]"), "temp-arg");
-  await setInputValue($<HTMLTextAreaElement>("[data-mcp-args-input]"), "");
+  await click($("[data-mcp-replace-args]"));
   assert.equal(
     $<HTMLButtonElement>("[data-mcp-submit]")!.disabled,
     true,
-    "comment-only env and cleared cloud-hidden args must not enable saving destructive wipes",
+    "comment-only env and empty cloud-hidden args replacement must not enable saving destructive wipes",
   );
   await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Repo Safe Rename");
   await click($("[data-mcp-submit]"));
@@ -592,6 +594,55 @@ test("replace mode with empty inputs and cloud-hidden args cleared back do not w
     true,
     "whitespace-only header value must block submission",
   );
+});
+
+test("stdio per-row arguments preserve leading/trailing spaces and empty strings verbatim on create and edit", async () => {
+  const sent: Sent[] = [];
+  await mount(sent, { servers: [] });
+  await until("empty MCP panel", () => Boolean($("[data-mcp-empty]")));
+
+  // Create stdio server with leading/trailing spaces, an empty string arg, and a comma arg
+  await click($("[data-mcp-add]"));
+  await until("add modal", () => Boolean($('[data-mcp-modal="add"]')));
+  await click($('[data-mcp-transport-tab="stdio"]'));
+  await until("stdio command field", () => Boolean($("[data-mcp-command-input]")));
+
+  await setInputValue($<HTMLInputElement>("[data-mcp-id-input]"), "verbatim-args");
+  await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Verbatim Args");
+  await setInputValue($<HTMLInputElement>("[data-mcp-command-input]"), "my-mcp");
+  await click($("[data-mcp-add-arg]"));
+  await setInputValue($<HTMLInputElement>('[data-mcp-arg-row="0"] input'), " foo ");
+  await click($("[data-mcp-add-arg]")); // leave row 1 as empty string ""
+  await click($("[data-mcp-add-arg]"));
+  await setInputValue($<HTMLInputElement>('[data-mcp-arg-row="2"] input'), "--include=a,b");
+
+  await click($("[data-mcp-submit]"));
+  await until("verbatim server created", () => Boolean($('[data-mcp-server="verbatim-args"]')));
+
+  const createPut = sent.find((s) => s.method === "PUT" && s.path === "/api/mcp-servers/verbatim-args");
+  assert.deepEqual(createPut?.body, {
+    transport: "stdio",
+    enabled: true,
+    name: "Verbatim Args",
+    agents: [],
+    command: "my-mcp",
+    args: [" foo ", "", "--include=a,b"],
+  });
+
+  // Reopen edit -> exact rows shown verbatim, submit disabled when untouched, rename omits args
+  await click($('[data-mcp-edit="verbatim-args"]'));
+  await until("edit modal reopened", () => Boolean($('[data-mcp-modal="edit"]')));
+  assert.equal($<HTMLInputElement>('[data-mcp-arg-row="0"] input')!.value, " foo ");
+  assert.equal($<HTMLInputElement>('[data-mcp-arg-row="1"] input')!.value, "");
+  assert.equal($<HTMLInputElement>('[data-mcp-arg-row="2"] input')!.value, "--include=a,b");
+  assert.equal($<HTMLButtonElement>("[data-mcp-submit]")!.disabled, true);
+
+  await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Verbatim Renamed");
+  await click($("[data-mcp-submit]"));
+  await until("edit modal closed", () => !$('[data-mcp-modal="edit"]'));
+
+  const editPuts = sent.filter((s) => s.method === "PUT" && s.path === "/api/mcp-servers/verbatim-args");
+  assert.deepEqual(editPuts[1]?.body, { name: "Verbatim Renamed" });
 });
 
 test("gracefully degrades on 404 (older server) and 403 (forbidden) without crashing", async () => {

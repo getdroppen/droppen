@@ -1,27 +1,20 @@
 /*
- * Transport-specific form sections for the MCP server modal:
- * - `McpHttpFields`: endpoint URL with non-loopback plain-http warning, and
- *   masked dynamic HTTP header rows honoring strict edit patch semantics.
- * - `McpStdioFields`: command, multi-line/comma arguments (with cloud-hidden
- *   `argsCount` awareness), and masked multi-line `KEY=VALUE` env block.
+ * HTTP transport form section for the MCP server modal (and barrel re-export
+ * of `McpStdioFields` / `makeArgRow`): endpoint URL with non-loopback
+ * plain-http warning, and masked dynamic HTTP header rows honoring strict edit
+ * patch semantics.
  */
-import { EyeIcon, EyeSlashIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
-import { useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { PlusIcon, TrashIcon } from "@phosphor-icons/react";
+import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
-import {
-  parseMcpArgsText,
-  type HeaderDraftRow,
-  type McpFormDraft,
-  type McpServerInfo,
-  type UrlValidationError,
-} from "./mcp-model";
+import type { HeaderDraftRow, McpFormDraft, McpServerInfo, UrlValidationError } from "./mcp-model";
+import { ClearedBanner, makeArgRow, McpStdioFields, ReplacingBanner } from "./mcp-stdio-fields";
 
-const MASKED_TEXTAREA_STYLE = { WebkitTextSecurity: "disc" } as CSSProperties;
+export { makeArgRow, McpStdioFields };
 
 let nextHeaderRowId = 1;
 export function makeHeaderRow(name = "", value = ""): HeaderDraftRow {
@@ -149,35 +142,23 @@ export function McpHttpFields({
         )}
 
         {isEdit && draft.headersMode === "clear" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border border-border p-2.5">
-            <SettingsNote as="span" tone="warn" mono={false} className="text-xs">
-              {t("All saved headers will be cleared when you save.")}
-            </SettingsNote>
-            <Button
-              size="sm"
-              onClick={() => setDraft((prev) => ({ ...prev, headersMode: "keep", headers: [] }))}
-            >
-              {t("keep saved headers")}
-            </Button>
-          </div>
+          <ClearedBanner
+            message={t("All saved headers will be cleared when you save.")}
+            keepLabel={t("keep saved headers")}
+            onKeep={() => setDraft((prev) => ({ ...prev, headersMode: "keep", headers: [] }))}
+          />
         )}
 
         {(!isEdit || draft.headersMode === "replace") && (
           <div className="flex flex-col gap-1.5">
             {isEdit && existing.headerNames.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <SettingsHint>
-                  {t("Replaces all saved headers ({{names}}). Leave empty to keep them; use Clear to remove.", {
-                    names: existing.headerNames.join(", "),
-                  })}
-                </SettingsHint>
-                <Button
-                  size="sm"
-                  onClick={() => setDraft((prev) => ({ ...prev, headersMode: "keep", headers: [] }))}
-                >
-                  {t("keep saved headers")}
-                </Button>
-              </div>
+              <ReplacingBanner
+                message={t("Replaces all saved headers ({{names}}). Leave empty to keep them; use Clear to remove.", {
+                  names: existing.headerNames.join(", "),
+                })}
+                keepLabel={t("keep saved headers")}
+                onKeep={() => setDraft((prev) => ({ ...prev, headersMode: "keep", headers: [] }))}
+              />
             )}
             {draft.headers.map((row, idx) => (
               <div key={row.id} data-mcp-header-row={idx} className="flex items-center gap-1.5">
@@ -230,157 +211,6 @@ export function McpHttpFields({
                 {t("each header row needs both a name and a value")}
               </SettingsNote>
             )}
-          </div>
-        )}
-      </div>
-    </>
-  );
-}
-
-export function McpStdioFields({
-  draft,
-  setDraft,
-  existing,
-}: {
-  draft: McpFormDraft;
-  setDraft: Dispatch<SetStateAction<McpFormDraft>>;
-  existing: McpServerInfo | null;
-}) {
-  const { t } = useTranslation();
-  const [envVisible, setEnvVisible] = useState(false);
-  const isEdit = existing !== null;
-  const cloudHiddenArgs =
-    isEdit && existing.transport === "stdio" && existing.args === undefined && (existing.argsCount ?? 0) > 0;
-  const cloudArgsKept = cloudHiddenArgs && parseMcpArgsText(draft.argsText).length === 0;
-
-  return (
-    <>
-      <SettingField label={t("command")}>
-        <Input
-          data-mcp-command-input=""
-          value={draft.command}
-          onChange={(e) => setDraft((prev) => ({ ...prev, command: e.target.value }))}
-          placeholder="npx"
-          autoComplete="off"
-          spellCheck={false}
-          className="font-mono"
-        />
-      </SettingField>
-
-      <SettingField
-        label={t("arguments")}
-        hint={
-          cloudArgsKept
-            ? t("· {{n}} saved (hidden on cloud device; enter a new list to replace)", { n: existing.argsCount })
-            : t("· one argument per line")
-        }
-      >
-        <Textarea
-          data-mcp-args-input=""
-          rows={3}
-          value={draft.argsText}
-          onChange={(e) => setDraft((prev) => ({ ...prev, argsText: e.target.value, argsDirty: true }))}
-          placeholder={cloudArgsKept ? "••••••••" : "-y\n@modelcontextprotocol/server-filesystem"}
-          autoComplete="off"
-          spellCheck={false}
-          className="py-1.5 font-mono"
-        />
-      </SettingField>
-
-      <div className="flex flex-col gap-1.5" data-mcp-env-field="">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted">{t("environment (one KEY=VALUE per line)")}</span>
-          {(!isEdit || draft.envMode === "replace") && (
-            <button
-              type="button"
-              onClick={() => setEnvVisible((v) => !v)}
-              className="inline-flex items-center gap-1 font-mono text-2xs text-muted hover:text-fg"
-            >
-              {envVisible ? <EyeSlashIcon className="size-3" /> : <EyeIcon className="size-3" />}
-              {envVisible ? t("hide values") : t("show values")}
-            </button>
-          )}
-        </div>
-
-        {isEdit && draft.envMode === "keep" && (
-          <div className="flex flex-col gap-2 border border-border p-2.5">
-            {existing.envNames.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-2xs text-faint">{t("saved:")}</span>
-                {existing.envNames.map((name) => (
-                  <Badge key={name}>{name}</Badge>
-                ))}
-              </div>
-            ) : (
-              <span className="text-2xs text-faint">{t("no saved environment variables")}</span>
-            )}
-            <SettingsHint>
-              {t("Leave unchanged to keep saved variables. Entering a new block replaces all saved variables.")}
-            </SettingsHint>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                size="sm"
-                data-mcp-replace-env=""
-                onClick={() => setDraft((prev) => ({ ...prev, envMode: "replace" }))}
-              >
-                {existing.envNames.length > 0 ? t("replace variables") : t("set variables")}
-              </Button>
-              {existing.envNames.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  data-mcp-clear-env=""
-                  onClick={() => setDraft((prev) => ({ ...prev, envMode: "clear", envText: "" }))}
-                >
-                  {t("clear variables")}
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {isEdit && draft.envMode === "clear" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border border-border p-2.5">
-            <SettingsNote as="span" tone="warn" mono={false} className="text-xs">
-              {t("All saved environment variables will be cleared when you save.")}
-            </SettingsNote>
-            <Button
-              size="sm"
-              onClick={() => setDraft((prev) => ({ ...prev, envMode: "keep", envText: "" }))}
-            >
-              {t("keep saved variables")}
-            </Button>
-          </div>
-        )}
-
-        {(!isEdit || draft.envMode === "replace") && (
-          <div className="flex flex-col gap-1.5">
-            {isEdit && existing.envNames.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <SettingsHint>
-                  {t("Replaces all saved variables ({{names}}). Leave empty to keep them; use Clear to remove.", {
-                    names: existing.envNames.join(", "),
-                  })}
-                </SettingsHint>
-                <Button
-                  size="sm"
-                  onClick={() => setDraft((prev) => ({ ...prev, envMode: "keep", envText: "" }))}
-                >
-                  {t("keep saved variables")}
-                </Button>
-              </div>
-            )}
-            <Textarea
-              data-mcp-env-input=""
-              rows={3}
-              value={draft.envText}
-              onChange={(e) => setDraft((prev) => ({ ...prev, envText: e.target.value, envMode: "replace" }))}
-              placeholder="API_KEY=…"
-              autoComplete="off"
-              spellCheck={false}
-              style={envVisible ? undefined : MASKED_TEXTAREA_STYLE}
-              className="py-1.5 font-mono"
-            />
           </div>
         )}
       </div>
