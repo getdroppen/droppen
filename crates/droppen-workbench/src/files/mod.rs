@@ -18,10 +18,10 @@
 //! server, which this crate cannot link to.
 
 pub mod media;
+mod uploads;
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use gotcha::axum::body::Body;
 use gotcha::axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
@@ -55,13 +55,6 @@ const ATTACHMENT_LIMIT: u64 = 100 * 1024 * 1024;
 /// past even the raised cap fails while the multipart body is being read, which
 /// the handler reports as its fallback text (a `400`), not a bare `413`.
 const MULTIPART_OVERHEAD: u64 = 64 * 1024;
-/// How long an uploaded-but-never-sent staging attachment survives before
-/// [`FileRoots::sweep_uploads`] reclaims it. Sent attachments are marked with
-/// [`SENT_UPLOAD_MARKER`] and stay with their sessions until session purge.
-const UNSENT_UPLOAD_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Marker file placed inside `<uploads>/<id>/` once an upload is referenced by
-/// an accepted session start, chat start, or message send.
-const SENT_UPLOAD_MARKER: &str = ".sent";
 /// How much of a download is read per stream poll.
 const DOWNLOAD_CHUNK: usize = 64 * 1024;
 
@@ -605,84 +598,6 @@ impl FileRoots {
             name,
         })
     }
-    /// Mark uploaded attachment directories as referenced by a sent message so
-    /// [`FileRoots::sweep_uploads`] preserves them with their session.
-    ///
-    /// The marker only matters in a directory [`FileRoots::save_attachment`]
-    /// created: the sweep leaves every other entry of the uploads directory
-    /// alone, marked or not. Paths outside the uploads root are ignored; marker
-    /// write failures are best-effort because the message itself has already
-    /// been accepted.
-    pub async fn mark_uploads_sent(&self, paths: &[String]) {
-        let uploads_root = self.0.uploads_dir();
-        let canonical_root = std::fs::canonicalize(&uploads_root).unwrap_or(uploads_root);
-        for raw in paths {
-            let path = Path::new(raw);
-            let Ok(resolved) = self.assert_under_uploads(path) else {
-                continue;
-            };
-            // Each upload sits in `<uploads>/<uuid>/<filename>`; only mark the
-            // direct `<uuid>` directory under `uploads_dir()`.
-            let Some(dir) = resolved.parent() else { continue };
-            if dir.parent() != Some(canonical_root.as_path()) {
-                continue;
-            }
-            let marker = dir.join(SENT_UPLOAD_MARKER);
-            let _ = tokio::fs::write(&marker, b"").await;
-        }
-    }
-    /// Delete the unreferenced staging directories [`FileRoots::save_attachment`]
-    /// created that have not been touched for [`UNSENT_UPLOAD_TTL`] (24 hours).
-    ///
-    /// Attachments uploaded before a message is sent and never attached to an
-    /// accepted message leave their staging directories behind; sent uploads
-    /// carry [`SENT_UPLOAD_MARKER`] and are kept intact with their sessions.
-    ///
-    /// Nothing else in the uploads directory is touched, whatever its age. The
-    /// CLIs are pointed at it with `--add-dir`, so users and agents keep their
-    /// own entries there, and a directory whose files are edited in place keeps
-    /// an old modification time. Only a real directory (a symlink is never
-    /// followed) named as `save_attachment` names one is a staging directory.
-    /// Failures are ignored throughout — a sweep that cannot run is not a reason
-    /// to refuse to serve, and the next tick will try again.
-    pub async fn sweep_uploads(&self) {
-        let Ok(mut reader) = tokio::fs::read_dir(self.0.uploads_dir()).await else {
-            // No uploads directory yet: nothing to sweep.
-            return;
-        };
-
-        let now = SystemTime::now();
-        while let Ok(Some(entry)) = reader.next_entry().await {
-            if !entry.file_name().to_str().is_some_and(is_upload_dir_name) {
-                continue;
-            }
-            let target = entry.path();
-            // An unreadable entry is skipped, not a reason to abandon the sweep.
-            let Ok(metadata) = tokio::fs::symlink_metadata(&target).await else { continue };
-            if !metadata.file_type().is_dir() {
-                continue;
-            }
-            // Sent attachments stay with their sessions until session purge.
-            // Any entry of the marker's name counts, a symlink unfollowed, and
-            // so does a lookup that fails: only a marker known to be absent
-            // lets the directory go.
-            match tokio::fs::symlink_metadata(target.join(SENT_UPLOAD_MARKER)).await {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                _ => continue,
-            }
-            let Ok(modified) = metadata.modified() else { continue };
-            if now.duration_since(modified).unwrap_or_default() > UNSENT_UPLOAD_TTL {
-                let _ = tokio::fs::remove_dir_all(&target).await;
-            }
-        }
-    }
-}
-
-/// Whether `name` is one [`FileRoots::save_attachment`] gives an upload's
-/// directory: a UUID spelled as `Uuid::to_string` spells it, lower-case and
-/// hyphenated. Another spelling of a UUID is someone else's name.
-fn is_upload_dir_name(name: &str) -> bool {
-    uuid::Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name)
 }
 
 /// How a path the fence let through got through ([`FileRoots::fence`]).
