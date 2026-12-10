@@ -139,15 +139,9 @@ async fn http_401_classifies_as_auth_error_and_redacts_reflected_secret() {
     let app = Router::new().route(
         "/mcp",
         post(|headers: HeaderMap| async move {
-            let echoed = headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
+            let echoed = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
             let bare = echoed.strip_prefix("Bearer ").unwrap_or(echoed);
-            (
-                StatusCode::UNAUTHORIZED,
-                format!("invalid token: {bare} (header={echoed})"),
-            )
+            (StatusCode::UNAUTHORIZED, format!("invalid token: {bare} (header={echoed})"))
         }),
     );
 
@@ -225,11 +219,7 @@ done
 
     // A failing stdio server echoing its env secret to stderr has that secret scrubbed.
     let fail_script = dir.path().join("fake-mcp-fail.sh");
-    std::fs::write(
-        &fail_script,
-        "#!/bin/sh\necho \"auth failed for $EXAMPLE_TOKEN\" >&2\nexit 1\n",
-    )
-    .expect("write fail script");
+    std::fs::write(&fail_script, "#!/bin/sh\necho \"auth failed for $EXAMPLE_TOKEN\" >&2\nexit 1\n").expect("write fail script");
     let fail_server = McpServer {
         args: vec![fail_script.to_string_lossy().into_owned()],
         ..ok_server
@@ -263,10 +253,7 @@ async fn http_check_redacts_boundary_spanning_and_encoded_secrets_and_rejects_re
                         // before the 512-byte snippet bound and the rest after it;
                         // `spaced_secret` (consecutive spaces) opens the body.
                         let pad = "A".repeat(467);
-                        (
-                            StatusCode::UNAUTHORIZED,
-                            format!("{spaced_secret} {pad} token={secret} trailing"),
-                        )
+                        (StatusCode::UNAUTHORIZED, format!("{spaced_secret} {pad} token={secret} trailing"))
                     }
                 }
             }),
@@ -323,10 +310,7 @@ async fn http_check_redacts_boundary_spanning_and_encoded_secrets_and_rejects_re
     // 2. M2: unreachable URL with a percent-encoded query secret. The
     //    redactor knows only the decoded form, as before the fix: the
     //    error must not carry the URL at all.
-    let dead_server = http_server(
-        format!("http://127.0.0.1:1/mcp?api_key={encoded_query}"),
-        vec![],
-    );
+    let dead_server = http_server(format!("http://127.0.0.1:1/mcp?api_key={encoded_query}"), vec![]);
     let decoded_only = redactor(&["example/qry/ffffffff"]);
     let res = check_server(&client, &dead_server, &std::env::temp_dir(), move |t| decoded_only(t)).await;
     assert_eq!(res.state, McpServerCheckState::Unreachable);
@@ -386,7 +370,11 @@ async fn http_sse_stream_is_cut_at_1_mib_without_waiting_for_the_timeout() {
     let res = check_server(&client, &server, &std::env::temp_dir(), |t| t.to_string()).await;
     upstream.abort();
     assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
-    assert!(started.elapsed() < Duration::from_secs(10), "cut by size, not by the timeout: {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "cut by size, not by the timeout: {:?}",
+        started.elapsed()
+    );
 }
 
 /// Redact closure over `secrets` plus the `sk-…` pattern layer, as the
@@ -398,7 +386,10 @@ fn redactor(secrets: &[&str]) -> Arc<dyn Fn(&str) -> String + Send + Sync> {
 
 /// Whether `text` shows any `window`-byte piece of `secret`.
 fn shows_piece_of(text: &str, secret: &str, window: usize) -> bool {
-    secret.as_bytes().windows(window).any(|piece| text.contains(std::str::from_utf8(piece).expect("ascii")))
+    secret
+        .as_bytes()
+        .windows(window)
+        .any(|piece| text.contains(std::str::from_utf8(piece).expect("ascii")))
 }
 
 #[test]
@@ -567,7 +558,11 @@ async fn stdio_check_bounds_a_stdout_line_without_waiting_for_the_timeout() {
     let started = std::time::Instant::now();
     let res = check_server(&local_client(), &server, &std::env::temp_dir(), |t| t.to_string()).await;
     assert_eq!(res.state, McpServerCheckState::ProtocolError, "{res:?}");
-    assert!(started.elapsed() < Duration::from_secs(10), "cut by size, not by the timeout: {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "cut by size, not by the timeout: {:?}",
+        started.elapsed()
+    );
 }
 
 /// M4: a wrapper starts a background grandchild and hangs; once the check
@@ -734,10 +729,15 @@ async fn a_check_of_a_server_on_this_computer_takes_no_proxy() {
     use crate::mcp::behind_a_proxy;
     if let Some(seen) = behind_a_proxy::rerun("mcp::check::tests::a_check_of_a_server_on_this_computer_takes_no_proxy") {
         assert!(
-            seen.iter().all(|request| ["127.0.0.1", "localhost", "0.0.0.0", "cccccccc"].iter().all(|here| !request.contains(here))),
+            seen.iter().all(|request| ["127.0.0.1", "localhost", "0.0.0.0", "cccccccc"]
+                .iter()
+                .all(|here| !request.contains(here))),
             "nothing for this computer reached the proxy: {seen:?}"
         );
-        assert!(seen.iter().any(|request| request.contains("example.test")), "a server away from it went through it: {seen:?}");
+        assert!(
+            seen.iter().any(|request| request.contains("example.test")),
+            "a server away from it went through it: {seen:?}"
+        );
         return;
     }
     let url = behind_a_proxy::example_server().await;

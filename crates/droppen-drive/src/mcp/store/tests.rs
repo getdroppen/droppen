@@ -47,10 +47,7 @@ fn http_and_stdio_servers_round_trip_without_echoing_secrets() {
                 timeout_secs: Some(Some(45)),
                 ..http_create(
                     "https://mcp.example.test/v1/mcp",
-                    vec![
-                        ("Authorization", "Bearer example-mcp-aaaaaaaa"),
-                        ("X-Api-Key", "example-key-bbbbbbbb"),
-                    ],
+                    vec![("Authorization", "Bearer example-mcp-aaaaaaaa"), ("X-Api-Key", "example-key-bbbbbbbb")],
                 )
             },
         )
@@ -181,17 +178,30 @@ fn patch_semantics_preserve_omitted_fields_and_clear_explicit_empty_fields() {
 fn a_server_created_again_under_its_id_gets_a_new_generation() {
     let home = tempfile::tempdir().expect("tempdir");
     let store = store_at(home.path(), "default");
-    let (first, _) = store.upsert("example-memory", &http_create("https://mcp.example.test/mcp", vec![])).expect("create");
+    let (first, _) = store
+        .upsert("example-memory", &http_create("https://mcp.example.test/mcp", vec![]))
+        .expect("create");
     assert!(!first.generation.is_empty());
     let (patched, _) = store
-        .upsert("example-memory", &McpServerUpdate { enabled: Some(false).into(), ..Default::default() })
+        .upsert(
+            "example-memory",
+            &McpServerUpdate {
+                enabled: Some(false).into(),
+                ..Default::default()
+            },
+        )
         .expect("patch");
     assert_eq!(patched.generation, first.generation, "an update keeps the generation");
     store.remove("example-memory").expect("remove");
-    let (again, created) = store.upsert("example-memory", &http_create("https://mcp.example.test/mcp", vec![])).expect("recreate");
+    let (again, created) = store
+        .upsert("example-memory", &http_create("https://mcp.example.test/mcp", vec![]))
+        .expect("recreate");
     assert!(created);
     assert_ne!(again.generation, first.generation, "a new row, a new generation");
-    assert!(!serde_json::to_string(&again.info()).expect("encode").contains(&again.generation), "not part of the API");
+    assert!(
+        !serde_json::to_string(&again.info()).expect("encode").contains(&again.generation),
+        "not part of the API"
+    );
 }
 
 #[test]
@@ -232,32 +242,43 @@ fn invalid_inputs_and_reserved_names_are_rejected_without_quoting_secrets() {
 
     // URL rules: bad scheme, embedded userinfo, control chars.
     assert!(store.upsert("u1", &http_create("file:///etc/passwd", vec![])).is_err());
-    assert!(store.upsert("u2", &http_create("https://user:pass@mcp.example.test/mcp", vec![])).is_err());
+    assert!(store
+        .upsert("u2", &http_create("https://user:pass@mcp.example.test/mcp", vec![]))
+        .is_err());
     assert!(store.upsert("u3", &http_create("https://mcp.example.test/a\nb", vec![])).is_err());
 
     // Header rules: CRLF, controlled header, duplicate case-insensitively.
     let secret = "example-hdr-eeeeeeee";
     let crlf_err = store
-        .upsert("h1", &http_create("https://mcp.example.test/mcp", vec![("X-Custom", &format!("{secret}\r\nX-Evil: 1"))]))
+        .upsert(
+            "h1",
+            &http_create("https://mcp.example.test/mcp", vec![("X-Custom", &format!("{secret}\r\nX-Evil: 1"))]),
+        )
         .expect_err("crlf rejected")
         .to_string();
     assert!(!crlf_err.contains(secret), "error must not quote secret value: {crlf_err}");
-    assert!(store.upsert("h2", &http_create("https://mcp.example.test/mcp", vec![("Host", "evil.test")])).is_err());
-    assert!(store.upsert("h3", &http_create("https://mcp.example.test/mcp", vec![("Content-Type", "text/plain")])).is_err());
-    assert!(
-        store
-            .upsert(
-                "h4",
-                &http_create("https://mcp.example.test/mcp", vec![("X-Key", "one"), ("x-key", "two")])
-            )
-            .is_err()
-    );
+    assert!(store
+        .upsert("h2", &http_create("https://mcp.example.test/mcp", vec![("Host", "evil.test")]))
+        .is_err());
+    assert!(store
+        .upsert("h3", &http_create("https://mcp.example.test/mcp", vec![("Content-Type", "text/plain")]))
+        .is_err());
+    assert!(store
+        .upsert(
+            "h4",
+            &http_create("https://mcp.example.test/mcp", vec![("X-Key", "one"), ("x-key", "two")])
+        )
+        .is_err());
 
     // Stdio rules: relative path, denied env keys, Droppen internal env keys.
     assert!(store.upsert("s1", &stdio_create("./relative-bin", &[], None)).is_err());
     assert!(store.upsert("s2", &stdio_create("example-bin", &[], Some("PATH=/tmp"))).is_err());
-    assert!(store.upsert("s3", &stdio_create("example-bin", &[], Some("LD_PRELOAD=/tmp/x.so"))).is_err());
-    assert!(store.upsert("s4", &stdio_create("example-bin", &[], Some("DROPPEN_AGENTS_TOKEN=rha1.x"))).is_err());
+    assert!(store
+        .upsert("s3", &stdio_create("example-bin", &[], Some("LD_PRELOAD=/tmp/x.so")))
+        .is_err());
+    assert!(store
+        .upsert("s4", &stdio_create("example-bin", &[], Some("DROPPEN_AGENTS_TOKEN=rha1.x")))
+        .is_err());
 
     // Cross-transport field mismatch.
     let mixed = McpServerUpdate {
@@ -269,28 +290,24 @@ fn invalid_inputs_and_reserved_names_are_rejected_without_quoting_secrets() {
     assert!(store.upsert("m1", &mixed).is_err());
 
     // Timeout bounds.
-    assert!(
-        store
-            .upsert(
-                "t1",
-                &McpServerUpdate {
-                    timeout_secs: Some(Some(0)),
-                    ..http_create("https://mcp.example.test/mcp", vec![])
-                }
-            )
-            .is_err()
-    );
-    assert!(
-        store
-            .upsert(
-                "t2",
-                &McpServerUpdate {
-                    timeout_secs: Some(Some(301)),
-                    ..http_create("https://mcp.example.test/mcp", vec![])
-                }
-            )
-            .is_err()
-    );
+    assert!(store
+        .upsert(
+            "t1",
+            &McpServerUpdate {
+                timeout_secs: Some(Some(0)),
+                ..http_create("https://mcp.example.test/mcp", vec![])
+            }
+        )
+        .is_err());
+    assert!(store
+        .upsert(
+            "t2",
+            &McpServerUpdate {
+                timeout_secs: Some(Some(301)),
+                ..http_create("https://mcp.example.test/mcp", vec![])
+            }
+        )
+        .is_err());
 
     assert!(store.list().is_empty(), "rejected writes persist nothing");
 }
@@ -314,7 +331,11 @@ fn a_masked_query_value_saved_back_keeps_the_saved_value() {
         ..Default::default()
     };
     store.upsert("example-http", &update(&shown)).expect("save the shown URL");
-    assert_eq!(store.get("example-http").expect("server").url, original, "every saved value kept, in order");
+    assert_eq!(
+        store.get("example-http").expect("server").url,
+        original,
+        "every saved value kept, in order"
+    );
 
     // Encoded masks count too, and a value typed in replaces its mask.
     store
@@ -333,7 +354,10 @@ fn a_masked_query_value_saved_back_keeps_the_saved_value() {
     store
         .upsert(
             "example-dup",
-            &http_create("https://mcp.example.test/mcp?k=example-k-aaaaaaaa&k=example-k-bbbbbbbb&example-bare-cccccccc&example-bare-dddddddd", vec![]),
+            &http_create(
+                "https://mcp.example.test/mcp?k=example-k-aaaaaaaa&k=example-k-bbbbbbbb&example-bare-cccccccc&example-bare-dddddddd",
+                vec![],
+            ),
         )
         .expect("create dup");
     store
@@ -355,9 +379,16 @@ fn a_masked_query_value_saved_back_keeps_the_saved_value() {
         "https://mcp.example.test/mcp?[redacted]&[redacted]",
     ] {
         let error = store.upsert("example-http", &update(url)).expect_err(url);
-        assert!(matches!(&error, StoreError::Invalid(message) if message.contains("[redacted]")), "{url}: {error:?}");
+        assert!(
+            matches!(&error, StoreError::Invalid(message) if message.contains("[redacted]")),
+            "{url}: {error:?}"
+        );
     }
-    assert_eq!(store.get("example-http").expect("server").url.matches("example-q-").count(), 2, "unchanged");
+    assert_eq!(
+        store.get("example-http").expect("server").url.matches("example-q-").count(),
+        2,
+        "unchanged"
+    );
 
     // A new server has nothing saved for a mask to stand for.
     let error = store
@@ -379,10 +410,7 @@ fn sanitize_url_masks_query_values_and_extracts_both_raw_and_decoded_secrets() {
         mask_url_query("https://mcp.example.test/mcp?baresecrettoken"),
         "https://mcp.example.test/mcp?[redacted]"
     );
-    assert_eq!(
-        mask_url_query("https://mcp.example.test/mcp"),
-        "https://mcp.example.test/mcp"
-    );
+    assert_eq!(mask_url_query("https://mcp.example.test/mcp"), "https://mcp.example.test/mcp");
     let secrets = url_query_secrets(url);
     assert!(secrets.contains(&"example%2Fqry%2Fffffffff".to_string()), "{secrets:?}");
     assert!(secrets.contains(&"example/qry/ffffffff".to_string()), "{secrets:?}");
@@ -492,7 +520,10 @@ fn unparseable_row_still_contributes_its_credentials_to_redaction() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = store_at(dir.path(), "default");
     store
-        .upsert("example-ok", &http_create("https://mcp.example.test/mcp", vec![("X-Api-Key", "example-ok-aaaaaaaa")]))
+        .upsert(
+            "example-ok",
+            &http_create("https://mcp.example.test/mcp", vec![("X-Api-Key", "example-ok-aaaaaaaa")]),
+        )
         .expect("parseable row");
     droppen_instance::db::at(&store.0)
         .put_mcp_server_row(
@@ -535,8 +566,7 @@ fn only_db_layer_queries_mcp_servers_table_directly() {
             }
         }
     }
-    let root = std::fs::canonicalize(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .expect("repository root");
+    let root = std::fs::canonicalize(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("repository root");
     let mut files = Vec::new();
     walk(&root.join("crates"), &mut files);
     let sql_pattern = ["FROM mcp_servers", "INTO mcp_servers", "TABLE IF NOT EXISTS mcp_servers"];

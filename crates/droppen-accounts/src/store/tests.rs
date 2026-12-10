@@ -31,7 +31,10 @@ async fn a_login_filed_under_the_other_cli_cannot_launch_an_account() {
     };
     let store = AccountsStore::new(paths, swapped);
     // A block both CLIs could be started with, so storing it succeeds.
-    let account = store.create("Swapped", AccountProvider::Claude, env("OPENAI_API_KEY=k")).await.expect("stored");
+    let account = store
+        .create("Swapped", AccountProvider::Claude, env("OPENAI_API_KEY=k"))
+        .await
+        .expect("stored");
     let error = store.account_env(&account.id).await.expect_err("refused");
     assert!(
         matches!(
@@ -68,7 +71,10 @@ async fn the_local_login_chosen_as_the_default_is_a_choice_not_a_blank() {
     assert_eq!(store.default_account_id(AccountProvider::Claude).await, None);
 
     store.clear_default(AccountProvider::Claude).await.expect("automatic");
-    assert!(!store.local_is_default(AccountProvider::Claude), "cleared: no choice at all, as on a fresh install");
+    assert!(
+        !store.local_is_default(AccountProvider::Claude),
+        "cleared: no choice at all, as on a fresh install"
+    );
     assert!(!store.account_list().await.local.claude.is_default);
     assert!(store.set_default(None, AccountProvider::Claude).await.expect("local again"));
     assert!(store.local_is_default(AccountProvider::Claude));
@@ -88,8 +94,8 @@ async fn the_local_login_chosen_as_the_default_is_a_choice_not_a_blank() {
 #[tokio::test]
 async fn an_account_carries_its_active_rests_and_reauthorizing_ends_the_auth_one() {
     use super::super::limits::Verdict;
-    use droppen_sessions::account::LimitClass;
     use super::super::rest::{now_ms, Observation};
+    use droppen_sessions::account::LimitClass;
 
     let (_dir, store) = store();
     let account = store
@@ -873,7 +879,10 @@ async fn re_authorizing_swaps_the_credential_and_keeps_the_id() {
 #[tokio::test]
 async fn an_auto_compact_window_is_set_left_alone_or_cleared() {
     let (_dir, store) = store();
-    let account = store.create("Work", AccountProvider::Claude, oauth("sk-ant-token-one")).await.expect("create");
+    let account = store
+        .create("Work", AccountProvider::Claude, oauth("sk-ant-token-one"))
+        .await
+        .expect("create");
     assert_eq!(account.auto_compact_window.0, None, "a new account leaves the CLI to its default");
     let window = |patch: AccountPatch| {
         let store = &store;
@@ -895,7 +904,11 @@ async fn an_auto_compact_window_is_set_left_alone_or_cleared() {
     };
     assert_eq!(window(rename).await, Some(500_000), "a patch that does not name it leaves it alone");
     let reopened = AccountsStore::new(store.paths.clone(), Logins::stand_ins());
-    assert_eq!(reopened.get(&account.id).await.expect("found").auto_compact_window.0, Some(500_000), "and it is on disk");
+    assert_eq!(
+        reopened.get(&account.id).await.expect("found").auto_compact_window.0,
+        Some(500_000),
+        "and it is on disk"
+    );
 
     let clear = AccountPatch {
         auto_compact_window: Some(None),
@@ -904,7 +917,10 @@ async fn an_auto_compact_window_is_set_left_alone_or_cleared() {
     assert_eq!(window(clear).await, None);
     let wire = serde_json::to_value(&store.list().await[0]).expect("json");
     assert!(wire.get("autoCompactWindow").is_none(), "no window, no key: {wire}");
-    assert!(!payloads(&store)[0].contains("autoCompactWindow"), "the row is the shape it had before it had one");
+    assert!(
+        !payloads(&store)[0].contains("autoCompactWindow"),
+        "the row is the shape it had before it had one"
+    );
 }
 
 /// The window is the range the CLI itself takes, ends included, and only a
@@ -912,7 +928,10 @@ async fn an_auto_compact_window_is_set_left_alone_or_cleared() {
 #[tokio::test]
 async fn an_auto_compact_window_out_of_range_or_on_a_codex_account_is_refused() {
     let (_dir, store) = store();
-    let claude = store.create("Work", AccountProvider::Claude, oauth("sk-ant-token-one")).await.expect("create");
+    let claude = store
+        .create("Work", AccountProvider::Claude, oauth("sk-ant-token-one"))
+        .await
+        .expect("create");
     let codex = store
         .create("Codex", AccountProvider::Codex, env("OPENAI_API_KEY=not-a-real-openai-key"))
         .await
@@ -928,13 +947,23 @@ async fn an_auto_compact_window_out_of_range_or_on_a_codex_account_is_refused() 
     }
     for outside in [0, 99_999, 1_000_001, 2_000_000] {
         let refused = store.update(&claude.id, patch(Some(outside))).await;
-        assert!(matches!(refused, Err(AccountError::Invalid(ref why)) if why.contains("between 100000 and 1000000")), "{outside}: {refused:?}");
+        assert!(
+            matches!(refused, Err(AccountError::Invalid(ref why)) if why.contains("between 100000 and 1000000")),
+            "{outside}: {refused:?}"
+        );
     }
-    assert_eq!(store.get(&claude.id).await.expect("found").auto_compact_window.0, Some(1_000_000), "the last good value stands");
+    assert_eq!(
+        store.get(&claude.id).await.expect("found").auto_compact_window.0,
+        Some(1_000_000),
+        "the last good value stands"
+    );
 
     for window in [Some(500_000), None] {
         let refused = store.update(&codex.id, patch(window)).await;
-        assert!(matches!(refused, Err(AccountError::Invalid(ref why)) if why.contains("only a claude account")), "{window:?}: {refused:?}");
+        assert!(
+            matches!(refused, Err(AccountError::Invalid(ref why)) if why.contains("only a claude account")),
+            "{window:?}: {refused:?}"
+        );
     }
     assert_eq!(store.get(&codex.id).await.expect("found").auto_compact_window.0, None);
 }
@@ -962,8 +991,15 @@ async fn the_window_reaches_the_launch_unless_the_block_says_otherwise() {
     };
     let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
 
-    let token = store.create("Work", AccountProvider::Claude, oauth("sk-ant-token-one")).await.expect("create");
-    assert_eq!(launched(token.id.clone()).await, vec![pair(CLAUDE_OAUTH_ENV, "sk-ant-token-one")], "no window, no variable");
+    let token = store
+        .create("Work", AccountProvider::Claude, oauth("sk-ant-token-one"))
+        .await
+        .expect("create");
+    assert_eq!(
+        launched(token.id.clone()).await,
+        vec![pair(CLAUDE_OAUTH_ENV, "sk-ant-token-one")],
+        "no window, no variable"
+    );
     assert_eq!(store.auto_compact_window(&token.id).await, None);
     set(token.id.clone(), 500_000).await;
     assert_eq!(
@@ -986,18 +1022,36 @@ async fn the_window_reaches_the_launch_unless_the_block_says_otherwise() {
         "the block's own value, once"
     );
     assert_eq!(store.auto_compact_window(&own.id).await, None, "the setting adds nothing to this launch");
-    assert_eq!(store.get(&own.id).await.expect("found").auto_compact_window.0, Some(500_000), "but it is still the setting");
+    assert_eq!(
+        store.get(&own.id).await.expect("found").auto_compact_window.0,
+        Some(500_000),
+        "but it is still the setting"
+    );
 
     // A declared window below the CLI's floor is raised to it, as the CLI
     // would: the variable is never set to a value it does not take.
-    for (declared, expected) in [("200000", 200_000), ("800000", 500_000), ("lots", 500_000), ("0", 500_000), ("64000", 100_000)] {
+    for (declared, expected) in [
+        ("200000", 200_000),
+        ("800000", 500_000),
+        ("lots", 500_000),
+        ("0", 500_000),
+        ("64000", 100_000),
+    ] {
         let capped = store
-            .create(declared, AccountProvider::Claude, env(&gateway(&format!("CLAUDE_CODE_MAX_CONTEXT_TOKENS={declared}"))))
+            .create(
+                declared,
+                AccountProvider::Claude,
+                env(&gateway(&format!("CLAUDE_CODE_MAX_CONTEXT_TOKENS={declared}"))),
+            )
             .await
             .expect("create");
         set(capped.id.clone(), 500_000).await;
         let env_of = launched(capped.id.clone()).await;
-        assert_eq!(env_of.last(), Some(&pair(CLAUDE_AUTO_COMPACT_WINDOW_ENV, &expected.to_string())), "{declared}");
+        assert_eq!(
+            env_of.last(),
+            Some(&pair(CLAUDE_AUTO_COMPACT_WINDOW_ENV, &expected.to_string())),
+            "{declared}"
+        );
         assert_eq!(store.auto_compact_window(&capped.id).await, Some(expected), "{declared}");
     }
 
@@ -1009,9 +1063,13 @@ async fn the_window_reaches_the_launch_unless_the_block_says_otherwise() {
     let rows = payloads(&store);
     let mut row: serde_json::Value = serde_json::from_str(rows.last().expect("the codex row")).expect("row");
     row["autoCompactWindow"] = serde_json::json!(500_000);
-    db.execute("UPDATE accounts SET payload = ?1 WHERE id = ?2", (row.to_string(), &codex.id)).expect("hand edit");
+    db.execute("UPDATE accounts SET payload = ?1 WHERE id = ?2", (row.to_string(), &codex.id))
+        .expect("hand edit");
     assert!(
-        !launched(codex.id.clone()).await.iter().any(|(key, _)| key == CLAUDE_AUTO_COMPACT_WINDOW_ENV),
+        !launched(codex.id.clone())
+            .await
+            .iter()
+            .any(|(key, _)| key == CLAUDE_AUTO_COMPACT_WINDOW_ENV),
         "a codex row with a window in it is read as having none"
     );
     assert_eq!(store.auto_compact_window(&codex.id).await, None);
@@ -1053,7 +1111,10 @@ fn a_hand_edited_window_outside_what_the_store_writes_reads_as_none() {
 #[tokio::test]
 async fn a_window_is_not_taken_out_of_a_complaint_as_a_secret() {
     let (_dir, store) = store();
-    let account = store.create("Work", AccountProvider::Claude, oauth("sk-ant-token-one")).await.expect("create");
+    let account = store
+        .create("Work", AccountProvider::Claude, oauth("sk-ant-token-one"))
+        .await
+        .expect("create");
     let patch = AccountPatch {
         auto_compact_window: Some(Some(500_000)),
         ..Default::default()

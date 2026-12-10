@@ -4,7 +4,9 @@ use serde_json::json;
 /// A line for the reader to read: `fields`, then `type`, then `timestamp`,
 /// as [`Record::stamped`] writes one.
 fn record(kind: &str, fields: Value) -> Value {
-    let Value::Object(mut line) = fields else { panic!("a record is an object") };
+    let Value::Object(mut line) = fields else {
+        panic!("a record is an object")
+    };
     line.insert("type".into(), kind.into());
     line.insert("timestamp".into(), iso8601(std::time::SystemTime::now()).into());
     Value::Object(line)
@@ -150,7 +152,10 @@ fn a_tool_result_keeps_its_bytes_whatever_its_output_came_as() {
         ], "rawOutput": "not shown"}),
     ));
     records.extend(result(&mut translator, json!({"status": "failed", "content": [], "rawOutput": "exit 1"})));
-    records.extend(result(&mut translator, json!({"status": "completed", "rawOutput": {"z": 1, "a": [true]}})));
+    records.extend(result(
+        &mut translator,
+        json!({"status": "completed", "rawOutput": {"z": 1, "a": [true]}}),
+    ));
     records.extend(result(&mut translator, json!({"status": "completed", "rawOutput": null})));
     records.extend(result(&mut translator, json!({"status": "failed"})));
     assert_eq!(
@@ -348,49 +353,98 @@ fn interruptions_errors_and_compaction_are_said() {
 #[test]
 fn extra_mcp_servers_left_out_are_said() {
     let servers = ["example-broken".to_string()];
-    let refused = Record::McpNotice(&McpNotice { reason: McpNoticeReason::AgentRefused, servers: servers.to_vec() }).stamped();
+    let refused = Record::McpNotice(&McpNotice {
+        reason: McpNoticeReason::AgentRefused,
+        servers: servers.to_vec(),
+    })
+    .stamped();
     assert_eq!(
         unstamped(&refused.to_string()),
         r#"{"reason":"agent_refused","servers":["example-broken"],"type":"mcp_notice","timestamp":"<timestamp>"}"#
     );
     let several = ["example-broken".to_string(), "example-other".to_string()];
-    let both = Record::McpNotice(&McpNotice { reason: McpNoticeReason::AgentRefused, servers: several.to_vec() }).stamped();
-    let empty = Record::McpNotice(&McpNotice { reason: McpNoticeReason::AgentRefused, servers: Vec::new() }).stamped();
+    let both = Record::McpNotice(&McpNotice {
+        reason: McpNoticeReason::AgentRefused,
+        servers: several.to_vec(),
+    })
+    .stamped();
+    let empty = Record::McpNotice(&McpNotice {
+        reason: McpNoticeReason::AgentRefused,
+        servers: Vec::new(),
+    })
+    .stamped();
     let items = parse(&[refused, both, empty]);
     assert_eq!(items.len(), 2, "one that names no server says nothing");
     assert!(items.iter().all(|item| item.role == Role::System && item.kind == ItemKind::Text));
     assert_eq!(
         items[0].mcp_notice,
-        Some(McpNotice { reason: McpNoticeReason::AgentRefused, servers: servers.to_vec() })
+        Some(McpNotice {
+            reason: McpNoticeReason::AgentRefused,
+            servers: servers.to_vec()
+        })
     );
     assert_eq!(
         items[0].text,
         "The agent could not start with the extra MCP server example-broken, so this session runs without it. Check it in Settings."
     );
     assert_eq!(items[1].mcp_notice.as_ref().map(|notice| notice.servers.clone()), Some(several.to_vec()));
-    assert!(items[1].text.contains("servers example-broken, example-other, so this session runs without them"), "{}", items[1].text);
+    assert!(
+        items[1]
+            .text
+            .contains("servers example-broken, example-other, so this session runs without them"),
+        "{}",
+        items[1].text
+    );
 }
 
 /// The process going into Turbo and out of it is a line of the session's
 /// own, written as every other record is, with what a client draws it from.
 #[test]
 fn going_into_turbo_and_out_is_said() {
-    let on = Record::Turbo { on: true, flag: "--dangerously-skip-permissions", mode: Some("auto") }.stamped();
+    let on = Record::Turbo {
+        on: true,
+        flag: "--dangerously-skip-permissions",
+        mode: Some("auto"),
+    }
+    .stamped();
     assert_eq!(
         unstamped(&on.to_string()),
         r#"{"on":true,"flag":"--dangerously-skip-permissions","mode":"auto","type":"turbo","timestamp":"<timestamp>"}"#
     );
-    let off = Record::Turbo { on: false, flag: "--dangerously-skip-permissions", mode: None }.stamped();
+    let off = Record::Turbo {
+        on: false,
+        flag: "--dangerously-skip-permissions",
+        mode: None,
+    }
+    .stamped();
     let items = parse(&[on, off]);
     assert_eq!(
         items.iter().map(|item| (item.role, item.kind, item.text.as_str())).collect::<Vec<_>>(),
         vec![
-            (Role::System, ItemKind::Text, "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto"),
-            (Role::System, ItemKind::Text, "Turbo off: this session's agent runs without --dangerously-skip-permissions"),
+            (
+                Role::System,
+                ItemKind::Text,
+                "Turbo on: this session's agent runs with --dangerously-skip-permissions + mode auto"
+            ),
+            (
+                Role::System,
+                ItemKind::Text,
+                "Turbo off: this session's agent runs without --dangerously-skip-permissions"
+            ),
         ]
     );
-    assert_eq!(items[0].turbo, Some(TurboChange { on: true, flag: "--dangerously-skip-permissions".into(), mode: Some("auto".into()) }));
-    assert_eq!(serde_json::to_value(&items[1]).unwrap()["turbo"], json!({"on": false, "flag": "--dangerously-skip-permissions"}));
+    assert_eq!(
+        items[0].turbo,
+        Some(TurboChange {
+            on: true,
+            flag: "--dangerously-skip-permissions".into(),
+            mode: Some("auto".into())
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&items[1]).unwrap()["turbo"],
+        json!({"on": false, "flag": "--dangerously-skip-permissions"})
+    );
 }
 
 #[test]
@@ -408,7 +462,10 @@ async fn a_transcript_lists_as_an_owned_session_of_its_agent() {
     tokio::fs::create_dir_all(&dir).await.unwrap();
     let file = dir.join("abc123.jsonl");
     let body = lines(&[
-        record("session", json!({"id": "abc123", "agent": "mine", "agentSessionId": "agent-1", "cwd": "/work"})),
+        record(
+            "session",
+            json!({"id": "abc123", "agent": "mine", "agentSessionId": "agent-1", "cwd": "/work"}),
+        ),
         record("user", json!({"text": "fix the build\nplease"})),
     ])
     .join("\n");
@@ -416,7 +473,9 @@ async fn a_transcript_lists_as_an_owned_session_of_its_agent() {
     tokio::fs::write(dir.join("not an id!.jsonl"), "").await.unwrap();
     // Neither a directory an agent id cannot name, nor a stray file, is an agent.
     tokio::fs::create_dir_all(store(&paths).dir().join("Not An Agent")).await.unwrap();
-    tokio::fs::write(store(&paths).dir().join("Not An Agent").join("zzz.jsonl"), "").await.unwrap();
+    tokio::fs::write(store(&paths).dir().join("Not An Agent").join("zzz.jsonl"), "")
+        .await
+        .unwrap();
     tokio::fs::write(store(&paths).dir().join("stray.jsonl"), "").await.unwrap();
 
     let listed = list_sessions(&paths).await;
@@ -545,24 +604,44 @@ async fn the_choice_is_found_however_far_behind_the_end_it_was_written() {
     };
     let deltas = |count: usize| -> String {
         (0..count)
-            .map(|n| format!("{}\n", Record::Delta { kind: "text", text: &format!("chunk {n} {}", "x".repeat(200)) }.stamped()))
+            .map(|n| {
+                format!(
+                    "{}\n",
+                    Record::Delta {
+                        kind: "text",
+                        text: &format!("chunk {n} {}", "x".repeat(200))
+                    }
+                    .stamped()
+                )
+            })
             .collect()
     };
     let model = |choice: Option<droppen_sessions::CliChoice>| choice.and_then(|choice| choice.model.0);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("long.jsonl");
     // Well past 64 KiB of answer after the one record of the choice.
-    tokio::fs::write(&file, format!("{}\n{}", config("m:carbon"), deltas(1_000))).await.unwrap();
+    tokio::fs::write(&file, format!("{}\n{}", config("m:carbon"), deltas(1_000)))
+        .await
+        .unwrap();
     assert!(tokio::fs::metadata(&file).await.unwrap().len() > 4 * 64 * 1024);
     assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"));
 
     // Written through before it is read, as the driver's appends are.
     let append = |text: String| {
         use std::io::Write;
-        std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
     };
     append(deltas(500));
-    assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"), "still there as it grows");
+    assert_eq!(
+        model(read_cli_choice(&file).await).as_deref(),
+        Some("m:carbon"),
+        "still there as it grows"
+    );
     append(format!("{}\n{}", config("m:neon"), deltas(500)));
     assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:neon"), "the newer one wins");
 
@@ -592,7 +671,13 @@ async fn a_record_is_not_skipped_by_what_was_appended_while_it_was_read() {
     let file = dir.path().join("racing.jsonl");
     let append = |text: &str| {
         use std::io::Write;
-        std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
     };
     append(&format!("{}\n", config("m:carbon")));
     assert_eq!(model(read_cli_choice(&file).await).as_deref(), Some("m:carbon"));
@@ -601,7 +686,16 @@ async fn a_record_is_not_skipped_by_what_was_appended_while_it_was_read() {
     let measured = std::fs::metadata(&file).unwrap().len();
     // ... and far more is appended before it gets to read.
     let flood: String = (0..100)
-        .map(|n| format!("{}\n", Record::Delta { kind: "text", text: &format!("chunk {n} {}", "x".repeat(200)) }.stamped()))
+        .map(|n| {
+            format!(
+                "{}\n",
+                Record::Delta {
+                    kind: "text",
+                    text: &format!("chunk {n} {}", "x".repeat(200))
+                }
+                .stamped()
+            )
+        })
         .collect();
     append(&flood);
     assert_eq!(model(cli_choice_through(&file, measured).await).as_deref(), Some("m:neon"));
@@ -624,9 +718,22 @@ async fn a_record_read_half_written_is_found_once_whole() {
     let file = dir.path().join("half.jsonl");
     let append = |text: &str| {
         use std::io::Write;
-        std::fs::OpenOptions::new().create(true).append(true).open(&file).unwrap().write_all(text.as_bytes()).unwrap();
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
     };
-    append(&format!("{}\n", Record::Delta { kind: "text", text: "before" }.stamped()));
+    append(&format!(
+        "{}\n",
+        Record::Delta {
+            kind: "text",
+            text: "before"
+        }
+        .stamped()
+    ));
     let (head, tail) = record.split_at(record.len() / 2);
     append(head);
     assert!(read_cli_choice(&file).await.is_none(), "nothing whole to read yet");
@@ -652,16 +759,15 @@ fn acp_execute_prefers_tool_summary_on_initial_and_refine() {
     assert_eq!(initial_only[0].tool_name.0.as_deref(), Some("shell"));
     assert_eq!(initial_only[0].text, "Run unit tests");
     assert!(
-        initial_only[0]
-            .detail
-            .0
-            .as_deref()
-            .is_some_and(|d| d.contains("cargo test --workspace")),
+        initial_only[0].detail.0.as_deref().is_some_and(|d| d.contains("cargo test --workspace")),
         "full input JSON stays in detail"
     );
 
     let refined = parse(&[
-        record("tool_call", json!({"id": "call-2", "title": "run_command", "kind": "execute", "input": null})),
+        record(
+            "tool_call",
+            json!({"id": "call-2", "title": "run_command", "kind": "execute", "input": null}),
+        ),
         record(
             "tool_call",
             json!({
@@ -807,7 +913,10 @@ fn acp_refine_without_input_preserves_structured_headline_and_ignores_blank_titl
                 "refine": true,
             }),
         ),
-        record("tool_call", json!({"id": "plain-1", "title": "Inspect logs", "kind": "read", "input": null})),
+        record(
+            "tool_call",
+            json!({"id": "plain-1", "title": "Inspect logs", "kind": "read", "input": null}),
+        ),
         record(
             "tool_call",
             json!({"id": "plain-1", "title": "   ", "kind": "read", "input": null, "refine": true}),

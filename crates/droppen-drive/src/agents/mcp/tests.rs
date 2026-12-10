@@ -1,10 +1,10 @@
 use super::*;
-use std::collections::HashMap;
 use gotcha::axum::{
     extract::Query,
     routing::{get, post},
     Json, Router,
 };
+use std::collections::HashMap;
 use std::io::Cursor;
 
 async fn run_framed_lines(raw_input: &[u8], limit: usize, base_url: &str) -> Vec<Value> {
@@ -34,21 +34,20 @@ async fn stdio_mcp_handles_handshake_and_proxies_all_eleven_tools_over_loopback(
     let app = Router::new()
         .route(
             "/api/agents",
-            get(|headers: gotcha::axum::http::HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
-                assert_eq!(
-                    headers.get("authorization").and_then(|v| v.to_str().ok()),
-                    Some("Bearer rha1.test-token")
-                );
-                assert_eq!(q.get("includeArchived").map(String::as_str), Some("true"));
-                Json(json!({
-                    "self": { "ref": "acp/s1" },
-                    "agents": [{ "ref": "claude/c1" }],
-                    "total": 1,
-                    "offset": 0,
-                    "limit": 50,
-                    "hasMore": false
-                }))
-            }),
+            get(
+                |headers: gotcha::axum::http::HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                    assert_eq!(headers.get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer rha1.test-token"));
+                    assert_eq!(q.get("includeArchived").map(String::as_str), Some("true"));
+                    Json(json!({
+                        "self": { "ref": "acp/s1" },
+                        "agents": [{ "ref": "claude/c1" }],
+                        "total": 1,
+                        "offset": 0,
+                        "limit": 50,
+                        "hasMore": false
+                    }))
+                },
+            ),
         )
         .route(
             "/api/agents/send",
@@ -226,10 +225,21 @@ async fn stdio_mcp_handles_handshake_and_proxies_all_eleven_tools_over_loopback(
     // What a receipt is and how to answer it is said once, here, rather
     // than in every receipt.
     let described = |name: &str| {
-        tools.iter().find(|tool| tool["name"] == name).and_then(|tool| tool["description"].as_str()).unwrap_or_default().to_string()
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .and_then(|tool| tool["description"].as_str())
+            .unwrap_or_default()
+            .to_string()
     };
     let subscribe = described("subscribe_status");
-    for needle in ["<status-receipt>", "not from the session", "answer the session itself", "loop_limit", "<last-line truncated>"] {
+    for needle in [
+        "<status-receipt>",
+        "not from the session",
+        "answer the session itself",
+        "loop_limit",
+        "<last-line truncated>",
+    ] {
         assert!(subscribe.contains(needle), "{needle}: {subscribe}");
     }
     assert!(described("set_status_receipts").contains("subscribe_status describes"));
@@ -332,10 +342,7 @@ async fn jsonrpc_distinguishes_null_id_parse_errors_and_invalid_params() {
 
     assert_eq!(lines[4]["id"], 12);
     assert_eq!(lines[4]["result"]["isError"], true);
-    assert!(lines[4]["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("invalid arguments"));
+    assert!(lines[4]["result"]["content"][0]["text"].as_str().unwrap().contains("invalid arguments"));
 }
 
 #[tokio::test]
@@ -359,27 +366,19 @@ async fn config_file_credentials_resolve_lazily_after_handshake() {
     let creds = Credentials::ConfigFile(cfg.clone());
     let client = http_client().expect("the client");
 
-    let init = serde_json::to_value(
-        dispatch(&client, &creds, json!(1), "initialize", json!({ "protocolVersion": "2025-06-18" })).await,
-    )
-    .unwrap();
+    let init = serde_json::to_value(dispatch(&client, &creds, json!(1), "initialize", json!({ "protocolVersion": "2025-06-18" })).await).unwrap();
     assert_eq!(init["result"]["serverInfo"]["name"], "droppen-agents");
     let list = serde_json::to_value(dispatch(&client, &creds, json!(2), "tools/list", json!({})).await).unwrap();
     assert_eq!(list["result"]["tools"].as_array().unwrap().len(), tool_definitions().len());
 
-    let before = serde_json::to_value(
-        dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await,
-    )
-    .unwrap();
+    let before =
+        serde_json::to_value(dispatch(&client, &creds, json!(3), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await).unwrap();
     assert_eq!(before["result"]["isError"], true);
 
     let app = Router::new().route(
         "/api/agents",
         get(|headers: gotcha::axum::http::HeaderMap| async move {
-            assert_eq!(
-                headers.get("authorization").and_then(|v| v.to_str().ok()),
-                Some("Bearer rha1.lazy-token")
-            );
+            assert_eq!(headers.get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer rha1.lazy-token"));
             Json(json!({ "self": { "ref": "codex/t1" }, "agents": [], "total": 0, "offset": 0, "limit": 50, "hasMore": false }))
         }),
     );
@@ -395,10 +394,8 @@ async fn config_file_credentials_resolve_lazily_after_handshake() {
     )
     .expect("write private cfg");
 
-    let after = serde_json::to_value(
-        dispatch(&client, &creds, json!(4), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await,
-    )
-    .unwrap();
+    let after =
+        serde_json::to_value(dispatch(&client, &creds, json!(4), "tools/call", json!({ "name": "list_agents", "arguments": {} })).await).unwrap();
     server.abort();
     assert_eq!(after["result"]["isError"], false);
     assert!(after["result"]["content"][0]["text"].as_str().unwrap().contains("codex/t1"));
@@ -472,11 +469,7 @@ fn credentials_config_loader_validates_permissions_size_json_and_error_kinds() {
     {
         use std::os::unix::fs::PermissionsExt;
         let loose = dir.path().join("loose.json");
-        droppen_base::fsutil::write_private(
-            &loose,
-            br#"{"url":"http://127.0.0.1:1","token":"rha1.secret"}"#,
-        )
-        .expect("write");
+        droppen_base::fsutil::write_private(&loose, br#"{"url":"http://127.0.0.1:1","token":"rha1.secret"}"#).expect("write");
         std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
         let err = Credentials::ConfigFile(loose.clone()).resolve().unwrap_err();
         assert!(err.contains("readable by others"), "{err}");
@@ -484,11 +477,7 @@ fn credentials_config_loader_validates_permissions_size_json_and_error_kinds() {
 
         if unsafe { libc::geteuid() } != 0 {
             let unreadable = dir.path().join("unreadable.json");
-            droppen_base::fsutil::write_private(
-                &unreadable,
-                br#"{"url":"http://127.0.0.1:1","token":"rha1.secret"}"#,
-            )
-            .expect("write");
+            droppen_base::fsutil::write_private(&unreadable, br#"{"url":"http://127.0.0.1:1","token":"rha1.secret"}"#).expect("write");
             std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
             let err = Credentials::ConfigFile(unreadable.clone()).resolve().unwrap_err();
             assert!(err.contains("cannot open agent config file"), "{err}");

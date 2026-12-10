@@ -5,7 +5,10 @@ use super::*;
 #[test]
 fn the_control_socket_failure_names_open_as_the_server_was_run() {
     use droppen_base::program::Name;
-    assert_eq!(control_socket_failure(Name::Droppen), "cannot listen on the control socket; `droppen open` will not work");
+    assert_eq!(
+        control_socket_failure(Name::Droppen),
+        "cannot listen on the control socket; `droppen open` will not work"
+    );
     assert_eq!(
         control_socket_failure(Name::Legacy),
         "cannot listen on the control socket; `remote-hand-server open` will not work"
@@ -23,8 +26,10 @@ async fn the_push_link_host_renews_the_vapid_keys_and_fails_when_refused() {
     let paths = Paths::for_instance(dir.path().to_path_buf(), "agentlink");
     let old = droppen_notify::push::store::vapid_public(&paths).await.unwrap();
     let db = droppen_instance::db::at(paths.instance_db());
-    db.write(|tx| tx.execute_batch("CREATE TRIGGER refuse_push BEFORE UPDATE ON kv WHEN NEW.scope = 'push' BEGIN SELECT RAISE(ABORT, 'refused (test)'); END;"))
-        .unwrap();
+    db.write(|tx| {
+        tx.execute_batch("CREATE TRIGGER refuse_push BEFORE UPDATE ON kv WHEN NEW.scope = 'push' BEGIN SELECT RAISE(ABORT, 'refused (test)'); END;")
+    })
+    .unwrap();
     assert!(PushLinkHost.renew_push_keys(&paths).await.is_err(), "refused");
     assert_eq!(droppen_notify::push::store::vapid_public(&paths).await.unwrap(), old);
     db.write(|tx| tx.execute_batch("DROP TRIGGER refuse_push")).unwrap();
@@ -49,7 +54,11 @@ fn every_provider_is_registered_with_its_transcripts() {
 
     let transcripts: Vec<Source> = transcript_sources().iter().map(|reader| reader.source()).collect();
     assert_eq!(providers.sources().collect::<Vec<_>>(), transcripts);
-    assert_eq!(transcripts, [Source::Claude, Source::Codex, Source::Agy, Source::Acp], "every source has both");
+    assert_eq!(
+        transcripts,
+        [Source::Claude, Source::Codex, Source::Agy, Source::Acp],
+        "every source has both"
+    );
 }
 
 /// A session's Claude root is found by Claude Code's reader alone: with a
@@ -83,10 +92,21 @@ async fn every_cli_records_ownership_with_its_own_step() {
     for reader in transcript_sources().iter() {
         let id = format!("{}-a", reader.source().as_str());
         OwnedSessions::record(&paths, reader, &id).await.expect("record");
-        assert_eq!(claimed(&id), reader.source() == Source::Codex, "{} runs its own step", reader.source().as_str());
+        assert_eq!(
+            claimed(&id),
+            reader.source() == Source::Codex,
+            "{} runs its own step",
+            reader.source().as_str()
+        );
     }
-    droppen_provider_claude_code::sessions::claude::ClaudeCodeSessions.record_owned(&paths, "claude-b").await.expect("record");
-    droppen_provider_codex::sessions::codex::CodexSessions.record_owned(&paths, "codex-b").await.expect("record");
+    droppen_provider_claude_code::sessions::claude::ClaudeCodeSessions
+        .record_owned(&paths, "claude-b")
+        .await
+        .expect("record");
+    droppen_provider_codex::sessions::codex::CodexSessions
+        .record_owned(&paths, "codex-b")
+        .await
+        .expect("record");
 
     let owned = owned_sessions::read(&paths).await;
     assert_eq!(owned.ids(Source::Codex).collect::<Vec<_>>(), ["codex-a", "codex-b"]);
@@ -172,8 +192,11 @@ async fn the_instance_is_released_when_serving_ends_while_the_state_lives_on() {
     cleanups.run();
     serving.await.expect("the serve task").expect("serve");
 
-    let dirs = InstanceDirs::new(&Paths::new(home.path().to_path_buf()).data_dir(), droppen_instance::instance::DEFAULT_INSTANCE)
-        .expect("the default instance name is valid");
+    let dirs = InstanceDirs::new(
+        &Paths::new(home.path().to_path_buf()).data_dir(),
+        droppen_instance::instance::DEFAULT_INSTANCE,
+    )
+    .expect("the default instance name is valid");
     InstanceLock::acquire(&dirs).expect("the instance is free once its server has stopped serving");
     drop(lingering);
 }
@@ -203,10 +226,16 @@ async fn a_production_claim_lasts_past_the_serve_task() {
     cleanups.run();
     serving.await.expect("the serve task").expect("serve");
 
-    let dirs = InstanceDirs::new(&Paths::new(home.path().to_path_buf()).data_dir(), droppen_instance::instance::DEFAULT_INSTANCE)
-        .expect("the default instance name is valid");
+    let dirs = InstanceDirs::new(
+        &Paths::new(home.path().to_path_buf()).data_dir(),
+        droppen_instance::instance::DEFAULT_INSTANCE,
+    )
+    .expect("the default instance name is valid");
     let refused = InstanceLock::acquire(&dirs).expect_err("the instance is still claimed after serving");
-    assert!(refused.to_string().contains(&format!("pid {}", std::process::id())), "by this process: {refused}");
+    assert!(
+        refused.to_string().contains(&format!("pid {}", std::process::id())),
+        "by this process: {refused}"
+    );
 }
 
 /// `/redoc` is not gotcha's Redoc page — its bundle cannot read the
@@ -277,7 +306,11 @@ mod sendability {
             "the live claude the probe found is the resident this server started"
         );
         // Ownership is the one thing it does not lift.
-        assert!(!sources.sendability(Source::Claude, SessionScope::External, SessionStatus::Idle, false, true).0);
+        assert!(
+            !sources
+                .sendability(Source::Claude, SessionScope::External, SessionStatus::Idle, false, true)
+                .0
+        );
     }
 
     /// An idle, unlocked, perfectly healthy session this server did not make is
@@ -292,7 +325,11 @@ mod sendability {
         }
         // And ownership is checked before the injection state, which cannot
         // meaningfully exist for a session this server never started.
-        assert!(!sources.sendability(Source::Claude, SessionScope::External, SessionStatus::Idle, true, false).0);
+        assert!(
+            !sources
+                .sendability(Source::Claude, SessionScope::External, SessionStatus::Idle, true, false)
+                .0
+        );
     }
 
     /// Each CLI's refusals, word for word: the composer shows them as they are.
@@ -309,12 +346,13 @@ mod sendability {
                     "this session was not started by this instance; continue it where it was started",
                     |status| (status != SessionStatus::Idle).then_some("attached to a live local Claude Code process"),
                 ),
-                Source::Codex => (
-                    "this codex session was started elsewhere; continue it where it was started",
-                    |status| (status == SessionStatus::Running).then_some("session is currently running"),
-                ),
+                Source::Codex => ("this codex session was started elsewhere; continue it where it was started", |status| {
+                    (status == SessionStatus::Running).then_some("session is currently running")
+                }),
                 Source::Acp => ("this ACP session was started elsewhere; continue it where it was started", |_| None),
-                Source::Agy => ("this Antigravity session was started elsewhere; continue it where it was started", |_| None),
+                Source::Agy => ("this Antigravity session was started elsewhere; continue it where it was started", |_| {
+                    None
+                }),
             };
             assert_eq!(
                 sources.sendability(source, SessionScope::External, SessionStatus::Idle, false, false),
@@ -323,14 +361,21 @@ mod sendability {
             );
             for status in [SessionStatus::Idle, SessionStatus::Running, SessionStatus::Waiting] {
                 let expected = live(status).map_or((true, None), |reason| (false, Some(reason.to_string())));
-                assert_eq!(sources.sendability(source, SessionScope::Owned, status, false, false), expected, "{source} {status:?}");
+                assert_eq!(
+                    sources.sendability(source, SessionScope::Owned, status, false, false),
+                    expected,
+                    "{source} {status:?}"
+                );
             }
         }
         // A source with no reader lists no sessions, but its fallback wording
         // still says what happened.
         assert_eq!(
             TranscriptSources::default().sendability(Source::Claude, SessionScope::External, SessionStatus::Idle, false, false),
-            (false, Some("this claude session was started elsewhere; continue it where it was started".to_string()))
+            (
+                false,
+                Some("this claude session was started elsewhere; continue it where it was started".to_string())
+            )
         );
     }
 }
@@ -413,7 +458,10 @@ mod credential_paths {
             ("../../droppen-accounts/src/lib.rs", &["parse_auth_status"][..]),
             ("../../droppen-base/src/text.rs", &["strip_ansi"][..]),
             ("../../droppen-provider-claude-code/src/login.rs", &["plan_label"][..]),
-            ("../../droppen-provider-codex/src/quota.rs", &["app_server_call", "ask", "send", "reply"][..]),
+            (
+                "../../droppen-provider-codex/src/quota.rs",
+                &["app_server_call", "ask", "send", "reply"][..],
+            ),
             ("../../droppen-provider-codex/src/login.rs", &["app_server_call"][..]),
             ("../../droppen-base/src/process_env.rs", &["apply_env"][..]),
         ] {

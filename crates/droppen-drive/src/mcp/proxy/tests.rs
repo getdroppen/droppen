@@ -115,11 +115,7 @@ async fn proxy_strips_client_auth_injects_stored_headers_and_redacts_json_and_er
     let stub = Router::new().route(
         "/mcp",
         any(move |headers: HeaderMap| async move {
-            let auth = headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
+            let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
             let leak_header = headers.get("x-client-smuggled").is_some();
             assert!(!leak_header, "arbitrary client headers must be stripped");
             assert_eq!(auth, format!("Bearer {secret}"), "stored upstream header must be injected");
@@ -136,7 +132,11 @@ async fn proxy_strips_client_auth_injects_stored_headers_and_redacts_json_and_er
         }),
     );
     let addr = spawn_stub(stub).await;
-    let server = http_server("example-memory", format!("http://{addr}/mcp"), vec![("Authorization", &format!("Bearer {secret}"))]);
+    let server = http_server(
+        "example-memory",
+        format!("http://{addr}/mcp"),
+        vec![("Authorization", &format!("Bearer {secret}"))],
+    );
 
     let mut client_headers = HeaderMap::new();
     client_headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer rhm1.client-token"));
@@ -155,7 +155,10 @@ async fn proxy_strips_client_auth_injects_stored_headers_and_redacts_json_and_er
 
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()), Some("sid-123"));
-    assert!(res.headers().get("set-cookie").is_none(), "non-allowlisted response headers must be stripped");
+    assert!(
+        res.headers().get("set-cookie").is_none(),
+        "non-allowlisted response headers must be stripped"
+    );
     let bytes = gotcha::axum::body::to_bytes(res.into_body(), 1 << 16).await.expect("body");
     let body = String::from_utf8_lossy(&bytes);
     assert!(!body.contains(secret), "upstream secret must be redacted even in 200 JSON: {body}");
@@ -311,9 +314,7 @@ async fn proxy_enforces_header_timeout_and_sse_size_cap() {
     let big_sse = spawn_stub(Router::new().route(
         "/big-sse",
         any(|| async {
-            let s = stream::iter(vec![
-                Ok::<Bytes, std::io::Error>(Bytes::from(format!("data: {}\n\n", "x".repeat(200)))),
-            ]);
+            let s = stream::iter(vec![Ok::<Bytes, std::io::Error>(Bytes::from(format!("data: {}\n\n", "x".repeat(200))))]);
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
@@ -428,7 +429,11 @@ async fn an_upstream_that_refuses_the_stored_credentials_is_a_502_not_a_401() {
         .await
         .expect("answered");
         assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "{status}");
-        let upstream_status = res.headers().get(UPSTREAM_STATUS_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let upstream_status = res
+            .headers()
+            .get(UPSTREAM_STATUS_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         assert_eq!(upstream_status.as_deref(), Some(status.to_string().as_str()));
         assert!(res.headers().get("www-authenticate").is_none());
         let body: serde_json::Value = serde_json::from_str(&body_text(res).await).expect("json");
@@ -584,7 +589,10 @@ async fn long_text_is_redacted_off_the_runtime_thread() {
     }
     let redactor = Arc::new(Redactor::of(["example-off-aaaaaaaa".to_string()]));
     let here = format!("{:?}", std::thread::current().id());
-    assert_eq!(redact_off_thread(&redactor, "x".repeat(REDACT_OFF_THREAD_BYTES - 1), thread_of).await, here);
+    assert_eq!(
+        redact_off_thread(&redactor, "x".repeat(REDACT_OFF_THREAD_BYTES - 1), thread_of).await,
+        here
+    );
     assert_ne!(redact_off_thread(&redactor, "x".repeat(REDACT_OFF_THREAD_BYTES), thread_of).await, here);
 }
 
@@ -596,7 +604,10 @@ async fn a_large_json_body_is_redacted_too() {
     let stub = spawn_stub(Router::new().route(
         "/big",
         any(|| async {
-            let body = format!(r#"{{"pad":"{}","key":"example\u002Dlarge-aaaaaaaa"}}"#, "x".repeat(REDACT_OFF_THREAD_BYTES));
+            let body = format!(
+                r#"{{"pad":"{}","key":"example\u002Dlarge-aaaaaaaa"}}"#,
+                "x".repeat(REDACT_OFF_THREAD_BYTES)
+            );
             (StatusCode::OK, [("content-type", "application/json")], body)
         }),
     ))
@@ -614,7 +625,11 @@ async fn a_large_json_body_is_redacted_too() {
     .await
     .expect("answered");
     let text = body_text(res).await;
-    assert!(text.len() > REDACT_OFF_THREAD_BYTES && !text.contains("aaaaaaaa"), "{}", &text[text.len() - 60..]);
+    assert!(
+        text.len() > REDACT_OFF_THREAD_BYTES && !text.contains("aaaaaaaa"),
+        "{}",
+        &text[text.len() - 60..]
+    );
     let parsed: serde_json::Value = serde_json::from_str(&text).expect("still JSON");
     assert_eq!(parsed["key"], "[redacted]");
 }
@@ -667,7 +682,10 @@ async fn a_stalled_reader_gives_its_slot_back_at_the_max_duration() {
         }
     })
     .await;
-    assert!(freed.is_ok(), "the slot comes back at the max duration though the client is still connected");
+    assert!(
+        freed.is_ok(),
+        "the slot comes back at the max duration though the client is still connected"
+    );
     drop(body);
 }
 
@@ -733,7 +751,10 @@ async fn an_sse_stream_ends_on_its_idle_timeout_and_its_total_duration() {
         .await
         .expect("answered");
         let read = tokio::time::timeout(Duration::from_secs(10), gotcha::axum::body::to_bytes(res.into_body(), 1 << 20)).await;
-        assert!(matches!(read, Ok(Err(_))), "{path}: the stream ends with an error well before the test's bound");
+        assert!(
+            matches!(read, Ok(Err(_))),
+            "{path}: the stream ends with an error well before the test's bound"
+        );
     }
 }
 
@@ -795,12 +816,29 @@ async fn a_token_is_renewed_with_its_scope_and_refused_where_a_request_would_be(
     let renewed = verify_token_with_secret_at(&secret, &instance, body["token"].as_str().expect("token"), now + 30_000)
         .expect("the new token verifies after the old one expired");
     assert_eq!(
-        (renewed.source(), renewed.session_id(), renewed.agent_id(), renewed.server_id(), renewed.generation(), renewed.nonce()),
-        (old.source(), old.session_id(), old.agent_id(), old.server_id(), old.generation(), old.nonce()),
+        (
+            renewed.source(),
+            renewed.session_id(),
+            renewed.agent_id(),
+            renewed.server_id(),
+            renewed.generation(),
+            renewed.nonce()
+        ),
+        (
+            old.source(),
+            old.session_id(),
+            old.agent_id(),
+            old.server_id(),
+            old.generation(),
+            old.nonce()
+        ),
         "the same scope"
     );
     assert!(renewed.iat_ms() >= now, "a fresh lifetime");
-    assert_eq!(renewed.exp_ms() - renewed.iat_ms(), u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).expect("ttl"));
+    assert_eq!(
+        renewed.exp_ms() - renewed.iat_ms(),
+        u64::try_from(DEFAULT_TOKEN_TTL.as_millis()).expect("ttl")
+    );
     assert_eq!(body["expiresAtMs"].as_u64(), Some(renewed.exp_ms()));
 
     assert_eq!(
@@ -814,9 +852,15 @@ async fn a_token_is_renewed_with_its_scope_and_refused_where_a_request_would_be(
     // r1 M3: once the process it was issued to ends, neither the token
     // nor its renewal is good any more.
     drop(lease);
-    assert_eq!(code(renew(old.clone()).await), (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into()));
+    assert_eq!(
+        code(renew(old.clone()).await),
+        (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into())
+    );
     let ended = authorize_and_load(&state, &old, "example-memory").expect_err("refused");
-    assert_eq!((ended.status(), ended.body()["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("mcp_proxy_token_revoked")));
+    assert_eq!(
+        (ended.status(), ended.body()["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("mcp_proxy_token_revoked"))
+    );
     let _lease = crate::mcp::lease::Lease::new(&drive.paths, Source::Acp, "sess-1");
     drive.mcp.revoke_session(Source::Acp, "sess-1");
     assert_eq!(code(renew(old).await), (StatusCode::UNAUTHORIZED, "mcp_proxy_token_revoked".into()));
@@ -873,15 +917,29 @@ async fn a_token_expired_within_the_grace_renews_and_one_past_it_does_not() {
 
     let (token, caller) = expired(hour, &server.generation);
     let gone = Some(droppen_http::identity::McpProxyRefusal::Expired);
-    assert_eq!(verify_token_with_secret_at(&secret, &instance, &token, now).err(), gone, "it proxies nothing");
-    assert!(crate::mcp::verify_proxy_renewal_with_secret_at(&secret, &instance, &token, now).is_ok(), "the guard lets it renew");
+    assert_eq!(
+        verify_token_with_secret_at(&secret, &instance, &token, now).err(),
+        gone,
+        "it proxies nothing"
+    );
+    assert!(
+        crate::mcp::verify_proxy_renewal_with_secret_at(&secret, &instance, &token, now).is_ok(),
+        "the guard lets it renew"
+    );
     let res = renew(caller.clone()).await.expect("renewed an hour past its expiry");
     let body: serde_json::Value = serde_json::from_str(&body_text(res).await).expect("json");
     let renewed = verify_token_with_secret_at(&secret, &instance, body["token"].as_str().expect("token"), now + 1).expect("a live token");
-    assert_eq!((renewed.session_id(), renewed.server_id(), renewed.nonce()), (caller.session_id(), caller.server_id(), caller.nonce()));
+    assert_eq!(
+        (renewed.session_id(), renewed.server_id(), renewed.nonce()),
+        (caller.session_id(), caller.server_id(), caller.nonce())
+    );
 
     let (token, caller) = expired(grace_ms + hour, &server.generation);
-    assert_eq!(crate::mcp::verify_proxy_renewal_with_secret_at(&secret, &instance, &token, now).err(), gone, "the guard");
+    assert_eq!(
+        crate::mcp::verify_proxy_renewal_with_secret_at(&secret, &instance, &token, now).err(),
+        gone,
+        "the guard"
+    );
     assert_eq!(code(renew(caller).await), expired_code, "the route");
 
     assert_eq!(code(renew(expired(hour, "an-older-generation").1).await), revoked, "another generation");
@@ -931,7 +989,10 @@ async fn a_revocation_landing_mid_renewal_refuses_it() {
     })
     .await
     .expect_err("refused");
-    assert_eq!((revoked.status(), revoked.body()["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("mcp_proxy_token_revoked")));
+    assert_eq!(
+        (revoked.status(), revoked.body()["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("mcp_proxy_token_revoked"))
+    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let (_paths, drive) = crate::fake::drive(dir.path());
@@ -949,7 +1010,9 @@ async fn a_revocation_landing_mid_renewal_refuses_it() {
     };
     let token = mint_token_with_secret_at(&secret, &instance, scope, now - 5_000, Duration::from_secs(60)).expect("mint");
     let caller = verify_token_with_secret_at(&secret, &instance, &token, now).expect("verify");
-    let ended = renew(&state, &caller, "example-memory", async move { drop(lease) }).await.expect_err("refused");
+    let ended = renew(&state, &caller, "example-memory", async move { drop(lease) })
+        .await
+        .expect_err("refused");
     assert_eq!(ended.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -1014,7 +1077,10 @@ async fn the_proxy_refuses_with_stable_codes() {
         .map(|_| drive.mcp.proxy_permit(id).expect("slot"))
         .collect();
     let busy = admit(&state, &ok, id).expect_err("busy");
-    assert_eq!((busy.status(), busy.body()["error"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("mcp_proxy_busy")));
+    assert_eq!(
+        (busy.status(), busy.body()["error"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("mcp_proxy_busy"))
+    );
     drop(held);
     assert!(admit(&state, &ok, id).is_ok());
 
@@ -1028,11 +1094,23 @@ async fn the_proxy_refuses_with_stable_codes() {
     drive
         .mcp
         .store()
-        .upsert(id, &McpServerUpdate { enabled: Some(false).into(), ..Default::default() })
+        .upsert(
+            id,
+            &McpServerUpdate {
+                enabled: Some(false).into(),
+                ..Default::default()
+            },
+        )
         .expect("disable");
-    assert_eq!(code(authorize_and_load(&state, &fresh, id)), (StatusCode::FORBIDDEN, "mcp_server_disabled".into()));
+    assert_eq!(
+        code(authorize_and_load(&state, &fresh, id)),
+        (StatusCode::FORBIDDEN, "mcp_server_disabled".into())
+    );
     drive.mcp.store().remove(id).expect("remove");
-    assert_eq!(code(authorize_and_load(&state, &fresh, id)), (StatusCode::NOT_FOUND, "mcp_server_not_found".into()));
+    assert_eq!(
+        code(authorize_and_load(&state, &fresh, id)),
+        (StatusCode::NOT_FOUND, "mcp_server_not_found".into())
+    );
 }
 
 /// A request to a server on this computer goes to it straight, though the
@@ -1044,10 +1122,14 @@ async fn a_request_to_a_server_on_this_computer_takes_no_proxy() {
     use crate::mcp::behind_a_proxy;
     if let Some(seen) = behind_a_proxy::rerun("mcp::proxy::tests::a_request_to_a_server_on_this_computer_takes_no_proxy") {
         assert!(
-            seen.iter().all(|request| !request.contains("127.0.0.1") && !request.contains("localhost") && !request.contains("cccccccc")),
+            seen.iter()
+                .all(|request| !request.contains("127.0.0.1") && !request.contains("localhost") && !request.contains("cccccccc")),
             "nothing for this computer reached the proxy: {seen:?}"
         );
-        assert!(seen.iter().any(|request| request.contains("example.test")), "a server away from it went through it: {seen:?}");
+        assert!(
+            seen.iter().any(|request| request.contains("example.test")),
+            "a server away from it went through it: {seen:?}"
+        );
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1062,7 +1144,11 @@ async fn a_request_to_a_server_on_this_computer_takes_no_proxy() {
             async move {
                 let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
                 record.lock().unwrap().push(auth.to_string());
-                (StatusCode::OK, [("content-type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"result":{}}"#)
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+                )
             }
         }),
     );
@@ -1071,9 +1157,16 @@ async fn a_request_to_a_server_on_this_computer_takes_no_proxy() {
     for here in [format!("http://{addr}/mcp"), format!("http://localhost:{}/mcp", addr.port())] {
         let server = http_server("example-memory", here.clone(), vec![("Authorization", "Bearer example-proxy-cccccccc")]);
         let permit = drive.mcp.proxy_permit(&server.id).expect("a free slot");
-        let res = forward_request(upstream(&state, &server, permit), Method::POST, &HeaderMap::new(), ping(), Duration::from_secs(5), ProxyLimits::default())
-            .await
-            .expect("proxied");
+        let res = forward_request(
+            upstream(&state, &server, permit),
+            Method::POST,
+            &HeaderMap::new(),
+            ping(),
+            Duration::from_secs(5),
+            ProxyLimits::default(),
+        )
+        .await
+        .expect("proxied");
         assert_eq!(res.status(), StatusCode::OK, "{here}");
     }
     assert_eq!(
@@ -1081,9 +1174,21 @@ async fn a_request_to_a_server_on_this_computer_takes_no_proxy() {
         vec!["Bearer example-proxy-cccccccc".to_string(); 2],
         "the server on this computer got its credentials itself"
     );
-    let away = http_server("example-memory", "http://example.test/mcp".into(), vec![("Authorization", "Bearer example-away-dddddddd")]);
+    let away = http_server(
+        "example-memory",
+        "http://example.test/mcp".into(),
+        vec![("Authorization", "Bearer example-away-dddddddd")],
+    );
     let permit = drive.mcp.proxy_permit(&away.id).expect("a free slot");
-    let _ = forward_request(upstream(&state, &away, permit), Method::POST, &HeaderMap::new(), ping(), Duration::from_secs(5), ProxyLimits::default()).await;
+    let _ = forward_request(
+        upstream(&state, &away, permit),
+        Method::POST,
+        &HeaderMap::new(),
+        ping(),
+        Duration::from_secs(5),
+        ProxyLimits::default(),
+    )
+    .await;
     behind_a_proxy::done();
 }
 
@@ -1153,23 +1258,52 @@ impl Hosting {
     }
 
     fn post(&self, session: usize, sid: Option<&str>, body: Value) -> impl std::future::Future<Output = Result<Response, ApiError>> {
-        proxy_post(State(self.state.clone()), self.caller(session), ApiPath("example-local".to_string()), Self::named(sid), Bytes::from(body.to_string()))
+        proxy_post(
+            State(self.state.clone()),
+            self.caller(session),
+            ApiPath("example-local".to_string()),
+            Self::named(sid),
+            Bytes::from(body.to_string()),
+        )
     }
 
     fn delete(&self, session: usize, sid: &str) -> impl std::future::Future<Output = Result<Response, ApiError>> {
-        proxy_delete(State(self.state.clone()), self.caller(session), ApiPath("example-local".to_string()), Self::named(Some(sid)))
+        proxy_delete(
+            State(self.state.clone()),
+            self.caller(session),
+            ApiPath("example-local".to_string()),
+            Self::named(Some(sid)),
+        )
     }
 
     /// A new upstream session of `session`, and the `initialize` answer.
     async fn initialize(&self, session: usize) -> (String, String) {
-        let started = self.post(session, None, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})).await.expect("started");
+        let started = self
+            .post(
+                session,
+                None,
+                json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+            )
+            .await
+            .expect("started");
         assert_eq!(started.status(), StatusCode::OK);
-        let sid = started.headers().get(HEADER_MCP_SESSION_ID).and_then(|v| v.to_str().ok()).expect("a session id").to_string();
+        let sid = started
+            .headers()
+            .get(HEADER_MCP_SESSION_ID)
+            .and_then(|v| v.to_str().ok())
+            .expect("a session id")
+            .to_string();
         (sid, body_text(started).await)
     }
 
     async fn call(&self, sid: &str, tool: &str, arguments: Value) -> Result<String, ApiError> {
-        let answered = self.post(0, Some(sid), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})).await?;
+        let answered = self
+            .post(
+                0,
+                Some(sid),
+                json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}),
+            )
+            .await?;
         Ok(body_text(answered).await)
     }
 
@@ -1203,28 +1337,55 @@ async fn a_stdio_server_is_served_from_a_process_of_its_own() {
     const TOKEN: &str = "example-hosted-aaaaaaaa";
     let hosting = Hosting::new(&format!("EXAMPLE_TOKEN={TOKEN}\nEXAMPLE_INIT_ECHO=1"), 5);
     let (sid, init) = hosting.initialize(0).await;
-    assert!(init.contains("example-local") && init.contains("[redacted]") && !init.contains(TOKEN), "{init}");
+    assert!(
+        init.contains("example-local") && init.contains("[redacted]") && !init.contains(TOKEN),
+        "{init}"
+    );
 
-    let accepted = hosting.post(0, Some(&sid), json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.expect("accepted");
+    let accepted = hosting
+        .post(0, Some(&sid), json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await
+        .expect("accepted");
     assert_eq!(accepted.status(), StatusCode::ACCEPTED);
 
     let echo = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "echo", "arguments": {}}});
     let answered = hosting.post(0, Some(&sid), echo.clone()).await.expect("answered");
-    assert_eq!(answered.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()), Some("text/event-stream"));
+    assert_eq!(
+        answered.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/event-stream")
+    );
     let events = body_text(answered).await;
     assert!(events.contains("token [redacted]") && !events.contains(TOKEN), "{events}");
 
     // Someone else's session id is no session of theirs.
-    assert_eq!(refusal(hosting.post(1, Some(&sid), echo.clone()).await), (StatusCode::NOT_FOUND, "mcp_session_not_found".into()));
-    assert_eq!(refusal(hosting.post(0, None, echo.clone()).await), (StatusCode::BAD_REQUEST, "mcp_session_required".into()));
-    assert_eq!(refusal(hosting.post(0, Some(&sid), json!([echo.clone()])).await), (StatusCode::BAD_REQUEST, "mcp_batch_unsupported".into()));
-    let streamed = proxy_get(State(hosting.state.clone()), hosting.caller(0), ApiPath("example-local".to_string()), HeaderMap::new()).await;
+    assert_eq!(
+        refusal(hosting.post(1, Some(&sid), echo.clone()).await),
+        (StatusCode::NOT_FOUND, "mcp_session_not_found".into())
+    );
+    assert_eq!(
+        refusal(hosting.post(0, None, echo.clone()).await),
+        (StatusCode::BAD_REQUEST, "mcp_session_required".into())
+    );
+    assert_eq!(
+        refusal(hosting.post(0, Some(&sid), json!([echo.clone()])).await),
+        (StatusCode::BAD_REQUEST, "mcp_batch_unsupported".into())
+    );
+    let streamed = proxy_get(
+        State(hosting.state.clone()),
+        hosting.caller(0),
+        ApiPath("example-local".to_string()),
+        HeaderMap::new(),
+    )
+    .await;
     assert_eq!(streamed.expect_err("no stream").status(), StatusCode::METHOD_NOT_ALLOWED);
 
     // DELETE ends it.
     let closed = hosting.delete(0, &sid).await.expect("closed");
     assert_eq!(closed.status(), StatusCode::NO_CONTENT);
-    assert_eq!(refusal(hosting.post(0, Some(&sid), echo.clone()).await), (StatusCode::NOT_FOUND, "mcp_session_not_found".into()));
+    assert_eq!(
+        refusal(hosting.post(0, Some(&sid), echo.clone()).await),
+        (StatusCode::NOT_FOUND, "mcp_session_not_found".into())
+    );
     assert_eq!(hosting.hosts().len(), 0);
 
     // Revoking the session ends its processes.
@@ -1273,7 +1434,12 @@ async fn a_hosted_answer_past_the_size_cap_ends_its_stream_with_an_error() {
     let body = gotcha::axum::body::to_bytes(events.stream(answers), 1 << 20).await.expect("body");
     let text = String::from_utf8_lossy(&body);
     assert!(text.len() < 64 * 1024 + 20 * 1024, "{}", text.len());
-    assert!(text.trim_end().ends_with(r#""error":{"code":-32603,"message":"the MCP server's answer is too large"}}"#), "{}", &text[text.len().saturating_sub(200)..]);
+    assert!(
+        text.trim_end()
+            .ends_with(r#""error":{"code":-32603,"message":"the MCP server's answer is too large"}}"#),
+        "{}",
+        &text[text.len().saturating_sub(200)..]
+    );
 }
 
 /// r1 M2: a `DELETE` whose client goes before it is done still stops the
@@ -1324,8 +1490,14 @@ async fn a_process_of_a_changed_server_is_gone_for_its_client() {
     };
     hosting.drive.mcp.store().upsert("example-local", &change).expect("changed");
     let _ = hosting.drive.mcp.refresh_secrets();
-    assert_eq!(hosted_redactor(&hosting.state, &hosted).redact("token example-hosted-aaaaaaaa"), "token [redacted]");
-    assert_eq!(refusal(hosting.call(&sid, "echo", json!({})).await), (StatusCode::NOT_FOUND, "mcp_session_not_found".into()));
+    assert_eq!(
+        hosted_redactor(&hosting.state, &hosted).redact("token example-hosted-aaaaaaaa"),
+        "token [redacted]"
+    );
+    assert_eq!(
+        refusal(hosting.call(&sid, "echo", json!({})).await),
+        (StatusCode::NOT_FOUND, "mcp_session_not_found".into())
+    );
     hosting.until("it to be stopped", |hosting| hosting.hosts().len() == 0).await;
     let (sid, _) = hosting.initialize(0).await;
     let events = hosting.call(&sid, "echo", json!({})).await.expect("answered");
@@ -1347,7 +1519,14 @@ async fn starts_racing_changes_leave_no_process_of_an_old_environment() {
                     ..Default::default()
                 };
                 let primary = crate::mcp::routes::McpCaller::primary();
-                crate::mcp::routes::put_mcp_server(State(state), primary, ApiPath("example-local".into()), droppen_http::extract::ApiJson(change)).await.expect("changed");
+                crate::mcp::routes::put_mcp_server(
+                    State(state),
+                    primary,
+                    ApiPath("example-local".into()),
+                    droppen_http::extract::ApiJson(change),
+                )
+                .await
+                .expect("changed");
             })
         };
         let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}});

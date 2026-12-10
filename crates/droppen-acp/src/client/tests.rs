@@ -58,7 +58,10 @@ async fn the_file_tools_never_reach_droppens_own_state() {
     // The session's own directory and the uploads stay reachable.
     assert_eq!(read(uploads.join("notes.txt")).await.expect("upload")["content"], "an upload");
     client
-        .handle("fs/write_text_file", json!({"sessionId": "s", "path": work.join("out.txt"), "content": "fine"}))
+        .handle(
+            "fs/write_text_file",
+            json!({"sessionId": "s", "path": work.join("out.txt"), "content": "fine"}),
+        )
         .await
         .expect("own directory");
     assert_eq!(std::fs::read_to_string(work.join("out.txt")).unwrap(), "fine");
@@ -103,7 +106,11 @@ async fn another_name_for_a_state_directory_or_a_descriptor_is_refused() {
             .expect_err("refused");
         assert_eq!(refused.code, INVALID_PARAMS, "{path}");
     }
-    assert_eq!(std::fs::read_to_string(state.join("state.db")).unwrap(), "example-state-aaaaaaaa", "never written");
+    assert_eq!(
+        std::fs::read_to_string(state.join("state.db")).unwrap(),
+        "example-state-aaaaaaaa",
+        "never written"
+    );
 }
 
 fn mkfifo(path: &Path) {
@@ -126,7 +133,9 @@ async fn a_fifo_is_refused_without_waiting_for_its_other_end() {
         ("fs/read_text_file", json!({"path": fifo})),
         ("fs/write_text_file", json!({"path": fifo, "content": "x"})),
     ] {
-        let answer = tokio::time::timeout(Duration::from_secs(5), client.handle(method, params)).await.expect("answered at once");
+        let answer = tokio::time::timeout(Duration::from_secs(5), client.handle(method, params))
+            .await
+            .expect("answered at once");
         assert_eq!(answer.expect_err("refused").code, INVALID_PARAMS, "{method}");
     }
     let plain = dir.path().join("plain");
@@ -202,7 +211,15 @@ async fn only_the_uploads_are_reached_even_from_a_state_directory_itself() {
     let capture = paths.data_dir().join("setup-token").join("example-capture");
     let upload = paths.uploads_dir().join("one");
     let work = home.path().join("work");
-    for dir in [state.join("agent"), other.clone(), account.clone(), capture.clone(), upload.clone(), paths.config_dir(), work.clone()] {
+    for dir in [
+        state.join("agent"),
+        other.clone(),
+        account.clone(),
+        capture.clone(),
+        upload.clone(),
+        paths.config_dir(),
+        work.clone(),
+    ] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let key = state.join("agent").join("machine-key.json");
@@ -226,7 +243,11 @@ async fn only_the_uploads_are_reached_even_from_a_state_directory_itself() {
     };
     let write = |client: &Arc<Client>, path: &Path| {
         let (client, path) = (client.clone(), path.to_path_buf());
-        async move { client.handle("fs/write_text_file", json!({"sessionId": "s", "path": path, "content": "x"})).await }
+        async move {
+            client
+                .handle("fs/write_text_file", json!({"sessionId": "s", "path": path, "content": "x"}))
+                .await
+        }
     };
 
     for workdir in [paths.data_dir(), state.clone()] {
@@ -235,7 +256,12 @@ async fn only_the_uploads_are_reached_even_from_a_state_directory_itself() {
             let refused = read(&client, file).await.expect_err("refused");
             assert_eq!(refused.code, INVALID_PARAMS, "{} from {}", file.display(), workdir.display());
             assert!(!refused.message.contains(&content[content.len() - 8..]));
-            assert_eq!(write(&client, file).await.expect_err("refused").code, INVALID_PARAMS, "{}", file.display());
+            assert_eq!(
+                write(&client, file).await.expect_err("refused").code,
+                INVALID_PARAMS,
+                "{}",
+                file.display()
+            );
         }
         assert_eq!(write(&client, &workdir.join("mine.txt")).await.expect_err("refused").code, INVALID_PARAMS);
         assert!(!workdir.join("mine.txt").exists());
@@ -248,7 +274,12 @@ async fn only_the_uploads_are_reached_even_from_a_state_directory_itself() {
         let refused = read(&client, &link).await.expect_err("refused");
         assert_eq!(refused.code, INVALID_PARAMS, "{}", link.display());
         assert!(!refused.message.contains("eeeeeeee"));
-        assert_eq!(write(&client, &link).await.expect_err("refused").code, INVALID_PARAMS, "{}", link.display());
+        assert_eq!(
+            write(&client, &link).await.expect_err("refused").code,
+            INVALID_PARAMS,
+            "{}",
+            link.display()
+        );
     }
     for (file, content) in &secrets {
         assert_eq!(std::fs::read_to_string(file).unwrap(), *content, "never written: {}", file.display());
@@ -288,7 +319,10 @@ async fn a_state_file_made_after_the_look_is_refused_through_a_new_link_at_once(
     assert_eq!(refused.code, INVALID_PARAMS);
     assert!(!refused.message.contains("ffffffff"));
     let refused = client
-        .handle("fs/write_text_file", json!({"sessionId": "s", "path": work.join("new-key.json"), "content": "x"}))
+        .handle(
+            "fs/write_text_file",
+            json!({"sessionId": "s", "path": work.join("new-key.json"), "content": "x"}),
+        )
         .await
         .expect_err("refused");
     assert_eq!(refused.code, INVALID_PARAMS);
@@ -354,7 +388,11 @@ fn questions_at_once_share_one_look_and_an_unchanged_file_does_not_wait_for_it()
     std::thread::sleep(Duration::from_millis(200));
     let asked = std::time::Instant::now();
     assert!(guard.open_to_read(&work.join("old-link.txt")).is_ok(), "an unchanged link of its own");
-    assert!(asked.elapsed() < Duration::from_millis(300), "not waiting for the look: {:?}", asked.elapsed());
+    assert!(
+        asked.elapsed() < Duration::from_millis(300),
+        "not waiting for the look: {:?}",
+        asked.elapsed()
+    );
     for asker in askers {
         assert!(asker.join().unwrap(), "the new state file is refused through its link");
     }
@@ -501,7 +539,11 @@ fn a_directory_of_theirs_that_cannot_be_listed_refuses_every_link_not_found_for_
     let secret_listed = guard.open_to_read(&work.join("secret.json"));
 
     let why = secret.expect_err("the link into the directory not listed");
-    assert!(why.message.contains("could not be listed") && why.message.contains("own data directory"), "{}", why.message);
+    assert!(
+        why.message.contains("could not be listed") && why.message.contains("own data directory"),
+        "{}",
+        why.message
+    );
     assert!(!why.message.contains("locked"), "the directory not named");
     assert!(own_held.is_err(), "fail closed: every link not found");
     assert!(single.is_ok());
@@ -762,7 +804,10 @@ async fn each_answer_in_its_bytes() {
     let permission = ask("session/request_permission", json!({})).await;
     assert_eq!(permission, r#"{"outcome":{"outcome":"cancelled"}}"#);
     let refused = client.handle("nope", json!({})).await.unwrap_err();
-    assert_eq!((refused.code, refused.message.as_str()), (METHOD_NOT_FOUND, "nope is not supported by Droppen"));
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (METHOD_NOT_FOUND, "nope is not supported by Droppen")
+    );
 }
 
 /// An exit code the protocol cannot hold is left out, never wrapped; the

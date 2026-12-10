@@ -23,8 +23,7 @@ fn a_bearer_token_is_read_out_of_the_one_header_that_carries_one() {
     assert_eq!(headers(&[(header::AUTHORIZATION, "bearer abc")]).bearer().as_deref(), Some("abc"));
     assert_eq!(headers(&[(header::AUTHORIZATION, "Basic abc")]).bearer(), None);
     assert_eq!(headers(&[(header::AUTHORIZATION, "Bearer")]).bearer(), None);
-    assert_eq!(headers(&[(header::AUTHORIZATION, "Bearer  ")])
-        .bearer(), None);
+    assert_eq!(headers(&[(header::AUTHORIZATION, "Bearer  ")]).bearer(), None);
     assert_eq!(HeaderMap::new().bearer(), None);
 }
 
@@ -268,7 +267,11 @@ async fn the_notify_capability_reaches_a_handler_only_as_a_grant() {
             .route("/api/notify", gotcha::axum::routing::post(found))
             .route("/api/settings", gotcha::axum::routing::get(found))
             .layer(layer(auth));
-        let request = gotcha::axum::http::Request::builder().method(method).uri(path).body(Body::empty()).expect("request");
+        let request = gotcha::axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .expect("request");
         let response = router.call(request).await.expect("infallible");
         let status = response.status();
         let body = gotcha::axum::body::to_bytes(response.into_body(), 1 << 16).await.expect("body");
@@ -286,8 +289,16 @@ async fn the_notify_capability_reaches_a_handler_only_as_a_grant() {
         (StatusCode::OK, "true true false".to_string()),
         "what the port proved stays inside the grant"
     );
-    assert_eq!(send(Proves(|| None), "POST", "/api/notify").await.0, StatusCode::UNAUTHORIZED, "no grant, no admission");
-    assert_eq!(send(Proves(planted), "GET", "/api/settings").await.0, StatusCode::UNAUTHORIZED, "and no other route");
+    assert_eq!(
+        send(Proves(|| None), "POST", "/api/notify").await.0,
+        StatusCode::UNAUTHORIZED,
+        "no grant, no admission"
+    );
+    assert_eq!(
+        send(Proves(planted), "GET", "/api/settings").await.0,
+        StatusCode::UNAUTHORIZED,
+        "and no other route"
+    );
 }
 
 /// An agent-bus capability is accepted only on its own routes from a
@@ -345,7 +356,11 @@ async fn the_agents_port_admits_only_loopback_grants_and_never_hands_out_an_iden
             .route("/api/agents", gotcha::axum::routing::get(found))
             .route("/api/settings", gotcha::axum::routing::get(found))
             .layer(layer(auth));
-        let mut request = gotcha::axum::http::Request::builder().method("GET").uri(path).body(Body::empty()).expect("request");
+        let mut request = gotcha::axum::http::Request::builder()
+            .method("GET")
+            .uri(path)
+            .body(Body::empty())
+            .expect("request");
         if let Some(peer) = peer {
             request.extensions_mut().insert(ConnectInfo(peer));
         }
@@ -369,10 +384,26 @@ async fn the_agents_port_admits_only_loopback_grants_and_never_hands_out_an_iden
         (StatusCode::OK, "true true false".to_string()),
         "a loopback grant admits /api/agents without conferring an AuthIdentity"
     );
-    assert_eq!(send(Proves(planted), "/api/agents", remote).await.0, StatusCode::UNAUTHORIZED, "non-loopback peers are refused");
-    assert_eq!(send(Proves(planted), "/api/agents", None).await.0, StatusCode::UNAUTHORIZED, "an unknown peer is refused");
-    assert_eq!(send(Proves(|| None), "/api/agents", loopback).await.0, StatusCode::UNAUTHORIZED, "no grant, no admission");
-    assert_eq!(send(Proves(planted), "/api/settings", loopback).await.0, StatusCode::UNAUTHORIZED, "and no other route");
+    assert_eq!(
+        send(Proves(planted), "/api/agents", remote).await.0,
+        StatusCode::UNAUTHORIZED,
+        "non-loopback peers are refused"
+    );
+    assert_eq!(
+        send(Proves(planted), "/api/agents", None).await.0,
+        StatusCode::UNAUTHORIZED,
+        "an unknown peer is refused"
+    );
+    assert_eq!(
+        send(Proves(|| None), "/api/agents", loopback).await.0,
+        StatusCode::UNAUTHORIZED,
+        "no grant, no admission"
+    );
+    assert_eq!(
+        send(Proves(planted), "/api/settings", loopback).await.0,
+        StatusCode::UNAUTHORIZED,
+        "and no other route"
+    );
 }
 
 /// Scoped session (`rhn1`) and agent-bus (`rha1`) tokens are refused with
@@ -572,8 +603,14 @@ async fn the_mcp_proxy_port_admits_only_direct_loopback_grants_and_never_hands_o
         (StatusCode::OK, "false false true".to_string()),
         "cloud-bridged requests never receive an McpProxyGrant"
     );
-    assert_eq!(send(Proves(planted), "/api/mcp-proxy/example", remote, false).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(send(Proves(planted), "/api/mcp-proxy/example", None, false).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send(Proves(planted), "/api/mcp-proxy/example", remote, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(Proves(planted), "/api/mcp-proxy/example", None, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     let (status, body) = send(Proves(|| Err(McpProxyRefusal::Invalid)), "/api/mcp-proxy/example", loopback, false).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(body.contains("\"mcp_proxy_token_invalid\""), "{body}");

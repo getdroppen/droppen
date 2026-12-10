@@ -248,7 +248,10 @@ async fn the_check_route_reaches_a_server_on_this_computer_without_the_proxy() {
     put_mcp_server(State(state.clone()), primary.clone(), ApiPath("example-memory".into()), ApiJson(body))
         .await
         .expect("stored");
-    let checked = check_mcp_server(State(state), primary, ApiPath("example-memory".into())).await.expect("checked").0;
+    let checked = check_mcp_server(State(state), primary, ApiPath("example-memory".into()))
+        .await
+        .expect("checked")
+        .0;
     assert_eq!(checked.state, McpServerCheckState::Ready, "{checked:?}");
     behind_a_proxy::done();
 }
@@ -315,13 +318,32 @@ async fn a_change_waits_for_a_start_in_progress() {
         command: Some(script.to_string_lossy().into_owned()).into(),
         ..Default::default()
     };
-    put_mcp_server(State(state.clone()), McpCaller::primary(), ApiPath("example-local".into()), ApiJson(create)).await.expect("created");
+    put_mcp_server(
+        State(state.clone()),
+        McpCaller::primary(),
+        ApiPath("example-local".into()),
+        ApiJson(create),
+    )
+    .await
+    .expect("created");
     let name = drive.mcp.store().get("example-local").expect("server").name;
 
     let starting = drive.mcp.stdio().changing("example-local").await;
-    let rename = McpServerUpdate { name: Some("Renamed".into()).into(), ..Default::default() };
-    let change = tokio::spawn(put_mcp_server(State(state.clone()), McpCaller::primary(), ApiPath("example-local".into()), ApiJson(rename)));
-    let removal = tokio::spawn(delete_mcp_server(State(state.clone()), McpCaller::primary(), ApiPath("example-local".into())));
+    let rename = McpServerUpdate {
+        name: Some("Renamed".into()).into(),
+        ..Default::default()
+    };
+    let change = tokio::spawn(put_mcp_server(
+        State(state.clone()),
+        McpCaller::primary(),
+        ApiPath("example-local".into()),
+        ApiJson(rename),
+    ));
+    let removal = tokio::spawn(delete_mcp_server(
+        State(state.clone()),
+        McpCaller::primary(),
+        ApiPath("example-local".into()),
+    ));
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!change.is_finished() && !removal.is_finished(), "both wait");
     assert_eq!(drive.mcp.store().get("example-local").expect("server").name, name, "nothing changed yet");
@@ -363,7 +385,10 @@ async fn changing_what_a_stdio_server_runs_ends_its_processes() {
     let hosts = drive.mcp.stdio();
     let start = || async {
         let server = drive.mcp.store().get("example-local").expect("server");
-        hosts.start(&server, || drive.mcp.store().get("example-local"), "acp/sess-1", lease.nonce()).await.expect("started")
+        hosts
+            .start(&server, || drive.mcp.store().get("example-local"), "acp/sess-1", lease.nonce())
+            .await
+            .expect("started")
     };
     // Stopped at once for its clients; gone once its group is.
     let ended = |one: std::sync::Arc<crate::mcp::host::Hosted>| async move {
@@ -376,19 +401,39 @@ async fn changing_what_a_stdio_server_runs_ends_its_processes() {
     };
 
     let one = start().await;
-    put(McpServerUpdate { name: Some("Renamed".into()).into(), ..Default::default() }).await.expect("renamed");
+    put(McpServerUpdate {
+        name: Some("Renamed".into()).into(),
+        ..Default::default()
+    })
+    .await
+    .expect("renamed");
     assert!(hosts.get(one.sid()).is_some(), "a new name runs the same");
-    put(McpServerUpdate { env: Some("EXAMPLE_TOKEN=example-route-bbbbbbbb".into()).into(), ..Default::default() })
+    put(McpServerUpdate {
+        env: Some("EXAMPLE_TOKEN=example-route-bbbbbbbb".into()).into(),
+        ..Default::default()
+    })
+    .await
+    .expect("new environment");
+    ended(one).await;
+
+    let one = start().await;
+    put(McpServerUpdate {
+        enabled: Some(false).into(),
+        ..Default::default()
+    })
+    .await
+    .expect("disabled");
+    ended(one).await;
+
+    put(McpServerUpdate {
+        enabled: Some(true).into(),
+        ..Default::default()
+    })
+    .await
+    .expect("enabled");
+    let one = start().await;
+    delete_mcp_server(State(state.clone()), primary.clone(), ApiPath("example-local".into()))
         .await
-        .expect("new environment");
-    ended(one).await;
-
-    let one = start().await;
-    put(McpServerUpdate { enabled: Some(false).into(), ..Default::default() }).await.expect("disabled");
-    ended(one).await;
-
-    put(McpServerUpdate { enabled: Some(true).into(), ..Default::default() }).await.expect("enabled");
-    let one = start().await;
-    delete_mcp_server(State(state.clone()), primary.clone(), ApiPath("example-local".into())).await.expect("removed");
+        .expect("removed");
     ended(one).await;
 }

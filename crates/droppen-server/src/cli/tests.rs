@@ -1,7 +1,7 @@
 use clap::error::ErrorKind;
 
-use super::*;
 use super::agent::{AgentArgs, AgentCommand};
+use super::*;
 use droppen_auth::cli::{UserArgs, UserCommand};
 
 /// `argv` (everything after the program name) as this binary parses it.
@@ -25,7 +25,9 @@ pub(crate) fn parse_words(command: &str, words: &[String]) -> Result<Command, cl
 fn the_version_printed_is_the_servers_own() {
     assert_eq!(droppen_http::PACKAGE_VERSION, env!("CARGO_PKG_VERSION"));
     assert_eq!(droppen_http::RUNTIME_VERSION, concat!("rust/", env!("CARGO_PKG_VERSION")));
-    let rev = droppen_http::SERVER_VERSION.strip_prefix(env!("CARGO_PKG_VERSION")).expect("the server's version first");
+    let rev = droppen_http::SERVER_VERSION
+        .strip_prefix(env!("CARGO_PKG_VERSION"))
+        .expect("the server's version first");
     // The build script asks git from this same checkout. A tree with no
     // commit to name (a source tarball, a copy without `.git`) has no rev.
     let checkout = std::process::Command::new("git")
@@ -34,7 +36,10 @@ fn the_version_printed_is_the_servers_own() {
         .output()
         .is_ok_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty());
     if checkout {
-        assert!(rev.starts_with("+g") && rev.len() > "+g".len(), "a build in a git checkout names its commit: {rev:?}");
+        assert!(
+            rev.starts_with("+g") && rev.len() > "+g".len(),
+            "a build in a git checkout names its commit: {rev:?}"
+        );
     } else {
         assert!(rev.is_empty() || rev.starts_with("+g"), "{rev:?}");
     }
@@ -79,7 +84,10 @@ fn the_tree_recognizes_every_command() {
         (vec!["notify", "title"], "notify"),
         (vec!["export-openapi", "--out", "x"], "export-openapi"),
         (vec!["pty-shim", "--socket", "s", "--exit-file", "e", "--", "sh"], "pty-shim"),
-        (vec!["session-shim", "--socket", "s", "--stderr-file", "r", "--exit-file", "e", "--", "claude"], "session-shim"),
+        (
+            vec!["session-shim", "--socket", "s", "--stderr-file", "r", "--exit-file", "e", "--", "claude"],
+            "session-shim",
+        ),
     ] {
         let parsed = parse(&argv).expect("parses");
         let matched = match (&parsed, name) {
@@ -102,10 +110,24 @@ fn the_tree_recognizes_every_command() {
 /// [`Cli::parse_invoked`] because self-upgrade reads all of stdout.
 #[test]
 fn help_and_version_are_claps() {
-    for argv in [vec!["--help"], vec!["-h"], vec!["--help", "extra"], vec!["-hV"], vec!["-h", "--bogus"], vec!["--help", "--version"]] {
+    for argv in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["--help", "extra"],
+        vec!["-hV"],
+        vec!["-h", "--bogus"],
+        vec!["--help", "--version"],
+    ] {
         assert_eq!(kind(&argv), ErrorKind::DisplayHelp, "{argv:?}");
     }
-    for argv in [vec!["--version"], vec!["-V"], vec!["--version", "extra"], vec!["-Vh"], vec!["-V", "--bogus"], vec!["--version", "--help"]] {
+    for argv in [
+        vec!["--version"],
+        vec!["-V"],
+        vec!["--version", "extra"],
+        vec!["-Vh"],
+        vec!["-V", "--bogus"],
+        vec!["--version", "--help"],
+    ] {
         assert_eq!(kind(&argv), ErrorKind::DisplayVersion, "{argv:?}");
     }
     for (argv, expected) in [
@@ -126,7 +148,12 @@ fn help_and_version_are_claps() {
 /// instead, before a supervisor exists to restart it in a loop.
 #[test]
 fn up_has_its_own_help_and_supervises_only_serve() {
-    for argv in [vec!["up", "--help"], vec!["up", "-h"], vec!["up", "-h", "--bogus"], vec!["up", "--help", "serve"]] {
+    for argv in [
+        vec!["up", "--help"],
+        vec!["up", "-h"],
+        vec!["up", "-h", "--bogus"],
+        vec!["up", "--help", "serve"],
+    ] {
         assert_eq!(kind(&argv), ErrorKind::DisplayHelp, "{argv:?}");
     }
     // The help or version the server's line asks for, as the server
@@ -155,7 +182,10 @@ fn up_has_its_own_help_and_supervises_only_serve() {
         .and_then(|cli| cli.check(Name::Droppen))
         .expect_err("refused")
         .to_string();
-    assert!(refused.contains("`up` supervises a server, and `--bogus` does not start one"), "{refused}");
+    assert!(
+        refused.contains("`up` supervises a server, and `--bogus` does not start one"),
+        "{refused}"
+    );
     assert!(refused.contains("Usage: droppen up [--] [serve]"), "{refused}");
 }
 
@@ -168,7 +198,10 @@ fn up_answers_what_serve_answers() {
     for child in [&["serve", "--help"][..], &["serve", "-h"]] {
         let help = up(child).check(Name::Droppen).expect_err("help");
         assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{child:?}");
-        assert!(help.to_string().contains("Usage: droppen serve"), "{child:?} prints `serve`'s help: {help}");
+        assert!(
+            help.to_string().contains("Usage: droppen serve"),
+            "{child:?} prints `serve`'s help: {help}"
+        );
     }
     for child in [&["serve", "--bogus"][..], &["serve", "--flag"], &["serve", "--", "x"]] {
         let refused = up(child).check(Name::Droppen).expect_err("refused");
@@ -182,7 +215,12 @@ fn up_answers_what_serve_answers() {
 /// so no word after `serve` starts a server.
 #[test]
 fn serve_takes_no_arguments() {
-    for argv in [vec!["serve", "--help"], vec!["serve", "-h"], vec!["serve", "--help", "junk"], vec!["serve", "-h", "--bogus"]] {
+    for argv in [
+        vec!["serve", "--help"],
+        vec!["serve", "-h"],
+        vec!["serve", "--help", "junk"],
+        vec!["serve", "-h", "--bogus"],
+    ] {
         assert_eq!(kind(&argv), ErrorKind::DisplayHelp, "{argv:?}");
     }
     for (argv, expected) in [
@@ -279,7 +317,9 @@ fn the_argv_other_programs_pass_is_pinned() {
         (vec!["up", "serve"], vec!["serve"]),
         (vec!["up", "--", "serve"], vec!["serve"]),
     ] {
-        let Command::Up(up) = parse(&argv).expect("parses") else { panic!("{argv:?} is `up`") };
+        let Command::Up(up) = parse(&argv).expect("parses") else {
+            panic!("{argv:?} is `up`")
+        };
         assert_eq!(up.child, args(&child), "{argv:?} supervises {child:?}");
     }
 
@@ -288,11 +328,26 @@ fn the_argv_other_programs_pass_is_pinned() {
     for name in ["droppen-app", "ada", "me", "--help", "-h", "-x", "-", "--x", "-hh", "--version", "-V"] {
         let named = |command: fn(String) -> UserCommand| command(name.to_string());
         for (argv, expected) in [
-            (vec!["user", "add", name, "--app", "--instance", "probe"], user(1, 0, named(|name| UserCommand::Add { name }))),
-            (vec!["user", "passwd", name, "--instance", "probe"], user(0, 0, named(|name| UserCommand::Passwd { name }))),
-            (vec!["user", "mark-app", name, "--instance", "probe"], user(0, 0, named(|name| UserCommand::MarkApp { name }))),
-            (vec!["user", "rm", name, "--yes", "--instance", "probe"], user(0, 1, named(|name| UserCommand::Rm { name }))),
-            (vec!["user", "add", name, "--instance", "probe"], user(0, 0, named(|name| UserCommand::Add { name }))),
+            (
+                vec!["user", "add", name, "--app", "--instance", "probe"],
+                user(1, 0, named(|name| UserCommand::Add { name })),
+            ),
+            (
+                vec!["user", "passwd", name, "--instance", "probe"],
+                user(0, 0, named(|name| UserCommand::Passwd { name })),
+            ),
+            (
+                vec!["user", "mark-app", name, "--instance", "probe"],
+                user(0, 0, named(|name| UserCommand::MarkApp { name })),
+            ),
+            (
+                vec!["user", "rm", name, "--yes", "--instance", "probe"],
+                user(0, 1, named(|name| UserCommand::Rm { name })),
+            ),
+            (
+                vec!["user", "add", name, "--instance", "probe"],
+                user(0, 0, named(|name| UserCommand::Add { name })),
+            ),
         ] {
             let parsed = parse(&argv).expect("parses");
             let Command::User(args) = &parsed else { panic!("{argv:?}: {parsed:?}") };
@@ -342,20 +397,67 @@ fn the_shim_spawns_are_pinned() {
     };
     for (argv, expected) in [
         (
-            vec!["pty-shim", "--socket", "/run/t.sock", "--exit-file", "/run/t.exit", "--", "/bin/zsh", "-l"],
+            vec![
+                "pty-shim",
+                "--socket",
+                "/run/t.sock",
+                "--exit-file",
+                "/run/t.exit",
+                "--",
+                "/bin/zsh",
+                "-l",
+            ],
             pty(None, None, &["/bin/zsh", "-l"]),
         ),
         (
-            vec!["pty-shim", "--socket", "/run/t.sock", "--exit-file", "/run/t.exit", "--cols", "120", "--rows", "40", "--", "claude", "--help", "--", "-x"],
+            vec![
+                "pty-shim",
+                "--socket",
+                "/run/t.sock",
+                "--exit-file",
+                "/run/t.exit",
+                "--cols",
+                "120",
+                "--rows",
+                "40",
+                "--",
+                "claude",
+                "--help",
+                "--",
+                "-x",
+            ],
             pty(Some("120"), Some("40"), &["claude", "--help", "--", "-x"]),
         ),
         (
-            vec!["session-shim", "--socket", "/run/s.sock", "--stderr-file", "/run/s.err", "--exit-file", "/run/s.exit", "--", "claude", "-p", "--verbose"],
+            vec![
+                "session-shim",
+                "--socket",
+                "/run/s.sock",
+                "--stderr-file",
+                "/run/s.err",
+                "--exit-file",
+                "/run/s.exit",
+                "--",
+                "claude",
+                "-p",
+                "--verbose",
+            ],
             session(None, &["claude", "-p", "--verbose"]),
         ),
         (
             vec![
-                "session-shim", "--socket", "/run/s.sock", "--stderr-file", "/run/s.err", "--exit-file", "/run/s.exit", "--buffer-bytes", "1048576", "--", "claude", "--",
+                "session-shim",
+                "--socket",
+                "/run/s.sock",
+                "--stderr-file",
+                "/run/s.err",
+                "--exit-file",
+                "/run/s.exit",
+                "--buffer-bytes",
+                "1048576",
+                "--",
+                "claude",
+                "--",
             ],
             session(Some("1048576"), &["claude", "--"]),
         ),
