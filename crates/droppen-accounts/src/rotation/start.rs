@@ -61,7 +61,15 @@ pub struct AccountStart {
 }
 
 /// The families a start's model can name, and none, as [`StartInputs::model_matters`] asks about them.
-const START_FAMILIES: [Option<&str>; 7] = [None, Some("fable"), Some("opus"), Some("sonnet"), Some("haiku"), Some("gemini"), Some("3p")];
+const START_FAMILIES: [Option<&str>; 7] = [
+    None,
+    Some("fable"),
+    Some("opus"),
+    Some("sonnet"),
+    Some("haiku"),
+    Some("gemini"),
+    Some("3p"),
+];
 
 /// What [`start_choice`] reads, gathered once — everything but the model — so
 /// one answer can ask it about several models.
@@ -102,7 +110,15 @@ impl StartInputs {
     }
 
     fn place_family(&self, family: Option<&str>) -> AccountStart {
-        start_choice(self.login.as_ref(), self.default.as_deref(), &self.local, &self.pool, family, self.ahead, self.now_ms)
+        start_choice(
+            self.login.as_ref(),
+            self.default.as_deref(),
+            &self.local,
+            &self.pool,
+            family,
+            self.ahead,
+            self.now_ms,
+        )
     }
 
     /// Whether the model a start asks for can change the login it runs on:
@@ -114,9 +130,7 @@ impl StartInputs {
     /// and the start then reads model lists it has no use for.
     pub fn model_matters(&self) -> bool {
         let first = self.place_family(None).account_id;
-        START_FAMILIES[1..]
-            .iter()
-            .any(|family| self.place_family(*family).account_id != first)
+        START_FAMILIES[1..].iter().any(|family| self.place_family(*family).account_id != first)
     }
 
     /// The logins to try, in the order a start reaches them, for a start that

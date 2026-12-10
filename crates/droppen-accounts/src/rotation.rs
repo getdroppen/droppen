@@ -84,8 +84,8 @@ mod start;
 
 pub use policy::{
     ahead_candidate, ahead_notice, ahead_threshold, ahead_threshold_from_env, candidates, choose, continuation_prompt, default_for_new_session,
-    known_good, near_window, notice, percent_text, plan, plan_ahead, reason, relevant, rest_covers, resumed_prompt, rotates_on, triggers,
-    until_text, until_text_local, wait_policy, AheadGuards, AheadPlan, Deferral, Interrupted, Near, Plan, PoolAccount, Wait, Window,
+    known_good, near_window, notice, percent_text, plan, plan_ahead, reason, relevant, rest_covers, resumed_prompt, rotates_on, triggers, until_text,
+    until_text_local, wait_policy, AheadGuards, AheadPlan, Deferral, Interrupted, Near, Plan, PoolAccount, Wait, Window,
 };
 pub use start::{account_ref, pool_of, start_choice, start_for, AccountStart, StartInputs, StartReason};
 
@@ -249,7 +249,9 @@ impl RotationLog {
     /// binding: the binding table lives in the configuration database, and
     /// this is only ever asked by this instance's drivers, beside its log.
     pub fn note_hand_binding(&self, session_id: &str, at_ms: i64) {
-        let written = self.db.write(|tx| droppen_instance::db::kv_set_in(tx, HAND_BINDING_SCOPE, session_id, &at_ms.to_string()));
+        let written = self
+            .db
+            .write(|tx| droppen_instance::db::kv_set_in(tx, HAND_BINDING_SCOPE, session_id, &at_ms.to_string()));
         if let Err(error) = written {
             tracing::warn!(session = %session_id, %error, "cannot record a binding made by hand");
         }

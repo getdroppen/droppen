@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::model::{
-    agy_gemini_dir_in, block_sha256, is_uuid, new_uuid, normalize_label, normalize_secret, validate_auto_compact_window, validate_pairing,
-    Account, AccountError, AccountKind, AccountList, AccountPatch, AccountProvider, AccountsSnapshot, Credential, StoredAccount,
+    agy_gemini_dir_in, block_sha256, is_uuid, new_uuid, normalize_label, normalize_secret, validate_auto_compact_window, validate_pairing, Account,
+    AccountError, AccountKind, AccountList, AccountPatch, AccountProvider, AccountsSnapshot, Credential, StoredAccount,
 };
 use super::AccountsStore;
 use crate::local_login::LocalLogins;
@@ -274,12 +274,7 @@ impl AccountsStore {
     }
 
     /// Normalize, verify spawnability, and hash an incoming credential.
-    fn prepare_credential(
-        &self,
-        id: &str,
-        provider: AccountProvider,
-        credential: Credential,
-    ) -> Result<(String, Vec<EnvVar>, String), AccountError> {
+    fn prepare_credential(&self, id: &str, provider: AccountProvider, credential: Credential) -> Result<(String, Vec<EnvVar>, String), AccountError> {
         let kind = credential.kind();
         let (secret, env) = match credential {
             Credential::Oauth(secret) => (normalize_secret(&secret)?, Vec::new()),
@@ -394,7 +389,9 @@ impl AccountsStore {
                                 "this is an OAuth account: re-authorize it or paste a new token, not an environment block".to_string()
                             }
                             AccountKind::Env => "this is an env account: replace its environment block, not a token".to_string(),
-                            AccountKind::NativeLogin => "this is a native-login account: sign in through its login wizard instead of pasting a credential".to_string(),
+                            AccountKind::NativeLogin => {
+                                "this is a native-login account: sign in through its login wizard instead of pasting a credential".to_string()
+                            }
                         })));
                     }
                     let (secret, env, hash) = match self.prepare_credential(id, account.provider, credential) {

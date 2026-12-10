@@ -5,8 +5,8 @@ use std::cmp::Ordering;
 use chrono::{DateTime, Datelike, TimeZone};
 
 use super::{
-    AHEAD_DEFAULT_PERCENT, AHEAD_EVERY_MS, AHEAD_FRESH_MS, AHEAD_HYSTERESIS, EXHAUSTED_PERCENT, FAMILIES, FRESH_READING_MS,
-    HAND_BINDING_GRACE_MS, ROTATION_CAP,
+    AHEAD_DEFAULT_PERCENT, AHEAD_EVERY_MS, AHEAD_FRESH_MS, AHEAD_HYSTERESIS, EXHAUSTED_PERCENT, FAMILIES, FRESH_READING_MS, HAND_BINDING_GRACE_MS,
+    ROTATION_CAP,
 };
 use crate::limits::SCOPE_ALL;
 use crate::login::Logins;
@@ -192,11 +192,7 @@ pub fn relevant(label: &str, family: Option<&str>) -> bool {
         || label == "weekly"
         || family.and_then(family_window) == Some(label)
         || family.and_then(family_5h_window) == Some(label)
-        || (family.is_none()
-            && matches!(
-                label,
-                "5h (Gemini)" | "weekly (Gemini)" | "5h (Claude & GPT)" | "weekly (Claude & GPT)"
-            ))
+        || (family.is_none() && matches!(label, "5h (Gemini)" | "weekly (Gemini)" | "5h (Claude & GPT)" | "weekly (Claude & GPT)"))
 }
 
 /// Where an account stands, by its reading.

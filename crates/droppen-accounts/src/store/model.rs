@@ -52,7 +52,6 @@ impl AccountProvider {
         }
     }
 
-
     /// The name a refusal calls this CLI by.
     pub fn label(self) -> &'static str {
         match self {
@@ -343,8 +342,7 @@ pub(super) struct StoredAccount {
 /// billed differently, often another vendor's models — and codex sessions do
 /// not rotate at all.
 pub fn default_rotation(provider: AccountProvider, kind: AccountKind) -> bool {
-    (provider == AccountProvider::Claude && kind == AccountKind::OauthToken)
-        || (provider == AccountProvider::Agy && kind == AccountKind::NativeLogin)
+    (provider == AccountProvider::Claude && kind == AccountKind::OauthToken) || (provider == AccountProvider::Agy && kind == AccountKind::NativeLogin)
 }
 
 impl StoredAccount {
