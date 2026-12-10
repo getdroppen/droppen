@@ -570,6 +570,8 @@ async function auditAccounts(theme, view, context) {
         const rb = el.getBoundingClientRect();
         const typeEl = el.querySelector("[data-account-type]");
         const tb = typeEl?.getBoundingClientRect();
+        const mainEl = el.querySelector("[data-account-main]");
+        const mb = mainEl?.getBoundingClientRect();
         const rotEl = el.querySelector("[data-account-rotation]");
         const rotB = rotEl?.getBoundingClientRect();
         const actions = el.querySelector("[data-account-actions]");
@@ -578,6 +580,7 @@ async function auditAccounts(theme, view, context) {
         const hb = handle?.getBoundingClientRect();
         const nameBtn = el.querySelector('button[title*="rename account"]');
         const menuBtn = el.querySelector('[data-testid^="actions-account-"]');
+        const mid = (box) => (box ? +((box.top + box.bottom) / 2).toFixed(1) : null);
         return {
           id: el.getAttribute("data-account-row"),
           provider: el.getAttribute("data-provider"),
@@ -585,7 +588,15 @@ async function auditAccounts(theme, view, context) {
           typeLeft: tb ? Math.round(tb.left) : null,
           rotationLeft: rotB && rotB.width > 0 ? Math.round(rotB.left) : null,
           rowTop: Math.round(rb.top),
+          rowBottom: Math.round(rb.bottom),
+          rowMid: mid(rb),
+          handleMid: mid(hb),
+          typeMid: mid(tb),
+          mainMid: mid(mb),
+          rotationMid: rotB && rotB.width > 0 ? mid(rotB) : null,
           actionsTop: ab ? Math.round(ab.top) : null,
+          actionsBottom: ab ? Math.round(ab.bottom) : null,
+          actionsMid: mid(ab),
           actionsRight: ab ? Math.round(ab.right) : null,
           handleRoleDesc: handle?.getAttribute("aria-roledescription") ?? null,
           handleHeight: hb ? Math.round(hb.height) : null,
@@ -596,6 +607,7 @@ async function auditAccounts(theme, view, context) {
       const allAccountRows = [...root.querySelectorAll("[data-account-list] [data-account-row]")].map(mapRow);
       const rows = allAccountRows.filter((r) => r.provider === "claude");
       const codexRows = allAccountRows.filter((r) => r.provider === "codex");
+      const agyRows = allAccountRows.filter((r) => r.provider === "agy");
       const sections = [...root.querySelectorAll("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section"));
       const pageHeaderEl = root.querySelector("[data-agents-header]");
       const pageHeader = pageHeaderEl
@@ -651,6 +663,7 @@ async function auditAccounts(theme, view, context) {
         allAccountRows,
         rows,
         codexRows,
+        agyRows,
         inlineCompact,
         localSignedOut,
         quotaWarn,
@@ -928,13 +941,13 @@ async function auditAccounts(theme, view, context) {
   }
   if (
     !initial.pageHeader ||
-    initial.pageHeader.countText !== "8 accounts" ||
+    initial.pageHeader.countText !== "9 accounts" ||
     !initial.pageHeader.warn ||
     !initial.pageHeader.failed ||
     !initial.pageHeader.addPrimary ||
     initial.pageHeader.headingSize !== "14px"
   ) {
-    fail("accounts.page-header-signals", initial.pageHeader, "14px header with 8 accounts count, red + amber signals, and sole primary + add button");
+    fail("accounts.page-header-signals", initial.pageHeader, "14px header with 9 accounts count, red + amber signals, and sole primary + add button");
   }
   if (
     !initial.pageHeader?.addSameTopRow ||
@@ -946,8 +959,8 @@ async function auditAccounts(theme, view, context) {
   if (initial.limitLogs !== 1 || !initial.limitLogScope) {
     fail("accounts.single-limit-log", { limitLogs: initial.limitLogs, scope: initial.limitLogScope }, "one shared CLI limit log with a scope title");
   }
-  if (initial.allAccountRows.length !== 8 || initial.rows.length !== 6 || initial.codexRows.length !== 2) {
-    fail("accounts.row-count", { total: initial.allAccountRows.length, claude: initial.rows.length, codex: initial.codexRows.length }, "8 managed accounts in one unified list (6 Claude + 2 Codex)");
+  if (initial.allAccountRows.length !== 9 || initial.rows.length !== 6 || initial.codexRows.length !== 2 || initial.agyRows.length !== 1) {
+    fail("accounts.row-count", { total: initial.allAccountRows.length, claude: initial.rows.length, codex: initial.codexRows.length, agy: initial.agyRows.length }, "9 managed accounts in one unified list (6 Claude + 2 Codex + 1 Antigravity)");
   }
   if (initial.allAccountRows.some((r) => !r.type || !r.handleRoleDesc)) {
     fail("accounts.type-and-handles", initial.allAccountRows, "every row renders a leading type column and sortable drag handle");
@@ -1011,10 +1024,28 @@ async function auditAccounts(theme, view, context) {
       ">= 36px touch targets for row menu button and drag handle on phones",
     );
   }
+  if (view.name === "mobile") {
+    const mobileHeaderMisaligned = initial.allAccountRows.filter(
+      (r) =>
+        r.handleMid === null ||
+        r.typeMid === null ||
+        r.actionsMid === null ||
+        Math.abs(r.handleMid - r.actionsMid) > 1.5 ||
+        Math.abs(r.typeMid - r.actionsMid) > 1.5,
+    );
+    if (mobileHeaderMisaligned.length) {
+      fail("accounts.mobile-header-alignment", mobileHeaderMisaligned, "mobile row header centers handle, provider/kind, and actions on one midline");
+    }
+  }
   if (view.name === "desktop") {
     const allCliRows = initial.allAccountRows;
-    const misaligned = allCliRows.filter((r) => r.actionsTop === null || r.actionsTop - r.rowTop > 20);
-    if (misaligned.length) fail("accounts.desktop-alignment", misaligned, "actions stay on the top rail even for long names and emails");
+    const misaligned = allCliRows.filter((r) => {
+      if (r.rowMid === null || r.handleMid === null || r.typeMid === null || r.mainMid === null || r.actionsMid === null) return true;
+      if (r.actionsTop === null || r.actionsBottom === null || r.actionsTop < r.rowTop || r.actionsBottom > r.rowBottom) return true;
+      const mids = [r.handleMid, r.typeMid, r.mainMid, r.actionsMid, ...(r.rotationMid !== null ? [r.rotationMid] : [])];
+      return mids.some((m) => Math.abs(m - r.rowMid) > 1.5);
+    });
+    if (misaligned.length) fail("accounts.desktop-alignment", misaligned, "all desktop row columns stay on a single row and vertically center on one midline");
     const typeLefts = new Set(allCliRows.map((r) => r.typeLeft));
     if (typeLefts.size > 1) fail("accounts.desktop-type-column", [...typeLefts], "every row's leading type column aligns vertically");
     const rotLefts = new Set(allCliRows.map((r) => r.rotationLeft));

@@ -126,6 +126,14 @@ function initialAccounts(defaultMode: string): AccountList {
         rotation: false,
         envKeys: ["CODEX_API_KEY"],
       }),
+      createAccount({
+        id: "g0000000-0000-4000-8000-000000000001",
+        label: "Antigravity Workspace",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        rotation: true,
+      }),
     ],
   };
 }
@@ -195,6 +203,20 @@ function createAuditQuota(clock: Clock): Quota {
         usageEnabled: true,
         updatedAt,
         windows: [createQuotaWindow("weekly", 10080, 100, RESUMES_WEEKLY)],
+      },
+      {
+        id: "g0000000-0000-4000-8000-000000000001",
+        label: "Antigravity Workspace",
+        provider: "agy",
+        kind: "native_login",
+        usageEnabled: true,
+        updatedAt,
+        windows: [
+          createQuotaWindow("5h (Claude & GPT)", 300, 0, RESUMES_SESSION),
+          createQuotaWindow("5h (Gemini)", 300, 48, RESUMES_SESSION),
+          createQuotaWindow("weekly (Claude & GPT)", 10080, 0, RESUMES_WEEKLY),
+          createQuotaWindow("weekly (Gemini)", 10080, 51, RESUMES_WEEKLY),
+        ],
       },
     ],
     claude: null,
