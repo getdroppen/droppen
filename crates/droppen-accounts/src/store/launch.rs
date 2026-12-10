@@ -1,3 +1,20 @@
+//! Session-to-account bindings, spawn launch material, credential/env accessors, and secret redaction.
+
+use std::collections::BTreeMap;
+
+use rusqlite::OptionalExtension;
+
+use super::model::{
+    AccountError, AccountKind, AccountLaunch, AccountProvider, StoredAccount, AUTO_COMPACT_WINDOW_RANGE, CLAUDE_AUTO_COMPACT_WINDOW_ENV,
+    CLAUDE_MAX_CONTEXT_TOKENS_ENV,
+};
+use super::persistence::{load_accounts, now_iso, store_db};
+use super::AccountsStore;
+use crate::login::Logins;
+use droppen_base::env_block::EnvVar;
+use droppen_instance::paths::Paths;
+use droppen_sessions::account::AccountRef;
+
 impl StoredAccount {
     /// What this account puts into a spawn of its CLI.
     ///
@@ -191,7 +208,7 @@ impl AccountsStore {
 
     /// The one place a stored secret is read for a spawn.
     ///
-    /// Everything the API lists goes through [`Account`], which has no field
+    /// Everything the API lists goes through [`super::Account`], which has no field
     /// for it. The one other caller that reads the block itself is
     /// [`Self::env_block`], which hands it back to the person editing it.
     pub async fn account_env(&self, id: &str) -> Result<AccountLaunch, AccountError> {
@@ -202,10 +219,10 @@ impl AccountsStore {
 
     /// An env account's whole block, as the text it was typed as.
     ///
-    /// The account list names only the variables ([`Account::env_keys`]); this
+    /// The account list names only the variables ([`super::Account::env_keys`]); this
     /// is how the settings page opens its editor on what is stored instead of
     /// on an empty box. It is deliberately a route of its own rather than a
-    /// field on [`Account`]: reading a credential back is an act, and only the
+    /// field on [`super::Account`]: reading a credential back is an act, and only the
     /// editor asks for it.
     ///
     /// Values are rendered as they were stored, with quotes around the ones

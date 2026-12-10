@@ -34,26 +34,29 @@
 //! that a conversation belongs to a login. It is now one `INSERT` of two short
 //! strings, and nothing else on the machine moves.
 
-use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gotcha::Schematic;
-use rusqlite::{Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
-
 use super::login::Logins;
-use super::rest::{AccountRest, LimitLog};
+use super::rest::LimitLog;
 use droppen_instance::db::{self, Db};
-use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
-use droppen_sessions::account::{AccountRef, LimitClass};
-use droppen_base::env_block::{is_env_name, EnvVar, InvalidEnvBlock, DENIED_ENV_KEYS};
-use droppen_base::time::iso8601;
 
 mod launch;
 mod model;
 mod persistence;
+
+pub use model::{
+    account_dir_in, agy_gemini_dir_in, agy_home_dir_in, default_rotation, is_uuid, usage_config_dir_in, validate_auto_compact_window,
+    validate_pairing, Account, AccountError, AccountKind, AccountLaunch, AccountList, AccountPatch, AccountProvider, Credential,
+    AUTO_COMPACT_WINDOW_RANGE, CLAUDE_AUTO_COMPACT_WINDOW_ENV, CLAUDE_MAX_CONTEXT_TOKENS_ENV, CLAUDE_OAUTH_ENV, CODEX_BASE_URL_VAR,
+    CODEX_KEY_CANDIDATES,
+};
+
+#[cfg(test)]
+use model::{block_sha256, normalize_secret};
+#[cfg(test)]
+use persistence::{now_iso, sanitize_account};
 
 /// The store, owning its database handle.
 ///

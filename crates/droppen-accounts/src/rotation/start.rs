@@ -1,3 +1,20 @@
+//! Start-time account and model placement for sessions that do not name an account, plus rotation pool assembly.
+
+use std::sync::Arc;
+
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use super::policy::{ahead_threshold_from_env, candidates, default_for_new_session, PoolAccount, Window};
+use crate::local_login::{LocalLogin, LocalLoginState};
+use crate::login::Login;
+use crate::quota::readings::UsageLogin;
+use crate::quota::QuotaCache;
+use crate::rest;
+use crate::store::{AccountProvider, AccountsStore};
+use droppen_http::openapi_ext::Nullable;
+use droppen_sessions::account::AccountRef;
+
 // ------------------------------------------------------------ a start nobody pointed
 
 /// Why a start that names no account runs where it does.
@@ -56,7 +73,7 @@ pub struct StartInputs {
     /// Its configured default account.
     pub default: Option<String>,
     /// Its local login.
-    pub local: super::local_login::LocalLogin,
+    pub local: LocalLogin,
     /// Its accounts, as the choice sees them.
     pub pool: Vec<PoolAccount>,
     /// `DROPPEN_ROTATE_AHEAD_PERCENT`.
@@ -74,7 +91,7 @@ impl StartInputs {
             local: accounts.local_logins().of(provider),
             pool: pool_of(accounts, quota, provider).await,
             ahead: ahead_threshold_from_env(),
-            now_ms: super::rest::now_ms(),
+            now_ms: rest::now_ms(),
         }
     }
 
@@ -116,7 +133,7 @@ impl StartInputs {
         };
         match &self.default {
             Some(default) => push(Some(default.clone())),
-            None if self.local.is_default || self.local.state != super::local_login::LocalLoginState::SignedOut => push(None),
+            None if self.local.is_default || self.local.state != LocalLoginState::SignedOut => push(None),
             None => {}
         }
         for id in candidates(&self.pool, self.default.as_deref().unwrap_or(""), None, self.now_ms) {
@@ -193,7 +210,7 @@ impl StartInputs {
 pub fn start_choice(
     login: &dyn Login,
     default: Option<&str>,
-    local: &super::local_login::LocalLogin,
+    local: &LocalLogin,
     pool: &[PoolAccount],
     family: Option<&str>,
     ahead: Option<f64>,
@@ -217,7 +234,7 @@ pub fn start_choice(
     if local.is_default {
         return on(None, StartReason::LocalChosen);
     }
-    if local.state != super::local_login::LocalLoginState::SignedOut {
+    if local.state != LocalLoginState::SignedOut {
         return on(None, StartReason::Local);
     }
     match candidates(pool, "", family, now_ms).into_iter().next() {

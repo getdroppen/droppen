@@ -1,3 +1,19 @@
+//! Pure rotation rules, pool candidate ranking, ahead-of-limit planning, and continuation/notification copy.
+
+use std::cmp::Ordering;
+
+use chrono::{DateTime, Datelike, TimeZone};
+
+use super::{
+    AHEAD_DEFAULT_PERCENT, AHEAD_EVERY_MS, AHEAD_FRESH_MS, AHEAD_HYSTERESIS, EXHAUSTED_PERCENT, FAMILIES, FRESH_READING_MS,
+    HAND_BINDING_GRACE_MS, ROTATION_CAP,
+};
+use crate::limits::SCOPE_ALL;
+use crate::login::Logins;
+use crate::quota::QuotaWindow;
+use crate::store::Account;
+use droppen_sessions::account::{LimitClass, RotationOutcome};
+
 // ------------------------------------------------------------ the rules
 
 /// Whether a limit of this class moves a session at all.
@@ -16,7 +32,7 @@ pub fn rotates_on(class: LimitClass) -> bool {
 /// still holds: a session on the machine's own login is `None`, and never
 /// moves. It has to be in the pool — unless `rebound`: somebody has already
 /// bound the session to another account by hand, and the move is theirs —
-/// and its CLI's sessions have to move at all ([`Login::rotates`]).
+/// and its CLI's sessions have to move at all ([`crate::login::Login::rotates`]).
 pub fn triggers(logins: &Logins, class: LimitClass, from: Option<&Account>, rebound: bool) -> bool {
     rotates_on(class) && from.is_some_and(|account| logins.of(account.provider).rotates() && (account.rotation || rebound))
 }
@@ -144,7 +160,7 @@ impl Window {
     }
 }
 
-/// The weekly window of one family, as [`super::quota::readings`] labels it.
+/// The weekly window of one family, as [`crate::quota::readings`] labels it.
 fn family_window(family: &str) -> Option<&'static str> {
     match family {
         "fable" => Some("weekly (Fable)"),
@@ -185,7 +201,7 @@ pub fn relevant(label: &str, family: Option<&str>) -> bool {
 
 /// Where an account stands, by its reading.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Standing {
+pub(super) enum Standing {
     /// Read recently, every relevant window below [`EXHAUSTED_PERCENT`]; the
     /// number is the tightest relevant window's remaining percent.
     Ready(f64),
@@ -203,7 +219,7 @@ enum Standing {
 /// in rotate-ahead over the windows they actually report. A window whose reset
 /// has passed counts as empty, however full it was when it was read — the
 /// reading is of a window that no longer exists.
-fn standing(account: &PoolAccount, family: Option<&str>, now_ms: i64) -> Standing {
+pub(super) fn standing(account: &PoolAccount, family: Option<&str>, now_ms: i64) -> Standing {
     let relevant: Vec<&Window> = account.windows.iter().filter(|window| relevant(&window.label, family)).collect();
     if relevant.is_empty() {
         return Standing::Unknown;

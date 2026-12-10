@@ -40,22 +40,17 @@
 //! account to go to whose every relevant window is known to be well under it.
 //! No continuation prompt: nothing failed, so there is nothing to carry on.
 
-use std::cmp::Ordering;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, TimeZone};
-use gotcha::Schematic;
-use serde::{Deserialize, Serialize};
-
-use super::limits::SCOPE_ALL;
-use super::quota::readings::UsageLogin;
-use super::quota::{QuotaCache, QuotaWindow};
 use super::rest::iso_ms;
-use super::login::{Login, Logins};
-use super::store::{Account, AccountProvider, AccountsStore};
-use droppen_instance::db::Db;
 use droppen_http::openapi_ext::Nullable;
+use droppen_instance::db::Db;
 use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, RotationTrigger, SessionRotation};
+
+#[cfg(test)]
+use chrono::{DateTime, TimeZone};
+#[cfg(test)]
+use policy::{standing, Standing};
 
 /// At most this many automatic switches for one message and the continuations
 /// that follow it. Three accounts refusing in a row is not bad luck.
@@ -81,11 +76,18 @@ pub const AHEAD_EVERY_MS: i64 = 30 * 60 * 1000;
 pub const HAND_BINDING_GRACE_MS: i64 = 30 * 60 * 1000;
 
 /// The model families a limit can be scoped to, as [`super::limits`] names them.
-/// Which family a model is, is its CLI's to say ([`Login::model_family`]).
+/// Which family a model is, is its CLI's to say ([`super::login::Login::model_family`]).
 pub const FAMILIES: [&str; 6] = ["fable", "opus", "sonnet", "haiku", "gemini", "3p"];
 
 mod policy;
 mod start;
+
+pub use policy::{
+    ahead_candidate, ahead_notice, ahead_threshold, ahead_threshold_from_env, candidates, choose, continuation_prompt, default_for_new_session,
+    known_good, near_window, notice, percent_text, plan, plan_ahead, reason, relevant, rest_covers, resumed_prompt, rotates_on, triggers,
+    until_text, until_text_local, wait_policy, AheadGuards, AheadPlan, Deferral, Interrupted, Near, Plan, PoolAccount, Wait, Window,
+};
+pub use start::{account_ref, pool_of, start_choice, start_for, AccountStart, StartInputs, StartReason};
 
 // ------------------------------------------------------------ the record
 

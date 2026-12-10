@@ -1,3 +1,17 @@
+//! Account domain types, credential validation, stored record model, and per-account directory layout.
+
+use std::path::PathBuf;
+
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use crate::local_login::LocalLogins;
+use crate::rest::AccountRest;
+use droppen_base::env_block::{EnvVar, InvalidEnvBlock};
+use droppen_base::text::sha256_hex;
+use droppen_http::openapi_ext::{Nullable, Optional};
+use droppen_instance::paths::Paths;
+
 /// Which CLI an account's credential is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "snake_case")]
@@ -64,7 +78,7 @@ pub enum AccountKind {
 impl AccountKind {
     /// The variables a credential of this kind is, as it stands: the token
     /// under the variable an OAuth account is handed over in, or the block as
-    /// it was typed. What every CLI's [`super::login::Login`] starts from.
+    /// it was typed. What every CLI's [`crate::login::Login`] starts from.
     pub fn vars(self, secret: &str, env: &[EnvVar]) -> Vec<(String, String)> {
         match self {
             AccountKind::OauthToken => vec![(CLAUDE_OAUTH_ENV.to_string(), secret.to_string())],
@@ -116,7 +130,7 @@ pub fn validate_auto_compact_window(provider: AccountProvider, window: Option<u6
 ///
 /// Sorted, so that the same variables typed in another order are the same
 /// credential — which they are, to every CLI that reads them.
-fn block_sha256(env: &[EnvVar]) -> String {
+pub(super) fn block_sha256(env: &[EnvVar]) -> String {
     let mut lines: Vec<String> = env.iter().map(|var| format!("{}={}", var.key, var.value)).collect();
     lines.sort();
     sha256_hex(&lines.join("\n"))
@@ -232,11 +246,11 @@ pub struct AccountList {
     /// runs on — and whether it can start a session right now. A picker uses it
     /// to stop offering a signed-out local login as the default.
     #[serde(default)]
-    pub local: super::local_login::LocalLogins,
+    pub local: LocalLogins,
 }
 
 /// Everything one account contributes to a spawn, as its CLI's
-/// [`super::login::Login`] builds it.
+/// [`crate::login::Login`] builds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountLaunch {
     /// The CLI this launch is for; a spawn refuses the other one's account.
@@ -293,34 +307,34 @@ impl From<InvalidEnvBlock> for AccountError {
 /// The on-disk shape. Field order matches the TypeScript's object literals.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredAccount {
-    id: String,
-    label: String,
-    kind: AccountKind,
+pub(super) struct StoredAccount {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) kind: AccountKind,
     /// The OAuth token, for an `oauth_token` account; empty for an env one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    secret: String,
+    pub(super) secret: String,
     /// What the duplicate check compares: the token's hash, or the block's.
-    secret_sha256: String,
-    usage_enabled: bool,
-    created_at: String,
-    updated_at: String,
+    pub(super) secret_sha256: String,
+    pub(super) usage_enabled: bool,
+    pub(super) created_at: String,
+    pub(super) updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    email: Option<String>,
+    pub(super) email: Option<String>,
     /// Absent on every row written before there was a second CLI to choose.
     #[serde(default)]
-    provider: AccountProvider,
+    pub(super) provider: AccountProvider,
     /// The block, for an `env` account; empty for an OAuth one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    env: Vec<EnvVar>,
+    pub(super) env: Vec<EnvVar>,
     /// Whether it is in the rotation pool, when somebody said; absent on every
     /// row written before there was a pool, which reads as [`default_rotation`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    rotation: Option<bool>,
+    pub(super) rotation: Option<bool>,
     /// The auto-compact window somebody set for its claude sessions; absent on
     /// every row that has none, which leaves the CLI to its own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    auto_compact_window: Option<u64>,
+    pub(super) auto_compact_window: Option<u64>,
 }
 
 /// Whether an account nobody has put in or taken out of the rotation pool is in
@@ -334,7 +348,7 @@ pub fn default_rotation(provider: AccountProvider, kind: AccountKind) -> bool {
 }
 
 impl StoredAccount {
-    fn to_public(&self) -> Account {
+    pub(super) fn to_public(&self) -> Account {
         Account {
             id: self.id.clone(),
             label: self.label.clone(),
@@ -349,7 +363,7 @@ impl StoredAccount {
             provider: self.provider,
             env_keys: Optional((self.kind == AccountKind::Env).then(|| self.env.iter().map(|var| var.key.clone()).collect())),
             // Not a property of the stored row either: the rests live in this
-            // instance's database, and [`AccountsStore::with_rests`] adds them.
+            // instance's database, and [`super::AccountsStore::with_rests`] adds them.
             rest: Vec::new(),
             rotation: self.in_pool(),
             auto_compact_window: Optional(self.auto_compact_window),
@@ -364,17 +378,15 @@ impl StoredAccount {
 
 /// The current accounts and per-provider defaults, read out of the store's tables.
 #[derive(Debug, Clone, Default)]
-struct AccountsSnapshot {
-    default_account_id: Option<String>,
-    accounts: Vec<StoredAccount>,
-    default_codex_account_id: Option<String>,
-    default_agy_account_id: Option<String>,
+pub(super) struct AccountsSnapshot {
+    pub(super) default_account_id: Option<String>,
+    pub(super) accounts: Vec<StoredAccount>,
+    pub(super) default_codex_account_id: Option<String>,
+    pub(super) default_agy_account_id: Option<String>,
 }
 
 const MAX_SECRET_LENGTH: usize = 4096;
 const MAX_LABEL_LENGTH: usize = 100;
-
-use droppen_base::text::sha256_hex;
 
 /// Whether `id` is a plain uuid. A directory is only ever named after one.
 pub fn is_uuid(id: &str) -> bool {
@@ -399,7 +411,7 @@ fn require_uuid(id: &str) -> Result<&str, AccountError> {
 
 /// `<data>/accounts/<id>`: machine-level, shared by every instance.
 ///
-/// A free function beside [`AccountsStore::account_dir`] so the quota readings,
+/// A free function beside [`super::AccountsStore::account_dir`] so the quota readings,
 /// which live in this directory and are written from places that hold no store
 /// (a session's driver), spell the layout the same way the store does.
 pub fn account_dir_in(paths: &Paths, id: &str) -> Result<PathBuf, AccountError> {
@@ -407,7 +419,7 @@ pub fn account_dir_in(paths: &Paths, id: &str) -> Result<PathBuf, AccountError> 
 }
 
 /// `<data>/accounts/<id>/claude`: the account's usage login. See
-/// [`AccountsStore::usage_config_dir`].
+/// [`super::AccountsStore::usage_config_dir`].
 pub fn usage_config_dir_in(paths: &Paths, id: &str) -> Result<PathBuf, AccountError> {
     Ok(account_dir_in(paths, id)?.join("claude"))
 }
@@ -426,11 +438,11 @@ pub fn agy_gemini_dir_in(paths: &Paths, id: &str) -> Result<PathBuf, AccountErro
 }
 
 /// A random v4 uuid, lowercase and hyphenated — the shape `randomUUID()` emits.
-fn new_uuid() -> String {
+pub(super) fn new_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-fn normalize_secret(raw: &str) -> Result<String, AccountError> {
+pub(super) fn normalize_secret(raw: &str) -> Result<String, AccountError> {
     let secret = raw.trim();
     if secret.is_empty() {
         return Err(AccountError::Invalid("the token is empty".into()));
@@ -444,7 +456,7 @@ fn normalize_secret(raw: &str) -> Result<String, AccountError> {
     Ok(secret.to_string())
 }
 
-fn normalize_label(raw: &str) -> Result<String, AccountError> {
+pub(super) fn normalize_label(raw: &str) -> Result<String, AccountError> {
     let label = raw.trim();
     if label.is_empty() {
         return Err(AccountError::Invalid("the label is empty".into()));
@@ -452,7 +464,7 @@ fn normalize_label(raw: &str) -> Result<String, AccountError> {
     Ok(label.chars().take(MAX_LABEL_LENGTH).collect())
 }
 
-/// The fields [`AccountsStore::update`] may change; `None` means "leave it".
+/// The fields [`super::AccountsStore::update`] may change; `None` means "leave it".
 #[derive(Debug, Clone, Default)]
 pub struct AccountPatch {
     /// New display name.

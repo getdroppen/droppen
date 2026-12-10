@@ -1,3 +1,23 @@
+//! SQLite persistence for accounts and per-provider defaults: row sanitization, snapshots, and CRUD mutations.
+
+use std::collections::HashSet;
+
+use rusqlite::{Connection, OptionalExtension};
+
+use super::model::{
+    agy_gemini_dir_in, block_sha256, is_uuid, new_uuid, normalize_label, normalize_secret, validate_auto_compact_window, validate_pairing,
+    Account, AccountError, AccountKind, AccountList, AccountPatch, AccountProvider, AccountsSnapshot, Credential, StoredAccount,
+};
+use super::AccountsStore;
+use crate::local_login::LocalLogins;
+use crate::quota::{self, UsageLogin};
+use crate::rest;
+use droppen_base::env_block::{is_env_name, EnvVar, DENIED_ENV_KEYS};
+use droppen_base::text::sha256_hex;
+use droppen_base::time::iso8601;
+use droppen_http::openapi_ext::Nullable;
+use droppen_sessions::account::LimitClass;
+
 /// Where the one setting in this store that is not a row lives.
 ///
 /// `defaultAccountId` is a single machine-wide scalar — "which login do new
@@ -16,7 +36,7 @@ const DEFAULT_AGY_KEY: &str = "default-agy-account-id";
 ///
 /// Not the absence of a row: no row is "nobody chose", and a start that nobody
 /// pointed anywhere may take a stand-in when the local login is signed out
-/// ([`super::rotation::start_choice`]). A chosen local login is never replaced.
+/// ([`crate::rotation::start_choice`]). A chosen local login is never replaced.
 /// Never a uuid, so it cannot be mistaken for an account; [`load_snapshot`] drops it
 /// from `default_account_id` like any value naming no account.
 const LOCAL_DEFAULT: &str = "local";
@@ -39,7 +59,7 @@ impl AccountProvider {
 /// handed to a spawn as an OAuth token it is not, which bills the wrong login
 /// or 401s under a label that says everything is fine. It is dropped, loudly,
 /// exactly as a row with no usable secret is.
-fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<StoredAccount> {
+pub(super) fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<StoredAccount> {
     let object = raw.as_object()?;
     let id = object.get("id").and_then(|v| v.as_str()).filter(|id| is_uuid(id))?;
     let provider = match object.get("provider").and_then(|v| v.as_str()).map(str::trim) {
@@ -139,7 +159,7 @@ fn read_env(raw: Option<&serde_json::Value>) -> Vec<EnvVar> {
 
 impl AccountsStore {
     /// The accounts and per-provider defaults, read from `accounts` and `kv`.
-    fn snapshot(&self) -> AccountsSnapshot {
+    pub(super) fn snapshot(&self) -> AccountsSnapshot {
         let now = now_iso();
         self.db.read(|conn| load_snapshot(conn, &now)).unwrap_or_else(|error| {
             tracing::error!(database = %self.db.path().display(), %error, "cannot read the accounts out of the state database");
@@ -152,7 +172,7 @@ impl AccountsStore {
         if accounts.is_empty() {
             return accounts;
         }
-        let mut rests = self.limit_log().active_rests(super::rest::now_ms());
+        let mut rests = self.limit_log().active_rests(rest::now_ms());
         for account in &mut accounts {
             account.rest = rests.remove(&account.id).unwrap_or_default();
         }
@@ -207,16 +227,16 @@ impl AccountsStore {
 
     /// The machine's own logins, from this instance's rests and the machine's
     /// shared readings of the local logins. Small reads, no spawn.
-    pub fn local_logins(&self) -> super::local_login::LocalLogins {
-        let reading = super::quota::UsageLogin::Local
+    pub fn local_logins(&self) -> LocalLogins {
+        let reading = UsageLogin::Local
             .reading_file(&self.paths)
-            .map(|path| super::quota::readings::load(&path))
+            .map(|path| quota::readings::load(&path))
             .unwrap_or_default();
-        let agy_reading = super::quota::UsageLogin::AgyLocal
+        let agy_reading = UsageLogin::AgyLocal
             .reading_file(&self.paths)
-            .map(|path| super::quota::readings::load(&path))
+            .map(|path| quota::readings::load(&path))
             .unwrap_or_default();
-        let mut logins = self.logins.local_logins(&self.limit_log(), &reading, &agy_reading, super::rest::now_ms());
+        let mut logins = self.logins.local_logins(&self.limit_log(), &reading, &agy_reading, rest::now_ms());
         logins.claude.is_default = self.local_is_default(AccountProvider::Claude);
         logins.codex.is_default = self.local_is_default(AccountProvider::Codex);
         logins.agy.is_default = self.local_is_default(AccountProvider::Agy);
@@ -231,7 +251,7 @@ impl AccountsStore {
     /// keeping the row and treating an unreadable credential as an absent one
     /// would hand a spawn no token and let it fall through to whatever login the
     /// machine has lying about, under a label that says otherwise.
-    fn stored(&self, id: &str) -> Option<StoredAccount> {
+    pub(super) fn stored(&self, id: &str) -> Option<StoredAccount> {
         let now = now_iso();
         self.db
             .read(|conn| {
@@ -278,7 +298,7 @@ impl AccountsStore {
     }
 
     /// [`AccountsStore::create`], putting the account in or out of the rotation
-    /// pool when `rotation` says; `None` leaves it at [`default_rotation`].
+    /// pool when `rotation` says; `None` leaves it at [`super::default_rotation`].
     pub async fn create_with(
         &self,
         label: &str,
@@ -513,7 +533,7 @@ impl AccountsStore {
     /// Leave one CLI with no default at all — neither an account nor a chosen
     /// local login — as a fresh install has: new sessions then start on the
     /// local login, or on a stand-in while it is signed out
-    /// ([`super::rotation::start_choice`]).
+    /// ([`crate::rotation::start_choice`]).
     pub async fn clear_default(&self, provider: AccountProvider) -> Result<(), AccountError> {
         self.db
             .write(|tx| droppen_instance::db::kv_remove_in(tx, SETTINGS_SCOPE, provider.default_key()))
@@ -555,7 +575,7 @@ fn load_snapshot(conn: &Connection, now: &str) -> rusqlite::Result<AccountsSnaps
 /// account leaves it where it was in the list. Each payload goes back through
 /// [`sanitize_account`], so a row a person has edited by hand degrades in
 /// exactly the way an entry in the file did.
-fn load_accounts(conn: &Connection, now: &str) -> rusqlite::Result<Vec<StoredAccount>> {
+pub(super) fn load_accounts(conn: &Connection, now: &str) -> rusqlite::Result<Vec<StoredAccount>> {
     let mut statement = conn.prepare_cached("SELECT payload FROM accounts ORDER BY rowid")?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     Ok(rows
@@ -571,10 +591,10 @@ fn payload_of(account: &StoredAccount) -> String {
     serde_json::to_string(account).unwrap_or_default()
 }
 
-fn store_db(error: rusqlite::Error) -> AccountError {
+pub(super) fn store_db(error: rusqlite::Error) -> AccountError {
     AccountError::Io(error.to_string())
 }
 
-fn now_iso() -> String {
+pub(super) fn now_iso() -> String {
     iso8601(std::time::SystemTime::now())
 }
