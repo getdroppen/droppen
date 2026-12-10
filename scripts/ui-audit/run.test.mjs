@@ -44,3 +44,60 @@ test("a hash URL is measured from the same top position as its first screenshot"
     rmSync(out, { recursive: true, force: true });
   }
 });
+
+async function getClosedPort() {
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const address = probe.address();
+  assert.ok(address && typeof address === "object");
+  const { port } = address;
+  probe.close();
+  await once(probe, "close");
+  return port;
+}
+
+for (const mode of [
+  { label: "--check mode", extraArgs: ["--check"] },
+  { label: "default report mode", extraArgs: [] },
+]) {
+  test(`an audit step crash reports ERROR (never PASS) and exits non-zero in ${mode.label}`, { timeout: 30_000 }, async () => {
+    const out = mkdtempSync(join(tmpdir(), "droppen-ui-audit-crash-test-"));
+    const port = await getClosedPort();
+
+    try {
+      let failed = null;
+      try {
+        await execFileAsync(process.execPath, [
+          script,
+          ...mode.extraArgs,
+          "--viewport",
+          "mobile",
+          "--url",
+          `http://127.0.0.1:${port}/`,
+          "--out",
+          out,
+        ]);
+      } catch (err) {
+        failed = err;
+      }
+
+      assert.ok(failed, "process must exit non-zero when an audit step crashes");
+      assert.notEqual(failed.code, 0, "exit code must be non-zero");
+
+      const stdout = String(failed.stdout ?? "");
+      const stderr = String(failed.stderr ?? "");
+      const combined = `${stdout}\n${stderr}`;
+      const report = readFileSync(join(out, "report.txt"), "utf8");
+
+      assert.doesNotMatch(stdout, /\bPASS\b/, `stdout must never print PASS on crash:\n${stdout}`);
+      assert.doesNotMatch(report, /\bPASS\b/, `report.txt must never print PASS on crash:\n${report}`);
+      assert.match(report, /\b(ERROR|FAIL)\b/, `report.txt must report ERROR or FAIL:\n${report}`);
+      assert.match(report, /live \(auditLive\).*mobile/i, `report.txt must name the crashed step and viewport:\n${report}`);
+      assert.match(report, /ERR_CONNECTION_REFUSED|net::/i, `report.txt must include the error reason:\n${report}`);
+      assert.match(combined, /\b(ERROR|FAIL)\b/, `CLI output must report ERROR or FAIL:\n${combined}`);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+}

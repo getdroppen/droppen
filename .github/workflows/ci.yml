@@ -151,6 +151,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package.json', 'pnpm-lock.yaml') }}
       - run: pnpm --filter @droppen/e2e exec playwright install --with-deps chromium
+      - run: pnpm test:ui-audit
       - run: pnpm ui-audit --check --no-screenshots
 
   # The public web build (what droppen.app serves) is reproducible: two fresh
