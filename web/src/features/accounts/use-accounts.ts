@@ -533,20 +533,14 @@ function useMachineServerVersion(explicit?: string | null): string | null {
 }
 
 export interface UseLocalAccountSupportOptions {
+  /** Active provider when the caller already owns `useStartAccount()` for it. */
+  provider?: AccountProvider;
   /** Live server answer from `useStartAccount().serverStart` (never client fallback). */
   start?: AccountStart | null;
   /** True when the caller's `useStartAccount()` received 404. */
   startNotFound?: boolean;
   /** Whether the caller's own `useStartAccount()` has settled (when one is active). */
   startReady?: boolean;
-  /**
-   * Whether to probe `GET /api/accounts/start` across `claude`/`codex`/`agy`
-   * when `list` alone is inconclusive (default `true`). Surfaces that already
-   * own `useStartAccount()` pass `false` so they never issue duplicate start
-   * calls alongside their model/chooseModel query, while still reading any
-   * cached probe results.
-   */
-  probe?: boolean;
   serverVersion?: string | null;
 }
 
@@ -559,13 +553,13 @@ export interface LocalAccountSupportState {
  * Reactive flattened-vs-legacy server detector shared across Settings, Add
  * modal, Stats, ComposerQuota, NewSession, ChatHome, and ScheduleSection.
  *
- * When `GET /api/accounts` alone does not prove the server's capabilities
- * (no `kind: "local"` row and no legacy `local.isDefault` contradiction), probes
- * `GET /api/accounts/start` across `claude`, `codex`, and `agy` through React
- * Query's shared cache so `0.2.155+g<rev>` dev/main builds are accurately
- * identified as flattened without redundant network requests, and reports
- * `ready: false` while probes are still in flight to avoid flashing the wrong
- * empty/legacy state on initial render.
+ * When `GET /api/accounts` (and any active `useStartAccount()`) does not prove
+ * the server's capabilities, probes `GET /api/accounts/start` across providers
+ * through React Query's shared cache so `0.2.155+g<rev>` dev/main builds are
+ * accurately identified as flattened. Reports `ready: false` only before the
+ * first settled verdict for this machine/build, keeping the last settled mode
+ * across transient refetches (such as model switches) so the picker never
+ * flashes.
  */
 export function useLocalAccountSupport(options?: UseLocalAccountSupportOptions): LocalAccountSupportState {
   const machine = useMachine();
@@ -573,16 +567,26 @@ export function useLocalAccountSupport(options?: UseLocalAccountSupportOptions):
   const { data: list, isPending: accountsPending } = useAccounts();
   const serverVersion = useMachineServerVersion(options?.serverVersion);
 
+  const scope = `${machine}::${serverVersion ?? ""}`;
+  const settledRef = useRef<{ scope: string; supported: boolean } | null>(null);
+  if (settledRef.current && settledRef.current.scope !== scope) {
+    settledRef.current = null;
+  }
+
   const directProtocol = classifyLocalAccountSupport({
     list,
     start: options?.start,
     startNotFound: options?.startNotFound,
   });
-  const shouldProbe = (options?.probe ?? true) && list !== undefined && directProtocol === "unknown";
+  const callerOwnsStart = options?.startReady !== undefined;
+  const shouldProbe =
+    list !== undefined &&
+    directProtocol === "unknown" &&
+    (!callerOwnsStart || (options.startReady && isLegacyServerVersion(serverVersion) === true));
 
   const probes = useQueries({
     queries: CLI_PROVIDERS.map((provider) => ({
-      enabled: shouldProbe,
+      enabled: shouldProbe && (!callerOwnsStart || provider !== options?.provider),
       staleTime: 30_000,
       queryKey: mq(machine, "accounts", "start-probe", provider, startInputs(list, provider)),
       queryFn: async (): Promise<{ start: AccountStart } | { notFound: true }> => {
@@ -604,12 +608,16 @@ export function useLocalAccountSupport(options?: UseLocalAccountSupportOptions):
     startNotFound: anyNotFound,
   });
   if (protocolVerdict !== "unknown") {
-    return { supported: protocolVerdict === "flattened", ready: true };
+    const supported = protocolVerdict === "flattened";
+    settledRef.current = { scope, supported };
+    return { supported, ready: true };
   }
 
   const callerPending = options?.startReady === false;
-  const probesPending = shouldProbe && probes.some((q) => q.isPending);
+  const probesPending =
+    shouldProbe && probes.some((q, i) => (!callerOwnsStart || CLI_PROVIDERS[i] !== options?.provider) && q.isPending);
   if (accountsPending || callerPending || probesPending) {
+    if (settledRef.current) return { supported: settledRef.current.supported, ready: true };
     return { supported: true, ready: false };
   }
 
@@ -620,7 +628,9 @@ export function useLocalAccountSupport(options?: UseLocalAccountSupportOptions):
     startNotFound: anyNotFound,
     serverVersion,
   });
-  return { supported: fullVerdict !== "legacy", ready: true };
+  const supported = fullVerdict !== "legacy";
+  settledRef.current = { scope, supported };
+  return { supported, ready: true };
 }
 
 /** Boolean convenience wrapper around [`useLocalAccountSupport`]. */

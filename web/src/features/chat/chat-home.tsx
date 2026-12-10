@@ -64,10 +64,10 @@ export function ChatHome() {
   const startQuery = useComposerStart(cliSource);
   const { start: startAccount, ready: startReady } = startQuery;
   const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
+    provider: backend === "api" ? undefined : cliSource,
     start: backend === "api" ? null : startQuery.serverStart,
     startNotFound: backend === "api" ? false : startQuery.notFound,
     startReady: backend === "api" ? true : startReady,
-    probe: false,
   });
   const legacyMode = localSupportReady && !localAccountsSupported;
   const noAccounts = backend !== "api" && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;

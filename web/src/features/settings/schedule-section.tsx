@@ -243,10 +243,10 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   // The task sends its model, or none (the CLI's default): placed as it is.
   const { start, serverStart, ready: startReady, notFound } = useStartAccount(source, model || null);
   const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
+    provider: source,
     start: serverStart,
     startNotFound: notFound,
     startReady,
-    probe: false,
   });
   const legacyMode = localSupportReady && !localAccountsSupported;
   const noAccounts = localSupportReady && localAccountsSupported && accountList !== undefined && providerAccounts.length === 0;

@@ -246,10 +246,10 @@ export function NewSessionView({
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
   const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
+    provider: acp ? undefined : source,
     start: acp ? null : startQuery.serverStart,
     startNotFound: acp ? false : startQuery.notFound,
     startReady: acp ? true : startQuery.ready,
-    probe: false,
   });
   const legacyMode = localSupportReady && !localAccountsSupported;
   const noAccounts = !acp && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;

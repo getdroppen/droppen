@@ -794,6 +794,156 @@ test("a 400 refusal when no accounts exist guides the user to add an account in 
   assert.equal(link?.getAttribute("href"), "/settings?section=accounts&provider=claude");
 });
 
+test("N1b: cold NewSessionView on 0.2.155+g<rev> with pinned Claude default and 0-account Codex probes sibling providers and stays in flattened mode", async (t) => {
+  const sent: Sent[] = [];
+  const probedProviders: string[] = [];
+  reset(
+    sent,
+    "start",
+    {
+      accounts: [account(ACCOUNT_A, "work")],
+      defaultAccountId: ACCOUNT_A,
+      defaultCodexAccountId: null,
+      local: {
+        claude: { state: "signed_in", rest: [], isDefault: false },
+        codex: { state: "signed_in", rest: [], isDefault: false },
+        agy: { state: "unknown", rest: [], isDefault: false },
+      },
+    },
+    (query: URLSearchParams) => {
+      const provider = query.get("provider") ?? "claude";
+      probedProviders.push(provider);
+      return provider === "claude"
+        ? { accountId: ACCOUNT_A, reason: "default", model: null, placed: true }
+        : { accountId: null, reason: "no_account", model: null, placed: false };
+    },
+  );
+  machineFeedFor(LOCAL).store.publish({
+    settings: {
+      hostname: "dev-mac",
+      platform: "darwin",
+      nodeVersion: "rust/0.2.155",
+      serverVersion: "0.2.155+gabc1234",
+      homeDir: "/home/demo",
+      claudeDir: "/home/demo/.claude",
+      codexDir: "/home/demo/.codex",
+      serverStartedAt: "2026-10-18T00:00:00Z",
+    },
+  });
+
+  const { root, errors } = await mount("/sessions/new");
+  t.after(() => {
+    machineFeedFor(LOCAL).store.publish({ settings: null });
+    root.unmount();
+  });
+  await until("sibling provider probed", () => probedProviders.includes("codex") || probedProviders.includes("agy"));
+  await until("flattened default chip", () => /^default · work$/.test(accountChip()?.textContent ?? ""));
+  const pickerProps = componentProps(accountChip(), "AccountPicker") as unknown as {
+    allowAuto?: boolean;
+    legacyLocal?: unknown;
+  };
+  assert.equal(pickerProps.allowAuto, true, "flattened mode keeps allowAuto enabled on 0.2.155+g<rev>");
+  assert.equal(pickerProps.legacyLocal, undefined, "no legacy local login row on 0.2.155+g<rev> flattened server");
+  assert.deepEqual(errors, []);
+});
+
+test("N2b: legacy 0.2.155 NewSessionView keeps legacy picker mode without flashing while switching models refetches start", async (t) => {
+  const sent: Sent[] = [];
+  let releaseOpusStart: (value: unknown) => void = () => undefined;
+  const opusStartPending = new Promise((resolve) => (releaseOpusStart = resolve));
+  let opusRequested = false;
+  let storedModel = "fable";
+
+  reset(
+    sent,
+    "start",
+    {
+      accounts: [
+        account(ACCOUNT_A, "work"),
+        { ...account("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "codex-key"), provider: "codex", kind: "env" },
+        { ...account("dddddddd-dddd-4ddd-8ddd-dddddddddddd", "agy-key"), provider: "agy", kind: "native_login" },
+      ],
+      defaultAccountId: ACCOUNT_A,
+      defaultCodexAccountId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      defaultAgyAccountId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      local: {
+        claude: { state: "signed_in", rest: [], isDefault: false },
+        codex: { state: "signed_in", rest: [], isDefault: false },
+        agy: { state: "signed_in", rest: [], isDefault: false },
+      },
+    },
+    (query: URLSearchParams) => {
+      const provider = query.get("provider") ?? "claude";
+      if (provider === "claude" && query.get("model") === "opus") {
+        opusRequested = true;
+        return opusStartPending;
+      }
+      const id =
+        provider === "codex"
+          ? "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+          : provider === "agy"
+            ? "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+            : ACCOUNT_A;
+      return { accountId: id, reason: "default", model: null, placed: true };
+    },
+    {
+      "/api/models": {
+        models: [
+          { id: "fable", label: null, efforts: ["low", "high"], defaultEffort: "high" },
+          { id: "opus", label: null, efforts: ["low", "high"], defaultEffort: "high" },
+        ],
+        source: "cache",
+      },
+      "/api/composer-prefs": () => ({ defaults: { claude: { model: storedModel } }, sessions: {} }),
+    },
+  );
+  machineFeedFor(LOCAL).store.publish({
+    settings: {
+      hostname: "old-mac",
+      platform: "darwin",
+      nodeVersion: "rust/0.2.155",
+      serverVersion: "0.2.155+gd3235408",
+      homeDir: "/home/demo",
+      claudeDir: "/home/demo/.claude",
+      codexDir: "/home/demo/.codex",
+      serverStartedAt: "2026-10-18T00:00:00Z",
+    },
+  });
+
+  const { root, errors } = await mount("/sessions/new");
+  t.after(() => {
+    releaseOpusStart({ accountId: ACCOUNT_A, reason: "default", model: null, placed: true });
+    machineFeedFor(LOCAL).store.publish({ settings: null });
+    root.unmount();
+  });
+
+  const pickerProps = () =>
+    componentProps(accountChip(), "AccountPicker") as unknown as {
+      allowAuto?: boolean;
+      legacyLocal?: unknown;
+    };
+  await until("legacy picker settled", () => !!accountChip() && pickerProps().allowAuto === false && pickerProps().legacyLocal !== undefined);
+  assert.equal(accountChip()!.textContent, "work");
+
+  // Switch model from fable -> opus so useStartAccount refetches and enters pending
+  storedModel = "opus";
+  const modelBtn = first((n) => n.nodeName === "BUTTON" && n.getAttribute("aria-label") === "model");
+  assert.ok(modelBtn, "model picker trigger exists");
+  componentProps(modelBtn, "ModelSelect").onChange!("opus");
+  await until("opus start requested while pending", () => opusRequested);
+  await flush(40);
+
+  // While opus start is in flight, picker MUST remain in legacy mode without flashing flattened mode
+  assert.equal(pickerProps().allowAuto, false, "must keep allowAuto=false while start refetches on model switch");
+  assert.notEqual(pickerProps().legacyLocal, undefined, "must keep legacyLocal defined while start refetches on model switch");
+  assert.equal(accountChip()!.textContent, "work", "must not flash 'default · work' or 'auto · work'");
+
+  releaseOpusStart({ accountId: ACCOUNT_A, reason: "default", model: null, placed: true });
+  await flush(40);
+  assert.equal(pickerProps().allowAuto, false);
+  assert.deepEqual(errors, []);
+});
+
 // ---------------------------------------------------------------- the layout
 
 /**
