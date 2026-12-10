@@ -1968,6 +1968,17 @@
             },
             "type": "array"
           },
+          "clockSkewMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated local clock offset from the hub in ms (`local_ms - server_time_ms`),\nset when sign-in was refused for `clock_skew`."
+          },
           "connected": {
             "description": "Signed in to the hub now.",
             "type": "boolean"
@@ -2005,6 +2016,17 @@
             ],
             "description": "Current machines in the account."
           },
+          "refusalCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Machine-readable refusal code when `refused` is set (e.g. `\"clock_skew\"`)."
+          },
           "refused": {
             "anyOf": [
               {
@@ -2034,6 +2056,17 @@
           "running": {
             "description": "The link runs in this server.",
             "type": "boolean"
+          },
+          "serverTimeMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hub's reported Unix epoch clock in ms, set when sign-in was refused for `clock_skew`."
           },
           "sinceMs": {
             "anyOf": [
@@ -10413,6 +10446,16 @@
             },
             "description": "No such attempt"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Already enrolled, enrollment refused, or system clock out of sync (`clock_skew`)"
+          },
           "410": {
             "content": {
               "application/json": {
@@ -10506,7 +10549,7 @@
                 }
               }
             },
-            "description": "Local authentication is off, the attempt takes no answer through the browser (`no_handoff`), or — once the reply opened — this device is in an account already (`already_enrolled`)"
+            "description": "Local authentication is off, the attempt takes no answer through the browser (`no_handoff`), system clock out of sync (`clock_skew`), or — once the reply opened — this device is in an account already (`already_enrolled`)"
           },
           "410": {
             "content": {

@@ -47,6 +47,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff};
 use droppen_proto::frame::Frame;
 use droppen_proto::netpolicy;
 use droppen_proto::sig::{HubLogin, LoginRole};
@@ -106,8 +107,25 @@ pub enum Event {
 /// What a relay closes a connection with when the hub revoked the ticket's
 /// holder (`droppen_relay_core::server::CLOSE_REVOKED`).
 const CLOSE_REVOKED: u16 = 4403;
-/// The relay refused this ticket as revoked ([`session`]'s error).
-const REVOKED: &str = "the relay refused the ticket as revoked";
+
+/// Why a relay session ended in error.
+enum RelayErr {
+    Revoked,
+    ClockSkew { message: String, server_time_ms: Option<u64> },
+    Other(String),
+}
+
+impl From<String> for RelayErr {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for RelayErr {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_string())
+    }
+}
 
 /// The manager's mailbox.
 #[derive(Clone)]
@@ -739,6 +757,8 @@ async fn run(
     events: mpsc::UnboundedSender<Event>,
 ) {
     let mut backoff = Backoff::new(hub::BACKOFF_MIN, hub::BACKOFF_MAX, hub::STABLE);
+    let mut skew_backoff = ClockSkewBackoff::new();
+    let mut detector = ClockJumpDetector::with_clock(shared.dual_clock.clone());
     loop {
         let started = Instant::now();
         let current = ticket.borrow().clone();
@@ -751,8 +771,12 @@ async fn run(
                 let _ = events.send(Event::Attached(id.clone(), generation, false));
                 channels.store(0, Ordering::Relaxed);
                 match result {
-                    Ok(()) => tracing::info!(relay = %id, "relay connection closed; reconnecting"),
-                    Err(error) if error == REVOKED => {
+                    Ok(()) => {
+                        skew_backoff.reset();
+                        tracing::info!(relay = %id, "relay connection closed; reconnecting");
+                    }
+                    Err(RelayErr::Revoked) => {
+                        skew_backoff.reset();
                         // Not with this ticket again: wait for the one the
                         // manager asks for (it drops this one first).
                         tracing::info!(relay = %id, "relay connection refused as revoked; waiting for a fresh ticket");
@@ -763,7 +787,17 @@ async fn run(
                         }
                         continue;
                     }
-                    Err(error) => tracing::warn!(relay = %id, %error, "relay connection failed; reconnecting"),
+                    Err(RelayErr::ClockSkew { message, server_time_ms }) => {
+                        let role = format!("relay:{id}");
+                        if crate::clock_skew::wait_after_clock_skew(&role, now_ms_u64(), server_time_ms, &message, &mut skew_backoff, &mut detector, &cancel)
+                            .await
+                            == crate::clock_skew::WaitOutcome::Cancelled
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(RelayErr::Other(error)) => tracing::warn!(relay = %id, %error, "relay connection failed; reconnecting"),
                 }
             }
             _ => {
@@ -794,7 +828,7 @@ async fn session(
     tickets: &mut watch::Receiver<Option<(String, u64)>>,
     channels: &Arc<AtomicUsize>,
     events: &mpsc::UnboundedSender<Event>,
-) -> Result<(), String> {
+) -> Result<(), RelayErr> {
     // This device's identity key was renewed and the link has not restarted
     // with the new one yet: no sign-in with the retired key
     // (`docs/host-identity-rotation.md` §3.8).
@@ -842,14 +876,20 @@ async fn session(
     .map_err(|e| e.to_string())?;
     let welcome = match hub::read_json(&mut source, Peer::Relay).await {
         Ok(v) => v,
-        Err(e) if e.starts_with(&format!("the relay closed the connection: {CLOSE_REVOKED} ")) => return Err(REVOKED.into()),
-        Err(e) => return Err(e),
+        Err(e) if e.starts_with(&format!("the relay closed the connection: {CLOSE_REVOKED} ")) => return Err(RelayErr::Revoked),
+        Err(e) => return Err(RelayErr::Other(e)),
     };
     if welcome["t"] != "welcome" {
-        if welcome["message"] == "revoked" {
-            return Err(REVOKED.into());
+        if welcome["t"] == "error" && welcome["code"] == "clock_skew" {
+            return Err(RelayErr::ClockSkew {
+                message: welcome["message"].as_str().unwrap_or_default().to_string(),
+                server_time_ms: crate::clock_skew::parse_server_time_ms(&welcome),
+            });
         }
-        return Err(format!("the relay refused the sign-in: {}", welcome["message"]));
+        if welcome["message"] == "revoked" {
+            return Err(RelayErr::Revoked);
+        }
+        return Err(RelayErr::Other(format!("the relay refused the sign-in: {}", welcome["message"])));
     }
     tracing::info!(relay = %id, %origin, "signed in on a relay");
     let _ = events.send(Event::Attached(id.to_string(), generation, true));
@@ -878,7 +918,7 @@ async fn session(
             m = source.next() => {
                 let message = match m {
                     Some(Ok(m)) => m,
-                    Some(Err(e)) => break Err(e.to_string()),
+                    Some(Err(e)) => break Err(RelayErr::Other(e.to_string())),
                     None => break Ok(()),
                 };
                 last_heard = Instant::now();
@@ -902,9 +942,9 @@ async fn session(
                     Message::Close(frame) => {
                         let code = frame.as_ref().map(|f| u16::from(f.code));
                         if code == Some(CLOSE_REVOKED) {
-                            break Err(REVOKED.into());
+                            break Err(RelayErr::Revoked);
                         }
-                        break Err(format!("closed ({code:?})"));
+                        break Err(RelayErr::Other(format!("closed ({code:?})")));
                     }
                     _ => {}
                 }

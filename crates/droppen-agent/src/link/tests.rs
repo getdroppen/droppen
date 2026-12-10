@@ -150,6 +150,7 @@ fn account_on(sync: super::super::streams::Handle, loopback: std::net::SocketAdd
         chain_version: tokio::sync::watch::channel(0).0,
         lapses: Mutex::new(Vec::new()),
         clock,
+        dual_clock: Arc::new(droppen_proto::clock_skew::SystemDualClock),
         after_admission: Mutex::new(None),
         hub_text: Mutex::new(None),
         relays: Mutex::new(None),

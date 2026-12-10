@@ -344,6 +344,7 @@ pub(super) fn refuse_if_enrolled(state: &CloudState) -> Result<(), ApiError> {
     errors(
         403 = "Another user's attempt, or a wrong nonce",
         404 = "No such attempt",
+        409 = "Already enrolled, enrollment refused, or system clock out of sync (`clock_skew`)",
         410 = "The attempt expired",
         502 = "The hub could not be reached (`hub_unreachable`)"
     )
@@ -390,7 +391,7 @@ pub async fn post_finish(
         400 = "Not a readable reply (`bad_reply`), or not a code (`bad_code`)",
         403 = "The reply does not open for this attempt (`bad_reply`), the one who opened it no longer manages the link (`not_owner`), or bridged from Droppen",
         404 = "No such attempt",
-        409 = "Local authentication is off, the attempt takes no answer through the browser (`no_handoff`), or — once the reply opened — this device is in an account already (`already_enrolled`)",
+        409 = "Local authentication is off, the attempt takes no answer through the browser (`no_handoff`), system clock out of sync (`clock_skew`), or — once the reply opened — this device is in an account already (`already_enrolled`)",
         410 = "The attempt expired",
         502 = "The hub could not be reached (`hub_unreachable`)"
     )
@@ -462,6 +463,9 @@ pub(super) async fn complete_sign_in(
                 ControlError::Begin(BeginError::Unreachable(message)) | ControlError::Unreachable(message) => {
                     tracing::warn!(%message, "the hub is unreachable; the sign-in failed");
                     refusal(StatusCode::BAD_GATEWAY, "hub_unreachable", &message)
+                }
+                ControlError::Begin(err @ BeginError::ClockSkew { .. }) => {
+                    refusal(StatusCode::CONFLICT, "clock_skew", &err.to_string())
                 }
                 ControlError::Begin(BeginError::Refused(message)) => refusal(StatusCode::CONFLICT, "refused", &message),
                 ControlError::Begin(BeginError::Enrolled(message)) => refusal(StatusCode::CONFLICT, "already_enrolled", &message),

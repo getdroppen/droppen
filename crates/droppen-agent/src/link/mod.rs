@@ -58,9 +58,7 @@ mod mail;
 
 pub use connection::{enabled, start, LinkEnv, LinkHost, Running};
 #[cfg(test)]
-pub(super) use connection::run;
-#[cfg(test)]
-pub(super) use connection::test_shared;
+pub(crate) use connection::{run, test_shared};
 pub(super) use admit::{expire_pending, on_channel_frame};
 pub(super) use alerts::raise_alarm;
 pub(super) use lapse::{drop_ended, drop_removed};
@@ -115,6 +113,8 @@ pub(super) struct Shared {
     /// The clock every channel's control lapse, and a management request's
     /// twelve hours, are judged by ([`Clock`]).
     pub(super) clock: Clock,
+    /// Wall + monotonic clock pair used for clock-skew jump detection (injectable in tests).
+    pub(crate) dual_clock: Arc<dyn droppen_proto::clock_skew::DualClock>,
     /// A test's hook right after a handshake's admission, its state lock let
     /// go: where an attestation arriving then would have slipped past a
     /// channel whose lapse was registered only later.
@@ -150,6 +150,15 @@ pub struct Health {
     /// have it otherwise): retried with backoff, never taken as a removal —
     /// only this machine's verified chain removes it.
     pub refused: Option<String>,
+    /// Machine-readable refusal code from the hub when `refused` is set (for
+    /// example `"clock_skew"`).
+    pub refusal_code: Option<String>,
+    /// Estimated local clock offset from the hub in ms (`local_ms - server_time_ms`),
+    /// set when sign-in was refused for `clock_skew`.
+    pub clock_skew_ms: Option<i64>,
+    /// The hub's reported Unix epoch clock in ms, set when sign-in was refused
+    /// for `clock_skew`.
+    pub server_time_ms: Option<u64>,
 }
 
 impl Shared {
@@ -188,9 +197,33 @@ impl Shared {
         if connected {
             health.error = None;
             health.refused = None;
+            health.refusal_code = None;
+            health.clock_skew_ms = None;
+            health.server_time_ms = None;
         } else if error.is_some() {
             health.error = error;
         }
+    }
+
+    pub(super) fn set_clock_skew(&self, message: String, local_ms: u64, server_time_ms: Option<u64>) {
+        let mut health = self.health.lock().expect("health");
+        if health.connected || health.since_ms == 0 {
+            health.since_ms = local_ms;
+        }
+        health.connected = false;
+        health.error = Some(message.clone());
+        health.refused = Some(message);
+        health.refusal_code = Some("clock_skew".into());
+        health.clock_skew_ms = server_time_ms.map(|srv| droppen_proto::clock_skew::skew_ms(local_ms, srv));
+        health.server_time_ms = server_time_ms;
+    }
+
+    pub(super) fn set_refused(&self, code: &str, message: String) {
+        let mut health = self.health.lock().expect("health");
+        health.refused = Some(message);
+        health.refusal_code = Some(code.into());
+        health.clock_skew_ms = None;
+        health.server_time_ms = None;
     }
 }
 

@@ -47,6 +47,9 @@ pub enum RelayToPeer {
         /// Only when the relay is shutting down.
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_ms: Option<u64>,
+        /// Server epoch time (ms), set on `clock_skew` refusals.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_time_ms: Option<u64>,
     },
 }
 
@@ -119,12 +122,31 @@ mod tests {
                 json!({"t": "goaway", "retry_ms": 1000, "reason": "drain"}),
             ),
             (
-                RelayToPeer::Error { code: "denied".into(), message: "no".into(), retry_ms: None },
+                RelayToPeer::Error {
+                    code: "denied".into(),
+                    message: "no".into(),
+                    retry_ms: None,
+                    server_time_ms: None,
+                },
                 json!({"t": "error", "code": "denied", "message": "no"}),
             ),
             (
-                RelayToPeer::Error { code: "busy".into(), message: "later".into(), retry_ms: Some(1000) },
+                RelayToPeer::Error {
+                    code: "busy".into(),
+                    message: "later".into(),
+                    retry_ms: Some(1000),
+                    server_time_ms: None,
+                },
                 json!({"t": "error", "code": "busy", "message": "later", "retry_ms": 1000}),
+            ),
+            (
+                RelayToPeer::Error {
+                    code: "clock_skew".into(),
+                    message: "clock out of sync".into(),
+                    retry_ms: None,
+                    server_time_ms: Some(1_700_000_000_000),
+                },
+                json!({"t": "error", "code": "clock_skew", "message": "clock out of sync", "server_time_ms": 1_700_000_000_000u64}),
             ),
         ];
         for (message, want) in cases {

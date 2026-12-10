@@ -682,3 +682,135 @@ fn a_relay_is_measured_once_at_a_time() {
     let (fourth, _) = measuring.begin(directory(&["c"]));
     assert_eq!(ids(&fourth), ["c"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn relay_clock_skew_backs_off_slowly_keeps_ticket_and_wakes_on_jump() {
+    use std::sync::atomic::AtomicU64;
+
+    struct FakeClock {
+        wall: AtomicU64,
+        mono: AtomicU64,
+    }
+    impl droppen_proto::clock_skew::DualClock for FakeClock {
+        fn wall_ms(&self) -> u64 {
+            self.wall.load(Ordering::SeqCst)
+        }
+        fn mono_ms(&self) -> u64 {
+            self.mono.load(Ordering::SeqCst)
+        }
+    }
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = attempts.clone();
+    let relay_addr = serve(axum::Router::new().route(
+        "/v1/connect",
+        get(move |ws: WebSocketUpgrade| {
+            let attempts = attempts_srv.clone();
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                    let challenge = json!({
+                        "t": "challenge",
+                        "nonce": hex(&[3; 32]),
+                        "relay": "sin-1",
+                        "origin": "ws://127.0.0.1",
+                        "version": 1,
+                    });
+                    let _ = socket.send(axum::extract::ws::Message::Text(challenge.to_string().into())).await;
+                    let _ = socket.recv().await;
+                    if n == 1 {
+                        let err = json!({
+                            "t": "error",
+                            "code": "clock_skew",
+                            "message": "system clock out of sync",
+                            "server_time_ms": 1_700_000_000_000u64,
+                        });
+                        let _ = socket.send(axum::extract::ws::Message::Text(err.to_string().into())).await;
+                        let _ = socket
+                            .send(axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 4401,
+                                reason: "system clock out of sync".into(),
+                            })))
+                            .await;
+                    } else {
+                        let ok = json!({"t": "welcome", "relay": "sin-1", "id": "m-1", "expires_ms": u64::MAX});
+                        let _ = socket.send(axum::extract::ws::Message::Text(ok.to_string().into())).await;
+                        while socket.recv().await.is_some() {}
+                    }
+                })
+            }
+        }),
+    ))
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = droppen_instance::paths::Paths::for_instance(dir.path().to_path_buf(), "relay-skew");
+    let identity = droppen_proto::identity::MachineIdentity::from_seed(&[8; 32]);
+    let st = crate::state::AgentState::enrolling("ws://127.0.0.1:9", "a-1", "m-1", [1; 16], 1_000);
+    let mut shared = crate::link::test_shared(&paths, st, identity, crate::streams::Handle::detached(), crate::rotation::no_restart());
+    let clock = Arc::new(FakeClock {
+        wall: AtomicU64::new(1_700_000_180_000),
+        mono: AtomicU64::new(5_000),
+    });
+    Arc::get_mut(&mut shared).unwrap().dual_clock = clock.clone();
+
+    let (_ticket_tx, ticket_rx) = watch::channel(Some(("signed-ticket".to_string(), u64::MAX)));
+    let cancel = CancellationToken::new();
+    let channels = Arc::new(AtomicUsize::new(0));
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(run(
+        shared,
+        "sin-1".into(),
+        1,
+        Target {
+            origin: format!("ws://{relay_addr}"),
+            insecure: true,
+        },
+        ticket_rx,
+        cancel.clone(),
+        channels,
+        ev_tx,
+    ));
+
+    // Wait for first attempt (clock_skew).
+    for _ in 0..50 {
+        if attempts.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    // Advance 5s: must stay in slow backoff (no fast retry) and must NOT emit Revoked.
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    while let Ok(ev) = ev_rx.try_recv() {
+        assert!(!matches!(ev, Event::Revoked(..)), "clock_skew must NOT discard ticket as Revoked");
+    }
+
+    // Jump wall clock back 3 minutes (> 15s) and advance 10s poll interval.
+    clock.wall.store(1_700_000_000_000, Ordering::SeqCst);
+    clock.mono.store(15_000, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(10)).await;
+
+    let mut attached = false;
+    for _ in 0..50 {
+        while let Ok(ev) = ev_rx.try_recv() {
+            assert!(!matches!(ev, Event::Revoked(..)), "clock_skew must never emit Revoked");
+            if matches!(ev, Event::Attached(_, 1, true)) {
+                attached = true;
+            }
+        }
+        if attached {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert!(attached, "relay must wake immediately on clock jump and attach with kept ticket");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    cancel.cancel();
+    let _ = task.await;
+}

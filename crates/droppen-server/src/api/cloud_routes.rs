@@ -785,3 +785,117 @@ async fn the_local_owner_manages_nothing_once_the_device_has_an_account() {
     // What `post_return` asks of the attempt's opener.
     assert!(!CloudState::from_ref(&state).may_manage(&file, owner).await);
 }
+
+#[tokio::test]
+async fn cloud_link_finish_maps_clock_skew_to_409_and_get_cloud_exposes_health_fields() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    // 1. Mock Hub that answers `enroll_proof` with `clock_skew` + `server_time_ms`
+    //    and later serves `/v1/agent` `login` with `clock_skew` for `GET /api/cloud`.
+    let server_time = 1_700_000_000_000u64;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub_origin = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let hub_for_srv = hub_origin.clone();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let hub_s = hub_for_srv.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let challenge = serde_json::json!({"t": "challenge", "nonce": "aa".repeat(32), "hub": hub_s, "version": 1});
+                let _ = ws.send(Message::Text(challenge.to_string().into())).await;
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let v: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                    let reply = match v["t"].as_str() {
+                        Some("enroll") => serde_json::json!({"t": "enroll_assigned", "account": "a-1", "machine": "m-1"}),
+                        Some("enroll_proof") | Some("login") => serde_json::json!({
+                            "t": "error",
+                            "code": "clock_skew",
+                            "message": "clock out of sync",
+                            "server_time_ms": server_time,
+                        }),
+                        _ => continue,
+                    };
+                    let _ = ws.send(Message::Text(reply.to_string().into())).await;
+                }
+            });
+        }
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let (state, addr) = crate::api::test_support::served(home.path()).await;
+    state.cloud.control.attach(droppen_agent::link::LinkEnv {
+        addr,
+        credential: "test".into(),
+        streams: Arc::new(crate::stream_source::SessionStreams::new(
+            state.drive.paths.clone(),
+            state.drive.transcripts.clone(),
+            state.drive.clone(),
+        )),
+        host: Arc::new(crate::app::PushLinkHost),
+        cancel: tokio_util::sync::CancellationToken::new(),
+        aggregator_switch: state.cloud.aggregator_switch(),
+    });
+    state.drive.auth.users.add("alice", "correct horse battery staple").await.unwrap();
+    let token = state.drive.auth.sessions.issue("alice", None).await.unwrap().token;
+
+    let base = format!("http://{addr}");
+    let client = droppen_base::outbound::plain_client(None).expect("client");
+
+    // Open sign-in attempt against the mock hub.
+    let res = client
+        .post(format!("{base}/api/cloud/link"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"hub": hub_origin}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let link_body: serde_json::Value = res.json().await.unwrap();
+    let attempt = link_body["attempt"].as_str().unwrap().to_string();
+    let nonce = link_body["nonce"].as_str().unwrap().to_string();
+
+    // POST /api/cloud/link/finish -> 409 `clock_skew` with calibration + new-code guidance.
+    let res = client
+        .post(format!("{base}/api/cloud/link/finish"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "attempt": attempt,
+            "nonce": nonce,
+            "code": valid_code(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 409);
+    let err_body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(err_body["error"], "clock_skew");
+    let msg = err_body["message"].as_str().unwrap();
+    assert!(msg.contains("NTP") && msg.contains("new enrollment code"), "{msg}");
+
+    // 2. Start an enrolled link against the same clock-skewing hub and verify `GET /api/cloud`
+    //    surfaces `refusalCode`, `clockSkewMs`, and `serverTimeMs`.
+    let files = droppen_agent::AgentFiles::of(&state.drive.paths);
+    let _ = droppen_agent::load_or_create(&state.drive.paths).unwrap();
+    let st = droppen_agent::state::AgentState::enrolling(&hub_origin, "a-1", "m-1", [1; 16], 1_000);
+    st.save(&files).unwrap();
+    assert!(state.cloud.control.start_if_enrolled().await);
+
+    let mut seen_skew = None;
+    for _ in 0..40 {
+        let res = client.get(format!("{base}/api/cloud")).bearer_auth(&token).send().await.unwrap();
+        assert_eq!(res.status(), 200);
+        let body: serde_json::Value = res.json().await.unwrap();
+        if body["link"]["refusalCode"].as_str() == Some("clock_skew") {
+            seen_skew = Some(body);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let body = seen_skew.expect("GET /api/cloud must report link.refusalCode == clock_skew");
+    assert_eq!(body["link"]["refusalCode"], "clock_skew");
+    assert_eq!(body["link"]["serverTimeMs"], server_time);
+    assert!(body["link"]["clockSkewMs"].is_i64(), "clockSkewMs must be a signed integer: {body}");
+
+    state.cloud.control.stop().await;
+}

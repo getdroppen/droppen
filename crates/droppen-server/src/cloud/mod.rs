@@ -185,6 +185,13 @@ pub struct CloudLinkHealth {
     /// The hub refuses this computer's sign-in: retried, and never taken as
     /// a removal (only the verified chain removes it).
     pub refused: Option<String>,
+    /// Machine-readable refusal code when `refused` is set (e.g. `"clock_skew"`).
+    pub refusal_code: Option<String>,
+    /// Estimated local clock offset from the hub in ms (`local_ms - server_time_ms`),
+    /// set when sign-in was refused for `clock_skew`.
+    pub clock_skew_ms: Option<i64>,
+    /// The hub's reported Unix epoch clock in ms, set when sign-in was refused for `clock_skew`.
+    pub server_time_ms: Option<u64>,
     /// The verified device chain's seq.
     pub chain_seq: Option<u64>,
     /// Current devices and machines in the account.
@@ -625,6 +632,9 @@ async fn status_for(state: &CloudState, user: Option<&str>) -> CloudStatus {
             since_ms: agent.since_ms,
             error: agent.error.clone(),
             refused: agent.refused.clone(),
+            refusal_code: agent.refusal_code.clone(),
+            clock_skew_ms: agent.clock_skew_ms,
+            server_time_ms: agent.server_time_ms,
             chain_seq: agent.chain_seq,
             devices: agent.devices.map(|n| n as u64),
             machines: agent.machines.map(|n| n as u64),

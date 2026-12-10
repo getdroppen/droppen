@@ -93,7 +93,8 @@
         "code": { "type": "string", "minLength": 1 },
         "message": { "type": "string" },
         "fp": { "type": "string", "description": "code `rotated` on a renewed host's connections (closed 4005): the new identity key's fingerprint" },
-        "retired_seq": { "type": "integer", "minimum": 0, "description": "code `rotated` on a sign-in with a retired key: the RotateHostKey that retired it; one chain_sub within 10 s is answered up to it and the KeyEpochs after it, then 4401" }
+        "retired_seq": { "type": "integer", "minimum": 0, "description": "code `rotated` on a sign-in with a retired key: the RotateHostKey that retired it; one chain_sub within 10 s is answered up to it and the KeyEpochs after it, then 4401" },
+        "server_time_ms": { "$ref": "#/$defs/ms", "description": "code `clock_skew`: the hub's Unix epoch clock in milliseconds" }
       }
     },
     "mail": {
@@ -802,7 +803,8 @@
         "t": { "const": "error" },
         "code": { "type": "string", "minLength": 1 },
         "message": { "type": "string" },
-        "retry_ms": { "$ref": "#/$defs/count" }
+        "retry_ms": { "$ref": "#/$defs/count" },
+        "server_time_ms": { "$ref": "#/$defs/ms", "description": "code `clock_skew`: the relay's Unix epoch clock in milliseconds" }
       }
     },
 

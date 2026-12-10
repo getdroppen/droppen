@@ -61,6 +61,7 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
             code: "busy".into(),
             message: "the relay is shutting down".into(),
             retry_ms: Some(1000),
+            server_time_ms: None,
         });
         out.close(CLOSE_BUSY, "the relay is shutting down");
         let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
@@ -104,6 +105,7 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                             code: "expired".into(),
                             message: reason.into(),
                             retry_ms: None,
+                            server_time_ms: None,
                         });
                         out.close(code, reason);
                         break;
@@ -184,6 +186,7 @@ pub async fn connection(server: Arc<Server>, socket: WebSocket) {
                                     code: "expired".into(),
                                     message: reason.into(),
                                     retry_ms: None,
+                                    server_time_ms: None,
                                 });
                                 out.close(code, reason);
                                 keep_waiting = false;
@@ -243,15 +246,17 @@ fn on_text(
     limiter: &mut ConnLimiter,
     text: &str,
 ) -> bool {
-    let fail = |code: u16, what: &str, message: &str| {
+    let fail_with = |code: u16, what: &str, message: &str, server_time_ms: Option<u64>| {
         out.text(&RelayToPeer::Error {
             code: what.into(),
             message: message.into(),
             retry_ms: None,
+            server_time_ms,
         });
         out.close(code, message);
         false
     };
+    let fail = |code: u16, what: &str, message: &str| fail_with(code, what, message, None);
     let Ok(message) = serde_json::from_str::<PeerToRelay>(text) else {
         return fail(4400, "bad_message", "not a message this relay understands");
     };
@@ -259,9 +264,12 @@ fn on_text(
         (None, PeerToRelay::Login { ticket, time_ms, sig }) => {
             let ticket = match server.admit(&ticket, time_ms, &sig, *nonce) {
                 Ok(t) => t,
-                Err((code, reason)) => {
-                    tracing::info!(conn = id, code, reason, "a sign-in refused");
-                    return fail(code, "denied", reason);
+                Err(refusal) => {
+                    let close = refusal.close_code();
+                    let code = refusal.error_code();
+                    let reason = refusal.reason();
+                    tracing::info!(conn = id, close, code, reason, "a sign-in refused");
+                    return fail_with(close, code, reason, refusal.server_time_ms());
                 }
             };
             let current = match server.register(id, &ticket, out.clone()) {
@@ -289,6 +297,7 @@ fn on_text(
                         code: "bad_ticket".into(),
                         message: error.to_string(),
                         retry_ms: None,
+                        server_time_ms: None,
                     });
                     return true;
                 }

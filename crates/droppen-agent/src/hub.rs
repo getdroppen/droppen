@@ -96,6 +96,14 @@ pub fn login_signature(
 /// Why a sign-in failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginError {
+    /// The hub refused this sign-in because this machine's clock is outside
+    /// the hub's allowed skew window (`error` `clock_skew`, close 4401).
+    ClockSkew {
+        /// The hub's words.
+        message: String,
+        /// The hub's Unix epoch clock in ms, when reported.
+        server_time_ms: Option<u64>,
+    },
     /// The hub refused this machine as removed from the account (`error`
     /// `removed`, then close 4403). Only availability rests on believing it:
     /// a hub that lies can refuse the machine anyway.
@@ -116,6 +124,10 @@ pub enum LoginError {
 impl std::fmt::Display for LoginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            LoginError::ClockSkew { server_time_ms, .. } => {
+                let hint = droppen_proto::clock_skew::format_skew_hint(now_ms_u64(), *server_time_ms);
+                write!(f, "the hub refused the sign-in due to clock skew: {hint}")
+            }
             LoginError::Removed(message) => write!(f, "the hub refused the sign-in: this device was removed ({message})"),
             LoginError::Refused { message, .. } => write!(f, "the hub refused the sign-in: {message:?}"),
             LoginError::Other(message) => f.write_str(message),
@@ -129,12 +141,17 @@ impl From<String> for LoginError {
     }
 }
 
-/// What a refusal of the sign-in says: [`LoginError::Removed`] for the hub's
-/// `removed`, [`LoginError::Refused`] with its code for any other `error`,
-/// else the hub's words.
+/// What a refusal of the sign-in says: [`LoginError::ClockSkew`] for
+/// `clock_skew`, [`LoginError::Removed`] for `removed`, [`LoginError::Refused`]
+/// with its code for any other `error`, else the hub's words.
 pub fn refusal(answer: &Value) -> LoginError {
     let message = answer["message"].as_str().unwrap_or_default().to_string();
-    if answer["t"] == "error" && answer["code"] == "removed" {
+    if answer["t"] == "error" && answer["code"] == "clock_skew" {
+        LoginError::ClockSkew {
+            message,
+            server_time_ms: crate::clock_skew::parse_server_time_ms(answer),
+        }
+    } else if answer["t"] == "error" && answer["code"] == "removed" {
         LoginError::Removed(message)
     } else if answer["t"] == "error" {
         LoginError::Refused {
@@ -413,6 +430,15 @@ mod tests {
         assert!(refusal(&denied).to_string().contains("sign-in refused"));
         let rotated = json!({"t": "error", "code": "rotated", "message": "this device's identity key was renewed"});
         assert!(matches!(refusal(&rotated), LoginError::Refused { code, .. } if code == "rotated"));
+        let skew = json!({"t": "error", "code": "clock_skew", "message": "clock out of sync", "server_time_ms": 1_700_000_000_000u64});
+        assert_eq!(
+            refusal(&skew),
+            LoginError::ClockSkew {
+                message: "clock out of sync".into(),
+                server_time_ms: Some(1_700_000_000_000),
+            }
+        );
+        assert!(refusal(&skew).to_string().contains("NTP"));
         // Any other answer than an `error` (a hub message that is no refusal at all).
         assert!(matches!(refusal(&json!({"t": "welcome"})), LoginError::Other(_)));
     }

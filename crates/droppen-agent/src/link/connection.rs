@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use droppen_proto::clock_skew::{format_skew_hint, ClockJumpDetector, ClockSkewBackoff, SystemDualClock};
 use droppen_proto::frame::Frame;
 use droppen_proto::identity::MachineIdentity;
 use droppen_proto::wire::agent::AgentToHub;
@@ -196,6 +197,7 @@ pub fn start(
         chain_version: tokio::sync::watch::channel(0).0,
         lapses: Mutex::new(Vec::new()),
         clock: super::Clock::wall(),
+        dual_clock: Arc::new(SystemDualClock),
         #[cfg(test)]
         after_admission: Mutex::new(None),
         hub_text: Mutex::new(None),
@@ -355,6 +357,7 @@ pub(crate) fn test_shared(
         chain_version: tokio::sync::watch::channel(0).0,
         lapses: Mutex::new(Vec::new()),
         clock: super::Clock::wall(),
+        dual_clock: Arc::new(SystemDualClock),
         after_admission: Mutex::new(None),
         hub_text: Mutex::new(None),
         relays: Mutex::new(None),
@@ -432,8 +435,27 @@ pub(crate) fn controllers_view(state: Arc<Mutex<AgentState>>) -> super::streams:
     Arc::new(move || state.lock().expect("agent state").controllers())
 }
 
+pub(crate) enum ConnectionEnd {
+    /// Connection failed or closed normally (standard reconnect backoff).
+    Failed(String),
+    /// Hub refused sign-in due to clock skew (dedicated slow backoff; never falls back staged keys).
+    ClockSkew {
+        message: String,
+        local_ms: u64,
+        server_time_ms: Option<u64>,
+    },
+}
+
+impl From<String> for ConnectionEnd {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
 pub(crate) async fn run(shared: Arc<Shared>) {
     let mut backoff = Backoff::new(hub::BACKOFF_MIN, hub::BACKOFF_MAX, hub::STABLE);
+    let mut skew_backoff = ClockSkewBackoff::new();
+    let mut detector = ClockJumpDetector::with_clock(shared.dual_clock.clone());
     loop {
         let started = Instant::now();
         let result = tokio::select! {
@@ -443,10 +465,28 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 return;
             }
         };
-        shared.set_health(
-            false,
-            Some(result.clone().err().unwrap_or_else(|| "the hub closed the connection".into())),
-        );
+        if let Err(ConnectionEnd::ClockSkew { message, local_ms, server_time_ms }) = result {
+            shared.set_clock_skew(format_skew_hint(local_ms, server_time_ms), local_ms, server_time_ms);
+            if shared.cancel.is_cancelled() {
+                return;
+            }
+            if crate::clock_skew::wait_after_clock_skew("hub", local_ms, server_time_ms, &message, &mut skew_backoff, &mut detector, &shared.cancel)
+                .await
+                == crate::clock_skew::WaitOutcome::Cancelled
+            {
+                return;
+            }
+            continue;
+        }
+        if shared.health.lock().expect("health").refusal_code.as_deref() != Some("clock_skew") {
+            skew_backoff.reset();
+        }
+        let err_msg = match &result {
+            Ok(()) => "the hub closed the connection".into(),
+            Err(ConnectionEnd::Failed(e)) => e.clone(),
+            Err(ConnectionEnd::ClockSkew { .. }) => unreachable!("handled above"),
+        };
+        shared.set_health(false, Some(err_msg));
         if shared.state.lock().expect("agent state").removed() {
             tracing::warn!("this machine was removed from the account: the hub link stops");
             shared.cancel.cancel();
@@ -457,7 +497,8 @@ pub(crate) async fn run(shared: Arc<Shared>) {
         }
         match result {
             Ok(()) => tracing::info!("hub connection closed; reconnecting"),
-            Err(error) => tracing::warn!(%error, "hub connection failed; reconnecting"),
+            Err(ConnectionEnd::Failed(error)) => tracing::warn!(%error, "hub connection failed; reconnecting"),
+            Err(ConnectionEnd::ClockSkew { .. }) => unreachable!("handled above"),
         }
         // A renewal of this device's identity key: the staged key signs in now.
         if shared.rotation.take_again() {
@@ -471,7 +512,7 @@ pub(crate) async fn run(shared: Arc<Shared>) {
     }
 }
 
-pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
+pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), ConnectionEnd> {
     let (origin, account, machine, from) = {
         let st = shared.state.lock().expect("agent state");
         (
@@ -485,9 +526,9 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
     // through is taken with the staged key below; one by somebody else
     // stops the link here ([`super::rotation`]).
     match super::rotation::on_chain(shared) {
-        super::rotation::Verdict::Foreign { .. } => return Err("this device's identity key was replaced elsewhere: not connecting".into()),
+        super::rotation::Verdict::Foreign { .. } => return Err("this device's identity key was replaced elsewhere: not connecting".to_string().into()),
         super::rotation::Verdict::Unreadable => {
-            return Err("this device was renewed to a staged identity key that does not read: not connecting".into())
+            return Err("this device was renewed to a staged identity key that does not read: not connecting".to_string().into())
         }
         super::rotation::Verdict::Unchanged | super::rotation::Verdict::Renewed => {}
     }
@@ -517,6 +558,16 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
         let since = now_ms_u64();
         match hub::login(&mut sink, &mut source, identity, &account, &machine, &origin, nonce).await {
             Ok(welcome) => break (sink, source, nonce, welcome, since),
+            // Clock skew is checked before any key/rotation fallback: never fall
+            // back from a staged key to the old key, never mark `renewed_by_hub`,
+            // and never write `st.rotation.refused_ms`.
+            Err(hub::LoginError::ClockSkew { message, server_time_ms }) => {
+                return Err(ConnectionEnd::ClockSkew {
+                    message,
+                    local_ms: since,
+                    server_time_ms,
+                });
+            }
             Err(hub::LoginError::Refused { code, .. }) if staged_key.is_some() && code == "rotated" => {
                 // A staged key the hub says was retired: renewed to it, then
                 // away from it again. The chain it serves here says by whom;
@@ -526,7 +577,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
                 if !shared.cancel.is_cancelled() {
                     super::rotation::on_chain(shared);
                 }
-                return Err("the hub refuses a staged identity key as renewed: not signing in with the key in use".into());
+                return Err("the hub refuses a staged identity key as renewed: not signing in with the key in use".to_string().into());
             }
             Err(hub::LoginError::Refused { code, message }) if staged_key.is_some() && code != "denied" => {
                 // Only the hub's `denied` — it does not know the
@@ -535,14 +586,14 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
                 // with the back-off, the key in use never tried on it.
                 let why = format!("the hub could not take a staged identity key now ({code}): {message}");
                 tracing::warn!("{why}; trying again later");
-                return Err(why);
+                return Err(why.into());
             }
             Err(hub::LoginError::Removed(message)) if staged_key.is_some() => {
                 // The hub's word, as below: retried, never a fallback.
                 let why = format!("the hub refused this device: {message}");
                 tracing::warn!("{why}; trying again later");
-                shared.health.lock().expect("health").refused = Some(why.clone());
-                return Err(why);
+                shared.set_refused("removed", why.clone());
+                return Err(why.into());
             }
             Err(error @ hub::LoginError::Refused { .. }) if staged_key.is_some() => {
                 staged_refused = true;
@@ -556,7 +607,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
                     // signs in again. The staged key tries again later.
                     let why = format!("the hub does not take the renewed identity key yet: {error}");
                     tracing::warn!("{why}; trying again later");
-                    return Err(why);
+                    return Err(why.into());
                 }
                 tracing::info!("the hub knows none of the staged identity keys (no renewal committed): signing in with the key in use");
                 staged_key = None;
@@ -569,7 +620,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
                 tracing::info!("the hub says the identity key in use was renewed: reading the chain it serves");
                 rotated_sync(shared, &mut sink, &mut source).await;
                 if shared.cancel.is_cancelled() {
-                    return Err("this device's identity key was replaced elsewhere: not connecting".into());
+                    return Err("this device's identity key was replaced elsewhere: not connecting".to_string().into());
                 }
                 let renewed = super::rotation::on_chain(shared) == super::rotation::Verdict::Renewed;
                 if renewed || (has_staged && !staged_refused) {
@@ -579,12 +630,12 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
                     if !staged_refused {
                         shared.rotation.renewed_by_hub();
                     }
-                    return Err("the hub says this device's identity key was renewed: signing in with the staged key".into());
+                    return Err("the hub says this device's identity key was renewed: signing in with the staged key".to_string().into());
                 }
                 // No renewal to show for it: refused, retried with backoff.
                 let why = format!("the hub refuses this device's identity key as renewed, and showed no renewal: {message}");
                 tracing::warn!("{why}; trying again later");
-                shared.health.lock().expect("health").refused = Some(why.clone());
+                shared.set_refused("rotated", why.clone());
                 let news = {
                     let mut st = shared.state.lock().expect("agent state");
                     let news = st.rotation.refused_ms.is_none();
@@ -594,7 +645,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
                 if news {
                     shared.save();
                 }
-                return Err(why);
+                return Err(why.into());
             }
             Err(hub::LoginError::Removed(message)) => {
                 // The hub's word, not the chain's: a failure, retried with
@@ -602,10 +653,10 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
                 // machine's verified chain removes it ([`chain_advanced`]).
                 let why = format!("the hub refused this device: {message}");
                 tracing::warn!("{why}; trying again later");
-                shared.health.lock().expect("health").refused = Some(why.clone());
-                return Err(why);
+                shared.set_refused("removed", why.clone());
+                return Err(why.into());
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.to_string().into()),
         }
     };
     if staged_key.is_none() {
@@ -646,7 +697,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
     hub::send(&mut sink, &AgentToHub::ChainSub { from }).await?;
     if session.staged_key {
         let signed_in = staged_key.expect("a staged key signed in");
-        let result = staged_key_connection(shared, &mut source, &signed_in).await;
+        let result = staged_key_connection(shared, &mut source, &signed_in).await.map_err(ConnectionEnd::Failed);
         shared.rotation.disconnected();
         let _ = sink.close().await;
         return result;
@@ -759,7 +810,7 @@ pub(crate) async fn connection(shared: &Arc<Shared>) -> Result<(), String> {
     drop(frames_tx);
     drop(text_tx);
     writer.abort();
-    result
+    result.map_err(ConnectionEnd::Failed)
 }
 
 /// How long a hub that refused the key in use as `rotated` has to serve the

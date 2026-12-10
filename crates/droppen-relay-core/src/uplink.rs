@@ -63,6 +63,9 @@ use std::time::{Duration, Instant};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
+use droppen_proto::clock_skew::{
+    format_skew_hint, skew_ms, ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock, JUMP_POLL_INTERVAL,
+};
 use droppen_proto::sig::{HubLogin, LoginRole};
 use droppen_proto::ticket::TicketRole;
 use droppen_proto::wire::relay::RelayToHub;
@@ -102,12 +105,41 @@ const CLOSE_WAIT: Duration = Duration::from_secs(2);
 pub const VERSION: &str = env!("DROPPEN_RELAY_RELEASE_VERSION");
 
 /// Why the link ended.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     /// Try again (the network, a Hub restart).
     Retry(String),
+    /// The Hub refused the sign-in because this relay's clock is out of sync.
+    ClockSkew { message: String, server_time_ms: Option<u64> },
     /// Stop the relay: the Hub refused it for good, or it was retired.
     Fatal(String),
+}
+
+/// Wait for `wait` during clock-skew backoff, interrupting immediately if the
+/// system clock jumps (resetting `backoff`) or `cancel` fires.
+async fn wait_clock_skew<C: DualClock>(
+    wait: Duration,
+    backoff: &mut ClockSkewBackoff,
+    detector: &mut ClockJumpDetector<C>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut poll = tokio::time::interval(JUMP_POLL_INTERVAL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    poll.tick().await;
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(deadline) => return true,
+            _ = poll.tick() => {
+                if detector.check() {
+                    backoff.reset();
+                    tracing::info!("system clock jump detected during relay uplink clock-skew backoff; retrying immediately");
+                    return true;
+                }
+            }
+            () = cancel.cancelled() => return false,
+        }
+    }
 }
 
 /// Keep the control link up until a fatal refusal (the reason) or until it
@@ -115,13 +147,40 @@ pub enum Ended {
 /// stopping relay's `draining`) and closes, waiting for the Hub's close at
 /// most [`CLOSE_WAIT`].
 pub async fn run(server: Arc<Server>) -> String {
+    run_with_clock(server, Arc::new(SystemDualClock)).await
+}
+
+pub(crate) async fn run_with_clock<C: DualClock>(server: Arc<Server>, clock: C) -> String {
     let mut backoff = BACKOFF_MIN;
+    let mut skew_backoff = ClockSkewBackoff::new();
+    let mut detector = ClockJumpDetector::with_clock(clock);
     loop {
         let started = Instant::now();
-        let ended = session(&server).await;
+        let (ended, signed_in) = session(&server).await;
         server.set_link(None);
+        if signed_in {
+            skew_backoff.reset();
+        }
         match ended {
             Ended::Fatal(reason) => return reason,
+            Ended::ClockSkew { message, server_time_ms } => {
+                let local_ms = now_ms();
+                let wait = skew_backoff.next_delay();
+                let hint = format_skew_hint(local_ms, server_time_ms);
+                tracing::error!(
+                    local_ms,
+                    ?server_time_ms,
+                    skew_ms = ?server_time_ms.map(|s| skew_ms(local_ms, s)),
+                    ?wait,
+                    %message,
+                    "the Hub refused relay sign-in due to clock skew: {hint}"
+                );
+                detector.reanchor();
+                if !wait_clock_skew(wait, &mut skew_backoff, &mut detector, &server.hub_link).await {
+                    return "shutting down".into();
+                }
+                continue;
+            }
             Ended::Retry(why) => tracing::warn!(%why, "the Hub's control link went down; reconnecting"),
         }
         if started.elapsed() > Duration::from_secs(60) {
@@ -269,6 +328,12 @@ pub async fn sign_in(config: &Config, sink: &mut Sink, source: &mut Source, nonc
             }
             Ok(keys_of(&answer["ticket_keys"]))
         }
+        // The relay's system clock is outside the Hub's window: never fatal
+        // (must not kill the relay process); back off slowly until NTP syncs.
+        Some("error") if answer["code"] == "clock_skew" => Err(Ended::ClockSkew {
+            message: answer["message"].as_str().unwrap_or_default().to_string(),
+            server_time_ms: answer["server_time_ms"].as_u64(),
+        }),
         // The Hub could not reach this relay at its origin: often a deploy
         // whose new instance the domain does not route to yet. Try again
         // (the token is not spent by a failed proof).
@@ -310,7 +375,7 @@ fn keys_of(v: &Value) -> Vec<(u8, [u8; 32])> {
         .collect()
 }
 
-async fn session(server: &Arc<Server>) -> Ended {
+async fn session(server: &Arc<Server>) -> (Ended, bool) {
     let signed_in = async {
         let (mut sink, mut source, nonce) = dial(&server.config).await?;
         let keys = sign_in(&server.config, &mut sink, &mut source, nonce).await?;
@@ -319,13 +384,17 @@ async fn session(server: &Arc<Server>) -> Ended {
         sink.send_message(&announce(&server.config)).await?;
         Ok((sink, source, keys))
     };
-    let (mut sink, mut source, keys) = tokio::select! {
+    let (sink, source, keys) = tokio::select! {
         signed_in = signed_in => match signed_in {
             Ok(s) => s,
-            Err(e) => return e,
+            Err(e) => return (e, false),
         },
-        () = server.hub_link.cancelled() => return Ended::Fatal("shutting down".into()),
+        () = server.hub_link.cancelled() => return (Ended::Fatal("shutting down".into()), false),
     };
+    (run_signed_in(server, sink, source, keys).await, true)
+}
+
+async fn run_signed_in(server: &Arc<Server>, mut sink: Sink, mut source: Source, keys: Vec<(u8, [u8; 32])>) -> Ended {
     server.set_keys(keys);
     tracing::info!(id = %server.config.id, hub = ?server.config.hub, "signed in on the Hub");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -538,6 +607,13 @@ pub async fn rotate(config: &Config, new: &ed25519_dalek::SigningKey) -> Result<
         let v = next_json(&mut source).await.map_err(describe)?;
         match v["t"].as_str() {
             Some("rotated") => return Ok(()),
+            Some("error") if v["code"] == "clock_skew" => {
+                let hint = format_skew_hint(now_ms(), v["server_time_ms"].as_u64());
+                return Err(format!(
+                    "the Hub refused key rotation due to clock skew ({}): {hint}",
+                    v["message"].as_str().unwrap_or_default()
+                ));
+            }
             Some("error") => return Err(format!("the Hub refused: {}", v["message"])),
             _ => {}
         }
@@ -547,6 +623,14 @@ pub async fn rotate(config: &Config, new: &ed25519_dalek::SigningKey) -> Result<
 fn describe(e: Ended) -> String {
     match e {
         Ended::Retry(s) | Ended::Fatal(s) => s,
+        Ended::ClockSkew { message, server_time_ms } => {
+            let hint = format_skew_hint(now_ms(), server_time_ms);
+            if message.is_empty() {
+                format!("the Hub refused sign-in due to clock skew: {hint}")
+            } else {
+                format!("the Hub refused sign-in due to clock skew ({message}): {hint}")
+            }
+        }
     }
 }
 
@@ -569,5 +653,116 @@ mod tests {
             .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
             .expect("the server's [package] version");
         assert_eq!(VERSION, release);
+    }
+
+    #[test]
+    fn describe_clock_skew_includes_calibration_guidance() {
+        let text = describe(Ended::ClockSkew {
+            message: "clock too far off".into(),
+            server_time_ms: Some(1_700_000_000_000),
+        });
+        assert!(text.contains("clock skew") && text.contains("NTP"), "{text}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn uplink_clock_skew_backs_off_slowly_and_wakes_on_clock_jump() {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        struct FakeClock {
+            wall: AtomicU64,
+            mono: AtomicU64,
+        }
+        impl DualClock for FakeClock {
+            fn wall_ms(&self) -> u64 {
+                self.wall.load(Ordering::SeqCst)
+            }
+            fn mono_ms(&self) -> u64 {
+                self.mono.load(Ordering::SeqCst)
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub_origin = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let sent_skew = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let attempts_srv = attempts.clone();
+        let sent_skew_srv = sent_skew.clone();
+        let hub_for_srv = hub_origin.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let n = attempts_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                let sent_skew_c = sent_skew_srv.clone();
+                let hub_str = hub_for_srv.clone();
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    let challenge = serde_json::json!({"t": "challenge", "nonce": "aa".repeat(32), "hub": hub_str, "version": 1});
+                    let _ = ws.send(Message::Text(challenge.to_string().into())).await;
+                    let _ = ws.next().await;
+                    if n == 1 {
+                        let err = serde_json::json!({"t": "error", "code": "clock_skew", "message": "skewed", "server_time_ms": 1_700_000_000_000u64});
+                        let _ = ws.send(Message::Text(err.to_string().into())).await;
+                        let _ = ws.close(None).await;
+                        sent_skew_c.store(true, Ordering::SeqCst);
+                    } else {
+                        let ok = serde_json::json!({"t": "welcome", "id": "sin-1", "ticket_keys": []});
+                        let _ = ws.send(Message::Text(ok.to_string().into())).await;
+                        while ws.next().await.is_some() {}
+                    }
+                });
+            }
+        });
+
+        let config = Config {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            origin: "ws://127.0.0.1:9001".into(),
+            hub: Some(hub_origin),
+            id: "sin-1".into(),
+            key: ed25519_dalek::SigningKey::from_bytes(&[7; 32]),
+            registration_token: None,
+            pinned_keys: None,
+            state_dir: None,
+            trust_proxy: crate::config::TrustProxy::None,
+            max_conns: 100,
+            drain: Duration::from_secs(5),
+            timing: crate::config::Timing::default(),
+        };
+        let server = Server::new(config);
+        let clock = Arc::new(FakeClock {
+            wall: AtomicU64::new(1_700_000_600_000),
+            mono: AtomicU64::new(10_000),
+        });
+        let task = tokio::spawn(run_with_clock(server.clone(), clock.clone()));
+
+        // Wait for first attempt's clock_skew error to be delivered and processed into wait_clock_skew.
+        for _ in 0..80 {
+            if sent_skew.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(50)).await;
+        }
+        assert!(sent_skew.load(Ordering::SeqCst));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        // Advance 5 seconds: still in slow backoff (>= 15s), must NOT retry yet and must NOT exit fatally.
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(!task.is_finished(), "clock_skew must not terminate relay uplink fatally");
+
+        // Simulate NTP stepping wall clock back by 10 minutes (> 15s jump) and advance 10s poll interval.
+        clock.wall.store(1_700_000_000_000, Ordering::SeqCst);
+        clock.mono.store(20_000, Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        for _ in 0..80 {
+            if attempts.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(50)).await;
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "clock jump must interrupt slow backoff immediately");
+        server.hub_link.cancel();
+        let _ = task.await;
     }
 }

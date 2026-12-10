@@ -3962,6 +3962,11 @@ export interface components {
             chainSeq?: number | null;
             /** @description Account changes this machine saw (newest last). */
             changes: string[];
+            /**
+             * @description Estimated local clock offset from the hub in ms (`local_ms - server_time_ms`),
+             *     set when sign-in was refused for `clock_skew`.
+             */
+            clockSkewMs?: number | null;
             /** @description Signed in to the hub now. */
             connected: boolean;
             /** @description Current devices and machines in the account. */
@@ -3970,6 +3975,8 @@ export interface components {
             error?: string | null;
             /** @description Current machines in the account. */
             machines?: number | null;
+            /** @description Machine-readable refusal code when `refused` is set (e.g. `"clock_skew"`). */
+            refusalCode?: string | null;
             /**
              * @description The hub refuses this computer's sign-in: retried, and never taken as
              *     a removal (only the verified chain removes it).
@@ -3981,6 +3988,8 @@ export interface components {
             rotation: components["schemas"]["CloudRotation"];
             /** @description The link runs in this server. */
             running: boolean;
+            /** @description The hub's reported Unix epoch clock in ms, set when sign-in was refused for `clock_skew`. */
+            serverTimeMs?: number | null;
             /** @description Since when (ms) it has been connected, or not. */
             sinceMs?: number | null;
         } | null;
@@ -9071,6 +9080,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description Already enrolled, enrollment refused, or system clock out of sync (`clock_skew`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             /** @description The attempt expired */
             410: {
                 headers: {
@@ -9144,7 +9162,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Local authentication is off, the attempt takes no answer through the browser (`no_handoff`), or — once the reply opened — this device is in an account already (`already_enrolled`) */
+            /** @description Local authentication is off, the attempt takes no answer through the browser (`no_handoff`), system clock out of sync (`clock_skew`), or — once the reply opened — this device is in an account already (`already_enrolled`) */
             409: {
                 headers: {
                     [name: string]: unknown;
