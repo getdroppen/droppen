@@ -132,7 +132,7 @@ while IFS= read -r path; do
   # links to (it stats them), SECURITY.md, the distribution manifest, and the
   # two lint scripts they import.
   case "$path" in
-    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/check-preview-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs)
+    web/*|packages/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.nvmrc|e2e/package.json|distribution.json|SECURITY.md|docs/web-integrity.md|scripts/check-machine-keys.mjs|scripts/check-plugin-boundary.mjs|scripts/check-preview-boundary.mjs|scripts/install.sh|scripts/verify-web.mjs|scripts/ui-audit/*|crates/droppen-proto/*|crates/droppen-relay-core/*|crates/droppen-client/*|crates/droppen-relay/*|crates/droppen-provider/src/drafts.rs)
       web_tests=1; matched=1 ;;
   esac
 

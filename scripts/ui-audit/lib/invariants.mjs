@@ -3,16 +3,23 @@
 /** Every locale the app ships, used across multilingual UI audit checks. */
 export const AUDIT_LANGS = ["en", "zh-CN", "zh-TW", "ja"];
 
-/** Run async tasks with bounded concurrency. */
+/** Run async tasks with bounded concurrency, waiting for every worker to settle. */
 export async function runPool(tasks, limit) {
   let next = 0;
+  const errors = [];
   const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
     while (next < tasks.length) {
       const i = next++;
-      await tasks[i]();
+      try {
+        await tasks[i]();
+      } catch (err) {
+        errors.push(err);
+      }
     }
   });
   await Promise.all(workers);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, `${errors.length} pool tasks failed`);
 }
 
 /**
