@@ -2161,6 +2161,75 @@ async fn codex_resume_falls_back_once_when_legacy_codex_rejects_exclude_turns() 
     );
 }
 
+/// Every field of every event, as `name=value` text.
+struct Fields(Arc<Mutex<String>>);
+
+impl tracing::Subscriber for Fields {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Visit<'a>(&'a mut String);
+        impl tracing::field::Visit for Visit<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{}={value:?} ", field.name()));
+            }
+        }
+        let mut out = self.0.lock().unwrap();
+        event.record(&mut Visit(&mut out));
+        out.push('\n');
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The `excludeTurns` fallback logs the rejection's JSON-RPC code and length,
+/// not its message: Codex writes that message, and the log is a file people
+/// paste into bug reports.
+#[tokio::test]
+async fn codex_exclude_turns_fallback_logs_the_code_and_length_not_the_message() {
+    const THREAD: &str = "0199c1a1-0000-4000-8000-0000000008a1";
+    // What tests/support/fake_codex.py answers a resume that sends `excludeTurns`.
+    const REJECTION: &str = "thread/resume.excludeTurns requires experimentalApi capability";
+    // The capture reaches this thread only, which is where a current-thread
+    // runtime runs the handshake.
+    assert_eq!(
+        tokio::runtime::Handle::current().runtime_flavor(),
+        tokio::runtime::RuntimeFlavor::CurrentThread
+    );
+    let logged = Arc::new(Mutex::new(String::new()));
+    // A second dispatcher, so a call site another test thread reached first
+    // still asks this thread's subscriber instead of caching "never".
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(Fields(logged.clone()));
+    tracing::callsite::rebuild_interest_cache();
+
+    let (_home, _path, _registry, providers, work) = unheld("codex-resume-fallback-log");
+    let runs = codex(&providers).clone();
+    std::fs::write(work.join("resume-reject-exclude-turns.txt"), "once").expect("reject once");
+    let work_str = work.to_string_lossy().into_owned();
+    runs.codex_deliver(providers.gate(), Some(THREAD), Some(&work_str), "after fallback", &SendOptions::default(), None)
+        .await
+        .expect("fallback resume succeeds");
+
+    let text = logged.lock().unwrap().clone();
+    assert!(!text.contains("experimentalApi"), "{text}");
+    let line = text
+        .lines()
+        .find(|line| line.contains("retrying once without excludeTurns"))
+        .unwrap_or_else(|| panic!("no fallback line:\n{text}"));
+    assert!(
+        line.contains("code=-32600") && line.contains(&format!("bytes={}", REJECTION.len())),
+        "{line}"
+    );
+    retire_all(&runs, &[THREAD]).await;
+}
+
 /// Oversized JSON-RPC responses (carrying top-level `"id"`) fail fast within
 /// seconds with a user-readable error, while oversized streaming notifications
 /// (such as `item/completed` with nested `item.id` and no top-level `"id"`) are

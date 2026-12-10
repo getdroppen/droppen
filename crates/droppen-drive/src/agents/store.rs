@@ -99,6 +99,10 @@ pub fn all_meta(paths: &Paths) -> HashMap<String, AgentSessionMeta> {
 }
 
 /// Record one agent-bus write action in `agent_audit_log` and emit a structured trace.
+///
+/// The summary stays in the table and out of the trace: some summaries quote
+/// what an agent wrote (a question, a permission prompt's title), and the
+/// server log is a file people paste into bug reports.
 #[allow(clippy::too_many_arguments)]
 pub fn record_audit(
     paths: &Paths,
@@ -128,7 +132,6 @@ pub fn record_audit(
         target = target_ref.unwrap_or("-"),
         request_id = request_id.unwrap_or("-"),
         sha256 = %digest,
-        summary = %summary,
         "agents: audit"
     );
 }
@@ -179,5 +182,69 @@ mod tests {
         assert_eq!(entries[0].caller_ref, "claude/boss");
         assert_eq!(entries[0].action, "start_session");
         assert_eq!(entries[0].content_sha256, sha256_hex(b"hello worker"));
+    }
+
+    /// Every field of every event, as `name=value` text.
+    struct Fields(std::sync::Arc<std::sync::Mutex<String>>);
+
+    impl tracing::Subscriber for Fields {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Visit<'a>(&'a mut String);
+            impl tracing::field::Visit for Visit<'_> {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    self.0.push_str(&format!("{}={value:?} ", field.name()));
+                }
+            }
+            let mut out = self.0.lock().unwrap();
+            event.record(&mut Visit(&mut out));
+            out.push('\n');
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// An audit summary can quote an agent (the question it asked), so it
+    /// goes to the table and not to the server log, which keeps what the
+    /// table row can be found by.
+    #[test]
+    fn an_audit_summary_stays_out_of_the_log() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(dir.path().to_path_buf());
+        let logged = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        // A second dispatcher, so a call site another test thread reached
+        // first still asks this thread's subscriber instead of caching "never".
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let _guard = tracing::subscriber::set_default(Fields(logged.clone()));
+        tracing::callsite::rebuild_interest_cache();
+
+        record_audit(
+            &paths,
+            "claude/boss",
+            "answer_question",
+            Some("claude/w1"),
+            Some("q-1"),
+            "answered question 'a synthetic question about the deploy'",
+            Some("a synthetic reason"),
+            "a synthetic answer",
+        );
+
+        let text = logged.lock().unwrap().clone();
+        assert!(!text.contains("synthetic"), "{text}");
+        assert!(text.contains("agents: audit"), "{text}");
+        assert!(text.contains("action=answer_question") && text.contains("request_id=\"q-1\""), "{text}");
+        assert!(text.contains(&format!("sha256={}", sha256_hex(b"a synthetic answer"))), "{text}");
+        let entries = list_audit(&paths, Some("claude/w1"), 10);
+        assert_eq!(
+            entries[0].summary, "answered question 'a synthetic question about the deploy'",
+            "the table still has it"
+        );
     }
 }

@@ -368,10 +368,12 @@ impl RpcFailure {
         }
     }
 
-    pub(super) fn redacted_summary(&self) -> String {
+    /// What a log line may say about this failure: its JSON-RPC code and how
+    /// long its message was, never the message itself.
+    pub(super) fn log_fields(&self) -> (Option<i64>, usize) {
         match self {
-            Self::JsonRpc { redacted, .. } => redacted.clone(),
-            Self::Other(error) => error.to_string(),
+            Self::JsonRpc { code, message, .. } => (*code, message.len()),
+            Self::Other(error) => (None, error.to_string().len()),
         }
     }
 

@@ -32,8 +32,44 @@ impl std::io::Write for Logs {
 }
 
 impl Logs {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// Everything logged on this thread, at every level, while it lives.
+///
+/// `set_default` reaches the calling thread and no other. That is the whole
+/// of a `#[test]`, and of a `#[tokio::test]` too: its current-thread runtime
+/// runs the driver and the shim on the test's own thread. A test using this
+/// should also assert on a line it expects, carrying the fields it checks,
+/// so that an event moved to another thread fails the test instead of
+/// passing it quietly.
+pub(super) struct Capture {
+    pub(super) logs: Logs,
+    _guard: tracing::subscriber::DefaultGuard,
+    // A second dispatcher, so a call site another test thread reached first
+    // still asks this thread's subscriber instead of caching "never".
+    _second: tracing::Dispatch,
+}
+
+impl Capture {
+    pub(super) fn start() -> Capture {
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        Capture {
+            logs,
+            _guard: guard,
+            _second: second,
+        }
     }
 }
 

@@ -357,7 +357,7 @@ impl Driver {
             return QueueOutcome::Unknown;
         };
         let dropped = self.queue.remove(at).expect("the index came from this queue");
-        tracing::info!(session = %self.id, qid, text = %clip(&dropped.text), "a queued message was withdrawn before it went in");
+        tracing::info!(session = %self.id, qid, bytes = dropped.text.len(), "a queued message was withdrawn before it went in");
         self.receipt(&dropped, ReceiptStatus::Failed);
         self.publish();
         self.note_progress(self.turn.as_ref().map(|turn| turn.at));

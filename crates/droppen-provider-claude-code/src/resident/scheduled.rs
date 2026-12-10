@@ -217,7 +217,7 @@ impl ScheduledTasks {
                             (Some(t), None) | (None, Some(t)) => Some(t + ONE_SHOT_CRON_SLACK),
                             (None, None) => {
                                 tracing::warn!(
-                                    cron = cron.as_deref().unwrap_or("<missing>"),
+                                    cron_bytes = cron.as_deref().map(str::len),
                                     "cannot compute one-shot CronCreate firing time; failing safe by keeping resident alive until CronDelete or empty CronList"
                                 );
                                 None
@@ -1098,6 +1098,57 @@ mod tests {
             real_cli.active_descriptions(now),
             vec!["c7a04183 (Every 3 minutes)".to_string()],
             "L-6: active_descriptions must include humanSchedule"
+        );
+    }
+
+    /// A one-shot cron this module cannot read is logged by its length: the
+    /// expression is whatever the model wrote, and the log is a file people
+    /// paste into bug reports.
+    #[test]
+    fn an_unreadable_one_shot_cron_is_logged_by_its_length_only() {
+        const CRON: &str = "a synthetic sentence where a cron belongs";
+        let capture = crate::resident::tests::Capture::start();
+        let mut sched = ScheduledTasks::default();
+        let now = Instant::now();
+        let wall = SystemTime::now();
+
+        sched.observe_at(
+            &json!({
+                "type": "assistant",
+                "message": {
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "toolu_odd1",
+                        "name": "CronCreate",
+                        "input": { "cron": CRON, "prompt": "check", "recurring": false }
+                    }]
+                }
+            }),
+            now,
+            wall,
+        );
+        sched.observe_at(
+            &json!({
+                "type": "user",
+                "message": {
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_odd1",
+                        "is_error": false,
+                        "content": "Scheduled one-shot job cron_odd1."
+                    }]
+                }
+            }),
+            now,
+            wall,
+        );
+
+        let text = capture.logs.text();
+        assert!(!text.contains("synthetic"), "{text}");
+        assert!(
+            text.lines().any(|line| line.contains("cannot compute one-shot CronCreate firing time")
+                && line.contains(&format!("cron_bytes={}", CRON.len()))),
+            "{text}"
         );
     }
 }
