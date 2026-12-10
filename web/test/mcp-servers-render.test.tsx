@@ -539,6 +539,61 @@ test("tests connection (ready and error), toggles enabled state, and deletes wit
   assert.ok(sent.some((s) => s.method === "DELETE" && s.path === "/api/mcp-servers/example-docs"));
 });
 
+test("replace mode with empty inputs and cloud-hidden args cleared back do not wipe saved credentials, and whitespace header values block submit", async () => {
+  const sent: Sent[] = [];
+  await mount(sent, { servers: [HTTP_SERVER, STDIO_CLOUD_SERVER] });
+  await until("MCP rows", () => document.querySelectorAll("[data-mcp-server]").length === 2);
+
+  // HTTP edit: click Replace headers, leave empty -> submit stays disabled; rename only omits `headers`
+  await click($('[data-mcp-edit="example-docs"]'));
+  await until("HTTP edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
+  await click($("[data-mcp-replace-headers]"));
+  assert.equal(
+    $<HTMLButtonElement>("[data-mcp-submit]")!.disabled,
+    true,
+    "clicking replace headers without entering values must not enable saving an empty replacement",
+  );
+  await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Docs Safe Rename");
+  assert.equal($<HTMLButtonElement>("[data-mcp-submit]")!.disabled, false);
+  await click($("[data-mcp-submit]"));
+  await until("HTTP modal closed", () => !$('[data-mcp-modal="edit"]'));
+  const httpPut = sent.find((s) => s.method === "PUT" && s.path === "/api/mcp-servers/example-docs");
+  assert.deepEqual(httpPut?.body, { name: "Docs Safe Rename" });
+
+  // stdio edit: click Replace variables with comment-only block + type then clear cloud-hidden args -> omit both
+  await click($('[data-mcp-edit="local-repo"]'));
+  await until("stdio edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
+  await click($("[data-mcp-replace-env]"));
+  await setInputValue($<HTMLTextAreaElement>("[data-mcp-env-input]"), "# comment only\n   ");
+  await setInputValue($<HTMLTextAreaElement>("[data-mcp-args-input]"), "temp-arg");
+  await setInputValue($<HTMLTextAreaElement>("[data-mcp-args-input]"), "");
+  assert.equal(
+    $<HTMLButtonElement>("[data-mcp-submit]")!.disabled,
+    true,
+    "comment-only env and cleared cloud-hidden args must not enable saving destructive wipes",
+  );
+  await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Repo Safe Rename");
+  await click($("[data-mcp-submit]"));
+  await until("stdio modal closed", () => !$('[data-mcp-modal="edit"]'));
+  const stdioPut = sent.find((s) => s.method === "PUT" && s.path === "/api/mcp-servers/local-repo");
+  assert.deepEqual(stdioPut?.body, { name: "Repo Safe Rename" });
+
+  // Whitespace-only header value must be rejected as incomplete
+  await click($("[data-mcp-add]"));
+  await until("add modal", () => Boolean($('[data-mcp-modal="add"]')));
+  await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "WS Header");
+  await setInputValue($<HTMLInputElement>("[data-mcp-url-input]"), "https://mcp.example.com/mcp");
+  await click($("[data-mcp-add-header]"));
+  const [hdrName, hdrVal] = [...$('[data-mcp-header-row="0"]')!.querySelectorAll<HTMLInputElement>("input")];
+  await setInputValue(hdrName!, "Authorization");
+  await setInputValue(hdrVal!, "   ");
+  assert.equal(
+    $<HTMLButtonElement>("[data-mcp-submit]")!.disabled,
+    true,
+    "whitespace-only header value must block submission",
+  );
+});
+
 test("gracefully degrades on 404 (older server) and 403 (forbidden) without crashing", async () => {
   const sent404: Sent[] = [];
   await mount(sent404, { servers: [], listStatus: 404 });

@@ -13,7 +13,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
-import type { HeaderDraftRow, McpFormDraft, McpServerInfo, UrlValidationError } from "./mcp-model";
+import {
+  parseMcpArgsText,
+  type HeaderDraftRow,
+  type McpFormDraft,
+  type McpServerInfo,
+  type UrlValidationError,
+} from "./mcp-model";
 
 const MASKED_TEXTAREA_STYLE = { WebkitTextSecurity: "disc" } as CSSProperties;
 
@@ -161,7 +167,9 @@ export function McpHttpFields({
             {isEdit && existing.headerNames.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SettingsHint>
-                  {t("Replaces all saved headers ({{names}}).", { names: existing.headerNames.join(", ") })}
+                  {t("Replaces all saved headers ({{names}}). Leave empty to keep them; use Clear to remove.", {
+                    names: existing.headerNames.join(", "),
+                  })}
                 </SettingsHint>
                 <Button
                   size="sm"
@@ -243,6 +251,7 @@ export function McpStdioFields({
   const isEdit = existing !== null;
   const cloudHiddenArgs =
     isEdit && existing.transport === "stdio" && existing.args === undefined && (existing.argsCount ?? 0) > 0;
+  const cloudArgsKept = cloudHiddenArgs && parseMcpArgsText(draft.argsText).length === 0;
 
   return (
     <>
@@ -261,9 +270,9 @@ export function McpStdioFields({
       <SettingField
         label={t("arguments")}
         hint={
-          cloudHiddenArgs && !draft.argsDirty
+          cloudArgsKept
             ? t("· {{n}} saved (hidden on cloud device; enter a new list to replace)", { n: existing.argsCount })
-            : t("· one per line, or comma-separated")
+            : t("· one argument per line")
         }
       >
         <Textarea
@@ -271,7 +280,7 @@ export function McpStdioFields({
           rows={3}
           value={draft.argsText}
           onChange={(e) => setDraft((prev) => ({ ...prev, argsText: e.target.value, argsDirty: true }))}
-          placeholder={cloudHiddenArgs && !draft.argsDirty ? "••••••••" : "-y\n@modelcontextprotocol/server-filesystem"}
+          placeholder={cloudArgsKept ? "••••••••" : "-y\n@modelcontextprotocol/server-filesystem"}
           autoComplete="off"
           spellCheck={false}
           className="py-1.5 font-mono"
@@ -349,7 +358,9 @@ export function McpStdioFields({
             {isEdit && existing.envNames.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SettingsHint>
-                  {t("Replaces all saved variables ({{names}}).", { names: existing.envNames.join(", ") })}
+                  {t("Replaces all saved variables ({{names}}). Leave empty to keep them; use Clear to remove.", {
+                    names: existing.envNames.join(", "),
+                  })}
                 </SettingsHint>
                 <Button
                   size="sm"

@@ -106,26 +106,28 @@ export function validateMcpUrl(rawUrl: string): UrlValidationError | null {
 }
 
 /**
- * Parse stdio command arguments from a text field:
- * - Multi-line input: one argument per non-empty trimmed line (preserves spaces and commas).
- * - Single-line input with commas: comma-separated trimmed items.
- * - Single-line input without commas: whitespace-separated tokens.
+ * Parse stdio command arguments from a multi-line text field:
+ * one argument per non-empty trimmed line, preserving spaces and commas
+ * inside each argument.
  */
 export function parseMcpArgsText(raw: string): string[] {
   if (!raw.trim()) return [];
-  if (raw.includes("\n") || raw.includes("\r")) {
-    return raw
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-  }
-  if (raw.includes(",")) {
-    return raw
-      .split(",")
-      .map((part) => part.trim())
-      .filter(Boolean);
-  }
-  return raw.trim().split(/\s+/).filter(Boolean);
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/**
+ * True when an environment block contains at least one non-blank, non-comment
+ * (`#`) line, matching the server's `parse_env_block` semantics.
+ */
+export function hasEffectiveEnvEntries(raw: string): boolean {
+  const text = raw.replace(/^\uFEFF/, "");
+  return text.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !trimmed.startsWith("#");
+  });
 }
 
 /** Format an existing `args` array for editing in the multi-line textarea. */
@@ -206,7 +208,7 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-/** Validate editable HTTP header rows (skipping fully blank rows). */
+/** Validate editable HTTP header rows (skipping fully blank/whitespace-only rows). */
 export function collectHeaderInputs(rows: readonly HeaderDraftRow[]): {
   headers: McpHeaderInput[];
   incomplete: boolean;
@@ -215,7 +217,7 @@ export function collectHeaderInputs(rows: readonly HeaderDraftRow[]): {
   let incomplete = false;
   for (const row of rows) {
     const name = row.name.trim();
-    const value = row.value;
+    const value = row.value.trim();
     if (!name && !value) continue;
     if (!name || !value) {
       incomplete = true;
@@ -260,7 +262,7 @@ export function buildMcpServerPatch(
       body.command = draft.command.trim();
       const args = parseMcpArgsText(draft.argsText);
       if (args.length > 0) body.args = args;
-      if (draft.envText.trim()) body.env = draft.envText;
+      if (hasEffectiveEnvEntries(draft.envText)) body.env = draft.envText;
     }
     return body;
   }
@@ -287,7 +289,9 @@ export function buildMcpServerPatch(
       body.headers = [];
     } else if (draft.headersMode === "replace") {
       const { headers } = collectHeaderInputs(draft.headers);
-      body.headers = headers;
+      if (headers.length > 0) {
+        body.headers = headers;
+      }
     }
   } else {
     const trimmedCommand = draft.command.trim();
@@ -296,13 +300,17 @@ export function buildMcpServerPatch(
     }
     if (draft.argsDirty) {
       const nextArgs = parseMcpArgsText(draft.argsText);
-      if (existing.args === undefined || !sameStringList(nextArgs, existing.args)) {
+      if (existing.args === undefined) {
+        if (nextArgs.length > 0) {
+          body.args = nextArgs;
+        }
+      } else if (!sameStringList(nextArgs, existing.args)) {
         body.args = nextArgs;
       }
     }
     if (draft.envMode === "clear") {
       body.env = "";
-    } else if (draft.envMode === "replace") {
+    } else if (draft.envMode === "replace" && hasEffectiveEnvEntries(draft.envText)) {
       body.env = draft.envText;
     }
   }

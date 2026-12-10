@@ -89,22 +89,15 @@ test("validateMcpUrl enforces http(s) scheme, host, and no embedded credentials"
   assert.equal(validateMcpUrl("http://127.0.0.1:8080/mcp"), null);
 });
 
-test("stdio args parsing supports multi-line, comma-separated, and whitespace single-line inputs", () => {
+test("stdio args parsing splits strictly by newline, preserving spaces and commas inside single-line arguments", () => {
   assert.deepEqual(parseMcpArgsText(""), []);
+  assert.deepEqual(parseMcpArgsText("   \n  \n"), []);
+  assert.deepEqual(parseMcpArgsText("--include=a,b"), ["--include=a,b"]);
+  assert.deepEqual(parseMcpArgsText("/path/My Docs"), ["/path/My Docs"]);
   assert.deepEqual(
     parseMcpArgsText("-y\n@scope/mcp-server\n/path/with spaces,and,commas\n"),
     ["-y", "@scope/mcp-server", "/path/with spaces,and,commas"],
   );
-  assert.deepEqual(parseMcpArgsText("-y, @scope/mcp-server, --readonly"), [
-    "-y",
-    "@scope/mcp-server",
-    "--readonly",
-  ]);
-  assert.deepEqual(parseMcpArgsText("-y @scope/mcp-server --readonly"), [
-    "-y",
-    "@scope/mcp-server",
-    "--readonly",
-  ]);
   assert.equal(formatMcpArgsText(["-y", "--port", "3000"]), "-y\n--port\n3000");
   assert.equal(formatMcpArgsText(undefined), "");
 });
@@ -259,17 +252,101 @@ test("buildMcpServerPatch edit mode preserves untouched credentials and cloud-hi
   assert.deepEqual(clearEnvPatch, { env: "" });
 });
 
-test("collectHeaderInputs detects incomplete header rows", () => {
+test("replace mode with empty headers or empty/comment-only env omits the credential field instead of clearing it", () => {
+  const httpReplaceEmpty: McpFormDraft = {
+    id: sampleHttpServer.id,
+    name: sampleHttpServer.name,
+    transport: "http",
+    agents: [...sampleHttpServer.agents],
+    timeoutText: String(sampleHttpServer.timeoutSecs),
+    url: sampleHttpServer.url!,
+    urlDirty: false,
+    headersMode: "replace",
+    headers: [{ id: "1", name: "", value: "" }],
+    command: "",
+    argsText: "",
+    argsDirty: false,
+    envMode: "keep",
+    envText: "",
+  };
+  assert.deepEqual(buildMcpServerPatch(httpReplaceEmpty, sampleHttpServer), {});
+  assert.equal(hasPatchChanges(buildMcpServerPatch(httpReplaceEmpty, sampleHttpServer)), false);
+
+  const httpReplaceEmptyWithRename = buildMcpServerPatch(
+    { ...httpReplaceEmpty, name: "Renamed Only" },
+    sampleHttpServer,
+  );
+  assert.deepEqual(httpReplaceEmptyWithRename, { name: "Renamed Only" });
+  assert.equal("headers" in httpReplaceEmptyWithRename, false);
+
+  const stdioReplaceBase: McpFormDraft = {
+    id: sampleStdioCloudServer.id,
+    name: sampleStdioCloudServer.name,
+    transport: "stdio",
+    agents: [],
+    timeoutText: "",
+    url: "",
+    urlDirty: false,
+    headersMode: "keep",
+    headers: [],
+    command: sampleStdioCloudServer.command!,
+    argsText: "",
+    argsDirty: false,
+    envMode: "replace",
+    envText: "",
+  };
+  assert.deepEqual(buildMcpServerPatch(stdioReplaceBase, sampleStdioCloudServer), {});
+  assert.deepEqual(
+    buildMcpServerPatch({ ...stdioReplaceBase, envText: "\uFEFF# just a comment\n   # another\n  " }, sampleStdioCloudServer),
+    {},
+  );
+  assert.deepEqual(
+    buildMcpServerPatch({ ...stdioReplaceBase, envText: "# comment\nAPI_KEY=abc" }, sampleStdioCloudServer),
+    { env: "# comment\nAPI_KEY=abc" },
+  );
+});
+
+test("editing cloud-hidden stdio args and clearing back to empty omits args instead of sending []", () => {
+  const base: McpFormDraft = {
+    id: sampleStdioCloudServer.id,
+    name: sampleStdioCloudServer.name,
+    transport: "stdio",
+    agents: [],
+    timeoutText: "",
+    url: "",
+    urlDirty: false,
+    headersMode: "keep",
+    headers: [],
+    command: sampleStdioCloudServer.command!,
+    argsText: "   \n  ",
+    argsDirty: true,
+    envMode: "keep",
+    envText: "",
+  };
+  const clearedBack = buildMcpServerPatch(base, sampleStdioCloudServer);
+  assert.deepEqual(clearedBack, {});
+  assert.equal("args" in clearedBack, false);
+
+  const replaced = buildMcpServerPatch({ ...base, argsText: "-y\n@example/new-mcp" }, sampleStdioCloudServer);
+  assert.deepEqual(replaced, { args: ["-y", "@example/new-mcp"] });
+});
+
+test("collectHeaderInputs rejects empty and whitespace-only header values", () => {
   assert.deepEqual(
     collectHeaderInputs([
-      { id: "1", name: "Authorization", value: "Bearer x" },
+      { id: "1", name: "Authorization", value: " Bearer x " },
       { id: "2", name: "", value: "" },
+      { id: "3", name: "   ", value: "   " },
     ]),
     { headers: [{ name: "Authorization", value: "Bearer x" }], incomplete: false },
   );
   assert.equal(
     collectHeaderInputs([{ id: "1", name: "Authorization", value: "" }]).incomplete,
     true,
+  );
+  assert.deepEqual(
+    collectHeaderInputs([{ id: "1", name: "Authorization", value: "   " }]),
+    { headers: [], incomplete: true },
   );
   assert.equal(
     collectHeaderInputs([{ id: "1", name: "", value: "Bearer x" }]).incomplete,

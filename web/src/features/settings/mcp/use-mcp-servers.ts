@@ -12,7 +12,6 @@ import { mq } from "@/lib/machines/query";
 import type { McpServerCheck, McpServerInfo, McpServerUpdate } from "./mcp-model";
 
 export const mcpServersKey = (machine: MachineKey) => mq(machine, "mcp-servers");
-export const mcpServerCheckKey = (machine: MachineKey, id: string) => mq(machine, "mcp-servers", id, "check");
 
 export type McpServersQueryResult =
   | { status: "ok"; servers: McpServerInfo[] }
@@ -40,34 +39,6 @@ export function useMcpServers(enabled = true) {
     },
     staleTime: 60_000,
     enabled,
-  });
-}
-
-export type McpCheckDetailResult =
-  | { status: "ok"; check: McpServerCheck }
-  | { status: "none" }
-  | { status: "forbidden"; message: string };
-
-/**
- * Read a server's last connectivity check in full, including its redacted
- * `error` detail (omitted from `GET /api/mcp-servers`).
- */
-export function useMcpServerCheckDetail(id: string | null, enabled: boolean) {
-  const api = useApi();
-  const machine = useMachine();
-  return useQuery<McpCheckDetailResult>({
-    queryKey: mcpServerCheckKey(machine, id ?? ""),
-    queryFn: async () => {
-      const res = await api.GET("/api/mcp-servers/{id}/check", { params: { path: { id: id! } } });
-      if (res.response.status === 404) return { status: "none" };
-      if (res.response.status === 403) {
-        return { status: "forbidden", message: errorText(new ApiError(res.error)) };
-      }
-      if (!res.data) throw new ApiError(res.error);
-      return { status: "ok", check: res.data };
-    },
-    enabled: enabled && Boolean(id),
-    retry: false,
   });
 }
 
@@ -138,7 +109,6 @@ export function useDeleteMcpServer() {
         if (!prev || prev.status !== "ok") return prev;
         return { status: "ok", servers: prev.servers.filter((item) => item.id !== removedId) };
       });
-      queryClient.removeQueries({ queryKey: mcpServerCheckKey(machine, removedId) });
       void queryClient.invalidateQueries({ queryKey: mcpServersKey(machine) });
     },
   });
@@ -156,10 +126,6 @@ export function useCheckMcpServer() {
       return { id, check: res.data };
     },
     onSuccess: ({ id, check }) => {
-      queryClient.setQueryData<McpCheckDetailResult>(mcpServerCheckKey(machine, id), () => ({
-        status: "ok",
-        check,
-      }));
       queryClient.setQueryData<McpServersQueryResult>(mcpServersKey(machine), (prev) => {
         if (!prev || prev.status !== "ok") return prev;
         return {
