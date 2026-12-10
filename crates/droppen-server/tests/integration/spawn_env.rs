@@ -120,6 +120,21 @@ struct Server {
 
 impl Server {
     async fn start() -> Server {
+        let server = Server::start_empty().await;
+        for provider in ["claude", "codex"] {
+            let (status, body) = server
+                .send(
+                    "POST",
+                    "/api/accounts",
+                    json!({"label": "Local login", "kind": "local", "provider": provider}),
+                )
+                .await;
+            assert!(status == 201 || status == 409, "seed local {provider} -> {status}: {body}");
+        }
+        server
+    }
+
+    async fn start_empty() -> Server {
         support::ensure_fake_clis_on_path();
         let home = tempfile::tempdir().expect("tempdir");
         // The marker the fake CLIs walk up to find the test's own root.
@@ -952,7 +967,7 @@ async fn a_scheduled_claude_task_runs_on_the_default_account() {
 /// there goes where sonnet lands now: the default.
 #[tokio::test]
 async fn a_claude_start_the_rule_named_runs_where_the_rule_puts_it() {
-    let server = Server::start().await;
+    let server = Server::start_empty().await;
     let pool = server.create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK, "rotation": true})).await;
     let default = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
     let other = server

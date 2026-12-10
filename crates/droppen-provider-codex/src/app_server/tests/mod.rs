@@ -296,14 +296,20 @@ fn id_of(line: &str) -> String {
 #[tokio::test]
 async fn a_completed_turn_ends_a_refused_credential_rest_on_its_login() {
     use droppen_accounts::limits::Verdict;
-    use droppen_sessions::account::LimitClass;
     use droppen_accounts::local_login::LocalLoginState;
-    use droppen_accounts::rest::{now_ms, Observation, LOCAL_CODEX};
+    use droppen_accounts::rest::{now_ms, Observation};
+    use droppen_accounts::store::{AccountProvider, Credential};
+    use droppen_sessions::account::LimitClass;
     let mut h = Harness::new().await;
-    h.start().await;
     let accounts = h.driver.runs.host.accounts.clone();
+    let local_codex = accounts
+        .create("Local login", AccountProvider::Codex, Credential::Local)
+        .await
+        .expect("local codex");
+    h.driver.record.payload.codex_account = Some(local_codex.id.clone());
+    h.start().await;
     let rest = |class: LimitClass, until_ms: Option<i64>| Observation {
-        account_id: LOCAL_CODEX.to_string(),
+        account_id: local_codex.id.clone(),
         session_id: Some("test-thread".into()),
         source: "codex:turn",
         model: None,

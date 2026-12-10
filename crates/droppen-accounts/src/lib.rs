@@ -357,6 +357,10 @@ fn credential_of(kind: AccountKind, secret: Option<&str>, env: Option<&str>) -> 
         (AccountKind::NativeLogin, _, _) => Err(ApiError::bad_request(
             "a native_login account takes neither a token nor an environment block; sign in through its login wizard after creating it",
         )),
+        (AccountKind::Local, None, None) => Ok(Credential::Local),
+        (AccountKind::Local, _, _) => Err(ApiError::bad_request(
+            "a local account takes neither a token nor an environment block",
+        )),
         (AccountKind::OauthToken, _, Some(_)) | (AccountKind::Env, Some(_), _) => Err(ApiError::bad_request(
             "an OAuth account takes a token and an env account takes an environment block; send one, not both",
         )),
@@ -389,7 +393,7 @@ pub async fn create_account(State(state): State<AccountsState>, ApiJson(body): A
     // combination that could never spawn is not worth a round trip to a vendor.
     store::validate_pairing(provider, body.kind).map_err(|error| store_error(error, "cannot store account"))?;
     let credential = credential_of(body.kind, body.secret.as_deref(), body.env.as_deref())?;
-    let unchecked = if matches!(credential, Credential::NativeLogin) {
+    let unchecked = if matches!(credential, Credential::NativeLogin | Credential::Local) {
         None
     } else {
         require_working(&state, provider, &credential).await?

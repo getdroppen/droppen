@@ -594,7 +594,8 @@ pub async fn session_receipts(
 pub(crate) fn spawn_refusal(error: droppen_provider::InjectError, fallback: &str) -> ApiError {
     let message = error.client_message(fallback);
     match error {
-        droppen_provider::InjectError::ProviderMismatch { .. } => ApiError::bad_request(message),
+        droppen_provider::InjectError::ProviderMismatch { .. }
+        | droppen_provider::InjectError::NoAccount { .. } => ApiError::bad_request(message),
         _ => ApiError::conflict(message),
     }
 }

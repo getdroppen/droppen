@@ -3024,7 +3024,7 @@ export interface components {
          * @description How an account authenticates.
          * @enum {string}
          */
-        AccountKind: "oauth_token" | "env" | "native_login";
+        AccountKind: "oauth_token" | "env" | "native_login" | "local";
         /** @description One entry in the limit log. */
         AccountLimitEvent: {
             /** @description The account it happened under; `null` for the machine's own login. */
@@ -3085,6 +3085,8 @@ export interface components {
         AccountProvider: "claude" | "codex" | "agy";
         /** @description One stored account's live window usage, read off its sessions or probed with its own usage login. */
         AccountQuota: {
+            /** @description Whether ordinary usage is currently blocked (Codex local). */
+            blocked?: boolean;
             /** @description Address of the login, when one is known. */
             email?: string;
             /** @description Absent when fine or still probing. */
@@ -3095,10 +3097,14 @@ export interface components {
             kind: components["schemas"]["AccountKind"];
             /** @description Its display name. */
             label: string;
+            /** @description Subscription plan label, when known (e.g. Claude local `Max 20x` or Codex `pro`). */
+            plan?: string;
             /** @description Which CLI this account authenticates. */
             provider?: components["schemas"]["AccountProvider"];
             /** @description Where the newest window was read; absent when there are no windows. */
             source?: components["schemas"]["QuotaReadingSource"];
+            /** @description Raw subscription rate-limit tier, when known (Claude local). */
+            tier?: string;
             /** @description ISO-8601 of the last reading that produced windows. */
             updatedAt: string | null;
             /** @description Whether the quota panel probes it. */
@@ -6778,7 +6784,7 @@ export interface components {
          * @description Why a start that names no account runs where it does.
          * @enum {string}
          */
-        StartReason: "default" | "rotated" | "local" | "local_chosen" | "fallback" | "local_signed_out";
+        StartReason: "default" | "rotated" | "auto" | "no_account" | "local" | "local_chosen" | "fallback" | "local_signed_out";
         /** @description The guide version each step was last completed in; `0` for never. */
         StepFlows: {
             /** @description 03 · First session. */

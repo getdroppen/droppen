@@ -17,9 +17,11 @@ fn account(id: &str, windows: Vec<Window>) -> PoolAccount {
     PoolAccount {
         id: id.to_string(),
         label: format!("{id}@example"),
+        kind: AccountKind::OauthToken,
         in_pool: true,
         resting: Vec::new(),
         windows,
+        unavailable: false,
     }
 }
 
@@ -38,14 +40,6 @@ fn public(provider: AccountProvider, kind: AccountKind, rotation: bool) -> Accou
         rest: Vec::new(),
         rotation,
         auto_compact_window: Optional(None),
-    }
-}
-
-fn local(state: droppen_accounts::local_login::LocalLoginState, is_default: bool) -> droppen_accounts::local_login::LocalLogin {
-    droppen_accounts::local_login::LocalLogin {
-        state,
-        rest: Vec::new(),
-        is_default,
     }
 }
 
@@ -188,19 +182,20 @@ async fn only_a_cli_that_reads_each_login_ranks_its_pool_by_readings() {
     );
 }
 
-/// The order of the rules, pinned without a store: a configured default
-/// first (moved off a rest, for claude only), then a chosen local login,
-/// then a local login nothing condemns; signed out, the first free account
-/// *in the pool*, and with none the local login after all.
+/// The flattened start rules, pinned without a store: empty pool returns
+/// `NoAccount`; a configured default wins (moved off a rest/unavailable/near
+/// window for rotating CLIs); with no default, auto-rotate picks the best
+/// healthy pool account (including `AccountKind::Local`), never spilling onto
+/// an out-of-pool gateway when pool accounts exist.
 #[test]
-fn a_start_nobody_pointed_takes_a_pool_account_only_for_a_signed_out_local_login() {
-    use droppen_accounts::local_login::LocalLoginState::{SignedIn, SignedOut, Unknown};
-    let start = |provider, default: Option<&str>, login, pool: &[PoolAccount], family| {
-        let picked = start_choice(crate::app::logins().of(provider).as_ref(), default, &login, pool, family, None, NOW);
+fn a_start_nobody_pointed_follows_flattened_pool_and_default_rules() {
+    let start = |provider, default: Option<&str>, pool: &[PoolAccount], family| {
+        let picked = start_choice(crate::app::logins().of(provider).as_ref(), default, pool, family, None, NOW);
         (picked.account_id.0, picked.reason)
     };
     let gateway = PoolAccount {
         in_pool: false,
+        kind: AccountKind::Env,
         ..account("gateway", Vec::new())
     };
     let resting = PoolAccount {
@@ -211,52 +206,61 @@ fn a_start_nobody_pointed_takes_a_pool_account_only_for_a_signed_out_local_login
         resting: vec!["opus".into()],
         ..account("opus-spent", Vec::new())
     };
+    let local_signed_out = PoolAccount {
+        kind: AccountKind::Local,
+        unavailable: true,
+        ..account("local", Vec::new())
+    };
     let spare = account("spare", Vec::new());
-    let pool = [gateway.clone(), resting.clone(), opus_spent.clone(), spare.clone()];
+    let pool = [gateway.clone(), local_signed_out.clone(), resting.clone(), opus_spent.clone(), spare.clone()];
     let claude = AccountProvider::Claude;
 
-    assert_eq!(start(claude, None, local(Unknown, false), &pool, None), (None, StartReason::Local));
-    assert_eq!(start(claude, None, local(SignedIn, false), &pool, None), (None, StartReason::Local));
+    assert_eq!(start(claude, None, &[], None), (None, StartReason::NoAccount));
     assert_eq!(
-        start(claude, None, local(SignedOut, false), &pool, Some("sonnet")),
-        (Some("opus-spent".into()), StartReason::Fallback),
-        "the gateway first in the list is out of the pool, and an account resting on everything is passed over"
+        start(claude, None, &pool, Some("sonnet")),
+        (Some("opus-spent".into()), StartReason::Auto),
+        "the gateway is out of the pool, signed-out local and resting accounts are skipped"
     );
     assert_eq!(
-        start(claude, None, local(SignedOut, false), &pool, Some("opus")),
-        (Some("spare".into()), StartReason::Fallback),
+        start(claude, None, &pool, Some("opus")),
+        (Some("spare".into()), StartReason::Auto),
         "a family rest keeps a session of that family off it"
     );
+    let pinned_local = PoolAccount {
+        in_pool: false,
+        ..local_signed_out.clone()
+    };
     assert_eq!(
-        start(claude, None, local(SignedOut, true), &pool, None),
-        (None, StartReason::LocalChosen),
-        "a local login somebody chose stays chosen, signed out or not"
+        start(claude, Some("local"), &[pinned_local, spare.clone()], None),
+        (Some("local".into()), StartReason::Default),
+        "a non-pooled default stays chosen, even when unavailable"
     );
     assert_eq!(
-        start(claude, None, local(SignedOut, false), &[gateway.clone(), resting.clone()], None),
-        (None, StartReason::LocalSignedOut),
-        "nothing free in the pool: the local login and its sign-in error, never the gateway"
+        start(claude, Some("local"), &[local_signed_out.clone(), spare.clone()], None),
+        (Some("spare".into()), StartReason::Rotated),
+        "a pooled default that is unavailable (NotLoggedIn) rotates to a healthy pool account"
     );
     assert_eq!(
-        start(claude, None, local(SignedOut, false), &[], None),
-        (None, StartReason::LocalSignedOut)
+        start(claude, None, &[gateway.clone(), resting.clone()], None),
+        (Some("resting".into()), StartReason::Auto),
+        "when pool accounts exist but all are resting, stay in the pool rather than spilling onto a gateway"
     );
 
     let mut resting_default = resting.clone();
     resting_default.id = "default".into();
     let with_default = [resting_default, spare.clone()];
     assert_eq!(
-        start(claude, Some("default"), local(SignedOut, false), &with_default, None),
+        start(claude, Some("default"), &with_default, None),
         (Some("spare".into()), StartReason::Rotated),
         "a resting default is moved as it always was"
     );
     assert_eq!(
-        start(AccountProvider::Codex, Some("default"), local(SignedOut, false), &with_default, None),
+        start(AccountProvider::Codex, Some("default"), &with_default, None),
         (Some("default".into()), StartReason::Default),
         "a codex default never moves"
     );
     assert_eq!(
-        start(claude, Some("gateway"), local(SignedOut, false), &pool, None),
+        start(claude, Some("gateway"), &pool, None),
         (Some("gateway".into()), StartReason::Default),
         "a default is the user's choice, in the pool or not"
     );
@@ -268,7 +272,6 @@ fn a_start_nobody_pointed_takes_a_pool_account_only_for_a_signed_out_local_login
 /// on a login and one of its own models that the rule places there.
 #[test]
 fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
-    use droppen_accounts::local_login::LocalLoginState::{SignedIn, SignedOut};
     let ids = |models: &[&str]| models.iter().map(|model| model.to_string()).collect::<Vec<_>>();
     // D, the default, was probed and its list leads with opus — on which
     // D is resting. E, in the pool, was not probed: the static list, fable first.
@@ -277,7 +280,6 @@ fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
     let inputs = StartInputs {
         login: crate::app::logins().claude.clone(),
         default: Some("d".into()),
-        local: local(SignedIn, false),
         pool: vec![
             PoolAccount {
                 resting: vec!["opus".into()],
@@ -292,7 +294,7 @@ fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
     assert_eq!(on(inputs.place(Some("opus[1m]"))).as_deref(), Some("e"), "one at a time: D's head goes to E");
     assert_eq!(on(inputs.place(Some("fable"))).as_deref(), Some("d"), "and E's head comes back to D");
     assert!(inputs.model_matters());
-    assert_eq!(inputs.start_order(), vec![Some("d".to_string()), Some("e".to_string()), None]);
+    assert_eq!(inputs.start_order(), vec![Some("d".to_string()), Some("e".to_string())]);
     assert_eq!(
         inputs.own_model(Some("d"), &d_models),
         Some("fable"),
@@ -300,11 +302,10 @@ fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
     );
     assert_eq!(inputs.own_model(Some("e"), &e_models), Some("opus"), "E only takes what D cannot");
 
-    // No default, the local login signed out: E rests on opus, F is free.
+    // No default: E rests on opus, F is free.
     // A model-less start goes to F; a fable start to E (listed first).
-    let signed_out = StartInputs {
+    let auto_mode = StartInputs {
         default: None,
-        local: local(SignedOut, false),
         pool: vec![
             PoolAccount {
                 resting: vec!["opus".into()],
@@ -314,17 +315,16 @@ fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
         ],
         ..inputs.clone()
     };
-    assert!(signed_out.model_matters());
-    assert_eq!(signed_out.start_order(), vec![Some("f".to_string()), Some("e".to_string()), None]);
+    assert!(auto_mode.model_matters());
+    assert_eq!(auto_mode.start_order(), vec![Some("f".to_string()), Some("e".to_string())]);
     assert_eq!(
-        signed_out.own_model(Some("f"), &e_models),
+        auto_mode.own_model(Some("f"), &e_models),
         Some("opus"),
         "F's head, fable, would land on E: F with opus, which E cannot take"
     );
-    assert_eq!(signed_out.own_model(None, &e_models), None, "a stand-in is free: nothing lands on the local login");
 
     // The same, as the endpoint asks it: every login's list in start order.
-    let lists = vec![(Some("d".to_string()), d_models.clone()), (Some("e".to_string()), e_models.clone()), (None, e_models.clone())];
+    let lists = vec![(Some("d".to_string()), d_models.clone()), (Some("e".to_string()), e_models.clone())];
     let chosen = inputs.choose(&lists);
     assert_eq!(
         (chosen.account_id.0.as_deref(), chosen.model.0.as_deref(), chosen.placed),
@@ -337,7 +337,6 @@ fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
     let lists = vec![
         (Some("d".to_string()), ids(&["opus[1m]", "opus"])),
         (Some("e".to_string()), ids(&["fable"])),
-        (None, ids(&["fable"])),
     ];
     let stranded = inputs.choose(&lists);
     assert_eq!(
@@ -361,20 +360,20 @@ fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
 }
 
 /// A model names a family only by its own CLI's naming: `opus` is a claude
-/// family, so a claude start for it may stand in on an account resting
-/// under `fable`, while for codex it names none, and every rest stands in
-/// the way of it.
+/// family, so a claude start for it may land on an account resting under
+/// `fable`, while for codex it names none and a `fable` rest stands in the way.
 #[test]
 fn a_family_is_named_by_the_start_s_own_cli() {
-    use droppen_accounts::local_login::LocalLoginState::SignedOut;
     let codex = StartInputs {
         login: crate::app::logins().codex.clone(),
         default: None,
-        local: local(SignedOut, false),
-        pool: vec![PoolAccount {
-            resting: vec!["fable".into()],
-            ..account("x", Vec::new())
-        }],
+        pool: vec![
+            PoolAccount {
+                resting: vec!["fable".into()],
+                ..account("x", Vec::new())
+            },
+            account("y", Vec::new()),
+        ],
         ahead: None,
         now_ms: NOW,
     };
@@ -384,19 +383,19 @@ fn a_family_is_named_by_the_start_s_own_cli() {
     };
     assert_eq!(claude.place(Some("opus")).account_id.0.as_deref(), Some("x"), "a fable rest is not an opus one");
     assert_eq!(
-        codex.place(Some("opus")).account_id.0,
-        None,
-        "a codex model that reads like claude's names no family: the rest stands in the way"
+        codex.place(Some("opus")).account_id.0.as_deref(),
+        Some("y"),
+        "a codex model that reads like claude's names no family: the rest stands in the way so y wins"
     );
 }
 
-/// The same against a real store, both CLIs: a local login signed out by a
-/// refused credential, accounts in and out of the pool, a rest, an
-/// explicitly chosen local login and a configured default.
+/// Against a real store, both CLIs: empty store returns `NoAccount`; `Local`
+/// accounts participate in auto-rotate alongside OAuth accounts; resting or
+/// `NotLoggedIn` skips them; configured defaults win.
 #[tokio::test]
-async fn a_start_against_the_store_skips_a_signed_out_local_login_only_for_the_pool() {
+async fn a_start_against_the_store_treats_local_as_a_regular_pool_account() {
     use droppen_accounts::limits::Verdict;
-    use droppen_accounts::rest::{now_ms, Observation, LOCAL_CLAUDE, LOCAL_CODEX};
+    use droppen_accounts::rest::{now_ms, Observation};
     use droppen_accounts::store::{AccountPatch, Credential};
     use droppen_base::env_block::parse_env_block;
     use droppen_instance::paths::Paths;
@@ -427,10 +426,14 @@ async fn a_start_against_the_store_skips_a_signed_out_local_login_only_for_the_p
         may_rest: true,
     };
 
-    assert_eq!(start(AccountProvider::Claude, None).await, (None, StartReason::Local), "nothing stored");
+    assert_eq!(start(AccountProvider::Claude, None).await, (None, StartReason::NoAccount), "nothing stored");
 
-    // First in the list: an env block behind a gateway, out of the pool as
-    // every env account is unless somebody puts it in.
+    // Add a Claude Local account (rotates by default) and an Env gateway (out of pool by default).
+    let local_claude = store
+        .create("Local login", AccountProvider::Claude, Credential::Local)
+        .await
+        .expect("local claude");
+    assert!(local_claude.rotation, "a claude local account joins the pool by default");
     let gateway = store
         .create(
             "Gateway",
@@ -442,18 +445,17 @@ async fn a_start_against_the_store_skips_a_signed_out_local_login_only_for_the_p
     assert!(!gateway.rotation, "an env account is out of the pool by default");
     assert_eq!(
         start(AccountProvider::Claude, None).await,
-        (None, StartReason::Local),
-        "a local login nobody knows anything about is still where a start goes"
+        (Some(local_claude.id.clone()), StartReason::Auto),
     );
 
     store
         .limit_log()
-        .record(&refused(LOCAL_CLAUDE, LimitClass::Auth, None), now_ms())
+        .record(&refused(&local_claude.id, LimitClass::Auth, None), now_ms())
         .expect("local refused");
     assert_eq!(
         start(AccountProvider::Claude, None).await,
-        (None, StartReason::LocalSignedOut),
-        "signed out with only the gateway stored: the local login and its error, never the gateway"
+        (Some(local_claude.id.clone()), StartReason::Auto),
+        "only the local account is in the pool, so auto-rotate stays in the pool rather than spilling onto the gateway"
     );
 
     let work = store
@@ -466,8 +468,8 @@ async fn a_start_against_the_store_skips_a_signed_out_local_login_only_for_the_p
         .expect("spare");
     assert_eq!(
         start(AccountProvider::Claude, None).await,
-        (Some(work.id.clone()), StartReason::Fallback),
-        "the first account in the pool, past the gateway listed before it"
+        (Some(work.id.clone()), StartReason::Auto),
+        "the first healthy account in the pool, past the resting local account and non-pooled gateway"
     );
 
     store
@@ -476,7 +478,7 @@ async fn a_start_against_the_store_skips_a_signed_out_local_login_only_for_the_p
         .expect("work resting");
     assert_eq!(
         start(AccountProvider::Claude, None).await,
-        (Some(spare.id.clone()), StartReason::Fallback),
+        (Some(spare.id.clone()), StartReason::Auto),
         "an account resting on everything is passed over"
     );
     store
@@ -491,12 +493,16 @@ async fn a_start_against_the_store_skips_a_signed_out_local_login_only_for_the_p
         .expect("spare out of the pool");
     assert_eq!(
         start(AccountProvider::Claude, None).await,
-        (None, StartReason::LocalSignedOut),
-        "every pool account resting, the rest out of it: nothing stands in"
+        (Some(local_claude.id.clone()), StartReason::Auto),
+        "every pool account resting: stays inside the pool rather than jumping to out-of-pool accounts"
     );
 
-    // Codex: its own local login and its own accounts, out of the pool by default.
-    assert_eq!(start(AccountProvider::Codex, None).await, (None, StartReason::Local));
+    // Codex: empty store returns NoAccount; Local + Env accounts follow flattened rules.
+    assert_eq!(start(AccountProvider::Codex, None).await, (None, StartReason::NoAccount));
+    let local_codex = store
+        .create("Codex Local", AccountProvider::Codex, Credential::Local)
+        .await
+        .expect("local codex");
     let codex = store
         .create(
             "Codex",
@@ -505,35 +511,23 @@ async fn a_start_against_the_store_skips_a_signed_out_local_login_only_for_the_p
         )
         .await
         .expect("codex");
+    assert_eq!(start(AccountProvider::Codex, None).await, (Some(local_codex.id.clone()), StartReason::Auto));
     store
         .limit_log()
-        .record(&refused(LOCAL_CODEX, LimitClass::Auth, None), now_ms())
+        .record(&refused(&local_codex.id, LimitClass::Auth, None), now_ms())
         .expect("codex local refused");
     assert_eq!(
         start(AccountProvider::Codex, None).await,
-        (None, StartReason::LocalSignedOut),
-        "a codex account is out of the pool unless somebody puts it in"
-    );
-    store
-        .update(
-            &codex.id,
-            AccountPatch {
-                rotation: Some(true),
-                ..AccountPatch::default()
-            },
-        )
-        .await
-        .expect("codex into the pool");
-    assert_eq!(start(AccountProvider::Codex, None).await, (Some(codex.id.clone()), StartReason::Fallback));
-    assert_eq!(
-        start(AccountProvider::Claude, None).await,
-        (None, StartReason::LocalSignedOut),
-        "each CLI stands in only with its own accounts"
+        (Some(codex.id.clone()), StartReason::Auto),
+        "resting local codex is passed over for the healthy codex env account when no default is set"
     );
 
-    // The local login chosen in Settings stays chosen, signed out or not.
-    store.set_default(None, AccountProvider::Codex).await.expect("local codex");
-    assert_eq!(start(AccountProvider::Codex, None).await, (None, StartReason::LocalChosen));
+    // Setting the Codex Local account as explicit default keeps it chosen.
+    store
+        .set_default(Some(&local_codex.id), AccountProvider::Codex)
+        .await
+        .expect("local codex default");
+    assert_eq!(start(AccountProvider::Codex, None).await, (Some(local_codex.id.clone()), StartReason::Default));
 
     // A configured default is the user's and always wins — even one out of the pool.
     store.set_default(Some(&gateway.id), AccountProvider::Claude).await.expect("default");

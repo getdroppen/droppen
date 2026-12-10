@@ -189,6 +189,13 @@ impl Login for CodexLogin {
     /// because `app-server` reads no key variable of its own, so the block has
     /// to be *translated* — and a translation needs something to translate.
     fn spawn_env(&self, kind: AccountKind, secret: &str, env: &[EnvVar]) -> Result<AccountLaunch, AccountError> {
+        if kind == AccountKind::Local {
+            return Ok(AccountLaunch {
+                provider: AccountProvider::Codex,
+                env: Vec::new(),
+                extra_args: Vec::new(),
+            });
+        }
         let mut vars = kind.vars(secret, env);
         let key = CODEX_KEY_CANDIDATES
             .iter()

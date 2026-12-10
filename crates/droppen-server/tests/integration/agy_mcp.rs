@@ -142,6 +142,10 @@ async fn add_http_server(server: &TestServer, id: &str, upstream: std::net::Sock
 }
 
 async fn start_agy(server: &TestServer, work: &Path, text: &str) -> String {
+    let (seed_status, seed_body) = server
+        .json("POST", "/api/accounts", &json!({"label": "Local login", "kind": "local", "provider": "agy"}))
+        .await;
+    assert!(seed_status == 201 || seed_status == 409, "seed agy local -> {seed_status}: {seed_body}");
     let (status, body) = server
         .json("POST", "/api/sessions/new", &json!({"source": "agy", "cwd": work, "text": text}))
         .await;

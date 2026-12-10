@@ -43,6 +43,7 @@
 //! file on every request instead would report a three-day-old percentage as the
 //! current one.
 
+mod codex;
 pub mod readings;
 pub mod routes;
 
@@ -55,12 +56,13 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 
-use crate::login::{LocalPlan, Login, Logins};
+use crate::login::{LocalPlan, Logins};
 use crate::store::{Account, AccountKind, AccountProvider};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
 use droppen_base::time::now_ms;
 
+pub use codex::CodexQuotaCache;
 pub use readings::{QuotaReadingSource, UsageLogin};
 pub use routes::QuotaState;
 
@@ -166,6 +168,15 @@ pub struct AccountQuota {
     // The fallback probe's last verdict, and only for an account it probes.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub error: Optional<QuotaProbeError>,
+    /// Subscription plan label, when known (e.g. Claude local `Max 20x` or Codex `pro`).
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub plan: Optional<String>,
+    /// Raw subscription rate-limit tier, when known (Claude local).
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub tier: Optional<String>,
+    /// Whether ordinary usage is currently blocked (Codex local).
+    #[serde(default, skip_serializing_if = "Optional::is_none")]
+    pub blocked: Optional<bool>,
 }
 
 /// Where a Codex reading came from.
@@ -436,28 +447,30 @@ impl UsageReading {
 type Pending = Shared<BoxFuture<'static, ()>>;
 
 impl Account {
-    /// Whether the fallback probe may run for this account at all: a Claude
-    /// OAuth account or an Antigravity native-login account that opted in.
+    /// Whether the fallback probe may run for this account at all: Claude OAuth
+    /// / local accounts and Antigravity native-login / local accounts that opted
+    /// in. Codex never uses file-backed per-account probes (its local quota
+    /// lives strictly in memory in [`CodexQuotaCache`]).
     fn probeable(&self) -> bool {
-        self.usage_enabled && matches!(self.kind, AccountKind::OauthToken | AccountKind::NativeLogin)
+        if !self.usage_enabled {
+            return false;
+        }
+        match self.provider {
+            AccountProvider::Claude => matches!(self.kind, AccountKind::OauthToken | AccountKind::Local),
+            AccountProvider::Agy => matches!(self.kind, AccountKind::NativeLogin | AccountKind::Local),
+            AccountProvider::Codex => false,
+        }
     }
 }
 
-/// Every login the fallback probe looks after: the local logins, then each
-/// probeable account with its provider.
-fn probe_logins(accounts: &[Account]) -> Vec<(UsageLogin, AccountProvider)> {
-    [
-        (UsageLogin::Local, AccountProvider::Claude),
-        (UsageLogin::AgyLocal, AccountProvider::Agy),
-    ]
-    .into_iter()
-    .chain(
-        accounts
-            .iter()
-            .filter(|a| a.probeable())
-            .map(|a| (UsageLogin::Account(a.id.clone()), a.provider)),
-    )
-    .collect()
+/// Every login the fallback probe looks after: each probeable stored account
+/// (including `kind == Local` rows for Claude and Antigravity).
+fn probe_logins(accounts: &[Account]) -> Vec<(UsageLogin, AccountProvider, AccountKind)> {
+    accounts
+        .iter()
+        .filter(|a| a.probeable())
+        .map(|a| (UsageLogin::Account(a.id.clone()), a.provider, a.kind))
+        .collect()
 }
 
 /// `DROPPEN_USAGE_FALLBACK_MS`, or [`readings::DEFAULT_FALLBACK_AFTER`].
@@ -519,7 +532,7 @@ impl QuotaCache {
         if let Some(throttle) = throttles.get(login) {
             let pending = throttle.pending();
             shared.merge_session_stored(pending);
-            if matches!(*login, UsageLogin::Local | UsageLogin::AgyLocal) {
+            if throttle.heals_not_logged_in() || matches!(*login, UsageLogin::Local | UsageLogin::AgyLocal) {
                 shared.heal_not_logged_in_if_newer(pending);
             }
         }
@@ -529,6 +542,12 @@ impl QuotaCache {
     /// What is known of a login right now; never spawns anything, never waits.
     pub fn cached(&self, login: &UsageLogin) -> UsageReading {
         UsageReading::from_shared(&self.shared(login), now_ms())
+    }
+
+    /// Whether `login` has an unhealed [`QuotaProbeError::NotLoggedIn`] verdict
+    /// (no newer session or probe window supersedes it).
+    pub fn is_unhealed_not_logged_in(&self, login: &UsageLogin) -> bool {
+        self.shared(login).is_unhealed_not_logged_in()
     }
 
     /// Forget any remembered fallback-probe failure for `login` (for instance
@@ -554,10 +573,20 @@ impl QuotaCache {
     /// reading winning. Called from a session's driver, so it never waits on
     /// anything but a short file write.
     pub fn ingest_session(self: &Arc<Self>, login: UsageLogin, windows: Vec<QuotaWindow>) {
-        self.ingest_session_at(login, windows, now_ms(), Instant::now());
+        let heal = matches!(login, UsageLogin::Local | UsageLogin::AgyLocal);
+        self.ingest_session_at(login, heal, windows, now_ms(), Instant::now());
     }
 
-    fn ingest_session_at(self: &Arc<Self>, login: UsageLogin, windows: Vec<QuotaWindow>, at_ms: i64, now: Instant) {
+    /// [`Self::ingest_session`] with the account's [`AccountKind`]: a
+    /// [`AccountKind::Local`] account heals a remembered
+    /// [`QuotaProbeError::NotLoggedIn`] verdict when a newer session reading
+    /// proves the machine's own login works again.
+    pub fn ingest_session_for_kind(self: &Arc<Self>, login: UsageLogin, kind: AccountKind, windows: Vec<QuotaWindow>) {
+        let heal = kind == AccountKind::Local || matches!(login, UsageLogin::Local | UsageLogin::AgyLocal);
+        self.ingest_session_at(login, heal, windows, now_ms(), Instant::now());
+    }
+
+    fn ingest_session_at(self: &Arc<Self>, login: UsageLogin, heal: bool, windows: Vec<QuotaWindow>, at_ms: i64, now: Instant) {
         if windows.is_empty() {
             return;
         }
@@ -566,12 +595,15 @@ impl QuotaCache {
             .into_iter()
             .map(|w| readings::StoredWindow::new(w, at_ms, QuotaReadingSource::Session))
             .collect();
-        let offer = {
+        let (offer, heal_flag) = {
             let mut throttles = self.throttles.lock().expect("quota throttles poisoned");
-            throttles.entry(login.clone()).or_default().offer(now, stored)
+            let throttle = throttles.entry(login.clone()).or_default();
+            throttle.note_heal(heal);
+            let heal_flag = throttle.heals_not_logged_in();
+            (throttle.offer(now, stored), heal_flag)
         };
         match offer {
-            readings::Offer::Write(windows) => Self::write_session(&path, &login, &windows),
+            readings::Offer::Write(windows) => Self::write_session(&path, &login, heal_flag, &windows),
             readings::Offer::Hold(Some(after)) => self.schedule_flush(login, after),
             readings::Offer::Hold(None) => {}
         }
@@ -579,10 +611,10 @@ impl QuotaCache {
 
     /// Merge session windows into a login's file. A failure is logged and the
     /// windows are gone: the next event, seconds away, carries newer ones.
-    fn write_session(path: &Path, login: &UsageLogin, windows: &[readings::StoredWindow]) {
+    fn write_session(path: &Path, login: &UsageLogin, heal: bool, windows: &[readings::StoredWindow]) {
         if let Err(error) = readings::update(path, |shared| {
             shared.merge_session_stored(windows);
-            if matches!(*login, UsageLogin::Local | UsageLogin::AgyLocal) {
+            if heal || matches!(*login, UsageLogin::Local | UsageLogin::AgyLocal) {
                 shared.heal_not_logged_in_if_newer(windows);
             }
         }) {
@@ -609,14 +641,15 @@ impl QuotaCache {
     /// once its interval is up.
     fn flush(&self, login: &UsageLogin, force: bool) {
         let Some(path) = login.reading_file(&self.paths) else { return };
-        let held = {
+        let (held, heal) = {
             let mut throttles = self.throttles.lock().expect("quota throttles poisoned");
             let Some(throttle) = throttles.get_mut(login) else { return };
             let now = Instant::now();
-            if force { throttle.take(now) } else { throttle.due(now) }
+            let held = if force { throttle.take(now) } else { throttle.due(now) };
+            (held, throttle.heals_not_logged_in())
         };
         if let Some(windows) = held {
-            Self::write_session(&path, login, &windows);
+            Self::write_session(&path, login, heal, &windows);
         }
     }
 
@@ -649,7 +682,19 @@ impl QuotaCache {
 
     /// Start the fallback probe for one login of `provider` when it is due.
     pub fn fallback_for(self: &Arc<Self>, login: &UsageLogin, provider: AccountProvider) -> Option<Pending> {
-        let target = login.probe_target_for(&self.paths, provider)?;
+        let default_kind = match (login, provider) {
+            (UsageLogin::Local | UsageLogin::AgyLocal, _) => AccountKind::Local,
+            (UsageLogin::Account(_), AccountProvider::Agy) => AccountKind::NativeLogin,
+            (UsageLogin::Account(_), AccountProvider::Claude) => AccountKind::OauthToken,
+            (UsageLogin::Account(_), AccountProvider::Codex) => AccountKind::Env,
+        };
+        self.fallback_for_kind(login, provider, default_kind)
+    }
+
+    /// Start the fallback probe for one login of `provider` and `kind` when it
+    /// is due.
+    pub fn fallback_for_kind(self: &Arc<Self>, login: &UsageLogin, provider: AccountProvider, kind: AccountKind) -> Option<Pending> {
+        let target = login.probe_target_for_kind(&self.paths, provider, kind)?;
         let mut in_flight = self.in_flight.lock().expect("quota in-flight poisoned");
         if let Some(running) = in_flight.get(login) {
             return Some(running.clone());
@@ -762,8 +807,8 @@ impl QuotaCache {
         if let Err(error) = tokio::task::spawn_blocking(move || cache.flush_due()).await {
             tracing::warn!(%error, "quota: sweep cache flush task failed");
         }
-        for (login, provider) in probe_logins(&store.list().await) {
-            let _ = self.fallback_for(&login, provider);
+        for (login, provider, kind) in probe_logins(&store.list().await) {
+            let _ = self.fallback_for_kind(&login, provider, kind);
         }
     }
 
@@ -788,11 +833,31 @@ impl QuotaCache {
     /// probe is on. Only the probe's verdict is confined to the accounts it runs
     /// for: an account it does not look after has no verdict to report, even one
     /// left on file from before its probe was switched off.
-    fn account_quotas(&self, accounts: &[Account]) -> Vec<AccountQuota> {
+    fn account_quotas(&self, accounts: &[Account], codex_quota: Option<&CodexQuota>, claude_local_plan: &LocalPlan) -> Vec<AccountQuota> {
         accounts
             .iter()
             .map(|account| {
+                // Codex local quota stays strictly in memory (`CodexQuotaCache`)
+                // and never touches `<data>/accounts/<id>/usage.json`.
+                if account.provider == AccountProvider::Codex && account.kind == AccountKind::Local {
+                    return AccountQuota {
+                        id: account.id.clone(),
+                        label: account.label.clone(),
+                        kind: account.kind,
+                        provider: account.provider,
+                        email: account.email.clone(),
+                        usage_enabled: account.usage_enabled,
+                        windows: codex_quota.map(|q| q.windows.clone()).unwrap_or_default(),
+                        updated_at: Nullable(codex_quota.and_then(|q| q.updated_at.0.clone())),
+                        source: Optional(None),
+                        error: Optional(None),
+                        plan: Optional(codex_quota.and_then(|q| q.plan.0.clone())),
+                        tier: Optional(None),
+                        blocked: Optional(codex_quota.and_then(|q| q.blocked.0)),
+                    };
+                }
                 let reading = self.cached(&UsageLogin::Account(account.id.clone()));
+                let is_claude_local = account.provider == AccountProvider::Claude && account.kind == AccountKind::Local;
                 AccountQuota {
                     id: account.id.clone(),
                     label: account.label.clone(),
@@ -804,14 +869,23 @@ impl QuotaCache {
                     updated_at: Nullable(reading.updated_at),
                     source: Optional(reading.source),
                     error: Optional(reading.error.filter(|_| account.probeable())),
+                    plan: Optional(is_claude_local.then(|| claude_local_plan.plan.clone()).flatten()),
+                    tier: Optional(is_claude_local.then(|| claude_local_plan.tier.clone()).flatten()),
+                    blocked: Optional(None),
                 }
             })
             .collect()
     }
 
-    /// Reads only; call after the probes have had their budget.
-    fn agy_quota(&self) -> Option<AgyQuota> {
-        let reading = self.cached(&UsageLogin::AgyLocal);
+    /// Transitional mirror for `Quota.agy`: derived from the stored AGY `Local`
+    /// account when present, falling back to any legacy `local-agy-usage.json`.
+    fn agy_quota(&self, accounts: &[Account]) -> Option<AgyQuota> {
+        let login = accounts
+            .iter()
+            .find(|a| a.provider == AccountProvider::Agy && a.kind == AccountKind::Local)
+            .map(|a| UsageLogin::Account(a.id.clone()))
+            .unwrap_or(UsageLogin::AgyLocal);
+        let reading = self.cached(&login);
         if reading.windows.is_empty() {
             return None;
         }
@@ -822,36 +896,51 @@ impl QuotaCache {
         })
     }
 
-    /// The whole panel: the local logins, Codex, and every stored account.
+    /// The whole panel: every stored account plus transitional top-level
+    /// mirrors (`claude`, `codex`, `agy`).
     pub async fn collect(self: &Arc<Self>, store: &crate::store::AccountsStore) -> Quota {
         let accounts = store.list().await;
         let mut pending: Vec<Pending> = probe_logins(&accounts)
             .iter()
-            .filter_map(|(login, provider)| self.fallback_for(login, *provider))
+            .filter_map(|(login, provider, kind)| self.fallback_for_kind(login, *provider, *kind))
             .collect();
         pending.extend(self.codex.refresh());
         Self::within_budget(pending).await;
 
-        let local_plan = match self.logins.claude.local_plan(&self.paths) {
-            Some(read) => read.await,
-            None => LocalPlan::default(),
+        let has_claude_local = accounts
+            .iter()
+            .any(|a| a.provider == AccountProvider::Claude && a.kind == AccountKind::Local);
+        let local_plan = if has_claude_local {
+            match self.logins.claude.local_plan(&self.paths) {
+                Some(read) => read.await,
+                None => LocalPlan::default(),
+            }
+        } else {
+            LocalPlan::default()
         };
+        let codex_cached = self.codex.cached();
+        let codex_for_accounts = codex_cached.clone();
         let cache = self.clone();
         let (claude, agy, account_quotas) = tokio::task::spawn_blocking(move || {
-            let reading = cache.cached(&UsageLogin::Local);
-            let claude = if local_plan.plan.is_none() && reading.windows.is_empty() {
-                None
-            } else {
-                Some(ClaudeQuota {
-                    plan: Nullable(local_plan.plan),
-                    tier: Nullable(local_plan.tier),
-                    updated_at: Nullable(reading.updated_at),
-                    source: Optional(reading.source),
-                    windows: reading.windows,
-                })
-            };
-            let agy = cache.agy_quota();
-            let account_quotas = cache.account_quotas(&accounts);
+            let claude_local = accounts
+                .iter()
+                .find(|a| a.provider == AccountProvider::Claude && a.kind == AccountKind::Local);
+            let claude = claude_local.and_then(|acc| {
+                let reading = cache.cached(&UsageLogin::Account(acc.id.clone()));
+                if local_plan.plan.is_none() && reading.windows.is_empty() {
+                    None
+                } else {
+                    Some(ClaudeQuota {
+                        plan: Nullable(local_plan.plan.clone()),
+                        tier: Nullable(local_plan.tier.clone()),
+                        updated_at: Nullable(reading.updated_at),
+                        source: Optional(reading.source),
+                        windows: reading.windows,
+                    })
+                }
+            });
+            let agy = cache.agy_quota(&accounts);
+            let account_quotas = cache.account_quotas(&accounts, codex_for_accounts.as_ref(), &local_plan);
             (claude, agy, account_quotas)
         })
         .await
@@ -859,101 +948,10 @@ impl QuotaCache {
 
         Quota {
             claude: Nullable(claude),
-            codex: Nullable(self.codex.cached()),
+            codex: Nullable(codex_cached),
             agy: Nullable(agy),
             accounts: account_quotas,
         }
-    }
-}
-
-// ------------------------------------------------------------- codex's reading
-
-/// One reading, successful or not.
-#[derive(Debug, Clone)]
-struct CacheEntry {
-    /// When the last attempt finished: this is what [`USAGE_TTL`] governs, so
-    /// an app server that hangs costs one probe per TTL, not one per request.
-    at: Instant,
-    /// The last reading actually produced, kept across a later failure. It
-    /// carries its own `updatedAt`, so keeping it is honest: the panel shows
-    /// the number it was given and the age it was given at.
-    quota: Option<CodexQuota>,
-}
-
-/// The Codex reading, cached for the process.
-///
-/// One entry, because Codex has one config root on this machine — unlike the
-/// Claude cache next door, which is keyed per login. Concurrent callers
-/// collapse onto the one probe in flight.
-pub struct CodexQuotaCache {
-    probe: ProbeRoots,
-    /// Codex's login, which reads the reading.
-    login: Arc<dyn Login>,
-    entry: Mutex<Option<CacheEntry>>,
-    in_flight: Mutex<Option<Pending>>,
-}
-
-impl CodexQuotaCache {
-    /// An empty cache for one server instance, filled by `login`'s reading
-    /// of its own login ([`Login::local_quota`]).
-    pub fn new(probe: ProbeRoots, login: Arc<dyn Login>) -> Self {
-        Self {
-            probe,
-            login,
-            entry: Mutex::new(None),
-            in_flight: Mutex::new(None),
-        }
-    }
-
-    /// What the cache holds right now; never spawns anything, never waits.
-    pub fn cached(&self) -> Option<CodexQuota> {
-        self.entry
-            .lock()
-            .expect("codex quota cache poisoned")
-            .as_ref()
-            .and_then(|entry| entry.quota.clone())
-    }
-
-    /// Start a probe when the reading has aged out, and hand back the run in
-    /// flight so a caller can wait for it — or not.
-    pub fn refresh(self: &Arc<Self>) -> Option<Pending> {
-        if let Some(entry) = self.entry.lock().expect("codex quota cache poisoned").as_ref() {
-            if entry.at.elapsed() < USAGE_TTL {
-                return None;
-            }
-        }
-        let mut in_flight = self.in_flight.lock().expect("codex quota probe poisoned");
-        if let Some(running) = in_flight.as_ref() {
-            return Some(running.clone());
-        }
-
-        let cache = self.clone();
-        let pending: Pending = async move {
-            let quota = match cache.login.local_quota(&cache.probe) {
-                Some(read) => read.await,
-                None => None,
-            };
-            cache.store(quota);
-            *cache.in_flight.lock().expect("codex quota probe poisoned") = None;
-        }
-        .boxed()
-        .shared();
-
-        // Driven even if nobody awaits it: a caller that gave up on the collect
-        // budget still wants the reading ready for the next poll.
-        tokio::spawn(pending.clone());
-        *in_flight = Some(pending.clone());
-        Some(pending)
-    }
-
-    /// Record a reading, keeping the last one behind a failure.
-    fn store(&self, quota: Option<CodexQuota>) {
-        let mut entry = self.entry.lock().expect("codex quota cache poisoned");
-        let kept = quota.or_else(|| entry.as_ref().and_then(|previous| previous.quota.clone()));
-        *entry = Some(CacheEntry {
-            at: Instant::now(),
-            quota: kept,
-        });
     }
 }
 

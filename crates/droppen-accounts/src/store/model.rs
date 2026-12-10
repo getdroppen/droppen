@@ -72,6 +72,8 @@ pub enum AccountKind {
     Env,
     /// An isolated CLI-managed native login stored on disk under `<data>/accounts/<id>/`.
     NativeLogin,
+    /// The machine's own local CLI login (`~/.claude`, `~/.codex`, or `~/.gemini`).
+    Local,
 }
 
 impl AccountKind {
@@ -82,7 +84,7 @@ impl AccountKind {
         match self {
             AccountKind::OauthToken => vec![(CLAUDE_OAUTH_ENV.to_string(), secret.to_string())],
             AccountKind::Env => env.iter().map(|var| (var.key.clone(), var.value.clone())).collect(),
-            AccountKind::NativeLogin => Vec::new(),
+            AccountKind::NativeLogin | AccountKind::Local => Vec::new(),
         }
     }
 }
@@ -142,14 +144,14 @@ pub(super) fn block_sha256(env: &[EnvVar]) -> String {
 /// to mint one. A key in a block is the only credential remote-hand can inject.
 pub fn validate_pairing(provider: AccountProvider, kind: AccountKind) -> Result<(), AccountError> {
     match (provider, kind) {
-        (AccountProvider::Claude, AccountKind::OauthToken | AccountKind::Env)
-        | (AccountProvider::Codex, AccountKind::Env)
-        | (AccountProvider::Agy, AccountKind::NativeLogin | AccountKind::Env) => Ok(()),
+        (AccountProvider::Claude, AccountKind::OauthToken | AccountKind::Env | AccountKind::Local)
+        | (AccountProvider::Codex, AccountKind::Env | AccountKind::Local)
+        | (AccountProvider::Agy, AccountKind::NativeLogin | AccountKind::Env | AccountKind::Local) => Ok(()),
         (AccountProvider::Codex, AccountKind::OauthToken) => Err(AccountError::Invalid(
-            "a codex account is a block of environment variables: codex reads no OAuth token Droppen could inject".to_string(),
+            "a codex account is a local login or a block of environment variables: codex reads no OAuth token Droppen could inject".to_string(),
         )),
         (AccountProvider::Agy, AccountKind::OauthToken) => Err(AccountError::Invalid(
-            "an Antigravity account uses native login or an environment block, not a Claude OAuth token".to_string(),
+            "an Antigravity account uses local login, native login, or an environment block, not a Claude OAuth token".to_string(),
         )),
         (AccountProvider::Claude | AccountProvider::Codex, AccountKind::NativeLogin) => Err(AccountError::Invalid(
             "native_login accounts are only supported for Antigravity".to_string(),
@@ -337,12 +339,14 @@ pub(super) struct StoredAccount {
 }
 
 /// Whether an account nobody has put in or taken out of the rotation pool is in
-/// it: a Claude OAuth token is, because every one of them is the same product
-/// with its own quota; an env block usually is not — it is a gateway, a key
-/// billed differently, often another vendor's models — and codex sessions do
-/// not rotate at all.
+/// it: a Claude OAuth or local-login account is, and an Antigravity native-login
+/// or local-login account is, because they share the same product with separate
+/// quotas; an env block usually is not — it is a gateway, a key billed
+/// differently, often another vendor's models — and codex sessions do not rotate
+/// at all.
 pub fn default_rotation(provider: AccountProvider, kind: AccountKind) -> bool {
-    (provider == AccountProvider::Claude && kind == AccountKind::OauthToken) || (provider == AccountProvider::Agy && kind == AccountKind::NativeLogin)
+    (provider == AccountProvider::Claude && matches!(kind, AccountKind::OauthToken | AccountKind::Local))
+        || (provider == AccountProvider::Agy && matches!(kind, AccountKind::NativeLogin | AccountKind::Local))
 }
 
 impl StoredAccount {
@@ -369,7 +373,7 @@ impl StoredAccount {
     }
 
     /// Whether this account is in the rotation pool.
-    fn in_pool(&self) -> bool {
+    pub(super) fn in_pool(&self) -> bool {
         self.rotation.unwrap_or_else(|| default_rotation(self.provider, self.kind))
     }
 }
@@ -498,6 +502,8 @@ pub enum Credential {
     Env(Vec<EnvVar>),
     /// An isolated native CLI login directory managed on disk.
     NativeLogin,
+    /// The machine's own local CLI login (`~/.claude`, `~/.codex`, or `~/.gemini`).
+    Local,
 }
 
 impl Credential {
@@ -507,6 +513,7 @@ impl Credential {
             Credential::Oauth(_) => AccountKind::OauthToken,
             Credential::Env(_) => AccountKind::Env,
             Credential::NativeLogin => AccountKind::NativeLogin,
+            Credential::Local => AccountKind::Local,
         }
     }
 
@@ -515,7 +522,7 @@ impl Credential {
         match self {
             Credential::Oauth(secret) => vec![secret.as_str()],
             Credential::Env(env) => env.iter().map(|var| var.value.as_str()).collect(),
-            Credential::NativeLogin => Vec::new(),
+            Credential::NativeLogin | Credential::Local => Vec::new(),
         }
     }
 }

@@ -714,6 +714,17 @@ fn register_mock(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegis
 
 fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>) {
     let dir = tempfile::tempdir().expect("tempdir");
+    // Seed local CLI credential markers so startup flattening creates a Local
+    // account for each provider in the test harness (matching a logged-in host).
+    let claude_dir = dir.path().join(".claude");
+    std::fs::create_dir_all(&claude_dir).expect("claude dir");
+    std::fs::write(claude_dir.join(".credentials.json"), "{}").expect("claude creds");
+    let codex_dir = dir.path().join(".codex");
+    std::fs::create_dir_all(&codex_dir).expect("codex dir");
+    std::fs::write(codex_dir.join("auth.json"), "{}").expect("codex creds");
+    let gemini_dir = dir.path().join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(&gemini_dir).expect("gemini dir");
+    std::fs::write(gemini_dir.join("antigravity-oauth-token"), "tok").expect("agy creds");
     let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
     let instance = InstanceDirs::new(&paths.data_dir(), DEFAULT_INSTANCE).expect("instance");
     let auth = Auth::new(&paths, &instance, &AuthSettings::default(), false, LoopbackCredentials::none());
@@ -1838,8 +1849,14 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
     let audit = store::list_audit(&state.paths, Some("claude/spawned-1"), 10);
     let start_entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
     assert!(start_entry.summary.contains("permission=bypassPermissions, permission_source=explicit"));
+    let claude_local_id = state
+        .drive
+        .accounts
+        .local_account_id(AccountProvider::Claude)
+        .await
+        .expect("seeded claude local");
     let expected_payload = format!(
-        "source=claude\ncwd={}\npermission=bypassPermissions\npermission_source=explicit\naccount=local\nprompt=Audit the service",
+        "source=claude\ncwd={}\npermission=bypassPermissions\npermission_source=explicit\naccount={claude_local_id}\nprompt=Audit the service",
         repo_dir.to_string_lossy()
     );
     assert_eq!(start_entry.content_sha256, sha256_hex(expected_payload.as_bytes()));
@@ -2764,6 +2781,37 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
     }))
     .expect("absent account");
     assert_eq!(absent_body.account, None);
+    let claude_local = accounts
+        .list()
+        .await
+        .into_iter()
+        .find(|a| a.provider == AccountProvider::Claude && a.kind == droppen_accounts::store::AccountKind::Local)
+        .expect("seeded claude local account");
+    let codex_local = accounts
+        .list()
+        .await
+        .into_iter()
+        .find(|a| a.provider == AccountProvider::Codex && a.kind == droppen_accounts::store::AccountKind::Local)
+        .expect("seeded codex local account");
+    let agy_local = accounts
+        .list()
+        .await
+        .into_iter()
+        .find(|a| a.provider == AccountProvider::Agy && a.kind == droppen_accounts::store::AccountKind::Local)
+        .expect("seeded agy local account");
+    let claude_local_named = AgentAccount {
+        id: Some(claude_local.id.clone()),
+        name: claude_local.label.clone(),
+    };
+    let codex_local_named = AgentAccount {
+        id: Some(codex_local.id.clone()),
+        name: codex_local.label.clone(),
+    };
+    let agy_local_named = AgentAccount {
+        id: Some(agy_local.id.clone()),
+        name: agy_local.label.clone(),
+    };
+
     accounts
         .set_default(Some(work.id.as_str()), AccountProvider::Claude)
         .await
@@ -2772,15 +2820,48 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         let started = start_on(&state, &repo_dir, Source::Claude, Some(local))
             .await
             .expect("start on the local login");
-        assert_eq!(started.account, Some(AgentAccount::local()));
+        assert_eq!(started.account.as_ref(), Some(&claude_local_named));
         let guard = cfg.lock().unwrap();
         let spawned = guard.starts.last().expect("start");
-        assert_eq!(spawned.account, AccountChoice::Local);
-        assert!(spawned.text.contains(" account=\"(local login)\""), "{}", spawned.text);
-        assert!(!spawned.text.contains("account-id"));
+        assert_eq!(spawned.account, AccountChoice::Account(claude_local.id.clone()));
+        assert!(
+            spawned.text.contains(&format!(
+                " account=\"{}\" account-id=\"{}\"",
+                claude_local.label, claude_local.id
+            )),
+            "{}",
+            spawned.text
+        );
     }
 
-    // 4. Absent is New Session's default: the configured default account, else the local login.
+    // Renaming the Local account keeps `"local"` as an alias for it.
+    let renamed_local = accounts
+        .update(
+            &claude_local.id,
+            droppen_accounts::store::AccountPatch {
+                label: Some("My Mac".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("rename local account")
+        .expect("local account exists");
+    let renamed_local_named = AgentAccount {
+        id: Some(renamed_local.id.clone()),
+        name: "My Mac".to_string(),
+    };
+    for pick in [None, Some("local"), Some("My Mac")] {
+        let started = start_on(&state, &repo_dir, Source::Claude, Some(pick))
+            .await
+            .expect("start on renamed local account");
+        assert_eq!(started.account.as_ref(), Some(&renamed_local_named));
+        assert_eq!(
+            cfg.lock().unwrap().starts.last().map(|s| s.account.clone()),
+            Some(AccountChoice::Account(claude_local.id.clone()))
+        );
+    }
+
+    // 4. Absent is New Session's default: the configured default account, else auto-rotate.
     let defaulted = start_on(&state, &repo_dir, Source::Claude, None)
         .await
         .expect("start on the default account");
@@ -2807,11 +2888,20 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         .expect("clear default");
     let undefaulted = start_on(&state, &repo_dir, Source::Claude, None)
         .await
-        .expect("start with no default");
-    assert_eq!(undefaulted.account, Some(AgentAccount::local()));
+        .expect("start with no default picks an eligible pool account");
+    let undefaulted_id = undefaulted
+        .account
+        .as_ref()
+        .and_then(|a| a.id.clone())
+        .expect("resolved account id");
+    assert!(
+        undefaulted_id == claude_local.id || undefaulted_id == work.id,
+        "unexpected pool pick: {:?}",
+        undefaulted.account
+    );
     assert_eq!(
         cfg.lock().unwrap().starts.last().map(|s| s.account.clone()),
-        Some(AccountChoice::Local)
+        Some(AccountChoice::Account(undefaulted_id))
     );
 
     // 5. Unknown, ambiguous and other-CLI accounts are refused before anything starts.
@@ -2857,7 +2947,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
     assert_eq!(account_pick(&state.drive, Source::Acp, Some(None)).await.expect("null"), AccountPick::Local);
     assert_eq!(account_pick(&state.drive, Source::Acp, None).await.expect("absent"), AccountPick::Unset);
 
-    // 8. list_accounts names every account by id and name, and where an unnamed start goes.
+    // 8. list_accounts names every account by id, name and kind, and where an unnamed start goes (including agy).
     accounts
         .set_default(Some(gateway.id.as_str()), AccountProvider::Claude)
         .await
@@ -2866,17 +2956,26 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         .await
         .expect("list accounts")
         .0;
-    assert_eq!(listed.accounts.len(), 5);
-    assert!(listed
-        .accounts
-        .iter()
-        .any(|a| a.id == gateway.id && a.name == "Opencolo Deepseek" && a.provider == AccountProvider::Claude));
+    assert_eq!(listed.accounts.len(), 8);
+    assert!(listed.accounts.iter().any(|a| {
+        a.id == gateway.id
+            && a.name == "Opencolo Deepseek"
+            && a.provider == AccountProvider::Claude
+            && a.kind == droppen_accounts::store::AccountKind::Env
+    }));
+    assert!(listed.accounts.iter().any(|a| {
+        a.id == claude_local.id
+            && a.name == "My Mac"
+            && a.provider == AccountProvider::Claude
+            && a.kind == droppen_accounts::store::AccountKind::Local
+    }));
     assert!(listed
         .accounts
         .iter()
         .any(|a| a.id == codex.id && a.provider == AccountProvider::Codex));
     assert_eq!(listed.defaults.get("claude"), Some(&gateway_named));
-    assert_eq!(listed.defaults.get("codex"), Some(&AgentAccount::local()));
+    assert_eq!(listed.defaults.get("codex"), Some(&codex_local_named));
+    assert_eq!(listed.defaults.get("agy"), Some(&agy_local_named));
     // Both place with New Session's stored default model, so the default
     // list_accounts names is where a start naming no account goes.
     state
@@ -2907,7 +3006,8 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
     assert!(!encoded.contains("ANTHROPIC_") && !encoded.contains("gateway.invalid"), "{encoded}");
 
     // 9. An account labelled "local" is reached by its id and shown by its own
-    //    label and id; the name "local" is then ambiguous and refused.
+    //    label and id; the name "local" is then ambiguous and refused while
+    //    `null` still unambiguously hits the `Local` account.
     let labelled = accounts
         .create("Local", AccountProvider::Claude, env("ANTHROPIC_AUTH_TOKEN=labelled-local-secret"))
         .await
@@ -2940,7 +3040,29 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
     let local = start_on(&state, &repo_dir, Source::Claude, Some(None))
         .await
         .expect("null is still the local login");
-    assert_eq!(local.account, Some(AgentAccount::local()));
+    assert_eq!(local.account.as_ref(), Some(&renamed_local_named));
+
+    // 10. Deleting the Local account makes both `null` and `"local"` return 400.
+    accounts.delete(&claude_local.id).await.expect("delete claude local");
+    for pick in [None, Some("local")] {
+        let err = start_on(&state, &repo_dir, Source::Claude, Some(pick))
+            .await
+            .expect_err("deleted local returns 400");
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{pick:?}");
+    }
+
+    // 11. Deleting ALL accounts for a provider makes omitted `account` return 400
+    //     and removes the provider from `list_accounts.defaults`.
+    accounts.delete(&agy_local.id).await.expect("delete agy local");
+    let listed_after = list_agent_accounts(State(state.clone()), caller_of("boss"))
+        .await
+        .expect("list accounts after deleting agy")
+        .0;
+    assert!(!listed_after.defaults.contains_key("agy"));
+    let err = start_on(&state, &repo_dir, Source::Agy, None)
+        .await
+        .expect_err("0 accounts returns 400");
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

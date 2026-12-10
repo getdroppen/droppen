@@ -429,6 +429,16 @@ pub const SCHEMA: &[&str] = &[
          payload    TEXT    NOT NULL,
          updated_at INTEGER NOT NULL DEFAULT (unixepoch())
      ) STRICT",
+    // 15 — at most one local-login account per provider.
+    //
+    // Strictly additive: a partial unique index on the JSON payload's provider
+    // and kind fields. Existing rows without `provider` default to `claude`,
+    // matching `AccountProvider::default()`. Older binaries (`.prev`) never
+    // write `kind = 'local'` rows and skip unknown kinds when reading, so
+    // rollback stays safe.
+    "CREATE UNIQUE INDEX IF NOT EXISTS accounts_one_local_per_provider
+       ON accounts (COALESCE(json_extract(payload, '$.provider'), 'claude'))
+       WHERE json_extract(payload, '$.kind') = 'local'",
 ];
 
 /// Bring `conn` up to the newest step, and say nothing if it is already there.

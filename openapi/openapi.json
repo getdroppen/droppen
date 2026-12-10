@@ -193,7 +193,8 @@
         "enum": [
           "oauth_token",
           "env",
-          "native_login"
+          "native_login",
+          "local"
         ],
         "type": "string"
       },
@@ -324,6 +325,10 @@
       "AccountQuota": {
         "description": "One stored account's live window usage, read off its sessions or probed with its own usage login.",
         "properties": {
+          "blocked": {
+            "description": "Whether ordinary usage is currently blocked (Codex local).",
+            "type": "boolean"
+          },
           "email": {
             "description": "Address of the login, when one is known.",
             "type": "string"
@@ -344,6 +349,10 @@
             "description": "Its display name.",
             "type": "string"
           },
+          "plan": {
+            "description": "Subscription plan label, when known (e.g. Claude local `Max 20x` or Codex `pro`).",
+            "type": "string"
+          },
           "provider": {
             "$ref": "#/components/schemas/AccountProvider",
             "description": "Which CLI this account authenticates."
@@ -351,6 +360,10 @@
           "source": {
             "$ref": "#/components/schemas/QuotaReadingSource",
             "description": "Where the newest window was read; absent when there are no windows."
+          },
+          "tier": {
+            "description": "Raw subscription rate-limit tier, when known (Claude local).",
+            "type": "string"
           },
           "updatedAt": {
             "description": "ISO-8601 of the last reading that produced windows.",
@@ -7090,6 +7103,8 @@
         "enum": [
           "default",
           "rotated",
+          "auto",
+          "no_account",
           "local",
           "local_chosen",
           "fallback",

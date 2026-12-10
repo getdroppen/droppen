@@ -57,9 +57,11 @@ fn account(id: &str, windows: Vec<Window>) -> PoolAccount {
     PoolAccount {
         id: id.to_string(),
         label: format!("{id}@example"),
+        kind: crate::store::AccountKind::OauthToken,
         in_pool: true,
         resting: Vec::new(),
         windows,
+        unavailable: false,
     }
 }
 

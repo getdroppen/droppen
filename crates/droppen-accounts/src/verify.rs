@@ -260,7 +260,7 @@ impl Logins {
         let (secret, env) = match credential {
             Credential::Oauth(secret) => (secret.as_str(), Vec::new()),
             Credential::Env(env) => ("", env.clone()),
-            Credential::NativeLogin => return Ok(Verdict::Valid),
+            Credential::NativeLogin | Credential::Local => return Ok(Verdict::Valid),
         };
         // A block that cannot be turned into a spawn is refused outright rather
         // than probed: there is nothing to run. Only codex can say this, and only

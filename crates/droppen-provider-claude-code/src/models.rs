@@ -286,6 +286,9 @@ impl ClaudeModels {
         let Some(account) = accounts.get(id).await else {
             return (claude_fallback(), ModelListSource::Fallback);
         };
+        if account.kind == AccountKind::Local {
+            return self.cache.models(None).await;
+        }
         if account.kind == AccountKind::Env {
             // A block that names no model says nothing, and gets the guess it is.
             return match claude_env_models(&accounts.env_values(id, &CLAUDE_MODEL_VARS).await) {
@@ -657,5 +660,29 @@ mod tests {
                 "{model} is not a claude id and must not be given a claude id's ladder"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn claude_local_account_uses_local_model_cache_not_probe_dir_fallback() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+        let accounts = Arc::new(AccountsStore::new(paths.clone(), droppen_accounts::login::Logins::stand_ins()));
+        let local = accounts
+            .create("Local login", droppen_accounts::store::AccountProvider::Claude, droppen_accounts::store::Credential::Local)
+            .await
+            .expect("claude local");
+
+        let models = ClaudeModels::new(paths, accounts);
+        // Seed the local (`None` config dir) cache entry directly by calling
+        // `login_models(None)` and `login_models(Some(&local.id))` and ensuring
+        // `AccountKind::Local` takes the exact same path as `None` (not blocked
+        // by `probe_dir`).
+        let via_none = models.login_models(None).await;
+        let via_local = models.login_models(Some(&local.id)).await;
+        assert_eq!(via_local.1, via_none.1);
+        assert_eq!(via_local.0.len(), via_none.0.len());
+        // Verify `probe_dir` itself still rejects Local (proving `login_models`
+        // explicitly handles `AccountKind::Local` before `probe_dir`).
+        assert!(probe_dir(&models.accounts, &local).is_none());
     }
 }

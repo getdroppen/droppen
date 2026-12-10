@@ -604,3 +604,118 @@ fn mcp_config_is_inserted_before_permission_prompt_tool() {
     let chat_args = claude_resident_flags(&paths(), &SendOptions { chat: true, ..options() });
     assert!(!chat_args.iter().any(|a| a == "--mcp-config"), "chats never receive MCP config");
 }
+
+/// Constraint 3: A Claude session bound to `AccountKind::Local` resumes inside
+/// `~/.claude` (no `CLAUDE_CONFIG_DIR`) while merging `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+/// refuses cross-root binding/switching, and `retarget_recipe` hard-rejects
+/// `AccountKind::Local` as either `from` or `to`.
+#[tokio::test]
+async fn claude_local_resume_stays_in_local_root_with_auto_compact_window_and_blocks_retarget() {
+    use droppen_accounts::login::Logins;
+    use droppen_accounts::quota::QuotaCache;
+    use droppen_accounts::store::{AccountPatch, AccountsStore, Credential};
+    use droppen_instance::instance::InstanceDirs;
+    use droppen_provider::{InjectionRegistry, SpawnDecoration};
+
+    struct NoopDecoration;
+    impl SpawnDecoration for NoopDecoration {
+        fn decorate<'a>(
+            &'a self,
+            _source: Source,
+            _id: &'a str,
+            _env: &'a mut Env,
+        ) -> futures_util::future::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+    let instance = InstanceDirs::new(&paths.data_dir(), "default").expect("instance dirs");
+    let accounts = Arc::new(AccountsStore::new(paths.clone(), Logins::stand_ins()));
+    let quota = Arc::new(QuotaCache::new(paths.clone(), Logins::stand_ins()));
+    let reg = InjectionRegistry::new(paths.clone(), &instance, accounts.clone(), quota, Arc::new(NoopDecoration));
+    let runs = super::super::ClaudeCodeRuns::new(reg.host.clone(), &instance, Arc::new(NoopDecoration));
+
+    let local = accounts
+        .create("Local Claude", AccountProvider::Claude, Credential::Local)
+        .await
+        .expect("claude local");
+    accounts
+        .update(
+            &local.id,
+            AccountPatch {
+                auto_compact_window: Some(Some(420_000)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("set auto compact window")
+        .expect("found");
+    let managed = accounts
+        .create("Managed Claude", AccountProvider::Claude, Credential::Oauth("sk-ant-managed".into()))
+        .await
+        .expect("claude managed");
+
+    let session_id = "11111111-2222-4333-8444-555555555555";
+    accounts
+        .bind_session_account(session_id, Some(&local.id), AccountProvider::Claude)
+        .await
+        .expect("bind local session");
+
+    // Turn 2 resume BEFORE transcript lands on disk: still Local root (no CLAUDE_CONFIG_DIR) + auto_compact_window.
+    let (env_before, login_before) = runs
+        .resume_claude_env(session_id, &options())
+        .await
+        .expect("resume before transcript");
+    assert_eq!(login_before.account.as_deref(), Some(local.id.as_str()));
+    assert!(!env_before.contains_key("CLAUDE_CONFIG_DIR"), "Local session must NOT set CLAUDE_CONFIG_DIR");
+    assert_eq!(
+        env_before.get(AUTO_COMPACT_WINDOW_ENV).map(String::as_str),
+        Some("420000"),
+        "Local session must still carry auto_compact_window"
+    );
+
+    // Turn 2 resume AFTER transcript lands in `~/.claude/projects`: still Local root + auto_compact_window.
+    let local_proj = paths.claude_root(ClaudeRoot::Local).join("projects/demo");
+    std::fs::create_dir_all(&local_proj).expect("mkdir local projects");
+    let local_jsonl = local_proj.join(format!("{session_id}.jsonl"));
+    std::fs::write(&local_jsonl, "{}\n").expect("write transcript");
+    let (env_after, login_after) = runs
+        .resume_claude_env(session_id, &options())
+        .await
+        .expect("resume after transcript");
+    assert_eq!(login_after.account.as_deref(), Some(local.id.as_str()));
+    assert!(!env_after.contains_key("CLAUDE_CONFIG_DIR"));
+    assert_eq!(env_after.get(AUTO_COMPACT_WINDOW_ENV).map(String::as_str), Some("420000"));
+
+    // Cross-root switches are refused in both directions.
+    let mut ask_managed = options();
+    ask_managed.account = AccountChoice::Account(managed.id.clone());
+    assert!(matches!(
+        runs.resume_claude_env(session_id, &ask_managed).await,
+        Err(InjectError::LocalSessionAccount)
+    ));
+    let managed_sid = "22222222-3333-4444-8555-666666666666";
+    let managed_proj = paths.claude_root(ClaudeRoot::Managed).join("projects/demo");
+    std::fs::create_dir_all(&managed_proj).expect("mkdir managed projects");
+    let managed_jsonl = managed_proj.join(format!("{managed_sid}.jsonl"));
+    std::fs::write(&managed_jsonl, "{}\n").expect("write managed transcript");
+    let mut ask_local = options();
+    ask_local.account = AccountChoice::Account(local.id.clone());
+    assert!(matches!(
+        runs.resume_claude_env(managed_sid, &ask_local).await,
+        Err(InjectError::LocalSessionAccount)
+    ));
+
+    // retarget_recipe hard-rejects Local as either `from` or `to`.
+    let dummy_recipe = claude_recipe(&paths, Some("/work"), &options(), Env::new(), ClaudeLogin::default());
+    assert!(matches!(
+        runs.retarget_recipe(session_id, &dummy_recipe, &local.id, &managed.id).await,
+        Err(InjectError::LocalSessionAccount)
+    ));
+    assert!(matches!(
+        runs.retarget_recipe(managed_sid, &dummy_recipe, &managed.id, &local.id).await,
+        Err(InjectError::LocalSessionAccount)
+    ));
+}

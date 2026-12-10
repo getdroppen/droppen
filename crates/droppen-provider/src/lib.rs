@@ -72,6 +72,13 @@ pub enum InjectError {
         /// The CLI being spawned.
         wanted: AccountProvider,
     },
+    /// No account is configured for this provider (all accounts, including any
+    /// local-login account, were removed or none have been added yet).
+    #[error("no {} accounts configured; add an account (including local login) in Settings first", provider.label())]
+    NoAccount {
+        /// The CLI being started.
+        provider: AccountProvider,
+    },
     /// The account store refused.
     #[error("{0}")]
     Account(#[from] AccountError),
@@ -403,29 +410,51 @@ impl RunHost {
                 reason = "no default account, the machine's own login is signed out, and no account in the pool is free",
                 "starting the new session on the signed-out local login; its first turn will say how to sign in"
             ),
-            StartReason::Default | StartReason::Local | StartReason::LocalChosen => {}
+            StartReason::NoAccount => tracing::info!(
+                provider = provider_name,
+                model = model.unwrap_or("-"),
+                "no accounts configured for provider; refusing to start a new session"
+            ),
+            StartReason::Default
+            | StartReason::Auto
+            | StartReason::Local
+            | StartReason::LocalChosen => {}
         }
         to
     }
 
-    /// Resolve which stored account (or `None` for local login) a spawn should
-    /// run under, honoring explicit [`AccountChoice`], falling back to `bound`
-    /// for an existing session, and otherwise to [`Self::start_account`] when
-    /// `options.use_default_account` is set.
+    /// Resolve which stored account a spawn should run under, honoring explicit
+    /// [`AccountChoice`], falling back to `bound` for an existing session, and
+    /// otherwise to [`Self::start_account`] when `options.use_default_account`
+    /// is set. Starting a new session (`options.use_default_account`) when a
+    /// provider has no accounts (or requesting `AccountChoice::Local` after the
+    /// local account was deleted) returns [`InjectError::NoAccount`].
     pub async fn resolve_account(
         &self,
         provider: AccountProvider,
         options: &SendOptions,
         bound: Option<&str>,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, InjectError> {
         match &options.account {
-            AccountChoice::Local => None,
-            AccountChoice::Account(id) => Some(id.clone()),
-            AccountChoice::Rule(named) => self.rule_account(provider, named, options.model.as_deref()).await,
+            AccountChoice::Local => match self.accounts.local_account_id(provider).await {
+                Some(id) => Ok(Some(id)),
+                None if options.use_default_account => Err(InjectError::NoAccount { provider }),
+                None => Ok(None),
+            },
+            AccountChoice::Account(id) => Ok(Some(id.clone())),
+            AccountChoice::Rule(named) => match self.rule_account(provider, named, options.model.as_deref()).await {
+                Some(id) => Ok(Some(id)),
+                None if options.use_default_account => Err(InjectError::NoAccount { provider }),
+                None => Ok(None),
+            },
             AccountChoice::Unset => match bound {
-                Some(bound) => Some(bound.to_string()),
-                None if options.use_default_account => self.start_account(provider, options.model.as_deref()).await,
-                None => None,
+                Some(bound) => Ok(Some(bound.to_string())),
+                None if options.use_default_account => self
+                    .start_account(provider, options.model.as_deref())
+                    .await
+                    .map(Some)
+                    .ok_or(InjectError::NoAccount { provider }),
+                None => Ok(None),
             },
         }
     }

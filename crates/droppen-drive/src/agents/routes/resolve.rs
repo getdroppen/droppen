@@ -6,7 +6,7 @@ use std::path::Path;
 use gotcha::axum::http::StatusCode;
 
 use droppen_accounts::rest::iso_ms;
-use droppen_accounts::store::AccountProvider;
+use droppen_accounts::store::{AccountKind, AccountProvider};
 use droppen_http::error::ApiError;
 use droppen_instance::paths::Paths;
 use droppen_provider::permissions::Stored as StoredPermission;
@@ -599,9 +599,28 @@ pub(super) enum AccountPick {
 /// A name stands for the id while exactly one account of the session's CLI
 /// carries it; `local` always means the CLI's own login.
 pub(super) async fn account_pick(drive: &crate::Drive, source: Source, raw: Option<Option<&str>>) -> Result<AccountPick, ApiError> {
+    let provider = AccountProvider::of(source);
     let wanted = match raw {
         None => return Ok(AccountPick::Unset),
-        Some(None) => return Ok(AccountPick::Local),
+        Some(None) => {
+            let Some(provider) = provider else {
+                return Ok(AccountPick::Local);
+            };
+            let stored = drive.accounts.list().await;
+            let Some(local_account) = stored
+                .into_iter()
+                .find(|account| account.provider == provider && account.kind == AccountKind::Local)
+            else {
+                return Err(ApiError::bad_request(format!(
+                    "no local login account is configured for {}; add one in Settings or pick an account from list_accounts",
+                    provider.label()
+                )));
+            };
+            return Ok(AccountPick::Account {
+                id: local_account.id,
+                name: local_account.label,
+            });
+        }
         Some(Some(raw)) => raw.trim(),
     };
     // An empty pick is a malformed one, as the UI's `accountId` schema has it:
@@ -611,34 +630,53 @@ pub(super) async fn account_pick(drive: &crate::Drive, source: Source, raw: Opti
             "account is empty: leave it out for the default account, or pass \"local\" or null for the CLI's own login",
         ));
     }
-    let provider = AccountProvider::of(source);
     let local = wanted.eq_ignore_ascii_case(LOCAL_ACCOUNT);
     let Some(provider) = provider else {
         return if local {
             Ok(AccountPick::Local)
         } else {
             Err(ApiError::bad_request(
-                "an ACP agent runs on its own configuration: account is only for claude and codex sessions",
+                "an ACP agent runs on its own configuration: account is only for claude, codex, and agy sessions",
             ))
         };
     };
     let stored = drive.accounts.list().await;
     if local {
-        // "local" is the CLI's own login; an account somebody labelled so is
-        // reachable by its id, never by a name that already means something else.
-        let labelled: Vec<&str> = stored
+        // "local" is always an alias for the provider's `AccountKind::Local`
+        // account (even after it is renamed). Once the local-login account is
+        // removed, both `null` and `"local"` are refused with 400. If another
+        // non-local account is also labelled "local", refuse as ambiguous so
+        // callers disambiguate by UUID or pass `null` for the local-login account.
+        let Some(local_account) = stored
             .iter()
-            .filter(|account| account.provider == provider && account.label.trim().eq_ignore_ascii_case(LOCAL_ACCOUNT))
+            .find(|account| account.provider == provider && account.kind == AccountKind::Local)
+        else {
+            return Err(ApiError::bad_request(format!(
+                "no local login account is configured for {}; add one in Settings or pick an account from list_accounts",
+                provider.label()
+            )));
+        };
+        let other_labelled: Vec<&str> = stored
+            .iter()
+            .filter(|account| {
+                account.provider == provider
+                    && account.kind != AccountKind::Local
+                    && account.label.trim().eq_ignore_ascii_case(LOCAL_ACCOUNT)
+            })
             .map(|account| account.id.as_str())
             .collect();
-        if !labelled.is_empty() {
+        if !other_labelled.is_empty() {
             return Err(ApiError::bad_request(format!(
-                "\"local\" is ambiguous: it is the CLI's own login and also the name of {} account {}; pick that account by its id, or pass null for the CLI's own login",
+                "\"local\" is ambiguous: it is an alias for the {} local-login account and also the name of {} account {}; pick that account by its id, or pass null for the local-login account",
                 provider.label(),
-                labelled.join(", ")
+                provider.label(),
+                other_labelled.join(", ")
             )));
         }
-        return Ok(AccountPick::Local);
+        return Ok(AccountPick::Account {
+            id: local_account.id.clone(),
+            name: local_account.label.clone(),
+        });
     }
     let shown = truncate_chars(wanted, MAX_TITLE_CHARS);
     let by_id = droppen_accounts::store::is_uuid(wanted);

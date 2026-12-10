@@ -221,7 +221,7 @@ impl AgyRuns {
     ) -> Result<String, InjectError> {
         let permit = gate.permit().await;
         let workdir = session_workdir(&self.host.paths, Some(cwd));
-        let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await;
+        let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await?;
         let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
         let session_id = new_uuid();
 
@@ -309,11 +309,12 @@ impl AgyRuns {
                 Some(acc.clone())
             }
             AccountChoice::Local => {
+                let local_id = self.host.accounts.local_account_id(AccountProvider::Agy).await;
                 self.host
                     .accounts
-                    .bind_session_account(id, None, AccountProvider::Agy)
+                    .bind_session_account(id, local_id.as_deref(), AccountProvider::Agy)
                     .await?;
-                None
+                local_id
             }
             _ => None,
         };

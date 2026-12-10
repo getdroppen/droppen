@@ -79,7 +79,7 @@ fn a_session_reading_is_seen_at_once_and_written_at_most_once_per_interval() {
     let start = Instant::now();
     let t0 = 1_790_000_000_000;
 
-    ours.ingest_session_at(login.clone(), allowed_windows(), t0, start);
+    ours.ingest_session_at(login.clone(), false, allowed_windows(), t0, start);
     let file = login.reading_file(&ours.paths).expect("a file");
     assert!(file.is_file(), "the first reading is written straight away");
     for cache in [&ours, &theirs] {
@@ -93,7 +93,7 @@ fn a_session_reading_is_seen_at_once_and_written_at_most_once_per_interval() {
     // Five seconds on: held here, visible here, not yet on file.
     let mut newer = allowed_windows();
     newer[0] = QuotaWindow::new("5h".into(), 300, 25.0, None);
-    ours.ingest_session_at(login.clone(), newer, t0 + 5_000, start + Duration::from_secs(5));
+    ours.ingest_session_at(login.clone(), false, newer, t0 + 5_000, start + Duration::from_secs(5));
     assert_eq!(ours.cached(&login).windows[0].used_percent, 25.0, "this instance shows it at once");
     assert_eq!(theirs.cached(&login).windows[0].used_percent, 19.0, "the file still has the last write");
 
@@ -149,7 +149,7 @@ fn an_account_with_its_probe_off_still_shows_what_its_sessions_read() {
     })
     .expect("written");
 
-    let quotas = cache.account_quotas(&accounts);
+    let quotas = cache.account_quotas(&accounts, None, &LocalPlan::default());
     for quota in &quotas[..2] {
         assert_eq!(
             quota.windows.len(),
@@ -164,14 +164,11 @@ fn an_account_with_its_probe_off_still_shows_what_its_sessions_read() {
     assert!(quotas[2].windows.is_empty(), "nothing has read the third yet");
     assert_eq!(quotas[2].source.0, None);
 
-    // The fallback looks after the local logins and the opted-in account only.
+    // The fallback looks after the opted-in probeable account only (no bare
+    // hardcoded local logins when no `Local` account row is present).
     assert_eq!(
         probe_logins(&accounts),
-        [
-            (UsageLogin::Local, AccountProvider::Claude),
-            (UsageLogin::AgyLocal, AccountProvider::Agy),
-            (UsageLogin::Account(on.id.clone()), AccountProvider::Claude),
-        ]
+        [(UsageLogin::Account(on.id.clone()), AccountProvider::Claude, AccountKind::OauthToken)]
     );
     assert!(cache.in_flight.lock().expect("lock").is_empty());
 }
@@ -575,4 +572,128 @@ fn only_an_unambiguous_429_counts_as_rate_limited() {
     assert!(!"wrote /home/me/.cache/claude-429/usage.json".is_rate_limited());
     // ...and a longer number that merely contains the digits.
     assert!(!"processed 4290000 tokens across the week".is_rate_limited());
+}
+
+/// Constraint 2 (RED LINE): Codex `Local` quota lives exclusively in the
+/// in-memory `CodexQuotaCache` and MUST NEVER write `<data>/accounts/<id>/usage.json`
+/// (which would poison external `accounts/*/usage.json` scanners into picking
+/// Codex accounts for Claude dispatches).
+#[tokio::test]
+async fn codex_local_quota_stays_in_memory_and_never_writes_account_usage_json() {
+    use crate::store::{AccountKind, AccountProvider, AccountsStore, Credential};
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+    let store = AccountsStore::new(paths.clone(), Logins::stand_ins());
+    let codex_local = store
+        .create("Local Codex", AccountProvider::Codex, Credential::Local)
+        .await
+        .expect("create codex local");
+    let login = UsageLogin::Account(codex_local.id.clone());
+
+    // 1. probe_target_for_kind must decline Codex Local.
+    assert!(
+        login
+            .probe_target_for_kind(&paths, AccountProvider::Codex, AccountKind::Local)
+            .is_none(),
+        "Codex Local has no file-backed probe target"
+    );
+
+    // 2. Populating CodexQuotaCache surfaces Codex Local in Quota.accounts[]
+    //    AND Quota.codex without touching `<data>/accounts/<id>/usage.json`.
+    let cache = Arc::new(QuotaCache::new(paths.clone(), Logins::stand_ins()));
+    cache.codex.store(Some(codex_reading()));
+    let quota = cache.collect(&store).await;
+    let entry = quota
+        .accounts
+        .iter()
+        .find(|a| a.id == codex_local.id)
+        .expect("codex local in Quota.accounts");
+    assert_eq!(entry.plan.0.as_deref(), Some("pro"));
+    assert_eq!(entry.blocked.0, Some(true));
+    assert_eq!(entry.windows.len(), 1);
+    assert!(quota.codex.0.is_some());
+
+    // 3. Also exercise sweep & fallback_for_kind — none may create usage.json.
+    cache.sweep(&store).await;
+    assert!(
+        cache
+            .fallback_for_kind(&login, AccountProvider::Codex, AccountKind::Local)
+            .is_none(),
+        "Codex Local fallback never schedules a file-backed probe"
+    );
+    assert!(
+        !paths.data_dir().join("accounts").join(&codex_local.id).join("usage.json").exists(),
+        "Codex Local MUST NEVER write accounts/<id>/usage.json"
+    );
+}
+
+/// Constraint 5: `AccountKind::Local` probes pass `config_dir: None`, share
+/// machine-wide `local-usage.probe.lock` / `local-agy-usage.probe.lock`, and
+/// `ingest_session_for_kind` heals a remembered `NotLoggedIn` verdict.
+#[tokio::test]
+async fn local_probes_use_machine_lock_none_config_dir_and_self_heal_not_logged_in() {
+    use crate::store::{AccountKind, AccountProvider, AccountsStore, Credential};
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+    let store = AccountsStore::new(paths.clone(), Logins::stand_ins());
+    let claude_local = store
+        .create("Local Claude", AccountProvider::Claude, Credential::Local)
+        .await
+        .expect("claude local");
+    let agy_local = store
+        .create("Local AGY", AccountProvider::Agy, Credential::Local)
+        .await
+        .expect("agy local");
+    let claude_login = UsageLogin::Account(claude_local.id.clone());
+    let agy_login = UsageLogin::Account(agy_local.id.clone());
+
+    let claude_target = claude_login
+        .probe_target_for_kind(&paths, AccountProvider::Claude, AccountKind::Local)
+        .expect("claude local probe target");
+    assert_eq!(claude_target.config_dir, None);
+    assert_eq!(claude_target.lock, paths.data_dir().join("local-usage.probe.lock"));
+    assert_eq!(
+        claude_target.reading_file,
+        paths.data_dir().join("accounts").join(&claude_local.id).join("usage.json")
+    );
+
+    let agy_target = agy_login
+        .probe_target_for_kind(&paths, AccountProvider::Agy, AccountKind::Local)
+        .expect("agy local probe target");
+    assert_eq!(agy_target.config_dir, None);
+    assert_eq!(agy_target.lock, paths.data_dir().join("local-agy-usage.probe.lock"));
+    assert_eq!(
+        agy_target.reading_file,
+        paths.data_dir().join("accounts").join(&agy_local.id).join("usage.json")
+    );
+
+    // Seed a remembered NotLoggedIn verdict on Claude Local and confirm
+    // `ingest_session_for_kind` heals it both in memory and on disk.
+    let cache = Arc::new(QuotaCache::new(paths.clone(), Logins::stand_ins()));
+    let earlier = now_ms() - 10_000;
+    readings::update(&claude_target.reading_file, |shared| {
+        shared.record_probe(UsageProbe::not_logged_in(), earlier);
+    })
+    .expect("seed not_logged_in");
+    assert!(
+        cache.is_unhealed_not_logged_in(&claude_login),
+        "unhealed NotLoggedIn should be reported unavailable"
+    );
+
+    let future_reset = Some(iso_ms(now_ms() + 60 * 60 * 1000));
+    cache.ingest_session_for_kind(
+        claude_login.clone(),
+        AccountKind::Local,
+        vec![QuotaWindow::new("5h".into(), 300, 18.0, future_reset)],
+    );
+    assert!(
+        !cache.is_unhealed_not_logged_in(&claude_login),
+        "a newer session reading must heal NotLoggedIn on AccountKind::Local"
+    );
+    let cached = cache.cached(&claude_login);
+    assert_eq!(cached.error, None);
+    assert_eq!(cached.windows.len(), 1);
+    assert_eq!(cached.windows[0].used_percent, 18.0);
 }

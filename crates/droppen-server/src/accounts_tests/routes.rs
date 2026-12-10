@@ -246,6 +246,12 @@ async fn the_account_list_reports_the_local_logins_state() {
     use droppen_accounts::local_login::LocalLoginState;
     let home = tempfile::tempdir().expect("tempdir");
     let state = crate::api::test_support::state(home.path()).await;
+    let local_claude = state
+        .drive
+        .accounts
+        .create("Local login", AccountProvider::Claude, Credential::Local)
+        .await
+        .expect("local claude");
     let listed = list_accounts(State(AccountsState::from_ref(&state))).await.0;
     assert_eq!(listed.local.claude.state, LocalLoginState::Unknown, "nothing known yet");
 
@@ -255,7 +261,7 @@ async fn the_account_list_reports_the_local_logins_state() {
         .limit_log()
         .record(
             &rest::Observation {
-                account_id: rest::LOCAL_CLAUDE.to_string(),
+                account_id: local_claude.id.clone(),
                 session_id: Some(STUCK.into()),
                 source: "claude:result",
                 model: None,

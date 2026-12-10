@@ -1047,6 +1047,18 @@ async fn real_server_agent_self_switched_dangerous_mode_never_restored_on_cold_r
     )
     .await;
 
+    for provider in ["claude", "codex"] {
+        let (st, body) = http_json(
+            server.addr,
+            "POST",
+            "/api/accounts",
+            None,
+            Some(&json!({ "label": "Local login", "kind": "local", "provider": provider })),
+        )
+        .await;
+        assert!(st == 201 || st == 409, "seed local {provider}: {st} {body}");
+    }
+
     // Seed source default for Claude to `bypassPermissions` to also verify defaults never leak into cold resume.
     let (st, _) = http_json(
         server.addr,

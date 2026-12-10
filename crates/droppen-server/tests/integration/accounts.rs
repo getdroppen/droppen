@@ -24,7 +24,7 @@ async fn stored_account(probe: &Probe, id: &str) -> Value {
 
 #[tokio::test]
 async fn an_account_round_trips_and_never_shows_its_secret() {
-    let probe = Probe::start().await;
+    let probe = Probe::start_empty().await;
 
     let empty = probe.get_json("/api/accounts").await;
     assert_eq!(empty["accounts"].as_array().expect("array").len(), 0);
@@ -74,48 +74,124 @@ async fn an_account_round_trips_and_never_shows_its_secret() {
     probe.stop().await;
 }
 
-/// The three things a CLI's default can be, over HTTP — an account, the local
-/// login somebody chose, or nothing chosen ("automatic") — and where
-/// `GET /api/accounts/start` says a start that names no account runs for each.
+/// What a CLI's default can be, over HTTP — an account (including `local`), or
+/// nothing chosen ("automatic" rotation) — and where `GET /api/accounts/start`
+/// says a start that names no account runs for each, including HTTP 400 when
+/// a provider has zero configured accounts.
 #[tokio::test]
 async fn the_default_is_an_account_a_chosen_local_login_or_automatic_and_start_says_where() {
-    let probe = Probe::start().await;
+    let probe = Probe::start_empty().await;
     let start = |query: &'static str| {
         let probe = &probe;
         async move { probe.get_json(&format!("/api/accounts/start{query}")).await }
     };
-    assert_eq!(start("").await, json!({"accountId": null, "reason": "local", "model": null, "placed": true}), "a fresh install");
+    assert_eq!(
+        start("").await,
+        json!({"accountId": null, "reason": "no_account", "model": null, "placed": false}),
+        "a fresh install with zero accounts has nowhere to place a session"
+    );
+
+    // Starting a session with zero configured accounts is refused with 400 (never bare-spawned).
+    let (status, body) = probe
+        .send(
+            "POST",
+            "/api/sessions/new",
+            json!({"source": "claude", "cwd": probe.workspace().to_string_lossy(), "message": "hello"}),
+        )
+        .await;
+    assert_eq!(status, 400, "zero-account claude start must return 400: {body}");
+
+    // Adding a Local account works, and a second Local for the same provider is 409 duplicate_account.
+    let local_acct = probe
+        .send_ok(
+            "POST",
+            "/api/accounts",
+            json!({"label": "Local login", "kind": "local", "provider": "claude"}),
+            201,
+        )
+        .await;
+    let local_id = local_acct["id"].as_str().expect("local id").to_string();
+    assert_eq!(local_acct["kind"], "local");
+    assert_eq!(local_acct["rotation"], true);
+    let (dup_status, dup_body) = probe
+        .send(
+            "POST",
+            "/api/accounts",
+            json!({"label": "Second local", "kind": "local", "provider": "claude"}),
+        )
+        .await;
+    assert_eq!(dup_status, 409, "at most one local account per provider: {dup_body}");
+    assert_eq!(dup_body["error"], "duplicate_account");
+    assert_eq!(dup_body["existingLabel"], "Local login");
+
+    // With only Local added and no explicit default, auto-rotation picks Local.
+    assert_eq!(
+        start("").await,
+        json!({"accountId": local_id, "reason": "auto", "model": null, "placed": true})
+    );
 
     let id = create(&probe, "Work", SECRET).await["id"].as_str().expect("id").to_string();
     probe.send_ok("PUT", "/api/accounts/default", json!({"accountId": id}), 200).await;
-    assert_eq!(start("?provider=claude&model=opus").await, json!({"accountId": id, "reason": "default", "model": null, "placed": true}));
+    assert_eq!(
+        start("?provider=claude&model=opus").await,
+        json!({"accountId": id, "reason": "default", "model": null, "placed": true})
+    );
     assert_eq!(
         start("?provider=codex").await,
-        json!({"accountId": null, "reason": "local", "model": null, "placed": true}),
-        "the other CLI keeps its own default"
+        json!({"accountId": null, "reason": "no_account", "model": null, "placed": false}),
+        "the other CLI keeps its own independent pool"
     );
 
-    let chosen = probe.send_ok("PUT", "/api/accounts/default", json!({"accountId": null}), 200).await;
-    assert_eq!(chosen["defaultAccountId"], Value::Null);
-    assert_eq!(chosen["local"]["claude"]["isDefault"], true, "null chooses the local login");
-    assert_eq!(start("").await, json!({"accountId": null, "reason": "local_chosen", "model": null, "placed": true}));
+    // Selecting the Local account as default sets defaultAccountId to its UUID and mirrors local.claude.isDefault.
+    let chosen_local = probe
+        .send_ok("PUT", "/api/accounts/default", json!({"accountId": local_id}), 200)
+        .await;
+    assert_eq!(chosen_local["defaultAccountId"], Value::String(local_id.clone()));
+    assert_eq!(chosen_local["local"]["claude"]["isDefault"], true);
+    assert_eq!(
+        start("").await,
+        json!({"accountId": local_id, "reason": "default", "model": null, "placed": true})
+    );
 
     let (status, body) = probe
         .send("PUT", "/api/accounts/default", json!({"accountId": id, "automatic": true}))
         .await;
     assert_eq!(status, 400, "automatic clears the default; it names no account: {body}");
     assert_eq!(
-        probe.get_json("/api/accounts").await["local"]["claude"]["isDefault"],
-        true,
+        probe.get_json("/api/accounts").await["defaultAccountId"],
+        Value::String(local_id.clone()),
         "and a refused request changes nothing"
     );
+
+    // Both `accountId: null` and `accountId: null, automatic: true` clear the default back to auto-rotate.
+    let cleared = probe
+        .send_ok("PUT", "/api/accounts/default", json!({"accountId": null}), 200)
+        .await;
+    assert_eq!(cleared["defaultAccountId"], Value::Null);
+    assert_eq!(cleared["local"]["claude"]["isDefault"], false);
 
     let automatic = probe
         .send_ok("PUT", "/api/accounts/default", json!({"accountId": null, "automatic": true}), 200)
         .await;
     assert_eq!(automatic["defaultAccountId"], Value::Null);
-    assert_eq!(automatic["local"]["claude"]["isDefault"], false, "cleared: nothing chosen, as on a fresh install");
-    assert_eq!(start("").await, json!({"accountId": null, "reason": "local", "model": null, "placed": true}));
+    assert_eq!(automatic["local"]["claude"]["isDefault"], false);
+    assert_eq!(start("").await["reason"], "auto");
+
+    // Deleting every account (including Local) brings back 400 on new session start.
+    probe.send_ok("DELETE", &format!("/api/accounts/{id}"), json!({}), 200).await;
+    probe.send_ok("DELETE", &format!("/api/accounts/{local_id}"), json!({}), 200).await;
+    assert_eq!(
+        start("").await,
+        json!({"accountId": null, "reason": "no_account", "model": null, "placed": false})
+    );
+    let (status_after, body_after) = probe
+        .send(
+            "POST",
+            "/api/sessions/new",
+            json!({"source": "claude", "cwd": probe.workspace().to_string_lossy(), "message": "hello"}),
+        )
+        .await;
+    assert_eq!(status_after, 400, "deleting all accounts must refuse new session with 400: {body_after}");
 
     probe.stop().await;
 }
@@ -126,7 +202,7 @@ async fn the_default_is_an_account_a_chosen_local_login_or_automatic_and_start_s
 /// model lands there, where one sent with fable would not.
 #[tokio::test]
 async fn a_start_choosing_its_model_gets_a_login_and_a_model_that_land_together() {
-    let probe = Probe::start().await;
+    let probe = Probe::start_empty().await;
     let default = create(&probe, "Default", SECRET).await["id"].as_str().expect("id").to_string();
     let spare = create(&probe, "Spare", "sk-ant-oat01-TESTSECRETVALUE9876543210").await["id"]
         .as_str()
@@ -177,7 +253,7 @@ async fn a_start_choosing_its_model_gets_a_login_and_a_model_that_land_together(
 /// holding a second, world-readable copy of the same secret.
 #[tokio::test]
 async fn the_store_that_holds_the_token_is_private_to_its_owner() {
-    let probe = Probe::start().await;
+    let probe = Probe::start_empty().await;
     create(&probe, "Work", SECRET).await;
 
     // The secret is stored in the clear — that is the whole point of the store,
@@ -345,7 +421,47 @@ async fn a_session_binding_follows_the_root_the_session_lives_in() {
     assert_eq!(detail["account"]["label"], "Work");
     assert_eq!(detail["summary"]["accountId"], Value::String(id.to_string()), "both payloads carry it");
 
-    // A session in the user's own root keeps the user's own login, always.
+    // A session in the user's own root keeps the user's own login — it cannot
+    // bind to a managed account, but CAN bind to the Claude Local account.
+    let claude_local_id = probe
+        .get_json("/api/accounts")
+        .await["accounts"]
+        .as_array()
+        .expect("accounts")
+        .iter()
+        .find(|a| a["provider"] == "claude" && a["kind"] == "local")
+        .expect("claude local account")["id"]
+        .as_str()
+        .expect("local id")
+        .to_string();
+    let local_bound = probe
+        .send_ok(
+            "PUT",
+            &format!("/api/sessions/claude/{local}/account"),
+            json!({"accountId": claude_local_id}),
+            200,
+        )
+        .await;
+    assert_eq!(local_bound["accountId"], Value::String(claude_local_id.clone()));
+
+    // A managed-root session cannot bind to a Local account, and `continue` rejects Local as target.
+    let (status_m2l, _) = probe
+        .send(
+            "PUT",
+            &format!("/api/sessions/claude/{managed}/account"),
+            json!({"accountId": claude_local_id}),
+        )
+        .await;
+    assert_eq!(status_m2l, 409, "managed session cannot bind onto Local account");
+    let (status_cont_local, _) = probe
+        .send(
+            "POST",
+            &format!("/api/sessions/claude/{local}/continue"),
+            json!({"accountId": claude_local_id}),
+        )
+        .await;
+    assert_eq!(status_cont_local, 400, "continue onto Local account is rejected");
+
     let (status, body) = probe
         .send("PUT", &format!("/api/sessions/claude/{local}/account"), json!({"accountId": id}))
         .await;

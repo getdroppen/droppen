@@ -43,6 +43,7 @@ use droppen_instance::db::{self, Db};
 use droppen_instance::paths::Paths;
 
 mod launch;
+mod migration;
 mod model;
 mod persistence;
 
@@ -79,7 +80,9 @@ impl AccountsStore {
     /// starting each CLI the way its login says.
     pub fn new(paths: Arc<Paths>, logins: Logins) -> Self {
         let db = db::at(paths.config_db());
-        Self { paths, db, logins }
+        let store = Self { paths, db, logins };
+        store.migrate_flattened_local();
+        store
     }
 
     /// How each CLI is started under one of these accounts.

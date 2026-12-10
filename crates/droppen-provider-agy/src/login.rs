@@ -36,6 +36,13 @@ pub struct AgyLogin;
 impl Login for AgyLogin {
     fn spawn_env(&self, kind: AccountKind, secret: &str, env: &[EnvVar]) -> Result<AccountLaunch, AccountError> {
         match kind {
+            // Local Antigravity runs directly against `~/.gemini` with neither
+            // `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` nor `--gemini-dir`.
+            AccountKind::Local => Ok(AccountLaunch {
+                provider: AccountProvider::Agy,
+                env: Vec::new(),
+                extra_args: Vec::new(),
+            }),
             AccountKind::NativeLogin => Ok(AccountLaunch {
                 provider: AccountProvider::Agy,
                 env: vec![(AGY_FILE_TOKEN_ENV.to_string(), "1".to_string())],
@@ -47,7 +54,7 @@ impl Login for AgyLogin {
                 extra_args: vec!["--disable-telemetry".to_string()],
             }),
             AccountKind::OauthToken => Err(AccountError::Invalid(
-                "an Antigravity account uses native login or an environment block, not a Claude OAuth token".to_string(),
+                "an Antigravity account uses local login, native login, or an environment block, not a Claude OAuth token".to_string(),
             )),
         }
     }
@@ -135,5 +142,26 @@ mod tests {
         assert!(launch.env.iter().any(|(k, v)| k == AGY_FILE_TOKEN_ENV && v == "1"));
         assert_eq!(launch.extra_args[0], "--gemini-dir");
         assert!(launch.extra_args[1].ends_with(&format!("accounts/{id}/agy/.gemini")));
+    }
+
+    #[test]
+    fn local_launch_never_injects_file_token_env_or_gemini_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::new(dir.path().to_path_buf());
+        let id = "22222222-3333-4444-8555-666666666666";
+        let launch = AgyLogin
+            .spawn_launch(&paths, id, AccountKind::Local, "", &[])
+            .expect("local launch");
+        assert_eq!(launch.provider, AccountProvider::Agy);
+        assert!(
+            !launch.env.iter().any(|(k, _)| k == AGY_FILE_TOKEN_ENV),
+            "AGY Local must never inject {AGY_FILE_TOKEN_ENV}: {:?}",
+            launch.env
+        );
+        assert!(
+            !launch.extra_args.iter().any(|arg| arg == "--gemini-dir"),
+            "AGY Local must never pass --gemini-dir: {:?}",
+            launch.extra_args
+        );
     }
 }

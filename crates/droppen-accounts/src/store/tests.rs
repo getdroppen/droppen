@@ -48,13 +48,17 @@ async fn a_login_filed_under_the_other_cli_cannot_launch_an_account() {
     );
 }
 
-/// Choosing the local login is a setting of its own, not the absence of a
-/// default: written down per CLI, reported as `local.<cli>.isDefault`, and
-/// replaced by an account picked later. A store that never had a default,
-/// and one whose default account was deleted, have no choice at all.
+/// The default account is either an explicit stored account (including a
+/// `Local` account) or unset (auto-rotate): `set_default(None)` and
+/// `clear_default` both clear the default, and `local.<cli>.isDefault` mirrors
+/// whether that provider's `Local` account is currently the default.
 #[tokio::test]
 async fn the_local_login_chosen_as_the_default_is_a_choice_not_a_blank() {
     let (_dir, store) = store();
+    let local_claude = store
+        .create("Local login", AccountProvider::Claude, Credential::Local)
+        .await
+        .expect("local claude");
     let work = store
         .create("Work", AccountProvider::Claude, oauth("sk-ant-token-work"))
         .await
@@ -62,22 +66,27 @@ async fn the_local_login_chosen_as_the_default_is_a_choice_not_a_blank() {
     assert!(!store.local_is_default(AccountProvider::Claude), "nobody chose anything yet");
     assert!(!store.account_list().await.local.claude.is_default);
 
-    assert!(store.set_default(None, AccountProvider::Claude).await.expect("local"));
+    assert!(store.set_default(Some(&local_claude.id), AccountProvider::Claude).await.expect("local"));
     assert!(store.local_is_default(AccountProvider::Claude));
     assert!(!store.local_is_default(AccountProvider::Codex), "the other CLI's choice is its own");
     let list = store.account_list().await;
-    assert_eq!(list.default_account_id.0, None, "still no account: the wire shape is unchanged");
+    assert_eq!(list.default_account_id.0.as_deref(), Some(local_claude.id.as_str()));
     assert!(list.local.claude.is_default && !list.local.codex.is_default);
-    assert_eq!(store.default_account_id(AccountProvider::Claude).await, None);
-
-    store.clear_default(AccountProvider::Claude).await.expect("automatic");
-    assert!(
-        !store.local_is_default(AccountProvider::Claude),
-        "cleared: no choice at all, as on a fresh install"
+    assert_eq!(
+        store.default_account_id(AccountProvider::Claude).await.as_deref(),
+        Some(local_claude.id.as_str())
     );
+
+    // Both `set_default(None)` and `clear_default` clear to auto-rotate.
+    assert!(store.set_default(None, AccountProvider::Claude).await.expect("clear"));
+    assert!(!store.local_is_default(AccountProvider::Claude));
+    assert_eq!(store.default_account_id(AccountProvider::Claude).await, None);
     assert!(!store.account_list().await.local.claude.is_default);
-    assert!(store.set_default(None, AccountProvider::Claude).await.expect("local again"));
+
+    assert!(store.set_default(Some(&local_claude.id), AccountProvider::Claude).await.expect("local again"));
     assert!(store.local_is_default(AccountProvider::Claude));
+    store.clear_default(AccountProvider::Claude).await.expect("automatic");
+    assert!(!store.local_is_default(AccountProvider::Claude));
 
     assert!(store.set_default(Some(&work.id), AccountProvider::Claude).await.expect("work"));
     assert!(!store.local_is_default(AccountProvider::Claude), "an account picked later replaces it");
@@ -1123,4 +1132,304 @@ async fn a_window_is_not_taken_out_of_a_complaint_as_a_secret() {
     let redacted = store.redact_known_secrets("window 500000 for sk-ant-token-one");
     assert!(redacted.contains("window 500000"), "{redacted}");
     assert!(!redacted.contains("sk-ant-token-one"), "{redacted}");
+}
+
+/// Constraint 1: `AccountKind::Local` enforces uniqueness per provider, supports
+/// rename / rotation toggle / `auto_compact_window` (Claude only), refuses
+/// credential patching, and **deleting `Local` never touches host `~/.claude`,
+/// `~/.codex`, or `~/.gemini`**.
+#[tokio::test]
+async fn local_accounts_enforce_uniqueness_support_edits_and_never_touch_host_dirs_on_delete() {
+    let (dir, store) = store();
+    let claude_creds = dir.path().join(".claude/.credentials.json");
+    let codex_auth = dir.path().join(".codex/auth.json");
+    let agy_token = dir.path().join(".gemini/antigravity-cli/antigravity-oauth-token");
+    for (path, bytes) in [
+        (&claude_creds, b"claude-host-secret".as_slice()),
+        (&codex_auth, b"codex-host-secret".as_slice()),
+        (&agy_token, b"agy-host-secret".as_slice()),
+    ] {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, bytes).expect("write host file");
+    }
+
+    let claude_local = store
+        .create("Local Claude", AccountProvider::Claude, Credential::Local)
+        .await
+        .expect("create claude local");
+    let codex_local = store
+        .create("Local Codex", AccountProvider::Codex, Credential::Local)
+        .await
+        .expect("create codex local");
+    let agy_local = store
+        .create("Local AGY", AccountProvider::Agy, Credential::Local)
+        .await
+        .expect("create agy local");
+
+    assert_eq!(claude_local.kind, AccountKind::Local);
+    assert!(claude_local.rotation, "Claude Local joins auto-rotation by default");
+    assert!(claude_local.usage_enabled, "Claude Local enables probing by default");
+    assert!(!codex_local.rotation, "Codex Local does not join rotation");
+    assert!(agy_local.rotation, "AGY Local joins auto-rotation by default");
+
+    // Duplicate Local for the same provider is rejected with Duplicate.
+    for (provider, expected_label) in [
+        (AccountProvider::Claude, "Local Claude"),
+        (AccountProvider::Codex, "Local Codex"),
+        (AccountProvider::Agy, "Local AGY"),
+    ] {
+        let dup = store.create("Second", provider, Credential::Local).await;
+        assert!(
+            matches!(dup, Err(AccountError::Duplicate { ref existing_label, .. }) if existing_label == expected_label),
+            "{provider:?}: {dup:?}"
+        );
+    }
+
+    // Rename, toggle rotation, and set auto_compact_window (Claude only) succeed.
+    let patched = store
+        .update(
+            &claude_local.id,
+            AccountPatch {
+                label: Some("Mac Studio".into()),
+                rotation: Some(false),
+                auto_compact_window: Some(Some(450_000)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("patch claude local")
+        .expect("found");
+    assert_eq!(patched.label, "Mac Studio");
+    assert!(!patched.rotation);
+    assert_eq!(patched.auto_compact_window.0, Some(450_000));
+
+    // Patching credentials on a Local account is refused.
+    assert!(matches!(
+        store
+            .update(
+                &claude_local.id,
+                AccountPatch {
+                    credential: Some(oauth("sk-ant-forbidden")),
+                    ..Default::default()
+                },
+            )
+            .await,
+        Err(AccountError::Invalid(_))
+    ));
+
+    // Deleting every Local account removes DB rows and Droppen-owned account
+    // dirs, while leaving host `~/.claude`, `~/.codex`, `~/.gemini` untouched.
+    for id in [&claude_local.id, &codex_local.id, &agy_local.id] {
+        assert!(store.delete(id).await.expect("delete local"));
+    }
+    assert!(store.list().await.is_empty());
+    assert_eq!(std::fs::read(&claude_creds).expect("claude host intact"), b"claude-host-secret");
+    assert_eq!(std::fs::read(&codex_auth).expect("codex host intact"), b"codex-host-secret");
+    assert_eq!(std::fs::read(&agy_token).expect("agy host intact"), b"agy-host-secret");
+}
+
+/// Constraint 4a: A fresh host with zero accounts and zero positive evidence
+/// never creates ghost `Local` rows.
+#[tokio::test]
+async fn migration_creates_zero_ghost_rows_on_empty_host() {
+    let (_dir, store) = store();
+    assert!(
+        store.list().await.is_empty(),
+        "empty home with no credentials/sessions/defaults must produce zero ghost rows"
+    );
+}
+
+/// Constraint 4b + Constraint 2: Migration creates `Local` rows ONLY for
+/// providers with positive evidence, copies Claude legacy reading to
+/// `<data>/accounts/<id>/usage.json`, and NEVER writes `usage.json` for Codex.
+#[tokio::test]
+async fn migration_creates_local_only_with_positive_evidence_and_never_writes_codex_usage() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+
+    // Positive evidence for Claude (.credentials.json + valid local-usage.json)
+    // and Codex (.codex/auth.json); NO evidence for AGY.
+    std::fs::create_dir_all(paths.claude_root(droppen_instance::paths::ClaudeRoot::Local)).expect("claude dir");
+    std::fs::write(
+        paths.claude_root(droppen_instance::paths::ClaudeRoot::Local).join(".credentials.json"),
+        r#"{"claudeAiOauth":{"subscriptionType":"max"}}"#,
+    )
+    .expect("claude creds");
+    std::fs::create_dir_all(paths.data_dir()).expect("data dir");
+    std::fs::write(
+        paths.data_dir().join("local-usage.json"),
+        r#"{"windows":[{"label":"5h","windowMinutes":300,"usedPercent":15.0,"remainingPercent":85.0,"resetsAt":null,"observedAtMs":1700000000000,"source":"probe"}]}"#,
+    )
+    .expect("legacy local-usage.json");
+    std::fs::create_dir_all(dir.path().join(".codex")).expect("codex dir");
+    std::fs::write(dir.path().join(".codex/auth.json"), r#"{"tokens":{}}"#).expect("codex auth");
+
+    let store = AccountsStore::new(paths.clone(), Logins::stand_ins());
+    let listed = store.list().await;
+    let providers: Vec<AccountProvider> = listed.iter().map(|a| a.provider).collect();
+    assert_eq!(listed.len(), 2, "only Claude and Codex have positive evidence: {listed:?}");
+    assert!(providers.contains(&AccountProvider::Claude));
+    assert!(providers.contains(&AccountProvider::Codex));
+    assert!(!providers.contains(&AccountProvider::Agy), "no ghost AGY row");
+
+    let claude_local = listed.iter().find(|a| a.provider == AccountProvider::Claude).expect("claude local");
+    let codex_local = listed.iter().find(|a| a.provider == AccountProvider::Codex).expect("codex local");
+    assert!(
+        paths.data_dir().join("accounts").join(&claude_local.id).join("usage.json").is_file(),
+        "Claude legacy local-usage.json must be copied to the migrated account"
+    );
+    assert!(
+        !paths.data_dir().join("accounts").join(&codex_local.id).join("usage.json").exists(),
+        "Codex Local MUST NEVER receive a usage.json file"
+    );
+}
+
+/// Constraint 4c: Legacy `kv == "local"` default rewrites to the new `Local`
+/// UUID with `rotation = false`; when `kv` is unset and local is `NotLoggedIn`
+/// while another pool account is usable, migration does NOT pin `Local` as
+/// default (and `start_choice` routes to the healthy pool account).
+#[tokio::test]
+async fn migration_preserves_explicit_local_default_and_avoids_not_logged_in_default() {
+    // Case A: explicit legacy `"local"` default -> Local UUID default, rotation = false.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+        let cfg = droppen_instance::db::at(paths.config_db());
+        cfg.write(|conn| {
+            conn.execute(
+                "INSERT INTO kv (scope, key, value) VALUES (?1, ?2, ?3)",
+                (super::persistence::SETTINGS_SCOPE, AccountProvider::Claude.default_key(), "local"),
+            )?;
+            Ok(())
+        })
+        .expect("seed legacy local default");
+
+        let store = AccountsStore::new(paths.clone(), Logins::stand_ins());
+        let local = store
+            .list()
+            .await
+            .into_iter()
+            .find(|a| a.provider == AccountProvider::Claude && a.kind == AccountKind::Local)
+            .expect("migrated claude local");
+        assert!(!local.rotation, "explicit local default disables rotation on migration");
+        assert_eq!(
+            store.default_account_id(AccountProvider::Claude).await.as_deref(),
+            Some(local.id.as_str()),
+            "legacy 'local' default rewrites to the new UUID"
+        );
+    }
+
+    // Case B: unset default + NotLoggedIn local + healthy pool account -> do NOT set Local as default.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+        let cfg = droppen_instance::db::at(paths.config_db());
+        let pool_id = "11111111-2222-4333-8444-555555555555";
+        let payload = serde_json::json!({
+            "id": pool_id,
+            "label": "Healthy",
+            "kind": "oauth_token",
+            "provider": "claude",
+            "secret": "sk-ant-healthy",
+            "secretSha256": "abc",
+            "usageEnabled": false,
+            "rotation": true,
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z",
+        });
+        cfg.write(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, payload) VALUES (?1, ?2)",
+                (pool_id, payload.to_string()),
+            )?;
+            Ok(())
+        })
+        .expect("seed healthy account");
+        std::fs::create_dir_all(paths.claude_root(droppen_instance::paths::ClaudeRoot::Local)).expect("claude dir");
+        std::fs::write(
+            paths.claude_root(droppen_instance::paths::ClaudeRoot::Local).join(".credentials.json"),
+            r#"{"claudeAiOauth":{}}"#,
+        )
+        .expect("creds");
+        std::fs::create_dir_all(paths.data_dir()).expect("data dir");
+        std::fs::write(
+            paths.data_dir().join("local-usage.json"),
+            r#"{"windows":[],"probeError":"not_logged_in","probeErrorAtMs":1700000000000}"#,
+        )
+        .expect("not logged in reading");
+
+        let store = AccountsStore::new(paths.clone(), Logins::stand_ins());
+        assert_eq!(
+            store.default_account_id(AccountProvider::Claude).await,
+            None,
+            "must not pin a NotLoggedIn local account as default when a healthy pool account exists"
+        );
+        let quota = crate::quota::QuotaCache::new(paths.clone(), Logins::stand_ins());
+        let start = crate::rotation::start_for(&store, &quota, AccountProvider::Claude, None).await;
+        assert_eq!(
+            start.account_id.0.as_deref(),
+            Some(pool_id),
+            "auto-rotation skips unhealed NotLoggedIn Local and picks the healthy pool account: {start:?}"
+        );
+    }
+}
+
+/// Constraint 4d: Cross-DB split migration — Instance A migrates `config_db`
+/// and its own `instance_db` rests, and sibling Instance B booting later STILL
+/// migrates its own `instance_db` `local:*` rests to the exact same UUID.
+#[tokio::test]
+async fn migration_splits_config_and_instance_dbs_across_sibling_instances() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths_a = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "alpha".into()));
+    let paths_b = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "beta".into()));
+
+    std::fs::create_dir_all(paths_a.claude_root(droppen_instance::paths::ClaudeRoot::Local)).expect("claude dir");
+    std::fs::write(
+        paths_a.claude_root(droppen_instance::paths::ClaudeRoot::Local).join(".credentials.json"),
+        r#"{"claudeAiOauth":{"subscriptionType":"pro"}}"#,
+    )
+    .expect("creds");
+
+    for paths in [&paths_a, &paths_b] {
+        let db = droppen_instance::db::at(paths.instance_db());
+        db.write(|conn| {
+            conn.execute(
+                "INSERT INTO account_rest (account_id, scope, class, until_ms, reason, session_id, source, observed_ms)
+                 VALUES (?1, 'all', 'session', 9999999999999, '5h limit', NULL, 'claude:result', 1700000000000)",
+                [crate::rest::LOCAL_CLAUDE],
+            )?;
+            Ok(())
+        })
+        .expect("seed legacy local:claude rest");
+    }
+
+    let store_a = AccountsStore::new(paths_a.clone(), Logins::stand_ins());
+    let local_id = store_a
+        .local_account_id(AccountProvider::Claude)
+        .await
+        .expect("alpha created claude local");
+    assert!(
+        store_a.limit_log().rest_until(&local_id, "all", 1700000000001).is_some(),
+        "alpha migrated its own local:claude rest to the new UUID"
+    );
+    assert!(
+        store_a.limit_log().rest_until(crate::rest::LOCAL_CLAUDE, "all", 1700000000001).is_none(),
+        "alpha removed legacy local:claude sentinel row"
+    );
+
+    // Sibling instance beta boots AFTER config_db already has `local-flattened-v1`.
+    let store_b = AccountsStore::new(paths_b.clone(), Logins::stand_ins());
+    assert_eq!(
+        store_b.local_account_id(AccountProvider::Claude).await.as_deref(),
+        Some(local_id.as_str()),
+        "beta shares the exact same machine-level Local UUID"
+    );
+    assert!(
+        store_b.limit_log().rest_until(&local_id, "all", 1700000000001).is_some(),
+        "beta still migrated its own instance_db local:claude rest to that UUID"
+    );
+    assert!(
+        store_b.limit_log().rest_until(crate::rest::LOCAL_CLAUDE, "all", 1700000000001).is_none(),
+        "beta removed legacy local:claude sentinel row"
+    );
 }

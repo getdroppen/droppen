@@ -52,6 +52,7 @@ pub async fn bind_session_account(
             "ACP sessions run on the agent's own configuration and have no account to bind",
         ));
     };
+    let mut target_is_local = false;
     if let Some(account_id) = account_id.as_deref() {
         account_id.require_uuid()?;
         // Before anything is read off disk: an account for the other CLI is a
@@ -63,6 +64,7 @@ pub async fn bind_session_account(
         if account.provider != provider {
             return Err(provider_mismatch());
         }
+        target_is_local = account.kind == droppen_accounts::store::AccountKind::Local;
     }
     if !state.drive.providers.capabilities(source).rotations {
         return bind_in_place_session(&state, source, provider, &id, account_id).await;
@@ -80,20 +82,25 @@ pub async fn bind_session_account(
     if found.is_none() && bound.is_none() {
         return Err(ApiError::not_found("session not found"));
     }
-    // A session in the user's own root keeps the user's own login, always — and
-    // that stays true of one *this server* started on the local login. An
-    // account spawn runs against this instance's own Claude root, so the
-    // transcript would have to be there, and nothing moves it there: copying it
-    // would fork the conversation. The fork is a separate, explicit step —
-    // [`continue_session_on_account`] — that makes a *new* session and leaves
-    // this one as it was.
-    if account_id.is_some() && found == Some(ClaudeRoot::Local) {
+    // A session in the user's own root keeps the local login, always — and a
+    // session in the managed root cannot switch onto a `Local` account whose
+    // transcript root is `~/.claude`. Moving from local to a managed account
+    // is a separate, explicit step (`continue_session_on_account`) that copies
+    // the conversation into a new session.
+    if account_id.is_some() && !target_is_local && found == Some(ClaudeRoot::Local) {
         return Err(ApiError::hinted(
             gotcha::axum::http::StatusCode::CONFLICT,
             "local_session_cannot_use_account",
             "this session runs on the local login and its transcript is in ~/.claude, \
              so it cannot move onto an account. Continue it on the account instead, \
              which copies the conversation into a new session.",
+        ));
+    }
+    if target_is_local && found == Some(ClaudeRoot::Managed) {
+        return Err(ApiError::hinted(
+            gotcha::axum::http::StatusCode::CONFLICT,
+            "local_session_cannot_use_account",
+            "this session runs in this server's managed Claude root and cannot switch onto the local login",
         ));
     }
     write_binding(&state, source, &id, account_id).await
@@ -140,6 +147,11 @@ pub async fn continue_session_on_account(
     };
     if account.provider != provider {
         return Err(provider_mismatch());
+    }
+    if account.kind == droppen_accounts::store::AccountKind::Local {
+        return Err(ApiError::bad_request(
+            "cannot continue a local-login session onto a local-login account; pick a managed account instead",
+        ));
     }
     // The same row, and the same ownership verdict, the list and the composer
     // were given: somebody else's session is not this server's to copy.

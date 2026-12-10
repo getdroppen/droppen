@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{QuotaProbeError, QuotaWindow, UsageProbe, RATE_LIMIT_BACKOFF};
 use crate::rest::iso_ms;
-use crate::store::{account_dir_in, agy_home_dir_in, usage_config_dir_in, AccountProvider};
+use crate::store::{account_dir_in, agy_home_dir_in, usage_config_dir_in, AccountKind, AccountProvider};
 use droppen_http::openapi_ext::{Nullable, Optional};
 use droppen_instance::paths::Paths;
 
@@ -139,6 +139,26 @@ impl UsageLogin {
     /// Where a probe of this login runs and what it locks, for a specific
     /// [`AccountProvider`].
     pub fn probe_target_for(&self, paths: &Paths, provider: AccountProvider) -> Option<ProbeTarget> {
+        let default_kind = match (self, provider) {
+            (UsageLogin::Local | UsageLogin::AgyLocal, _) => AccountKind::Local,
+            (UsageLogin::Account(_), AccountProvider::Agy) => AccountKind::NativeLogin,
+            (UsageLogin::Account(_), AccountProvider::Claude) => AccountKind::OauthToken,
+            (UsageLogin::Account(_), AccountProvider::Codex) => AccountKind::Env,
+        };
+        self.probe_target_for_kind(paths, provider, default_kind)
+    }
+
+    /// Where a probe of this login runs and what it locks, for a specific
+    /// [`AccountProvider`] and [`AccountKind`].
+    ///
+    /// Codex never uses file-backed `accounts/<id>/usage.json` probes (its
+    /// local quota lives solely in [`super::CodexQuotaCache`]). A
+    /// [`AccountKind::Local`] account probes the machine's own home
+    /// (`config_dir: None`) under the shared machine-wide local probe lock.
+    pub fn probe_target_for_kind(&self, paths: &Paths, provider: AccountProvider, kind: AccountKind) -> Option<ProbeTarget> {
+        if provider == AccountProvider::Codex {
+            return None;
+        }
         let reading_file = self.reading_file(paths)?;
         Some(match self {
             UsageLogin::Local => ProbeTarget {
@@ -154,15 +174,30 @@ impl UsageLogin {
                 reading_file,
             },
             UsageLogin::Account(id) => {
-                let dir = match provider {
-                    AccountProvider::Agy => agy_home_dir_in(paths, id).ok()?,
-                    AccountProvider::Claude | AccountProvider::Codex => usage_config_dir_in(paths, id).ok()?,
-                };
-                ProbeTarget {
-                    provider,
-                    lock: probe_lock_path(&dir),
-                    config_dir: Some(dir),
-                    reading_file,
+                if kind == AccountKind::Local {
+                    let lock_name = match provider {
+                        AccountProvider::Claude => "local-usage.probe.lock",
+                        AccountProvider::Agy => "local-agy-usage.probe.lock",
+                        AccountProvider::Codex => return None,
+                    };
+                    ProbeTarget {
+                        provider,
+                        config_dir: None,
+                        lock: paths.data_dir().join(lock_name),
+                        reading_file,
+                    }
+                } else {
+                    let dir = match provider {
+                        AccountProvider::Agy => agy_home_dir_in(paths, id).ok()?,
+                        AccountProvider::Claude => usage_config_dir_in(paths, id).ok()?,
+                        AccountProvider::Codex => return None,
+                    };
+                    ProbeTarget {
+                        provider,
+                        lock: probe_lock_path(&dir),
+                        config_dir: Some(dir),
+                        reading_file,
+                    }
                 }
             }
         })
@@ -336,9 +371,10 @@ impl SharedReading {
     /// Clear a remembered [`QuotaProbeError::NotLoggedIn`] verdict when a newer
     /// session reading proves the same login is signed in again.
     ///
-    /// Only valid for logins whose sessions and `/usage` probe share one
-    /// credential ([`UsageLogin::Local`]): stored accounts run sessions on a
-    /// long-lived `setup-token` while `/usage` uses a separate OAuth config dir.
+    /// Valid for logins whose sessions and `/usage` probe share one credential
+    /// ([`UsageLogin::Local`], [`UsageLogin::AgyLocal`], and [`AccountKind::Local`]
+    /// accounts): stored OAuth accounts run sessions on a long-lived
+    /// `setup-token` while `/usage` uses a separate OAuth config dir.
     pub fn heal_not_logged_in_if_newer(&mut self, windows: &[StoredWindow]) {
         if self.probe_error != Some(QuotaProbeError::NotLoggedIn) {
             return;
@@ -348,6 +384,16 @@ impl SharedReading {
         if newest_in.is_some_and(|at| at > failed_at) {
             self.clear_probe_error();
         }
+    }
+
+    /// Whether this reading records a [`QuotaProbeError::NotLoggedIn`] verdict
+    /// with no newer session/probe window that supersedes it.
+    pub fn is_unhealed_not_logged_in(&self) -> bool {
+        if self.probe_error != Some(QuotaProbeError::NotLoggedIn) {
+            return false;
+        }
+        let failed_at = self.probe_error_at_ms.or(self.probed_at_ms).unwrap_or(i64::MIN);
+        self.newest().is_none_or(|w| w.read_at_ms <= failed_at)
     }
 
     /// Record a finished probe, stamped with the instant it **started**
@@ -576,6 +622,9 @@ pub struct Throttle {
     pending: Vec<StoredWindow>,
     /// Whether a flush of `pending` is already scheduled.
     scheduled: bool,
+    /// Whether newer session windows for this login may heal a stored
+    /// [`QuotaProbeError::NotLoggedIn`] verdict (true for local logins).
+    heal_not_logged_in: bool,
 }
 
 /// What to do with a session reading that was just offered.
@@ -632,6 +681,17 @@ impl Throttle {
     /// What is held right now.
     pub fn pending(&self) -> &[StoredWindow] {
         &self.pending
+    }
+
+    /// Record whether session readings for this login may heal a remembered
+    /// [`QuotaProbeError::NotLoggedIn`] verdict.
+    pub fn note_heal(&mut self, heal: bool) {
+        self.heal_not_logged_in |= heal;
+    }
+
+    /// Whether session readings for this login may heal [`QuotaProbeError::NotLoggedIn`].
+    pub fn heals_not_logged_in(&self) -> bool {
+        self.heal_not_logged_in
     }
 }
 

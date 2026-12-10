@@ -6,7 +6,7 @@ use droppen_accounts::limits::Verdict;
 use droppen_accounts::quota::UsageLogin;
 use droppen_accounts::rest;
 use droppen_accounts::rotation::{self, AheadGuards, AheadPlan, Decision, Near, Plan};
-use droppen_accounts::store::AccountProvider;
+use droppen_accounts::store::{AccountKind, AccountProvider};
 use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
 
@@ -149,6 +149,21 @@ pub enum Choice {
     Nowhere(RotationOutcome),
 }
 
+/// Build the mid-session rotation pool for `provider`.
+///
+/// Claude sessions cannot move mid-conversation between the user's `~/.claude`
+/// (`AccountKind::Local`) and the instance's managed `CLAUDE_CONFIG_DIR` root,
+/// so `Local` accounts are filtered out of Claude mid-session rotation (they
+/// still participate in new-session placement). Antigravity keeps transcripts
+/// under Droppen's own directory and rotates `Local` seamlessly mid-session.
+async fn mid_session_pool(host: &RunHost, provider: AccountProvider) -> Vec<rotation::PoolAccount> {
+    let mut pool = rotation::pool_of(&host.accounts, &host.quota, provider).await;
+    if provider == AccountProvider::Claude {
+        pool.retain(|account| account.kind != AccountKind::Local);
+    }
+    pool
+}
+
 /// Choose the next account for `session_id` limited on `from_id`.
 pub async fn choose_account(
     host: &RunHost,
@@ -160,7 +175,7 @@ pub async fn choose_account(
     now_ms: i64,
 ) -> Choice {
     let bound = host.accounts.session_account_id_for(session_id, provider).await;
-    let pool = rotation::pool_of(&host.accounts, &host.quota, provider).await;
+    let pool = mid_session_pool(host, provider).await;
     match rotation::choose(&pool, from_id, bound.as_deref(), family, switches, now_ms) {
         Plan::Switch(id) => Choice::Switch(rotation::account_ref(&pool, &id)),
         Plan::NoCandidate => Choice::Nowhere(RotationOutcome::NoCandidate),
@@ -182,6 +197,9 @@ pub async fn plan_after_limit(
     now_ms: i64,
 ) -> Option<(AccountRef, LimitHit, Choice)> {
     let from = host.accounts.get(from_id).await;
+    if provider == AccountProvider::Claude && from.as_ref().is_some_and(|a| a.kind == AccountKind::Local) {
+        return None;
+    }
     let bound = host.accounts.session_account_id_for(session_id, provider).await;
     let rebound = bound.as_deref().is_some_and(|b| b != from_id);
     if !rotation::triggers(host.accounts.logins(), verdict.class, from.as_ref(), rebound) {
@@ -272,6 +290,15 @@ pub async fn plan_ahead_switch(
         .collect();
     rotation::near_window(&own, family, threshold, now_ms)?;
 
+    if provider == AccountProvider::Claude
+        && host
+            .accounts
+            .get(from_id)
+            .await
+            .is_some_and(|account| account.kind == AccountKind::Local)
+    {
+        return None;
+    }
     let bound = host.accounts.session_account_id_for(session_id, provider).await;
     if bound.as_deref() != Some(from_id) {
         return None;
@@ -282,7 +309,7 @@ pub async fn plan_ahead_switch(
         last_ahead_ms: log.last_ahead_ms(session_id),
         bound_by_hand_ms: log.bound_by_hand_ms(session_id),
     };
-    let pool = rotation::pool_of(&host.accounts, &host.quota, provider).await;
+    let pool = mid_session_pool(host, provider).await;
     match rotation::plan_ahead(&pool, from_id, family, threshold, guards, now_ms) {
         AheadPlan::Stay => None,
         AheadPlan::Defer(near, why) => {
@@ -354,4 +381,181 @@ pub fn record_decision_and_alert(host: &RunHost, source: Source, decision: &Deci
     }
     host.announce(source, &decision.session_id);
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use droppen_accounts::login::Logins;
+    use droppen_accounts::quota::QuotaCache;
+    use droppen_accounts::store::{AccountProvider, AccountsStore, Credential};
+    use droppen_instance::instance::InstanceDirs;
+    use droppen_instance::paths::Paths;
+
+    use crate::{InjectionRegistry, SpawnDecoration};
+
+    struct NoopDecoration;
+    impl SpawnDecoration for NoopDecoration {
+        fn decorate<'a>(
+            &'a self,
+            _source: Source,
+            _id: &'a str,
+            _env: &'a mut droppen_base::process_env::Env,
+        ) -> futures_util::future::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct RotatingLogin(Arc<dyn droppen_accounts::login::Login>);
+    impl droppen_accounts::login::Login for RotatingLogin {
+        fn spawn_env(
+            &self,
+            kind: AccountKind,
+            secret: &str,
+            env: &[droppen_base::env_block::EnvVar],
+        ) -> Result<droppen_accounts::store::AccountLaunch, droppen_accounts::store::AccountError> {
+            self.0.spawn_env(kind, secret, env)
+        }
+        fn verify<'a>(
+            &'a self,
+            paths: &'a Paths,
+            launch: &'a droppen_accounts::store::AccountLaunch,
+            secrets: &'a [&'a str],
+        ) -> futures_util::future::BoxFuture<'a, droppen_accounts::verify::Verdict> {
+            self.0.verify(paths, launch, secrets)
+        }
+        fn rotates(&self) -> bool {
+            true
+        }
+    }
+
+    fn test_host() -> (tempfile::TempDir, Arc<RunHost>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+        let instance = InstanceDirs::new(&paths.data_dir(), "default").expect("instance dirs");
+        let stand_ins = Logins::stand_ins();
+        let logins = Logins {
+            claude: Arc::new(RotatingLogin(stand_ins.claude)),
+            codex: stand_ins.codex,
+            agy: Arc::new(RotatingLogin(stand_ins.agy)),
+        };
+        let accounts = Arc::new(AccountsStore::new(paths.clone(), logins.clone()));
+        let quota = Arc::new(QuotaCache::new(paths.clone(), logins));
+        let reg = InjectionRegistry::new(paths, &instance, accounts, quota, Arc::new(NoopDecoration));
+        (dir, reg.host.clone())
+    }
+
+    /// Constraint 3: Claude mid-session rotation hard-filters `AccountKind::Local`
+    /// (neither rotating OFF `Local` nor ONTO `Local`), whereas AGY `Local`
+    /// participates seamlessly in mid-session rotation in both directions.
+    #[tokio::test]
+    async fn claude_mid_session_rotation_excludes_local_while_agy_rotates_seamlessly() {
+        let (_dir, host) = test_host();
+        let now = 1_800_000_000_000i64;
+        let verdict = Verdict {
+            class: droppen_sessions::account::LimitClass::Session,
+            scope: "all".into(),
+            until_ms: Some(now + 3_600_000),
+        };
+
+        // --- Claude: Local + Managed A + Managed B ---
+        let claude_local = host
+            .accounts
+            .create("Claude Local", AccountProvider::Claude, Credential::Local)
+            .await
+            .expect("claude local");
+        let claude_a = host
+            .accounts
+            .create("Claude A", AccountProvider::Claude, Credential::Oauth("sk-ant-a".into()))
+            .await
+            .expect("claude a");
+        let claude_b = host
+            .accounts
+            .create("Claude B", AccountProvider::Claude, Credential::Oauth("sk-ant-b".into()))
+            .await
+            .expect("claude b");
+
+        // Rest Claude B so only Claude Local would remain as a candidate for Claude A.
+        host.accounts
+            .limit_log()
+            .record(
+                &rest::Observation {
+                    account_id: claude_b.id.clone(),
+                    session_id: Some("s0".into()),
+                    source: "claude:result",
+                    model: None,
+                    verdict: verdict.clone(),
+                    reason: "limit".into(),
+                    raw: "limit".into(),
+                    may_rest: true,
+                },
+                now,
+            )
+            .expect("record rest");
+
+        // 1. From Claude Local: MUST NOT rotate off Local (returns None).
+        host.accounts
+            .bind_session_account("s-claude-local", Some(&claude_local.id), AccountProvider::Claude)
+            .await
+            .expect("bind local");
+        assert!(
+            plan_after_limit(&host, AccountProvider::Claude, "s-claude-local", &claude_local.id, &verdict, None, 0, now)
+                .await
+                .is_none(),
+            "Claude Local must never mid-session rotate off Local"
+        );
+
+        // 2. From Claude A (with B resting and Local healthy): MUST NOT rotate onto Local.
+        host.accounts
+            .bind_session_account("s-claude-a", Some(&claude_a.id), AccountProvider::Claude)
+            .await
+            .expect("bind a");
+        let (_, _, choice_a) = plan_after_limit(&host, AccountProvider::Claude, "s-claude-a", &claude_a.id, &verdict, None, 0, now)
+            .await
+            .expect("plan for managed session");
+        assert!(
+            matches!(choice_a, Choice::Nowhere(_)),
+            "Claude managed session must never mid-session rotate onto Local"
+        );
+
+        // --- AGY: Local + NativeLogin ---
+        let agy_local = host
+            .accounts
+            .create("AGY Local", AccountProvider::Agy, Credential::Local)
+            .await
+            .expect("agy local");
+        let agy_native = host
+            .accounts
+            .create("AGY Work", AccountProvider::Agy, Credential::NativeLogin)
+            .await
+            .expect("agy native");
+
+        // 3. AGY Local -> AGY NativeLogin rotates seamlessly.
+        host.accounts
+            .bind_session_account("s-agy-1", Some(&agy_local.id), AccountProvider::Agy)
+            .await
+            .expect("bind agy local");
+        let (_, _, agy_from_local) = plan_after_limit(&host, AccountProvider::Agy, "s-agy-1", &agy_local.id, &verdict, None, 0, now)
+            .await
+            .expect("agy plan from local");
+        assert!(
+            matches!(agy_from_local, Choice::Switch(ref to) if to.id == agy_native.id),
+            "AGY Local must rotate seamlessly to NativeLogin"
+        );
+
+        // 4. AGY NativeLogin -> AGY Local rotates seamlessly.
+        host.accounts
+            .bind_session_account("s-agy-2", Some(&agy_native.id), AccountProvider::Agy)
+            .await
+            .expect("bind agy native");
+        let (_, _, agy_to_local) = plan_after_limit(&host, AccountProvider::Agy, "s-agy-2", &agy_native.id, &verdict, None, 0, now)
+            .await
+            .expect("agy plan to local");
+        assert!(
+            matches!(agy_to_local, Choice::Switch(ref to) if to.id == agy_local.id),
+            "AGY NativeLogin must rotate seamlessly to Local"
+        );
+    }
 }

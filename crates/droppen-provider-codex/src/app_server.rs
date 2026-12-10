@@ -879,7 +879,7 @@ impl Codex {
             Some(id) => self.runs.host.accounts.session_account_id(id).await,
             None => None,
         };
-        let chosen = self.runs.host.resolve_account(AccountProvider::Codex, options, bound.as_deref()).await;
+        let chosen = self.runs.host.resolve_account(AccountProvider::Codex, options, bound.as_deref()).await?;
         let Some(account_id) = chosen else { return Ok(None) };
         let launch = self.runs.host.accounts.account_env(&account_id).await?;
         require_provider(&launch, AccountProvider::Codex)?;

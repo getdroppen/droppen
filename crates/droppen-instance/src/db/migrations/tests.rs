@@ -349,3 +349,59 @@ fn negative_user_version_is_rejected_instead_of_skipping_migrations() {
     assert!(err.to_string().contains("negative PRAGMA user_version"), "{err}");
     assert_eq!(version(&conn), -1, "version must not be silently stamped as latest");
 }
+
+#[test]
+fn step_fifteen_enforces_at_most_one_local_account_per_provider() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("state.db");
+    let db = Db::open(&path);
+    assert_eq!(db.user_version(), SCHEMA.len() as i64);
+
+    // One local account per distinct provider is allowed (plus any number of non-local accounts).
+    db.write(|conn| {
+        conn.execute(
+            "INSERT INTO accounts (id, payload) VALUES ('c1', '{\"kind\":\"local\",\"provider\":\"claude\"}')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO accounts (id, payload) VALUES ('x1', '{\"kind\":\"local\",\"provider\":\"codex\"}')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO accounts (id, payload) VALUES ('a1', '{\"kind\":\"local\",\"provider\":\"agy\"}')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO accounts (id, payload) VALUES ('c2', '{\"kind\":\"oauth_token\",\"provider\":\"claude\"}')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO accounts (id, payload) VALUES ('c3', '{\"kind\":\"oauth_token\",\"provider\":\"claude\"}')",
+            [],
+        )?;
+        Ok(())
+    })
+    .expect("distinct providers and non-local accounts succeed");
+
+    // A second local row for the same provider (explicit or implicit default 'claude') is rejected.
+    let dup_explicit = db.write(|conn| {
+        conn.execute(
+            "INSERT INTO accounts (id, payload) VALUES ('c-dup', '{\"kind\":\"local\",\"provider\":\"claude\"}')",
+            [],
+        )?;
+        Ok(())
+    });
+    assert!(dup_explicit.is_err(), "second claude local row must violate unique index");
+
+    let dup_implicit = db.write(|conn| {
+        conn.execute(
+            "INSERT INTO accounts (id, payload) VALUES ('c-dup2', '{\"kind\":\"local\"}')",
+            [],
+        )?;
+        Ok(())
+    });
+    assert!(
+        dup_implicit.is_err(),
+        "second local row omitting provider (coalesced to claude) must violate unique index"
+    );
+}
