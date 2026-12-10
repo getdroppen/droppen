@@ -1101,3 +1101,295 @@ async fn a_peek_at_an_unknown_or_unowned_session_is_not_found() {
     let error = peek(&state, &external).await.expect_err("not owned");
     assert_eq!(error.status(), StatusCode::NOT_FOUND);
 }
+
+/// Seed every piece of session-scoped state that archiving is expected to clean up.
+async fn seed_archive_cleanup_state(state: &DriveState, id: &str) -> Result<(), String> {
+    fake::session(&state.paths, id, "hello\nclaude-opus-5\n");
+    state
+        .drive
+        .composer
+        .record_start_choice(
+            fake::SOURCE,
+            ModelRule::NAMED,
+            id,
+            Some("opus"),
+            Some("high"),
+            Some("bypassPermissions"),
+        )
+        .await
+        .map_err(|error| format!("seed composer choice: {error}"))?;
+    state
+        .drive
+        .injections
+        .host
+        .record_notice(fake::SOURCE, id, "stale session notice".to_string());
+    droppen_sessions::chat_delivery::record(
+        &state.paths,
+        fake::SOURCE,
+        id,
+        "q-archive-1",
+        "look",
+        &["/u/a.png".to_string()],
+        &[],
+    );
+    Ok(())
+}
+
+fn is_mcp_proxy_revoked(paths: &Paths, id: &str) -> bool {
+    droppen_instance::db::at(paths.instance_db())
+        .kv_get(
+            droppen_instance::db::scope::MCP_PROXY_REVOKED,
+            &droppen_sessions::attention::seen::key_of(fake::SOURCE, id),
+        )
+        .is_some()
+}
+
+fn has_chat_delivery(paths: &Paths, id: &str) -> bool {
+    droppen_sessions::chat_delivery::ChatDeliveries::new(paths, fake::SOURCE, id)
+        .lookup("look", Some("2999-01-01T00:00:00.000Z"))
+        .is_some()
+}
+
+fn assert_archive_cleanup_untouched(
+    state: &DriveState,
+    id: &str,
+    refresh_rx: &mut tokio::sync::mpsc::Receiver<Option<String>>,
+) {
+    assert!(!fake::was_archived(&state.paths, id), "provider archive must not succeed");
+    let choice = state.drive.composer.session(fake::SOURCE, id);
+    assert_eq!(
+        choice.as_ref().and_then(|c| c.permission.0.as_deref()),
+        Some("bypassPermissions"),
+        "failed archive must not clear permission pick"
+    );
+    assert_eq!(
+        state.drive.injections.host.session_notices(fake::SOURCE, id),
+        vec!["stale session notice"],
+        "failed archive must not clear notices"
+    );
+    assert!(
+        has_chat_delivery(&state.paths, id),
+        "failed archive must not prune chat deliveries"
+    );
+    assert_eq!(
+        refresh_rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty),
+        "failed archive must not request a global refresh"
+    );
+    assert!(
+        !is_mcp_proxy_revoked(&state.paths, id),
+        "failed archive must not revoke MCP proxy tokens"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_session_completes_all_cleanup_after_client_disconnect() -> Result<(), String> {
+    let (_dir, state) = state();
+    let id = "archive-disconnect-ok";
+    seed_archive_cleanup_state(&state, id).await?;
+    let mut refresh_rx = state.global.listen_refresh_requests();
+    assert!(!is_mcp_proxy_revoked(&state.paths, id));
+
+    let (entered_rx, release_tx) = fake::gate_archive(
+        &state.paths,
+        id,
+        fake::ArchiveOutcome::Ok(droppen_provider::ArchiveCleanup::default()),
+    );
+    let target_ref = droppen_sessions::attention::seen::key_of(fake::SOURCE, id);
+    let done_rx = register_archive_task_done_waiter(&state.paths.home, &target_ref);
+
+    let state_for_req = state.clone();
+    let handler = tokio::spawn(async move {
+        archive_session(State(state_for_req), ApiPath((fake::SOURCE, id.to_string()))).await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .map_err(|_| "timed out waiting for provider archive to start".to_string())?
+        .map_err(|_| "entered_tx dropped".to_string())?;
+
+    // Simulate HTTP client disconnect / axum dropping the handler future.
+    handler.abort();
+    let _ = handler.await;
+
+    let _ = release_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+        .await
+        .map_err(|_| "timed out waiting for detached archive task to exit".to_string())?
+        .map_err(|_| "done_tx dropped".to_string())?;
+
+    assert!(fake::was_archived(&state.paths, id), "detached task must finish provider archive");
+    let choice = state.drive.composer.session(fake::SOURCE, id);
+    assert_eq!(
+        choice.as_ref().and_then(|c| c.permission.0.as_deref()),
+        None,
+        "detached archive must clear dangerous permission pick"
+    );
+    assert_eq!(
+        choice.as_ref().and_then(|c| c.model.as_deref()),
+        Some("opus"),
+        "safe model pick stays intact"
+    );
+    assert_eq!(
+        choice.as_ref().and_then(|c| c.effort.as_deref()),
+        Some("high"),
+        "safe effort pick stays intact"
+    );
+    assert!(
+        state.drive.injections.host.session_notices(fake::SOURCE, id).is_empty(),
+        "detached archive must clear session notices"
+    );
+    assert!(
+        !has_chat_delivery(&state.paths, id),
+        "detached archive must prune chat deliveries"
+    );
+    assert_eq!(
+        refresh_rx.try_recv(),
+        Ok(None),
+        "detached archive must request a global refresh"
+    );
+    assert!(
+        is_mcp_proxy_revoked(&state.paths, id),
+        "detached archive must revoke MCP proxy tokens"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_session_skips_cleanup_when_archive_fails_after_client_disconnect() -> Result<(), String> {
+    let (_dir, state) = state();
+    let id = "archive-disconnect-err";
+    seed_archive_cleanup_state(&state, id).await?;
+    let mut refresh_rx = state.global.listen_refresh_requests();
+
+    let (entered_rx, release_tx) = fake::gate_archive(
+        &state.paths,
+        id,
+        fake::ArchiveOutcome::Err("provider refused archive".to_string()),
+    );
+    let target_ref = droppen_sessions::attention::seen::key_of(fake::SOURCE, id);
+    let done_rx = register_archive_task_done_waiter(&state.paths.home, &target_ref);
+
+    let state_for_req = state.clone();
+    let handler = tokio::spawn(async move {
+        archive_session(State(state_for_req), ApiPath((fake::SOURCE, id.to_string()))).await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+        .await
+        .map_err(|_| "timed out waiting for provider archive to start".to_string())?
+        .map_err(|_| "entered_tx dropped".to_string())?;
+
+    handler.abort();
+    let _ = handler.await;
+
+    let _ = release_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+        .await
+        .map_err(|_| "timed out waiting for detached failed archive task to exit".to_string())?
+        .map_err(|_| "done_tx dropped".to_string())?;
+
+    assert_archive_cleanup_untouched(&state, id, &mut refresh_rx);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_session_returns_original_error_and_skips_cleanup_on_failure() -> Result<(), String> {
+    let (_dir, state) = state();
+    let id = "archive-connected-err";
+    seed_archive_cleanup_state(&state, id).await?;
+    let mut refresh_rx = state.global.listen_refresh_requests();
+
+    let (entered_rx, release_tx) = fake::gate_archive(
+        &state.paths,
+        id,
+        fake::ArchiveOutcome::Err("session is busy".to_string()),
+    );
+    let releaser = tokio::spawn(async move {
+        if entered_rx.await.is_ok() {
+            let _ = release_tx.send(());
+        }
+    });
+
+    let err = match archive_session(State(state.clone()), ApiPath((fake::SOURCE, id.to_string()))).await {
+        Ok(_) => return Err("expected archive failure error".to_string()),
+        Err(err) => err,
+    };
+    let _ = releaser.await;
+
+    assert_eq!(err.status(), StatusCode::CONFLICT);
+    assert_eq!(err.body()["error"], "session is busy");
+    assert_archive_cleanup_untouched(&state, id, &mut refresh_rx);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_session_returns_cleanup_on_success_and_500_on_inner_panic() -> Result<(), String> {
+    let (_dir, state) = state();
+
+    // 1. Preflight `writable_session` rejects external sessions before spawning.
+    let external_id = format!("{}archive-preflight", fake::EXTERNAL);
+    fake::session(&state.paths, &external_id, "from terminal\nclaude-opus-5\n");
+    let external_err = match archive_session(State(state.clone()), ApiPath((fake::SOURCE, external_id.clone()))).await {
+        Ok(_) => return Err("external session archive must fail preflight".to_string()),
+        Err(err) => err,
+    };
+    assert_eq!(external_err.status(), StatusCode::CONFLICT);
+    assert_eq!(external_err.body()["error"], "external_session");
+    assert!(!fake::was_archived(&state.paths, &external_id));
+
+    // 2. Connected success returns `ArchiveResult` fields and completes all cleanup.
+    let ok_id = "archive-connected-ok";
+    seed_archive_cleanup_state(&state, ok_id).await?;
+    let mut refresh_rx = state.global.listen_refresh_requests();
+    let (entered_rx, release_tx) = fake::gate_archive(
+        &state.paths,
+        ok_id,
+        fake::ArchiveOutcome::Ok(droppen_provider::ArchiveCleanup {
+            cancelled_scheduled_tasks: vec!["task-1".to_string()],
+            terminated_children: vec!["pid 10: worker".to_string()],
+            surviving_children: vec!["pid 11: linger".to_string()],
+            force_killed: Some("pid 12: claude".to_string()),
+        }),
+    );
+    let releaser = tokio::spawn(async move {
+        if entered_rx.await.is_ok() {
+            let _ = release_tx.send(());
+        }
+    });
+    let response = archive_session(State(state.clone()), ApiPath((fake::SOURCE, ok_id.to_string())))
+        .await
+        .map_err(|error| format!("expected archive success, got {error:?}"))?
+        .0;
+    let _ = releaser.await;
+    assert!(response.accepted);
+    assert_eq!(response.cancelled_scheduled_tasks, vec!["task-1"]);
+    assert_eq!(response.terminated_children, vec!["pid 10: worker"]);
+    assert_eq!(response.surviving_children, vec!["pid 11: linger"]);
+    assert_eq!(response.force_killed.as_deref(), Some("pid 12: claude"));
+    assert_eq!(refresh_rx.try_recv(), Ok(None));
+    assert!(is_mcp_proxy_revoked(&state.paths, ok_id));
+
+    // 3. Unexpected panic inside detached task returns 500 without running cleanup.
+    let panic_id = "archive-inner-panic";
+    seed_archive_cleanup_state(&state, panic_id).await?;
+    let (entered_rx, release_tx) = fake::gate_archive(
+        &state.paths,
+        panic_id,
+        fake::ArchiveOutcome::Panic("simulated archive panic"),
+    );
+    let releaser = tokio::spawn(async move {
+        if entered_rx.await.is_ok() {
+            let _ = release_tx.send(());
+        }
+    });
+    let panic_err = match archive_session(State(state.clone()), ApiPath((fake::SOURCE, panic_id.to_string()))).await {
+        Ok(_) => return Err("expected 500 when archive task panics".to_string()),
+        Err(err) => err,
+    };
+    let _ = releaser.await;
+    assert_eq!(panic_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(panic_err.body()["error"], "archive session task failed");
+    assert_archive_cleanup_untouched(&state, panic_id, &mut refresh_rx);
+    Ok(())
+}

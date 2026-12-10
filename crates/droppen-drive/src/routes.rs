@@ -873,6 +873,42 @@ pub struct ArchiveResult {
     pub force_killed: Option<String>,
 }
 
+#[cfg(test)]
+type ArchiveTaskDoneWaiters = std::sync::Mutex<std::collections::HashMap<(PathBuf, String), tokio::sync::oneshot::Sender<()>>>;
+
+#[cfg(test)]
+static ARCHIVE_TASK_DONE_WAITERS: std::sync::OnceLock<ArchiveTaskDoneWaiters> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn register_archive_task_done_waiter(home: &Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ARCHIVE_TASK_DONE_WAITERS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert((home.to_path_buf(), target_ref.to_string()), tx);
+    rx
+}
+
+#[cfg(test)]
+struct ArchiveTaskDoneGuard {
+    home: PathBuf,
+    target_ref: String,
+}
+
+#[cfg(test)]
+impl Drop for ArchiveTaskDoneGuard {
+    fn drop(&mut self) {
+        if let Some(map) = ARCHIVE_TASK_DONE_WAITERS.get() {
+            if let Ok(mut guard) = map.lock() {
+                if let Some(tx) = guard.remove(&(self.home.clone(), self.target_ref.clone())) {
+                    let _ = tx.send(());
+                }
+            }
+        }
+    }
+}
+
 /// Hide a session from the list.
 #[api(
     id = "archive_session",
@@ -885,25 +921,42 @@ pub async fn archive_session(
     State(state): State<DriveState>,
     ApiPath((source, id)): ApiPath<(Source, String)>,
 ) -> Result<Json<ArchiveResult>, ApiError> {
-    let drive = &state.drive;
     // Both arms leave this server: claude's `archived.json` is shared config, and
     // codex's updates the user's own state through its App Server or CLI. Neither is this
     // server's to do for a session it did not make.
-    writable_session(drive, source, &id).await?;
-    let cleanup = drive.providers.archive(source, &id).await.map_err(ApiError::conflict)?;
-    // Its extra MCP servers' proxy tokens go with it, whatever process holds them.
-    drive.mcp.revoke_session(source, &id);
-    // A chat's delivery rows have nothing left to annotate once it is hidden.
-    droppen_sessions::chat_delivery::prune_session(&drive.paths, source, &id);
-    // An archived session leaves the list, so nothing is named to wait for.
-    state.global.request_refresh(None);
-    Ok(Json(ArchiveResult {
-        accepted: true,
-        cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
-        terminated_children: cleanup.terminated_children,
-        surviving_children: cleanup.surviving_children,
-        force_killed: cleanup.force_killed,
-    }))
+    writable_session(&state.drive, source, &id).await?;
+    let log_id = id.clone();
+
+    // Detach archive execution and post-archive cleanup so an HTTP caller
+    // disconnecting mid-archive never skips permission/notice clearing, MCP
+    // proxy token revocation, chat delivery pruning, or the session list refresh.
+    let task = tokio::spawn(async move {
+        #[cfg(test)]
+        let _done_guard = ArchiveTaskDoneGuard {
+            home: state.drive.paths.home.clone(),
+            target_ref: droppen_sessions::attention::seen::key_of(source, &id),
+        };
+        let drive = &state.drive;
+        let cleanup = drive.providers.archive(source, &id).await.map_err(ApiError::conflict)?;
+        // Its extra MCP servers' proxy tokens go with it, whatever process holds them.
+        drive.mcp.revoke_session(source, &id);
+        // A chat's delivery rows have nothing left to annotate once it is hidden.
+        droppen_sessions::chat_delivery::prune_session(&drive.paths, source, &id);
+        // An archived session leaves the list, so nothing is named to wait for.
+        state.global.request_refresh(None);
+        Ok(Json(ArchiveResult {
+            accepted: true,
+            cancelled_scheduled_tasks: cleanup.cancelled_scheduled_tasks,
+            terminated_children: cleanup.terminated_children,
+            surviving_children: cleanup.surviving_children,
+            force_killed: cleanup.force_killed,
+        }))
+    });
+
+    task.await.map_err(|error| {
+        tracing::error!(%source, id = %log_id, %error, "archive session task failed");
+        ApiError::internal("archive session task failed")
+    })?
 }
 
 /// Query for `GET /api/sessions/recent-cwds`.

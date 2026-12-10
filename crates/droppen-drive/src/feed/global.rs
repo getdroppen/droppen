@@ -153,6 +153,25 @@ impl GlobalFeed {
         rx
     }
 
+    /// A receiver on this feed's refresh requests with no watcher behind it,
+    /// for tests that want to assert [`Self::request_refresh`] calls.
+    #[cfg(test)]
+    pub(crate) fn listen_refresh_requests(&self) -> mpsc::Receiver<Option<String>> {
+        let mut guard = self.live.lock().unwrap_or_else(|error| error.into_inner());
+        let (tx, _) = broadcast::channel(CHANNEL_CAPACITY);
+        let (requests, rx) = mpsc::channel(CHANNEL_CAPACITY);
+        *guard = Some(Live {
+            tx,
+            requests,
+            cancel: CancellationToken::new(),
+            clients: 1,
+            initialized: true,
+            seen: HashMap::new(),
+            list: Vec::new(),
+        });
+        rx
+    }
+
     /// Stop the watcher and forget the list. Called when the last client leaves,
     /// and by the shutdown supervisor.
     pub fn shutdown(&self) {
