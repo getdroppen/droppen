@@ -11,9 +11,12 @@ pub mod auth_login;
 mod driver;
 pub mod limits;
 pub mod login;
+mod mcp;
 pub mod models;
 pub mod quota;
 pub mod sessions;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
@@ -25,14 +28,15 @@ use std::time::Duration;
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::acp_base_env;
 use droppen_acp::client::FsGuard;
+use droppen_acp::conn::Opened;
 use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
+use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
-use droppen_acp::protocol::{ConfigOption, SessionModes};
 use droppen_acp::runtime::Transcript;
 use droppen_acp::store::{archive_file, unarchive_file};
 use droppen_acp::transcript::{read_latest_header, Record};
-use droppen_instance::paths::Paths;
 use droppen_base::process_env::{clean_env_bare, Env};
+use droppen_instance::paths::Paths;
 use droppen_provider::children::ProcessTableCache;
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
 use droppen_provider::idle_exit::IdlePolicyOverride;
@@ -40,16 +44,16 @@ use droppen_provider::models::{StartedOn, TURBO_PERMISSION};
 use droppen_provider::{
     require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError,
     InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo,
-    Sent, SpawnGate, StartAt,
+    Sent, SpawnDecoration, SpawnGate, StartAt,
 };
 use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 
-use crate::driver::{Driver, Handle, Message, State};
+use crate::driver::{Driver, DriverInit, Handle, Message, State};
 use crate::models::AgyModels;
 
-const START_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Launch configuration for one `agy acp` child process.
 pub(crate) struct AgyLaunchSpec {
@@ -76,6 +80,21 @@ impl AgyLaunchSpec {
     }
 }
 
+fn agy_program(#[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))] home: &Path) -> String {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        if let Some(override_bin) = crate::testing::agy_bin_override(home) {
+            return override_bin;
+        }
+        if let Ok(path) = std::env::var(crate::testing::TEST_AGY_BIN_ENV) {
+            if !path.trim().is_empty() {
+                return path;
+            }
+        }
+    }
+    "agy".to_string()
+}
+
 /// Spawn `agy` with `spec` in `workdir`.
 pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Paths) -> Result<StartedAcp, InjectError> {
     let mut base_env: Env = clean_env_bare();
@@ -84,9 +103,10 @@ pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Pat
         base_env.insert(k.clone(), v.clone());
         fallback.insert(k.clone(), v.clone());
     }
+    let program = agy_program(&paths.home);
     launch_acp(LaunchSpec {
         label: "`agy`",
-        program: "agy",
+        program: &program,
         args: &spec.args,
         workdir,
         base_env,
@@ -102,18 +122,23 @@ pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Pat
 pub struct AgyRuns {
     /// Shared provider host (accounts, quota, alerts, paths).
     pub host: Arc<RunHost>,
-    handles: Mutex<HashMap<String, Handle>>,
+    /// Server-injected per-session spawn decorations (host & extra MCP servers).
+    pub(crate) decoration: Arc<dyn SpawnDecoration>,
+    pub(crate) handles: Mutex<HashMap<String, Handle>>,
+    mcp_noticed: McpNoticeTracker,
     options_cache: OptionCache,
     idle_exit_override: IdlePolicyOverride,
     pub(crate) process_cache: ProcessTableCache,
 }
 
 impl AgyRuns {
-    /// Construct a new Antigravity run registry on `host`.
-    pub fn new(host: Arc<RunHost>) -> Arc<Self> {
+    /// Construct a new Antigravity run registry on `host` with `decoration`.
+    pub fn new(host: Arc<RunHost>, decoration: Arc<dyn SpawnDecoration>) -> Arc<Self> {
         Arc::new(Self {
             host,
+            decoration,
             handles: Mutex::new(HashMap::new()),
+            mcp_noticed: McpNoticeTracker::new(),
             options_cache: OptionCache::new(),
             idle_exit_override: IdlePolicyOverride::from_env(),
             process_cache: ProcessTableCache::default(),
@@ -180,6 +205,16 @@ impl AgyRuns {
         self.handle(id)
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_mcp_notices(&self, id: &str) -> bool {
+        self.mcp_noticed.contains_session(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
+        self.idle_exit_override.set(value);
+    }
+
     /// Start a brand-new Antigravity session, resolving its account via the
     /// rotation pool when no explicit account was named.
     pub async fn start_session(
@@ -193,64 +228,62 @@ impl AgyRuns {
         let workdir = session_workdir(&self.host.paths, Some(cwd));
         let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await;
         let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
+        let session_id = new_uuid();
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
-        let mut started = launch_agy(&spec, &workdir, &self.host.paths).await?;
-        let (perms_tx, perms_rx) = mpsc::unbounded_channel();
-        started.client.attach_permissions(perms_tx);
+        let launch = || launch_agy(&spec, &workdir, &self.host.paths);
+        let started = launch().await?;
+        let request = self.open_request(&session_id, &workdir, None).await;
+        let (started, opened) = self.open_in(started, request, launch).await?;
 
-        let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new(), START_TIMEOUT)).await {
-            Ok(Ok(opened)) => opened,
-            Ok(Err(error)) => return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await),
-            Err(_) => {
-                return Err(started
-                    .fail("Antigravity", "timed out starting Antigravity session".into(), |s| self.host.redact(s))
-                    .await);
+        let setup = async {
+            let transcripts = crate::sessions::store(&self.host.paths);
+            tokio::fs::create_dir_all(transcripts.dir())
+                .await
+                .map_err(|e| InjectError::Internal(format!("cannot create agy-sessions directory: {e}")))?;
+            let transcript_path = transcripts
+                .flat_file(&session_id)
+                .ok_or_else(|| InjectError::Internal("generated invalid session id".into()))?;
+            let transcript = Transcript::open(&transcript_path)
+                .await
+                .map_err(|e| InjectError::Internal(format!("cannot open session transcript: {e}")))?;
+            if let Some(acc) = account_id.as_deref() {
+                self.host
+                    .accounts
+                    .bind_session_account(&session_id, Some(acc), AccountProvider::Agy)
+                    .await?;
+            }
+            Ok::<Transcript, InjectError>(transcript)
+        };
+        let mut transcript = match setup.await {
+            Ok(transcript) => transcript,
+            Err(error) => {
+                started.end().await;
+                return Err(error);
             }
         };
 
-        let session_id = new_uuid();
-        let transcripts = crate::sessions::store(&self.host.paths);
-        tokio::fs::create_dir_all(transcripts.dir())
-            .await
-            .map_err(|e| InjectError::Internal(format!("cannot create agy-sessions directory: {e}")))?;
-        let transcript_path = transcripts
-            .flat_file(&session_id)
-            .ok_or_else(|| InjectError::Internal("generated invalid session id".into()))?;
-
-        // Write initial session header record.
-        let mut transcript = Transcript::open(&transcript_path)
-            .await
-            .map_err(|e| InjectError::Internal(format!("cannot open session transcript: {e}")))?;
-        let header = Record::Session {
+        let mut records = vec![Record::Session {
             id: &session_id,
-            agent: "agy",
+            agent: crate::mcp::AGENT_ID,
             agent_session_id: &opened.id,
             cwd: &workdir.to_string_lossy(),
         }
-        .stamped();
-        transcript.append(&[header]).await;
-
-        if let Some(acc) = account_id.as_deref() {
-            self.host
-                .accounts
-                .bind_session_account(&session_id, Some(acc), AccountProvider::Agy)
-                .await?;
+        .stamped()];
+        for notice in self.mcp_notices(&session_id, &opened.dropped, &opened.unsupported) {
+            records.push(Record::McpNotice(&notice).stamped());
         }
+        transcript.append(&records).await;
 
-        let handle = self.spawn_driver(
-            session_id.clone(),
-            opened.id,
+        let handle = self.spawn_driver(SpawnDriverArgs {
+            session_id: session_id.clone(),
             workdir,
             transcript,
             started,
-            perms_rx,
-            opened.options,
-            opened.modes,
-            opened.available_models,
-            account_id.clone(),
+            opened,
+            account_id: account_id.clone(),
             turbo,
-        );
+        });
 
         let msg = build_message(text, options, account_id);
         handle.send(msg, options.placement()).await?;
@@ -287,14 +320,18 @@ impl AgyRuns {
         };
 
         if let Some(handle) = self.handle(id) {
-            let msg = build_message(text, options, explicit_account);
-            return handle.send(msg, options.placement()).await;
+            let msg = build_message(text, options, explicit_account.clone());
+            if let Ok(result) = handle.try_send(msg, options.placement()).await {
+                return result;
+            }
         }
 
         let _permit = gate.permit().await;
         if let Some(handle) = self.handle(id) {
-            let msg = build_message(text, options, explicit_account);
-            return handle.send(msg, options.placement()).await;
+            let msg = build_message(text, options, explicit_account.clone());
+            if let Ok(result) = handle.try_send(msg, options.placement()).await {
+                return result;
+            }
         }
 
         let transcript_path = crate::sessions::store(&self.host.paths)
@@ -317,82 +354,92 @@ impl AgyRuns {
             == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
-        let mut started = launch_agy(&spec, &workdir, &self.host.paths).await?;
-        let (perms_tx, perms_rx) = mpsc::unbounded_channel();
-        started.client.attach_permissions(perms_tx);
+        let launch = || launch_agy(&spec, &workdir, &self.host.paths);
+        let started = launch().await?;
 
-        let mut transcript = Transcript::open(&transcript_path)
-            .await
-            .map_err(|e| InjectError::Internal(format!("cannot open session transcript: {e}")))?;
         // Try reopening the native session; if the account changed while idle
-        // and no longer holds that native session id, fall back to a fresh
-        // native session with transcript handoff context.
-        let opened = match tokio::time::timeout(
-            START_TIMEOUT,
-            started.conn.open(header.agent_session_id.as_deref(), &workdir, Vec::new(), Vec::new(), START_TIMEOUT),
-        )
-        .await
-        {
-            Ok(Ok(opened)) => opened,
-            _ => {
-                let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new(), START_TIMEOUT)).await {
-                    Ok(Ok(opened)) => opened,
-                    Ok(Err(error)) => {
-                        return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await);
-                    }
-                    Err(_) => {
-                        return Err(started
-                            .fail("Antigravity", "timed out reopening Antigravity session".into(), |s| self.host.redact(s))
-                            .await);
-                    }
-                };
-                let switch = Record::SessionSwitch {
-                    agent_session_id: &opened.id,
-                    account_id: account_id.as_deref(),
+        // and no longer holds that native session id, restart a fresh `agy`
+        // process with a fresh `open_request` (including a fresh MCP lease) and
+        // record `SessionSwitch`.
+        let (started, opened, switched) = if let Some(prev_agent_sid) = header.agent_session_id.as_deref() {
+            let request = self.open_request(id, &workdir, Some(prev_agent_sid)).await;
+            match self.open_in(started, request, launch).await {
+                Ok((started, opened)) => (started, opened, false),
+                Err(_) => {
+                    let fresh = launch().await?;
+                    let fresh_request = self.open_request(id, &workdir, None).await;
+                    let (fresh, opened) = self.open_in(fresh, fresh_request, launch).await?;
+                    (fresh, opened, true)
                 }
-                .stamped();
-                transcript.append(&[switch]).await;
-                opened
+            }
+        } else {
+            let request = self.open_request(id, &workdir, None).await;
+            let (started, opened) = self.open_in(started, request, launch).await?;
+            (started, opened, false)
+        };
+
+        let mut transcript = match Transcript::open(&transcript_path).await {
+            Ok(transcript) => transcript,
+            Err(e) => {
+                started.end().await;
+                return Err(InjectError::Internal(format!("cannot open session transcript: {e}")));
             }
         };
 
+        if switched {
+            let switch = Record::SessionSwitch {
+                agent_session_id: &opened.id,
+                account_id: account_id.as_deref(),
+            }
+            .stamped();
+            transcript.append(&[switch]).await;
+        }
         transcript.append_replay_if_empty(&opened.replay).await;
+        let notices: Vec<serde_json::Value> = self
+            .mcp_notices(id, &opened.dropped, &opened.unsupported)
+            .into_iter()
+            .map(|notice| Record::McpNotice(&notice).stamped())
+            .collect();
+        if !notices.is_empty() {
+            transcript.append(&notices).await;
+        }
 
-        let handle = self.spawn_driver(
-            id.to_owned(),
-            opened.id,
+        let handle = self.spawn_driver(SpawnDriverArgs {
+            session_id: id.to_owned(),
             workdir,
             transcript,
             started,
-            perms_rx,
-            opened.options,
-            opened.modes,
-            opened.available_models,
-            account_id.clone(),
+            opened,
+            account_id: account_id.clone(),
             turbo,
-        );
+        });
         let msg = build_message(text, options, account_id);
         handle.send(msg, options.placement()).await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn spawn_driver(
-        self: &Arc<Self>,
-        session_id: String,
-        agent_session_id: String,
-        workdir: PathBuf,
-        transcript: Transcript,
-        started: StartedAcp,
-        perms_rx: mpsc::UnboundedReceiver<droppen_acp::client::IncomingPermission>,
-        options: Vec<ConfigOption>,
-        modes: Option<SessionModes>,
-        available_models: Vec<String>,
-        account_id: Option<String>,
-        turbo: bool,
-    ) -> Handle {
+    fn spawn_driver(self: &Arc<Self>, args: SpawnDriverArgs) -> Handle {
+        let SpawnDriverArgs {
+            session_id,
+            workdir,
+            transcript,
+            started,
+            opened,
+            account_id,
+            turbo,
+        } = args;
+        let (perms_tx, perms_rx) = mpsc::unbounded_channel();
+        started.client.attach_permissions(perms_tx);
+
         let (tx, cmds) = mpsc::unbounded_channel();
-        let state = Arc::new(Mutex::new(State::opened(options, modes, available_models, turbo, account_id.clone())));
+        let state = Arc::new(Mutex::new(State::opened(
+            opened.options,
+            opened.modes,
+            opened.available_models,
+            turbo,
+            account_id.clone(),
+        )));
         let handle = Handle::new(tx, state.clone());
+        let mcp_refresh = handle.mcp_refresh();
         self.handles
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -400,33 +447,49 @@ impl AgyRuns {
 
         let runs_weak = Arc::downgrade(self);
         let remove_id = session_id.clone();
+        let own_state = state.clone();
         let on_exit = Box::new(move || {
             if let Some(runs) = runs_weak.upgrade() {
-                runs.handles.lock().unwrap_or_else(|e| e.into_inner()).remove(&remove_id);
+                let mut handles = runs.handles.lock().unwrap_or_else(|e| e.into_inner());
+                if handles.get(&remove_id).is_some_and(|h| h.shares(&own_state)) {
+                    handles.remove(&remove_id);
+                }
             }
         });
 
-        let driver = Driver::new(
+        let driver = Driver::new(DriverInit {
             session_id,
-            agent_session_id,
+            agent_session_id: opened.id,
             workdir,
             transcript,
-            self.host.clone(),
-            Arc::downgrade(self),
+            host: self.host.clone(),
+            runs: Arc::downgrade(self),
             state,
             cmds,
             perms_rx,
-            started.process,
-            started.stderr,
-            started.client,
-            started.conn,
+            process: started.process,
+            stderr: started.stderr,
+            client: started.client,
+            conn: started.conn,
             account_id,
             turbo,
+            mcp_lease: opened.lease,
+            mcp_refresh,
             on_exit,
-        );
+        });
         tokio::spawn(driver.run());
         handle
     }
+}
+
+struct SpawnDriverArgs {
+    session_id: String,
+    workdir: PathBuf,
+    transcript: Transcript,
+    started: StartedAcp,
+    opened: Opened,
+    account_id: Option<String>,
+    turbo: bool,
 }
 
 fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> Message {
@@ -496,7 +559,7 @@ pub struct Agy {
 impl Agy {
     /// Create the Antigravity provider over `registry`'s shared host.
     pub fn new(registry: Arc<InjectionRegistry>) -> Self {
-        let runs = AgyRuns::new(registry.host.clone());
+        let runs = AgyRuns::new(registry.host.clone(), registry.decoration.clone());
         let models = AgyModels::new(runs.clone());
         Self { runs, models }
     }
@@ -631,12 +694,33 @@ impl Run for Agy {
 
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<ArchiveCleanup, String>> {
         Box::pin(async move {
-            let _permit = gate.permit().await;
-            if let Some(handle) = self.runs.handle(id) {
-                if droppen_provider::has_work_in_flight(Some(&handle.state())) {
-                    return Err("cannot archive while an Antigravity turn is in progress".to_string());
+            let busy = || "cannot archive while an Antigravity turn is in progress".to_string();
+            // Phase 1: check busy and ask the driver to stop under SpawnGate,
+            // then drop the gate BEFORE awaiting teardown so an in-flight
+            // `Driver::respawn` cannot deadlock on SpawnGate.
+            let permit = gate.permit().await;
+            let stopping = match self.runs.handle(id) {
+                Some(handle) if droppen_provider::has_work_in_flight(Some(&handle.state())) => {
+                    return Err(busy());
                 }
-                handle.shutdown().await;
+                Some(handle) => handle.request_idle_shutdown(),
+                None => None,
+            };
+            drop(permit);
+
+            if let Some(rx) = stopping {
+                // `Ok(false)` means the driver became busy before stopping;
+                // `Err(_)` means the driver already exited on its own.
+                if !rx.await.unwrap_or(true) {
+                    return Err(busy());
+                }
+            }
+
+            // Phase 2: re-acquire SpawnGate, verify no concurrent send started
+            // a new live process, move the transcript, and clear notice dedup.
+            let _permit = gate.permit().await;
+            if self.runs.handle(id).is_some() {
+                return Err(busy());
             }
             let transcripts = crate::sessions::store(&self.runs.host.paths);
             let Some(src) = transcripts.locate_flat(id).await else {
@@ -648,6 +732,7 @@ impl Run for Agy {
             archive_file(&src, &dst)
                 .await
                 .map_err(|e| format!("cannot archive Antigravity session: {e}"))?;
+            self.runs.clear_mcp_notices(id);
             Ok(ArchiveCleanup::default())
         })
     }
@@ -666,6 +751,15 @@ impl Run for Agy {
                 .await
                 .map_err(|e| format!("cannot restore Antigravity session: {e}"))?;
             Ok(())
+        })
+    }
+
+    fn renew_extra_mcp<'a>(&'a self, gate: &'a SpawnGate, agents: &'a [String]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let _permit = gate.permit().await;
+            if agents.is_empty() || agents.iter().any(|agent| agent == crate::mcp::AGENT_ID) {
+                self.runs.refresh_mcp();
+            }
         })
     }
 }

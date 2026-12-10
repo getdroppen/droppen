@@ -19,7 +19,7 @@
     "crates/droppen-proto/src/path.rs": 1006,
     "crates/droppen-provider-acp/src/driver.rs": 1225,
     "crates/droppen-provider-acp/src/lib.rs": 1671,
-    "crates/droppen-provider-agy/src/driver.rs": 1207,
+    "crates/droppen-provider-agy/src/driver.rs": 1155,
     "crates/droppen-provider-claude-code/src/resident/driver.rs": 1565,
     "crates/droppen-provider-claude-code/src/resident/queue.rs": 1689,
     "crates/droppen-provider-claude-code/src/sessions/claude.rs": 1404,

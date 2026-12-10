@@ -5,8 +5,12 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
+
+mod idle;
+mod mcp;
 
 use droppen_accounts::rest::{self, Observation};
 use droppen_accounts::rotation::{self, Near};
@@ -26,7 +30,7 @@ use droppen_provider::rotation::{
     record_decision_and_alert, Choice, Hold, HoldCheck, LimitHit,
 };
 use droppen_provider::{
-    InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, RunHost, Sent,
+    InjectError, McpLease, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, RunHost, Sent,
 };
 use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::{Injection, InjectionRunState, Source, TurboLive};
@@ -35,12 +39,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::limits::classify_agy_error;
 use crate::login::agy_model_family;
-use crate::{launch_agy, AgyLaunchSpec};
 
-const CONFIG_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(60) };
-const TURBO_FLAG: &str = "--dangerously-skip-permissions";
-const TURBO_MODE: &str = "auto";
+pub(super) const CONFIG_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(60) };
+pub(super) const TURBO_FLAG: &str = "--dangerously-skip-permissions";
+pub(super) const TURBO_MODE: &str = "auto";
 const HANDOFF_CONTEXT_CHARS: usize = 6_000;
+const MAX_RESPAWNS_PER_TURN: usize = 4;
 
 /// One queued user message or internal rotation continuation.
 #[derive(Clone, Debug)]
@@ -134,25 +138,40 @@ pub(crate) enum Cmd {
         reply: oneshot::Sender<PermissionOutcome>,
     },
     RecheckHold,
+    Woken,
     Shutdown {
-        reply: oneshot::Sender<()>,
+        only_if_idle: bool,
+        reply: oneshot::Sender<bool>,
     },
 }
+
+/// Returned by [`Handle::try_send`] when the driver exited before taking the
+/// message (for instance after retiring cleanly on idle or MCP refresh).
+pub(crate) struct SendStopped;
 
 /// Handle held by [`crate::AgyRuns`] to talk to a live session driver.
 #[derive(Clone)]
 pub(crate) struct Handle {
     tx: mpsc::UnboundedSender<Cmd>,
     state: Arc<Mutex<State>>,
+    mcp_refresh: Arc<AtomicBool>,
 }
 
 impl Handle {
     pub(crate) fn new(tx: mpsc::UnboundedSender<Cmd>, state: Arc<Mutex<State>>) -> Self {
-        Self { tx, state }
+        Self {
+            tx,
+            state,
+            mcp_refresh: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     pub(crate) fn is_alive(&self) -> bool {
         !self.tx.is_closed()
+    }
+
+    pub(crate) fn shares(&self, state: &Arc<Mutex<State>>) -> bool {
+        Arc::ptr_eq(&self.state, state)
     }
 
     pub(crate) fn state(&self) -> ResidentState {
@@ -203,12 +222,22 @@ impl Handle {
         (guard.current_model(), guard.current_effort())
     }
 
-    pub(crate) async fn send(&self, message: Message, placement: Placement) -> Result<Sent, InjectError> {
+    pub(crate) async fn try_send(
+        &self,
+        message: Message,
+        placement: Placement,
+    ) -> Result<Result<Sent, InjectError>, SendStopped> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Cmd::Send { message, placement, reply })
-            .map_err(|_| InjectError::message("session driver stopped"))?;
-        rx.await.map_err(|_| InjectError::message("session driver stopped"))?
+            .map_err(|_| SendStopped)?;
+        rx.await.map_err(|_| SendStopped)
+    }
+
+    pub(crate) async fn send(&self, message: Message, placement: Placement) -> Result<Sent, InjectError> {
+        self.try_send(message, placement)
+            .await
+            .map_err(|_| InjectError::message("session driver stopped"))?
     }
 
     pub(crate) async fn drop_queued(&self, qid: &str) -> QueueOutcome {
@@ -258,12 +287,55 @@ impl Handle {
         let _ = self.tx.send(Cmd::RecheckHold);
     }
 
+    /// Request the driver to shut down ONLY if currently idle. Returns `None`
+    /// if the driver has already exited.
+    pub(crate) fn request_idle_shutdown(&self) -> Option<oneshot::Receiver<bool>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Shutdown {
+                only_if_idle: true,
+                reply,
+            })
+            .ok()?;
+        Some(rx)
+    }
+
+    #[cfg(test)]
     pub(crate) async fn shutdown(&self) {
         let (reply, rx) = oneshot::channel();
-        if self.tx.send(Cmd::Shutdown { reply }).is_ok() {
+        if self
+            .tx
+            .send(Cmd::Shutdown {
+                only_if_idle: false,
+                reply,
+            })
+            .is_ok()
+        {
             let _ = rx.await;
         }
     }
+}
+
+/// Initialization parameters for constructing a [`Driver`].
+pub(crate) struct DriverInit {
+    pub(crate) session_id: String,
+    pub(crate) agent_session_id: String,
+    pub(crate) workdir: PathBuf,
+    pub(crate) transcript: Transcript,
+    pub(crate) host: Arc<RunHost>,
+    pub(crate) runs: std::sync::Weak<crate::AgyRuns>,
+    pub(crate) state: Arc<Mutex<State>>,
+    pub(crate) cmds: mpsc::UnboundedReceiver<Cmd>,
+    pub(crate) perms_rx: mpsc::UnboundedReceiver<IncomingPermission>,
+    pub(crate) process: Process,
+    pub(crate) stderr: StderrTail,
+    pub(crate) client: Arc<Client>,
+    pub(crate) conn: Conn,
+    pub(crate) account_id: Option<String>,
+    pub(crate) turbo: bool,
+    pub(crate) mcp_lease: Option<Arc<dyn McpLease>>,
+    pub(crate) mcp_refresh: Arc<AtomicBool>,
+    pub(crate) on_exit: Box<dyn FnOnce() + Send + Sync>,
 }
 
 /// Live session driver owning one `agy acp` process and orchestrating turns,
@@ -286,162 +358,74 @@ pub(crate) struct Driver {
     pub(crate) account_id: Option<String>,
     pub(crate) turbo: bool,
     pub(crate) on_exit: Box<dyn FnOnce() + Send + Sync>,
-    pending_permissions: PermissionQueue,
-    in_flight: Option<Message>,
-    hold: Option<Hold>,
+    pub(super) pending_permissions: PermissionQueue,
+    pub(super) in_flight: Option<Message>,
+    pub(super) hold: Option<Hold>,
     ahead_noted: Option<String>,
-    idle_since: Instant,
-    idle_guard: IdleChildGuard,
+    pub(super) idle_since: Instant,
+    pub(super) idle_guard: IdleChildGuard,
+    pub(super) mcp_lease: Option<Arc<dyn McpLease>>,
+    pub(super) mcp_refresh: Arc<AtomicBool>,
+    pub(super) fatal: bool,
 }
 
 impl Driver {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        session_id: String,
-        agent_session_id: String,
-        workdir: PathBuf,
-        transcript: Transcript,
-        host: Arc<RunHost>,
-        runs: std::sync::Weak<crate::AgyRuns>,
-        state: Arc<Mutex<State>>,
-        cmds: mpsc::UnboundedReceiver<Cmd>,
-        perms_rx: mpsc::UnboundedReceiver<IncomingPermission>,
-        process: Process,
-        stderr: StderrTail,
-        client: Arc<Client>,
-        conn: Conn,
-        account_id: Option<String>,
-        turbo: bool,
-        on_exit: Box<dyn FnOnce() + Send + Sync>,
-    ) -> Self {
+    pub(crate) fn new(init: DriverInit) -> Self {
         Self {
-            session_id,
-            agent_session_id,
-            workdir,
-            transcript,
-            host,
-            runs,
-            state,
-            cmds,
-            perms_rx,
-            process,
-            stderr,
-            client,
-            conn,
+            session_id: init.session_id,
+            agent_session_id: init.agent_session_id,
+            workdir: init.workdir,
+            transcript: init.transcript,
+            host: init.host,
+            runs: init.runs,
+            state: init.state,
+            cmds: init.cmds,
+            perms_rx: init.perms_rx,
+            process: init.process,
+            stderr: init.stderr,
+            client: init.client,
+            conn: init.conn,
             translator: Translator::default(),
-            account_id,
-            turbo,
-            on_exit,
+            account_id: init.account_id,
+            turbo: init.turbo,
+            on_exit: init.on_exit,
             pending_permissions: PermissionQueue::default(),
             in_flight: None,
             hold: None,
             ahead_noted: None,
             idle_since: Instant::now(),
             idle_guard: IdleChildGuard::new(false),
+            mcp_lease: init.mcp_lease,
+            mcp_refresh: init.mcp_refresh,
+            fatal: false,
         }
-    }
-
-    fn is_idle_for_retirement(&self) -> bool {
-        self.in_flight.is_none()
-            && self.queue_is_empty()
-            && self.hold.is_none()
-            && self.pending_permissions.is_empty()
-    }
-
-    async fn try_idle_retire(&mut self) -> bool {
-        if !self.is_idle_for_retirement() {
-            self.idle_guard.on_busy();
-            return false;
-        }
-        let grace = self
-            .runs
-            .upgrade()
-            .and_then(|r| r.effective_idle_grace(&self.session_id))
-            .or_else(|| {
-                droppen_provider::idle_exit::effective_grace(
-                    &self.host.paths,
-                    droppen_provider::idle_exit::env_override(),
-                    Source::Agy,
-                    &self.session_id,
-                )
-            });
-        let Some(after) = grace else {
-            self.idle_guard.clear_child_block();
-            return false;
-        };
-        if self.idle_since.elapsed() < after {
-            return false;
-        }
-        self.idle_guard.clear_backoff();
-        let Some(_permit) = self.idle_guard.try_acquire_retire_permit(&self.host, &self.session_id) else {
-            return false;
-        };
-        if self.client.has_running_terminals() {
-            self.idle_guard.note_async_guard_blocked();
-            self.idle_since = Instant::now();
-            return false;
-        }
-        let Some(pid) = self.process.pid() else {
-            return true;
-        };
-        let Some(runs) = self.runs.upgrade() else {
-            return true;
-        };
-        let json_files = vec![self.workdir.join(".mcp.json")];
-        let descendants = droppen_provider::children::list_non_mcp_descendants_since(
-            &runs.process_cache,
-            pid,
-            json_files,
-            &[],
-            self.idle_since,
-        )
-        .await;
-        let mut ceiling_notice = None;
-        if !self.idle_guard.check_children(
-            descendants,
-            droppen_provider::idle_exit::child_block_max_hold(),
-            "Antigravity agent",
-            &self.session_id,
-            |notice| ceiling_notice = Some(notice),
-        ) {
-            self.idle_since = Instant::now();
-            return false;
-        }
-        if let Some(notice) = ceiling_notice {
-            self.transcript.append(&[Record::Notice { message: &notice }.stamped()]).await;
-            self.host.record_notice(Source::Agy, &self.session_id, notice);
-        }
-        self.is_idle_for_retirement() && self.cmds.is_empty()
     }
 
     pub(crate) async fn run(mut self) {
         let mut policy_rx = droppen_provider::idle_exit::subscribe();
         let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
         hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut shutdown_reply: Option<oneshot::Sender<bool>> = None;
 
         loop {
-            let idle_deadline = if self.is_idle_for_retirement() {
-                let (grace, env_override) = match self.runs.upgrade() {
-                    Some(runs) => (runs.effective_idle_grace(&self.session_id), runs.idle_env_override()),
-                    None => {
-                        let ov = droppen_provider::idle_exit::env_override();
-                        (
-                            droppen_provider::idle_exit::effective_grace(&self.host.paths, ov, Source::Agy, &self.session_id),
-                            ov,
-                        )
-                    }
-                };
-                self.idle_guard.next_deadline(self.idle_since, grace, env_override)
-            } else {
-                None
-            };
+            if self.fatal {
+                break;
+            }
+            if !self.try_renew_mcp() {
+                break;
+            }
+            let idle_deadline = self.next_idle_deadline();
 
             tokio::select! {
                 cmd = self.cmds.recv() => {
                     match cmd {
-                        Some(Cmd::Shutdown { reply }) => {
-                            let _ = reply.send(());
-                            break;
+                        Some(Cmd::Shutdown { only_if_idle, reply }) => {
+                            if only_if_idle && !self.is_idle_for_retirement() {
+                                let _ = reply.send(false);
+                            } else {
+                                shutdown_reply = Some(reply);
+                                break;
+                            }
                         }
                         Some(other) => self.handle_cmd(other).await,
                         None => break,
@@ -499,7 +483,12 @@ impl Driver {
         self.client.kill_all();
         self.conn.close().await;
         self.process.kill().await;
+        self.mcp_lease = None;
         (self.on_exit)();
+        self.host.announce(Source::Agy, &self.session_id);
+        if let Some(reply) = shutdown_reply {
+            let _ = reply.send(true);
+        }
     }
 
     fn queue_is_empty(&self) -> bool {
@@ -584,7 +573,11 @@ impl Driver {
             Cmd::PermissionPicked { permission } => {
                 let want_turbo = permission == TURBO_PERMISSION;
                 if want_turbo != self.turbo && self.in_flight.is_none() {
-                    let _ = self.respawn(self.account_id.clone(), want_turbo, false).await;
+                    if let Err(error) = self.respawn(self.account_id.clone(), want_turbo, false, false).await {
+                        let error = self.host.redact(&error.to_string());
+                        self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+                        self.host.poke_feed(Source::Agy, &self.session_id);
+                    }
                 }
             }
             Cmd::RespondPermission {
@@ -599,12 +592,14 @@ impl Driver {
             Cmd::RecheckHold => {
                 self.try_release_hold().await;
             }
+            // Acted on at the top of `Driver::run` by `try_renew_mcp`.
+            Cmd::Woken => {}
             Cmd::Shutdown { .. } => {}
         }
     }
 
     async fn pump(&mut self) {
-        if self.in_flight.is_some() || self.hold.is_some() {
+        if self.fatal || self.in_flight.is_some() || self.hold.is_some() {
             return;
         }
         let next = {
@@ -616,8 +611,9 @@ impl Driver {
             msg
         };
 
-        // Check if session account binding changed (manual switch or explicit
-        // account on this message) or Turbo flag changed.
+        // Check if session account binding, Turbo flag, or extra MCP servers
+        // changed (or proxy lease expired). Loop to catch any MCP config change
+        // that arrives while `respawn` is running.
         let desired_account = match &next.account {
             Some(explicit) => Some(explicit.clone()),
             None => self
@@ -633,10 +629,16 @@ impl Driver {
             .map(|p| p == TURBO_PERMISSION)
             .unwrap_or(self.turbo);
 
-        let account_changed = desired_account != self.account_id;
-        let turbo_changed = desired_turbo != self.turbo;
-        if account_changed || turbo_changed {
-            if let Err(error) = self.respawn(desired_account, desired_turbo, account_changed).await {
+        for _ in 0..MAX_RESPAWNS_PER_TURN {
+            let account_changed = desired_account != self.account_id;
+            let turbo_changed = desired_turbo != self.turbo;
+            if !account_changed && !turbo_changed && !self.mcp_due() {
+                break;
+            }
+            if let Err(error) = self
+                .respawn(desired_account.clone(), desired_turbo, account_changed, true)
+                .await
+            {
                 self.finish_failed(&next, &error.to_string()).await;
                 return;
             }
@@ -698,7 +700,7 @@ impl Driver {
         self.in_flight = Some(next);
     }
 
-    async fn set_category_option(&mut self, cat: &str, label: &str, wanted: &str) -> Result<bool, InjectError> {
+    pub(super) async fn set_category_option(&mut self, cat: &str, label: &str, wanted: &str) -> Result<bool, InjectError> {
         let (cfg_id, current) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             option_for(&guard.options, cat)
@@ -779,7 +781,9 @@ impl Driver {
                 if !interrupted {
                     self.maybe_rotate_ahead(current_model.as_deref()).await;
                 }
-                self.pump().await;
+                if !self.fatal {
+                    self.pump().await;
+                }
             }
             Err(raw_error) => {
                 let error = self.host.redact(&raw_error);
@@ -818,7 +822,9 @@ impl Driver {
                     guard.injection = Some(Injection::finished(started_at, finished_at, Some(error.clone()), false));
                 }
                 self.notify_turn(InjectionRunState::Failed, Some(error), false);
-                self.pump().await;
+                if !self.fatal {
+                    self.pump().await;
+                }
             }
         }
     }
@@ -863,6 +869,9 @@ impl Driver {
                     .await
                 {
                     return true;
+                }
+                if self.fatal {
+                    return false;
                 }
                 RotationOutcome::NoCandidate
             }
@@ -928,7 +937,7 @@ impl Driver {
             tracing::warn!(session = %self.session_id, %error, "cannot rebind AGY session during rotation");
             return false;
         }
-        if let Err(error) = self.respawn(Some(to.id.clone()), self.turbo, true).await {
+        if let Err(error) = self.respawn(Some(to.id.clone()), self.turbo, true, false).await {
             tracing::warn!(session = %self.session_id, %error, "cannot respawn AGY process on target account");
             let _ = self
                 .host
@@ -1053,6 +1062,7 @@ impl Driver {
                 if !self
                     .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, hold.switches, None)
                     .await
+                    && !self.fatal
                 {
                     self.hold = Some(hold);
                     self.set_holding(true);
@@ -1063,68 +1073,6 @@ impl Driver {
 
     fn set_holding(&self, holding: bool) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).holding = holding;
-    }
-
-    async fn respawn(&mut self, next_account: Option<String>, next_turbo: bool, new_native_session: bool) -> Result<(), InjectError> {
-        self.client.kill_all();
-        self.conn.close().await;
-        self.process.kill().await;
-
-        let launch_spec = AgyLaunchSpec::resolve(&self.host, next_account.as_deref(), next_turbo).await?;
-        let mut started = launch_agy(&launch_spec, &self.workdir, &self.host.paths).await?;
-        let (perms_tx, perms_rx) = mpsc::unbounded_channel();
-        started.client.attach_permissions(perms_tx);
-
-        let reopen_id = (!new_native_session).then_some(self.agent_session_id.as_str());
-        let opened = tokio::time::timeout(
-            Duration::from_secs(120),
-            started.conn.open(reopen_id, &self.workdir, Vec::new(), Vec::new(), Duration::from_secs(120)),
-        )
-        .await
-        .map_err(|_| InjectError::message("timed out reopening Antigravity session"))??;
-
-        if next_turbo {
-            let _ = started.conn.set_mode(&opened.id, TURBO_MODE).await;
-        }
-
-        let turbo_changed = next_turbo != self.turbo;
-        self.process = started.process;
-        self.stderr = started.stderr;
-        self.client = started.client;
-        self.conn = started.conn;
-        self.perms_rx = perms_rx;
-        self.agent_session_id = opened.id.clone();
-        self.account_id = next_account.clone();
-        self.turbo = next_turbo;
-        self.idle_guard.reset_for_respawn();
-
-        {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.options = opened.options;
-            guard.modes = opened.modes;
-            guard.available_models = opened.available_models;
-            guard.turbo = next_turbo;
-            guard.account_id = next_account.clone();
-        }
-
-        if new_native_session {
-            self.append_records(&[Record::SessionSwitch {
-                agent_session_id: &opened.id,
-                account_id: next_account.as_deref(),
-            }
-            .stamped()])
-            .await;
-        }
-        if turbo_changed {
-            self.append_records(&[Record::Turbo {
-                on: next_turbo,
-                flag: TURBO_FLAG,
-                mode: next_turbo.then_some(TURBO_MODE),
-            }
-            .stamped()])
-            .await;
-        }
-        Ok(())
     }
 
     async fn finish_failed(&mut self, _msg: &Message, error: &str) {
@@ -1172,7 +1120,7 @@ impl Driver {
         )
     }
 
-    async fn cancel_all_permissions(&mut self) {
+    pub(super) async fn cancel_all_permissions(&mut self) {
         let state = &self.state;
         self.pending_permissions.cancel_all_and_announce(
             &self.host,
@@ -1182,7 +1130,7 @@ impl Driver {
         );
     }
 
-    async fn append_records(&mut self, records: &[Value]) {
+    pub(super) async fn append_records(&mut self, records: &[Value]) {
         self.transcript.append(records).await;
     }
 
