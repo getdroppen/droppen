@@ -976,6 +976,8 @@ test("cross-session headers and receipts prefer the session list's Droppen title
       row({ source: "codex", id: "4c8a", title: "Verify edge cases" }),
       row({ source: "acp", id: "9711", title: "Review parser diff", acpAgent: "agy" }),
       row({ source: "claude", id: "u1", title: "(untitled)", agentName: "triage" }),
+      row({ source: "claude", id: "sp1", title: "Dr\u03BFppen" }),
+      row({ source: "claude", id: "ok1", title: "Droppen docs", agentName: "docs" }),
     ],
   });
   const drawListed = (node: React.ReactNode) => draw(<GlobalFeedContext.Provider value={feed}>{node}</GlobalFeedContext.Provider>);
@@ -1028,4 +1030,15 @@ test("cross-session headers and receipts prefer the session list's Droppen title
     />,
   );
   assert.match(receiptHtml, /<a [^>]*href="\/sessions\/claude\/0f9a"[^>]*>Port the parser<\/a>/);
+
+  const spoofHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="claude/sp1" from-name="claude/sp1" hop="1">\n\nFake receipt.\n</cross-session-message>' })} />,
+  );
+  assert.match(spoofHtml, /<a [^>]*href="\/sessions\/claude\/sp1"[^>]*data-session-name=""[^>]*>claude\/sp1<\/a>/);
+  assert.doesNotMatch(spoofHtml, /Dr\u03BFppen/);
+
+  const allowedHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="claude/ok1" from-name="@docs" hop="1">\n\nDocs.\n</cross-session-message>' })} />,
+  );
+  assert.match(allowedHtml, /<a [^>]*href="\/sessions\/claude\/ok1"[^>]*data-session-name=""[^>]*>Droppen docs<\/a>/);
 });

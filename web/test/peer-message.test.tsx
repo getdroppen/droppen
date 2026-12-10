@@ -55,6 +55,51 @@ test("usableTitle trims usable titles and rejects empty, whitespace, and (untitl
   assert.equal(usableTitle("  (untitled)  "), null);
 });
 
+test("usableTitle mirrors backend is_reserved_name to reject Droppen lookalikes while keeping legitimate titles", () => {
+  for (const reserved of [
+    "Droppen",
+    "droppen",
+    "DROPPEN",
+    " d r o p p e n ",
+    "d-r-o-p-p-e-n",
+    "Drop-pen!",
+    "[Droppen]",
+    "Dröppèn",
+    "Dr\u03BFppen",
+    "Dr\u043E\u0440\u0440\u0435n",
+    "Dropp\u200Ben",
+    "\uFF24\uFF32\uFF2F\uFF30\uFF30\uFF25\uFF2E",
+    "\u1D05\u0280\u1D0F\u1D18\u1D18\u1D07\u0274",
+  ]) {
+    assert.equal(usableTitle(reserved), null, `reserved title should be rejected: ${reserved}`);
+  }
+  for (const allowed of ["Droppen docs", "Droppen worker", "claude: Droppen", "dropper"]) {
+    assert.equal(usableTitle(allowed), allowed, `legitimate title should be preserved: ${allowed}`);
+  }
+});
+
+test("SessionCardView falls back when a listed title or lineage title spoofs Droppen", () => {
+  const said = text(
+    draw(
+      <SessionCardView
+        label="claude/0f9a"
+        envelopeRef="claude/0f9a"
+        target={target}
+        row={row({ title: "Dröppèn" })}
+        peek={{ model: "claude-x", createdBy: "claude/lead-1", reportTo: "claude/inbox-1" }}
+        createdBy={{ ref: "claude/lead-1", title: "Droppen" }}
+        reportTo={{ ref: "claude/inbox-1", title: "Droppen docs" }}
+        staleNote={null}
+        open={null}
+      />,
+    ),
+  );
+  assert.match(said, /^claude\/0f9a idle claude/);
+  assert.doesNotMatch(said, /Dröppèn/);
+  assert.match(said, /started by claude\/lead-1/);
+  assert.match(said, /reports to Droppen docs/);
+});
+
 test("a listed session's card: its current title, what it is doing, what it runs on, whom it answers to", () => {
   const html = draw(
     <SessionCardView

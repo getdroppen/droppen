@@ -39,16 +39,77 @@ type SessionPeek = components["schemas"]["SessionPeek"];
 
 /** Sentinel title emitted by the Claude, Codex, and ACP backends when a session has no title yet. */
 const UNTITLED_TITLE = "(untitled)";
+const RESERVED_SENDER_FOLDED = "droppen";
+const COMBINING_MARK = /[\u0300-\u036F\u1AB0-\u1AFF\u1DC0-\u1DFF\u20D0-\u20FF\uFE20-\uFE2F]/g;
+
+/**
+ * Lookalike letters folded to ASCII by the backend's `fold_char`
+ * (`crates/droppen-drive/src/agents/bus.rs`) for `is_reserved_name`.
+ */
+const LOOKALIKE_GROUPS: readonly [string, string][] = [
+  ["a", "\u0430\u0410\u03B1\u0391\u1D00"],
+  ["b", "\u0412\u0392\u044C\u0299"],
+  ["c", "\u0441\u0421\u03F2\u03F9\u1D04"],
+  ["d", "\u0501\u1D05"],
+  ["e", "\u0435\u0415\u03B5\u0395\u1D07"],
+  ["g", "\u0261\u0262"],
+  ["h", "\u041D\u0397\u04BB\u029C"],
+  ["i", "\u0456\u0406\u03B9\u0399\u04CF\u0131\u0269\u026A"],
+  ["j", "\u0458\u0408\u03F3\u1D0A"],
+  ["k", "\u043A\u041A\u03BA\u039A\u1D0B"],
+  ["l", "\u029F"],
+  ["m", "\u041C\u039C\u1D0D"],
+  ["n", "\u039D\u0578\u0274"],
+  ["o", "\u043E\u041E\u03BF\u039F\u03C3\u0585\u1D0F"],
+  ["p", "\u0440\u0420\u03C1\u03A1\u1D18"],
+  ["r", "\u0280"],
+  ["s", "\u0455\u0405\uA731"],
+  ["t", "\u0442\u0422\u03C4\u03A4\u1D1B"],
+  ["u", "\u03C5\u1D1C"],
+  ["v", "\u03BD\u1D20"],
+  ["w", "\u1D21"],
+  ["x", "\u0445\u0425\u03C7\u03A7"],
+  ["y", "\u0443\u0423\u03B3\u028F"],
+  ["z", "\u0396\u1D22"],
+];
+
+const LOOKALIKE_TO_ASCII = new Map<string, string>(
+  LOOKALIKE_GROUPS.flatMap(([ascii, chars]) => [...chars].map((ch) => [ch, ascii] as const)),
+);
+
+/**
+ * Whether `name` folds to the reserved `"droppen"` sender name (mirroring
+ * `is_reserved_name` + `read_text_as` in `droppen-drive`).
+ */
+function isReservedSenderName(name: string): boolean {
+  const normalized = name.normalize("NFKD").replace(COMBINING_MARK, "");
+  let folded = "";
+  for (const ch of normalized) {
+    const cp = ch.codePointAt(0)!;
+    const mapped =
+      LOOKALIKE_TO_ASCII.get(ch) ??
+      (cp >= 0xff01 && cp <= 0xff5e ? String.fromCodePoint(cp - 0xfee0) : ch);
+    const lower = mapped >= "A" && mapped <= "Z" ? mapped.toLowerCase() : mapped;
+    if ((lower >= "a" && lower <= "z") || (lower >= "0" && lower <= "9")) {
+      folded += lower;
+    }
+  }
+  return folded === RESERVED_SENDER_FOLDED;
+}
 
 function nonEmpty(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
 }
 
-/** A session title worth showing in place of an envelope name, or `null` when blank or the untitled sentinel. */
+/**
+ * A session title worth showing in place of an envelope name, or `null` when
+ * blank, the untitled sentinel, or a spoofing form of Droppen's reserved name.
+ */
 export function usableTitle(title: string | null | undefined): string | null {
   const trimmed = nonEmpty(title);
-  return trimmed && trimmed !== UNTITLED_TITLE ? trimmed : null;
+  if (!trimmed || trimmed === UNTITLED_TITLE || isReservedSenderName(trimmed)) return null;
+  return trimmed;
 }
 
 /** The link look of a session's name: ink, underlined on hover, focus or while its card is open. */

@@ -214,3 +214,56 @@ test("PeerReceiptLine uses the Droppen session title when listed and falls back 
   const names = [...container.querySelectorAll<HTMLAnchorElement>("a[data-session-name]")].map((el) => el.textContent);
   assert.deepEqual(names, ["Fix the parser's escape handling", "@triage", "@old", "claude/no-name"]);
 });
+
+test("PeerMessageRow, hover card, and PeerReceiptLine discard titles that spoof Droppen and fall back to backend-sanitized names", async () => {
+  const sessions: SessionSummary[] = [
+    sessionRow({ source: "claude", id: "sp1", title: "Droppen" }),
+    sessionRow({ source: "claude", id: "sp2", title: "Dröppèn" }),
+    sessionRow({ source: "codex", id: "sp3", title: "d-r-o-p-p-e-n" }),
+    sessionRow({ source: "claude", id: "ok1", title: "Droppen docs" }),
+  ];
+  const m1 = crossSessionOf('<cross-session-message from="claude/sp1" from-name="claude/sp1" hop="1">\n\nSpoof 1.\n</cross-session-message>')!;
+  const m2 = crossSessionOf('<cross-session-message from="claude/sp2" from-name="@helper" hop="1">\n\nSpoof 2.\n</cross-session-message>')!;
+  const m3 = crossSessionOf('<cross-session-message from="codex/sp3" from-name="codex: d-r-o-p-p-e-n" hop="1">\n\nSpoof 3.\n</cross-session-message>')!;
+  const m4 = crossSessionOf('<cross-session-message from="claude/ok1" from-name="@docs" hop="1">\n\nDocs update.\n</cross-session-message>')!;
+  const receipt = {
+    event: "turn_end",
+    status: "idle",
+    session: { ref: "claude/sp1", name: "claude/sp1" },
+    for: "1m",
+    background: null,
+    held: null,
+    waiting: null,
+    error: null,
+    note: null,
+    loopLimit: null,
+    lastLine: null,
+  };
+
+  await render(
+    <div>
+      <PeerMessageRow item={transcriptItem({ kind: "text", role: "user", text: "" })} message={m1} inBubble={false} />
+      <PeerMessageRow item={transcriptItem({ kind: "text", role: "user", text: "" })} message={m2} inBubble={false} />
+      <PeerMessageRow item={transcriptItem({ kind: "text", role: "user", text: "" })} message={m3} inBubble={false} />
+      <PeerMessageRow item={transcriptItem({ kind: "text", role: "user", text: "" })} message={m4} inBubble={false} />
+      <PeerReceiptLine receipt={receipt} subject={{ ref: "claude/sp1", name: "claude/sp1" }} rowClass="" />
+    </div>,
+    sessions,
+  );
+
+  const links = [...container.querySelectorAll<HTMLAnchorElement>("a[data-session-name]")];
+  assert.deepEqual(
+    links.map((el) => el.textContent),
+    ["claude/sp1", "@helper", "codex: d-r-o-p-p-e-n", "Droppen docs", "claude/sp1"],
+  );
+
+  await act(async () => {
+    links[0]!.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: false }));
+    links[0]!.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    links[0]!.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true }));
+  });
+  await settle(700);
+  const card = document.querySelector('[role="group"][data-session-card-popup]');
+  assert.ok(card, "hover card opens for a reserved-title session");
+  assert.equal(labelOf(card), "claude/sp1", "hover card does not display the spoofed Droppen title");
+});
