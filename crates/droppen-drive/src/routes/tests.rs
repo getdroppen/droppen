@@ -790,7 +790,7 @@ async fn an_unanchored_history_page_invalidates_cache_on_truncation_or_rewrite()
     assert_eq!(after_truncate.items[0].text, "short 0");
     assert_eq!(after_truncate.total_items, 200);
 
-    // 2. Rewritten longer with modified header -> `growth()` passes, prefix check must catch it.
+    // 2. Rewritten longer with modified header -> exact signature changes, so loader must re-parse.
     let (held_sig, _) = parse_now(&state.drive, &file).await;
     std::fs::write(&file, (0..320).map(|i| format!("rewritten {i}\n")).collect::<String>()).expect("rewrite longer");
     let after_longer = history_from(&state, id, 100, None, None, Some(0)).await.expect("rewritten longer");
@@ -799,7 +799,7 @@ async fn an_unanchored_history_page_invalidates_cache_on_truncation_or_rewrite()
     assert_eq!(after_longer.items[0].text, "rewritten 0");
     assert_eq!(after_longer.total_items, 320);
 
-    // 3. Rewritten in place with identical byte length and newer mtime -> prefix check must catch it.
+    // 3. Rewritten in place with identical byte length and newer mtime -> exact signature changes, so loader must re-parse.
     let (held_sig, _) = parse_now(&state.drive, &file).await;
     let body = std::fs::read_to_string(&file).expect("read");
     let mutated = body.replacen("rewritten 0\n", "REWRITTEN 0\n", 1);

@@ -34,6 +34,10 @@ struct FileStamp {
     modified: SystemTime,
     #[cfg(unix)]
     ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
 }
 
 impl FileStamp {
@@ -41,15 +45,19 @@ impl FileStamp {
     fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
         let modified = metadata.modified().ok()?;
         #[cfg(unix)]
-        let ino = {
+        let (ino, ctime, ctime_nsec) = {
             use std::os::unix::fs::MetadataExt;
-            metadata.ino()
+            (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
         };
         Some(Self {
             len: metadata.len(),
             modified,
             #[cfg(unix)]
             ino,
+            #[cfg(unix)]
+            ctime,
+            #[cfg(unix)]
+            ctime_nsec,
         })
     }
 
@@ -345,6 +353,10 @@ mod tests {
             modified: SystemTime::UNIX_EPOCH + Duration::from_secs(secs),
             #[cfg(unix)]
             ino: secs + 1,
+            #[cfg(unix)]
+            ctime: secs as i64,
+            #[cfg(unix)]
+            ctime_nsec: 0,
         }
     }
 
@@ -438,5 +450,44 @@ mod tests {
         assert_eq!(settled_first.tool_use_id.as_deref(), Some("t2"));
         assert_eq!(settled_second.tool_use_id.as_deref(), Some("t2"));
         assert_eq!(meta_reads(&path), 5, "settled file cached after first read");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn settled_same_length_rewrite_with_restored_mtime_invalidates_via_ctime() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("agent-ctime.meta.json");
+        let first_body = r#"{"toolUseId":"t1","description":"v1"}"#;
+        let second_body = r#"{"toolUseId":"t2","description":"v2"}"#;
+        assert_eq!(first_body.len(), second_body.len());
+
+        std::fs::write(&path, first_body).expect("write v1");
+        settle_mtime(&path, 10);
+        let orig_mtime = std::fs::metadata(&path).expect("stat").modified().expect("mtime");
+
+        let first = read_meta(&path, "ctime".to_string()).await.expect("v1");
+        let cached = read_meta(&path, "ctime".to_string()).await.expect("v1 cached");
+        assert_eq!(first.tool_use_id.as_deref(), Some("t1"));
+        assert_eq!(cached.tool_use_id.as_deref(), Some("t1"));
+        assert_eq!(meta_reads(&path), 1, "settled file cached on second read");
+
+        // Advance past coarse filesystem clock ticks so the kernel updates ctime.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // In-place overwrite keeping inode, length, and restored mtime identical.
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).expect("open inplace");
+        file.write_all(second_body.as_bytes()).expect("write v2");
+        file.set_modified(orig_mtime).expect("restore mtime");
+        drop(file);
+
+        let after = read_meta(&path, "ctime".to_string()).await.expect("v2");
+        assert_eq!(
+            after.tool_use_id.as_deref(),
+            Some("t2"),
+            "same-length rewrite with restored mtime must invalidate via ctime"
+        );
+        assert_eq!(meta_reads(&path), 2, "ctime change forced a re-read");
     }
 }
