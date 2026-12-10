@@ -91,7 +91,11 @@ fn the_sources_keep_their_precedence() {
     assert_eq!(config.plugins.disabled().into_iter().collect::<Vec<_>>(), ["from-profile"]);
     assert_eq!(config.server.host, "10.0.0.3", "HOST wins over both files when APP_SERVER__HOST is unset");
     assert_eq!(config.server.port, 9002, "APP_SERVER__PORT is the top layer");
-    assert_eq!(config.auth.session_ttl_days(), DEFAULT_SESSION_TTL_DAYS, "the typed defaults sit underneath");
+    assert_eq!(
+        config.auth.session_ttl_days(),
+        DEFAULT_SESSION_TTL_DAYS,
+        "the typed defaults sit underneath"
+    );
 }
 
 /// With no configuration file at all, an environment value still reaches a

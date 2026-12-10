@@ -1,6 +1,6 @@
 use super::*;
-use droppen_http::config::PluginSettings;
 use crate::testing::{host, installed_host, package_bytes};
+use droppen_http::config::PluginSettings;
 use serde_json::json;
 
 /// The frames a host publishes, in order: what a feed client would hear.
@@ -36,7 +36,10 @@ fn installing_switches_a_plugin_on_and_announces_it() {
     assert_eq!(status.aliases, ["/tasks"]);
     assert_eq!(status.permissions, [droppen_plugin_sdk::Permission::Storage]);
     let decision = plugins.decision("tasks").unwrap();
-    assert_eq!((decision.enabled, decision.by.as_deref(), decision.reason), (true, Some("ada"), DecisionReason::Install));
+    assert_eq!(
+        (decision.enabled, decision.by.as_deref(), decision.reason),
+        (true, Some("ada"), DecisionReason::Install)
+    );
 
     let frame: serde_json::Value = serde_json::from_str(&feed.next()).unwrap();
     assert_eq!(frame["type"], "plugins");
@@ -61,7 +64,12 @@ fn the_capability_key_is_made_once_and_is_stable_for_the_instance() {
     assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
 
     // Another process — the CLI, or a restarted server — reads the same row.
-    let other = Plugins::new(plugins.instance_dir(), plugins.instance_dir().join("state.db"), &PluginSettings::default(), None);
+    let other = Plugins::new(
+        plugins.instance_dir(),
+        plugins.instance_dir().join("state.db"),
+        &PluginSettings::default(),
+        None,
+    );
     assert_eq!(status_key(&other), first, "the key survives the process");
 }
 
@@ -108,10 +116,20 @@ fn the_droppen_app_switch_is_off_until_set_and_every_change_is_announced() {
     let status = plugins.set_cloud("tasks", true, Some("ada"), DecisionReason::Settings).unwrap();
     assert!(status.cloud && status.enabled && status.entry.is_some());
     let decision = plugins.cloud_decision("tasks").unwrap();
-    assert_eq!((decision.shown, decision.by.as_deref(), decision.reason), (true, Some("ada"), DecisionReason::Settings));
-    assert_eq!(plugins.decision("tasks").unwrap().reason, DecisionReason::Install, "the on/off decision is its own row");
+    assert_eq!(
+        (decision.shown, decision.by.as_deref(), decision.reason),
+        (true, Some("ada"), DecisionReason::Settings)
+    );
+    assert_eq!(
+        plugins.decision("tasks").unwrap().reason,
+        DecisionReason::Install,
+        "the on/off decision is its own row"
+    );
     let raw = feed.next();
-    assert_eq!(&*raw, format!(r#"{{"type":"plugins","plugins":{}}}"#, serde_json::to_string(&plugins.status()).unwrap()));
+    assert_eq!(
+        &*raw,
+        format!(r#"{{"type":"plugins","plugins":{}}}"#, serde_json::to_string(&plugins.status()).unwrap())
+    );
     let frame: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(frame["plugins"][0]["cloud"], json!(true));
 
@@ -195,7 +213,10 @@ fn a_disabled_plugin_never_makes_a_store_and_a_switch_is_seen_at_once() {
     assert!(status.enabled);
     let raw = feed.next();
     // The frame's bytes: its type first, then the list as the route writes it.
-    assert_eq!(&*raw, format!(r#"{{"type":"plugins","plugins":{}}}"#, serde_json::to_string(&switched.status()).unwrap()));
+    assert_eq!(
+        &*raw,
+        format!(r#"{{"type":"plugins","plugins":{}}}"#, serde_json::to_string(&switched.status()).unwrap())
+    );
     let frame: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(frame["type"], "plugins");
     assert_eq!(frame["plugins"][0]["enabled"], json!(true));
@@ -243,7 +264,11 @@ fn a_forced_plugin_cannot_be_switched_and_disable_wins() {
         Err(PluginError::Forced(_))
     ));
     let status = plugins.status();
-    assert_eq!(status.iter().map(|status| status.id.as_str()).collect::<Vec<_>>(), ["clock", "notes"], "by id");
+    assert_eq!(
+        status.iter().map(|status| status.id.as_str()).collect::<Vec<_>>(),
+        ["clock", "notes"],
+        "by id"
+    );
     assert!(!status[0].enabled && status[0].forced);
     assert!(status[0].entry.is_none());
     assert!(status[1].enabled && status[1].forced);
@@ -310,17 +335,30 @@ fn the_asset_route_answers_only_for_this_key_build_switch_and_package() {
         plugins.asset(&key, "tasks", &build, "dist/page-abc.js").unwrap().content_type,
         "text/javascript"
     );
-    assert_eq!(plugins.asset(&key, "tasks", &build, "package.json").unwrap().content_type, "application/json");
+    assert_eq!(
+        plugins.asset(&key, "tasks", &build, "package.json").unwrap().content_type,
+        "application/json"
+    );
 
     let wrong = "0".repeat(32);
     assert!(plugins.asset(&wrong, "tasks", &build, &path).is_none(), "wrong key");
     assert!(plugins.asset(&key, "notes", &build, &path).is_none(), "unknown id");
     assert!(plugins.asset(&key, "tasks", "0.1.0-000000000000", &path).is_none(), "old build");
-    for bad in ["../package.json", "dist/../package.json", "/etc/passwd", "", "dist//index.js", "dist\\index.js"] {
+    for bad in [
+        "../package.json",
+        "dist/../package.json",
+        "/etc/passwd",
+        "",
+        "dist//index.js",
+        "dist\\index.js",
+    ] {
         assert!(plugins.asset(&key, "tasks", &build, bad).is_none(), "{bad:?}");
     }
     assert!(plugins.asset(&key, "tasks", &build, "dist").is_none(), "a directory");
-    assert!(plugins.asset(&key, "tasks", &build, "dist/missing.js").is_none(), "a file that is not there");
+    assert!(
+        plugins.asset(&key, "tasks", &build, "dist/missing.js").is_none(),
+        "a file that is not there"
+    );
     for record in [".droppen-install.json", ".DROPPEN-INSTALL.JSON", "dist/.droppen-install.json"] {
         assert!(plugins.asset(&key, "tasks", &build, record).is_none(), "the install record: {record}");
     }
@@ -429,26 +467,36 @@ fn the_switch_is_config_then_decision_then_off() {
         reason: DecisionReason::Settings,
     };
     let build = "0.1.0-0123456789ab";
-    assert!(!manifest.effective( false, false, None, build).enabled, "off until something says otherwise");
-    assert!(manifest.effective( false, false, Some(&decided(true)), build).enabled);
-    assert!(!manifest.effective( false, false, Some(&decided(false)), build).enabled);
-    let pinned = manifest.effective( true, false, Some(&decided(false)), build);
+    assert!(
+        !manifest.effective(false, false, None, build).enabled,
+        "off until something says otherwise"
+    );
+    assert!(manifest.effective(false, false, Some(&decided(true)), build).enabled);
+    assert!(!manifest.effective(false, false, Some(&decided(false)), build).enabled);
+    let pinned = manifest.effective(true, false, Some(&decided(false)), build);
     assert!(pinned.enabled && pinned.forced, "the configuration beats the instance");
     assert!(pinned.entry.is_none(), "a switch cannot make the URL itself");
-    let both = manifest.effective( true, true, Some(&decided(true)), build);
+    let both = manifest.effective(true, true, Some(&decided(true)), build);
     assert!(!both.enabled && both.forced, "disable beats enable");
     assert!(both.reason.is_some());
-    assert_eq!(manifest.effective( false, false, Some(&decided(true)), build).reason, None, "nothing to explain");
+    assert_eq!(
+        manifest.effective(false, false, Some(&decided(true)), build).reason,
+        None,
+        "nothing to explain"
+    );
 
     let mut future = manifest.clone();
     future.engines.droppen = "^0.2.0".parse().unwrap();
-    let status = future.effective( true, false, None, build);
+    let status = future.effective(true, false, None, build);
     assert!(!status.enabled && !status.compatible, "never on when the host cannot run it");
     assert!(status.switched_on, "but still wanted, so the page can say it needs an update");
     assert!(status.reason.unwrap().contains("^0.2.0"));
-    assert!(future.effective( false, false, Some(&decided(true)), build).switched_on);
-    assert!(!future.effective( false, false, Some(&decided(false)), build).switched_on, "switched off: nothing to say");
-    assert!(!future.effective( true, true, None, build).switched_on, "pinned off");
+    assert!(future.effective(false, false, Some(&decided(true)), build).switched_on);
+    assert!(
+        !future.effective(false, false, Some(&decided(false)), build).switched_on,
+        "switched off: nothing to say"
+    );
+    assert!(!future.effective(true, true, None, build).switched_on, "pinned off");
 }
 
 #[test]
@@ -475,9 +523,9 @@ fn a_store_moved_away_is_reopened_fresh_and_a_reset_one_is_noticed() {
 
 #[test]
 fn entry_urls_encode_what_a_path_segment_may_not_carry() {
-    assert_eq!(entry_url("k", "tasks", "1.0.0-abcdef012345", "dist/index.js"), "/plugins/k/tasks/1.0.0-abcdef012345/dist/index.js");
     assert_eq!(
-        entry_url("k", "tasks", "b", "dist/a b#c.js"),
-        "/plugins/k/tasks/b/dist/a%20b%23c.js"
+        entry_url("k", "tasks", "1.0.0-abcdef012345", "dist/index.js"),
+        "/plugins/k/tasks/1.0.0-abcdef012345/dist/index.js"
     );
+    assert_eq!(entry_url("k", "tasks", "b", "dist/a b#c.js"), "/plugins/k/tasks/b/dist/a%20b%23c.js");
 }

@@ -79,7 +79,10 @@ fn upload_containment_excludes_the_directory_itself() {
     let roots = FileRoots::of(&paths);
     let uploads = paths.uploads_dir();
     assert!(roots.assert_under_uploads(&uploads.join("abc/x.png")).is_ok());
-    assert!(roots.assert_under_uploads(&uploads).is_err(), "the uploads directory is not itself an attachment");
+    assert!(
+        roots.assert_under_uploads(&uploads).is_err(),
+        "the uploads directory is not itself an attachment"
+    );
     assert!(roots.assert_under_uploads(Path::new("/etc/passwd")).is_err());
     assert!(roots.assert_under_uploads(&uploads.join("../../../etc/passwd")).is_err());
 }
@@ -118,15 +121,24 @@ async fn sweep_uploads_reclaims_only_stale_unsent_uploads_and_keeps_sent_ones() 
     let roots = FileRoots::of(&paths);
 
     let unsent_old = roots
-        .save_attachment(&UploadedFile { name: "abandoned.txt".into(), bytes: b"old".to_vec() })
+        .save_attachment(&UploadedFile {
+            name: "abandoned.txt".into(),
+            bytes: b"old".to_vec(),
+        })
         .await
         .expect("save abandoned");
     let sent_old = roots
-        .save_attachment(&UploadedFile { name: "sent.png".into(), bytes: b"png".to_vec() })
+        .save_attachment(&UploadedFile {
+            name: "sent.png".into(),
+            bytes: b"png".to_vec(),
+        })
         .await
         .expect("save sent");
     let unsent_fresh = roots
-        .save_attachment(&UploadedFile { name: "fresh.txt".into(), bytes: b"new".to_vec() })
+        .save_attachment(&UploadedFile {
+            name: "fresh.txt".into(),
+            bytes: b"new".to_vec(),
+        })
         .await
         .expect("save fresh");
 
@@ -171,7 +183,10 @@ fn age_link_past_ttl(link: &Path) {
 /// A stale unsent upload, which a sweep that ran has removed.
 async fn abandoned_upload(roots: &FileRoots) -> PathBuf {
     let upload = roots
-        .save_attachment(&UploadedFile { name: "abandoned.txt".into(), bytes: b"old".to_vec() })
+        .save_attachment(&UploadedFile {
+            name: "abandoned.txt".into(),
+            bytes: b"old".to_vec(),
+        })
         .await
         .expect("save abandoned");
     let dir = Path::new(&upload.path).parent().expect("uuid dir").to_path_buf();
@@ -200,7 +215,11 @@ async fn sweep_uploads_keeps_directories_it_did_not_create() {
 
     assert!(!abandoned.exists(), "stale unsent upload should be swept");
     for dir in own {
-        assert!(dir.join("draft.md").exists(), "{} was not made by an upload and must survive", dir.display());
+        assert!(
+            dir.join("draft.md").exists(),
+            "{} was not made by an upload and must survive",
+            dir.display()
+        );
     }
 }
 
@@ -223,7 +242,11 @@ async fn sweep_uploads_takes_only_the_uuid_spelling_uploads_get() {
 
     assert!(!abandoned.exists(), "stale unsent upload should be swept");
     for dir in own {
-        assert!(dir.join("draft.md").exists(), "{} is not an upload's spelling and must survive", dir.display());
+        assert!(
+            dir.join("draft.md").exists(),
+            "{} is not an upload's spelling and must survive",
+            dir.display()
+        );
     }
 }
 
@@ -258,7 +281,10 @@ async fn sweep_uploads_counts_a_marker_that_is_a_symlink() {
     let roots = FileRoots::of(&paths);
     let abandoned = abandoned_upload(&roots).await;
     let marked = roots
-        .save_attachment(&UploadedFile { name: "sent.png".into(), bytes: b"png".to_vec() })
+        .save_attachment(&UploadedFile {
+            name: "sent.png".into(),
+            bytes: b"png".to_vec(),
+        })
         .await
         .expect("save marked");
     let dir = Path::new(&marked.path).parent().expect("uuid dir");
@@ -268,7 +294,10 @@ async fn sweep_uploads_counts_a_marker_that_is_a_symlink() {
     roots.sweep_uploads().await;
 
     assert!(!abandoned.exists(), "stale unsent upload should be swept");
-    assert!(Path::new(&marked.path).exists(), "a marker is never followed: one that dangles still marks");
+    assert!(
+        Path::new(&marked.path).exists(),
+        "a marker is never followed: one that dangles still marks"
+    );
 }
 
 #[tokio::test]
@@ -286,7 +315,9 @@ async fn sweep_uploads_keeps_an_upload_whose_marker_it_cannot_look_up() {
     std::fs::create_dir_all(&dir).expect("upload dir");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     age_past_ttl(&dir);
-    let lookup = std::fs::symlink_metadata(dir.join(SENT_UPLOAD_MARKER)).map(|_| ()).map_err(|error| error.kind());
+    let lookup = std::fs::symlink_metadata(dir.join(SENT_UPLOAD_MARKER))
+        .map(|_| ())
+        .map_err(|error| error.kind());
     assert_eq!(lookup, Err(std::io::ErrorKind::PermissionDenied), "the marker lookup must be refused");
 
     roots.sweep_uploads().await;
@@ -342,11 +373,7 @@ async fn devices_through_droppen_are_fenced_out_of_the_servers_own_directories()
     );
     assert!(private(roots.list_dir(cloud, Some(&h("cfg"))).await.map(drop)));
     assert!(
-        private(
-            roots.read_file_safe(cloud, &h("x/../.config/remote-hand/settings.json"))
-                .await
-                .map(drop)
-        ),
+        private(roots.read_file_safe(cloud, &h("x/../.config/remote-hand/settings.json")).await.map(drop)),
         "through .."
     );
     let config_case = h(".CONFIG/Remote-Hand/settings.json");
@@ -416,7 +443,9 @@ async fn the_file_routes_fence_bridged_devices_by_their_identity() {
     let home = tempfile::tempdir().expect("tempdir");
     // The sub-state a server under `home` hands these routes: its paths, of
     // its instance (the unit tests' `unittest`).
-    let state = FilesState { paths: Arc::new(Paths::for_instance(home.path().to_path_buf(), "unittest")) };
+    let state = FilesState {
+        paths: Arc::new(Paths::for_instance(home.path().to_path_buf(), "unittest")),
+    };
     let key = state.paths.data_dir().join("instances/default/agent/machine-key.json");
     std::fs::create_dir_all(key.parent().unwrap()).unwrap();
     std::fs::write(&key, b"{}").unwrap();
@@ -542,9 +571,7 @@ async fn devices_through_droppen_read_what_the_transcript_links_to_in_the_claude
     assert!(roots.list_dir(cloud, Some(&at("plans"))).await.is_ok());
     assert!(roots.stat_for_download(cloud, &at("image-cache/s-1/1.png")).await.is_ok());
     assert!(roots.list_dir(cloud, Some(&at("image-cache/s-1"))).await.is_ok());
-    assert!(roots.read_file_safe(cloud, &at("projects/-w/s-1/tool-results/toolu_1.txt"))
-        .await
-        .is_ok());
+    assert!(roots.read_file_safe(cloud, &at("projects/-w/s-1/tool-results/toolu_1.txt")).await.is_ok());
     assert!(roots.list_dir(cloud, Some(&at("projects/-w/s-1/tool-results"))).await.is_ok());
     assert!(roots.stat_for_download(cloud, &at("projects/-w/memory/MEMORY.md")).await.is_ok());
     assert!(roots.list_dir(cloud, Some(&at("projects/-w/memory"))).await.is_ok());

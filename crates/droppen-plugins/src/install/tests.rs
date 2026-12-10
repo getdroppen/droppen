@@ -25,7 +25,11 @@ fn refusal(bytes: &[u8]) -> String {
 #[test]
 fn a_minimal_package_installs_with_its_build_and_entry() {
     let (_dir, instance) = temp();
-    let installed = install(&instance, &tarball(&package("tasks", "0.1.0"), &[("dist/index.js", b"export default {};\n")])).unwrap();
+    let installed = install(
+        &instance,
+        &tarball(&package("tasks", "0.1.0"), &[("dist/index.js", b"export default {};\n")]),
+    )
+    .unwrap();
     assert_eq!(installed.manifest.id.as_str(), "tasks");
     assert_eq!(installed.entry, "dist/index.js");
     assert!(installed.build.starts_with("0.1.0-") && installed.build.len() == "0.1.0-".len() + 12);
@@ -192,7 +196,11 @@ fn installs_of_one_id_from_two_threads_leave_one_whole_package() {
         assert!(first.is_ok(), "{first:?}");
         assert!(second.is_ok(), "{second:?}");
         let read = read_package(&package_dir(&instance, "tasks")).expect("one whole package");
-        assert!(matches!(read.manifest.version.to_string().as_str(), "0.1.0" | "0.2.0"), "{}", read.manifest.version);
+        assert!(
+            matches!(read.manifest.version.to_string().as_str(), "0.1.0" | "0.2.0"),
+            "{}",
+            read.manifest.version
+        );
     }
     assert!(leftover_work_dirs(&instance).is_empty());
 }
@@ -258,48 +266,62 @@ fn every_refusal_says_why_and_leaves_nothing_behind() {
             crate::testing::raw_tarball(&[Entry::hardlink("package/dist/index.js", "package/package.json")]),
             "not a regular file or a directory",
         ),
-        (
-            crate::testing::raw_tarball(&[Entry::file("/etc/passwd", b"x")]),
-            "is an absolute path",
-        ),
+        (crate::testing::raw_tarball(&[Entry::file("/etc/passwd", b"x")]), "is an absolute path"),
         (
             crate::testing::raw_tarball(&[Entry::file("package/../escape.js", b"x")]),
             "steps out of the package",
         ),
-        (crate::testing::raw_tarball(&[Entry::file("package/dist/index.js", b"x")]), "no package/package.json"),
+        (
+            crate::testing::raw_tarball(&[Entry::file("package/dist/index.js", b"x")]),
+            "no package/package.json",
+        ),
         (tarball(&serde_json::json!({"version": "0.1.0"}), &[js]), "no \"droppen\" manifest"),
         (
-            tarball(&with_manifest(serde_json::json!({"id": "Tasks", "engines": {"droppen": "^0.1.0"}})), &[js]),
+            tarball(
+                &with_manifest(serde_json::json!({"id": "Tasks", "engines": {"droppen": "^0.1.0"}})),
+                &[js],
+            ),
             "is not a plugin id",
         ),
         (
-            tarball(&with_version(serde_json::json!({"id": "tasks", "engines": {"droppen": "^0.1.0"}}), "1.0"), &[js]),
+            tarball(
+                &with_version(serde_json::json!({"id": "tasks", "engines": {"droppen": "^0.1.0"}}), "1.0"),
+                &[js],
+            ),
             "the droppen manifest is not one",
         ),
         (
-            tarball(&with_manifest(serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^0.1.0"}, "permissions": ["files:write"]})), &[js]),
+            tarball(
+                &with_manifest(
+                    serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^0.1.0"}, "permissions": ["files:write"]}),
+                ),
+                &[js],
+            ),
             "unknown variant",
         ),
         (
-            tarball(&with_manifest(serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^0.1.0"}, "aliases": ["tasks"]})), &[js]),
+            tarball(
+                &with_manifest(serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^0.1.0"}, "aliases": ["tasks"]})),
+                &[js],
+            ),
             "one lower-case path segment",
         ),
         (
-            tarball(&with_manifest(serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^0.1.0"}, "aliases": ["/settings"]})), &[js]),
+            tarball(
+                &with_manifest(serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^0.1.0"}, "aliases": ["/settings"]})),
+                &[js],
+            ),
             "would shadow the shell's own settings",
         ),
         (
-            tarball(&with_manifest(serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^9.0.0"}})), &[js]),
+            tarball(
+                &with_manifest(serde_json::json!({"id": "tasks", "version": "0.1.0", "engines": {"droppen": "^9.0.0"}})),
+                &[js],
+            ),
             "needs Droppen plugin SDK ^9.0.0",
         ),
-        (
-            tarball(&entry_package("../outside.js"), &[js]),
-            "steps out of the package",
-        ),
-        (
-            tarball(&entry_package("/etc/passwd.js"), &[js]),
-            "absolute",
-        ),
+        (tarball(&entry_package("../outside.js"), &[js]), "steps out of the package"),
+        (tarball(&entry_package("/etc/passwd.js"), &[js]), "absolute"),
         (tarball(&entry_package("dist/index.ts"), &[js]), "not a .js or .mjs file"),
         (tarball(&entry_package("dist/missing.js"), &[js]), "does not exist"),
         (
@@ -340,7 +362,12 @@ fn more_than_two_thousand_files_is_refused() {
 
 fn read_dir_names(dir: &Path) -> Vec<String> {
     fs::read_dir(dir)
-        .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
         .unwrap_or_default()
 }
 

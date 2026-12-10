@@ -155,7 +155,7 @@ async fn a_gap_jumps_the_cursor_and_records_it_at_once() {
 
     entry.advance(10);
     let frame = Frame::json(proto::GAP, &proto::Gap { from: 10, to: 4106 });
-    assert!(matches!(entry.ingest( frame, &mut carry, None), Ingested::Repaint));
+    assert!(matches!(entry.ingest(frame, &mut carry, None), Ingested::Repaint));
 
     assert_eq!(entry.cursor.load(Ordering::SeqCst), 4106);
     assert_eq!(
@@ -181,11 +181,11 @@ async fn a_snapshot_repaints_without_consuming_output() {
     let mut carry = Vec::new();
 
     let frame = Frame::raw(proto::OUTPUT, b"hello".to_vec());
-    assert!(matches!(entry.ingest( frame, &mut carry, None), Ingested::Data));
+    assert!(matches!(entry.ingest(frame, &mut carry, None), Ingested::Data));
     assert_eq!(entry.cursor.load(Ordering::SeqCst), 5);
 
     let frame = Frame::raw(proto::SNAPSHOT, b"\x1b[H\x1b[Jhello".to_vec());
-    assert!(matches!(entry.ingest( frame, &mut carry, None), Ingested::Repaint));
+    assert!(matches!(entry.ingest(frame, &mut carry, None), Ingested::Repaint));
     assert_eq!(entry.cursor.load(Ordering::SeqCst), 5, "a repaint is not output");
 }
 
@@ -324,13 +324,18 @@ async fn a_burst_does_not_cut_off_a_client_that_keeps_up() {
     let (entry, outbound) = bare_entry(dir.path());
     let mut attachment = entry.attach();
     const BURST: usize = 6 * 1024 * 1024;
-    let frames = (0..BURST / (256 * 1024)).map(|_| Frame::raw(proto::OUTPUT, vec![b'y'; 256 * 1024])).collect();
+    let frames = (0..BURST / (256 * 1024))
+        .map(|_| Frame::raw(proto::OUTPUT, vec![b'y'; 256 * 1024]))
+        .collect();
     let (link, _queued) = client::Link::preloaded(frames).expect("a preloaded link");
     tokio::spawn(run_link(Weak::new(), "unit".into(), entry.clone(), link, outbound, None, Vec::new()));
 
     let mut seen = 0;
     while seen < BURST {
-        match tokio::time::timeout(Duration::from_secs(5), attachment.next_chunk()).await.expect("the burst arrives") {
+        match tokio::time::timeout(Duration::from_secs(5), attachment.next_chunk())
+            .await
+            .expect("the burst arrives")
+        {
             Some(Chunk::Data(data)) => seen += data.len(),
             Some(Chunk::TooSlow) => panic!("a client taking every chunk as it came was cut off after {seen} bytes"),
             None => panic!("the stream ended after {seen} bytes"),

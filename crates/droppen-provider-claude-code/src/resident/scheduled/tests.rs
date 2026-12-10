@@ -43,7 +43,10 @@ fn cron_create_blocks_until_cron_delete_or_seven_day_cap() {
     );
     assert!(sched.has_active(now));
     assert_eq!(sched.cron_count(now), 1);
-    assert!(sched.next_expiry(now).is_some(), "recurring crons have a bounded 7-day + jitter auto-expiry");
+    assert!(
+        sched.next_expiry(now).is_some(),
+        "recurring crons have a bounded 7-day + jitter auto-expiry"
+    );
     assert!(
         sched.has_active(now + Duration::from_secs(7 * 24 * 60 * 60 + 25 * 60)),
         "L-a: recurring cron must remain active past 7d + 25m to cover its final firing and jitter"
@@ -274,7 +277,10 @@ fn n2_and_ld_one_shot_cron_beyond_7d_named_fields_dow_range_7_and_unparseable_fa
         base_wall,
     );
     assert!(sched.has_active(now + Duration::from_secs(25 * 3600)), "N2: must NOT expire at 24h");
-    assert!(sched.has_active(now + Duration::from_secs(8 * 24 * 3600)), "N2: must stay active past 7d until day 8 14:30");
+    assert!(
+        sched.has_active(now + Duration::from_secs(8 * 24 * 3600)),
+        "N2: must stay active past 7d until day 8 14:30"
+    );
     assert!(
         !sched.has_active(now + Duration::from_secs(8 * 24 * 3600 + 5 * 3600)),
         "N2: must expire after the real day-8 firing time + slack"
@@ -333,10 +339,7 @@ fn n2_and_ld_one_shot_cron_beyond_7d_named_fields_dow_range_7_and_unparseable_fa
         "N2: unparseable one-shot cron must fail safe and NEVER expire at 24h"
     );
     assert_eq!(unparseable.next_expiry(now), None);
-    assert_eq!(
-        unparseable.active_descriptions(now),
-        vec!["cron_unk (every full moon)".to_string()]
-    );
+    assert_eq!(unparseable.active_descriptions(now), vec!["cron_unk (every full moon)".to_string()]);
 
     // 5. L-1 & L-6: real Claude Code CLI `tool_use_result` with numeric
     //    epoch-ms float `nextFireAt` and `humanSchedule` (plus `max(explicit, computed)`).
@@ -426,8 +429,8 @@ fn an_unreadable_one_shot_cron_is_logged_by_its_length_only() {
     let text = capture.logs.text();
     assert!(!text.contains("synthetic"), "{text}");
     assert!(
-        text.lines().any(|line| line.contains("cannot compute one-shot CronCreate firing time")
-            && line.contains(&format!("cron_bytes={}", CRON.len()))),
+        text.lines()
+            .any(|line| line.contains("cannot compute one-shot CronCreate firing time") && line.contains(&format!("cron_bytes={}", CRON.len()))),
         "{text}"
     );
 }

@@ -1,7 +1,7 @@
 use super::*;
-use rand::rngs::OsRng;
 use droppen_proto::record::{Compression, LogWriter, SealedRecord, FMT_INDEX_V1};
 use droppen_proto::stream::seal_page;
+use rand::rngs::OsRng;
 use serde_json::json;
 
 const MK: [u8; 32] = [0x11; 32];
@@ -175,7 +175,10 @@ fn after_a_renewal_only_the_new_key_signs_what_comes_from_the_network() {
     let mut r = Follower::resume_stored(stream(), new_key, &old_key, &[old_key], &[(0, MK)], cursor.clone()).unwrap();
     assert_eq!(r.from_seq(), 2);
     r.on_frame(recs(more.clone())).unwrap();
-    assert!(r.on_frame(head(&m.writer.head(&old, 6_000))).is_err(), "nothing new under the retired key");
+    assert!(
+        r.on_frame(head(&m.writer.head(&old, 6_000))).is_err(),
+        "nothing new under the retired key"
+    );
     let mut r = Follower::resume_stored(stream(), new_key, &old_key, &[old_key], &[(0, MK)], cursor.clone()).unwrap();
     // The cursor stands where it was stored, signed by the key it was
     // stored under: a copy kept from here is kept with that key.
@@ -190,7 +193,10 @@ fn after_a_renewal_only_the_new_key_signs_what_comes_from_the_network() {
         "recorded under the new key, signed by the old"
     );
     let stranger = ed25519_dalek::SigningKey::from_bytes(&[9; 32]).verifying_key().to_bytes();
-    assert!(Follower::resume_stored(stream(), new_key, &old_key, &[stranger], &[(0, MK)], cursor.clone()).is_err(), "a key it never held");
+    assert!(
+        Follower::resume_stored(stream(), new_key, &old_key, &[stranger], &[(0, MK)], cursor.clone()).is_err(),
+        "a key it never held"
+    );
     assert!(Follower::resume_stored(stream(), new_key, &stranger, &[stranger], &[(0, MK)], cursor).is_err());
 }
 

@@ -252,8 +252,7 @@ async fn a_hash_survives_a_reopen_of_the_database() {
 async fn every_change_reaches_the_mirror_including_the_one_that_empties_it() {
     let (_dir, store) = store();
     store.add("ada", "correct horse battery").await.expect("add");
-    let mirrored =
-        |store: &UsersStore| -> UsersFile { serde_json::from_str(&std::fs::read_to_string(store.path()).expect("read")).expect("parse") };
+    let mirrored = |store: &UsersStore| -> UsersFile { serde_json::from_str(&std::fs::read_to_string(store.path()).expect("read")).expect("parse") };
     assert_eq!(mirrored(&store).users[0].name, "ada");
 
     store.set_password("ada", "a different long one").await.expect("passwd");

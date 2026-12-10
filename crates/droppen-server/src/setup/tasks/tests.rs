@@ -328,7 +328,10 @@ async fn a_sign_in_whose_request_went_away_still_ends() {
     fixture
         .answer("codex login --with-api-key", RunOutput::exited(0, "Successfully logged in\n", ""))
         .answer("codex --version", RunOutput::exited(0, "codex-cli 0.163.0\n", ""))
-        .answer("codex login status", RunOutput::exited(0, "", "Logged in using an API key - sk-proj-***\n"));
+        .answer(
+            "codex login status",
+            RunOutput::exited(0, "", "Logged in using an API key - sk-proj-***\n"),
+        );
     let still_running = fixture.hold("codex login --with-api-key");
     let (home, state) = scene(fixture.clone()).await;
     marker(&home.path().join("bin/codex"));
@@ -445,7 +448,11 @@ async fn only_an_executable_named_for_the_tool_is_adopted() {
     chmod(&root.join("open"), 0o777);
     for theirs in [&shared, &link, &writable, &under_open] {
         assert_eq!(
-            setup.adopt(ToolId::Claude, &theirs.to_string_lossy()).expect_err("not adopted").body().to_string(),
+            setup
+                .adopt(ToolId::Claude, &theirs.to_string_lossy())
+                .expect_err("not adopted")
+                .body()
+                .to_string(),
             r#"{"error":"not_yours","hint":"the file and its folder must belong to you and be writable by nobody else"}"#,
             "{}",
             theirs.display()
@@ -469,7 +476,11 @@ async fn only_an_executable_named_for_the_tool_is_adopted() {
     let colon = root.join("Tools 24:25/bin/claude");
     marker(&colon);
     assert_eq!(
-        setup.adopt(ToolId::Claude, &colon.to_string_lossy()).expect_err("colon").body().to_string(),
+        setup
+            .adopt(ToolId::Claude, &colon.to_string_lossy())
+            .expect_err("colon")
+            .body()
+            .to_string(),
         r#"{"error":"colon_in_path","hint":"a folder whose path has a ':' cannot go on a PATH; move the CLI or link it from another folder"}"#
     );
     assert!(setup.overlay().is_empty());
@@ -485,7 +496,10 @@ async fn only_an_executable_named_for_the_tool_is_adopted() {
     std::os::unix::fs::symlink(hop.join("claude"), &chained).unwrap();
     chmod(&hop, 0o777);
     assert_eq!(
-        setup.adopt(ToolId::Claude, &chained.to_string_lossy()).expect_err("a link others can re-point").body()["error"],
+        setup
+            .adopt(ToolId::Claude, &chained.to_string_lossy())
+            .expect_err("a link others can re-point")
+            .body()["error"],
         "not_yours"
     );
     chmod(&hop, 0o755);
@@ -503,7 +517,10 @@ async fn only_an_executable_named_for_the_tool_is_adopted() {
     std::os::unix::fs::symlink(bob.join("x/../../opt/claude-somewhere/bin/claude"), &through).unwrap();
     assert!(through.exists(), "the link does lead to the user's claude");
     assert_eq!(
-        setup.adopt(ToolId::Claude, &through.to_string_lossy()).expect_err("through bob's folder").body()["error"],
+        setup
+            .adopt(ToolId::Claude, &through.to_string_lossy())
+            .expect_err("through bob's folder")
+            .body()["error"],
         "not_yours"
     );
 
@@ -532,7 +549,9 @@ async fn only_an_executable_named_for_the_tool_is_adopted() {
     marker(&mixed);
     let typed = root.join("mixed/bin/claude");
     if typed.exists() {
-        let kept = setup.adopt(ToolId::Claude, &typed.to_string_lossy()).expect("the same folder, typed in lower case");
+        let kept = setup
+            .adopt(ToolId::Claude, &typed.to_string_lossy())
+            .expect("the same folder, typed in lower case");
         assert_eq!(kept, mixed.parent().unwrap(), "the disk's spelling");
         assert!(setup.overlay().contains(&kept));
     } else {
@@ -609,7 +628,10 @@ async fn an_install_whose_request_went_away_while_its_terminal_opened_still_ends
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let view = view.expect("the task ended");
-    assert!(view.terminal_id.0.is_some(), "the terminal opened although nobody waited for it: {view:?}");
+    assert!(
+        view.terminal_id.0.is_some(),
+        "the terminal opened although nobody waited for it: {view:?}"
+    );
     assert_eq!(view.exit_code.0, Some(0));
     assert!(view.failed, "exit 0 and still no claude: settled as failed, not left running");
     assert!(

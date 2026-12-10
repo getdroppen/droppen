@@ -33,7 +33,7 @@ fn the_shapes_an_agent_writes_are_accepted() {
 fn a_raw_token_is_accepted_and_dropped() {
     let target = parse("https://raw.githubusercontent.com/o/r/main/docs/a.png?token=GHSAT0AAAA");
     assert_eq!(target.rest, ["main", "docs", "a.png"]);
-    let endpoint = target.contents_endpoint( "main", "docs/a.png");
+    let endpoint = target.contents_endpoint("main", "docs/a.png");
     assert!(!endpoint.contains("token") && !endpoint.contains("GHSAT"), "{endpoint}");
 }
 
@@ -136,11 +136,11 @@ fn the_endpoint_reencodes_everything_it_carries() {
     let target = parse("https://github.com/o/r/blob/main/%E6%88%AA%E5%9B%BE%3F%23%7Bowner%7D.png");
     let (git_ref, path) = &target.candidates()[0];
     assert_eq!(
-        target.contents_endpoint( git_ref, path),
+        target.contents_endpoint(git_ref, path),
         "repos/o/r/contents/%E6%88%AA%E5%9B%BE%3F%23%7Bowner%7D.png?ref=main"
     );
     assert_eq!(
-        target.contents_endpoint( "feature/login", "docs/a b.png"),
+        target.contents_endpoint("feature/login", "docs/a b.png"),
         "repos/o/r/contents/docs/a%20b.png?ref=feature%2Flogin"
     );
 }
@@ -165,7 +165,7 @@ fn the_argv_is_a_fixed_vector_with_the_endpoint_last() {
     // for a flag, and `;`/`$()` in it are just bytes in one argument.
     let hostile = parse("https://github.com/o/r/blob/main/%3B%20rm%20-rf%20%24(id).png");
     let (git_ref, path) = &hostile.candidates()[0];
-    let args = gh_args(&hostile.contents_endpoint( git_ref, path));
+    let args = gh_args(&hostile.contents_endpoint(git_ref, path));
     assert_eq!(args.len(), 8);
     assert!(args[7].starts_with("repos/") && !args[7].contains(' ') && !args[7].contains(';'));
 }
@@ -266,10 +266,7 @@ async fn a_slash_ref_is_found_by_lengthening_it() {
 #[tokio::test]
 async fn the_common_case_costs_one_call() {
     let target = parse("https://github.com/Octo/example-app/blob/pr-assets/pr-47/sidebar-mac-light.png?raw=true");
-    let table = Table::new(&[(
-        "repos/Octo/example-app/contents/pr-47/sidebar-mac-light.png?ref=pr-assets",
-        Ok(PNG),
-    )]);
+    let table = Table::new(&[("repos/Octo/example-app/contents/pr-47/sidebar-mac-light.png?ref=pr-assets", Ok(PNG))]);
     assert!(target.fetch_image(&table).await.is_ok());
     assert_eq!(table.asked.lock().unwrap().len(), 1);
 }

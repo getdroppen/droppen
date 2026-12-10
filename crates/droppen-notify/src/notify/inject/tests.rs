@@ -256,10 +256,7 @@ async fn the_script_runs_and_passes_its_arguments_through() {
         .arg("a title with $HOME and `ticks`")
         .output()
         .expect("run");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "notify|a title with $HOME and `ticks`\n"
-    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "notify|a title with $HOME and `ticks`\n");
 }
 
 #[test]
@@ -311,7 +308,11 @@ async fn a_decorated_env_carries_its_own_channel_and_no_inherited_one() {
     let paths = Paths::for_instance(dir.path().to_path_buf(), "notifytest");
     let instance = InstanceDirs::new(&paths.data_dir(), "notifytest").expect("instance");
     instance.create().expect("create");
-    let live = store::StoredNotify { enabled: true, endpoint: "https://bark.invalid/key".into(), ..Default::default() };
+    let live = store::StoredNotify {
+        enabled: true,
+        endpoint: "https://bark.invalid/key".into(),
+        ..Default::default()
+    };
     store::write(&paths, &live).await.expect("store");
     std::fs::write(instance.port_file(), "4321").expect("port");
 
@@ -321,7 +322,10 @@ async fn a_decorated_env_carries_its_own_channel_and_no_inherited_one() {
     let mut env = droppen_base::process_env::clean_env_from(inherited, std::iter::empty::<(String, String)>());
     decorate(&paths, &instance, Source::Claude, "s1", &mut env).await;
 
-    assert_eq!(env.get(cli::URL_ENV), Some(&format!("http://127.0.0.1:4321{}", super::super::NOTIFY_PATH)));
+    assert_eq!(
+        env.get(cli::URL_ENV),
+        Some(&format!("http://127.0.0.1:4321{}", super::super::NOTIFY_PATH))
+    );
     assert!(env.get(cli::TOKEN_ENV).is_some_and(|token| token != "outer"), "its own token");
 }
 
