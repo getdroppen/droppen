@@ -1,8 +1,6 @@
 {
   "maxLoc": 1000,
   "files": {
-    "crates/droppen-accounts/src/rotation.rs": 1172,
-    "crates/droppen-accounts/src/store.rs": 1476,
     "crates/droppen-acp/src/transcript.rs": 1162,
     "crates/droppen-agent/src/aggregator/copies.rs": 1730,
     "crates/droppen-agent/src/rotation.rs": 1423,
