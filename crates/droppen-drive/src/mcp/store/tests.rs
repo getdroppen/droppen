@@ -552,8 +552,9 @@ fn only_db_layer_queries_mcp_servers_table_directly() {
             let allowed = matches!(
                 rel.as_str(),
                 "crates/droppen-instance/src/db/migrations.rs"
+                    | "crates/droppen-instance/src/db/migrations/tests.rs"
                     | "crates/droppen-instance/src/db/mcp.rs"
-                    | "crates/droppen-drive/src/mcp/store.rs"
+                    | "crates/droppen-drive/src/mcp/store/tests.rs"
             );
             (!allowed).then_some(rel)
         })
