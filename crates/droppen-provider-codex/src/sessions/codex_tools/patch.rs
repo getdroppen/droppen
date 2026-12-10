@@ -1,14 +1,26 @@
+//! Plan checklists, user-question prompts, and Codex `apply_patch` /
+//! `FileChange` parsing and rendering.
+
+use std::sync::OnceLock;
+
+use droppen_sessions::tool_display::{as_display_string, diff_of, ChecklistLinesExt, QuestionLinesExt};
+use droppen_sessions::util::{first_line_of, PatchHunk, ToolDisplay};
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{base_name, str_of, Json, LINE};
+
 // ── plans and questions ───────────────────────────────────────────────────
 
 /// One plan step: what, and how far along.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Step {
-    text: String,
-    status: String,
+pub(super) struct Step {
+    pub(super) text: String,
+    pub(super) status: String,
 }
 
 /// `[{step, status}]`, as `update_plan` takes it.
-fn steps_of(plan: Option<&Value>) -> Vec<Step> {
+pub(super) fn steps_of(plan: Option<&Value>) -> Vec<Step> {
     plan.and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -24,7 +36,7 @@ fn steps_of(plan: Option<&Value>) -> Vec<Step> {
 
 /// A plan as the checklist Claude's `TodoWrite` already renders: the step in
 /// progress on the row, every step marked in the fold.
-fn plan_call(steps: &[Step], explanation: Option<String>) -> ToolDisplay {
+pub(super) fn plan_call(steps: &[Step], explanation: Option<String>) -> ToolDisplay {
     let done = steps.iter().filter(|step| step.status == "completed").count();
     let text = match steps.iter().find(|step| matches!(step.status.as_str(), "in_progress" | "inProgress")) {
         Some(current) => format!("{done}/{} · {}", steps.len(), first_line_of(&current.text, LINE)),
@@ -39,7 +51,7 @@ fn plan_call(steps: &[Step], explanation: Option<String>) -> ToolDisplay {
 
 /// `request_user_input`: the question on the row, every option in the fold,
 /// the way an `AskUserQuestion` that has been answered reads.
-fn questions_call(name: &str, input: &Json) -> ToolDisplay {
+pub(super) fn questions_call(name: &str, input: &Json) -> ToolDisplay {
     let questions: Vec<&Json> = input
         .get("questions")
         .and_then(Value::as_array)
@@ -75,7 +87,7 @@ fn questions_call(name: &str, input: &Json) -> ToolDisplay {
 
 /// What one patch did to one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum FileOp {
+pub(super) enum FileOp {
     Add {
         content: String,
     },
@@ -93,9 +105,9 @@ enum FileOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PatchFile {
-    path: String,
-    op: FileOp,
+pub(super) struct PatchFile {
+    pub(super) path: String,
+    pub(super) op: FileOp,
 }
 
 /// Old and new text for one hunk's `' '` / `-` / `+` rows.
@@ -136,7 +148,7 @@ fn edit_of(rows: &[&str]) -> (String, String) {
 /// *** Delete File: src/d.rs
 /// *** End Patch
 /// ```
-fn parse_envelope(patch: &str) -> Vec<PatchFile> {
+pub(super) fn parse_envelope(patch: &str) -> Vec<PatchFile> {
     fn finish(files: &mut Vec<PatchFile>, current: Option<(String, Vec<&str>, Option<String>, char)>) {
         let Some((path, rows, move_to, kind)) = current else { return };
         let op = match kind {
@@ -221,7 +233,7 @@ fn parse_unified(diff: &str) -> (Vec<PatchHunk>, Vec<(String, String)>) {
 }
 
 /// A `FileChange` item's `changes` map, one entry per file.
-fn file_changes(changes: Option<&Value>) -> Vec<PatchFile> {
+pub(super) fn file_changes(changes: Option<&Value>) -> Vec<PatchFile> {
     let Some(changes) = changes.and_then(Value::as_object) else {
         return Vec::new();
     };
@@ -267,7 +279,7 @@ struct MultiEditEdit<'a> {
 
 /// One file of a patch, as the Claude tool that would have made the same
 /// change: `Write` for a new file, `Edit` for one hunk, `MultiEdit` for several.
-fn file_call(file: &PatchFile) -> ToolDisplay {
+pub(super) fn file_call(file: &PatchFile) -> ToolDisplay {
     match &file.op {
         FileOp::Add { content } => ToolDisplay::call("Write", file.path.clone(), None, Some(content.clone())),
         FileOp::Delete { content } => ToolDisplay::call("Delete", file.path.clone(), None, content.clone().filter(|c| !c.is_empty())),
@@ -299,7 +311,7 @@ fn file_call(file: &PatchFile) -> ToolDisplay {
 }
 
 /// How one file of a patch went: `updated ledger.rs`, or the error.
-fn file_result(file: &PatchFile, failure: Option<&str>) -> ToolDisplay {
+pub(super) fn file_result(file: &PatchFile, failure: Option<&str>) -> ToolDisplay {
     if let Some(failure) = failure {
         let failure = failure.trim();
         return ToolDisplay::result(
@@ -324,7 +336,7 @@ fn file_result(file: &PatchFile, failure: Option<&str>) -> ToolDisplay {
 
 /// The hunks a direct `apply_patch`'s own `FileChange` recorded for a file
 /// the envelope named relative to the working directory.
-fn echoed_hunks(echo: &[PatchFile], path: &str) -> Option<Vec<PatchHunk>> {
+pub(super) fn echoed_hunks(echo: &[PatchFile], path: &str) -> Option<Vec<PatchHunk>> {
     let suffix = format!("/{}", path.trim_start_matches("./"));
     echo.iter()
         .find(|file| file.path == path || file.path.ends_with(&suffix))
@@ -335,7 +347,7 @@ fn echoed_hunks(echo: &[PatchFile], path: &str) -> Option<Vec<PatchHunk>> {
 }
 
 /// The files an `apply_patch` envelope touches, as a one-line summary.
-fn patch_file_list(patch: &str) -> String {
+pub(super) fn patch_file_list(patch: &str) -> String {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r"^\*\*\* (Add|Update|Delete) File: (.+)$").expect("valid patch header"));
     let files: Vec<String> = patch
@@ -350,13 +362,13 @@ fn patch_file_list(patch: &str) -> String {
     }
 }
 
-fn is_patch(input: &str) -> bool {
+pub(super) fn is_patch(input: &str) -> bool {
     input.trim_start().starts_with("*** Begin Patch")
 }
 
 /// The id a patch gives its `n`th file: the call's own for the first, so the
 /// common one-file patch keeps the id the CLI wrote.
-fn file_id(id: &str, n: usize) -> String {
+pub(super) fn file_id(id: &str, n: usize) -> String {
     if n == 0 {
         id.to_string()
     } else {

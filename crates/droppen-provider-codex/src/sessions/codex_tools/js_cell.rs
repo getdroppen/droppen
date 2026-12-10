@@ -1,3 +1,15 @@
+//! JavaScript code-mode cell source scanning and display summarisation.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use droppen_sessions::tool_display::shorten_tool_name;
+use droppen_sessions::util::{first_line_of, ToolDisplay};
+
+use super::patch::{is_patch, patch_file_list, plan_call, Step};
+use super::shell::{shell_call, stdin_call};
+use super::{CELL, LINE};
+
 // ── JavaScript cells ──────────────────────────────────────────────────────
 
 /// The source text of the balanced `{...}` starting at byte `start`.
@@ -120,15 +132,15 @@ fn field_literal(obj_src: &str, key: &str, value: &str) -> Option<String> {
 }
 
 /// One `tools.<name>(…)` in a cell, with its argument object when it has one.
-struct InnerCall {
-    name: String,
+pub(super) struct InnerCall {
+    pub(super) name: String,
     /// Byte offset just past the opening parenthesis.
     args_at: usize,
     object: Option<String>,
 }
 
 /// Every `tools.<name>(…)` a cell makes, in the order it makes them.
-fn inner_calls(source: &str) -> Vec<InnerCall> {
+pub(super) fn inner_calls(source: &str) -> Vec<InnerCall> {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r"\btools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("valid tool call pattern"));
     re.captures_iter(source)
@@ -185,7 +197,7 @@ fn first_statement(source: &str) -> String {
 /// for until the call's own item arrives, and the only one if none ever does.
 /// Anything else is `js`, summarised by the calls it makes or, with none, by
 /// its first statement; the source is the fold either way.
-fn cell_call(source: &str) -> ToolDisplay {
+pub(super) fn cell_call(source: &str) -> ToolDisplay {
     let calls = inner_calls(source);
     if calls.iter().any(|inner| inner.name == "update_plan") {
         let steps = plan_in_source(source);
@@ -249,7 +261,7 @@ fn cell_call(source: &str) -> ToolDisplay {
 /// exact count is trusted. A command built in a variable or a loop, or a
 /// `write_stdin` poll of something an earlier call started, leaves the cell's
 /// own row to say it instead of a guess.
-fn still_running(source: &str, done: &[String], count: usize) -> Option<Vec<(String, Option<String>)>> {
+pub(super) fn still_running(source: &str, done: &[String], count: usize) -> Option<Vec<(String, Option<String>)>> {
     let mut left = inner_calls(source)
         .into_iter()
         .filter(|inner| inner.name == "exec_command")

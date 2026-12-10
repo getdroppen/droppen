@@ -1,3 +1,21 @@
+//! Transcript-pass tool call state tracking and `item_completed` pairing.
+
+use std::collections::HashMap;
+
+use droppen_base::time::parse_iso_ms;
+use droppen_sessions::item_log::ItemLog;
+use droppen_sessions::tool_display::{as_display_string, compact, pick_preferred, pretty, redact_encrypted};
+use droppen_sessions::util::{first_line_of, make_tool_item, ItemKind, PatchHunk, Role, ToolDisplay, TranscriptItem};
+use serde_json::Value;
+
+use super::js_cell::{cell_call, inner_calls, still_running};
+use super::patch::{echoed_hunks, file_call, file_changes, file_id, file_result, is_patch, parse_envelope, FileOp, PatchFile};
+use super::shell::{collect_parts, command_text, plain, read_output, shell_call, verdict, Outcome};
+use super::{
+    base_name, display_codex_custom_tool_call, display_codex_function_call, duration_of, file_path_of, stamp_of, str_of, thumbnail, Context, Json,
+    LINE, SHELL,
+};
+
 // ── items a cell produced ─────────────────────────────────────────────────
 
 /// One call and its result, out of an `item_completed`.
@@ -259,7 +277,7 @@ enum Pending {
 
 /// The cell whose output has not arrived yet.
 #[derive(Debug)]
-struct OpenCell {
+pub(super) struct OpenCell {
     call_id: String,
     /// Where its own row is in the items: always after what it produced.
     index: usize,
@@ -612,7 +630,7 @@ impl OpenCell {
     ///
     /// Either test failing keeps the cell's row, which costs a row and never
     /// loses one.
-    fn made(&self, item: &Json, started_ms: Option<i64>) -> bool {
+    pub(super) fn made(&self, item: &Json, started_ms: Option<i64>) -> bool {
         if let (Some(called), Some(started)) = (self.called_ms, started_ms) {
             if started < called {
                 return false;

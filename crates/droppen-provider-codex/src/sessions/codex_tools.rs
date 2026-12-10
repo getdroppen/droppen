@@ -40,8 +40,8 @@
 //! failed, or one still running in the background. A command the cell started
 //! and left running has no item yet — it gets one when it finishes, whenever
 //! that is — so it takes a row of its own in the cell's place, answered "running
-//! in the background" with what it had printed so far; see [`still_running`].
-//! Which items a cell made is decided by [`OpenCell::made`], because a command
+//! in the background" with what it had printed so far; see [`js_cell::still_running`].
+//! Which items a cell made is decided by [`tracker::OpenCell::made`], because a command
 //! an earlier cell left running finishes while whichever cell is open.
 //!
 //! # Echoes
@@ -55,26 +55,32 @@
 //! `exec_command_end` / `patch_apply_end` family of `event_msg`s, which echo
 //! the response items one for one, is never read at all.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
 
-use serde::Serialize;
-use serde_json::{Map, Value};
-
-use droppen_sessions::item_log::ItemLog;
-use droppen_sessions::mentions::resolve_within_home;
-use droppen_sessions::tool_display::{
-    as_display_string, compact, diff_of, pick_preferred, pretty, redact_encrypted, shorten_tool_name, ChecklistLinesExt, QuestionLinesExt,
-};
-use droppen_sessions::util::{first_line_of, is_renderable_image, make_tool_item, ItemKind, PatchHunk, Role, ToolDisplay, TranscriptItem};
-use droppen_base::time::parse_iso_ms;
 use droppen_base::time::iso8601;
+use droppen_sessions::mentions::resolve_within_home;
+use droppen_sessions::tool_display::{as_display_string, compact, pick_preferred, pretty, redact_encrypted, shorten_tool_name};
+use droppen_sessions::util::{first_line_of, is_renderable_image, ToolDisplay};
+use serde_json::{Map, Value};
 
 mod js_cell;
 mod patch;
 mod shell;
 mod tracker;
+
+pub use shell::display_codex_tool_output;
+pub use tracker::CodexTools;
+
+use js_cell::cell_call;
+use patch::{is_patch, patch_file_list, plan_call, questions_call, steps_of};
+use shell::{command_text, shell_call, stdin_call};
+
+#[cfg(test)]
+use droppen_sessions::util::{ItemKind, TranscriptItem};
+#[cfg(test)]
+use patch::{file_call, parse_envelope, FileOp};
+#[cfg(test)]
+use shell::explored;
 
 type Json = Map<String, Value>;
 

@@ -1,7 +1,18 @@
+//! Shell command and stdin display formatting, and Codex tool output envelope
+//! parsing.
+
+use std::sync::OnceLock;
+
+use droppen_sessions::tool_display::as_display_string;
+use droppen_sessions::util::{first_line_of, ToolDisplay};
+use serde_json::Value;
+
+use super::{base_name, seconds, str_of, LINE, SHELL};
+
 // ── commands ──────────────────────────────────────────────────────────────
 
 /// What a shell ran: the script inside `zsh -lc …`, or the argv joined.
-fn command_text(command: Option<&Value>) -> String {
+pub(super) fn command_text(command: Option<&Value>) -> String {
     match command {
         Some(Value::String(line)) => line.clone(),
         Some(Value::Array(argv)) => {
@@ -36,7 +47,7 @@ fn quote_arg(arg: &str) -> String {
 /// ledger.rs` is the command's business and reading a file is what happened.
 /// One `unknown` part and the summary would be a guess, so the command line
 /// speaks for itself instead.
-fn explored(parsed: &[Value]) -> Option<String> {
+pub(super) fn explored(parsed: &[Value]) -> Option<String> {
     let mut reads: Vec<String> = Vec::new();
     let mut rest: Vec<String> = Vec::new();
     for part in parsed {
@@ -77,7 +88,7 @@ fn explored(parsed: &[Value]) -> Option<String> {
 /// call that came without a description, and puts the tool name on the row
 /// instead — and a codex command never comes with one, so every row of a
 /// session read `exec`.
-fn shell_call(command: &str, cwd: Option<String>, parsed: Option<&Vec<Value>>) -> ToolDisplay {
+pub(super) fn shell_call(command: &str, cwd: Option<String>, parsed: Option<&Vec<Value>>) -> ToolDisplay {
     let text = parsed.and_then(|parsed| explored(parsed)).unwrap_or_else(|| {
         let more = if command.trim().contains('\n') { " ⋯" } else { "" };
         format!("{}{more}", first_line_of(command, LINE))
@@ -91,7 +102,7 @@ fn shell_call(command: &str, cwd: Option<String>, parsed: Option<&Vec<Value>>) -
 }
 
 /// A `write_stdin` call: a poll when it sends nothing, which it nearly always does.
-fn stdin_call(session: Option<String>, chars: Option<String>) -> ToolDisplay {
+pub(super) fn stdin_call(session: Option<String>, chars: Option<String>) -> ToolDisplay {
     let session = session.map(|id| format!("session {id}")).unwrap_or_else(|| "session".to_string());
     let text = match chars.filter(|chars| !chars.is_empty()) {
         Some(chars) => format!("send {} → {session}", serde_json::to_string(&chars).unwrap_or_default()),
@@ -104,27 +115,27 @@ fn stdin_call(session: Option<String>, chars: Option<String>) -> ToolDisplay {
 
 /// What an output said about how the call went, once its header is read off.
 #[derive(Debug, Default)]
-struct Outcome {
-    body: String,
-    exit: Option<i64>,
+pub(super) struct Outcome {
+    pub(super) body: String,
+    pub(super) exit: Option<i64>,
     /// Seconds the call took, when the output said.
-    wall: Option<f64>,
+    pub(super) wall: Option<f64>,
     /// Still going: the process session or cell a later call polls.
-    running: Option<String>,
+    pub(super) running: Option<String>,
     /// The process session a still-running command answered with, which is
     /// the `process_id` its `CommandExecution` carries when it finishes.
-    session: Option<String>,
+    pub(super) session: Option<String>,
     /// The cell itself is still running (`Script running with cell ID …`),
     /// rather than some command it started.
-    cell_running: bool,
+    pub(super) cell_running: bool,
     /// Each command result a cell printed, in the order it printed them.
-    printed: Vec<Outcome>,
-    failed: bool,
+    pub(super) printed: Vec<Outcome>,
+    pub(super) failed: bool,
     /// `input_image` parts, which are base64 and never carried.
-    images: usize,
+    pub(super) images: usize,
     /// The row's line when the body's own first line would say nothing — a
     /// pretty-printed object opens with `{`.
-    headline: Option<String>,
+    pub(super) headline: Option<String>,
 }
 
 /// The header a code-mode cell's output opens with.
@@ -277,7 +288,7 @@ fn unwrap_part(part: &str, found: &mut Vec<Outcome>) -> String {
 
 /// Everything an output can be — a string, a list of `input_text` /
 /// `input_image` parts, an object — read down to one [`Outcome`].
-fn read_output(output: Option<&Value>) -> Outcome {
+pub(super) fn read_output(output: Option<&Value>) -> Outcome {
     let mut parts: Vec<String> = Vec::new();
     let mut images = 0usize;
     match output {
@@ -350,7 +361,7 @@ fn read_output(output: Option<&Value>) -> Outcome {
 }
 
 /// An outcome that is only its text.
-fn plain(body: String) -> Outcome {
+pub(super) fn plain(body: String) -> Outcome {
     Outcome { body, ..Outcome::default() }
 }
 
@@ -364,7 +375,7 @@ fn object_outcome(value: &Value) -> Outcome {
 }
 
 /// The text of every part, in order, and a count of the image parts.
-fn collect_parts(list: &[Value], parts: &mut Vec<String>, images: &mut usize) {
+pub(super) fn collect_parts(list: &[Value], parts: &mut Vec<String>, images: &mut usize) {
     for part in list {
         match part.get("type").and_then(Value::as_str) {
             Some("input_image") | Some("image") => *images += 1,
@@ -382,7 +393,7 @@ fn collect_parts(list: &[Value], parts: &mut Vec<String>, images: &mut usize) {
 ///
 /// `exit N` in the caption is what the web reads the row's status off, so it
 /// is spelled exactly that way and comes first.
-fn verdict(outcome: Outcome) -> ToolDisplay {
+pub(super) fn verdict(outcome: Outcome) -> ToolDisplay {
     let mut body = outcome.body.replace("\r\n", "\n").trim().to_string();
     if outcome.images > 0 {
         let note = format!("[{} image{}]", outcome.images, if outcome.images > 1 { "s" } else { "" });
