@@ -469,11 +469,17 @@ export function parseHtmlAttributes(rawAttrs) {
 }
 
 /**
- * Validate a built `web/dist-preview` directory against a strict allowlist:
- * - Only `index.html`, `_headers`, `robots.txt`, `favicon.svg`, and `assets/`
- *   are permitted at the root (blocking `_redirects`, `_routes.json`,
- *   `_worker.js`, `.assetsignore`, dotfiles, `sw.js`, `manifest.webmanifest`,
- *   `tour/`, `splash/`, `og.png`, and any unexpected files/directories).
+ * Validate a built preview directory (`web/dist-preview` for `profile: "app"`,
+ * `web/dist-preview-www` for `profile: "www"`) against a strict allowlist:
+ * - For `profile: "app"` (default, 100% unchanged): only `index.html`,
+ *   `_headers`, `robots.txt`, `favicon.svg`, and `assets/` are permitted at the
+ *   root (blocking `_redirects`, `_routes.json`, `_worker.js`, `.assetsignore`,
+ *   dotfiles, `sw.js`, `manifest.webmanifest`, `tour/`, `splash/`, `og.png`,
+ *   and any unexpected files/directories).
+ * - For `profile: "www"`: additionally allows a top-level `tour/` directory
+ *   containing ONLY flat `.webp` regular files (no subdirectories, dotfiles,
+ *   underscore files, symlinks, or other extensions). Every other rule matches
+ *   the app profile.
  * - Inside `assets/`, only known static asset extensions are permitted;
  *   symlinks, dotfiles (`.*`), underscore control files (`_*`), and forbidden
  *   filenames are rejected anywhere in the tree.
@@ -486,7 +492,12 @@ export function parseHtmlAttributes(rawAttrs) {
  *   is the byte-exact `_headers` CSP (`script-src 'self'`, `connect-src 'self'`,
  *   `base-uri 'self'`) enforced by Cloudflare and verified live via curl.
  */
-export function validatePreviewDist(distDir) {
+export function validatePreviewDist(distDir, options = {}) {
+  const profile = options?.profile ?? "app";
+  if (profile !== "app" && profile !== "www") {
+    return [`unknown preview dist profile: ${String(profile)}`];
+  }
+
   const problems = [];
   if (!existsSync(distDir) || !lstatSync(distDir).isDirectory()) {
     return [`preview dist directory does not exist: ${distDir}`];
@@ -527,6 +538,43 @@ export function validatePreviewDist(distDir) {
     }
   };
 
+  const walkTour = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      const rel = relative(distDir, full).replaceAll("\\", "/");
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        problems.push(`${rel}: symlinks are forbidden in preview dist`);
+        continue;
+      }
+      if (FORBIDDEN_DIST_NAMES.has(entry.toLowerCase())) {
+        problems.push(`${rel}: forbidden file or directory in preview dist`);
+        continue;
+      }
+      if (entry.startsWith(".")) {
+        problems.push(`${rel}: dotfiles are forbidden in preview dist`);
+        continue;
+      }
+      if (entry.startsWith("_")) {
+        problems.push(`${rel}: underscore control files are forbidden under tour/`);
+        continue;
+      }
+      if (st.isDirectory()) {
+        problems.push(`${rel}: subdirectories are forbidden under tour/ (only flat .webp files allowed)`);
+        continue;
+      }
+      if (!st.isFile()) {
+        problems.push(`${rel}: non-regular file is forbidden in preview dist`);
+        continue;
+      }
+      const dot = entry.lastIndexOf(".");
+      const ext = dot >= 0 ? entry.slice(dot).toLowerCase() : "";
+      if (ext !== ".webp") {
+        problems.push(`${rel}: disallowed extension "${ext || "(none)"}" under tour/ (only .webp allowed)`);
+      }
+    }
+  };
+
   for (const entry of readdirSync(distDir)) {
     const full = join(distDir, entry);
     const st = lstatSync(full);
@@ -534,7 +582,8 @@ export function validatePreviewDist(distDir) {
       problems.push(`${entry}: symlinks are forbidden in preview dist`);
       continue;
     }
-    if (FORBIDDEN_DIST_NAMES.has(entry.toLowerCase())) {
+    const isAllowedWwwTourDir = profile === "www" && entry === "tour" && st.isDirectory();
+    if (!isAllowedWwwTourDir && FORBIDDEN_DIST_NAMES.has(entry.toLowerCase())) {
       problems.push(`${entry}: forbidden file or directory in preview dist`);
       continue;
     }
@@ -543,8 +592,14 @@ export function validatePreviewDist(distDir) {
       continue;
     }
     if (st.isDirectory()) {
+      if (isAllowedWwwTourDir) {
+        walkTour(full);
+        continue;
+      }
       if (!ALLOWED_DIST_ROOT_DIRS.has(entry)) {
-        problems.push(`${entry}: disallowed top-level directory in preview dist (only assets/ is allowed)`);
+        problems.push(
+          `${entry}: disallowed top-level directory in preview dist (only ${profile === "www" ? "assets/ and tour/" : "assets/"} is allowed)`,
+        );
         continue;
       }
       walkAssets(full);
@@ -638,16 +693,26 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   if (distIdx !== -1) {
     const targetDir = args[distIdx + 1];
     if (!targetDir) {
-      console.error("usage: check-preview-boundary.mjs --dist <dir>");
+      console.error("usage: check-preview-boundary.mjs --dist <dir> [--profile app|www]");
       process.exit(2);
     }
-    const problems = validatePreviewDist(resolve(targetDir));
+    let profile = "app";
+    const profileIdx = args.indexOf("--profile");
+    if (profileIdx !== -1) {
+      const value = args[profileIdx + 1];
+      if (value !== "app" && value !== "www") {
+        console.error(`invalid --profile "${value ?? ""}" (expected "app" or "www")`);
+        process.exit(2);
+      }
+      profile = value;
+    }
+    const problems = validatePreviewDist(resolve(targetDir), { profile });
     if (problems.length) {
       console.error(problems.join("\n"));
-      console.error(`\n${problems.length} preview dist violation(s).`);
+      console.error(`\n${problems.length} preview dist (${profile}) violation(s).`);
       process.exit(1);
     }
-    console.log("preview dist: ok");
+    console.log(`preview dist (${profile}): ok`);
     process.exit(0);
   }
 

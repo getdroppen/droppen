@@ -15,6 +15,7 @@
     "build:server": "cargo build --release --manifest-path Cargo.toml -p droppen-server",
     "build:web": "pnpm --filter @droppen/web build",
     "build:preview": "pnpm --filter @droppen/web build:preview",
+    "build:preview:www": "pnpm --filter @droppen/web build:preview:www",
     "preview:shots": "node scripts/preview-shots.mjs",
     "gen:api": "DROPPEN_EXPORT_ROOT=$(mktemp -d) && DROPPEN_CONFIG_DIR=$DROPPEN_EXPORT_ROOT/config DROPPEN_DATA_DIR=$DROPPEN_EXPORT_ROOT/data APP_INSTANCE=openapi-export DROPPEN_ALLOW_MISSING_WEB_DIST=1 cargo run --quiet --manifest-path Cargo.toml -p droppen-server -- export-openapi --out openapi/openapi.json; status=$?; rm -rf $DROPPEN_EXPORT_ROOT; [ $status -eq 0 ] && pnpm --filter @droppen/web gen:api",
     "lint:web": "biome lint --error-on-warnings web/src web/fixtures web/preview",
@@ -25,6 +26,7 @@
     "check:machines": "node scripts/check-machine-keys.mjs",
     "check:preview": "node scripts/check-preview-boundary.mjs",
     "check:preview:dist": "node scripts/check-preview-boundary.mjs --dist web/dist-preview",
+    "check:preview:www:dist": "node scripts/check-preview-boundary.mjs --dist web/dist-preview-www --profile www",
     "check:boundary": "node scripts/check-open-boundary.mjs",
     "test:boundary": "node --test scripts/check-open-boundary.test.mjs",
     "check:layers": "node scripts/check-layers.mjs",
@@ -43,9 +45,7 @@
     "build:web:app": "rm -rf web/dist && DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=app pnpm --filter @droppen/web build",
     "build:web:site": "rm -rf web/dist && DROPPEN_WEB_MODE=cloud DROPPEN_WEB_ROLE=site pnpm --filter @droppen/web build",
     "deploy:web:my": "corepack enable 2>/dev/null || true; pnpm install --frozen-lockfile && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) pnpm build:web:app && npx --yes wrangler@4.171.0 deploy -c web/wrangler.my.jsonc",
-    "preview:web:my": "corepack enable 2>/dev/null || true; pnpm install --frozen-lockfile && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) pnpm build:web:app && npx --yes wrangler@4.171.0 preview -c web/wrangler.my.jsonc",
     "deploy:web:www": "corepack enable 2>/dev/null || true; pnpm install --frozen-lockfile && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) pnpm build:web:site && npx --yes wrangler@4.171.0 deploy -c web/wrangler.www.jsonc",
-    "preview:web:www": "corepack enable 2>/dev/null || true; pnpm install --frozen-lockfile && SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) pnpm build:web:site && npx --yes wrangler@4.171.0 preview -c web/wrangler.www.jsonc",
     "check:hub-spec": "node scripts/check-hub-spec.mjs"
   },
   "devDependencies": {

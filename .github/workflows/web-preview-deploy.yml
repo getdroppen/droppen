@@ -79,8 +79,8 @@ jobs:
               exit 1
               ;;
           esac
-          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$'; then
-            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME: ${worker_name}"
+          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$'; then
+            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME (must match ^[a-z0-9][a-z0-9-]{0,39}$): ${worker_name}"
             exit 1
           fi
           case "$worker_name" in
@@ -108,6 +108,12 @@ jobs:
               exit 1
               ;;
           esac
+
+          www_dns_label="pr-${pr_number}-www-${worker_name}"
+          if [ "${#www_dns_label}" -gt 62 ]; then
+            echo "::error::Preview DNS label exceeds 62 characters (${#www_dns_label}): ${www_dns_label}"
+            exit 1
+          fi
 
           pr_json="$RUNNER_TEMP/pr.json"
           gh api "repos/${GH_REPO}/pulls/${pr_number}" > "$pr_json"
@@ -154,11 +160,20 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/preview/dist-preview
+      - name: Download static website preview artifact
+        if: steps.pr.outputs.should_deploy == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-preview-www-dist
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/preview/dist-preview-www
       - name: Write trusted Wrangler config and verify config and artifact allowlist
         if: steps.pr.outputs.should_deploy == 'true'
         env:
           PREVIEW_WORK_DIR: ${{ runner.temp }}/preview
           WORKER_NAME: ${{ steps.pr.outputs.worker_name }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
         run: |
           set -euo pipefail
           node <<'NODE'
@@ -167,8 +182,11 @@ jobs:
 
           const workDir = process.env.PREVIEW_WORK_DIR;
           const workerName = process.env.WORKER_NAME;
-          const distDir = path.join(workDir, "dist-preview");
-          const configPath = path.join(workDir, "wrangler.preview.jsonc");
+          const prNumber = process.env.PR_NUMBER;
+          const appDistDir = path.join(workDir, "dist-preview");
+          const wwwDistDir = path.join(workDir, "dist-preview-www");
+          const appConfigPath = path.join(workDir, "wrangler.preview.jsonc");
+          const wwwConfigPath = path.join(workDir, "wrangler.preview-www.jsonc");
 
           const fail = (msg) => {
             console.error(`::error::${msg}`);
@@ -177,25 +195,34 @@ jobs:
 
           if (
             !workerName ||
-            !/^[a-z0-9][a-z0-9-]{0,62}$/.test(workerName) ||
+            !/^[a-z0-9][a-z0-9-]{0,39}$/.test(workerName) ||
             !workerName.includes("preview") ||
             workerName === "droppen-my" ||
             workerName === "droppen-www"
           ) {
             fail(`Disallowed preview Worker name: ${workerName}`);
           }
+          if (prNumber !== undefined && prNumber !== "") {
+            if (!/^\d+$/.test(prNumber)) {
+              fail(`Invalid PR_NUMBER: ${prNumber}`);
+            }
+            const dnsLabel = `pr-${prNumber}-www-${workerName}`;
+            if (dnsLabel.length > 62) {
+              fail(`Preview DNS label exceeds 62 characters (${dnsLabel.length}): ${dnsLabel}`);
+            }
+          }
 
-          const TRUSTED_WRANGLER_CONFIG = {
+          const makeTrustedConfig = (directory) => ({
             name: workerName,
             compatibility_date: "2026-10-01",
             workers_dev: true,
             preview_urls: true,
             assets: {
-              directory: "./dist-preview",
+              directory,
               not_found_handling: "single-page-application",
             },
             previews: {},
-          };
+          });
 
           const EXPECTED_CSP = [
             "default-src 'self'",
@@ -227,36 +254,43 @@ jobs:
           const EXPECTED_ROBOTS = "User-agent: *\nDisallow: /\n";
 
           fs.mkdirSync(workDir, { recursive: true });
-          const rawConfig = `${JSON.stringify(TRUSTED_WRANGLER_CONFIG, null, 2)}\n`;
-          fs.writeFileSync(configPath, rawConfig);
 
-          // Pre-deploy strict config allowlist check: no routes, custom_domain,
-          // bindings, vars, secrets, scripts, or non-empty previews block.
-          const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
-          const allowedTop = new Set(["name", "compatibility_date", "workers_dev", "preview_urls", "assets", "previews"]);
-          const allowedAssets = new Set(["directory", "not_found_handling"]);
-          for (const key of Object.keys(parsed)) {
-            if (!allowedTop.has(key)) fail(`Disallowed Wrangler config key: ${key}`);
-          }
-          if (parsed.name !== workerName) fail(`Wrangler name mismatch: ${parsed.name}`);
-          if (parsed.workers_dev !== true || parsed.preview_urls !== true) {
-            fail("Wrangler workers_dev and preview_urls must be true");
-          }
-          if (!parsed.assets || typeof parsed.assets !== "object") fail("Wrangler assets must be an object");
-          for (const key of Object.keys(parsed.assets)) {
-            if (!allowedAssets.has(key)) fail(`Disallowed Wrangler assets key: ${key}`);
-          }
-          if (parsed.assets.directory !== "./dist-preview") fail("Wrangler assets.directory must be ./dist-preview");
-          if (parsed.assets.not_found_handling !== "single-page-application") {
-            fail("Wrangler assets.not_found_handling must be single-page-application");
-          }
-          if (!parsed.previews || typeof parsed.previews !== "object" || Object.keys(parsed.previews).length !== 0) {
-            fail("Wrangler previews must be {}");
-          }
+          const writeAndVerifyConfig = (configPath, expectedDir) => {
+            const rawConfig = `${JSON.stringify(makeTrustedConfig(expectedDir), null, 2)}\n`;
+            fs.writeFileSync(configPath, rawConfig);
+
+            // Pre-deploy strict config allowlist check: no routes, custom_domain,
+            // bindings, vars, secrets, scripts, or non-empty previews block.
+            const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+            const allowedTop = new Set(["name", "compatibility_date", "workers_dev", "preview_urls", "assets", "previews"]);
+            const allowedAssets = new Set(["directory", "not_found_handling"]);
+            for (const key of Object.keys(parsed)) {
+              if (!allowedTop.has(key)) fail(`Disallowed Wrangler config key: ${key}`);
+            }
+            if (parsed.name !== workerName) fail(`Wrangler name mismatch: ${parsed.name}`);
+            if (parsed.workers_dev !== true || parsed.preview_urls !== true) {
+              fail("Wrangler workers_dev and preview_urls must be true");
+            }
+            if (!parsed.assets || typeof parsed.assets !== "object") fail("Wrangler assets must be an object");
+            for (const key of Object.keys(parsed.assets)) {
+              if (!allowedAssets.has(key)) fail(`Disallowed Wrangler assets key: ${key}`);
+            }
+            if (parsed.assets.directory !== expectedDir) fail(`Wrangler assets.directory must be ${expectedDir}`);
+            if (parsed.assets.not_found_handling !== "single-page-application") {
+              fail("Wrangler assets.not_found_handling must be single-page-application");
+            }
+            if (!parsed.previews || typeof parsed.previews !== "object" || Object.keys(parsed.previews).length !== 0) {
+              fail("Wrangler previews must be {}");
+            }
+          };
+
+          writeAndVerifyConfig(appConfigPath, "./dist-preview");
+          writeAndVerifyConfig(wwwConfigPath, "./dist-preview-www");
 
           // Strict artifact allowlist: only known root files + assets/ with known
-          // static extensions; blocks _redirects, _routes.json, _worker.js,
-          // .assetsignore, any dotfile, symlinks, sw.js, manifest, tour, splash, og.png.
+          // static extensions (and flat tour/*.webp for the website profile only);
+          // blocks _redirects, _routes.json, _worker.js, .assetsignore, any dotfile,
+          // symlinks, sw.js, manifest, splash, og.png, and tour in the app bundle.
           const allowedRootFiles = new Set(["index.html", "_headers", "robots.txt", "favicon.svg"]);
           const allowedRootDirs = new Set(["assets"]);
           const allowedAssetExts = new Set([
@@ -288,41 +322,6 @@ jobs:
             "wrangler.jsonc",
           ]);
 
-          const walkAssets = (dir) => {
-            for (const entry of fs.readdirSync(dir)) {
-              const full = path.join(dir, entry);
-              const rel = path.relative(distDir, full).replaceAll("\\", "/");
-              const st = fs.lstatSync(full);
-              if (st.isSymbolicLink()) fail(`Symlink forbidden in preview artifact: ${rel}`);
-              if (forbiddenNames.has(entry.toLowerCase())) fail(`Forbidden file in preview artifact: ${rel}`);
-              if (entry.startsWith(".")) fail(`Dotfile forbidden in preview artifact: ${rel}`);
-              if (entry.startsWith("_")) fail(`Underscore control file forbidden under assets/: ${rel}`);
-              if (st.isDirectory()) walkAssets(full);
-              else if (!st.isFile()) fail(`Non-regular file forbidden in preview artifact: ${rel}`);
-              else {
-                const dot = entry.lastIndexOf(".");
-                const ext = dot >= 0 ? entry.slice(dot).toLowerCase() : "";
-                if (!allowedAssetExts.has(ext)) fail(`Disallowed asset extension "${ext || "(none)"}" in preview artifact: ${rel}`);
-              }
-            }
-          };
-
-          for (const entry of fs.readdirSync(distDir)) {
-            const full = path.join(distDir, entry);
-            const st = fs.lstatSync(full);
-            if (st.isSymbolicLink()) fail(`Symlink forbidden in preview artifact: ${entry}`);
-            if (forbiddenNames.has(entry.toLowerCase())) fail(`Forbidden file in preview artifact: ${entry}`);
-            if (entry.startsWith(".")) fail(`Dotfile forbidden in preview artifact: ${entry}`);
-            if (st.isDirectory()) {
-              if (!allowedRootDirs.has(entry)) fail(`Disallowed top-level directory in preview artifact: ${entry}`);
-              walkAssets(full);
-            } else if (st.isFile()) {
-              if (!allowedRootFiles.has(entry)) fail(`Disallowed top-level file in preview artifact: ${entry}`);
-            } else {
-              fail(`Non-regular file forbidden in preview artifact: ${entry}`);
-            }
-          }
-
           // Best-effort defense-in-depth HTML attribute scanner (distinguishes
           // `data-src` from `src`). Entity encoding or comment tricks can bypass
           // regex HTML scanning; the real security boundary is the byte-exact
@@ -339,61 +338,129 @@ jobs:
             return attrs;
           };
 
-          const indexHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
-          const htmlNoComments = indexHtml.replace(/<!--[\s\S]*?-->/g, "");
+          const verifyArtifact = (distDir, profile) => {
+            if (!fs.existsSync(distDir) || !fs.lstatSync(distDir).isDirectory()) {
+              fail(`Missing preview artifact directory (${profile}): ${distDir}`);
+            }
 
-          let hasNoindexMeta = false;
-          for (const match of htmlNoComments.matchAll(/<meta\b([^>]*)>/gi)) {
-            const attrs = parseAttrs(match[1] ?? "");
-            const name = (attrs.get("name") ?? "").trim().toLowerCase();
-            const httpEquiv = (attrs.get("http-equiv") ?? "").trim().toLowerCase();
-            const content = (attrs.get("content") ?? "").trim().toLowerCase();
-            if (name === "droppen-hub" || name === "rh-hub") {
-              fail("Preview index.html must not contain a hub meta tag");
-            }
-            if (httpEquiv === "refresh") {
-              fail('Preview index.html must not contain <meta http-equiv="refresh">');
-            }
-            if (name === "robots" && /^noindex\s*,\s*nofollow$/.test(content)) {
-              hasNoindexMeta = true;
-            }
-          }
-          if (!hasNoindexMeta) fail("Preview index.html missing noindex meta tag");
-          if (/<(?:base|iframe)\b/i.test(htmlNoComments)) {
-            fail("Preview index.html must not contain <base> or <iframe> tags");
-          }
+            const walkAssets = (dir) => {
+              for (const entry of fs.readdirSync(dir)) {
+                const full = path.join(dir, entry);
+                const rel = path.relative(distDir, full).replaceAll("\\", "/");
+                const st = fs.lstatSync(full);
+                if (st.isSymbolicLink()) fail(`Symlink forbidden in ${profile} preview artifact: ${rel}`);
+                if (forbiddenNames.has(entry.toLowerCase())) fail(`Forbidden file in ${profile} preview artifact: ${rel}`);
+                if (entry.startsWith(".")) fail(`Dotfile forbidden in ${profile} preview artifact: ${rel}`);
+                if (entry.startsWith("_")) fail(`Underscore control file forbidden under assets/ (${profile}): ${rel}`);
+                if (st.isDirectory()) walkAssets(full);
+                else if (!st.isFile()) fail(`Non-regular file forbidden in ${profile} preview artifact: ${rel}`);
+                else {
+                  const dot = entry.lastIndexOf(".");
+                  const ext = dot >= 0 ? entry.slice(dot).toLowerCase() : "";
+                  if (!allowedAssetExts.has(ext)) fail(`Disallowed asset extension "${ext || "(none)"}" in ${profile} preview artifact: ${rel}`);
+                }
+              }
+            };
 
-          let scriptPairCount = 0;
-          for (const match of htmlNoComments.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
-            scriptPairCount += 1;
-            const attrs = parseAttrs(match[1] ?? "");
-            const body = (match[2] ?? "").trim();
-            const src = attrs.get("src")?.trim() ?? "";
-            if (!attrs.has("src") || !src) {
-              fail("Preview index.html must not contain inline <script> tags without a src attribute");
-            }
-            if (!/^(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+$/.test(src) || src.includes("..")) {
-              fail(`Preview index.html <script> src must be a local assets/ path (got ${src})`);
-            }
-            if (body.length > 0) {
-              fail("Preview index.html <script> tags must not contain inline body content");
-            }
-          }
-          const openScriptCount = [...htmlNoComments.matchAll(/<script\b[^>]*>/gi)].length;
-          if (openScriptCount !== scriptPairCount) {
-            fail("Preview index.html contains an unclosed or malformed <script> tag");
-          }
+            const walkTour = (dir) => {
+              for (const entry of fs.readdirSync(dir)) {
+                const full = path.join(dir, entry);
+                const rel = path.relative(distDir, full).replaceAll("\\", "/");
+                const st = fs.lstatSync(full);
+                if (st.isSymbolicLink()) fail(`Symlink forbidden in ${profile} preview artifact: ${rel}`);
+                if (forbiddenNames.has(entry.toLowerCase())) fail(`Forbidden file in ${profile} preview artifact: ${rel}`);
+                if (entry.startsWith(".")) fail(`Dotfile forbidden in ${profile} preview artifact: ${rel}`);
+                if (entry.startsWith("_")) fail(`Underscore control file forbidden under tour/ (${profile}): ${rel}`);
+                if (st.isDirectory()) fail(`Subdirectory forbidden under tour/ (${profile}): ${rel}`);
+                if (!st.isFile()) fail(`Non-regular file forbidden in ${profile} preview artifact: ${rel}`);
+                const dot = entry.lastIndexOf(".");
+                const ext = dot >= 0 ? entry.slice(dot).toLowerCase() : "";
+                if (ext !== ".webp") fail(`Disallowed extension "${ext || "(none)"}" under tour/ (${profile}): ${rel}`);
+              }
+            };
 
-          const actualHeaders = fs.readFileSync(path.join(distDir, "_headers"), "utf8");
-          if (actualHeaders !== EXPECTED_HEADERS) {
-            fail("Preview artifact _headers does not match the trusted policy");
-          }
-          const actualRobots = fs.readFileSync(path.join(distDir, "robots.txt"), "utf8");
-          if (actualRobots !== EXPECTED_ROBOTS) {
-            fail("Preview artifact robots.txt does not match the trusted policy");
-          }
+            for (const entry of fs.readdirSync(distDir)) {
+              const full = path.join(distDir, entry);
+              const st = fs.lstatSync(full);
+              if (st.isSymbolicLink()) fail(`Symlink forbidden in ${profile} preview artifact: ${entry}`);
+              const isAllowedWwwTourDir = profile === "www" && entry === "tour" && st.isDirectory();
+              if (!isAllowedWwwTourDir && forbiddenNames.has(entry.toLowerCase())) {
+                fail(`Forbidden file in ${profile} preview artifact: ${entry}`);
+              }
+              if (entry.startsWith(".")) fail(`Dotfile forbidden in ${profile} preview artifact: ${entry}`);
+              if (st.isDirectory()) {
+                if (isAllowedWwwTourDir) {
+                  walkTour(full);
+                  continue;
+                }
+                if (!allowedRootDirs.has(entry)) fail(`Disallowed top-level directory in ${profile} preview artifact: ${entry}`);
+                walkAssets(full);
+              } else if (st.isFile()) {
+                if (!allowedRootFiles.has(entry)) fail(`Disallowed top-level file in ${profile} preview artifact: ${entry}`);
+              } else {
+                fail(`Non-regular file forbidden in ${profile} preview artifact: ${entry}`);
+              }
+            }
 
-          console.log("Verified trusted wrangler.preview.jsonc and strict preview artifact allowlist.");
+            const indexHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
+            const htmlNoComments = indexHtml.replace(/<!--[\s\S]*?-->/g, "");
+
+            let hasNoindexMeta = false;
+            for (const match of htmlNoComments.matchAll(/<meta\b([^>]*)>/gi)) {
+              const attrs = parseAttrs(match[1] ?? "");
+              const name = (attrs.get("name") ?? "").trim().toLowerCase();
+              const httpEquiv = (attrs.get("http-equiv") ?? "").trim().toLowerCase();
+              const content = (attrs.get("content") ?? "").trim().toLowerCase();
+              if (name === "droppen-hub" || name === "rh-hub") {
+                fail(`Preview index.html (${profile}) must not contain a hub meta tag`);
+              }
+              if (httpEquiv === "refresh") {
+                fail(`Preview index.html (${profile}) must not contain <meta http-equiv="refresh">`);
+              }
+              if (name === "robots" && /^noindex\s*,\s*nofollow$/.test(content)) {
+                hasNoindexMeta = true;
+              }
+            }
+            if (!hasNoindexMeta) fail(`Preview index.html (${profile}) missing noindex meta tag`);
+            if (/<(?:base|iframe)\b/i.test(htmlNoComments)) {
+              fail(`Preview index.html (${profile}) must not contain <base> or <iframe> tags`);
+            }
+
+            let scriptPairCount = 0;
+            for (const match of htmlNoComments.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+              scriptPairCount += 1;
+              const attrs = parseAttrs(match[1] ?? "");
+              const body = (match[2] ?? "").trim();
+              const src = attrs.get("src")?.trim() ?? "";
+              if (!attrs.has("src") || !src) {
+                fail(`Preview index.html (${profile}) must not contain inline <script> tags without a src attribute`);
+              }
+              if (!/^(?:\.?\/)?assets\/[a-zA-Z0-9._/-]+$/.test(src) || src.includes("..")) {
+                fail(`Preview index.html (${profile}) <script> src must be a local assets/ path (got ${src})`);
+              }
+              if (body.length > 0) {
+                fail(`Preview index.html (${profile}) <script> tags must not contain inline body content`);
+              }
+            }
+            const openScriptCount = [...htmlNoComments.matchAll(/<script\b[^>]*>/gi)].length;
+            if (openScriptCount !== scriptPairCount) {
+              fail(`Preview index.html (${profile}) contains an unclosed or malformed <script> tag`);
+            }
+
+            const actualHeaders = fs.readFileSync(path.join(distDir, "_headers"), "utf8");
+            if (actualHeaders !== EXPECTED_HEADERS) {
+              fail(`Preview artifact (${profile}) _headers does not match the trusted policy`);
+            }
+            const actualRobots = fs.readFileSync(path.join(distDir, "robots.txt"), "utf8");
+            if (actualRobots !== EXPECTED_ROBOTS) {
+              fail(`Preview artifact (${profile}) robots.txt does not match the trusted policy`);
+            }
+          };
+
+          verifyArtifact(appDistDir, "app");
+          verifyArtifact(wwwDistDir, "www");
+
+          console.log("Verified trusted Wrangler configs and strict app + website preview artifact allowlists.");
           NODE
       - name: Install locked Wrangler CLI without install scripts
         if: steps.pr.outputs.should_deploy == 'true'
@@ -465,19 +532,24 @@ jobs:
             exit 1
           fi
           short_sha="${HEAD_SHA:0:7}"
-          out_file="$RUNNER_TEMP/wrangler-preview.json"
 
-          "$WRANGLER_BIN" preview \
-            -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
-            --name "pr-${PR_NUMBER}" \
-            --worker-name "${WORKER_NAME}" \
-            --ignore-base-config \
-            --tag "${short_sha}" \
-            --message "PR #${PR_NUMBER} (${short_sha})" \
-            --json \
-            > "$out_file"
+          publish_one() {
+            local config_file="$1"
+            local preview_name="$2"
+            local label="$3"
+            local out_file="$RUNNER_TEMP/wrangler-${preview_name}.json"
 
-          preview_url="$(OUT_FILE="$out_file" node <<'NODE'
+            "$WRANGLER_BIN" preview \
+              -c "$config_file" \
+              --name "$preview_name" \
+              --worker-name "${WORKER_NAME}" \
+              --ignore-base-config \
+              --tag "${short_sha}" \
+              --message "PR #${PR_NUMBER} ${label} (${short_sha})" \
+              --json \
+              > "$out_file"
+
+            OUT_FILE="$out_file" node <<'NODE'
           const fs = require("node:fs");
           const raw = fs.readFileSync(process.env.OUT_FILE, "utf8").trim();
           const start = raw.indexOf("{");
@@ -499,34 +571,46 @@ jobs:
           }
           process.stdout.write(parsed.origin);
           NODE
-          )"
+          }
 
-          echo "preview_url=${preview_url}" >> "$GITHUB_OUTPUT"
-          echo "Published preview: ${preview_url}"
+          preview_url="$(publish_one "$RUNNER_TEMP/preview/wrangler.preview.jsonc" "pr-${PR_NUMBER}" "app")"
+          www_preview_url="$(publish_one "$RUNNER_TEMP/preview/wrangler.preview-www.jsonc" "pr-${PR_NUMBER}-www" "www")"
+
+          {
+            echo "preview_url=${preview_url}"
+            echo "www_preview_url=${www_preview_url}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Published app preview: ${preview_url}"
+          echo "Published website preview: ${www_preview_url}"
       - name: Verify live preview CSP and X-Robots-Tag headers
         id: verify
         if: steps.pr.outputs.should_deploy == 'true'
         env:
           PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
+          WWW_PREVIEW_URL: ${{ steps.publish.outputs.www_preview_url }}
         run: |
           set -euo pipefail
-          headers_file="$RUNNER_TEMP/preview-live-headers.txt"
-          fetched=0
-          for attempt in 1 2 3 4 5; do
-            if curl -fsS --proto '=https' --max-time 15 -D "$headers_file" -o /dev/null "$PREVIEW_URL"; then
-              fetched=1
-              break
+          verify_live_headers() {
+            local target_label="$1"
+            local target_url="$2"
+            local headers_file="$RUNNER_TEMP/preview-live-headers-${target_label}.txt"
+            local fetched=0
+            for attempt in 1 2 3 4 5; do
+              if curl -fsS --proto '=https' --max-time 15 -D "$headers_file" -o /dev/null "$target_url"; then
+                fetched=1
+                break
+              fi
+              echo "[${target_label}] Attempt ${attempt} failed, retrying in 3s..."
+              sleep 3
+            done
+            if [ "$fetched" -ne 1 ]; then
+              echo "::error::Failed to fetch live ${target_label} preview URL: ${target_url}"
+              exit 1
             fi
-            echo "Attempt ${attempt} failed, retrying in 3s..."
-            sleep 3
-          done
-          if [ "$fetched" -ne 1 ]; then
-            echo "::error::Failed to fetch live preview URL: ${PREVIEW_URL}"
-            exit 1
-          fi
 
-          HEADERS_FILE="$headers_file" node <<'NODE'
+            HEADERS_FILE="$headers_file" TARGET_LABEL="$target_label" node <<'NODE'
           const fs = require("node:fs");
+          const label = process.env.TARGET_LABEL;
           const raw = fs.readFileSync(process.env.HEADERS_FILE, "utf8");
           const headers = new Map();
           for (const line of raw.split(/\r?\n/)) {
@@ -539,27 +623,31 @@ jobs:
           const csp = headers.get("content-security-policy") ?? "";
           const robots = headers.get("x-robots-tag") ?? "";
           if (!/(?:^|;\s*)default-src\s+'self'\s*(?:;|$)/.test(csp)) {
-            console.error("Live preview missing CSP default-src 'self':", csp);
+            console.error(`Live ${label} preview missing CSP default-src 'self':`, csp);
             process.exit(1);
           }
           if (!/(?:^|;\s*)script-src\s+'self'\s*(?:;|$)/.test(csp)) {
-            console.error("Live preview missing CSP script-src 'self':", csp);
+            console.error(`Live ${label} preview missing CSP script-src 'self':`, csp);
             process.exit(1);
           }
           if (!/(?:^|;\s*)connect-src\s+'self'\s*(?:;|$)/.test(csp)) {
-            console.error("Live preview missing strict CSP connect-src 'self':", csp);
+            console.error(`Live ${label} preview missing strict CSP connect-src 'self':`, csp);
             process.exit(1);
           }
           if (!/(?:^|;\s*)frame-ancestors\s+'none'\s*(?:;|$)/.test(csp)) {
-            console.error("Live preview missing CSP frame-ancestors 'none':", csp);
+            console.error(`Live ${label} preview missing CSP frame-ancestors 'none':`, csp);
             process.exit(1);
           }
           if (!/\bnoindex\b/i.test(robots)) {
-            console.error("Live preview missing X-Robots-Tag noindex:", robots);
+            console.error(`Live ${label} preview missing X-Robots-Tag noindex:`, robots);
             process.exit(1);
           }
-          console.log("Verified live preview headers:", { csp, robots });
+          console.log(`Verified live ${label} preview headers:`, { csp, robots });
           NODE
+          }
+
+          verify_live_headers "app" "$PREVIEW_URL"
+          verify_live_headers "www" "$WWW_PREVIEW_URL"
       - name: Rollback preview if publish or live verification failed
         if: failure() && steps.publish.outcome != 'skipped' && steps.verify.outcome != 'success'
         working-directory: ${{ runner.temp }}/preview
@@ -576,28 +664,34 @@ jobs:
             echo "Skipping rollback: missing Cloudflare credentials."
             exit 0
           fi
-          echo "Publish or live preview verification failed; deleting pr-${PR_NUMBER} from ${WORKER_NAME}..."
-          for attempt in 1 2 3; do
-            log_file="$RUNNER_TEMP/wrangler-rollback-${attempt}.log"
-            set +e
-            "$WRANGLER_BIN" preview delete \
-              -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
-              --name "pr-${PR_NUMBER}" \
-              --worker-name "${WORKER_NAME}" \
-              -y \
-              > "$log_file" 2>&1
-            status=$?
-            set -e
-            cat "$log_file"
-            if [ "$status" -eq 0 ] || grep -qE '\[code:\s*10025\]' "$log_file"; then
-              echo "Rolled back preview pr-${PR_NUMBER}."
-              exit 0
-            fi
-            if [ "$attempt" -lt 3 ]; then
-              sleep $((attempt * 3))
+          for preview_name in "pr-${PR_NUMBER}" "pr-${PR_NUMBER}-www"; do
+            echo "Publish or live preview verification failed; deleting ${preview_name} from ${WORKER_NAME}..."
+            rolled_back=0
+            for attempt in 1 2 3; do
+              log_file="$RUNNER_TEMP/wrangler-rollback-${preview_name}-${attempt}.log"
+              set +e
+              "$WRANGLER_BIN" preview delete \
+                -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+                --name "${preview_name}" \
+                --worker-name "${WORKER_NAME}" \
+                -y \
+                > "$log_file" 2>&1
+              status=$?
+              set -e
+              cat "$log_file"
+              if [ "$status" -eq 0 ] || grep -qE '\[code:\s*10025\]' "$log_file"; then
+                echo "Rolled back preview ${preview_name}."
+                rolled_back=1
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep $((attempt * 3))
+              fi
+            done
+            if [ "$rolled_back" -ne 1 ]; then
+              echo "::warning::Failed to roll back preview ${preview_name} after 3 attempts; daily sweep will retry."
             fi
           done
-          echo "::warning::Failed to roll back preview pr-${PR_NUMBER} after 3 attempts; daily sweep will retry."
       - name: Upsert PR preview comment
         if: steps.pr.outputs.should_deploy == 'true'
         env:
@@ -606,6 +700,7 @@ jobs:
           PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
+          WWW_PREVIEW_URL: ${{ steps.publish.outputs.www_preview_url }}
         run: |
           set -euo pipefail
           marker="<!-- droppen-web-preview -->"
@@ -616,6 +711,7 @@ jobs:
           PAYLOAD_FILE="$payload" node <<'NODE'
           const fs = require("node:fs");
           const url = process.env.PREVIEW_URL;
+          const wwwUrl = process.env.WWW_PREVIEW_URL;
           const sha = (process.env.HEAD_SHA || "").slice(0, 7);
           const scenarios = [
             "workspace-default",
@@ -624,14 +720,18 @@ jobs:
             "settings-accounts",
             "empty-fresh",
           ];
-          const links = scenarios.map((id) => `[\`${id}\`](${url}/?scenario=${id})`).join(" · ");
+          const wwwRoutes = ["/", "/download", "/pricing", "/security", "/privacy", "/terms"];
+          const scenarioLinks = scenarios.map((id) => `[\`${id}\`](${url}/?scenario=${id})`).join(" · ");
+          const wwwLinks = wwwRoutes.map((route) => `[\`${route}\`](${wwwUrl}${route})`).join(" · ");
           const body = [
             "<!-- droppen-web-preview -->",
             `### Frontend Preview (\`${sha}\`)`,
             "",
-            `- **Preview URL**: ${url}`,
-            `- **Scenarios**: ${links}`,
-            "- **Isolation**: static mock-only bundle (`connect-src 'self'`, `X-Robots-Tag: noindex, nofollow`, no service worker, no hub connection).",
+            `- **App Preview**: ${url}`,
+            `  - **Scenarios**: ${scenarioLinks}`,
+            `- **Website Preview**: ${wwwUrl}`,
+            `  - **Routes**: ${wwwLinks}`,
+            "- **Isolation**: static mock-only bundles (`connect-src 'self'`, `X-Robots-Tag: noindex, nofollow`, no service worker, no hub connection).",
           ].join("\n");
           fs.writeFileSync(process.env.PAYLOAD_FILE, JSON.stringify({ body }));
           NODE

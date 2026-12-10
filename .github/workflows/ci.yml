@@ -87,6 +87,9 @@ jobs:
       # The web app's own tests run in the three `web-tests` shards below.
       - run: pnpm --filter @droppen/web build
       - run: pnpm build:preview
+      - run: pnpm check:preview:dist
+      - run: pnpm build:preview:www
+      - run: pnpm check:preview:www:dist
 
   # The web app's tests (`pnpm --filter @droppen/web test`), split by test
   # file into three shards that run side by side: Node's `--test-shard=i/3`

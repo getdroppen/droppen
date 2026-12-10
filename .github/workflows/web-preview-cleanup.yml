@@ -78,8 +78,8 @@ jobs:
               exit 1
               ;;
           esac
-          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$'; then
-            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME: ${worker_name}"
+          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$'; then
+            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME (must match ^[a-z0-9][a-z0-9-]{0,39}$): ${worker_name}"
             exit 1
           fi
           case "$worker_name" in
@@ -163,38 +163,44 @@ jobs:
             ''|*[!0-9]*) echo "::error::Invalid PR_NUMBER"; exit 1 ;;
           esac
 
-          deleted=0
-          for attempt in 1 2 3; do
-            log_file="$RUNNER_TEMP/wrangler-preview-delete-${attempt}.log"
-            set +e
-            "$WRANGLER_BIN" preview delete \
-              -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
-              --name "pr-${PR_NUMBER}" \
-              --worker-name "${WORKER_NAME}" \
-              -y \
-              > "$log_file" 2>&1
-            status=$?
-            set -e
-            cat "$log_file"
-            if [ "$status" -eq 0 ]; then
-              deleted=1
-              break
-            fi
-            # Only Cloudflare error code 10025 (PREVIEW_NOT_FOUND_ERR_CODE) means
-            # the preview was already absent. Misconfigured worker/account errors
-            # (such as 10007 WORKER_NOT_FOUND) must fail loudly.
-            if grep -qE '\[code:\s*10025\]' "$log_file"; then
-              echo "Preview pr-${PR_NUMBER} was already absent (code 10025); nothing to delete."
-              deleted=1
-              break
-            fi
-            if [ "$attempt" -lt 3 ]; then
-              echo "Delete attempt ${attempt} failed (exit ${status}); retrying..."
-              sleep $((attempt * 3))
+          failed=0
+          for preview_name in "pr-${PR_NUMBER}" "pr-${PR_NUMBER}-www"; do
+            deleted=0
+            for attempt in 1 2 3; do
+              log_file="$RUNNER_TEMP/wrangler-preview-delete-${preview_name}-${attempt}.log"
+              set +e
+              "$WRANGLER_BIN" preview delete \
+                -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+                --name "${preview_name}" \
+                --worker-name "${WORKER_NAME}" \
+                -y \
+                > "$log_file" 2>&1
+              status=$?
+              set -e
+              cat "$log_file"
+              if [ "$status" -eq 0 ]; then
+                deleted=1
+                break
+              fi
+              # Only Cloudflare error code 10025 (PREVIEW_NOT_FOUND_ERR_CODE) means
+              # the preview was already absent. Misconfigured worker/account errors
+              # (such as 10007 WORKER_NOT_FOUND) must fail loudly.
+              if grep -qE '\[code:\s*10025\]' "$log_file"; then
+                echo "Preview ${preview_name} was already absent (code 10025); nothing to delete."
+                deleted=1
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "Delete attempt ${attempt} for ${preview_name} failed (exit ${status}); retrying..."
+                sleep $((attempt * 3))
+              fi
+            done
+            if [ "$deleted" -ne 1 ]; then
+              echo "::error::Failed to delete preview ${preview_name} from ${WORKER_NAME} after 3 attempts"
+              failed=1
             fi
           done
-          if [ "$deleted" -ne 1 ]; then
-            echo "::error::Failed to delete preview pr-${PR_NUMBER} from ${WORKER_NAME} after 3 attempts"
+          if [ "$failed" -ne 0 ]; then
             exit 1
           fi
       - name: Mark GitHub deployments inactive and update PR comment
@@ -280,8 +286,8 @@ jobs:
               exit 1
               ;;
           esac
-          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$'; then
-            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME: ${worker_name}"
+          if ! printf '%s' "$worker_name" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$'; then
+            echo "::error::Invalid WEB_PREVIEW_WORKER_NAME (must match ^[a-z0-9][a-z0-9-]{0,39}$): ${worker_name}"
             exit 1
           fi
           case "$worker_name" in
@@ -384,7 +390,7 @@ jobs:
           const items = Array.isArray(data?.result) ? data.result : [];
           for (const item of items) {
             const name = String(item?.name ?? item?.slug ?? item?.id ?? "");
-            const m = /^pr-(\d+)$/.exec(name);
+            const m = /^pr-(\d+)(?:-www)?$/.exec(name);
             if (m) console.log(m[1]);
           }
           NODE
@@ -444,31 +450,38 @@ jobs:
               fi
             fi
 
-            echo "Sweeping preview pr-${pr_number} (PR state: ${pr_state:-unknown})..."
-            deleted=0
-            for attempt in 1 2 3; do
-              log_file="$RUNNER_TEMP/wrangler-sweep-${pr_number}-${attempt}.log"
-              set +e
-              "$WRANGLER_BIN" preview delete \
-                -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
-                --name "pr-${pr_number}" \
-                --worker-name "${WORKER_NAME}" \
-                -y \
-                > "$log_file" 2>&1
-              status=$?
-              set -e
-              cat "$log_file"
-              if [ "$status" -eq 0 ] || grep -qE '\[code:\s*10025\]' "$log_file"; then
-                deleted=1
-                break
-              fi
-              if [ "$attempt" -lt 3 ]; then
-                sleep $((attempt * 3))
+            echo "Sweeping previews pr-${pr_number} and pr-${pr_number}-www (PR state: ${pr_state:-unknown})..."
+            pr_failed=0
+            for preview_name in "pr-${pr_number}" "pr-${pr_number}-www"; do
+              deleted=0
+              for attempt in 1 2 3; do
+                log_file="$RUNNER_TEMP/wrangler-sweep-${preview_name}-${attempt}.log"
+                set +e
+                "$WRANGLER_BIN" preview delete \
+                  -c "$RUNNER_TEMP/preview/wrangler.preview.jsonc" \
+                  --name "${preview_name}" \
+                  --worker-name "${WORKER_NAME}" \
+                  -y \
+                  > "$log_file" 2>&1
+                status=$?
+                set -e
+                cat "$log_file"
+                if [ "$status" -eq 0 ] || grep -qE '\[code:\s*10025\]' "$log_file"; then
+                  deleted=1
+                  break
+                fi
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 3))
+                fi
+              done
+
+              if [ "$deleted" -ne 1 ]; then
+                echo "::error::Failed to sweep preview ${preview_name}"
+                pr_failed=1
               fi
             done
 
-            if [ "$deleted" -ne 1 ]; then
-              echo "::error::Failed to sweep preview pr-${pr_number}"
+            if [ "$pr_failed" -ne 0 ]; then
               failed=1
               continue
             fi

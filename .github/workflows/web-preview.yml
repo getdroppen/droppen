@@ -1,7 +1,8 @@
 name: web-preview
 
-# Build the standalone, mock-only frontend preview bundle (`web/dist-preview`)
-# for in-repo pull requests and upload it as a short-lived artifact.
+# Build the standalone, mock-only frontend preview bundles (`web/dist-preview`
+# and `web/dist-preview-www`) for in-repo pull requests and upload them as
+# short-lived artifacts.
 #
 # Security boundaries:
 # - Runs on `pull_request` with ZERO secrets and ZERO deployment environment.
@@ -64,11 +65,23 @@ jobs:
         run: pnpm build:preview
       - name: Validate preview bundle before upload
         run: pnpm check:preview:dist
+      - name: Build static website preview bundle
+        run: pnpm build:preview:www
+      - name: Validate website preview bundle before upload
+        run: pnpm check:preview:www:dist
       - name: Upload preview bundle artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-preview-dist
           path: web/dist-preview
+          include-hidden-files: false
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload website preview bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-preview-www-dist
+          path: web/dist-preview-www
           include-hidden-files: false
           if-no-files-found: error
           retention-days: 1

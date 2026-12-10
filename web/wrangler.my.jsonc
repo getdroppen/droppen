@@ -4,14 +4,13 @@
   // Production is served only on its custom domain (docs/web-deploy.md).
   // No Preview or Version URLs either: nothing uses them (the hub's CORS
   // allows only droppen.app origins), and on workers.dev they would share
-  // a site with the site's branch previews and the account's other Workers.
+  // a site with other Workers on the production account.
   "workers_dev": false,
   "preview_urls": false,
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application"
   },
-  "previews": {},
   "routes": [
     { "pattern": "my.droppen.app", "custom_domain": true }
   ]

@@ -1,20 +1,26 @@
-// Verifies the isolated PR preview deployment setup:
-// 1. web/wrangler.preview.jsonc strict allowlist (no routes/bindings/vars/secrets)
-// 2. validatePreviewDist strict allowlist, byte-exact _headers/robots.txt, and
+// Verifies the isolated PR preview deployment setup and production Cloudflare hardening:
+// 1. Legacy .github/workflows/web-deploy.yml is absent, package.json drops
+//    preview:web:{my,www} while keeping deploy:web:{my,www}, and both
+//    production Wrangler configs disable workers_dev & preview_urls with no previews
+// 2. web/wrangler.preview.jsonc strict allowlist (no routes/bindings/vars/secrets)
+// 3. validatePreviewDist strict allowlist for both app (forbids tour/) and www
+//    (allows only flat tour/*.webp) profiles, byte-exact _headers/robots.txt, and
 //    best-effort HTML attribute scan (CSP is the enforced boundary)
-// 3. Inline deploy-gate script extracted from web-preview-deploy.yml executed
-//    directly against every positive and negative M2 artifact case
-// 4. Three-workflow H1 security separation (untrusted pull_request build with
+// 4. Inline deploy-gate script extracted from web-preview-deploy.yml executed
+//    directly against every positive and negative app + www artifact case and
+//    worker_name / DNS label length constraints
+// 5. Three-workflow H1 security separation (untrusted pull_request build with
 //    zero secrets/environment; trusted main-branch workflow_run deploy with zero
 //    PR checkout, locked npm ci --ignore-scripts, variable-driven account/worker,
-//    and L2 rollback; trusted main-branch pull_request_target/schedule cleanup
-//    with no paths filter, retries, and strict 10025 absent handling)
-// 5. Locked .github/preview-wrangler/package-lock.json integrity
-// 6. Skip-matrix evaluation across all jobs when WEB_PREVIEW_DEPLOY is unset,
+//    and dual-alias L2 rollback; trusted main-branch pull_request_target/schedule
+//    cleanup with no paths filter, retries, dual-alias delete, -www sweep regex,
+//    and strict 10025 absent handling)
+// 6. Locked .github/preview-wrangler/package-lock.json integrity
+// 7. Skip-matrix evaluation across all jobs when WEB_PREVIEW_DEPLOY is unset,
 //    for forks, deleted forks, non-default base branches, and Dependabot.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -32,9 +38,51 @@ const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const BUILD_WORKFLOW_PATH = join(REPO_ROOT, ".github/workflows/web-preview.yml");
 const DEPLOY_WORKFLOW_PATH = join(REPO_ROOT, ".github/workflows/web-preview-deploy.yml");
 const CLEANUP_WORKFLOW_PATH = join(REPO_ROOT, ".github/workflows/web-preview-cleanup.yml");
+const CI_WORKFLOW_PATH = join(REPO_ROOT, ".github/workflows/ci.yml");
+const LEGACY_WEB_DEPLOY_WORKFLOW_PATH = join(REPO_ROOT, ".github/workflows/web-deploy.yml");
+const ROOT_PKG_PATH = join(REPO_ROOT, "package.json");
 const WRANGLER_PATH = join(REPO_ROOT, "web/wrangler.preview.jsonc");
+const WRANGLER_MY_PATH = join(REPO_ROOT, "web/wrangler.my.jsonc");
+const WRANGLER_WWW_PATH = join(REPO_ROOT, "web/wrangler.www.jsonc");
 const LOCK_PKG_PATH = join(REPO_ROOT, ".github/preview-wrangler/package.json");
 const LOCK_FILE_PATH = join(REPO_ROOT, ".github/preview-wrangler/package-lock.json");
+
+function stripJsoncComments(raw: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < raw.length) {
+        out += next!;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < raw.length && raw[i] !== "\n") i += 1;
+      out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
 
 function makeDistTree(files: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "droppen-preview-dist-"));
@@ -69,6 +117,12 @@ const VALID_DIST_FILES: Record<string, string> = {
   "assets/index-abc123.js": "console.log('preview');\n",
   "assets/style-abc123.css": "body{margin:0}\n",
   "assets/font-abc123.woff2": "wOF2",
+};
+
+const VALID_WWW_DIST_FILES: Record<string, string> = {
+  ...VALID_DIST_FILES,
+  "tour/app-session-en-dark.webp": "RIFFwebp",
+  "tour/security-pair-zh-CN-light.webp": "RIFFwebp",
 };
 
 function stripYamlComments(text: string): string {
@@ -226,6 +280,36 @@ function evalWorkflowExpr(expr: string, ctx: SimulatedContext): boolean {
   return evalNode(expr);
 }
 
+test("production Cloudflare configs disable workers_dev & preview_urls, drop previews, remove web-deploy.yml and preview:web:*", () => {
+  assert.equal(
+    existsSync(LEGACY_WEB_DEPLOY_WORKFLOW_PATH),
+    false,
+    ".github/workflows/web-deploy.yml must not exist (no production Cloudflare credentials path in GitHub Actions)",
+  );
+
+  const rootPkg = JSON.parse(readFileSync(ROOT_PKG_PATH, "utf8")) as {
+    scripts?: Record<string, string>;
+  };
+  const scripts = rootPkg.scripts ?? {};
+  assert.equal(scripts["preview:web:my"], undefined, "package.json must not define preview:web:my");
+  assert.equal(scripts["preview:web:www"], undefined, "package.json must not define preview:web:www");
+  assert.ok(typeof scripts["deploy:web:my"] === "string" && scripts["deploy:web:my"].includes("wrangler.my.jsonc"));
+  assert.ok(typeof scripts["deploy:web:www"] === "string" && scripts["deploy:web:www"].includes("wrangler.www.jsonc"));
+  assert.ok(typeof scripts["build:preview:www"] === "string");
+  assert.ok(typeof scripts["check:preview:www:dist"] === "string" && scripts["check:preview:www:dist"].includes("--profile www"));
+
+  for (const [label, configPath, expectedName] of [
+    ["web/wrangler.my.jsonc", WRANGLER_MY_PATH, "droppen-my"],
+    ["web/wrangler.www.jsonc", WRANGLER_WWW_PATH, "droppen-www"],
+  ] as const) {
+    const parsed = JSON.parse(stripJsoncComments(readFileSync(configPath, "utf8"))) as Record<string, unknown>;
+    assert.equal(parsed.name, expectedName, `${label} name mismatch`);
+    assert.equal(parsed.workers_dev, false, `${label} must set workers_dev: false`);
+    assert.equal(parsed.preview_urls, false, `${label} must set preview_urls: false`);
+    assert.equal(Object.hasOwn(parsed, "previews"), false, `${label} must not define previews`);
+  }
+});
+
 test("web/wrangler.preview.jsonc satisfies strict preview Worker allowlist", () => {
   const raw = readFileSync(WRANGLER_PATH, "utf8");
   const problems: string[] = validatePreviewWranglerConfig(raw);
@@ -382,20 +466,93 @@ test("validatePreviewDist rejects every M2 forbidden file, dotfile, unknown exte
   }
 });
 
-test("inline deploy gate script in web-preview-deploy.yml passes valid dist and blocks every M2 negative case", () => {
+const NEGATIVE_WWW_TOUR_CASES: Array<[string, Record<string, string>, string]> = [
+  ["js file inside tour/", { ...VALID_WWW_DIST_FILES, "tour/evil.js": "alert(1)" }, "tour/"],
+  ["html file inside tour/", { ...VALID_WWW_DIST_FILES, "tour/page.html": "<h1>x</h1>" }, "tour/"],
+  ["png file inside tour/", { ...VALID_WWW_DIST_FILES, "tour/shot.png": "png" }, "tour/"],
+  ["extensionless file inside tour/", { ...VALID_WWW_DIST_FILES, "tour/README": "x" }, "tour/"],
+  ["subdirectory inside tour/", { ...VALID_WWW_DIST_FILES, "tour/nested/shot.webp": "webp" }, "subdirector"],
+  ["dotfile inside tour/", { ...VALID_WWW_DIST_FILES, "tour/.hidden.webp": "webp" }, "dotfile"],
+  ["underscore control file inside tour/", { ...VALID_WWW_DIST_FILES, "tour/_headers": "/*" }, "underscore"],
+  ["tour as regular file at root", { ...VALID_DIST_FILES, tour: "not-a-dir" }, "tour"],
+  ["tour directory inside assets/", { ...VALID_WWW_DIST_FILES, "assets/tour/shot.webp": "webp" }, "tour"],
+  ["missing robots noindex meta in www index.html", { ...VALID_WWW_DIST_FILES, "index.html": VALID_INDEX_HTML.replace('<meta name="robots" content="noindex, nofollow" />', "") }, "noindex"],
+];
+
+test("validatePreviewDist accepts www profile with flat tour/*.webp and rejects non-webp, subdirs, dotfiles, symlinks, and policy drift", () => {
+  const validDir = makeDistTree(VALID_WWW_DIST_FILES);
+  try {
+    assert.deepEqual(validatePreviewDist(validDir, { profile: "www" }), []);
+    // App profile must STILL reject tour/ even when flat .webp files are inside!
+    const appProblems: string[] = validatePreviewDist(validDir);
+    assert.ok(appProblems.some((p) => p.toLowerCase().includes("tour")), "app profile must never allow tour/");
+  } finally {
+    rmSync(validDir, { recursive: true, force: true });
+  }
+
+  // Every app negative case except top-level `tour/slide-1.webp` must also fail in www profile.
+  for (const [label, files, expectedSubstring] of NEGATIVE_DIST_CASES) {
+    if (label === "landing tour directory") continue;
+    const wwwFiles = { "tour/app-session-en-dark.webp": "RIFFwebp", ...files };
+    const dir = makeDistTree(wwwFiles);
+    try {
+      const problems: string[] = validatePreviewDist(dir, { profile: "www" });
+      assert.ok(
+        problems.some((p) => p.toLowerCase().includes(expectedSubstring.toLowerCase())),
+        `www (${label}): expected problem containing "${expectedSubstring}", got: ${problems.join("; ")}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  for (const [label, files, expectedSubstring] of NEGATIVE_WWW_TOUR_CASES) {
+    const dir = makeDistTree(files);
+    try {
+      const problems: string[] = validatePreviewDist(dir, { profile: "www" });
+      assert.ok(
+        problems.some((p) => p.toLowerCase().includes(expectedSubstring.toLowerCase())),
+        `www (${label}): expected problem containing "${expectedSubstring}", got: ${problems.join("; ")}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const symlinkDir = makeDistTree(VALID_WWW_DIST_FILES);
+  try {
+    symlinkSync("/etc/hosts", join(symlinkDir, "tour/leak.webp"));
+    const problems: string[] = validatePreviewDist(symlinkDir, { profile: "www" });
+    assert.ok(problems.some((p) => p.includes("symlink")));
+  } finally {
+    rmSync(symlinkDir, { recursive: true, force: true });
+  }
+});
+
+test("inline deploy gate script in web-preview-deploy.yml passes valid app + www dist and blocks every negative case and DNS length limit", () => {
   const deployWorkflow = readFileSync(DEPLOY_WORKFLOW_PATH, "utf8");
   const gateScript = extractDeployGateScript(deployWorkflow);
 
-  const runGate = (files: Record<string, string>, workerName = "droppen-preview") => {
+  const runGate = (
+    appFiles: Record<string, string>,
+    wwwFiles: Record<string, string> = VALID_WWW_DIST_FILES,
+    workerName = "droppen-preview",
+    prNumber = "123",
+  ) => {
     const workDir = mkdtempSync(join(tmpdir(), "droppen-gate-test-"));
-    const distDir = join(workDir, "dist-preview");
-    for (const [rel, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(distDir, rel)), { recursive: true });
-      writeFileSync(join(distDir, rel), content);
+    const appDistDir = join(workDir, "dist-preview");
+    const wwwDistDir = join(workDir, "dist-preview-www");
+    for (const [rel, content] of Object.entries(appFiles)) {
+      mkdirSync(dirname(join(appDistDir, rel)), { recursive: true });
+      writeFileSync(join(appDistDir, rel), content);
+    }
+    for (const [rel, content] of Object.entries(wwwFiles)) {
+      mkdirSync(dirname(join(wwwDistDir, rel)), { recursive: true });
+      writeFileSync(join(wwwDistDir, rel), content);
     }
     try {
       return spawnSync(process.execPath, ["-e", gateScript], {
-        env: { ...process.env, PREVIEW_WORK_DIR: workDir, WORKER_NAME: workerName },
+        env: { ...process.env, PREVIEW_WORK_DIR: workDir, WORKER_NAME: workerName, PR_NUMBER: prNumber },
         encoding: "utf8",
       });
     } finally {
@@ -403,20 +560,38 @@ test("inline deploy gate script in web-preview-deploy.yml passes valid dist and 
     }
   };
 
-  const ok = runGate(VALID_DIST_FILES, "droppen-preview");
-  assert.equal(ok.status, 0, `expected valid dist to pass deploy gate, stderr: ${ok.stderr}`);
+  const ok = runGate(VALID_DIST_FILES, VALID_WWW_DIST_FILES, "droppen-preview");
+  assert.equal(ok.status, 0, `expected valid app + www dist to pass deploy gate, stderr: ${ok.stderr}`);
 
-  const altWorker = runGate(VALID_DIST_FILES, "droppen-web-preview");
+  const altWorker = runGate(VALID_DIST_FILES, VALID_WWW_DIST_FILES, "droppen-web-preview");
   assert.equal(altWorker.status, 0, `expected custom preview worker name to pass, stderr: ${altWorker.stderr}`);
 
-  for (const prodWorker of ["droppen-my", "droppen-www", "custom-worker"]) {
-    const blocked = runGate(VALID_DIST_FILES, prodWorker);
+  const longWorker = "droppen-preview-abcdefghijklmnopqrstuvwxyz"; // 42 chars (> 40)
+  for (const prodWorker of ["droppen-my", "droppen-www", "custom-worker", longWorker]) {
+    const blocked = runGate(VALID_DIST_FILES, VALID_WWW_DIST_FILES, prodWorker);
     assert.notEqual(blocked.status, 0, `expected deploy gate to reject worker name "${prodWorker}"`);
   }
 
+  // DNS label > 62 chars (`pr-<N>-www-<worker>`) must fail even if workerName <= 40 chars
+  const maxWorker40 = "droppen-preview-123456789012345678901234"; // 40 chars
+  const dnsOverflow = runGate(VALID_DIST_FILES, VALID_WWW_DIST_FILES, maxWorker40, "1234567890123456");
+  assert.notEqual(dnsOverflow.status, 0, "expected deploy gate to reject DNS label > 62 characters");
+
   for (const [label, files] of NEGATIVE_DIST_CASES) {
-    const res = runGate(files);
-    assert.notEqual(res.status, 0, `expected inline deploy gate to reject: ${label}`);
+    const res = runGate(files, VALID_WWW_DIST_FILES);
+    assert.notEqual(res.status, 0, `expected inline deploy gate to reject app case: ${label}`);
+  }
+
+  for (const [label, files] of NEGATIVE_DIST_CASES) {
+    if (label === "landing tour directory") continue;
+    const wwwFiles = { "tour/app-session-en-dark.webp": "RIFFwebp", ...files };
+    const res = runGate(VALID_DIST_FILES, wwwFiles);
+    assert.notEqual(res.status, 0, `expected inline deploy gate to reject www case: ${label}`);
+  }
+
+  for (const [label, files] of NEGATIVE_WWW_TOUR_CASES) {
+    const res = runGate(VALID_DIST_FILES, files);
+    assert.notEqual(res.status, 0, `expected inline deploy gate to reject www tour case: ${label}`);
   }
 });
 
@@ -466,6 +641,10 @@ test("H1 three-workflow separation enforces zero secrets in PR build, default-br
   assert.ok(buildCode.includes("pnpm check:preview"), "web-preview.yml must run pnpm check:preview");
   assert.ok(buildCode.includes("pnpm build:preview"), "web-preview.yml must run pnpm build:preview");
   assert.ok(buildCode.includes("pnpm check:preview:dist"), "web-preview.yml must run pnpm check:preview:dist");
+  assert.ok(buildCode.includes("pnpm build:preview:www"), "web-preview.yml must run pnpm build:preview:www");
+  assert.ok(buildCode.includes("pnpm check:preview:www:dist"), "web-preview.yml must run pnpm check:preview:www:dist");
+  assert.ok(buildCode.includes("name: web-preview-dist"), "web-preview.yml must upload web-preview-dist");
+  assert.ok(buildCode.includes("name: web-preview-www-dist"), "web-preview.yml must upload web-preview-www-dist");
 
   // 2. Trusted deploy workflow (web-preview-deploy.yml): default-branch workflow_run, ZERO PR checkout.
   assert.ok(/^\s*workflow_run:\s*$/m.test(deployCode), "web-preview-deploy.yml must trigger on workflow_run");
@@ -478,16 +657,35 @@ test("H1 three-workflow separation enforces zero secrets in PR build, default-br
   assert.ok(deployCode.includes("secrets.CLOUDFLARE_PREVIEW_API_TOKEN"), "must use CLOUDFLARE_PREVIEW_API_TOKEN");
   assert.ok(deployCode.includes("vars.CLOUDFLARE_ACCOUNT_ID"), "must support CLOUDFLARE_ACCOUNT_ID variable");
   assert.ok(deployCode.includes("vars.WEB_PREVIEW_WORKER_NAME"), "must support WEB_PREVIEW_WORKER_NAME variable");
+  assert.ok(deployCode.includes("^[a-z0-9][a-z0-9-]{0,39}$"), "must cap WEB_PREVIEW_WORKER_NAME to 40 chars");
+  assert.ok(deployCode.includes("62"), "must enforce DNS label length <= 62");
+  assert.ok(deployCode.includes("name: web-preview-dist"), "must download web-preview-dist");
+  assert.ok(deployCode.includes("name: web-preview-www-dist"), "must download web-preview-www-dist");
   assert.ok(deployCode.includes("run-id: ${{ github.event.workflow_run.id }}"), "must download artifact by workflow_run.id");
   assert.ok(deployCode.includes("ci --ignore-scripts"), "L1: must install locked Wrangler with npm ci --ignore-scripts");
   assert.ok(deployCode.includes('WRANGLER_SEND_METRICS: "false"'), "L1: must disable Wrangler telemetry");
   assert.ok(deployCode.includes("--ignore-base-config"), "must pass --ignore-base-config");
-  assert.ok(deployCode.includes("curl -fsS"), "must curl live preview URL");
+  assert.ok(deployCode.includes('"pr-${PR_NUMBER}"'), "must publish app preview alias pr-${PR_NUMBER}");
+  assert.ok(deployCode.includes('"pr-${PR_NUMBER}-www"'), "must publish website preview alias pr-${PR_NUMBER}-www");
+  assert.ok(deployCode.includes("curl -fsS"), "must curl live preview URLs");
+  assert.ok(deployCode.includes('verify_live_headers "app" "$PREVIEW_URL"'), "must verify live app preview headers");
+  assert.ok(deployCode.includes('verify_live_headers "www" "$WWW_PREVIEW_URL"'), "must verify live www preview headers");
   assert.ok(
     deployCode.includes("if: failure() && steps.publish.outcome != 'skipped' && steps.verify.outcome != 'success'"),
     "L2: must roll back preview when publish partially fails or live verification fails",
   );
   assert.ok(deployCode.includes("preview delete"), "L2: rollback step must run wrangler preview delete");
+  const rollbackStart = deployCode.indexOf("Rollback preview if publish or live verification failed");
+  const commentStart = deployCode.indexOf("Upsert PR preview comment");
+  assert.ok(rollbackStart > 0 && commentStart > rollbackStart, "expected rollback and comment steps");
+  const rollbackBlock = deployCode.slice(rollbackStart, commentStart);
+  assert.ok(rollbackBlock.includes('"pr-${PR_NUMBER}"'), "rollback must delete app alias pr-${PR_NUMBER}");
+  assert.ok(rollbackBlock.includes('"pr-${PR_NUMBER}-www"'), "rollback must delete website alias pr-${PR_NUMBER}-www");
+  const commentBlock = deployCode.slice(commentStart);
+  assert.ok(commentBlock.includes("App Preview") && commentBlock.includes("Website Preview"), "PR comment must list both App and Website previews");
+  for (const route of ["/", "/download", "/pricing", "/security", "/privacy", "/terms"]) {
+    assert.ok(commentBlock.includes(`"${route}"`), `PR comment must include website route ${route}`);
+  }
 
   // Verify rollback step condition matrix directly across step outcomes.
   const shouldRollback = (
@@ -523,6 +721,29 @@ test("H1 three-workflow separation enforces zero secrets in PR build, default-br
   assert.ok(cleanupCode.includes("10025"), "L3: cleanup must match exact Cloudflare 10025 PREVIEW_NOT_FOUND code");
   assert.ok(!cleanupCode.includes("10007"), "L3: cleanup must NOT treat 10007 WORKER_NOT_FOUND as already deleted");
   assert.ok(cleanupCode.includes("-f state=inactive"), "L3: cleanup must mark GitHub deployments inactive");
+  const cleanupJobsMap = parseWorkflowJobs(cleanupCode);
+  const cleanupJobCode = cleanupJobsMap["preview-cleanup"] ?? "";
+  const sweepJobCode = cleanupJobsMap["preview-sweep"] ?? "";
+  assert.ok(
+    cleanupJobCode.includes('"pr-${PR_NUMBER}"') && cleanupJobCode.includes('"pr-${PR_NUMBER}-www"'),
+    "preview-cleanup must delete both pr-${PR_NUMBER} and pr-${PR_NUMBER}-www",
+  );
+  assert.ok(
+    sweepJobCode.includes('"pr-${pr_number}"') && sweepJobCode.includes('"pr-${pr_number}-www"'),
+    "preview-sweep must delete both pr-${pr_number} and pr-${pr_number}-www",
+  );
+  const sweepRegexMatch = /const m = (\/[^/]+\/)\.exec\(name\);/.exec(sweepJobCode);
+  assert.ok(sweepRegexMatch, "preview-sweep must parse Cloudflare preview names with a regex");
+  const sweepRegex = new RegExp(sweepRegexMatch[1]!.slice(1, -1));
+  assert.equal(sweepRegex.exec("pr-42")?.[1], "42", "sweep regex must match app preview pr-<N>");
+  assert.equal(sweepRegex.exec("pr-42-www")?.[1], "42", "sweep regex must match website preview pr-<N>-www");
+  assert.equal(sweepRegex.exec("pr-42-other"), null, "sweep regex must ignore unrelated aliases");
+
+  // 4. CI web job validates both app and website preview bundles.
+  const ciCode = stripYamlComments(readFileSync(CI_WORKFLOW_PATH, "utf8"));
+  assert.ok(ciCode.includes("pnpm check:preview:dist"), "ci.yml must run pnpm check:preview:dist");
+  assert.ok(ciCode.includes("pnpm build:preview:www"), "ci.yml must run pnpm build:preview:www");
+  assert.ok(ciCode.includes("pnpm check:preview:www:dist"), "ci.yml must run pnpm check:preview:www:dist");
 });
 
 test("all three preview workflows skip cleanly when WEB_PREVIEW_DEPLOY is unset, for forks, non-default bases, and Dependabot", () => {

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 export const DEFAULT_MAX_LOC = 1000;
 const BASELINE_REL = "scripts/module-size-baseline.json";
 
-const SKIP_DIRS = new Set(["target", "node_modules", ".git", "dist", "dist-preview"]);
+const SKIP_DIRS = new Set(["target", "node_modules", ".git", "dist", "dist-preview", "dist-preview-www"]);
 const RUST_TEST_FILE_RE = /(?:^|\/)(?:tests\.rs|test_harness\.rs|test_support\.rs|link_sim\.rs|vectors\.rs|v3_regressions\.rs|provider_tests\/.*|tests\/.*|[^/]+_tests\.rs)$/;
 const WEB_EXEMPT_RE = /^web\/src\/(?:api\/.*schema\.d\.ts|i18n\/.*)$/;
 
