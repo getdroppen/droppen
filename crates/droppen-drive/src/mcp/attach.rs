@@ -1,28 +1,28 @@
 //! What an ACP session is given of the instance's extra MCP servers: one
 //! `droppen mcp-bridge` per server its agent may use, pointed at the loopback
-//! proxy with an `rhm1` token for this session. The upstream's own URL and
-//! credentials never leave the server process: not in the bridge's argv or
-//! environment, and not in the `session/new` the agent is sent.
+//! proxy with an `rhm1` token for this session. A server's own URL, headers,
+//! command and environment never leave this server: not in the bridge's argv
+//! or environment, and not in the `session/new` the agent is sent. A `stdio`
+//! server's process runs here too ([`super::host`]).
+
+use std::sync::Arc;
 
 use droppen_base::process_env::{MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
-use std::sync::Arc;
-
 use droppen_provider::{ExtraMcp, McpLease, StdioMcpServer};
 use droppen_sessions::Source;
 
 use super::lease::Lease;
-use super::store::{McpServer, McpServerStore, McpTransport};
+use super::store::{McpServer, McpServerStore};
 use super::token::{mint_token_with_secret, TokenScope};
 
 /// The hidden subcommand an agent starts for each extra MCP server.
 pub const BRIDGE_SUBCOMMAND: &str = "mcp-bridge";
 
-/// Whether `server` is attached to ACP sessions at all: it is enabled and
-/// reached over HTTP, the one transport the proxy serves.
+/// Whether `server` is attached to ACP sessions at all: it is enabled.
 pub fn attached(server: &McpServer) -> bool {
-    server.enabled && server.transport == McpTransport::Http
+    server.enabled
 }
 
 /// Whether `server` is attached to the sessions of the ACP agent `agent`: it
@@ -31,31 +31,13 @@ pub fn attaches(server: &McpServer, agent: &str) -> bool {
     attached(server) && (server.agents.is_empty() || server.agents.iter().any(|allowed| allowed == agent))
 }
 
-/// Whether `server` would be the session's if it did not run a local command:
-/// an enabled `stdio` server its `agents` filter admits `agent` to.
-fn waits_for_stdio_support(server: &McpServer, agent: &str) -> bool {
-    server.enabled
-        && server.transport == McpTransport::Stdio
-        && (server.agents.is_empty() || server.agents.iter().any(|allowed| allowed == agent))
-}
-
 /// The extra MCP servers session `id` of `source`, running the ACP agent
-/// `agent`, is given ([`bridges_for`]), the `stdio` ones it is not given yet,
-/// and the [`Lease`] their tokens are good for, which the process given them
-/// is to hold.
+/// `agent`, is given ([`bridges_for`]), and the [`Lease`] their tokens are
+/// good for, which the process given them is to hold.
 pub async fn extra_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str) -> ExtraMcp {
-    let servers = McpServerStore::of(paths).list();
-    let unsupported = servers
-        .iter()
-        .filter(|server| waits_for_stdio_support(server, agent))
-        .map(|server| server.id.clone())
-        .collect();
-    let given: Vec<McpServer> = servers.into_iter().filter(|server| attaches(server, agent)).collect();
+    let given: Vec<McpServer> = McpServerStore::of(paths).list().into_iter().filter(|server| attaches(server, agent)).collect();
     if given.is_empty() {
-        return ExtraMcp {
-            unsupported,
-            ..ExtraMcp::default()
-        };
+        return ExtraMcp::default();
     }
     let lease = Lease::new(paths, source, id);
     let servers = bridges(paths, instance, source, id, agent, given, lease.nonce()).await;
@@ -65,7 +47,6 @@ pub async fn extra_for(paths: &Paths, instance: &InstanceDirs, source: Source, i
     ExtraMcp {
         lease: (!servers.is_empty()).then(|| Arc::new(lease) as Arc<dyn McpLease>),
         servers,
-        unsupported,
     }
 }
 
@@ -148,7 +129,7 @@ async fn bridges(paths: &Paths, instance: &InstanceDirs, source: Source, id: &st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::store::{McpHeaderInput, McpServerUpdate};
+    use crate::mcp::store::{McpHeaderInput, McpServerUpdate, McpTransport};
     use crate::mcp::token::verify_token_with_secret;
 
     fn http(url: &str, agents: Vec<&str>) -> McpServerUpdate {
@@ -198,7 +179,7 @@ mod tests {
 
         let bridges = bridges_for(&paths, &instance, Source::Acp, "sess-1", "example-agent", "nonce-1").await;
         let names: Vec<&str> = bridges.iter().map(|bridge| bridge.name.as_str()).collect();
-        assert_eq!(names, ["example-all", "example-only-this"]);
+        assert_eq!(names, ["example-all", "example-local", "example-only-this"], "a stdio server too, hosted by the proxy");
 
         let secret = droppen_notify::notify::store::secret(&paths).await.expect("secret");
         for bridge in &bridges {
@@ -219,17 +200,14 @@ mod tests {
             }
         }
 
-        // The stdio one is named as one the session is not given yet; the
-        // tokens are good for as long as the process holds its lease.
+        // The tokens are good for as long as the process holds its lease.
         let extra = extra_for(&paths, &instance, Source::Acp, "sess-1", "example-agent").await;
-        assert_eq!(extra.servers.len(), 2);
-        assert_eq!(extra.unsupported, ["example-local"]);
+        assert_eq!(extra.servers.len(), 3);
         let caller = verify_token_with_secret(&secret, "default", &extra.servers[0].env[1].1).expect("a valid token");
         assert!(crate::mcp::lease::is_live(&paths, &caller));
         assert!(!format!("{extra:?}").contains(&extra.servers[0].env[1].1), "the token is not shown");
         drop(extra);
         assert!(!crate::mcp::lease::is_live(&paths, &caller), "dropped with the process");
-        assert!(extra_for(&paths, &instance, Source::Acp, "sess-1", "other-agent").await.unsupported == ["example-local"]);
 
         // What the idle check tells the bridges by: their command, no token.
         let specs = specs_for(&paths, "example-agent");

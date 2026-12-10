@@ -4593,7 +4593,7 @@ export interface components {
          * @description Why a session runs without some of its extra MCP servers.
          * @enum {string}
          */
-        McpNoticeReason: "agent_refused" | "stdio_unsupported";
+        McpNoticeReason: "agent_refused";
         /** @description Outcome of `POST /api/mcp-servers/{id}/check`. */
         McpServerCheck: {
             /** @description When the check finished, ISO-8601. */

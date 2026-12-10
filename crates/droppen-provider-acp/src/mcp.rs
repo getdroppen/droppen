@@ -84,7 +84,6 @@ impl AcpRuns {
         let opening = started.conn.open(reopen, workdir, mcp_servers.clone(), extra.servers, self.open_try());
         match tokio::time::timeout(open_timeout(&names), opening).await {
             Ok(Ok(mut opened)) => {
-                opened.unsupported = extra.unsupported;
                 opened.lease = extra.lease;
                 Ok((started, opened))
             }
@@ -95,7 +94,6 @@ impl AcpRuns {
                 match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers, Vec::new(), START_TIMEOUT)).await {
                     Ok(Ok(mut opened)) => {
                         opened.dropped = names;
-                        opened.unsupported = extra.unsupported;
                         Ok((started, opened))
                     }
                     failed => {
@@ -130,28 +128,20 @@ impl AcpRuns {
     }
 
     /// What session `id` is to be told about the extra MCP servers it runs
-    /// without: the agent refused `dropped`, and `unsupported` run a local
-    /// command, which sessions are not given yet. Each reason is said once
-    /// for as long as its servers stay the same, so a session reopened as it
-    /// was is not told again; the `stdio` ones also go to the log, by name.
-    pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String], unsupported: &[String]) -> Vec<McpNotice> {
+    /// without because the agent refused them (`dropped`): said once for as
+    /// long as they stay the same, so a session reopened as it was is not told
+    /// again.
+    pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String]) -> Option<McpNotice> {
         let mut noticed = self.mcp_noticed.lock().unwrap_or_else(|e| e.into_inner());
-        let mut notices = Vec::new();
-        for (reason, servers) in [(McpNoticeReason::AgentRefused, dropped), (McpNoticeReason::StdioUnsupported, unsupported)] {
-            let said = noticed.entry((id.to_string(), reason)).or_default();
-            if said.as_slice() == servers {
-                continue;
-            }
-            *said = servers.to_vec();
-            if servers.is_empty() {
-                continue;
-            }
-            if reason == McpNoticeReason::StdioUnsupported {
-                tracing::info!(session = %id, servers = %servers.join(","), reason = "stdio extra MCP servers are not given to sessions yet", "acp: extra MCP servers left out");
-            }
-            notices.push(McpNotice { reason, servers: servers.to_vec() });
+        let said = noticed.entry(id.to_string()).or_default();
+        if said.as_slice() == dropped {
+            return None;
         }
-        notices
+        *said = dropped.to_vec();
+        (!dropped.is_empty()).then(|| McpNotice {
+            reason: McpNoticeReason::AgentRefused,
+            servers: dropped.to_vec(),
+        })
     }
 
     /// Give the sessions `which` picks their extra MCP servers anew

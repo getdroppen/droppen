@@ -45,6 +45,12 @@ impl Redactor {
         Self::of(host.known_secrets())
     }
 
+    /// What `host` would redact now, and `more`: the values a hosted process
+    /// was started with, which may be gone from the store since.
+    pub(crate) fn snapshot_with(host: &RunHost, more: Vec<String>) -> Self {
+        Self::of(host.known_secrets().into_iter().chain(more))
+    }
+
     /// A redactor for exactly `secrets` (and their forms).
     pub(crate) fn of(secrets: impl IntoIterator<Item = String>) -> Self {
         let mut values = Vec::new();

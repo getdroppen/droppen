@@ -395,6 +395,12 @@ impl RemoteHandApp {
                 // from everybody else's list; pruning then runs concurrently
                 // with adoption so boot completes with stale claims already dropped.
                 droppen_provider_codex::sessions::codex_claims::migrate(&paths).await;
+                // What an earlier run that died left of the extra MCP servers'
+                // processes: nothing adopts them (their clients went with it),
+                // so they are stopped, before anything below can start one. An
+                // owner's move, like the adoptions: a throwaway server must not
+                // stop the real one's.
+                state.drive.mcp.reclaim_hosted();
                 let (adopted_terminals, runs, adopted_apps, _) = tokio::join!(
                     state.terminals.readopt_all(),
                     state.drive.providers.adopt_all(),
@@ -497,6 +503,7 @@ impl RemoteHandApp {
             global: state.global.clone(),
             terminals: state.terminals.clone(),
             apps: state.apps.clone(),
+            mcp: state.drive.mcp.clone(),
         };
 
         // The router, assembled the way gotcha assembles it: the documented
