@@ -1242,8 +1242,9 @@ async function mountLocalDeviceCopySession(options: {
   copyEnd: number;
   copyPrefixFp: string | null;
   liveTotal: number;
+  onHistory?: (url: URL) => Promise<Response> | Response;
 }): Promise<MountedHarness> {
-  const { sessionId, copyStart, copyEnd, copyPrefixFp, liveTotal } = options;
+  const { sessionId, copyStart, copyEnd, copyPrefixFp, liveTotal, onHistory } = options;
   const sockets: FakeSocket[] = [];
   const seenCalls: number[] = [];
   const firstUnreadCalls: string[] = [];
@@ -1302,6 +1303,7 @@ async function mountLocalDeviceCopySession(options: {
       }
       if (url.pathname === `/api/sessions/acp/${sessionId}/history`) {
         historyCalls.push(url.search);
+        if (onHistory) return await onHistory(url);
         return Response.json({
           sig: `live:${liveTotal}`,
           items: Array.from({ length: 100 }, (_, i) => makeItem(Math.max(0, copyStart - 100) + i)),
@@ -1802,4 +1804,158 @@ test("non-fitting delta (!grown) holds awaitingLive during resync and clears it 
   assert.ok(retryBtn, "retry loading earlier history button must appear after resync timeout");
   await React.act(async () => retryBtn.click());
   await until("earlier history request fires after resync timeout", () => h.historyCalls.length >= 1, 2000);
+});
+
+test("cached copy manual loadEarlier 409 -> resync timeout keeps awaitingLive true and withholds /seen", async (t) => {
+  // 1) Pool-level check: while connection === "cached" (no live frame has ever arrived),
+  // a manual loadEarlier receiving 409 triggers resync; if that resync times out,
+  // awaitingLive MUST remain true and connection MUST remain "cached" (including across stop/start).
+  const poolSockets: FakeSocket[] = [];
+  const cachedState: FeedState = {
+    sig: "cached:1287",
+    summary: makeRow("pool-cached-409-timeout"),
+    injection: null,
+    canSend: false,
+    sendBlockReason: null,
+    cliChoice: null,
+    contextTokens: null,
+    contextWindow: 200_000,
+    claudeRoot: null,
+    account: null,
+    rotation: null,
+    receipts: [],
+    questions: [],
+    permissions: [],
+    notices: [],
+    items: Array.from({ length: 100 }, (_, i) => makeItem(1187 + i)),
+    startIndex: 1187,
+    endIndex: 1287,
+    totalItems: 1287,
+    hasMoreBefore: true,
+    hasMoreAfter: false,
+    omittedItems: 1187,
+    prefixFp: "fp-1284",
+    startFp: "sfp-1187",
+  };
+  const pool = createSessionFeedPool(
+    {
+      persist: {
+        load: async () => cachedState,
+        save: () => {},
+      },
+      socketUrl: async (path) => `ws://test${path}`,
+      openSocket: (url) => {
+        const ws = new FakeSocket(url);
+        poolSockets.push(ws);
+        return ws;
+      },
+      noteFailure: () => {},
+      fetchHistory: async () => ({ status: 409, error: "transcript_changed" }),
+      fetchState: async () => null,
+    },
+    { resyncTimeoutMs: 60 },
+  );
+  t.after(() => pool.dispose());
+
+  const feed = pool.feed("acp", "pool-cached-409-timeout");
+  const release1 = pool.acquire(feed, { current: true });
+  await until("hydrated cached copy", () => feed.getView().data !== null, 1000);
+  await until("socket opened", () => poolSockets.length >= 1, 1000);
+  const ws1 = poolSockets[0]!;
+  ws1.open();
+
+  // No live frame has arrived yet: connection === "cached", awaitingLive === true.
+  await feed.loadEarlier();
+  await until("409 triggered resync", () => ws1.sent.some((m) => m.type === "resync"), 1000);
+  assert.equal(feed.getView().connection, "cached");
+  assert.equal(feed.getView().awaitingLive, true);
+
+  await until("resync timed out", () => feed.getView().historyError === "session resync timed out", 1000);
+  assert.equal(feed.getView().isResyncing, false);
+  assert.equal(feed.getView().connection, "cached", "409 resync timeout before any live frame must stay cached");
+  assert.equal(feed.getView().awaitingLive, true, "409 resync timeout on cached copy must keep awaitingLive true");
+
+  // Stopping and restarting must also stay in cached, never faking live.
+  release1();
+  feed.stop();
+  const release2 = pool.acquire(feed, { current: true });
+  t.after(() => release2());
+  assert.equal(feed.getView().connection, "cached");
+  assert.equal(feed.getView().awaitingLive, true);
+
+  // 2) View-level check: clicking "load earlier history" while cached -> 409 -> resync timeout
+  // must NOT fire POST /seen on the stale cached copy.
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    origSetTimeout(fn, ms === 10_000 ? 500 : ms, ...args)) as typeof setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+  });
+
+  let trackedScrollTop = 0;
+  const trackedScrollHeight = 1200;
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollTop")!;
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "clientHeight")!;
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollHeight")!;
+  Object.defineProperty(window.Element.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? 600 : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollHeight : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollTop", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollTop : 0;
+    },
+    set(v: number) {
+      if (this.classList?.contains("transcript-scroll")) {
+        const maxTop = Math.max(0, trackedScrollHeight - 600);
+        trackedScrollTop = Math.max(0, Math.min(Number(v), maxTop));
+      }
+    },
+  });
+  t.after(() => {
+    Object.defineProperty(window.Element.prototype, "scrollTop", origScrollTopDesc);
+    Object.defineProperty(window.Element.prototype, "clientHeight", origClientHeightDesc);
+    Object.defineProperty(window.Element.prototype, "scrollHeight", origScrollHeightDesc);
+  });
+
+  const h = await mountLocalDeviceCopySession({
+    sessionId: "sess-cached-409-timeout",
+    copyStart: 1187,
+    copyEnd: 1287,
+    copyPrefixFp: "fp-1284",
+    liveTotal: 1350,
+    onHistory: () => Response.json({ error: "transcript_changed" }, { status: 409 }),
+  });
+  t.after(() => h.unmount());
+
+  await until("cached local device copy mounted", () => container.querySelector(".transcript-scroll") !== null, 2000);
+  const hub = h.sockets.find((s) => s.url.startsWith("/api/events"))!;
+  await React.act(async () => {
+    hub.open();
+    hub.frame({ type: "hello" });
+  });
+  await until("initial sub sent", () => hub.sent.some((m) => m.type === "sub"), 2000);
+
+  // Manually click "load earlier history" while still cached (no live frame yet).
+  const loadBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+    b.textContent?.includes("load earlier history"),
+  );
+  assert.ok(loadBtn, "load earlier history button must be rendered");
+  await React.act(async () => loadBtn.click());
+  await until("409 history call recorded", () => h.historyCalls.length >= 1, 2000);
+  await until("resync frame sent after 409", () => hub.sent.some((m) => m.type === "resync"), 2000);
+
+  // Wait past 500ms resync timeout + 300ms /seen debounce: /seen must remain 0 while still cached.
+  await until("resync timeout shown", () => container.textContent?.includes("session resync timed out") ?? false, 2000);
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+  assert.equal(h.seenCalls.length, 0, "409 resync timeout while still cached must not POST /seen on the stale copy");
 });
