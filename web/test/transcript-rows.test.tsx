@@ -14,7 +14,9 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { components } from "../src/api/schema.js";
+import { createGlobalFeedStore, GlobalFeedContext } from "../src/app/global-feed.js";
 import { BubbleRun } from "../src/features/sessions/bubble-run.js";
+import { LOCAL } from "../src/lib/machines/key.js";
 import { SystemLine } from "../src/features/sessions/system-line.js";
 import { ToolLine } from "../src/features/sessions/tool-line.js";
 import { PairingContext } from "../src/features/sessions/transcript-context.js";
@@ -951,4 +953,79 @@ test("a receipt an older server wrote in prose is Droppen's system line too", ()
   );
   assert.match(peer, /data-peer-message=""/);
   assert.match(peer, /href="\/sessions\/acp\/s1"[^>]*>peer<\/a>/);
+});
+
+test("cross-session headers and receipts prefer the session list's Droppen title and fall back cleanly", () => {
+  type SessionSummary = components["schemas"]["SessionSummary"];
+  const row = (extra: Partial<SessionSummary> & Pick<SessionSummary, "source" | "id" | "title">): SessionSummary =>
+    ({
+      cwd: "/home/demo/work",
+      updatedAt: "2026-12-02T03:15:00.000Z",
+      status: "idle",
+      activity: "idle",
+      resident: null,
+      asking: false,
+      scope: "owned",
+      ...extra,
+    }) as SessionSummary;
+  const feed = createGlobalFeedStore(LOCAL, {
+    connected: true,
+    settings: null,
+    sessions: [
+      row({ source: "claude", id: "0f9a", title: "Port the parser", agentName: "builder" }),
+      row({ source: "codex", id: "4c8a", title: "Verify edge cases" }),
+      row({ source: "acp", id: "9711", title: "Review parser diff", acpAgent: "agy" }),
+      row({ source: "claude", id: "u1", title: "(untitled)", agentName: "triage" }),
+    ],
+  });
+  const drawListed = (node: React.ReactNode) => draw(<GlobalFeedContext.Provider value={feed}>{node}</GlobalFeedContext.Provider>);
+
+  const claudeHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="claude/0f9a" from-name="@builder" hop="1">\n\nDone.\n</cross-session-message>' })} />,
+  );
+  assert.match(claudeHtml, /<a [^>]*href="\/sessions\/claude\/0f9a"[^>]*data-session-name=""[^>]*>Port the parser<\/a>/);
+  assert.doesNotMatch(claudeHtml, /@builder/);
+
+  const codexHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="codex/4c8a" from-name="codex: Verify edge cases" hop="1">\n\nPassed.\n</cross-session-message>' })} />,
+  );
+  assert.match(codexHtml, /<a [^>]*href="\/sessions\/codex\/4c8a"[^>]*data-session-name=""[^>]*>Verify edge cases<\/a>/);
+  assert.doesNotMatch(codexHtml, /codex:/);
+
+  const acpHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="acp/9711" from-name="agy: Review parser diff" hop="1">\n\nShip it.\n</cross-session-message>' })} />,
+  );
+  assert.match(acpHtml, /<a [^>]*href="\/sessions\/acp\/9711"[^>]*data-session-name=""[^>]*>Review parser diff<\/a>/);
+  assert.doesNotMatch(acpHtml, /agy:/);
+
+  const untitledHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="claude/u1" from-name="@triage" hop="1">\n\nLooking.\n</cross-session-message>' })} />,
+  );
+  assert.match(untitledHtml, /<a [^>]*href="\/sessions\/claude\/u1"[^>]*data-session-name=""[^>]*>@triage<\/a>/);
+
+  const archivedHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="claude/gone" from-name="@old-worker" hop="1">\n\nArchived.\n</cross-session-message>' })} />,
+  );
+  assert.match(archivedHtml, /<a [^>]*href="\/sessions\/claude\/gone"[^>]*data-session-name=""[^>]*>@old-worker<\/a>/);
+
+  const refOnlyHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="claude/gone" hop="1">\n\nAnonymous.\n</cross-session-message>' })} />,
+  );
+  assert.match(refOnlyHtml, /<a [^>]*href="\/sessions\/claude\/gone"[^>]*data-session-name=""[^>]*>claude\/gone<\/a>/);
+
+  const udsHtml = drawListed(
+    <ItemBlock item={item({ kind: "text", role: "user", text: '<cross-session-message from="uds:/tmp/ff.sock" from-name="droppen-ff">\n\nPing.\n</cross-session-message>' })} />,
+  );
+  assert.match(udsHtml, /<button [^>]*data-session-name=""[^>]*>droppen-ff<\/button>/);
+
+  const receiptHtml = drawListed(
+    <ItemBlock
+      item={item({
+        kind: "text",
+        role: "user",
+        text: '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="turn_end" subject="claude/0f9a" subject-name="@builder" status="idle">\n\n<status-receipt>\n<session ref="claude/0f9a" name="@builder"/>\n<state event="turn_end" status="idle" for="1m"/>\n</status-receipt>\n</cross-session-message>',
+      })}
+    />,
+  );
+  assert.match(receiptHtml, /<a [^>]*href="\/sessions\/claude\/0f9a"[^>]*>Port the parser<\/a>/);
 });

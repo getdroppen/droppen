@@ -45,6 +45,8 @@ const ITEMS: TranscriptItem[] = [
   ),
   peerItem("user", envelope("acp/9711", "agy-review", "Reviewing fix/parser-escape now; I'll report back in this session."), 14),
   peerItem("user", envelope("uds:/tmp/peer-3.sock", "terminal-peer", "Heads up: the nightly job reuses the same fixture directory."), 16),
+  peerItem("user", envelope("codex/4c8a", "codex: Check parser edge cases", "Ran the fuzz corpus against nested escapes; zero regressions."), 18),
+  peerItem("user", envelope("claude/2b5d", "@triage", "Watching the CI queue for the parser branch."), 20),
   peerItem(
     "user",
     RECEIPT(
@@ -113,6 +115,40 @@ function createPeerRecords(): SessionRecord[] {
       ),
       [],
       { peek: { model: "review-model", createdBy: "claude/1a2b", reportTo: "claude/1a2b" } },
+    ),
+    createSessionRecord(
+      createSessionSummary(
+        {
+          ...common,
+          source: "codex",
+          id: "4c8a",
+          title: "Check parser edge cases",
+          cwd: "/home/demo/work/parser",
+          filePath: "/home/demo/.codex/sessions/4c8a.jsonl",
+          updatedAt: clock.minutesAgo(3),
+          acpAgent: null,
+        },
+        clock,
+      ),
+      [],
+      { peek: { model: "gpt-5.4", createdBy: "claude/1a2b", reportTo: "claude/1a2b" } },
+    ),
+    createSessionRecord(
+      createSessionSummary(
+        {
+          ...common,
+          source: "claude",
+          id: "2b5d",
+          title: "(untitled)",
+          cwd: "/home/demo/work/parser",
+          filePath: "/home/demo/.claude/projects/parser/2b5d.jsonl",
+          updatedAt: clock.minutesAgo(2),
+          acpAgent: null,
+          agentName: "triage",
+        },
+        clock,
+      ),
+      [],
     ),
     createSessionRecord(
       createSessionSummary(
