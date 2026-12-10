@@ -14,7 +14,6 @@
     "crates/droppen-drive/src/feed/mod.rs": 1544,
     "crates/droppen-drive/src/mcp/store.rs": 1294,
     "crates/droppen-plugins/src/lib.rs": 1079,
-    "crates/droppen-proto/src/chain.rs": 3191,
     "crates/droppen-proto/src/path.rs": 1006,
     "crates/droppen-provider-acp/src/driver.rs": 1225,
     "crates/droppen-provider-acp/src/lib.rs": 1671,

@@ -1,35 +1,53 @@
+//! `ChainState` definition, v3 rule constants and state-transition verification
+//! (`genesis`, `verify`, `apply`, `merge`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::codec::check_u64;
+use crate::keys::{ed25519_key, x25519_valid};
+
+use super::codec::{ascending, valid_id};
+use super::query::keys_of;
+#[cfg(doc)]
+use super::user_key_commit;
+use super::{
+    Accept, Action, Assurance, ChainClock, ChainError, DeviceKeys, DeviceRecord, DeviceStatus, Entry, Flags, Merged, PausePhase, PauseRecord,
+    RetiredKeys, Signer, SlotRecord, TrustRoot, MAX_KEY_COMMITS, MAX_PASSKEY_SLOTS, MAX_PAUSE_EDGES, MAX_PAUSE_ENTRY_LEN, MAX_PAUSE_HOSTS,
+    PASSKEY_DELAY_MS, RECOVERY_DELAY_MS, VERSION, VERSION_3,
+};
+
 /// A chain verified from genesis: who is in the account right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainState {
-    account: String,
-    account_key: [u8; 32],
-    recovery_key: Option<[u8; 32]>,
+    pub(super) account: String,
+    pub(super) account_key: [u8; 32],
+    pub(super) recovery_key: Option<[u8; 32]>,
     /// The device that put the current recovery key in place (the genesis
     /// device for genesis's): removing it clears the key.
     recovery_set_by: Option<String>,
     /// Committed user key epochs, by epoch: their [`user_key_commit`]s.
-    user_keys: Vec<[u8; 32]>,
+    pub(super) user_keys: Vec<[u8; 32]>,
     /// Committed key epochs per host.
-    machine_keys: BTreeMap<String, Vec<[u8; 32]>>,
-    entries: Vec<Entry>,
-    hashes: Vec<[u8; 32]>,
+    pub(super) machine_keys: BTreeMap<String, Vec<[u8; 32]>>,
+    pub(super) entries: Vec<Entry>,
+    pub(super) hashes: Vec<[u8; 32]>,
     /// Every device the chain ever named, hosts included.
-    devices: BTreeMap<String, DeviceRecord>,
+    pub(super) devices: BTreeMap<String, DeviceRecord>,
     /// Every passkey slot the chain ever named.
-    slots: BTreeMap<String, SlotRecord>,
+    pub(super) slots: BTreeMap<String, SlotRecord>,
     /// Hosts whose accept policy is not the default ([`Accept::Admins`]).
-    accept: BTreeMap<String, Accept>,
+    pub(super) accept: BTreeMap<String, Accept>,
     /// The first v3 entry's seq: no v2 entry may follow it.
-    v3_from: Option<u64>,
+    pub(super) v3_from: Option<u64>,
     /// A host that joined or restarted hosting in the last entry: the next
     /// entry must commit its next machine key epoch.
-    host_key_due: Option<String>,
+    pub(super) host_key_due: Option<String>,
     /// The account's renewal policy (`SetRenewalPolicy`): every renewal
     /// confirmed on the device, and the entry that last set it.
-    always_assured: bool,
-    renewal_policy_seq: Option<u64>,
+    pub(super) always_assured: bool,
+    pub(super) renewal_policy_seq: Option<u64>,
     /// Every renewal pause the chain started (`RenewalPause`), by op.
-    pauses: BTreeMap<[u8; 16], PauseRecord>,
+    pub(super) pauses: BTreeMap<[u8; 16], PauseRecord>,
 }
 
 /// Who signed an entry, as [`ChainState::apply`] established.

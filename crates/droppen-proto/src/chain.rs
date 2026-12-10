@@ -137,6 +137,19 @@ mod proofs;
 mod query;
 mod types;
 
+pub use apply::{rules, ChainState};
+pub use proofs::{
+    check_rotate_confirm, host_rotate_body, host_rotate_confirm, machine_key_commit, passkey_proof_body, recovery_keys, recovery_proof_body,
+    recovery_seal_public, rotate_ack_body, rotate_confirm_mac, rotate_dispute_body, rotate_sas, sign_rotate_ack, sign_rotate_dispute,
+    user_key_commit, verify_rotate_ack, Assurance, HostRotation, KeyCommit, KeyCommits, Operation, PasskeySlot, RecoveryKey, RecoveryKeys,
+    ROTATE_CONFIRM_LABEL, ROTATE_SAS_LABEL,
+};
+pub use types::{
+    Accept, Action, Attestation, ChainClock, ChainError, Checkpoint, DeviceInfo, DeviceKeys, DeviceRecord, DeviceStatus, DeviceV3, Draft, Entry,
+    Flags, Freshness, MachineInfo, Merged, OpenPause, PausePhase, PauseRecord, RetiredKeys, Signer, SlotRecord, TrustRoot, MAX_PAUSE_EDGES,
+    MAX_PAUSE_ENTRY_LEN, MAX_PAUSE_HOSTS,
+};
+
 /// The genesis draft for a new v2 account. The creating device signs it with
 /// `AK` and then destroys `AK`.
 pub fn genesis_draft(account: &str, account_key: [u8; 32], device: DeviceInfo, recovery_key: Option<RecoveryKey>, created_ms: u64) -> Draft {
@@ -171,6 +184,9 @@ pub fn genesis3_draft(account: &str, account_key: [u8; 32], device: DeviceV3, re
         },
     }
 }
+
+#[cfg(test)]
+use ed25519_dalek::SigningKey;
 
 #[cfg(test)]
 pub(crate) mod tests;

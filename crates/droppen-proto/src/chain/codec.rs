@@ -1,4 +1,17 @@
-fn valid_id(id: &str) -> bool {
+//! Canonical binary encoding and decoding for chain drafts and entries.
+
+use ed25519_dalek::SigningKey;
+use sha2::{Digest, Sha256};
+
+use crate::codec::{put_count, put_str16, DecodeError, Reader};
+use crate::sig;
+
+use super::{
+    Accept, Action, Assurance, ChainError, DeviceInfo, DeviceV3, Draft, Entry, Flags, HostRotation, KeyCommit, KeyCommits, MachineInfo, PasskeySlot,
+    PausePhase, RecoveryKey, Signer, HASH_LABEL, MAX_ACCEPT_IDS, MAX_ID_LEN, MAX_KEY_COMMITS, MAX_PAUSE_EDGES, MAX_PAUSE_HOSTS, VERSION, VERSION_3,
+};
+
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_LEN && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -257,7 +270,7 @@ fn get_pause(r: &mut Reader<'_>) -> Result<Action, DecodeError> {
 
 /// Whether `items` are strictly ascending by bytes: each once, in the one
 /// order a renewal pause's removals take (§3.4 rule 10).
-fn ascending<'a>(items: impl IntoIterator<Item = &'a String>) -> bool {
+pub(super) fn ascending<'a>(items: impl IntoIterator<Item = &'a String>) -> bool {
     let mut last: Option<&String> = None;
     items.into_iter().all(|item| {
         let ok = last.is_none_or(|l| l.as_bytes() < item.as_bytes());
@@ -480,7 +493,7 @@ impl Entry {
         self.draft.version == VERSION_3
     }
 
-    fn verify_with(&self, key: &[u8; 32]) -> bool {
+    pub(super) fn verify_with(&self, key: &[u8; 32]) -> bool {
         sig::verify(key, sig::CHAIN_ENTRY, &self.draft.encode(), &self.signature)
     }
 }

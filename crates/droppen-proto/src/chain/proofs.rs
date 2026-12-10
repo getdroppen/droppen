@@ -1,3 +1,19 @@
+//! Cryptographic proofs, signatures, key commitments and recovery key derivation
+//! for the device chain.
+
+use ed25519_dalek::SigningKey;
+use hkdf::Hkdf;
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use crate::codec::{put_str16, DecodeError};
+use crate::keys::ed25519_key;
+use crate::sig;
+
+#[cfg(doc)]
+use super::{Entry, PASSKEY_DELAY_MS};
+use super::{CONTROL_FRESHNESS_MS, KEY_COMMIT_LABEL, MANAGE_FRESHNESS_MS};
+
 /// What a request asks a host to do, for the freshness it needs
 /// (`docs/local-aggregator.md` §3.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

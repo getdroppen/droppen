@@ -1,3 +1,18 @@
+//! Protocol records, actions, error types, clock and attestation data structures
+//! for the device chain.
+
+use std::collections::BTreeMap;
+
+use ed25519_dalek::SigningKey;
+use thiserror::Error;
+
+use crate::codec::{put_str16, DecodeError, Reader};
+use crate::sig;
+
+#[cfg(doc)]
+use super::{rules, Assurance, PASSKEY_DELAY_MS, RECOVERY_DELAY_MS};
+use super::{ChainState, HostRotation, KeyCommits, PasskeySlot, RecoveryKey, MAX_ID_LEN, VERSION, VERSION_3};
+
 /// A device as a **v2** entry names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
@@ -570,7 +585,7 @@ impl ChainClock {
 
     /// `None` when the join at `join_seq` may be activated by the entry at
     /// `activation_seq` now (after `delay_ms`), or the time it may.
-    fn ready_at(&self, join_seq: u64, activation_seq: u64, delay_ms: u64) -> Option<u64> {
+    pub(super) fn ready_at(&self, join_seq: u64, activation_seq: u64, delay_ms: u64) -> Option<u64> {
         if activation_seq < self.live_from_seq {
             return None;
         }
@@ -593,7 +608,7 @@ pub struct Attestation {
 }
 
 impl Attestation {
-    fn body(account: &str, device: &str, seq: u64, head: &[u8; 32], time_ms: u64) -> Vec<u8> {
+    pub(super) fn body(account: &str, device: &str, seq: u64, head: &[u8; 32], time_ms: u64) -> Vec<u8> {
         let mut out = Vec::new();
         put_str16(&mut out, account);
         put_str16(&mut out, device);

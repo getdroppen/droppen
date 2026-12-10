@@ -1,3 +1,18 @@
+//! Read-only state queries, authorization checks, freshness evaluation and
+//! next-entry drafting for [`ChainState`].
+
+use std::collections::BTreeSet;
+
+use crate::sig;
+
+#[cfg(doc)]
+use super::{rules, CONTROL_FRESHNESS_MS, MANAGE_FRESHNESS_MS};
+use super::{
+    machine_key_commit, rotate_dispute_body, user_key_commit, Accept, Action, Attestation, ChainError, ChainState, Checkpoint, DeviceKeys,
+    DeviceRecord, DeviceStatus, Draft, Entry, Freshness, OpenPause, PauseRecord, RetiredKeys, Signer, SlotRecord, ATTESTATION_SKEW_MS, VERSION,
+    VERSION_3,
+};
+
 impl ChainState {
     /// The entries after seq `seq` (all of them for `None`): what a verifier
     /// learnt since it stood at `seq`.
@@ -486,7 +501,7 @@ impl ChainState {
     }
 }
 
-fn keys_of(id: &str, sign_key: &[u8; 32], dh_key: &[u8; 32]) -> DeviceKeys {
+pub(super) fn keys_of(id: &str, sign_key: &[u8; 32], dh_key: &[u8; 32]) -> DeviceKeys {
     DeviceKeys {
         id: id.to_string(),
         sign_key: *sign_key,
