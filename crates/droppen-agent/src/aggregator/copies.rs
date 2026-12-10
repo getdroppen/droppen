@@ -740,13 +740,25 @@ pub(crate) async fn run_with_clock<C: DualClock>(env: Env, clock: C) {
                 }
             }
             CopiesWait::ClockSkew { local_ms, server_time_ms } => {
-                let refusal = crate::clock_skew::SkewRefusal { role: "aggregator-copies", local_ms, server_time_ms, message: "clock_skew" };
+                let refusal = crate::clock_skew::SkewRefusal {
+                    role: "aggregator-copies",
+                    local_ms,
+                    server_time_ms,
+                    message: "clock_skew",
+                };
                 let (switch, enrollment, keys) = (&c.env.switch, &c.env.enrollment, &mut c.env.keys);
                 let keys_cleared = async { while keys.changed().await.is_ok() && keys.borrow().is_some() {} };
                 if crate::clock_skew::wait_after_clock_skew_until(
-                    refusal, &mut skew_backoff, &mut detector, &c.env.cancel, keys_cleared,
+                    refusal,
+                    &mut skew_backoff,
+                    &mut detector,
+                    &c.env.cancel,
+                    keys_cleared,
                     || !switch.is_on() || enrollment.view().is_none(),
-                ).await == crate::clock_skew::WaitOutcome::Cancelled {
+                )
+                .await
+                    == crate::clock_skew::WaitOutcome::Cancelled
+                {
                     break;
                 }
             }

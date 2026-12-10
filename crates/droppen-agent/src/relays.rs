@@ -756,6 +756,7 @@ async fn run(
     channels: Arc<AtomicUsize>,
     events: mpsc::UnboundedSender<Event>,
 ) {
+    let _skew_guard = shared.relay_skew_guard(&id);
     let mut backoff = Backoff::new(hub::BACKOFF_MIN, hub::BACKOFF_MAX, hub::STABLE);
     let mut skew_backoff = ClockSkewBackoff::new();
     let mut detector = ClockJumpDetector::with_clock(shared.dual_clock.clone());
@@ -789,7 +790,7 @@ async fn run(
                     }
                     Err(RelayErr::ClockSkew { message, server_time_ms }) => {
                         let (local_ms, role) = (now_ms_u64(), format!("relay:{id}"));
-                        shared.set_relay_clock_skew(local_ms, server_time_ms);
+                        shared.set_relay_clock_skew(&id, local_ms, server_time_ms);
                         let refusal = crate::clock_skew::SkewRefusal { role: &role, local_ms, server_time_ms, message: &message };
                         if crate::clock_skew::wait_after_clock_skew(refusal, &mut skew_backoff, &mut detector, &cancel).await
                             == crate::clock_skew::WaitOutcome::Cancelled
@@ -893,7 +894,7 @@ async fn session(
         return Err(RelayErr::Other(format!("the relay refused the sign-in: {}", welcome["message"])));
     }
     tracing::info!(relay = %id, %origin, "signed in on a relay");
-    shared.clear_relay_clock_skew();
+    shared.clear_relay_clock_skew(id);
     let _ = events.send(Event::Attached(id.to_string(), generation, true));
     tickets.mark_unchanged();
 
