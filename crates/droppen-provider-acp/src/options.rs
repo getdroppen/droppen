@@ -23,7 +23,13 @@ impl AcpRuns {
     /// the list is to show, and the state of every one's run.
     pub(crate) fn acp_driver_states(&self, states: &mut DriverStatesBuilder) {
         // Already keyed `key_of`, so the keys go in as they are.
-        let acp: Vec<(String, Handle)> = self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(key, h)| (key.clone(), h.clone())).collect();
+        let acp: Vec<(String, Handle)> = self
+            .acp_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(key, h)| (key.clone(), h.clone()))
+            .collect();
         for (key, handle) in acp.iter().filter(|(_, h)| h.visible()) {
             states.resident(key.clone(), handle.info());
         }
@@ -61,24 +67,14 @@ impl AcpRuns {
         #[cfg(test)]
         self.host.step("agent probed", Source::Acp, None);
         started
-            .probe_options(
-                scratch.path(),
-                START_TIMEOUT,
-                Duration::from_secs(10),
-                &agent.name,
-                |s| self.redact_acp(agent, s),
-            )
+            .probe_options(scratch.path(), START_TIMEOUT, Duration::from_secs(10), &agent.name, |s| {
+                self.redact_acp(agent, s)
+            })
             .await
     }
 
     /// What the agent `agent` offers, as a fresh session reports it.
-    pub(crate) fn remember_acp_options(
-        &self,
-        agent: &str,
-        options: &[ConfigOption],
-        available_models: &[String],
-        modes: Option<&SessionModes>,
-    ) {
+    pub(crate) fn remember_acp_options(&self, agent: &str, options: &[ConfigOption], available_models: &[String], modes: Option<&SessionModes>) {
         self.acp_options.remember(agent, options, available_models, modes);
     }
 
@@ -218,7 +214,11 @@ impl AcpRuns {
         // Nothing sets an effort nobody picked: the session keeps the rung it
         // stands on, where its model takes that rung.
         let effort = picked(effort).or_else(|| match model.as_deref() {
-            Some(model) => models::Ladders::new(&offered.options, &offered.available_models, |value| self.acp_id_shown(value)).of(model).default,
+            Some(model) => {
+                models::Ladders::new(&offered.options, &offered.available_models, |value| self.acp_id_shown(value))
+                    .of(model)
+                    .default
+            }
             None => option_for(&offered.options, category::THOUGHT_LEVEL)
                 .and_then(|option| option.current_value.clone())
                 .filter(|value| self.acp_id_shown(value)),
@@ -250,7 +250,10 @@ impl AcpRuns {
                         .and_then(|option| option.current_value.clone())
                         .filter(|value| self.acp_id_shown(value))
                 };
-                return Some(droppen_provider::models::StartedOn::reported(current(category::MODEL), current(category::THOUGHT_LEVEL)));
+                return Some(droppen_provider::models::StartedOn::reported(
+                    current(category::MODEL),
+                    current(category::THOUGHT_LEVEL),
+                ));
             }
             if tokio::time::Instant::now() >= deadline {
                 return None;
@@ -278,7 +281,11 @@ impl AcpRuns {
     /// Whether a turn of the agent `agent` is running, in any of its sessions,
     /// or a message is waiting for one.
     pub(super) fn acp_agent_busy(&self, agent: &str) -> bool {
-        self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values().any(|handle| handle.runs_on(agent) && handle.busy())
+        self.acp_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|handle| handle.runs_on(agent) && handle.busy())
     }
 
     /// Remove the configured agent `agent` unless a turn of it is running or a

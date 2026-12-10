@@ -114,10 +114,7 @@ pub(super) fn check_choice(
                 )));
             }
         } else {
-            return Err(InjectError::message(format!(
-                "{} offers no permission mode to choose",
-                agent.name
-            )));
+            return Err(InjectError::message(format!("{} offers no permission mode to choose", agent.name)));
         }
     }
     Ok(())

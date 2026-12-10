@@ -59,26 +59,29 @@ mod spawn;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
+pub(crate) use droppen_acp::acp_base_env;
 use droppen_acp::launch::StartedAcp;
 use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::OptionCache;
-pub(crate) use droppen_acp::acp_base_env;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use droppen_provider::common::{QueueOutcome, ResidentState};
-use droppen_provider::{Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendTo, Sent, SpawnDecoration, SpawnGate, StartAt};
-use futures_util::future::BoxFuture;
-use crate::protocol::{ConfigOption, SessionModes};
 use crate::agents::AcpAgentRegistry;
-use droppen_sessions::{Injection, SessionSummary, Source};
-use droppen_http::error::ApiError;
-use droppen_acp::runtime::Transcript;
-pub(crate) use driver::Handle;
+use crate::protocol::{ConfigOption, SessionModes};
 use driver::Cmd;
+pub(crate) use driver::Handle;
+use droppen_acp::runtime::Transcript;
+use droppen_http::error::ApiError;
+use droppen_provider::common::{QueueOutcome, ResidentState};
+use droppen_provider::{
+    Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost,
+    SendTo, Sent, SpawnDecoration, SpawnGate, StartAt,
+};
+use droppen_sessions::{Injection, SessionSummary, Source};
+use futures_util::future::BoxFuture;
 pub(crate) use picks::{no_effort, offered_values};
 use tokio::sync::mpsc;
 
@@ -304,14 +307,15 @@ impl AcpRuns {
 
     #[cfg(test)]
     pub(crate) fn set_child_block_cap_override(&self, value: Option<Option<Duration>>) {
-        *self
-            .child_block_cap_override
-            .lock()
-            .expect("child_block_cap_override poisoned") = value;
+        *self.child_block_cap_override.lock().expect("child_block_cap_override poisoned") = value;
     }
 
     pub(crate) fn acp_handle(&self, id: &str) -> Option<Handle> {
-        self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).get(&self.host.key_of(Source::Acp, id)).cloned()
+        self.acp_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&self.host.key_of(Source::Acp, id))
+            .cloned()
     }
 }
 
@@ -339,12 +343,7 @@ impl ProviderRuns for AcpRuns {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter_map(|(key, handle)| {
-                handle
-                    .alive()
-                    .then(|| key.rsplit('/').next().map(str::to_owned))
-                    .flatten()
-            })
+            .filter_map(|(key, handle)| handle.alive().then(|| key.rsplit('/').next().map(str::to_owned)).flatten())
             .collect()
     }
 }
@@ -456,7 +455,13 @@ impl Run for Acp {
         self.runs.acp_handle(id).filter(Handle::alive).is_some_and(|handle| handle.interrupt())
     }
 
-    fn respond_permission<'a>(&'a self, id: &'a str, request_id: &'a str, reply: PermissionReply, by: Option<String>) -> BoxFuture<'a, PermissionOutcome> {
+    fn respond_permission<'a>(
+        &'a self,
+        id: &'a str,
+        request_id: &'a str,
+        reply: PermissionReply,
+        by: Option<String>,
+    ) -> BoxFuture<'a, PermissionOutcome> {
         Box::pin(self.runs.acp_respond_permission(id, request_id, reply, by))
     }
 

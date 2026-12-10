@@ -31,7 +31,14 @@ impl AcpRuns {
     /// on its way, and not while the agent starts or the driver takes the
     /// message: a slow agent, or one that never answers, holds up no other
     /// send.
-    pub(crate) async fn acp_start(self: &Arc<Self>, gate: &SpawnGate, agent: &str, cwd: &str, text: &str, options: &SendOptions) -> Result<String, InjectError> {
+    pub(crate) async fn acp_start(
+        self: &Arc<Self>,
+        gate: &SpawnGate,
+        agent: &str,
+        cwd: &str,
+        text: &str,
+        options: &SendOptions,
+    ) -> Result<String, InjectError> {
         let message = message(text, options);
         let _ = self.learn_offer(agent, None, &message, None).await?;
         // The agent is read under the gate, which its removal holds too
@@ -45,7 +52,12 @@ impl AcpRuns {
         // a refused pick must not leave a new, empty session behind.
         let last = self.offered(&agent.id);
         let known = last.is_some();
-        let Offered { options: offered, available_models: available, modes, .. } = last.unwrap_or_default();
+        let Offered {
+            options: offered,
+            available_models: available,
+            modes,
+            ..
+        } = last.unwrap_or_default();
         self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
         let name = agent.name.clone();
         let id = new_uuid();
@@ -63,7 +75,8 @@ impl AcpRuns {
     /// the one its transcript is kept under, whatever else is configured now.
     /// Under the gate as [`AcpRuns::acp_start`] is.
     pub(crate) async fn acp_send(self: &Arc<Self>, gate: &SpawnGate, id: &str, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
-        let (agent_id, file) = acp_store(&self.host.paths).locate_agent(id)
+        let (agent_id, file) = acp_store(&self.host.paths)
+            .locate_agent(id)
             .await
             .ok_or_else(|| InjectError::message("ACP session not found"))?;
         let base_message = message(text, options);
@@ -96,7 +109,11 @@ impl AcpRuns {
             let (offered, available, modes, known) = match running.as_ref().filter(|handle| handle.knows_options()) {
                 Some(handle) => {
                     let own = handle.available_models();
-                    let available = if own.is_empty() { last.map(|last| last.available_models).unwrap_or_default() } else { own };
+                    let available = if own.is_empty() {
+                        last.map(|last| last.available_models).unwrap_or_default()
+                    } else {
+                        own
+                    };
                     (handle.options(), available, handle.modes(), true)
                 }
                 None => {
@@ -114,9 +131,9 @@ impl AcpRuns {
                     Ok(sent) => return Ok(sent),
                     Err(_)
                         if attempt < 4
-                            && !self.acp_handle(id).is_some_and(|cur| {
-                                cur.shares(&handle.shared()) && !cur.leaving() && !cur.retiring()
-                            }) =>
+                            && !self
+                                .acp_handle(id)
+                                .is_some_and(|cur| cur.shares(&handle.shared()) && !cur.leaving() && !cur.retiring()) =>
                     {
                         // R3-B: Warm driver retired cleanly on idle before
                         // receiving this message (including mid-`leave_if_idle`
@@ -176,13 +193,7 @@ impl AcpRuns {
             let open = self.acp_open(&permit, &agent, id, Some(recorded), None, &outcome.notices).await?;
             if outcome.skipped_model || outcome.skipped_effort || outcome.skipped_permission {
                 if let Some(picks) = self.host.picks.get() {
-                    picks.clear_stale_picks(
-                        Source::Acp,
-                        id,
-                        outcome.skipped_model,
-                        outcome.skipped_effort,
-                        outcome.skipped_permission,
-                    );
+                    picks.clear_stale_picks(Source::Acp, id, outcome.skipped_model, outcome.skipped_effort, outcome.skipped_permission);
                 }
             }
             self.acp_attach(starting, agent, id, open);
@@ -238,15 +249,14 @@ impl AcpRuns {
     /// Refused while a turn is running or a message is waiting, as the other
     /// archives are: the user is told rather than the work being dropped.
     pub(crate) async fn archive_acp(&self, gate: &SpawnGate, id: &str) -> Result<(), String> {
-        let (agent_id, from) = acp_store(&self.host.paths).locate_agent(id)
+        let (agent_id, from) = acp_store(&self.host.paths)
+            .locate_agent(id)
             .await
             .ok_or_else(|| "cannot archive the ACP session: it is gone".to_string())?;
-        let name = AcpAgentRegistry::of(&self.host.paths).get(&agent_id).map_or(agent_id.clone(), |agent| agent.name);
-        let busy = || {
-            format!(
-                "{name} is running or has queued messages; stop it and clear the queue before archiving"
-            )
-        };
+        let name = AcpAgentRegistry::of(&self.host.paths)
+            .get(&agent_id)
+            .map_or(agent_id.clone(), |agent| agent.name);
+        let busy = || format!("{name} is running or has queued messages; stop it and clear the queue before archiving");
         // The stop is asked for under the gate and waited for outside it, as a
         // send is; the move is made under it again, with nothing running.
         let permit = gate.permit().await;
@@ -269,7 +279,10 @@ impl AcpRuns {
             // A message started it again meanwhile.
             return Err(busy());
         }
-        self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.host.key_of(Source::Acp, id));
+        self.acp_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.host.key_of(Source::Acp, id));
         self.mcp_noticed.clear(id);
         // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
@@ -382,7 +395,9 @@ impl AcpRuns {
                 // defaults the composer offers. A reopened one's say what *it*
                 // was switched to, which is nobody else's default.
                 self.remember_acp_options(&agent.id, &opened.options, &opened.available_models, opened.modes.as_ref());
-                let dir = acp_store(&self.host.paths).agent_dir(&agent.id).ok_or_else(|| InjectError::Internal(format!("unusable agent id {}", agent.id)))?;
+                let dir = acp_store(&self.host.paths)
+                    .agent_dir(&agent.id)
+                    .ok_or_else(|| InjectError::Internal(format!("unusable agent id {}", agent.id)))?;
                 tokio::fs::create_dir_all(&dir)
                     .await
                     .map_err(|error| InjectError::Internal(error.to_string()))?;
@@ -391,9 +406,7 @@ impl AcpRuns {
         };
 
         let fresh = tokio::fs::metadata(&file).await.map(|metadata| metadata.len() == 0).unwrap_or(true);
-        let mut transcript = Transcript::open(&file)
-            .await
-            .map_err(|error| InjectError::Internal(error.to_string()))?;
+        let mut transcript = Transcript::open(&file).await.map_err(|error| InjectError::Internal(error.to_string()))?;
         if fresh {
             transcript
                 .append(&[Record::Session {
@@ -457,7 +470,12 @@ impl AcpRuns {
         let (in_flight, retire) = starting.handle.counters();
         let Open {
             agent_session,
-            started: StartedAcp { process, stderr, client, conn },
+            started: StartedAcp {
+                process,
+                stderr,
+                client,
+                conn,
+            },
             transcript,
             options,
             available_models,
