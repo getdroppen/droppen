@@ -167,6 +167,6 @@ impl Driver {
         };
         let started = launch().await?;
         let request = self.runs.open_request(&self.id, &self.agent, &self.workdir, Some(&self.agent_session)).await;
-        self.runs.open_in(started, request, launch).await
+        self.runs.open_in(&self.agent, started, request, launch).await
     }
 }

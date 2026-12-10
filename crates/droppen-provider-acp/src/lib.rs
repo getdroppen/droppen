@@ -57,6 +57,7 @@ mod spawn;
 pub mod testing;
 
 use droppen_acp::launch::StartedAcp;
+use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::store::{archive_file, unarchive_file};
 use droppen_acp::{acp_base_env, conn};
@@ -550,7 +551,7 @@ pub(crate) struct AcpRuns {
     /// The extra MCP servers each session was last told it runs without, by
     /// session id, so a session reopened as it was is not told again
     /// ([`AcpRuns::mcp_notices`]).
-    mcp_noticed: Mutex<HashMap<String, Vec<String>>>,
+    mcp_noticed: McpNoticeTracker,
     /// What each ACP agent last said it offers, by agent id: its model list
     /// and effort ladder, for the composer; see [`AcpRuns::acp_options`].
     acp_options: OptionCache,
@@ -576,7 +577,7 @@ impl AcpRuns {
             host,
             decoration,
             acp_servers: Mutex::new(HashMap::new()),
-            mcp_noticed: Mutex::new(HashMap::new()),
+            mcp_noticed: McpNoticeTracker::new(),
             acp_options: OptionCache::with_empty_ttl(EMPTY_OFFER_TTL),
             idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride::from_env(),
             process_cache: droppen_provider::children::ProcessTableCache::default(),
@@ -1439,7 +1440,7 @@ impl AcpRuns {
             return Err(busy());
         }
         self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.host.key_of(Source::Acp, id));
-        self.mcp_noticed.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.mcp_noticed.clear(id);
         // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
         // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).
@@ -1614,7 +1615,7 @@ impl AcpRuns {
         self.host.step("agent started", Source::Acp, Some(id));
         let request = self.open_request(id, agent, workdir, reopen).await;
         let restart = || spawn::start(agent, workdir, &self.host.paths, permit);
-        self.open_in(started, request, restart).await
+        self.open_in(agent, started, request, restart).await
     }
 
     /// Give the session `id`'s started agent its driver, on the handle
@@ -3743,7 +3744,7 @@ mod tests {
         //    on archive (r1 L6).
         assert!(runs.mcp_notices(&id, &["example-memory".to_string()]).is_some());
         runs.archive_acp(gate, &id).await.expect("archive");
-        assert!(!runs.mcp_noticed.lock().unwrap().contains_key(&id), "forgotten on archive");
+        assert!(!runs.mcp_noticed.contains_session(&id), "forgotten on archive");
     }
 
     /// Guardrail ④: stored `yolo`, custom agent-defined dangerous modes, and
