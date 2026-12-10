@@ -37,9 +37,15 @@ fn per_model_efforts_are_derived_from_available_model_variants() {
     let available = available_model_ids(&answer);
     let (models, hidden) = build_models(&options, &available, str::to_owned, |_| true);
     assert_eq!(hidden, 0);
-    assert_eq!(models[0].efforts.0.as_deref(), Some(["low", "medium", "high", "xhigh"].map(str::to_owned).as_slice()));
+    assert_eq!(
+        models[0].efforts.0.as_deref(),
+        Some(["low", "medium", "high", "xhigh"].map(str::to_owned).as_slice())
+    );
     assert_eq!(models[0].default_effort.0.as_deref(), Some("high"));
-    assert_eq!(models[1].efforts.0.as_deref(), Some(["low", "medium", "high"].map(str::to_owned).as_slice()));
+    assert_eq!(
+        models[1].efforts.0.as_deref(),
+        Some(["low", "medium", "high"].map(str::to_owned).as_slice())
+    );
     assert_eq!(models[1].default_effort.0.as_deref(), Some("high"));
     assert_eq!(models[2].efforts.0.as_deref(), Some([].as_slice()));
     assert_eq!(models[2].default_effort.0, None);
@@ -74,10 +80,18 @@ fn each_model_has_the_rungs_its_own_variants_list() {
         (ladder.efforts, ladder.default, ladder.own)
     };
     let owned = |rungs: &[&str]| rungs.iter().map(|rung| (*rung).to_string()).collect::<Vec<_>>();
-    assert_eq!(rungs("m:wide"), (owned(&["low", "high", "max"]), Some("high".into()), true), "the session's order, then the rest");
+    assert_eq!(
+        rungs("m:wide"),
+        (owned(&["low", "high", "max"]), Some("high".into()), true),
+        "the session's order, then the rest"
+    );
     assert_eq!(rungs("m:orch"), (Vec::new(), None, true), "listed bare, not as m:orch's \"neon\"");
     assert_eq!(rungs("m:orch-neon"), (owned(&["high"]), Some("high".into()), true));
-    assert_eq!(rungs("m:unlisted"), (owned(&["low", "high"]), Some("high".into()), false), "the session's, assumed");
+    assert_eq!(
+        rungs("m:unlisted"),
+        (owned(&["low", "high"]), Some("high".into()), false),
+        "the session's, assumed"
+    );
 }
 
 /// A list that only looks like variants makes no rung up: a suffix counts
@@ -115,7 +129,11 @@ fn a_suffix_is_a_rung_only_where_the_agent_names_rungs() {
     // With the session's ladder to go by, a suffix models share is not a
     // rung for that: `-preview` and `-latest` are models the option leaves
     // out, and `x` and `y` keep the session's rungs.
-    let previews = ladders(answer("x", low_high, &["x-preview", "y-preview", "x-latest", "y-latest", "z-low", "z-high"]));
+    let previews = ladders(answer(
+        "x",
+        low_high,
+        &["x-preview", "y-preview", "x-latest", "y-latest", "z-low", "z-high"],
+    ));
     for model in ["x", "y"] {
         let ladder = previews.of(model);
         assert_eq!((ladder.efforts, ladder.own), (owned(&["low", "high"]), false), "{model}");
@@ -244,15 +262,36 @@ fn turbo_follows_the_agents_own_modes_and_is_never_the_default() {
             ]
         }
     });
-    let (perms, def) = build_permissions(&config_options(&agy), crate::protocol::session_modes(&agy).as_ref(), true, str::to_owned, |_| true);
+    let (perms, def) = build_permissions(
+        &config_options(&agy),
+        crate::protocol::session_modes(&agy).as_ref(),
+        true,
+        str::to_owned,
+        |_| true,
+    );
     assert_eq!(
         perms,
-        vec![mode("default", Some("Default")), mode("accept-edits", Some("Accept edits")), mode("auto", Some("Auto")), mode("plan", Some("Plan")), turbo()]
+        vec![
+            mode("default", Some("Default")),
+            mode("accept-edits", Some("Accept edits")),
+            mode("auto", Some("Auto")),
+            mode("plan", Some("Plan")),
+            turbo()
+        ]
     );
     assert_eq!(def.as_deref(), Some("default"));
     // The same modes on an agent with no known skip-all flag: no Turbo.
-    let (perms, _) = build_permissions(&config_options(&agy), crate::protocol::session_modes(&agy).as_ref(), false, str::to_owned, |_| true);
-    assert_eq!(perms.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["default", "accept-edits", "auto", "plan"]);
+    let (perms, _) = build_permissions(
+        &config_options(&agy),
+        crate::protocol::session_modes(&agy).as_ref(),
+        false,
+        str::to_owned,
+        |_| true,
+    );
+    assert_eq!(
+        perms.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["default", "accept-edits", "auto", "plan"]
+    );
 
     // An agent's own `turbo`, even one it starts in, is not Droppen's.
     let own = json!({"modes": {"currentModeId": "turbo", "availableModes": [
@@ -272,7 +311,14 @@ fn turbo_follows_the_agents_own_modes_and_is_never_the_default() {
     let (perms, _) = build_permissions(&[], crate::protocol::session_modes(&claude).as_ref(), true, str::to_owned, |_| true);
     assert_eq!(
         perms,
-        vec![mode("default", Some("Default")), PermissionModeInfo { dangerous: Optional(Some(true)), ..mode("bypassPermissions", Some("Bypass")) }, turbo()]
+        vec![
+            mode("default", Some("Default")),
+            PermissionModeInfo {
+                dangerous: Optional(Some(true)),
+                ..mode("bypassPermissions", Some("Bypass"))
+            },
+            turbo()
+        ]
     );
     assert_eq!(
         serde_json::to_value(&perms).unwrap(),

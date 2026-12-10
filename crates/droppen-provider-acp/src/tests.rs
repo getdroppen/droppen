@@ -1,10 +1,10 @@
-use std::process::Stdio;
 use super::*;
+use crate::sessions::tests::unstamped;
 use droppen_acp::augment_path;
 use droppen_acp::runtime::Process;
-use crate::sessions::tests::unstamped;
 use droppen_instance::paths::Paths;
 use serde_json::json;
+use std::process::Stdio;
 
 /// The ACP provider and no other, on the base's own injection registry
 /// at a home ([`droppen_provider::testing::injection_registry`]: stand-in
@@ -122,7 +122,10 @@ fn a_model_or_effort_is_checked_against_what_the_agent_offers() {
     }));
     assert!(check_choice(agent, model_only, legacy.as_ref(), None, None, Some("plan")).is_ok());
     let refused_legacy = check_choice(agent, model_only, legacy.as_ref(), None, None, Some("auto")).expect_err("not in legacy modes");
-    assert_eq!(refused_legacy.to_string(), r#"Fake agent has no permission mode "auto"; it offers "default", "plan""#);
+    assert_eq!(
+        refused_legacy.to_string(),
+        r#"Fake agent has no permission mode "auto"; it offers "default", "plan""#
+    );
     assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("plan")).is_ok());
     assert!(check_choice(agent, &[], legacy.as_ref(), None, None, Some("bad")).is_err());
     // Generic ACP agents do not offer Turbo (Antigravity Turbo lives in `droppen-provider-agy`).
@@ -196,9 +199,14 @@ fn an_effort_is_checked_against_the_ladder_of_the_model_switched_to() {
         {"id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": "high",
          "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]},
     ]}));
-    assert!(check_switched_effort(agent, &on_carbon, &available, Some("m:neon"), Some("xhigh")).is_ok(), "neon's own rung");
+    assert!(
+        check_switched_effort(agent, &on_carbon, &available, Some("m:neon"), Some("xhigh")).is_ok(),
+        "neon's own rung"
+    );
     assert_eq!(
-        check_switched_effort(agent, &on_carbon, &available, Some("m:neon"), Some("ultra")).expect_err("not neon's").to_string(),
+        check_switched_effort(agent, &on_carbon, &available, Some("m:neon"), Some("ultra"))
+            .expect_err("not neon's")
+            .to_string(),
         r#"Fake agent has no effort "ultra" for "m:neon"; it offers "low", "high", "xhigh""#
     );
 }
@@ -221,8 +229,16 @@ async fn a_start_runs_on_the_picks_and_else_on_the_agents_defaults() {
     };
     let owned = droppen_provider::models::StartedOn::picked;
     assert_eq!(on(None, None).await, owned(Some("m:neon"), Some("high")));
-    assert_eq!(on(Some("m:carbon"), None).await, owned(Some("m:carbon"), Some("high")), "carbon takes the rung neon starts on");
-    assert_eq!(on(Some("m:fixed"), None).await, owned(Some("m:fixed"), None), "no effort for a model with none");
+    assert_eq!(
+        on(Some("m:carbon"), None).await,
+        owned(Some("m:carbon"), Some("high")),
+        "carbon takes the rung neon starts on"
+    );
+    assert_eq!(
+        on(Some("m:fixed"), None).await,
+        owned(Some("m:fixed"), None),
+        "no effort for a model with none"
+    );
     assert_eq!(on(Some("m:carbon"), Some("low")).await, owned(Some("m:carbon"), Some("low")));
     assert_eq!(on(None, Some("xhigh")).await, owned(Some("m:neon"), Some("xhigh")));
 }
@@ -259,7 +275,10 @@ async fn a_start_that_waits_too_long_says_its_choice_is_unconfirmed() {
         model: Some("openrouter:vendor/big".into()),
         ..SendOptions::default()
     };
-    let id = runs.acp_start(state.providers.gate(), "fake", &dir.to_string_lossy(), "hi", &picked).await.expect("started");
+    let id = runs
+        .acp_start(state.providers.gate(), "fake", &dir.to_string_lossy(), "hi", &picked)
+        .await
+        .expect("started");
     let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
     let started = runs.acp_started_on(&agent, &id, Some("openrouter:vendor/big"), None).await;
     assert_eq!(
@@ -280,8 +299,14 @@ async fn a_handle_that_knows_no_options_is_not_the_sessions_word() {
     let ended = runs.acp_handle(&id).expect("its handle");
     let (tx, _rx) = mpsc::unbounded_channel();
     let starting = Handle::new(tx, "fake", Some(&ended));
-    assert!(starting.injection().is_some() && !starting.knows_options(), "the last turn's end, and no options");
-    runs.acp_servers.lock().unwrap().insert(runs.host.key_of(Source::Acp, &id), starting.clone());
+    assert!(
+        starting.injection().is_some() && !starting.knows_options(),
+        "the last turn's end, and no options"
+    );
+    runs.acp_servers
+        .lock()
+        .unwrap()
+        .insert(runs.host.key_of(Source::Acp, &id), starting.clone());
     assert_eq!(runs.acp_running_on(&id).await, None);
     let agent = AcpAgentRegistry::of(&state.paths).get("fake").expect("configured");
     assert!(!runs.acp_started_on(&agent, &id, None, None).await.confirmed);
@@ -325,7 +350,10 @@ async fn a_running_session_checks_a_switch_against_its_own_list() {
         ..SendOptions::default()
     };
     let refused = runs.acp_send(state.providers.gate(), &id, "x", &picked).await.expect_err("refused");
-    assert_eq!(refused.to_string(), r#"fake has no effort "auto" for "openrouter:vendor/big"; it offers "low", "high""#);
+    assert_eq!(
+        refused.to_string(),
+        r#"fake has no effort "auto" for "openrouter:vendor/big"; it offers "low", "high""#
+    );
     assert!(runs.offered("fake").is_none(), "the agent was not asked again");
 }
 
@@ -339,7 +367,12 @@ async fn an_agent_that_offers_nothing_refuses_every_pick() {
     let runs = acp_of(&state);
     let gate = state.providers.gate();
     let log = home.path().join("calls.jsonl");
-    configure_fake(&state.paths, home.path(), "fake", &format!("FAKE_AGENT_OFFERS_NOTHING=1\nFAKE_AGENT_LOG={}", log.display()));
+    configure_fake(
+        &state.paths,
+        home.path(),
+        "fake",
+        &format!("FAKE_AGENT_OFFERS_NOTHING=1\nFAKE_AGENT_LOG={}", log.display()),
+    );
     let dir = workdirs(home.path(), &["work"]).remove(0);
     let cwd = dir.to_string_lossy();
     let probes = || std::fs::read_to_string(&log).unwrap_or_default().matches("\"initialize\"").count();
@@ -375,7 +408,10 @@ async fn an_agent_that_offers_nothing_refuses_every_pick() {
 
     let id = runs.acp_start(gate, "fake", &cwd, "hi", &SendOptions::default()).await.expect("started");
     until("the turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
-    assert_eq!(runs.acp_handle(&id).and_then(|handle| handle.injection()).map(|turn| turn.state), Some(droppen_sessions::InjectionRunState::Ok));
+    assert_eq!(
+        runs.acp_handle(&id).and_then(|handle| handle.injection()).map(|turn| turn.state),
+        Some(droppen_sessions::InjectionRunState::Ok)
+    );
 }
 
 /// A message sent while the session's process is still starting is checked
@@ -392,20 +428,28 @@ async fn a_message_to_a_starting_session_is_checked_before_it_is_taken() {
         args: None.into(),
         env: Some("FAKE_AGENT_SLOW=session/load=3".to_string()).into(),
     };
-    runs.reconfigure_acp_agent(state.providers.gate(), "fake", &slow).await.expect("reconfigured");
+    runs.reconfigure_acp_agent(state.providers.gate(), "fake", &slow)
+        .await
+        .expect("reconfigured");
     until("the process to go", || runs.acp_handle(&id).is_some_and(|handle| !handle.alive())).await;
     let reopening = {
         let (runs, providers, id) = (runs.clone(), state.providers.clone(), id.clone());
         tokio::spawn(async move { runs.acp_send(providers.gate(), &id, "again", &SendOptions::default()).await })
     };
     until("session/load", || was_sent(&dir, "session/load")).await;
-    assert!(runs.acp_handle(&id).is_some_and(|handle| handle.alive() && !handle.knows_options()), "still starting");
+    assert!(
+        runs.acp_handle(&id).is_some_and(|handle| handle.alive() && !handle.knows_options()),
+        "still starting"
+    );
     let picked = SendOptions {
         model: Some("not-a-model".into()),
         ..SendOptions::default()
     };
     let refused = runs.acp_send(state.providers.gate(), &id, "x", &picked).await.expect_err("refused");
-    assert_eq!(refused.to_string(), r#"fake has no model "not-a-model"; it offers "fake:small", "openrouter:vendor/big""#);
+    assert_eq!(
+        refused.to_string(),
+        r#"fake has no model "not-a-model"; it offers "fake:small", "openrouter:vendor/big""#
+    );
     reopening.await.expect("joined").expect("taken");
     until("the reopened turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
 }
@@ -595,7 +639,9 @@ async fn a_try_that_runs_out_of_time_is_made_again_in_a_new_process_without_the_
     let (_, file) = acp_store(&paths).locate_agent(&id).await.expect("transcript");
     let items = crate::sessions::parse_transcript(&file).await.expect("items");
     assert!(
-        items.iter().any(|item| item.mcp_notice.as_ref().is_some_and(|notice| notice.servers == ["example-slow"])),
+        items
+            .iter()
+            .any(|item| item.mcp_notice.as_ref().is_some_and(|notice| notice.servers == ["example-slow"])),
         "{items:#?}"
     );
 }
@@ -679,7 +725,10 @@ async fn an_agent_that_never_answers_a_model_switch_holds_up_no_other_send() {
     let (stuck_dir, other_dir) = (&dirs[0], &dirs[1]);
     let plain = SendOptions::default();
 
-    let id = injections.acp_start(gate, "stuck", &stuck_dir.to_string_lossy(), "hello", &plain).await.expect("started");
+    let id = injections
+        .acp_start(gate, "stuck", &stuck_dir.to_string_lossy(), "hello", &plain)
+        .await
+        .expect("started");
     until("the first turn", || injections.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
     // A turn that waits, with the switch and one more message queued behind it.
     injections.acp_send(gate, &id, "wait for me", &plain).await.expect("handed over");
@@ -709,17 +758,26 @@ async fn an_agent_that_never_answers_a_model_switch_holds_up_no_other_send() {
     // …and nobody else does.
     let other = injections.acp_start(gate, "other", &other_dir.to_string_lossy(), "hi", &plain).await;
     assert!(other.is_ok(), "{:?}", other.err());
-    assert!(!behind.is_finished(), "another agent's session started while the switch was still unanswered");
+    assert!(
+        !behind.is_finished(),
+        "another agent's session started while the switch was still unanswered"
+    );
 
     // Given up on: the message fails, the process goes, and so does what
     // was waiting for it.
-    let behind = tokio::time::timeout(Duration::from_secs(20), behind).await.expect("answered").expect("joined");
+    let behind = tokio::time::timeout(Duration::from_secs(20), behind)
+        .await
+        .expect("answered")
+        .expect("joined");
     assert!(behind.is_err(), "the process went before it took the message");
     until("the process to go", || injections.acp_handle(&id).is_some_and(|handle| !handle.alive())).await;
     let (_, file) = acp_store(&state.paths).locate_agent(&id).await.expect("its transcript");
     let transcript = std::fs::read_to_string(file).expect("transcript");
     assert_eq!(transcript.matches("did not answer a switch of its model").count(), 1, "{transcript}");
-    let said = transcript.lines().find(|line| line.contains("did not answer a switch")).expect("the error");
+    let said = transcript
+        .lines()
+        .find(|line| line.contains("did not answer a switch"))
+        .expect("the error");
     assert_eq!(
         unstamped(said),
         r#"{"message":"stuck did not answer a switch of its model to openrouter:vendor/big within 5s; it was stopped","type":"error","timestamp":"<timestamp>"}"#
@@ -744,7 +802,11 @@ async fn an_agent_that_hangs_while_it_starts_holds_up_no_other_send() {
 
     let starting = tokio::spawn({
         let (injections, providers, dir) = (injections.clone(), state.providers.clone(), dirs[0].to_string_lossy().into_owned());
-        async move { injections.acp_start(providers.gate(), "hangs", &dir, "hello", &SendOptions::default()).await }
+        async move {
+            injections
+                .acp_start(providers.gate(), "hangs", &dir, "hello", &SendOptions::default())
+                .await
+        }
     });
     until("initialize", || was_sent(&dirs[0], "initialize")).await;
 
@@ -846,7 +908,11 @@ async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_land
 
     let first = injections.acp_send(gate, &id, "first queued", &tail).await.expect("sent");
     let second = injections.acp_send(gate, &id, "second queued", &tail).await.expect("sent");
-    assert_eq!((first.queued, first.position, second.position), (true, Some(1), Some(2)), "the tail by default");
+    assert_eq!(
+        (first.queued, first.position, second.position),
+        (true, Some(1), Some(2)),
+        "the tail by default"
+    );
     let jumped = injections.acp_send(gate, &id, "jumped", &head).await.expect("sent");
     assert_eq!((jumped.position, jumped.interrupted), (Some(1), false));
     let texts = || handle.state().queued_messages.into_iter().map(|queued| queued.text).collect::<Vec<_>>();
@@ -855,13 +921,22 @@ async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_land
     let urgent = injections.acp_send(gate, &id, "urgent", &stop).await.expect("sent");
     assert_eq!((urgent.queued, urgent.position, urgent.interrupted), (true, Some(1), true));
     until("every message to run", || prompts(&dir).len() == 6 && !handle.busy()).await;
-    assert_eq!(prompts(&dir), ["hello", "wait for me", "urgent", "jumped", "first queued", "second queued"]);
+    assert_eq!(
+        prompts(&dir),
+        ["hello", "wait for me", "urgent", "jumped", "first queued", "second queued"]
+    );
     assert!(was_sent(&dir, "session/cancel"), "the long turn was cancelled");
     until("every turn's alert", || alerts.ends().len() == 6).await;
-    assert_eq!(alerts.ends()[1], (droppen_sessions::InjectionRunState::Failed, None, true), "stopped, and it says so");
+    assert_eq!(
+        alerts.ends()[1],
+        (droppen_sessions::InjectionRunState::Failed, None, true),
+        "stopped, and it says so"
+    );
     let waiting = alerts.seen()[1].2.as_ref().map(|resident| resident.queued);
     assert_eq!(waiting, Some(4), "with the messages it was stopped for still queued");
-    assert!(alerts.ends()[2..].iter().all(|end| end.0 == droppen_sessions::InjectionRunState::Ok && !end.2));
+    assert!(alerts.ends()[2..]
+        .iter()
+        .all(|end| end.0 == droppen_sessions::InjectionRunState::Ok && !end.2));
 }
 
 /// Every line of the session `id`'s transcript, unstamped: the bytes this
@@ -887,11 +962,18 @@ async fn an_acp_session_is_in_its_turn_alert_s_snapshot() {
     configure_fake(&paths, home.path(), "fake", "");
     let dir = workdirs(home.path(), &["work"]).remove(0);
     let runs = providers.provider::<Acp>().expect("the ACP provider").runs().clone();
-    let id = runs.acp_start(providers.gate(), "fake", &dir.to_string_lossy(), "hi", &SendOptions::default()).await.expect("started");
+    let id = runs
+        .acp_start(providers.gate(), "fake", &dir.to_string_lossy(), "hi", &SendOptions::default())
+        .await
+        .expect("started");
     until("the turn's alert", || !alerts.seen().is_empty()).await;
     let (source, alerted, resident) = alerts.seen().remove(0);
     assert_eq!((source, alerted.as_str()), (Source::Acp, id.as_str()));
-    assert_eq!(resident.map(|resident| resident.phase), Some(droppen_sessions::ResidentPhase::Idle), "its agent process, as the turn left it");
+    assert_eq!(
+        resident.map(|resident| resident.phase),
+        Some(droppen_sessions::ResidentPhase::Idle),
+        "its agent process, as the turn left it"
+    );
     let listed = providers.driver_states().resident(Source::Acp, &id).expect("in the providers' snapshot");
     assert_eq!(listed.phase, droppen_sessions::ResidentPhase::Idle);
 }
@@ -1275,7 +1357,10 @@ async fn one_turn(home: &Path, env: &str, text: &str, options: &SendOptions) -> 
     let gate = state.providers.gate();
     configure_fake(&state.paths, home, "fake", env);
     let dir = workdirs(home, &["work"]).remove(0);
-    let id = injections.acp_start(gate, "fake", &dir.to_string_lossy(), text, options).await.expect("started");
+    let id = injections
+        .acp_start(gate, "fake", &dir.to_string_lossy(), text, options)
+        .await
+        .expect("started");
     until("the turn", || injections.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
     (state, id, dir)
 }
@@ -1291,7 +1376,9 @@ async fn a_turn_is_written_down_line_for_line() {
     let cwd = json!(dir.to_string_lossy()).to_string();
     assert_eq!(
         lines[0],
-        format!(r#"{{"id":"{id}","agent":"fake","agentSessionId":"f00dfeed0123456789abcdef01234567","cwd":{cwd},"type":"session","timestamp":"<timestamp>"}}"#)
+        format!(
+            r#"{{"id":"{id}","agent":"fake","agentSessionId":"f00dfeed0123456789abcdef01234567","cwd":{cwd},"type":"session","timestamp":"<timestamp>"}}"#
+        )
     );
     assert_eq!(
         lines[1..],
@@ -1348,8 +1435,14 @@ async fn a_model_the_agent_does_not_have_is_refused_or_written_down_as_an_error(
         model: Some("not-a-model".into()),
         ..SendOptions::default()
     };
-    let refused = runs.acp_start(gate, "fake", &dir.to_string_lossy(), "hi", &picked).await.expect_err("refused");
-    assert_eq!(refused.to_string(), r#"fake has no model "not-a-model"; it offers "fake:small", "openrouter:vendor/big""#);
+    let refused = runs
+        .acp_start(gate, "fake", &dir.to_string_lossy(), "hi", &picked)
+        .await
+        .expect_err("refused");
+    assert_eq!(
+        refused.to_string(),
+        r#"fake has no model "not-a-model"; it offers "fake:small", "openrouter:vendor/big""#
+    );
     assert!(!was_sent(&dir, "session/new"), "no session was opened for it");
     assert!(runs.acp_servers.lock().unwrap().is_empty(), "and none is left behind");
 
@@ -1359,7 +1452,10 @@ async fn a_model_the_agent_does_not_have_is_refused_or_written_down_as_an_error(
          "options": [{"value": "fake:small", "name": "Small"}, {"value": "not-a-model", "name": "Gone"}]},
     ]}));
     runs.remember_acp_options("fake", &stale, &[], None);
-    let id = runs.acp_start(gate, "fake", &dir.to_string_lossy(), "hi", &picked).await.expect("started");
+    let id = runs
+        .acp_start(gate, "fake", &dir.to_string_lossy(), "hi", &picked)
+        .await
+        .expect("started");
     until("the turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
     assert_eq!(
         transcript_lines(&state.paths, &id).await[1..],
@@ -1425,7 +1521,9 @@ async fn a_check_that_gets_no_answer_leaves_nothing_running_and_no_scratch_direc
     );
     let (scratch, helper) = recorded(record.path());
     assert!(
-        scratch.file_name().is_some_and(|name| name.to_string_lossy().starts_with("droppen-acp-check-")),
+        scratch
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("droppen-acp-check-")),
         "{}",
         scratch.display()
     );
@@ -1482,7 +1580,10 @@ async fn acp_starts_and_archives_hold_the_gate_only_around_the_map() {
     let dir = workdirs(home.path(), &["work"]).remove(0);
     let plain = SendOptions::default();
 
-    let id = injections.acp_start(gate, "fake", &dir.to_string_lossy(), "hello", &plain).await.expect("started");
+    let id = injections
+        .acp_start(gate, "fake", &dir.to_string_lossy(), "hello", &plain)
+        .await
+        .expect("started");
     assert_eq!(
         injections.host.steps(),
         [step("agent placeholder", true, Some(false)), step("agent started", false, Some(false))]
@@ -1529,7 +1630,10 @@ async fn the_provider_registry_lends_its_own_gate() {
         let _ = stopping.await;
     }
     until("the process to go", || injections.acp_handle(&id).is_none_or(|handle| !handle.alive())).await;
-    providers.send_to_session(Source::Acp, &id, None, "again", &SendOptions::default()).await.expect("reopened");
+    providers
+        .send_to_session(Source::Acp, &id, None, "again", &SendOptions::default())
+        .await
+        .expect("reopened");
     assert_eq!(injections.host.steps()[2], step("agent placeholder", true, Some(false)));
     until("the second turn", || injections.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
 
@@ -1688,11 +1792,7 @@ fn apply_cold_picks_fills_valid_open_settings_skips_stale_and_omits_chat_permiss
     // 4. Explicitly stored advertised dangerous modes (`yolo`) ARE restored
     //    on cold reopen, while unsupported modes (including `turbo`) are
     //    skipped with a user-visible notice.
-    let mut offered_with_yolo: Vec<ConfigOption> = offered
-        .iter()
-        .filter(|opt| !opt.is(category::MODE))
-        .cloned()
-        .collect();
+    let mut offered_with_yolo: Vec<ConfigOption> = offered.iter().filter(|opt| !opt.is(category::MODE)).cloned().collect();
     offered_with_yolo.push(
         serde_json::from_value(serde_json::json!({
             "id": "mode-yolo",
@@ -2059,8 +2159,9 @@ async fn acp_idle_exit_pinned_exemption_offline_permission_and_n7_notice() {
 
     let items = crate::sessions::parse_transcript(&transcript_file).await.expect("parse transcript");
     assert!(
-        items.iter().any(|item| item.role == droppen_sessions::util::Role::System
-            && item.text.contains("removed-stale-model")),
+        items
+            .iter()
+            .any(|item| item.role == droppen_sessions::util::Role::System && item.text.contains("removed-stale-model")),
         "N7: skipped stale stored model must surface as a visible System notice in transcript: {items:?}"
     );
 
@@ -2126,7 +2227,11 @@ fn apply_cold_picks_skips_removed_dangerous_modes_and_turbo_with_notices() {
     assert_eq!(msg.permission, None, "removed custom dangerous mode must be skipped");
     assert!(out.skipped_permission);
     assert_eq!(out.notices.len(), 1);
-    assert!(out.notices[0].contains("allow-all"), "notice must name skipped custom mode: {:?}", out.notices);
+    assert!(
+        out.notices[0].contains("allow-all"),
+        "notice must name skipped custom mode: {:?}",
+        out.notices
+    );
 
     // 3. Stored `turbo` on an agent without Turbo support -> skipped with visible notice.
     let mut msg = message("hi", &SendOptions::default());
@@ -2231,15 +2336,11 @@ async fn acp_concurrent_sends_during_idle_exit_window_both_succeed() {
 
     let s1 = {
         let (runs, providers, id) = (runs.clone(), state.providers.clone(), id.clone());
-        tokio::spawn(async move {
-            runs.acp_send(providers.gate(), &id, "concurrent-acp-1", &SendOptions::default()).await
-        })
+        tokio::spawn(async move { runs.acp_send(providers.gate(), &id, "concurrent-acp-1", &SendOptions::default()).await })
     };
     let s2 = {
         let (runs, providers, id) = (runs.clone(), state.providers.clone(), id.clone());
-        tokio::spawn(async move {
-            runs.acp_send(providers.gate(), &id, "concurrent-acp-2", &SendOptions::default()).await
-        })
+        tokio::spawn(async move { runs.acp_send(providers.gate(), &id, "concurrent-acp-2", &SendOptions::default()).await })
     };
     s1.await.expect("join s1").expect("M1: concurrent ACP send 1 must succeed");
     s2.await.expect("join s2").expect("M1: concurrent ACP send 2 must succeed");
@@ -2265,9 +2366,7 @@ async fn acp_idle_exit_guards_terminal_child_pending_permission_and_queue() {
     let state = acp_alone(home.path());
     let runs = acp_of(&state).clone();
     let gate = state.providers.gate();
-    let [w_term, w_child, w_perm, w_queue]: [PathBuf; 4] = workdirs(home.path(), &["term", "child", "perm", "queue"])
-        .try_into()
-        .unwrap();
+    let [w_term, w_child, w_perm, w_queue]: [PathBuf; 4] = workdirs(home.path(), &["term", "child", "perm", "queue"]).try_into().unwrap();
     configure_fake(&state.paths, home.path(), "agy", "");
     runs.set_idle_override(Some(Some(Duration::from_millis(180))));
 
@@ -2332,10 +2431,7 @@ async fn acp_idle_exit_guards_terminal_child_pending_permission_and_queue() {
     runs.acp_send(gate, &queue_id, "queued-acp-follow-up", &SendOptions::default())
         .await
         .expect("queue follow-up");
-    until("queued ACP follow-up ran and retired", || {
-        runs.acp_handle(&queue_id).is_none()
-    })
-    .await;
+    until("queued ACP follow-up ran and retired", || runs.acp_handle(&queue_id).is_none()).await;
     let qlog = std::fs::read_to_string(w_queue.join("agent-calls.jsonl")).unwrap_or_default();
     let prompt_pids: Vec<(String, u64)> = qlog
         .lines()
@@ -2386,15 +2482,20 @@ async fn acp_n1_lock_free_retired_alert_and_n3_startup_only_child_ceiling() {
         retired_cb.fetch_add(1, Ordering::SeqCst);
     })));
 
-    let [w_turn_child, w_startup_child]: [PathBuf; 2] =
-        workdirs(home.path(), &["n3-turn-child", "n3-startup-child"]).try_into().unwrap();
+    let [w_turn_child, w_startup_child]: [PathBuf; 2] = workdirs(home.path(), &["n3-turn-child", "n3-startup-child"]).try_into().unwrap();
     runs.set_idle_override(Some(Some(Duration::from_millis(120))));
     runs.set_child_block_cap_override(Some(Some(Duration::from_millis(350))));
 
     // 1. Turn-spawned background child MUST NEVER be retired by the 350ms ceiling.
     configure_fake(&state.paths, home.path(), "agy", "");
     let turn_id = runs
-        .acp_start(gate, "agy", w_turn_child.to_str().unwrap(), "spawn background child", &SendOptions::default())
+        .acp_start(
+            gate,
+            "agy",
+            w_turn_child.to_str().unwrap(),
+            "spawn background child",
+            &SendOptions::default(),
+        )
         .await
         .expect("start turn-child");
     until("turn child pid written", || w_turn_child.join("acp-child-pid.txt").exists()).await;
@@ -2435,7 +2536,9 @@ async fn acp_n1_lock_free_retired_alert_and_n3_startup_only_child_ceiling() {
     let (_, tfile) = acp_store(&state.paths).locate_agent(&startup_id).await.expect("transcript");
     let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
     assert!(
-        items.iter().any(|i| i.role == droppen_sessions::util::Role::System && i.text.contains("Stopped idle agent after waiting")),
+        items
+            .iter()
+            .any(|i| i.role == droppen_sessions::util::Role::System && i.text.contains("Stopped idle agent after waiting")),
         "N3: startup child ceiling must also append a visible transcript notice: {items:?}"
     );
 }
@@ -2534,10 +2637,7 @@ async fn acp_r3b_send_retries_during_leave_if_idle_window() {
         let runs = runs.clone();
         let providers = state.providers.clone();
         let id = id.clone();
-        tokio::spawn(async move {
-            runs.acp_send(providers.gate(), &id, "r3b-after-leaving", &SendOptions::default())
-                .await
-        })
+        tokio::spawn(async move { runs.acp_send(providers.gate(), &id, "r3b-after-leaving", &SendOptions::default()).await })
     };
     tokio::time::sleep(Duration::from_millis(30)).await;
     runs.set_idle_override(Some(None));
@@ -2547,10 +2647,7 @@ async fn acp_r3b_send_retries_during_leave_if_idle_window() {
         .await
         .expect("join send")
         .expect("R3-B: concurrent send during leave_if_idle window must succeed");
-    until("second turn delivered", || {
-        runs.acp_handle(&id).is_some_and(|h| h.alive() && !h.busy())
-    })
-    .await;
+    until("second turn delivered", || runs.acp_handle(&id).is_some_and(|h| h.alive() && !h.busy())).await;
     let (_, tfile) = acp_store(&state.paths).locate_agent(&id).await.expect("transcript");
     let items = crate::sessions::parse_transcript(&tfile).await.expect("items");
     assert!(
