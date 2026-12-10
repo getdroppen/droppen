@@ -16,6 +16,7 @@ import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { SettingField, SettingsNote } from "@/features/settings/layout";
 import {
   buildMcpServerPatch,
+  collectArgInputs,
   collectHeaderInputs,
   hasPatchChanges,
   isPlainHttpNonLoopback,
@@ -144,6 +145,10 @@ function McpServerForm({
     draft.transport === "http" && (!isEdit || draft.headersMode === "replace")
       ? collectHeaderInputs(draft.headers)
       : { headers: [], incomplete: false };
+  const argValidation =
+    draft.transport === "stdio" && (!isEdit || existing.args !== undefined || draft.argsMode === "replace")
+      ? collectArgInputs(draft.args)
+      : { args: [], hasEmpty: false };
   const timeoutParsed = parseMcpTimeout(draft.timeoutText);
   const patch = buildMcpServerPatch(draft, existing);
 
@@ -153,6 +158,7 @@ function McpServerForm({
     urlError === null &&
     commandError === null &&
     !headerValidation.incomplete &&
+    !argValidation.hasEmpty &&
     timeoutParsed.error === null &&
     (!isEdit || hasPatchChanges(patch));
 
@@ -282,7 +288,12 @@ function McpServerForm({
           incompleteHeaders={headerValidation.incomplete}
         />
       ) : (
-        <McpStdioFields draft={draft} setDraft={setDraft} existing={existing} />
+        <McpStdioFields
+          draft={draft}
+          setDraft={setDraft}
+          existing={existing}
+          hasEmptyArg={argValidation.hasEmpty}
+        />
       )}
 
       <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">

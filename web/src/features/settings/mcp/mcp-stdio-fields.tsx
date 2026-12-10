@@ -64,10 +64,12 @@ export function McpStdioFields({
   draft,
   setDraft,
   existing,
+  hasEmptyArg = false,
 }: {
   draft: McpFormDraft;
   setDraft: Dispatch<SetStateAction<McpFormDraft>>;
   existing: McpServerInfo | null;
+  hasEmptyArg?: boolean;
 }) {
   const { t } = useTranslation();
   const [envVisible, setEnvVisible] = useState(false);
@@ -197,6 +199,11 @@ export function McpStdioFields({
               <SettingsHint>
                 {t("No arguments yet. Each row is passed verbatim without trimming or splitting.")}
               </SettingsHint>
+            )}
+            {hasEmptyArg && (
+              <SettingsNote as="p" tone="danger" mono={false} className="text-2xs">
+                {t("each argument row must not be empty")}
+              </SettingsNote>
             )}
           </div>
         )}

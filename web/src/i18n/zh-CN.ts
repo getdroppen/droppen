@@ -1321,6 +1321,7 @@ export const zhCN: Record<string, string> = {
   "argument {{n}}": "参数 {{n}}",
   "remove argument": "移除参数",
   "No arguments yet. Each row is passed verbatim without trimming or splitting.": "暂无参数。每行原样传参，不做去空格或拆分。",
+  "each argument row must not be empty": "每个参数行都不能为空",
   "hide values": "隐藏值",
   "show values": "显示值",
   "no saved environment variables": "暂无已保存的环境变量",

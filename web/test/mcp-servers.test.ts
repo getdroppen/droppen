@@ -87,15 +87,15 @@ test("validateMcpUrl enforces http(s) scheme, host, and no embedded credentials"
   assert.equal(validateMcpUrl("http://127.0.0.1:8080/mcp"), null);
 });
 
-test("stdio args rows preserve leading/trailing spaces, empty strings, and commas verbatim across create and edit", () => {
+test("stdio args rows preserve non-empty leading/trailing spaces and commas verbatim and omit empty rows", () => {
   const localStdioWithEdgeArgs: McpServerInfo = {
     id: "verbatim-mcp",
     name: "Verbatim MCP",
     enabled: true,
     transport: "stdio",
     command: "my-mcp",
-    args: [" foo ", "", "--include=a,b", "/path/My Docs"],
-    argsCount: 4,
+    args: [" foo ", "--include=a,b", "/path/My Docs"],
+    argsCount: 3,
     headerNames: [],
     envNames: [],
     agents: [],
@@ -116,31 +116,31 @@ test("stdio args rows preserve leading/trailing spaces, empty strings, and comma
     argsMode: "replace",
     args: [
       { id: "a1", value: " foo " },
-      { id: "a2", value: "" },
-      { id: "a3", value: "--include=a,b" },
-      { id: "a4", value: "/path/My Docs" },
+      { id: "a2", value: "--include=a,b" },
+      { id: "a3", value: "/path/My Docs" },
     ],
     envMode: "keep",
     envText: "",
   };
 
-  // Create preserves every argument verbatim (including leading/trailing whitespace and empty string)
+  // Create preserves every non-empty argument verbatim (leading/trailing spaces & commas)
   assert.deepEqual(buildMcpServerPatch(draft, null).args, [
     " foo ",
-    "",
     "--include=a,b",
     "/path/My Docs",
   ]);
+
+  // Empty argument row on create is never emitted as `[""]`
+  assert.equal(
+    "args" in buildMcpServerPatch({ ...draft, args: [{ id: "a1", value: "" }] }, null),
+    false,
+  );
 
   // Untouched local edit detects exact equality and omits `args` without trimming/mutating
   assert.deepEqual(buildMcpServerPatch(draft, localStdioWithEdgeArgs), {});
   assert.equal(hasPatchChanges(buildMcpServerPatch(draft, localStdioWithEdgeArgs)), false);
 
-  // Changing an argument to single empty string `[""]` or clearing to `[]` is represented losslessly
-  assert.deepEqual(
-    buildMcpServerPatch({ ...draft, args: [{ id: "a1", value: "" }] }, localStdioWithEdgeArgs),
-    { args: [""] },
-  );
+  // Clearing all rows locally emits `args: []`
   assert.deepEqual(
     buildMcpServerPatch({ ...draft, args: [] }, localStdioWithEdgeArgs),
     { args: [] },
@@ -354,7 +354,7 @@ test("replace mode with empty headers or empty/comment-only env omits the creden
   );
 });
 
-test("editing cloud-hidden stdio args in replace mode with 0 rows omits args; clear mode sends []", () => {
+test("editing cloud-hidden stdio args in replace mode with 0 or empty rows omits args; clear mode sends []", () => {
   const base: McpFormDraft = {
     id: sampleStdioCloudServer.id,
     name: sampleStdioCloudServer.name,
@@ -375,6 +375,13 @@ test("editing cloud-hidden stdio args in replace mode with 0 rows omits args; cl
   assert.deepEqual(emptyReplace, {});
   assert.equal("args" in emptyReplace, false);
 
+  const emptyRowReplace = buildMcpServerPatch(
+    { ...base, args: [{ id: "a1", value: "" }] },
+    sampleStdioCloudServer,
+  );
+  assert.deepEqual(emptyRowReplace, {});
+  assert.equal("args" in emptyRowReplace, false);
+
   const explicitClear = buildMcpServerPatch({ ...base, argsMode: "clear" }, sampleStdioCloudServer);
   assert.deepEqual(explicitClear, { args: [] });
 
@@ -383,12 +390,12 @@ test("editing cloud-hidden stdio args in replace mode with 0 rows omits args; cl
       ...base,
       args: [
         { id: "a1", value: " -y " },
-        { id: "a2", value: "" },
+        { id: "a2", value: "--flag=a,b" },
       ],
     },
     sampleStdioCloudServer,
   );
-  assert.deepEqual(replaced, { args: [" -y ", ""] });
+  assert.deepEqual(replaced, { args: [" -y ", "--flag=a,b"] });
 });
 
 test("collectHeaderInputs rejects empty and whitespace-only header values", () => {

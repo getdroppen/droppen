@@ -217,6 +217,26 @@ export function collectHeaderInputs(rows: readonly HeaderDraftRow[]): {
 }
 
 /**
+ * Validate editable stdio argument rows: reject empty (`""`) rows while
+ * preserving every non-empty argument verbatim (no trimming or splitting).
+ */
+export function collectArgInputs(rows: readonly ArgDraftRow[]): {
+  args: string[];
+  hasEmpty: boolean;
+} {
+  const args: string[] = [];
+  let hasEmpty = false;
+  for (const row of rows) {
+    if (row.value === "") {
+      hasEmpty = true;
+      continue;
+    }
+    args.push(row.value);
+  }
+  return { args, hasEmpty };
+}
+
+/**
  * Build a `PUT /api/mcp-servers/{id}` request body honoring strict patch
  * semantics:
  * - On edit, untouched credential fields (`url`, `headers`, `env`) and untouched
@@ -248,7 +268,7 @@ export function buildMcpServerPatch(
       if (headers.length > 0) body.headers = headers;
     } else {
       body.command = draft.command.trim();
-      const args = draft.args.map((row) => row.value);
+      const { args } = collectArgInputs(draft.args);
       if (args.length > 0) body.args = args;
       if (hasEffectiveEnvEntries(draft.envText)) body.env = draft.envText;
     }
@@ -289,11 +309,14 @@ export function buildMcpServerPatch(
     if (existing.args === undefined) {
       if (draft.argsMode === "clear") {
         body.args = [];
-      } else if (draft.argsMode === "replace" && draft.args.length > 0) {
-        body.args = draft.args.map((row) => row.value);
+      } else if (draft.argsMode === "replace") {
+        const { args } = collectArgInputs(draft.args);
+        if (args.length > 0) {
+          body.args = args;
+        }
       }
     } else {
-      const nextArgs = draft.args.map((row) => row.value);
+      const { args: nextArgs } = collectArgInputs(draft.args);
       if (!sameStringList(nextArgs, existing.args)) {
         body.args = nextArgs;
       }

@@ -1321,6 +1321,7 @@ export const zhTW: Record<string, string> = {
   "argument {{n}}": "參數 {{n}}",
   "remove argument": "移除參數",
   "No arguments yet. Each row is passed verbatim without trimming or splitting.": "目前無參數。每列原樣傳遞，不做去空白或拆分。",
+  "each argument row must not be empty": "每個參數列皆不可為空",
   "hide values": "隱藏值",
   "show values": "顯示值",
   "no saved environment variables": "目前無已儲存的環境變數",

@@ -596,12 +596,36 @@ test("replace mode with empty inputs and cloud-hidden args cleared back do not w
   );
 });
 
-test("stdio per-row arguments preserve leading/trailing spaces and empty strings verbatim on create and edit", async () => {
+test("stdio per-row arguments preserve leading/trailing spaces verbatim and block empty argument rows on create and cloud replace", async () => {
   const sent: Sent[] = [];
-  await mount(sent, { servers: [] });
-  await until("empty MCP panel", () => Boolean($("[data-mcp-empty]")));
+  await mount(sent, { servers: [STDIO_CLOUD_SERVER] });
+  await until("MCP row", () => Boolean($('[data-mcp-server="local-repo"]')));
 
-  // Create stdio server with leading/trailing spaces, an empty string arg, and a comma arg
+  // Cloud-hidden edit: replace arguments + add empty row -> submit disabled, never sends {"args":[""]}
+  await click($('[data-mcp-edit="local-repo"]'));
+  await until("cloud edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
+  await click($("[data-mcp-replace-args]"));
+  await click($("[data-mcp-add-arg]"));
+  assert.equal(
+    $<HTMLButtonElement>("[data-mcp-submit]")!.disabled,
+    true,
+    "empty argument row in cloud replace mode must block submission",
+  );
+  assert.match($("[data-mcp-args-field]")!.textContent!, /each argument row must not be empty/);
+  await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Repo Safe");
+  assert.equal(
+    $<HTMLButtonElement>("[data-mcp-submit]")!.disabled,
+    true,
+    "empty argument row must keep save blocked even when another field changed",
+  );
+  await click($('[data-mcp-remove-arg="0"]'));
+  assert.equal($<HTMLButtonElement>("[data-mcp-submit]")!.disabled, false);
+  await click($("[data-mcp-submit]"));
+  await until("cloud edit modal closed", () => !$('[data-mcp-modal="edit"]'));
+  const cloudPut = sent.find((s) => s.method === "PUT" && s.path === "/api/mcp-servers/local-repo");
+  assert.deepEqual(cloudPut?.body, { name: "Repo Safe" });
+
+  // Create stdio server: empty arg row blocks submit; non-empty rows preserve leading/trailing spaces & commas verbatim
   await click($("[data-mcp-add]"));
   await until("add modal", () => Boolean($('[data-mcp-modal="add"]')));
   await click($('[data-mcp-transport-tab="stdio"]'));
@@ -611,10 +635,14 @@ test("stdio per-row arguments preserve leading/trailing spaces and empty strings
   await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Verbatim Args");
   await setInputValue($<HTMLInputElement>("[data-mcp-command-input]"), "my-mcp");
   await click($("[data-mcp-add-arg]"));
+  assert.equal(
+    $<HTMLButtonElement>("[data-mcp-submit]")!.disabled,
+    true,
+    "new stdio server with an empty argument row must block submission",
+  );
   await setInputValue($<HTMLInputElement>('[data-mcp-arg-row="0"] input'), " foo ");
-  await click($("[data-mcp-add-arg]")); // leave row 1 as empty string ""
   await click($("[data-mcp-add-arg]"));
-  await setInputValue($<HTMLInputElement>('[data-mcp-arg-row="2"] input'), "--include=a,b");
+  await setInputValue($<HTMLInputElement>('[data-mcp-arg-row="1"] input'), "--include=a,b");
 
   await click($("[data-mcp-submit]"));
   await until("verbatim server created", () => Boolean($('[data-mcp-server="verbatim-args"]')));
@@ -626,15 +654,14 @@ test("stdio per-row arguments preserve leading/trailing spaces and empty strings
     name: "Verbatim Args",
     agents: [],
     command: "my-mcp",
-    args: [" foo ", "", "--include=a,b"],
+    args: [" foo ", "--include=a,b"],
   });
 
   // Reopen edit -> exact rows shown verbatim, submit disabled when untouched, rename omits args
   await click($('[data-mcp-edit="verbatim-args"]'));
   await until("edit modal reopened", () => Boolean($('[data-mcp-modal="edit"]')));
   assert.equal($<HTMLInputElement>('[data-mcp-arg-row="0"] input')!.value, " foo ");
-  assert.equal($<HTMLInputElement>('[data-mcp-arg-row="1"] input')!.value, "");
-  assert.equal($<HTMLInputElement>('[data-mcp-arg-row="2"] input')!.value, "--include=a,b");
+  assert.equal($<HTMLInputElement>('[data-mcp-arg-row="1"] input')!.value, "--include=a,b");
   assert.equal($<HTMLButtonElement>("[data-mcp-submit]")!.disabled, true);
 
   await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Verbatim Renamed");

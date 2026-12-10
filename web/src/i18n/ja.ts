@@ -1322,6 +1322,7 @@ export const ja: Record<string, string> = {
   "argument {{n}}": "引数 {{n}}",
   "remove argument": "引数を削除",
   "No arguments yet. Each row is passed verbatim without trimming or splitting.": "引数はまだありません。各行はトリムや分割を行わずそのまま渡されます。",
+  "each argument row must not be empty": "各引数行は空にできません",
   "hide values": "値を隠す",
   "show values": "値を表示",
   "no saved environment variables": "保存済みの環境変数なし",
