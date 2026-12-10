@@ -112,4 +112,20 @@ export const linkJa: Record<string, string> = {
   "This device's identity key was replaced elsewhere (for example, it was restored from a backup made before a renewal, or another copy of its old key renewed it). To keep using it here, add it again under a new identity.": "このデバイスの ID 鍵は別の場所で置き換えられました（たとえば更新前のバックアップから復元された、または古い鍵の別のコピーが更新した）。ここで使い続けるには、新しい ID で追加し直してください。",
   "Its key here is put aside for good, a new one is made, and you sign it in with a new registration code. Remove its old entry on droppen.app too.": "ここの鍵は保管されて二度と使われず、新しい鍵が作られます。新しい登録コードでサインインしてください。droppen.app 上の古い項目も削除してください。",
   "the hub refused this device's sign-in · syncing the account before trying again": "Hub がこのデバイスのサインインを拒否しました · アカウントを同期してから再試行します",
+  // Clock skew calibration notices (`link-settings.tsx`, `opener.ts`, `link-return.tsx`, and shared span units).
+  "{{n}} hours": "{{n}}時間",
+  "{{n}} days": "{{n}}日",
+  "clock is out of sync · trying again": "システム時刻にずれ · 再試行中",
+  "This device's clock appears to be about {{span}} ahead of Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.":
+    "このデバイスのシステム時刻が Droppen サーバーより約{{span}}進んでいるため、サインインが拒否されました。システム設定で自動日時設定（NTP）を有効にすると、同期後に自動で再接続します。",
+  "This device's clock appears to be about {{span}} behind Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.":
+    "このデバイスのシステム時刻が Droppen サーバーより約{{span}}遅れているため、サインインが拒否されました。システム設定で自動日時設定（NTP）を有効にすると、同期後に自動で再接続します。",
+  "This device's clock is too far off from Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.":
+    "このデバイスのシステム時刻が Droppen サーバーと大きくずれているため、サインインが拒否されました。システム設定で自動日時設定（NTP）を有効にすると、同期後に自動で再接続します。",
+  "Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} ahead (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.":
+    "Droppen Hub には接続していますが、このデバイスの時刻が約{{span}}進んでいるため（中継の許容範囲は ±1 分）、リモート中継へのサインインが拒否されました。リモート接続を利用できるよう、システム設定で自動日時設定（NTP）を有効にしてください。",
+  "Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} behind (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.":
+    "Droppen Hub には接続していますが、このデバイスの時刻が約{{span}}遅れているため（中継の許容範囲は ±1 分）、リモート中継へのサインインが拒否されました。リモート接続を利用できるよう、システム設定で自動日時設定（NTP）を有効にしてください。",
+  "This device's clock is too far off from server time. Turn on automatic date and time (NTP) in system settings, then start again for a new pairing code.":
+    "このデバイスのシステム時刻がサーバー時刻と大きくずれています。システム設定で自動日時設定（NTP）を有効にしてから、最初からやり直して新しいペアリングコードを生成してください。",
 };

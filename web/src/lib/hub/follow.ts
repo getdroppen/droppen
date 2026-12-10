@@ -25,6 +25,7 @@
 import { Serial } from "@/lib/e2e";
 import { AccountError, type CloudAccount } from "./account";
 import { HubApiError } from "./api";
+import { isClockSkewError } from "./clock-skew";
 import type { HubLink } from "./link";
 
 /** How often an open page re-attests the head even when nothing changed. */
@@ -157,7 +158,9 @@ export class ChainFollower {
       try {
         await this.opts.account.sync();
       } catch (error) {
-        refused = this.opts.account.refusal !== null || (error instanceof HubApiError && (error.status === 401 || error.status === 403));
+        refused =
+          this.opts.account.refusal !== null ||
+          (error instanceof HubApiError && !isClockSkewError(error) && (error.status === 401 || error.status === 403));
         if (!refused) throw error;
       }
     }

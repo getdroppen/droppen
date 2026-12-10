@@ -112,6 +112,8 @@ export function errorText(error: unknown): string {
       return t("this account was deleted");
     case "recentlyDeleted":
       return recentlyDeletedText(error);
+    case "clockSkew":
+      return t("this device's clock is too far off from server time: sync system time and try again");
     case null:
       break;
   }

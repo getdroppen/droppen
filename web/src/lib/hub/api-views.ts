@@ -51,12 +51,23 @@ export class HubApiError extends Error {
   readonly readyMs?: number;
   /** When a deleted account's address may sign up again, by the hub's clock (409 `recently_deleted`). */
   readonly untilMs?: number;
+  /** The hub's Unix epoch clock in ms when sign-in was refused for `clock_skew`. */
+  readonly serverTimeMs?: number;
 
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
-    extra: { retryAfterMs?: number; limit?: LimitDetail; waitingHosts?: string[]; grant?: string; reason?: string; readyMs?: number; untilMs?: number } = {},
+    extra: {
+      retryAfterMs?: number;
+      limit?: LimitDetail;
+      waitingHosts?: string[];
+      grant?: string;
+      reason?: string;
+      readyMs?: number;
+      untilMs?: number;
+      serverTimeMs?: number;
+    } = {},
   ) {
     super(message);
     this.name = "HubApiError";
@@ -67,6 +78,7 @@ export class HubApiError extends Error {
     if (extra.reason !== undefined) this.reason = extra.reason;
     if (extra.readyMs !== undefined) this.readyMs = extra.readyMs;
     if (extra.untilMs !== undefined) this.untilMs = extra.untilMs;
+    if (extra.serverTimeMs !== undefined) this.serverTimeMs = extra.serverTimeMs;
   }
 }
 
@@ -584,8 +596,10 @@ export function hubErrorKind(
   | "accountSuspended"
   | "accountDeleted"
   | "recentlyDeleted"
+  | "clockSkew"
   | null {
   if (!(error instanceof HubApiError)) return null;
+  if (error.status === 401 && error.code === "clock_skew") return "clockSkew";
   // Deleting the account (`DELETE /v1/account`), an account gone from the hub
   // (`410 account_deleted`: what a device session renewal answers for it — this
   // browser's keys for it open nothing any more), and one the hub's operator

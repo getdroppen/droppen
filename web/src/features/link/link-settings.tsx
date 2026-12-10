@@ -15,7 +15,7 @@ import {
   SettingsTableRow,
 } from "@/features/settings/layout";
 import { cn } from "@/lib/cn";
-import { formatTime } from "@/lib/format";
+import { formatClockSkewSpan, formatTime } from "@/lib/format";
 import { hubWebOrigin } from "./handoff";
 import { cloudKey, cloudStatusQuery, failure, useLinkFlow } from "./link-flow";
 import { linkErrorText, type OpenerState } from "./opener";
@@ -493,17 +493,41 @@ function InProgress({
 function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus; onAggregator: (enabled: boolean) => void; aggregatorBusy: boolean }) {
   const { t } = useTranslation();
   const link = status.link;
+  const hubClockSkew = link?.refusalCode === "clock_skew";
+  const hubSkewMs = typeof link?.clockSkewMs === "number" && Number.isFinite(link.clockSkewMs) ? link.clockSkewMs : null;
+  const relaySkewMs =
+    link?.connected === true && typeof link?.relayClockSkewMs === "number" && Number.isFinite(link.relayClockSkewMs)
+      ? link.relayClockSkewMs
+      : null;
   const connection = useMemo(() => {
     if (status.state === "enrolling") return t("waiting for another device to add this one");
     // Still in the account, but a device stopped it running AI there: no
     // streams, no channels, until one makes it run AI again.
     if (status.state === "not_hosting") return t("in the account · not running AI in it");
+    if (hubClockSkew) return t("clock is out of sync · trying again");
     if (link?.refused) return t("the hub refuses this device · trying again · {{why}}", { why: link.refused });
     if (!link?.running) return t("not running");
     if (link.connected) return link.sinceMs ? t("connected · since {{when}}", { when: formatTime(new Date(link.sinceMs).toISOString()) }) : t("connected");
     const since = link.sinceMs ? formatTime(new Date(link.sinceMs).toISOString()) : "—";
     return link.error ? t("disconnected · since {{when}} · {{why}}", { when: since, why: link.error }) : t("disconnected · since {{when}}", { when: since });
-  }, [link, status.state, t]);
+  }, [hubClockSkew, link, status.state, t]);
+  const hubSkewNotice = useMemo(() => {
+    if (!hubClockSkew) return null;
+    if (hubSkewMs === null) {
+      return t("This device's clock is too far off from Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.");
+    }
+    const { direction, span } = formatClockSkewSpan(hubSkewMs, t);
+    return direction === "ahead"
+      ? t("This device's clock appears to be about {{span}} ahead of Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.", { span })
+      : t("This device's clock appears to be about {{span}} behind Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.", { span });
+  }, [hubClockSkew, hubSkewMs, t]);
+  const relaySkewNotice = useMemo(() => {
+    if (relaySkewMs === null) return null;
+    const { direction, span } = formatClockSkewSpan(relaySkewMs, t);
+    return direction === "ahead"
+      ? t("Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} ahead (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.", { span })
+      : t("Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} behind (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.", { span });
+  }, [relaySkewMs, t]);
   return (
     <>
       <SettingsTable data-testid="droppen-linked">
@@ -528,6 +552,16 @@ function Linked({ status, onAggregator, aggregatorBusy }: { status: CloudStatus;
           </SettingsTableRow>
           {status.owner && <SettingsTableRow label={t("signed in by")}>{status.owner}</SettingsTableRow>}
       </SettingsTable>
+      {hubSkewNotice && (
+        <SettingsNote as="div" tone="warn" mono={false} className="break-words">
+          <p data-testid="droppen-hub-clock-skew">{hubSkewNotice}</p>
+        </SettingsNote>
+      )}
+      {relaySkewNotice && (
+        <SettingsNote as="div" tone="warn" mono={false} className="break-words">
+          <p data-testid="droppen-relay-clock-skew">{relaySkewNotice}</p>
+        </SettingsNote>
+      )}
       {link?.alarms.map((alarm) => (
         <SettingsNote as="p" key={alarm} tone="danger" className="break-words">
           {alarm}

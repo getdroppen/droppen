@@ -10,6 +10,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { type AgentKeyState, agentKeyState, onAgentKeyState } from "@/lib/hub/deliver";
 import type { CloudAccount } from "@/lib/hub/account";
+import { accountClockSkew, type ClockSkewInfo, onAccountClockSkew } from "@/lib/hub/clock-skew";
 import type { HubLink, LinkState, PresenceState } from "@/lib/hub/link";
 import type { ConnectStep, MachineChannel, MachineStatus } from "@/lib/hub/machine";
 import type { MachineMirror } from "@/lib/hub/mirror";
@@ -102,6 +103,22 @@ export function useLinkState(link: HubLink | null | undefined): LinkState {
   );
   const getSnapshot = useCallback((): LinkState => link?.state ?? "closed", [link]);
   return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** Latest `clock_skew` refusal on the hub link (`null` when signed in or not refused for clock skew). */
+export function useHubClockSkew(link: HubLink | null | undefined): ClockSkewInfo | null {
+  const subscribe = useCallback(
+    (notify: () => void) => (link ? link.onClockSkew(notify) : noopUnsubscribe),
+    [link],
+  );
+  const getSnapshot = useCallback(() => link?.clockSkew ?? null, [link]);
+  return useSyncExternalStore(subscribe, getSnapshot, returnNull);
+}
+
+/** Latest HTTP `clock_skew` refusal observed on `account`'s session renewals (`null` when clear). */
+export function useAccountClockSkew(account: string | null | undefined): ClockSkewInfo | null {
+  const getSnapshot = useCallback(() => (account ? accountClockSkew(account) : null), [account]);
+  return useSyncExternalStore(onAccountClockSkew, getSnapshot, returnNull);
 }
 
 export function useChannelStatus(channel: MachineChannel | null | undefined): MachineStatus {

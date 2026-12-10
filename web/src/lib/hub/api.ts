@@ -22,6 +22,7 @@ import type { components } from "@/api/hub-schema";
 import { type Bytes, fromHex, hex, MAX_PAGE_LEN, RecordError, sha256, utf8 } from "@/lib/e2e";
 import { connLog, errorFields, routeTemplate } from "@/lib/connection-log";
 import { safeLocalStorage } from "@/lib/storage";
+import { isClockSkewError } from "./clock-skew";
 import { hubHttpOrigin } from "./config";
 import type { PageFetch } from "./streams";
 import type { AuthenticationResponseJSON, CreationOptionsJSON, PasskeyChallenge, RegistrationResponseJSON, RequestOptionsJSON } from "./passkey";
@@ -144,7 +145,6 @@ export type {
   Verification,
   WaitlistPlan,
 } from "./api-views";
-
 
 /** The kept hub session's `localStorage` key (`lib/move` must leave it behind). */
 export const SESSION_KEY = "rh.hub.session";
@@ -335,6 +335,7 @@ export class HubApi {
     try {
       fresh = await this.renew(opts.token);
     } catch (error) {
+      if (isClockSkewError(error)) throw error;
       // the 401 stands
       console.warn("hub session renew failed", error);
     }
@@ -366,6 +367,7 @@ export class HubApi {
       ready_ms?: unknown;
       waiting?: unknown;
       until_ms?: unknown;
+      server_time_ms?: unknown;
     };
     let retryAfterMs: number | undefined;
     if (typeof d.retry_after_ms === "number" && Number.isFinite(d.retry_after_ms) && d.retry_after_ms >= 0) retryAfterMs = d.retry_after_ms;
@@ -381,14 +383,9 @@ export class HubApi {
     const reason = (d.error === "rotation_not_ready" || d.error === "rotation_in_progress") && typeof d.reason === "string" ? d.reason : undefined;
     const readyMs = d.error === "rotation_not_ready" ? (num(d.ready_ms) ?? undefined) : undefined;
     const untilMs = d.error === "recently_deleted" ? (num(d.until_ms) ?? undefined) : undefined;
+    const serverTimeMs = d.error === "clock_skew" ? (num(d.server_time_ms) ?? undefined) : undefined;
     throw new HubApiError(res.status, d.error ?? "error", d.message || res.statusText || `${d.error ?? "error"} (${res.status})`, {
-      retryAfterMs,
-      limit,
-      waitingHosts,
-      grant,
-      reason,
-      readyMs,
-      untilMs,
+      retryAfterMs, limit, waitingHosts, grant, reason, readyMs, untilMs, serverTimeMs,
     });
   }
 
@@ -418,6 +415,7 @@ export class HubApi {
     try {
       fresh = await this.renew(opts.token);
     } catch (error) {
+      if (isClockSkewError(error)) throw error;
       // the 401 stands
       console.warn("hub session renew failed", error);
     }

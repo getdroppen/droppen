@@ -136,6 +136,7 @@ async function auditLive(view) {
 const CLOUD_BAR_WORDS = {
   hub: "reaching the hub…",
   "hub-retry": "no hub",
+  "clock-skew-retry": "clock off",
   presence: "finding the device…",
   relay: "Tokyo relay…",
   "relay-long": "San Francisco relay…",

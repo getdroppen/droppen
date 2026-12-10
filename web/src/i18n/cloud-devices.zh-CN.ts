@@ -775,4 +775,13 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "set up recovery words now": "现在就设置恢复词",
   "security & keys": "安全与密钥",
   "identity key renewal and rotation": "身份密钥更换与轮换",
+  // Clock skew calibration screen and cloud-bar label (`clock-skew-screen.tsx`, `cloud-bar.tsx`, `ui.tsx`).
+  "clock off": "时间偏差",
+  "check this device's clock": "请检查这台设备的时间",
+  "This device's clock appears to be about {{span}} ahead of Droppen's servers.": "这台设备的系统时间大约比 Droppen 服务器快 {{span}}。",
+  "This device's clock appears to be about {{span}} behind Droppen's servers.": "这台设备的系统时间大约比 Droppen 服务器慢 {{span}}。",
+  "This device's clock is too far off from Droppen's servers to verify its sign-in.": "这台设备的系统时间与 Droppen 服务器相差过大，无法验证登录。",
+  "Turn on automatic date and time (NTP) in your device's system settings, then try again. Your device keys and session stay saved in this browser.":
+    "请在设备的系统设置中开启自动日期与时间（NTP），然后重试。这台设备的密钥和登录会话仍安全保留在当前浏览器中。",
+  "this device's clock is too far off from server time: sync system time and try again": "这台设备的系统时间与服务器相差过大：请校准系统时间后重试",
 };

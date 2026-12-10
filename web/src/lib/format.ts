@@ -266,3 +266,41 @@ export function basename(path: string | null): string {
   const parts = path.split("/").filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
+
+/** Direction and rounded display unit of a signed clock offset (`localMs - serverMs`). */
+export interface ClockSkewParts {
+  direction: "ahead" | "behind";
+  unit: "seconds" | "minutes" | "hours" | "days";
+  count: number;
+}
+
+/** Break a signed clock offset (`localMs - serverMs`) into direction and rounded unit. */
+export function clockSkewParts(offsetMs: number): ClockSkewParts {
+  const direction = offsetMs >= 0 ? "ahead" : "behind";
+  const abs = Math.abs(offsetMs);
+  if (abs < 90_000) return { direction, unit: "seconds", count: Math.max(1, Math.round(abs / 1000)) };
+  const mins = abs / 60_000;
+  if (mins < 90) return { direction, unit: "minutes", count: Math.max(1, Math.round(mins)) };
+  const hours = abs / 3_600_000;
+  if (hours < 36) return { direction, unit: "hours", count: Math.max(1, Math.round(hours)) };
+  return { direction, unit: "days", count: Math.max(1, Math.round(abs / 86_400_000)) };
+}
+
+/** Format a clock offset's direction and rounded span in the active language. */
+export function formatClockSkewSpan(
+  offsetMs: number,
+  t: (key: string, vars?: Record<string, unknown>) => string,
+): { direction: "ahead" | "behind"; span: string } {
+  const { direction, unit, count } = clockSkewParts(offsetMs);
+  const raw =
+    unit === "seconds"
+      ? t("{{n}} seconds", { n: count })
+      : unit === "minutes"
+        ? t("{{n}} minutes", { n: count })
+        : unit === "hours"
+          ? t("{{n}} hours", { n: count })
+          : t("{{n}} days", { n: count });
+  // `ja.ts` translates "{{n}} minutes" with a space ("{{n}} 分"); tighten it when spliced into Japanese prose.
+  const span = raw.replace(/^(\d+)\s+分$/, "$1分");
+  return { direction, span };
+}

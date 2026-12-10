@@ -775,4 +775,13 @@ export const cloudDevicesJa: Record<string, string> = {
   "set up recovery words now": "今すぐリカバリーワードを設定",
   "security & keys": "セキュリティと鍵",
   "identity key renewal and rotation": "ID 鍵の更新とローテーション",
+  // Clock skew calibration screen and cloud-bar label (`clock-skew-screen.tsx`, `cloud-bar.tsx`, `ui.tsx`).
+  "clock off": "時刻ずれ",
+  "check this device's clock": "このデバイスの時刻を確認してください",
+  "This device's clock appears to be about {{span}} ahead of Droppen's servers.": "このデバイスのシステム時刻は Droppen サーバーより約{{span}}進んでいます。",
+  "This device's clock appears to be about {{span}} behind Droppen's servers.": "このデバイスのシステム時刻は Droppen サーバーより約{{span}}遅れています。",
+  "This device's clock is too far off from Droppen's servers to verify its sign-in.": "このデバイスのシステム時刻が Droppen サーバーと大きくずれているため、サインインを検証できません。",
+  "Turn on automatic date and time (NTP) in your device's system settings, then try again. Your device keys and session stay saved in this browser.":
+    "デバイスのシステム設定で自動日時設定（NTP）を有効にしてから、もう一度お試しください。デバイスの鍵とセッションはこのブラウザーに保持されたままです。",
+  "this device's clock is too far off from server time: sync system time and try again": "このデバイスのシステム時刻がサーバーと大きくずれています：時刻を同期してから再試行してください",
 };

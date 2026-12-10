@@ -19,19 +19,8 @@ import type { MachineInfo } from "@/lib/machines/runtime";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { CloudMode } from "@/lib/transport/switching";
 import {
-  type CatchUpSource,
-  type CopyView,
-  useAgentKeyState,
-  useCatchingUp,
-  useCatchUp,
-  useChannelStatus,
-  useChannelStep,
-  useCopyView,
-  useHubOnly,
-  useLinkState,
-  useMachinePresence,
-  useRelayPool,
-  useRetryAt,
+  type CatchUpSource, type CopyView, useAgentKeyState, useCatchingUp, useCatchUp, useChannelStatus, useChannelStep,
+  useCopyView, useHubClockSkew, useHubOnly, useLinkState, useMachinePresence, useRelayPool, useRetryAt,
 } from "./context";
 import { useCloudMode } from "@/features/machines/copy-mode";
 import { DeviceDot } from "@/features/machines/device-picker";
@@ -100,10 +89,12 @@ export function barState(input: {
   refusal?: ChannelRefusal["kind"] | null;
   /** When the hub link tries again, while it waits out a backoff (`HubLink.retryAt`). */
   linkRetryAt?: number | null;
+  /** Whether the hub link is currently backed off due to `clock_skew`. */
+  clockSkew?: boolean;
   /** When the channel is tried again, while that waits out a backoff (`ModeController.retryAt`). */
   channelRetryAt?: number | null;
 }): { label: BarLabel; retryAt: number | null; notice: boolean; cover: boolean } {
-  const { link, presence, channel, mode, copy, refusal = null, linkRetryAt = null, channelRetryAt = null } = input;
+  const { link, presence, channel, mode, copy, refusal = null, linkRetryAt = null, clockSkew = false, channelRetryAt = null } = input;
   const online = presence === "online";
   // A live channel needs no words, whatever the hub's connection is doing: it
   // goes through a relay (relay-and-plans §2.9).
@@ -115,20 +106,21 @@ export function barState(input: {
   // Between tries, say when the next one is; a try under way (a pipe may
   // start one before the backoff is out) is said by its step instead.
   const waiting = channel !== "connecting" && channelRetryAt !== null;
-  const label: BarLabel = live ? "e2e" : link !== "open" ? (linkRetryAt !== null ? "hubRetry" : "hub") : !online ? "offline" : refused ? why : waiting ? "deviceRetry" : "connecting";
+  const hubDownLabel: BarLabel = clockSkew && link === "closed" ? "clockSkew" : linkRetryAt !== null ? "hubRetry" : "hub";
+  const label: BarLabel = live ? "e2e" : link !== "open" ? hubDownLabel : !online ? "offline" : refused ? why : waiting ? "deviceRetry" : "connecting";
   // The machine is out of reach (the hub says so, or the channel keeps
   // failing) — rather than merely still being connected to, or reached and
   // refusing this browser (which `RefusalNotice` explains instead).
   const unreachable = (link === "open" && presence !== null && !online) || channel === "offline" || (channel === "error" && !refused) || (link !== "open" && mode === "offline");
   return {
     label,
-    retryAt: label === "hubRetry" ? linkRetryAt : label === "deviceRetry" ? channelRetryAt : null,
+    retryAt: label === "hubRetry" || label === "clockSkew" ? linkRetryAt : label === "deviceRetry" ? channelRetryAt : null,
     notice: mode === "offline" && copy.hasCopy && unreachable,
     cover: mode === "offline" && copy.loaded && !copy.hasCopy && link === "open" && presence !== null && !online,
   };
 }
 
-export type BarLabel = "hub" | "hubRetry" | "offline" | "e2e" | "connecting" | "deviceRetry" | "refused" | "unconfirmed" | "unsaved";
+export type BarLabel = "hub" | "hubRetry" | "clockSkew" | "offline" | "e2e" | "connecting" | "deviceRetry" | "refused" | "unconfirmed" | "unsaved";
 
 function Bar({ shell, machine }: { shell: HubShell; machine: HubMachine }) {
   const { t } = useTranslation();
@@ -141,10 +133,11 @@ function Bar({ shell, machine }: { shell: HubShell; machine: HubMachine }) {
   const me = useMe(shell.account, shell.link);
   const machines = useShellMachines();
   const linkRetryAt = useRetryAt(shell.link);
+  const clockSkew = useHubClockSkew(shell.link);
   const channelRetryAt = useRetryAt(machine.controller);
   const step = useChannelStep(machine.channel);
   const refusal = machine.channel.refusal;
-  const state = barState({ link, presence, channel, mode, copy, refusal: refusal?.kind ?? null, linkRetryAt, channelRetryAt });
+  const state = barState({ link, presence, channel, mode, copy, refusal: refusal?.kind ?? null, linkRetryAt, clockSkew: clockSkew !== null, channelRetryAt });
   useBarLog(machine.key, state, channel === "connecting" ? step : null);
   const catchUp = useCatchUpShown(machine.source, { mode, link });
   // A full cloud storage: the hub took no more of this machine's copy after its last write (§3.8).
@@ -253,6 +246,7 @@ export function ConnectionLabel({
   const text = {
     hub: t("reaching the hub…"),
     hubRetry: t("no hub"),
+    clockSkew: t("clock off"),
     offline: t("device offline"),
     e2e: null,
     connecting: connectingText(t, step),
@@ -262,13 +256,13 @@ export function ConnectionLabel({
     unsaved: t("access not saved"),
   }[label];
   if (text === null) return null;
-  const refusal = label === "refused" || label === "unconfirmed" || label === "unsaved";
-  const retry = label === "hubRetry" ? () => link?.wake() : () => controller?.poke();
+  const warn = label === "refused" || label === "unconfirmed" || label === "unsaved" || label === "clockSkew";
+  const retry = label === "hubRetry" || label === "clockSkew" ? () => link?.wake() : () => controller?.poke();
   return (
     <span
       data-connection={label}
-      data-signal={label === "offline" ? "offline" : refusal ? "warn" : undefined}
-      className={cn("flex min-w-0 items-center gap-1", label === "offline" ? "text-danger" : refusal ? "text-warn-fg" : "text-faint")}
+      data-signal={label === "offline" ? "offline" : warn ? "warn" : undefined}
+      className={cn("flex min-w-0 items-center gap-1", label === "offline" ? "text-danger" : warn ? "text-warn-fg" : "text-faint")}
     >
       <span className="truncate">{text}</span>
       {retryAt !== null && (

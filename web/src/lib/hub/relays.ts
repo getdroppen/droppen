@@ -256,8 +256,8 @@ export class RelayPool {
   }
 
   start(): void {
-    void this.refresh().then(() => this.measure());
-    this.timers.push(setInterval(() => void this.refresh().then(() => this.measure()), MEASURE_EVERY_MS));
+    void this.refresh().then(() => this.measure(), () => undefined);
+    this.timers.push(setInterval(() => void this.refresh().then(() => this.measure(), () => undefined), MEASURE_EVERY_MS));
     this.timers.push(setInterval(() => void this.renewOpen(), RENEW_EVERY_MS));
     this.timers.push(setInterval(() => this.sweepIdle(), 30_000));
     this.timers.push(setInterval(() => void this.checkManualReachable(), MANUAL_CHECK_EVERY_MS));

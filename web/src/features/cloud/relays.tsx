@@ -53,7 +53,7 @@ export function RelaySection({ pool, machine, channel, bare = false }: { pool: R
   const separator = /^(zh|ja)/.test(i18n.language ?? "") ? "、" : ", ";
   useEffect(() => {
     // Opening the picker times the relays again.
-    void pool.refresh().then(() => pool.measure());
+    void pool.refresh().then(() => pool.measure(), () => undefined);
   }, [pool]);
   const dir = pool.directory;
   if (!dir || dir.relays.length === 0) return null;

@@ -27,6 +27,7 @@ import { CapsLabel } from "@/components/ui/caps-label";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { blockedByHold } from "./add-device";
 import { ReportLines } from "./rotation-report";
+import { ClockSkewBanner } from "./clock-skew-screen";
 import { useAccountVersion } from "./context";
 import { PendingPasskeyBanner } from "./passkey-join";
 import { VerifyEmailBanner } from "./email-verify";
@@ -52,6 +53,7 @@ export function AccountAlerts({
 }) {
   return (
     <>
+      <ClockSkewBanner account={account} link={link} where={where} />
       <PendingPasskeyBanner account={account} link={link} onRemovePasskey={onRemovePasskey} />
       <PendingRecoveryBanner account={account} link={link} />
       {where !== "account" && <ChainAlerts account={account} link={link} />}
