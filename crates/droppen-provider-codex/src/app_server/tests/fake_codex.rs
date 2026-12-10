@@ -2241,23 +2241,14 @@ async fn codex_oversized_rpc_fails_fast_and_oversized_notification_is_skipped() 
     let _ = providers.interrupt(Source::Codex, RUNTIME_RPC_THREAD);
 }
 
-/// A `thread/resume` response larger than both the 32 MiB line cap and the
-/// 100 MiB `session-shim` ring buffer still fails fast under the real shim
-/// process with a user-facing 32 MiB error once the client has scanned past
-/// the 32 MiB head before the ring overflows and splices a mid-line
-/// `shim_gap`.
-///
-/// The fixture pauses briefly after writing 34 MiB so the shim reader enters
-/// its oversized-discard loop before byte 100 MiB overflows the ring. An
-/// unpaced >100 MiB burst against a starved reader can still lose the head
-/// before 32 MiB and fall back to the RPC timeout — a known limitation until
-/// the client recognizes mid-line `shim_gap` markers.
+/// An unpaced `thread/resume` response larger than both the 32 MiB line cap and
+/// the 100 MiB `session-shim` ring buffer still fails fast under the real shim
+/// process with a user-facing 32 MiB error — even when a slow reader encounters
+/// a mid-line `shim_gap` marker before reaching 32 MiB.
 #[tokio::test]
 async fn codex_oversized_resume_above_ring_cap_fails_fast() {
     const THREAD: &str = "0199c1a1-0000-4000-8000-00000000086e";
     const OVERSIZED_BYTES: usize = 110 * 1024 * 1024;
-    const HEAD_BYTES: usize = 34 * 1024 * 1024;
-    const PAUSE_MS: u64 = 500;
     // Pushing 110 MiB through the shim has taken over 6 s on a loaded CI
     // runner, so allow 15 s. That is still half the 30 s `RPC_TIMEOUT` a lost
     // head would wait out, so a fast failure can't be mistaken for a hang.
@@ -2265,8 +2256,6 @@ async fn codex_oversized_resume_above_ring_cap_fails_fast() {
     let (_home, _path, registry, providers, work) = unheld("codex-resume-above-ring");
     std::fs::write(work.join("resume-always-oversized-bytes.txt"), OVERSIZED_BYTES.to_string())
         .expect("always oversized 110 MiB");
-    std::fs::write(work.join("resume-oversized-pace.txt"), format!("{HEAD_BYTES} {PAUSE_MS}"))
-        .expect("pace oversized head");
     let work_str = work.to_string_lossy().into_owned();
     let runs = codex(&providers).clone();
 

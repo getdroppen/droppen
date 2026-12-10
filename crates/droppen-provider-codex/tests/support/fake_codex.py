@@ -113,32 +113,6 @@ def emit(value):
     print(json.dumps(value), flush=True)
 
 
-def emit_paced(value, head_bytes, pause_ms):
-    encoded = (json.dumps(value) + "\n").encode("utf-8")
-    view = memoryview(encoded)
-    sys.stdout.flush()
-    buf = sys.stdout.buffer
-
-    def write_all(chunk):
-        offset = 0
-        while offset < len(chunk):
-            written = buf.write(chunk[offset:])
-            if not written:
-                break
-            offset += written
-        buf.flush()
-
-    try:
-        if len(view) <= head_bytes:
-            write_all(view)
-            return
-        write_all(view[:head_bytes])
-        time.sleep(pause_ms / 1000.0)
-        write_all(view[head_bytes:])
-    except BrokenPipeError:
-        pass
-
-
 def complete(turn, status="completed"):
     global active
     with lock:
@@ -263,12 +237,7 @@ try:
                     continue
                 archive_thread(params["threadId"])
                 emit({"method": "thread/archived", "params": {"threadId": thread}})
-            pace_path = cwd / "resume-oversized-pace.txt"
-            if method == "thread/resume" and pace_path.exists():
-                head_bytes, pause_ms = (int(part) for part in pace_path.read_text().split())
-                emit_paced({"id": request["id"], "result": result}, head_bytes, pause_ms)
-            else:
-                emit({"id": request["id"], "result": result})
+            emit({"id": request["id"], "result": result})
 finally:
     if timer:
         timer.cancel()
