@@ -14,7 +14,7 @@
  *   highlight or scroll to the target with cold-start `useLayoutEffect`
  *   re-alignment cancelled on any user-initiated scroll.
  */
-import { PlusIcon, RobotIcon } from "@phosphor-icons/react";
+import { PlugsIcon, PlusIcon, RobotIcon } from "@phosphor-icons/react";
 import { useSearch } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -30,6 +30,9 @@ import { ACP_GLYPH } from "@/features/sessions/acp-agent-icons";
 import { AccountsSection } from "@/features/settings/accounts-section";
 import { ChatProviderSection } from "@/features/settings/chat-provider-section";
 import { LimitEventsPanel } from "@/features/settings/limit-events-panel";
+import { mcpSignal } from "@/features/settings/mcp/mcp-model";
+import { McpServersSection } from "@/features/settings/mcp/mcp-servers-section";
+import { useMcpServers } from "@/features/settings/mcp/use-mcp-servers";
 import { cn } from "@/lib/cn";
 import { useMachineSettings } from "@/lib/machines/queries";
 import { AcpTab } from "./acp-tab";
@@ -47,13 +50,18 @@ import {
 
 function ProviderIcon({ provider, className }: { provider: AgentsProvider; className?: string }) {
   if (provider === "chat") return <RobotIcon className={className} />;
+  if (provider === "mcp") return <PlugsIcon className={className} />;
   if (provider === "acp") return <GlyphIcon glyph={ACP_GLYPH} className={className} />;
   return <SourceIcon source={provider} className={className} />;
 }
 
 function useProviderTitle() {
   const { t } = useTranslation();
-  return (provider: AgentsProvider) => (provider === "chat" ? t("Instant chat") : TAB_NAME[provider]);
+  return (provider: AgentsProvider) => {
+    if (provider === "chat") return t("Instant chat");
+    if (provider === "mcp") return t("MCP servers");
+    return TAB_NAME[provider];
+  };
 }
 
 /** Explicit status signals: red "cannot run" and/or amber "need you" when present. */
@@ -226,7 +234,7 @@ export function AgentsSection() {
   const scrolledAgentRef = useRef<string | null>(null);
   const returnFocusAgentRef = useRef<string | null>(null);
   const pendingColdAlignRef = useRef<AgentsProvider | null>(null);
-  const alignedReadyRef = useRef({ accounts: false, settings: false, acp: false });
+  const alignedReadyRef = useRef({ accounts: false, settings: false, acp: false, mcp: false });
   const expectedScrollTopRef = useRef<number | null>(null);
   const userScrolledRef = useRef(false);
 
@@ -236,15 +244,23 @@ export function AgentsSection() {
   const { data: quota } = useQuota();
   const acpQuery = useAcpAgents();
   const { data: acp } = acpQuery;
+  const mcpQuery = useMcpServers();
+  const mcpServers = mcpQuery.data?.status === "ok" ? mcpQuery.data.servers : undefined;
 
   const acpSig = acpSignal(acp?.agents);
+  const mcpSig = mcpSignal(mcpServers);
   const localSupport = useLocalAccountSupport({ serverVersion: settingsQuery.data?.serverVersion });
   const legacyAccounts = localSupport.ready && !localSupport.supported;
-  const totalSignal = combineSignals(...CLI_PROVIDERS.map((p) => accountsSignal(accounts, quota, p, undefined, legacyAccounts)), acpSig);
+  const totalSignal = combineSignals(
+    ...CLI_PROVIDERS.map((p) => accountsSignal(accounts, quota, p, undefined, legacyAccounts)),
+    acpSig,
+    mcpSig,
+  );
 
   const accountsReady = Boolean(accounts);
   const settingsReady = Boolean(settingsQuery.data);
   const acpReady = Boolean(acp);
+  const mcpReady = Boolean(mcpQuery.data);
 
   const getScrollRoot = useCallback(
     () => containerRef.current?.closest("[data-sheet]")?.parentElement ?? null,
@@ -303,9 +319,10 @@ export function AgentsSection() {
     const aboveStillLoading =
       accountsQuery.isPending ||
       settingsQuery.isPending ||
-      (target === "chat" && acpQuery.isPending);
+      ((target === "mcp" || target === "chat") && acpQuery.isPending) ||
+      (target === "chat" && mcpQuery.isPending);
     pendingColdAlignRef.current = aboveStillLoading ? target : null;
-    alignedReadyRef.current = { accounts: accountsReady, settings: settingsReady, acp: acpReady };
+    alignedReadyRef.current = { accounts: accountsReady, settings: settingsReady, acp: acpReady, mcp: mcpReady };
     if (aboveStillLoading) recordAlignedScrollTop();
     else expectedScrollTopRef.current = null;
   }, [
@@ -316,9 +333,11 @@ export function AgentsSection() {
     accountsQuery.isPending,
     settingsQuery.isPending,
     acpQuery.isPending,
+    mcpQuery.isPending,
     accountsReady,
     settingsReady,
     acpReady,
+    mcpReady,
   ]);
 
   // Re-align a cold-started deep link before paint when async data above resolves.
@@ -329,9 +348,10 @@ export function AgentsSection() {
     const changed =
       (accountsReady && !prev.accounts) ||
       (settingsReady && !prev.settings) ||
-      (pending === "chat" && acpReady && !prev.acp);
+      ((pending === "mcp" || pending === "chat") && acpReady && !prev.acp) ||
+      (pending === "chat" && mcpReady && !prev.mcp);
     if (changed) {
-      alignedReadyRef.current = { accounts: accountsReady, settings: settingsReady, acp: acpReady };
+      alignedReadyRef.current = { accounts: accountsReady, settings: settingsReady, acp: acpReady, mcp: mcpReady };
       if (pending === "acp" && openAgent) {
         const card = findAcpCard(openAgent);
         if (card) card.scrollIntoView?.({ block: "center" });
@@ -349,7 +369,10 @@ export function AgentsSection() {
       recordAlignedScrollTop();
     }
     const aboveSettled =
-      !accountsQuery.isPending && !settingsQuery.isPending && (pending !== "chat" || !acpQuery.isPending);
+      !accountsQuery.isPending &&
+      !settingsQuery.isPending &&
+      ((pending !== "mcp" && pending !== "chat") || !acpQuery.isPending) &&
+      (pending !== "chat" || !mcpQuery.isPending);
     if (aboveSettled) {
       pendingColdAlignRef.current = null;
       expectedScrollTopRef.current = null;
@@ -358,9 +381,11 @@ export function AgentsSection() {
     accountsReady,
     settingsReady,
     acpReady,
+    mcpReady,
     accountsQuery.isPending,
     settingsQuery.isPending,
     acpQuery.isPending,
+    mcpQuery.isPending,
     openAgent,
     focusAndScrollTarget,
     recordAlignedScrollTop,
@@ -455,6 +480,14 @@ export function AgentsSection() {
         ? t("1 agent")
         : t("{{n}} agents", { n: acp.agents.length });
 
+  const mcpCountText = !mcpServers
+    ? null
+    : mcpServers.length === 0
+      ? t("no MCP servers yet")
+      : mcpServers.length === 1
+        ? t("1 server")
+        : t("{{n}} servers", { n: mcpServers.length });
+
   return (
     <Sheet>
       <div ref={containerRef}>
@@ -487,6 +520,9 @@ export function AgentsSection() {
         )}
         <ProviderSection provider="acp" countText={acpCountText} signal={acpSig}>
           <AcpTab openAgent={openAgent} onOpenAgent={onOpenAgent} embedded addRequest={acpAddRequest} />
+        </ProviderSection>
+        <ProviderSection provider="mcp" countText={mcpCountText} signal={mcpSig}>
+          <McpServersSection />
         </ProviderSection>
         <ProviderSection provider="chat" countText={t("API provider")} signal={NO_SIGNAL} className="border-b-0">
           <ChatProviderSection />

@@ -117,6 +117,9 @@ function device(sent: Sent[], state: DeviceState): Transport {
         if (state.waitAcp) await state.waitAcp;
         return Response.json({ agents: state.agents, presets: PRESETS });
       }
+      if (url.pathname === "/api/mcp-servers" && request.method === "GET") {
+        return Response.json({ servers: [] });
+      }
       const id = /^\/api\/acp\/agents\/([^/]+)/.exec(url.pathname)?.[1];
       if (id && url.pathname.endsWith("/check") && request.method === "GET") {
         if (state.fullRefused) return Response.json({ error: "limited_device", message: "this device cannot manage the account" }, { status: 403 });
@@ -274,8 +277,8 @@ test("unified page renders page header, default bar, sortable accounts list, sha
   assert.equal(document.querySelectorAll('[role="tablist"], [role="tab"]').length, 0, "no legacy tab strip");
   assert.deepEqual(
     [...document.querySelectorAll<HTMLElement>("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section")),
-    ["accounts", "acp", "chat"],
-    "unified accounts section sits above ACP and Instant chat",
+    ["accounts", "acp", "mcp", "chat"],
+    "unified accounts section sits above ACP, MCP, and Instant chat",
   );
   assert.equal($("[data-agents-header] [data-accounts-count]")?.textContent?.trim(), "2 accounts");
   assert.equal($('[data-agents-header] [data-signal="failed"]')?.textContent, "1 cannot run", "page header summarizes ACP failure signal");

@@ -349,6 +349,64 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
     state.quota = quota;
     state.acpAgents = { agents: acpMode === "empty" ? [] : acp.agents, presets: acp.presets };
     state.acpCheckDetails = acp.checkDetails;
+    const mcpMode = query.get("mcp");
+    if (mcpMode === "empty") {
+      state.mcpServers = { servers: [] };
+      state.mcpCheckDetails = new Map();
+    } else {
+      const checkedAt = clock.minutesAgo(3);
+      const readyCheck = {
+        checkedAt,
+        state: "ready" as const,
+        protocolVersion: "2025-03-26",
+        serverName: "example-docs-mcp",
+        serverVersion: "1.2.0",
+        toolCount: 4,
+        toolNames: ["search_docs", "read_page", "list_sections", "get_changelog"],
+      };
+      const authErrorCheck = {
+        checkedAt,
+        state: "auth_error" as const,
+        error: "HTTP 401 Unauthorized: bearer token expired or revoked",
+      };
+      state.mcpServers = {
+        servers: [
+          {
+            id: "example-docs",
+            name: "Example Docs",
+            enabled: true,
+            transport: "http",
+            url: "https://mcp.example.com/v1/mcp?tenant=[redacted]",
+            headerNames: ["Authorization", "X-Workspace-Id"],
+            envNames: [],
+            agents: [],
+            timeoutSecs: 45,
+            lastCheck: readyCheck,
+            createdAt: clock.isoOffset(-7 * 86_400_000),
+            updatedAt: clock.isoOffset(-3_600_000),
+          },
+          {
+            id: "local-repo-tools",
+            name: "Local Repo Tools",
+            enabled: true,
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@example/mcp-repo-tools", "--readonly"],
+            argsCount: 3,
+            headerNames: [],
+            envNames: ["REPO_API_TOKEN"],
+            agents: ["agy", "bub"],
+            lastCheck: authErrorCheck,
+            createdAt: clock.isoOffset(-5 * 86_400_000),
+            updatedAt: clock.isoOffset(-1_800_000),
+          },
+        ],
+      };
+      state.mcpCheckDetails = new Map([
+        ["example-docs", readyCheck],
+        ["local-repo-tools", authErrorCheck],
+      ]);
+    }
     state.chatProvider = { baseUrl: "https://openrouter.ai/api/v1", hasKey: true, model: "openai/gpt-5.4" };
     state.settings = {
       ...state.settings,
