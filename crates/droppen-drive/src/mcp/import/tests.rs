@@ -815,9 +815,10 @@ async fn import_reports_exact_static_reason_codes_when_source_is_unavailable_or_
     assert_eq!(res.status, McpImportItemStatus::Failed);
     assert_eq!(res.reason.as_deref(), Some("not_found"));
 
-    // 6. Capacity full (MAX_SERVERS rows) -> limit_reached without string matching.
+    // 6. Capacity full (MAX_SERVERS rows, including an unparseable future row) ->
+    //    `upsert` returns `StoreError::Invalid` which maps structurally to `limit_reached`.
     let store = McpServerStore::of(&paths);
-    for i in 0..MAX_SERVERS {
+    for i in 0..(MAX_SERVERS - 1) {
         store
             .upsert(
                 &format!("srv-{i:02}"),
@@ -829,6 +830,12 @@ async fn import_reports_exact_static_reason_codes_when_source_is_unavailable_or_
             )
             .expect("seed server");
     }
+    assert_eq!(invalid_upsert_reason(&paths, "extra-one"), "invalid_config");
+    droppen_instance::db::at(paths.instance_db())
+        .put_mcp_server_row("future-32", r#"{"transport":"future","url":"https://a.example.test"}"#)
+        .expect("seed 32nd unparseable row");
+    assert_eq!(invalid_upsert_reason(&paths, "extra-one"), "limit_reached");
+    assert_eq!(invalid_upsert_reason(&paths, "srv-00"), "invalid_config");
     write_json(
         &local_file,
         &json!({ "mcpServers": { "extra-one": { "type": "http", "url": "https://extra.example.test/mcp" } } }),

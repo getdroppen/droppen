@@ -438,13 +438,8 @@ impl<'a> McpImporter<'a> {
 
         let _changing = self.state.drive.mcp.stdio().changing(&item.target_id).await;
         let db = droppen_instance::db::at(self.state.drive.paths.instance_db());
-        let existing_rows = db.list_mcp_server_rows();
-        let exists = existing_rows.contains_key(&item.target_id);
-        if !item.req.overwrite && exists {
+        if !item.req.overwrite && db.get_mcp_server_row(&item.target_id).is_some() {
             return SingleImportOutcome::skipped(&item, "already_exists");
-        }
-        if !exists && existing_rows.len() >= MAX_SERVERS {
-            return SingleImportOutcome::failed(&item, "limit_reached");
         }
 
         let before = self.state.drive.mcp.store().get(&item.target_id);
@@ -474,7 +469,10 @@ impl<'a> McpImporter<'a> {
                 }
             }
             Err(StoreError::Conflict(_)) => SingleImportOutcome::failed(&item, "conflict"),
-            Err(StoreError::Invalid(_)) => SingleImportOutcome::failed(&item, "invalid_config"),
+            Err(StoreError::Invalid(_)) => {
+                let reason = invalid_upsert_reason(&self.state.drive.paths, &item.target_id);
+                SingleImportOutcome::failed(&item, reason)
+            }
             Err(StoreError::Internal(_)) => SingleImportOutcome::failed(&item, "internal_error"),
         }
     }
@@ -545,6 +543,19 @@ impl SingleImportOutcome {
             saved: None,
             renew: None,
         }
+    }
+}
+
+/// Classify a `StoreError::Invalid` returned by `McpServerStore::upsert`
+/// structurally (without matching error text), distinguishing capacity full
+/// (`limit_reached`, including under a concurrent 31->32 insert race) from
+/// configuration validation failures (`invalid_config`).
+fn invalid_upsert_reason(paths: &Paths, target_id: &str) -> &'static str {
+    let rows = droppen_instance::db::at(paths.instance_db()).list_mcp_server_rows();
+    if !rows.contains_key(target_id) && rows.len() >= MAX_SERVERS {
+        "limit_reached"
+    } else {
+        "invalid_config"
     }
 }
 
