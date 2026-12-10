@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { QuotaReadingNote, QuotaWindowRow } from "@/features/accounts/quota-bits";
-import { activeWindows, useQuota } from "@/features/accounts/use-accounts";
+import { accountKindLabel, activeWindows, useLocalAccountSupport, useQuota, type AccountQuota } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
 import { formatCompact, formatDay, formatInt, formatUSD } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -187,43 +187,71 @@ function QuotaWindows({ windows }: { windows: QuotaWindow[] }) {
   );
 }
 
-/** Subscription quota: rolling-window usage per CLI. */
+/** Subscription quota: rolling-window usage per stored account (with transitional fallback). */
 function QuotaSection() {
   const { t } = useTranslation();
   const { data } = useQuota();
-  if (!data || (!data.claude && !data.codex)) return null;
+  const localSupport = useLocalAccountSupport();
+  if (!data) return null;
+  const accountsWithQuota: AccountQuota[] = (data.accounts ?? []).filter(
+    (a) => activeWindows(a.windows).length > 0 || a.blocked === true || a.plan != null,
+  );
+  const hasProvider = (p: "claude" | "codex") => accountsWithQuota.some((a) => (a.provider ?? "claude") === p);
+  const allowLegacy = localSupport.ready && !localSupport.supported;
+  const legacyCodex = allowLegacy && !hasProvider("codex") ? data.codex : null;
+  const legacyClaude = allowLegacy && !hasProvider("claude") ? data.claude : null;
+  if (accountsWithQuota.length === 0 && !legacyClaude && !legacyCodex) return null;
   return (
     <Section title={t("subscription quota")}>
       <div className="grid gap-2 sm:grid-cols-2">
-        {data.codex && (
+        {accountsWithQuota.map((account) => {
+          const provider = account.provider ?? "claude";
+          return (
+            <div key={account.id} className="rounded border border-border bg-panel p-3">
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <Badge variant={provider === "codex" ? "codex" : "claude"}>{provider}</Badge>
+                <span className="truncate font-mono text-2xs font-medium text-fg">{account.label}</span>
+                <Badge variant="outline">{accountKindLabel(account.kind)}</Badge>
+                {account.plan && <span className="font-mono text-2xs text-faint">{account.plan}</span>}
+              </div>
+              <QuotaWindows windows={account.windows} />
+              {(activeWindows(account.windows).length > 0 || account.blocked === true) && (
+                <QuotaReadingNote
+                  className="mt-2"
+                  updatedAt={account.updatedAt}
+                  source={account.source}
+                  blocked={account.blocked}
+                />
+              )}
+            </div>
+          );
+        })}
+        {legacyCodex && (
           <div className="rounded border border-border bg-panel p-3">
             <div className="mb-2 flex items-center gap-2">
               <Badge variant="codex">codex</Badge>
-              {data.codex.plan && <span className="font-mono text-2xs text-faint">{data.codex.plan}</span>}
+              {legacyCodex.plan && <span className="font-mono text-2xs text-faint">{legacyCodex.plan}</span>}
             </div>
-            <QuotaWindows windows={data.codex.windows} />
-            {/* The age, the source and the "you are out" flag belong beside the
-                bars, not in a tooltip: a panel that showed neither is how a
-                fully spent account read as having 30% of its week left. */}
-            {(activeWindows(data.codex.windows).length > 0 || data.codex.blocked === true) && (
+            <QuotaWindows windows={legacyCodex.windows} />
+            {(activeWindows(legacyCodex.windows).length > 0 || legacyCodex.blocked === true) && (
               <QuotaReadingNote
                 className="mt-2"
-                updatedAt={data.codex.updatedAt}
-                source={data.codex.source}
-                blocked={data.codex.blocked}
+                updatedAt={legacyCodex.updatedAt}
+                source={legacyCodex.source}
+                blocked={legacyCodex.blocked}
               />
             )}
           </div>
         )}
-        {data.claude && (
+        {legacyClaude && (
           <div className="rounded border border-border bg-panel p-3">
             <div className="mb-2 flex items-center gap-2">
               <Badge variant="claude">claude</Badge>
-              {data.claude.plan && <span className="font-mono text-2xs text-faint">{data.claude.plan}</span>}
+              {legacyClaude.plan && <span className="font-mono text-2xs text-faint">{legacyClaude.plan}</span>}
             </div>
-            <QuotaWindows windows={data.claude.windows} />
-            {activeWindows(data.claude.windows).length > 0 && (
-              <QuotaReadingNote className="mt-2" updatedAt={data.claude.updatedAt} source={data.claude.source} />
+            <QuotaWindows windows={legacyClaude.windows} />
+            {activeWindows(legacyClaude.windows).length > 0 && (
+              <QuotaReadingNote className="mt-2" updatedAt={legacyClaude.updatedAt} source={legacyClaude.source} />
             )}
           </div>
         )}

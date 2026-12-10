@@ -18,11 +18,22 @@ const SIGNAL_CLASS = {
  * Shared by the surfaces that start a conversation — the new-session view and
  * the instant-chat home — so their warnings read the same.
  */
-export function Notice({ signal, local = false, children }: { signal: NoticeSignal; local?: boolean; children: ReactNode }) {
+export function Notice({
+  signal,
+  local = false,
+  "data-no-accounts": noAccounts,
+  children,
+}: {
+  signal: NoticeSignal;
+  local?: boolean;
+  "data-no-accounts"?: string;
+  children: ReactNode;
+}) {
   return (
     <div
       data-signal={signal}
       data-local-signed-out={local ? "" : undefined}
+      data-no-accounts={noAccounts}
       className={cn(
         "mb-1.5 px-2.5 py-1 font-mono text-2xs whitespace-pre-wrap",
         signal === "warn" ? SIGNAL_CLASS.warn : SIGNAL_CLASS.danger,

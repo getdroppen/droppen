@@ -11,10 +11,15 @@ import { rotationMarkerShown, rotationMarkerTitle, type SessionRotation } from "
 import {
   accountsForProvider,
   bindSessionAccount,
+  isLocalAccountSignedOut,
+  localAccountFor,
   localLoginOf,
   localLoginSignedOut,
   quotaKey,
   useAccounts,
+  useQuota,
+  type Account,
+  type AccountQuota,
   type LocalLogin,
   type SessionSource,
 } from "@/features/accounts/use-accounts";
@@ -81,6 +86,7 @@ export function SessionAccountBadge({
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<{ id: string; label: string } | null>(null);
   const { data: accountList } = useAccounts();
+  const { data: quota } = useQuota();
 
   const settle = () => {
     // The session list and this session's own state both arrive over
@@ -103,19 +109,25 @@ export function SessionAccountBadge({
   // A Claude session on the user's own login stays on it, owned or not.
   const bindable = inPlace ? scope === "owned" : claudeRoot === "managed";
 
-  // Each CLI runs under its own accounts; a Claude login is not on offer here
-  // for a Codex or Antigravity session.
-  const accounts = accountsForProvider(accountList?.accounts ?? [], source);
+  // Each CLI runs under its own accounts; a Claude managed session cannot bind
+  // onto a `local` account (different transcript roots), while Codex and
+  // Antigravity can switch in place across all accounts including `local`.
+  const allProviderAccounts = accountsForProvider(accountList?.accounts ?? [], source);
+  const accounts = inPlace ? allProviderAccounts : allProviderAccounts.filter((a) => a.kind !== "local");
   // With none stored and none bound there is no choice to offer for an in-place CLI.
   if (inPlace && accounts.length === 0 && !account) return null;
 
   if (!bindable) {
     // For Codex / Antigravity the header's own source mark already says that much.
     if (inPlace || !local) return null;
+    const claudeLocal = localAccountFor(allProviderAccounts, "claude");
+    const claudeLocalQuota = claudeLocal ? quota?.accounts.find((a) => a.id === claudeLocal.id) : undefined;
     return (
       <LocalLoginBadge
         id={id}
         owned={scope === "owned"}
+        localAccount={claudeLocal}
+        localQuota={claudeLocalQuota}
         login={localLoginOf(accountList, "claude")}
         onOpenSession={onOpenSession}
       />
@@ -237,40 +249,46 @@ export function SessionAccountBadge({
 function LocalLoginBadge({
   id,
   owned,
+  localAccount,
+  localQuota,
   login,
   onOpenSession,
 }: {
   id: string;
   owned: boolean;
+  localAccount?: Account | null;
+  localQuota?: AccountQuota;
   login: LocalLogin | null;
   onOpenSession?: OpenSession;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const signedOut = localLoginSignedOut(login);
+  const signedOut = localAccount ? isLocalAccountSignedOut(localAccount, localQuota) : localLoginSignedOut(login);
   // The login's own rest — a refused credential, or a window it ran out of —
   // concerns every session on it, so it shows beside the badge like an
   // account's does.
-  const rest = sessionRest(login ?? undefined, null);
+  const rest = sessionRest(localAccount ?? login ?? undefined, null);
   const why = t(
     "This session runs on your own claude login on this device, and its conversation is kept there, so it cannot switch to an account.",
   );
+  const baseLabel = localAccount?.label ?? t("local");
+  const badgeState = signedOut ? "signed_out" : (login?.state ?? (localAccount ? "signed_in" : "unknown"));
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          data-local-badge={login?.state ?? "unknown"}
+          data-local-badge={badgeState}
           title={signedOut ? `${why}\n${localLoginHint("claude", t)}` : why}
           className={cn(
             "inline-flex min-w-0 items-center gap-0.5 rounded px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap",
             signedOut ? "bg-danger/15 text-danger hover:bg-danger/25" : "bg-raised text-muted hover:bg-hover hover:text-fg",
           )}
         >
-          <span className="max-w-40 truncate">{signedOut ? t("local (not signed in)") : t("local")}</span>
+          <span className="max-w-40 truncate">{signedOut ? t("local (not signed in)") : baseLabel}</span>
           <CaretDownIcon className="size-2.5 shrink-0 opacity-70" />
         </PopoverTrigger>
         <PopoverContent side="bottom" className="max-h-[60vh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto">
-          <LocalLoginExplainer id={id} owned={owned} login={login} onOpenSession={onOpenSession} onDone={() => setOpen(false)} />
+          <LocalLoginExplainer id={id} owned={owned} signedOut={signedOut} login={login} onOpenSession={onOpenSession} onDone={() => setOpen(false)} />
         </PopoverContent>
       </Popover>
       {rest && (
@@ -292,17 +310,20 @@ function LocalLoginBadge({
 export function LocalLoginExplainer({
   id,
   owned,
+  signedOut: signedOutProp,
   login,
   onOpenSession,
   onDone,
 }: {
   id: string;
   owned: boolean;
+  signedOut?: boolean;
   login: LocalLogin | null;
   onOpenSession?: OpenSession;
   onDone?: () => void;
 }) {
   const { t } = useTranslation();
+  const signedOut = signedOutProp ?? localLoginSignedOut(login);
   return (
     <div data-local-explainer="" className="flex flex-col gap-2">
       <p className="text-2xs text-muted">
@@ -310,7 +331,7 @@ export function LocalLoginExplainer({
           "This session runs on your own claude login on this device, and its conversation is kept there, so it cannot switch to an account.",
         )}
       </p>
-      {localLoginSignedOut(login) && (
+      {signedOut && (
         <p data-signal="warn" className="text-2xs text-warn-fg">
           {localLoginHint("claude", t)}
         </p>

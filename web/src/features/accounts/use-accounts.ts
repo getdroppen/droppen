@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
-import { PROVIDER_SPEC } from "@/features/accounts/providers";
+import { useFeedSettings } from "@/app/global-feed";
+import { CLI_PROVIDERS, PROVIDER_SPEC } from "@/features/accounts/providers";
 import { agyModelFamily, CLAUDE_FAMILIES } from "./account-rest";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey, SessionRef } from "@/lib/machines/key";
@@ -90,29 +91,38 @@ export function useStartAccount(
   chooseModel = false,
   /** False for a start that runs on no account at all (an ACP agent): nothing is asked, and there is no start. */
   enabled = true,
-): { start: AccountStart | null; ready: boolean; confirm: () => Promise<boolean> } {
+): { start: AccountStart | null; serverStart: AccountStart | null; ready: boolean; notFound: boolean; confirm: () => Promise<boolean> } {
   const machine = useMachine();
   const api = useApi();
   const { data: list } = useAccounts();
+  const serverVersion = useMachineServerVersion();
   const family = chooseModel || (provider !== "claude" && provider !== "agy") ? null : modelFamily(model, provider);
   const query = useQuery({
     enabled,
     queryKey: mq(machine, "accounts", "start", provider, chooseModel ? "choose" : family, startInputs(list, provider)),
-    queryFn: async () => {
+    queryFn: async (): Promise<{ start: AccountStart } | { notFound: true }> => {
       const res = await api.GET("/api/accounts/start", {
         params: { query: { provider, ...(chooseModel ? { chooseModel: true } : family ? { model: family } : {}) } },
       });
       // A server too old to have the route: no answer, and the list's rule
       // is its rule. Anything else that fails is worth the query's retry.
-      if (res.response.status === 404) return null;
+      if (res.response.status === 404) return { notFound: true };
       if (!res.data) throw new ApiError(res.error);
-      return res.data;
+      return { start: res.data };
     },
     // The previous answer while the next is asked — for the same CLI only: the
     // other CLI's account is never where this one starts.
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[4] === provider ? previous : undefined),
   });
-  const start = !enabled ? null : (query.data ?? (list ? startAccountFor(list, provider, family) : null));
+  const notFound = query.data !== undefined && "notFound" in query.data;
+  const serverStart = enabled && query.data && "start" in query.data ? query.data.start : null;
+  const localSupported = supportsLocalAccounts({ list, start: serverStart, startNotFound: notFound, serverVersion });
+  const fallback = list
+    ? localSupported
+      ? startAccountFor(list, provider, family)
+      : legacyStartAccountFor(list, provider, family)
+    : null;
+  const start = !enabled ? null : (serverStart ?? fallback);
   // The answer at the moment of sending, not as it was asked: the list is cached
   // and readings are not in the key, so the rule may have moved on. `confirm`
   // asks again and says whether the answer shown still stands; when it does not,
@@ -125,13 +135,14 @@ export function useStartAccount(
   const confirm = useCallback(async () => {
     // Nothing was asked, so nothing can have moved.
     if (!asking.current) return true;
-    const shown = JSON.stringify(latest.current.data ?? null);
+    const unwrap = (d: { start: AccountStart } | { notFound: true } | undefined) => (d && "start" in d ? d.start : null);
+    const shown = JSON.stringify(unwrap(latest.current.data));
     const fresh = await latest.current.refetch();
     // Nothing to check against: the spawn places it by the same rule anyway.
     if (fresh.isError) return true;
-    return JSON.stringify(fresh.data ?? null) === shown;
+    return JSON.stringify(unwrap(fresh.data)) === shown;
   }, []);
-  return { start, ready: query.isFetched && !query.isPlaceholderData, confirm };
+  return { start, serverStart, ready: query.isFetched && !query.isPlaceholderData, notFound, confirm };
 }
 
 /** At most this many re-asks of the start answer for one send… */
@@ -222,12 +233,9 @@ export function withoutAccount<T extends { accountId?: string | null; accountFro
 /** What of the list a start's answer depends on, as one string for a query key. */
 function startInputs(list: AccountList | undefined, provider: AccountProvider): string {
   if (!list) return "";
-  const local = localLoginOf(list, provider);
   return JSON.stringify([
     defaultAccountIdFor(list, provider),
-    local?.state ?? null,
-    local?.isDefault ?? null,
-    accountsForProvider(list.accounts, provider).map((a) => [a.id, a.rotation, (a.rest ?? []).map((r) => [r.scope, r.untilAt])]),
+    accountsForProvider(list.accounts, provider).map((a) => [a.id, a.kind, a.rotation, (a.rest ?? []).map((r) => [r.scope, r.untilAt])]),
   ]);
 }
 
@@ -245,6 +253,33 @@ export function accountProvider(account: Pick<Account, "provider">): AccountProv
 /** The accounts one CLI can run under, in the order the server lists them. */
 export function accountsForProvider(accounts: readonly Account[], provider: AccountProvider): Account[] {
   return accounts.filter((account) => accountProvider(account) === provider);
+}
+
+/** The stored `kind === "local"` account for `provider`, if the user has added one. */
+export function localAccountFor(accounts: readonly Account[], provider: AccountProvider): Account | null {
+  return accounts.find((account) => accountProvider(account) === provider && account.kind === "local") ?? null;
+}
+
+/** Whether `provider` already has a stored `kind === "local"` account. */
+export function hasLocalAccount(accounts: readonly Account[], provider: AccountProvider): boolean {
+  return localAccountFor(accounts, provider) !== null;
+}
+
+/**
+ * Whether a stored `kind === "local"` account is known to be signed out:
+ * either an active `auth` rest (a turn was refused for its credential) or an
+ * unhealed `not_logged_in` quota probe verdict.
+ */
+export function isLocalAccountSignedOut(
+  account: Pick<Account, "kind" | "rest"> | null | undefined,
+  quota?: Pick<AccountQuota, "error"> | null,
+  now = Date.now(),
+): boolean {
+  if (!account || account.kind !== "local") return false;
+  const authRest = (account.rest ?? []).some(
+    (rest) => rest.class === "auth" && (rest.untilAt === null || Date.parse(rest.untilAt) > now),
+  );
+  return authRest || quota?.error === "not_logged_in";
 }
 
 /**
@@ -322,23 +357,59 @@ export function restingFor(account: Pick<Account, "rest">, family: string | null
  * readings that rank the pool, a window about to run out). What a page shows
  * until the server's own answer ([`useStartAccount`]) is in:
  *
- * 1. the configured default ([`defaultAccountIdFor`]);
- * 2. the local login when somebody chose it as the default;
- * 3. the local login when nothing says it is signed out;
- * 4. signed out: an account of this CLI *in the auto-rotation pool* that is
- *    not resting under a scope covering `model` — the first in the list here;
- *    the server prefers the one with the most headroom — and never one out of
- *    the pool (an env block behind a gateway, a codex key nobody put in), which
- *    is not something to bill on somebody's behalf because their own login
- *    lapsed;
- * 5. nothing free there: the local login after all, labelled, with how to
- *    sign in again.
+ * Local-login accounts (`kind === "local"`) live in the provider's account
+ * list alongside every other account — there is no special local-first path:
  *
- * A server that predates the rule (its local login says nothing of being
- * chosen, `isDefault`) still starts on the default, else the local login,
- * whatever state that is in — and that is what is shown for it.
+ * 1. Empty provider account list: `no_account` (`accountId: null`, `placed: false`).
+ * 2. Configured default ([`defaultAccountIdFor`]): kept directly when the CLI
+ *    does not rotate or the account is out of the pool or not resting;
+ *    otherwise moved to another free account in the rotation pool (`rotated`).
+ * 3. No default (automatic rotation): first free account in the rotation pool,
+ *    else first account in the pool, else first non-resting account, else first
+ *    account (`auto`).
  */
 export function startAccountFor(
+  list: AccountList,
+  provider: AccountProvider,
+  model?: string | null,
+  now: number = Date.now(),
+): AccountStart {
+  const on = (accountId: string | null, reason: StartReason, placed = true): AccountStart => ({
+    accountId,
+    reason,
+    model: null,
+    placed,
+  });
+  const pool = accountsForProvider(list.accounts, provider);
+  if (pool.length === 0) return on(null, "no_account", false);
+
+  const family = provider === "claude" || provider === "agy" ? modelFamily(model, provider) : null;
+  const rotates = PROVIDER_SPEC[provider].hasRotation;
+  const configured = defaultAccountIdFor(list, provider);
+  if (configured) {
+    const def = pool.find((account) => account.id === configured);
+    if (!def || !rotates || !def.rotation || !restingFor(def, family, now)) {
+      return on(configured, "default");
+    }
+    const standIn = pool.find((account) => account.id !== configured && account.rotation && !restingFor(account, family, now));
+    return standIn ? on(standIn.id, "rotated") : on(configured, "default");
+  }
+
+  const freePool = pool.find((account) => account.rotation && !restingFor(account, family, now));
+  if (freePool) return on(freePool.id, "auto");
+  const anyPool = pool.find((account) => account.rotation);
+  if (anyPool) return on(anyPool.id, "auto");
+  const freeAny = pool.find((account) => !restingFor(account, family, now));
+  return on((freeAny ?? pool[0]!).id, "auto");
+}
+
+/**
+ * Legacy (`<= v0.2.155`) start-account rule used before local logins were
+ * flattened into regular `kind === "local"` accounts: configured default ->
+ * chosen local login -> healthy local login -> rotation pool fallback ->
+ * signed-out local login.
+ */
+export function legacyStartAccountFor(
   list: AccountList,
   provider: AccountProvider,
   model?: string | null,
@@ -356,6 +427,215 @@ export function startAccountFor(
     (account) => account.rotation && !restingFor(account, family, now),
   );
   return standIn ? on(standIn.id, "fallback") : on(null, "local_signed_out");
+}
+
+/** Legacy `GET /api/accounts/start` reasons only emitted by servers `<= v0.2.155`. */
+const LEGACY_START_REASONS = new Set<StartReason>(["local", "local_chosen", "fallback", "local_signed_out"]);
+/** Flattened `GET /api/accounts/start` reasons only emitted by servers with `kind: "local"` support. */
+const FLATTENED_START_REASONS = new Set<StartReason>(["auto", "no_account"]);
+/** First release version that ships flattened `kind: "local"` accounts (`0.2.156`). */
+const FIRST_LOCAL_ACCOUNTS_VERSION: readonly [number, number, number] = [0, 2, 156];
+
+/**
+ * Whether `serverVersion` is known to predate flattened `kind: "local"`
+ * accounts (`<= v0.2.155`), or `null` when the version is absent, unparseable,
+ * or a web preview mock (`+preview`).
+ */
+export function isLegacyServerVersion(serverVersion: string | null | undefined): boolean | null {
+  const trimmed = serverVersion?.trim();
+  if (!trimmed || /\+preview\b/i.test(trimmed)) return null;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(trimmed);
+  if (!match) return null;
+  const parsed: readonly [number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < 3; i++) {
+    if (parsed[i]! !== FIRST_LOCAL_ACCOUNTS_VERSION[i]!) {
+      return parsed[i]! < FIRST_LOCAL_ACCOUNTS_VERSION[i]!;
+    }
+  }
+  return false;
+}
+
+export interface LocalAccountSupportInput {
+  list?: AccountList;
+  /** Single `GET /api/accounts/start` answer from the server (never a client-side fallback). */
+  start?: AccountStart | null;
+  /** Multiple `GET /api/accounts/start` answers (e.g. probed across claude, codex, and agy). */
+  starts?: ReadonlyArray<AccountStart | null | undefined>;
+  /** True when `GET /api/accounts/start` returned 404 (pre-start-rule server). */
+  startNotFound?: boolean;
+  /** Server version string from `/api/settings` or global feed (`settings.serverVersion`). */
+  serverVersion?: string | null;
+}
+
+export type LocalAccountSupportVerdict = "flattened" | "legacy" | "unknown";
+
+/**
+ * Classifies whether the connected server supports flattened `kind: "local"`
+ * accounts (`"flattened"`), predates it (`"legacy"`), or cannot be determined
+ * yet (`"unknown"`).
+ *
+ * Protocol signals always take precedence over `serverVersion` so `main` /
+ * nightly / PR builds still stamped `0.2.155+g<rev>` (and preview mocks) are
+ * never misclassified as legacy, while released `<= v0.2.155` devices stay on
+ * legacy rendering.
+ */
+export function classifyLocalAccountSupport({
+  list,
+  start,
+  starts,
+  startNotFound,
+  serverVersion,
+}: LocalAccountSupportInput): LocalAccountSupportVerdict {
+  const allStarts: AccountStart[] = [];
+  if (start) allStarts.push(start);
+  if (starts) {
+    for (const s of starts) if (s) allStarts.push(s);
+  }
+
+  // 1. Definite flattened-server protocol signals.
+  if (list?.accounts.some((account) => account.kind === "local")) return "flattened";
+  if (allStarts.some((s) => FLATTENED_START_REASONS.has(s.reason))) return "flattened";
+
+  // 2. Definite legacy-server protocol signals.
+  if (startNotFound) return "legacy";
+  if (allStarts.some((s) => LEGACY_START_REASONS.has(s.reason))) return "legacy";
+  if (list?.local) {
+    for (const provider of CLI_PROVIDERS) {
+      const login = localLoginOf(list, provider);
+      if (login?.isDefault === true && defaultAccountIdFor(list, provider) === null) return "legacy";
+    }
+    if (list.local.claude && typeof list.local.claude.isDefault !== "boolean") return "legacy";
+  }
+
+  // 3. Version fallback when protocol signals are inconclusive (e.g. all three
+  //    providers have pinned non-local defaults returning "default"/"rotated").
+  const legacyVersion = isLegacyServerVersion(serverVersion);
+  if (legacyVersion !== null) return legacyVersion ? "legacy" : "flattened";
+
+  return "unknown";
+}
+
+/**
+ * Whether the connected device's server supports flattened `kind: "local"`
+ * accounts (defaults to `true` when inconclusive).
+ */
+export function supportsLocalAccounts(input: LocalAccountSupportInput): boolean {
+  return classifyLocalAccountSupport(input) !== "legacy";
+}
+
+/** Latest known `serverVersion` for the active machine from the feed or cached `/api/settings`. */
+function useMachineServerVersion(explicit?: string | null): string | null {
+  const feedSettings = useFeedSettings();
+  const queryClient = useQueryClient();
+  const machine = useMachine();
+  const cachedSettings = queryClient.getQueryData<{ serverVersion?: string }>(mq(machine, "settings"));
+  return explicit ?? feedSettings?.serverVersion ?? cachedSettings?.serverVersion ?? null;
+}
+
+export interface UseLocalAccountSupportOptions {
+  /** Active provider when the caller already owns `useStartAccount()` for it. */
+  provider?: AccountProvider;
+  /** Live server answer from `useStartAccount().serverStart` (never client fallback). */
+  start?: AccountStart | null;
+  /** True when the caller's `useStartAccount()` received 404. */
+  startNotFound?: boolean;
+  /** Whether the caller's own `useStartAccount()` has settled (when one is active). */
+  startReady?: boolean;
+  serverVersion?: string | null;
+}
+
+export interface LocalAccountSupportState {
+  supported: boolean;
+  ready: boolean;
+}
+
+/**
+ * Reactive flattened-vs-legacy server detector shared across Settings, Add
+ * modal, Stats, ComposerQuota, NewSession, ChatHome, and ScheduleSection.
+ *
+ * When `GET /api/accounts` (and any active `useStartAccount()`) does not prove
+ * the server's capabilities, probes `GET /api/accounts/start` across providers
+ * through React Query's shared cache so `0.2.155+g<rev>` dev/main builds are
+ * accurately identified as flattened. Reports `ready: false` only before the
+ * first settled verdict for this machine/build, keeping the last settled mode
+ * across transient refetches (such as model switches) so the picker never
+ * flashes.
+ */
+export function useLocalAccountSupport(options?: UseLocalAccountSupportOptions): LocalAccountSupportState {
+  const machine = useMachine();
+  const api = useApi();
+  const { data: list, isPending: accountsPending } = useAccounts();
+  const serverVersion = useMachineServerVersion(options?.serverVersion);
+
+  const scope = `${machine}::${serverVersion ?? ""}`;
+  const settledRef = useRef<{ scope: string; supported: boolean } | null>(null);
+  if (settledRef.current && settledRef.current.scope !== scope) {
+    settledRef.current = null;
+  }
+
+  const directProtocol = classifyLocalAccountSupport({
+    list,
+    start: options?.start,
+    startNotFound: options?.startNotFound,
+  });
+  const callerOwnsStart = options?.startReady !== undefined;
+  const shouldProbe =
+    list !== undefined &&
+    directProtocol === "unknown" &&
+    (!callerOwnsStart || (options.startReady && isLegacyServerVersion(serverVersion) === true));
+
+  const probes = useQueries({
+    queries: CLI_PROVIDERS.map((provider) => ({
+      enabled: shouldProbe && (!callerOwnsStart || provider !== options?.provider),
+      staleTime: 30_000,
+      queryKey: mq(machine, "accounts", "start-probe", provider, startInputs(list, provider)),
+      queryFn: async (): Promise<{ start: AccountStart } | { notFound: true }> => {
+        const res = await api.GET("/api/accounts/start", { params: { query: { provider } } });
+        if (res.response.status === 404) return { notFound: true };
+        if (!res.data) throw new ApiError(res.error);
+        return { start: res.data };
+      },
+    })),
+  });
+
+  const probeStarts = probes.map((q) => (q.data && "start" in q.data ? q.data.start : null));
+  const anyNotFound = Boolean(options?.startNotFound) || probes.some((q) => q.data !== undefined && "notFound" in q.data);
+
+  const protocolVerdict = classifyLocalAccountSupport({
+    list,
+    start: options?.start,
+    starts: probeStarts,
+    startNotFound: anyNotFound,
+  });
+  if (protocolVerdict !== "unknown") {
+    const supported = protocolVerdict === "flattened";
+    settledRef.current = { scope, supported };
+    return { supported, ready: true };
+  }
+
+  const callerPending = options?.startReady === false;
+  const probesPending =
+    shouldProbe && probes.some((q, i) => (!callerOwnsStart || CLI_PROVIDERS[i] !== options?.provider) && q.isPending);
+  if (accountsPending || callerPending || probesPending) {
+    if (settledRef.current) return { supported: settledRef.current.supported, ready: true };
+    return { supported: true, ready: false };
+  }
+
+  const fullVerdict = classifyLocalAccountSupport({
+    list,
+    start: options?.start,
+    starts: probeStarts,
+    startNotFound: anyNotFound,
+    serverVersion,
+  });
+  const supported = fullVerdict !== "legacy";
+  settledRef.current = { scope, supported };
+  return { supported, ready: true };
+}
+
+/** Boolean convenience wrapper around [`useLocalAccountSupport`]. */
+export function useSupportsLocalAccounts(options?: UseLocalAccountSupportOptions): boolean {
+  return useLocalAccountSupport(options).supported;
 }
 
 /**
@@ -389,6 +669,7 @@ export async function continueOnAccount(
 export function accountKindLabel(kind: AccountKind): string {
   if (kind === "env") return "env";
   if (kind === "native_login") return "login";
+  if (kind === "local") return "local";
   return "OAuth";
 }
 
@@ -515,11 +796,14 @@ export function accountUsageState(
   usageEnabled: boolean,
   error: AccountQuotaError | undefined,
 ): AccountUsageState {
-  // Only an OAuth login has a `/usage` endpoint behind it. A pasted env block —
-  // Claude's or Codex's — never gets one, so it is not a login waiting to be
-  // fixed.
+  // Only OAuth, native_login, and local logins have quota probes. A pasted env
+  // block — Claude's or Codex's — never gets one, so it is not a login waiting
+  // to be fixed.
   if (kind === "env") return "not_applicable";
   if (error === "probe_failed") return "unavailable";
+  // A local-login account uses the device's own CLI login directly; there is
+  // no separate `/usage` wizard to enable.
+  if (kind === "local") return error === "not_logged_in" ? "login_expired" : "ready";
   if (!usageEnabled) return "login_needed";
   // Enabled once, and the probe now finds nobody logged in: the login expired.
   // The server still hands back the last good windows in this state, so the

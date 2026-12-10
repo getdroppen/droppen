@@ -88,8 +88,8 @@ type DeviceState = {
 const accountFixture = (
   id: string,
   label: string,
-  provider: "claude" | "codex",
-  kind: "oauth_token" | "env",
+  provider: "claude" | "codex" | "agy",
+  kind: "oauth_token" | "env" | "native_login" | "local",
   extra: Record<string, unknown> = {},
 ) => ({
   id,
@@ -98,8 +98,8 @@ const accountFixture = (
   kind,
   email: kind === "oauth_token" ? `${id}@example.com` : undefined,
   envKeys: kind === "env" ? [provider === "codex" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"] : undefined,
-  usageEnabled: kind === "oauth_token",
-  rotation: provider === "claude" && kind === "oauth_token",
+  usageEnabled: kind === "oauth_token" || kind === "local" || kind === "native_login",
+  rotation: provider !== "codex" && kind !== "env",
   rest: [],
   createdAt: "2026-10-01T00:00:00Z",
   updatedAt: "2026-10-01T00:00:00Z",
@@ -139,7 +139,15 @@ function device(sent: Sent[], state: DeviceState): Transport {
           : Response.json({ accepted: true });
       }
       if (url.pathname === "/api/accounts" && request.method === "POST") {
-        const b = body as { label: string; provider: "claude" | "codex"; kind: "oauth_token" | "env" };
+        const b = body as { label: string; provider: "claude" | "codex" | "agy"; kind: "oauth_token" | "env" | "native_login" | "local" };
+        if (b.kind === "local") {
+          const dup = (state.accounts ?? []).find(
+            (a) => (a as { provider?: string; kind?: string }).provider === b.provider && (a as { kind?: string }).kind === "local",
+          ) as { label: string } | undefined;
+          if (dup) {
+            return Response.json({ error: "duplicate_account", existingLabel: dup.label }, { status: 409 });
+          }
+        }
         const created = accountFixture(`created-${Date.now()}`, b.label, b.provider, b.kind);
         state.accounts = [...(state.accounts ?? []), created];
         return Response.json(created, { status: 201 });
@@ -157,7 +165,7 @@ function device(sent: Sent[], state: DeviceState): Transport {
         });
       }
       if (url.pathname === "/api/accounts/start") {
-        return Response.json({ accountId: null, reason: "local", model: null, placed: true });
+        return Response.json({ accountId: null, reason: "no_account", model: null, placed: false });
       }
       if (url.pathname === "/api/accounts/default" && request.method === "PUT") {
         const b = body as { accountId: string | null; provider: "claude" | "codex" };
@@ -620,13 +628,39 @@ test("two-step + add modal supports back navigation, Escape close, Codex env cre
   await mount(sent, { agents: [], accounts: [] }, "/settings?section=accounts");
   await until("add button", () => !!$("[data-add-entry]"));
 
-  // Step 1: lists all four choices.
+  // Step 1: lists all 8 provider × kind choices (Claude 3, Antigravity 2 without env, Codex 2, ACP).
   await click($("[data-add-entry]"));
   await until("step 1 visible", () => !!$('[data-add-modal-step="pick"]'));
   assert.deepEqual(
     [...document.querySelectorAll<HTMLElement>("[data-add-type]")].map((b) => b.getAttribute("data-add-type")),
-    ["claude-oauth", "claude-env", "codex-env", "agy-native", "acp"],
+    ["claude-local", "claude-oauth", "claude-env", "agy-local", "agy-native", "codex-local", "codex-env", "acp"],
   );
+  assert.equal($('[data-add-type="agy-env"]'), null, "Antigravity does not expose env in the modal");
+
+  // Step 2 (Claude local): pre-fills default label, takes no password/env input, submits kind: "local", then disables duplicate in Step 1.
+  await click($('[data-add-type="claude-local"]'));
+  await until("claude-local step 2", () => !!$('[data-add-modal-step="claude-local"]'));
+  const localLabel = $('[data-add-modal-step="claude-local"] input') as HTMLInputElement;
+  assert.equal(localLabel.value, "Local login", "pre-filled default label");
+  assert.equal($('[data-add-modal-step="claude-local"] input[type="password"]'), null, "no password field for local login");
+  assert.equal($('[data-add-modal-step="claude-local"] textarea'), null, "no env textarea for local login");
+  await click(byText('[data-add-modal-step="claude-local"] button', "add account"));
+  await until("local account created", () =>
+    sent.some((s) => s.method === "POST" && s.path === "/api/accounts" && (s.body as { kind?: string })?.kind === "local"),
+  );
+  const localPost = sent.find((s) => s.method === "POST" && s.path === "/api/accounts" && (s.body as { kind?: string })?.kind === "local");
+  assert.deepEqual(localPost?.body, { label: "Local login", provider: "claude", kind: "local" });
+  await until("modal closed after local create", () => !$("[data-add-modal-step]"));
+
+  // Reopen Step 1: Claude local login is now disabled and marked already added; Antigravity & Codex local remain enabled.
+  await click($("[data-add-entry]"));
+  await until("step 1 visible again", () => !!$('[data-add-modal-step="pick"]'));
+  const claudeLocalBtn = $('[data-add-type="claude-local"]') as HTMLButtonElement;
+  assert.equal(claudeLocalBtn.disabled, true, "duplicate local login is disabled");
+  assert.equal(claudeLocalBtn.getAttribute("data-already-added"), "true");
+  assert.match(claudeLocalBtn.textContent ?? "", /Already added as Local login/);
+  assert.equal(($('[data-add-type="agy-local"]') as HTMLButtonElement).disabled, false);
+  assert.equal(($('[data-add-type="codex-local"]') as HTMLButtonElement).disabled, false);
 
   // Step 2 (Claude OAuth): offers wizard & paste, back button returns to Step 1 and restores focus.
   await click($('[data-add-type="claude-oauth"]'));
@@ -653,8 +687,10 @@ test("two-step + add modal supports back navigation, Escape close, Codex env cre
     setVal(envBox, "OPENAI_API_KEY=sk-1");
   });
   await click(byText('[data-add-modal-step="codex-env"] button', "add account"));
-  await until("account created", () => sent.some((s) => s.method === "POST" && s.path === "/api/accounts"));
-  const post = sent.find((s) => s.method === "POST" && s.path === "/api/accounts");
+  await until("codex env account created", () =>
+    sent.some((s) => s.method === "POST" && s.path === "/api/accounts" && (s.body as { kind?: string })?.kind === "env"),
+  );
+  const post = sent.find((s) => s.method === "POST" && s.path === "/api/accounts" && (s.body as { kind?: string })?.kind === "env");
   assert.deepEqual(post?.body, {
     label: "Codex CI Key",
     provider: "codex",

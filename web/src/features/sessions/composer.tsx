@@ -70,7 +70,15 @@ import { ContinueOnAccountButton, looksLikeLoginFailure, type OpenSession } from
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { MachineLink } from "@/app/machine-route";
 import { activeRests } from "@/features/accounts/account-rest";
-import { accountsForProvider, localLoginOf, localLoginSignedOut, useAccounts } from "@/features/accounts/use-accounts";
+import {
+  accountsForProvider,
+  isLocalAccountSignedOut,
+  localAccountFor,
+  localLoginOf,
+  localLoginSignedOut,
+  useAccounts,
+  useQuota,
+} from "@/features/accounts/use-accounts";
 import type { DraftStore } from "@/features/sessions/stream-draft";
 import { useInfoOf, useMachine, useMachineRuntime, useSessionRef } from "@/lib/machines/context";
 import { sessionKey, type SessionRef } from "@/lib/machines/key";
@@ -555,8 +563,18 @@ export const Composer = memo(function Composer({
   // on as it is, so the failure line offers to carry it onto an account — or,
   // with no account stored yet, the way to add one.
   const { data: accountList } = useAccounts();
+  const { data: quota } = useQuota();
   const claudeAccounts = accountsForProvider(accountList?.accounts ?? [], "claude");
+  const claudeManagedAccounts = claudeAccounts.filter((a) => a.kind !== "local");
+  const claudeLocal = localAccountFor(claudeAccounts, "claude");
+  const claudeLocalQuota = claudeLocal ? quota?.accounts.find((a) => a.id === claudeLocal.id) : undefined;
   const localLogin = localLoginOf(accountList, "claude");
+  const localStuckByRest = claudeLocal
+    ? activeRests(claudeLocal).length > 0
+    : activeRests(localLogin ?? undefined).length > 0;
+  const localSignedOut = claudeLocal
+    ? isLocalAccountSignedOut(claudeLocal, claudeLocalQuota)
+    : localLoginSignedOut(localLogin);
   const localLoginStuck =
     failed &&
     !!onOpenSession &&
@@ -564,10 +582,10 @@ export const Composer = memo(function Composer({
     detail.claudeRoot === "local" &&
     detail.summary.scope === "owned" &&
     (looksLikeLoginFailure(detail.injection?.error) ||
-      activeRests(localLogin ?? undefined).length > 0 ||
-      (localLoginSignedOut(localLogin) && !detail.injection?.error?.includes("error_during_execution")));
-  const continueOffered = localLoginStuck && claudeAccounts.length > 0;
-  const addAccountOffered = localLoginStuck && !!accountList && claudeAccounts.length === 0;
+      localStuckByRest ||
+      (localSignedOut && !detail.injection?.error?.includes("error_during_execution")));
+  const continueOffered = localLoginStuck && claudeManagedAccounts.length > 0;
+  const addAccountOffered = localLoginStuck && !!accountList && claudeManagedAccounts.length === 0;
   // An actual failure pauses the queue so it can be reviewed. A user interrupt
   // does not: abandoning the current turn is often done specifically so the
   // correction already queued behind it can run. A POST refusal still pauses,

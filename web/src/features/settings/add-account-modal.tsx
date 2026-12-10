@@ -1,8 +1,11 @@
 /*
  * Two-step "Add" modal for Settings › Agents & accounts:
- *   Step 1: pick the type (Claude Code · OAuth, Claude Code · env, Codex · env,
- *           or ACP agent).
- *   Step 2: run the matching wizard or env form inline inside the same dialog
+ *   Step 1: pick the provider & auth type:
+ *     - Claude Code: local login, account login (OAuth), env
+ *     - Antigravity: local login, account login
+ *     - Codex: local login, env
+ *     - External agents: ACP agent
+ *   Step 2: run the matching local/wizard/env form inline inside the same dialog
  *           (or hand off cleanly to ACP's AgentDialog).
  *
  * Conforms to docs/ui-spec.md (0px radius, no shadows, 1px borders, at most 1
@@ -25,8 +28,10 @@ import { parseEnvBlock } from "@/features/accounts/env-block";
 import { EnvBlockField } from "@/features/accounts/env-block-field";
 import {
   accountsKey,
+  localAccountFor,
   quotaKey,
   useAccounts,
+  useLocalAccountSupport,
   type AccountKind,
   type AccountProvider,
 } from "@/features/accounts/use-accounts";
@@ -35,21 +40,31 @@ import { CapturePanel, useCaptureSettled, WIZARD_WIDE } from "@/features/setting
 import { SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { cn } from "@/lib/cn";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { PROVIDER_NAME } from "@/lib/provider-name";
 
 type AccountConflict = components["schemas"]["AccountConflict"];
 type SetupTokenStarted = components["schemas"]["SetupTokenStarted"];
 
-export type AddEntryType = "claude-oauth" | "claude-env" | "codex-env" | "agy-native" | "acp";
+export type AddEntryType =
+  | "claude-local"
+  | "claude-oauth"
+  | "claude-env"
+  | "agy-local"
+  | "agy-native"
+  | "codex-local"
+  | "codex-env"
+  | "acp";
 
-type Step = "pick" | "claude-oauth" | "claude-env" | "codex-env" | "agy-native";
+type AccountStep = Exclude<AddEntryType, "acp">;
+type Step = "pick" | AccountStep;
 /**
  * How a Claude OAuth credential gets here. The wizard is not a separate server
  * kind — it is the OAuth mode driven from this app instead of from a token the
- * user minted elsewhere. Codex has no OAuth flow here, only env.
+ * user minted elsewhere. Codex has no OAuth flow here, only local login or env.
  */
 type OAuthMethod = "wizard" | "paste";
 
-/** POST /api/accounts answered 409: the same secret is already stored. */
+/** POST /api/accounts answered 409: the same credential or local login is already stored. */
 class DuplicateAccountError extends Error {
   readonly existingLabel: string;
   constructor(existingLabel: string) {
@@ -58,8 +73,21 @@ class DuplicateAccountError extends Error {
   }
 }
 
-const MODAL_PICK_WIDTH = "w-[min(36rem,calc(100vw-2rem))]";
+const MODAL_PICK_WIDTH = "w-[min(42rem,calc(100vw-2rem))]";
 const MODAL_FORM_WIDTH = "w-[min(28rem,calc(100vw-2rem))]";
+
+function providerOfStep(step: Step): AccountProvider {
+  if (step === "codex-local" || step === "codex-env") return "codex";
+  if (step === "agy-local" || step === "agy-native") return "agy";
+  return "claude";
+}
+
+function kindOfStep(step: Step): AccountKind {
+  if (step === "claude-local" || step === "agy-local" || step === "codex-local") return "local";
+  if (step === "claude-oauth") return "oauth_token";
+  if (step === "agy-native") return "native_login";
+  return "env";
+}
 
 export function AddAccountModal({
   open,
@@ -68,6 +96,7 @@ export function AddAccountModal({
   onSelectAcp,
   onAdded,
   onStartAgyLogin,
+  supportsLocalAccounts: supportsLocalProp,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -79,12 +108,18 @@ export function AddAccountModal({
   onAdded?: (accountId: string | null) => void;
   /** Hand off directly to the Antigravity PTY login dialog once the native-login account is created. */
   onStartAgyLogin?: (account: components["schemas"]["Account"]) => void;
+  /** Override whether the connected server supports `kind: "local"` accounts (defaults to `useSupportsLocalAccounts()`). */
+  supportsLocalAccounts?: boolean;
 }) {
   const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
   const { data: accountList } = useAccounts();
+  const detectedSupport = useLocalAccountSupport();
+  const localSupportReady = supportsLocalProp !== undefined ? true : detectedSupport.ready;
+  const localAccountsSupported = supportsLocalProp ?? detectedSupport.supported;
+  const localUnsupported = localSupportReady && !localAccountsSupported;
 
   const [step, setStep] = useState<Step>(initialStep);
   const [oauthMethod, setOauthMethod] = useState<OAuthMethod>("wizard");
@@ -110,11 +145,12 @@ export function AddAccountModal({
     onSuccess: (data) => setCapture(data),
   });
 
-  const provider: AccountProvider = step === "codex-env" ? "codex" : step === "agy-native" ? "agy" : "claude";
-  const kind: AccountKind = step === "claude-oauth" ? "oauth_token" : step === "agy-native" ? "native_login" : "env";
+  const provider: AccountProvider = providerOfStep(step);
+  const kind: AccountKind = kindOfStep(step);
   // Parsed on every keystroke: the server applies the same rules, and a line
   // number is only useful while the line is still on screen.
   const block = parseEnvBlock(env, provider);
+  const accounts = accountList?.accounts ?? [];
 
   const addAccount = useMutation({
     mutationFn: async () => {
@@ -123,15 +159,15 @@ export function AddAccountModal({
           label: label.trim(),
           provider,
           kind,
-          // One or the other, never both: the block is the credential for an
-          // env account, the token is for an OAuth one, and native_login signs
-          // in interactively in its own directory next.
+          // One or the other, never both: env takes a block, OAuth takes a
+          // token, native_login signs in interactively next, and local uses the
+          // CLI's own login on this device with no stored credential.
           ...(kind === "env" ? { env } : kind === "oauth_token" ? { secret: secret.trim() } : {}),
         },
       });
       if (res.error) {
         if (res.response.status === 409) {
-          throw new DuplicateAccountError((res.error as AccountConflict).existingLabel);
+          throw new DuplicateAccountError((res.error as AccountConflict).existingLabel ?? "");
         }
         throw new Error(res.error.error);
       }
@@ -159,11 +195,16 @@ export function AddAccountModal({
       }
       onOpenChange(false);
     },
+    onError: (err) => {
+      if (err instanceof DuplicateAccountError) {
+        void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
+      }
+    },
   });
 
-  const resetFormState = () => {
+  const resetFormState = (defaultLabel = "") => {
     setOauthMethod("wizard");
-    setLabel("");
+    setLabel(defaultLabel);
     setSecret("");
     setEnv("");
     setCapture(null);
@@ -177,15 +218,15 @@ export function AddAccountModal({
     handingOffRef.current = false;
     setStep(initialStep);
     returningToPickRef.current = false;
-    resetFormState();
+    resetFormState(kindOfStep(initialStep) === "local" ? t("Local login") : "");
   }, [open, initialStep]);
 
   // Restore focus to the choice button when backing out from Step 2 to Step 1.
   useEffect(() => {
     if (!open || step !== "pick" || !returningToPickRef.current) return;
     returningToPickRef.current = false;
-    const btn = document.querySelector<HTMLElement>(`[data-add-type="${lastChoiceRef.current}"]`);
-    btn?.focus();
+    const btn = document.querySelector<HTMLButtonElement>(`[data-add-type="${lastChoiceRef.current}"]`);
+    if (btn && !btn.disabled) btn.focus();
   }, [open, step]);
 
   const pickType = (choice: AddEntryType) => {
@@ -196,7 +237,11 @@ export function AddAccountModal({
       onSelectAcp?.();
       return;
     }
-    resetFormState();
+    const nextKind = kindOfStep(choice);
+    if (nextKind === "local" && (localUnsupported || localAccountFor(accounts, providerOfStep(choice)))) {
+      return;
+    }
+    resetFormState(nextKind === "local" ? t("Local login") : "");
     setStep(choice);
   };
 
@@ -209,60 +254,125 @@ export function AddAccountModal({
   const title =
     step === "pick"
       ? t("add account or agent")
-      : step === "claude-oauth"
-        ? t("add Claude Code · OAuth")
-        : step === "claude-env"
-          ? t("add Claude Code · env")
-          : step === "agy-native"
-            ? t("add Antigravity · login")
-            : t("add Codex · env");
+      : step === "claude-local"
+        ? t("add Claude Code · local login")
+        : step === "claude-oauth"
+          ? t("add Claude Code · account login")
+          : step === "claude-env"
+            ? t("add Claude Code · env")
+            : step === "agy-local"
+              ? t("add Antigravity · local login")
+              : step === "agy-native"
+                ? t("add Antigravity · account login")
+                : step === "codex-local"
+                  ? t("add Codex · local login")
+                  : t("add Codex · env");
 
-  const credentialReady = kind === "native_login" ? true : kind === "env" ? block.issue === null : secret.trim() !== "";
+  const existingLocalForStep = kind === "local" ? localAccountFor(accounts, provider) : null;
+  const localRequiresUpdate = kind === "local" && localUnsupported;
+  const credentialReady =
+    kind === "local"
+      ? !existingLocalForStep && !localRequiresUpdate
+      : kind === "native_login"
+        ? true
+        : kind === "env"
+          ? block.issue === null
+          : secret.trim() !== "";
   const formReady = label.trim() !== "" && credentialReady && !addAccount.isPending;
 
-  const accountChoices: Array<{
-    id: Exclude<AddEntryType, "acp">;
+  const providerGroups: Array<{
+    provider: AccountProvider;
     name: string;
-    method: string;
-    badge?: string;
-    description: string;
-    capabilities: string;
-    icon: "claude" | "codex" | "agy";
+    cols: string;
+    choices: Array<{
+      id: AccountStep;
+      method: string;
+      badge?: string;
+      description: string;
+      capabilities: string;
+      existingLocalLabel?: string;
+    }>;
   }> = [
     {
-      id: "claude-oauth",
-      name: "Claude Code",
-      method: "OAuth",
-      badge: t("Recommended"),
-      description: t("Authorize via setup wizard or paste an OAuth token."),
-      capabilities: t("quota · auto-rotation"),
-      icon: "claude",
+      provider: "claude",
+      name: PROVIDER_NAME.claude,
+      cols: "sm:grid-cols-3",
+      choices: [
+        {
+          id: "claude-local",
+          method: t("local login"),
+          description: t("Use your existing Claude Code login on this device (~/.claude)."),
+          capabilities: t("quota · auto-rotation"),
+          existingLocalLabel: localAccountFor(accounts, "claude")?.label,
+        },
+        {
+          id: "claude-oauth",
+          method: t("account login"),
+          badge: t("Recommended"),
+          description: t("Authorize via setup wizard or paste an OAuth token."),
+          capabilities: t("quota · auto-rotation"),
+        },
+        {
+          id: "claude-env",
+          method: "env",
+          description: t("Inject ANTHROPIC_API_KEY, base URL, or custom gateway variables."),
+          capabilities: t("API key · gateway"),
+        },
+      ],
     },
     {
-      id: "claude-env",
-      name: "Claude Code",
-      method: "env",
-      description: t("Inject ANTHROPIC_API_KEY, base URL, or custom gateway variables."),
-      capabilities: t("API key · gateway"),
-      icon: "claude",
+      provider: "agy",
+      name: PROVIDER_NAME.agy,
+      cols: "sm:grid-cols-2",
+      choices: [
+        {
+          id: "agy-local",
+          method: t("local login"),
+          description: t("Use your existing Antigravity login on this device (~/.gemini/antigravity-cli)."),
+          capabilities: t("quota · auto-rotation"),
+          existingLocalLabel: localAccountFor(accounts, "agy")?.label,
+        },
+        {
+          id: "agy-native",
+          method: t("account login"),
+          description: t("Sign in via agy in an isolated account directory."),
+          capabilities: t("quota · auto-rotation"),
+        },
+      ],
     },
     {
-      id: "codex-env",
-      name: "Codex",
-      method: "env",
-      description: t("Inject OPENAI_API_KEY / CODEX_API_KEY and optional endpoint variables."),
-      capabilities: t("API key · endpoint"),
-      icon: "codex",
-    },
-    {
-      id: "agy-native",
-      name: "Antigravity",
-      method: "login",
-      description: t("Sign in via agy in an isolated account directory."),
-      capabilities: t("quota · auto-rotation"),
-      icon: "agy",
+      provider: "codex",
+      name: PROVIDER_NAME.codex,
+      cols: "sm:grid-cols-2",
+      choices: [
+        {
+          id: "codex-local",
+          method: t("local login"),
+          description: t("Use your existing Codex login on this device (~/.codex)."),
+          capabilities: t("quota"),
+          existingLocalLabel: localAccountFor(accounts, "codex")?.label,
+        },
+        {
+          id: "codex-env",
+          method: "env",
+          description: t("Inject OPENAI_API_KEY / CODEX_API_KEY and optional endpoint variables."),
+          capabilities: t("API key · endpoint"),
+        },
+      ],
     },
   ];
+
+  const isLocalCard = (id: AccountStep) => kindOfStep(id) === "local";
+  const firstEnabledId = providerGroups
+    .flatMap((group) => group.choices)
+    .find((choice) => !choice.existingLocalLabel && !(isLocalCard(choice.id) && localUnsupported))?.id;
+
+  const localHintText =
+    provider === "codex"
+      ? t("Uses your existing Codex CLI login on this device (~/.codex). Removing this account later only removes it from Droppen and never deletes your local CLI directory.")
+      : provider === "agy"
+        ? t("Uses your existing Antigravity CLI login on this device (~/.gemini/antigravity-cli). Removing this account later only removes it from Droppen and never deletes your local CLI directory.")
+        : t("Uses your existing Claude Code CLI login on this device (~/.claude). Removing this account later only removes it from Droppen and never deletes your local CLI directory.");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -272,59 +382,78 @@ export function AddAccountModal({
         finalFocus={() => (handingOffRef.current ? false : true)}
       >
         {step === "pick" ? (
-          <div data-add-modal-step="pick" className="flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span data-label="" className="label-caps text-2xs text-muted">
-                  {t("managed accounts")}
-                </span>
-                <span className="text-2xs text-faint">{t("added to the unified account list")}</span>
-              </div>
-              <div className="grid grid-cols-1 gap-px border border-border bg-border sm:grid-cols-2">
-                {accountChoices.map((choice, idx) => (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    autoFocus={idx === 0}
-                    data-add-type={choice.id}
-                    onClick={() => pickType(choice.id)}
-                    className="group flex min-h-28 w-full min-w-0 flex-col justify-between bg-bg p-3 text-left transition-colors hover:bg-hover"
-                  >
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="flex size-8 shrink-0 items-center justify-center border border-border bg-raised text-fg transition-colors group-hover:border-border-strong">
-                            <SourceIcon source={choice.icon} className="size-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-semibold leading-4 text-fg">{choice.name}</span>
-                              <Badge variant="default">{choice.method}</Badge>
-                            </div>
-                          </div>
-                        </div>
-                        {choice.badge && (
-                          <Badge variant="outline" className="shrink-0">
-                            {choice.badge}
-                          </Badge>
+          <div data-add-modal-step="pick" className="flex flex-col gap-3.5">
+            {providerGroups.map((group) => (
+              <div key={group.provider} data-add-provider-group={group.provider} className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-2">
+                  <SourceIcon source={group.provider} className="size-3.5 shrink-0 text-fg" />
+                  <span data-label="" className="label-caps text-2xs text-muted">
+                    {group.name}
+                  </span>
+                </div>
+                <div className={cn("grid grid-cols-1 gap-px border border-border bg-border", group.cols)}>
+                  {group.choices.map((choice) => {
+                    const alreadyAdded = Boolean(choice.existingLocalLabel);
+                    const requiresUpdate = isLocalCard(choice.id) && localUnsupported;
+                    const cardDisabled = alreadyAdded || requiresUpdate;
+                    return (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        autoFocus={choice.id === firstEnabledId}
+                        disabled={cardDisabled}
+                        data-add-type={choice.id}
+                        data-already-added={alreadyAdded ? "true" : undefined}
+                        data-requires-update={requiresUpdate ? "true" : undefined}
+                        onClick={() => pickType(choice.id)}
+                        className={cn(
+                          "group flex min-h-24 w-full min-w-0 flex-col justify-between bg-bg p-2.5 text-left transition-colors",
+                          cardDisabled ? "cursor-not-allowed opacity-55" : "hover:bg-hover",
                         )}
-                      </div>
-                      <p className="text-2xs leading-4 text-muted">{choice.description}</p>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-border pt-2 font-mono text-2xs text-faint">
-                      <span className="truncate">{choice.capabilities}</span>
-                      <ArrowRightIcon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
-                      />
-                    </div>
-                  </button>
-                ))}
+                      >
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold leading-4 text-fg">{choice.method}</span>
+                            {alreadyAdded ? (
+                              <Badge variant="outline" className="shrink-0">
+                                {t("added")}
+                              </Badge>
+                            ) : requiresUpdate ? (
+                              <Badge variant="outline" className="shrink-0">
+                                {t("update required")}
+                              </Badge>
+                            ) : choice.badge ? (
+                              <Badge variant="outline" className="shrink-0">
+                                {choice.badge}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <p className="text-2xs leading-4 text-muted">{choice.description}</p>
+                        </div>
+                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border pt-1.5 font-mono text-2xs text-faint">
+                          <span className="truncate">
+                            {alreadyAdded
+                              ? t("Already added as {{label}}", { label: choice.existingLocalLabel })
+                              : requiresUpdate
+                                ? t("Update Droppen on this device first")
+                                : choice.capabilities}
+                          </span>
+                          {!cardDisabled && (
+                            <ArrowRightIcon
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+                            />
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            ))}
 
             {onSelectAcp && (
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span data-label="" className="label-caps text-2xs text-muted">
                     {t("external agents")}
@@ -335,7 +464,7 @@ export function AddAccountModal({
                   type="button"
                   data-add-type="acp"
                   onClick={() => pickType("acp")}
-                  className="group flex w-full min-w-0 items-center gap-3 border border-border bg-bg p-3 text-left transition-colors hover:bg-hover"
+                  className="group flex w-full min-w-0 items-center gap-3 border border-border bg-bg p-2.5 text-left transition-colors hover:bg-hover"
                 >
                   <span className="flex size-8 shrink-0 items-center justify-center border border-border bg-raised text-fg transition-colors group-hover:border-border-strong">
                     <GlyphIcon glyph={ACP_GLYPH} className="size-4" />
@@ -453,10 +582,12 @@ export function AddAccountModal({
                     autoFocus
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
-                    placeholder={t("work account")}
+                    placeholder={kind === "local" ? t("Local login") : t("work account")}
                   />
                 </SettingField>
-                {kind === "native_login" ? (
+                {kind === "local" ? (
+                  <SettingsHint>{localHintText}</SettingsHint>
+                ) : kind === "native_login" ? (
                   <SettingsHint>
                     {t(
                       "Creates an isolated Antigravity account directory and opens `agy acp --login` here so you can sign in with Google. Supports quota monitoring and auto-rotation.",
@@ -482,6 +613,16 @@ export function AddAccountModal({
                     />
                   </SettingField>
                 )}
+                {localRequiresUpdate && (
+                  <SettingsNote mono={false} tone="warn" className="text-xs">
+                    {t("Update Droppen on this device first to add local login as an account")}
+                  </SettingsNote>
+                )}
+                {existingLocalForStep && !(kind === "local" && addAccount.isError && addAccount.error instanceof DuplicateAccountError) && (
+                  <SettingsNote mono={false} tone="warn" className="text-xs">
+                    {t("Local login is already added as {{label}}", { label: existingLocalForStep.label })}
+                  </SettingsNote>
+                )}
                 {unverified && (
                   <SettingsNote mono={false} tone="warn" className="text-xs">
                     {t("saved, but it could not be checked: {{why}}", { why: unverified })}
@@ -490,7 +631,11 @@ export function AddAccountModal({
                 {addAccount.isError && (
                   <SettingsNote mono={false} tone="danger" className="text-xs">
                     {addAccount.error instanceof DuplicateAccountError
-                      ? t("Already registered as {{label}}", { label: addAccount.error.existingLabel })
+                      ? kind === "local"
+                        ? addAccount.error.existingLabel
+                          ? t("Local login is already added as {{label}}", { label: addAccount.error.existingLabel })
+                          : t("Local login is already added for {{provider}}", { provider: PROVIDER_NAME[provider] })
+                        : t("Already registered as {{label}}", { label: addAccount.error.existingLabel })
                       : addAccount.error.message}
                   </SettingsNote>
                 )}

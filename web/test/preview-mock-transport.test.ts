@@ -1216,21 +1216,37 @@ test("MockTransport enforces real startAccountFor rules and rejects non-UTF-8 cl
     accounts: state.accounts.accounts,
     defaultAccountId: null,
     defaultCodexAccountId: null,
-    local: {
-      claude: { state: "signed_out", rest: [], isDefault: true },
-      codex: { state: "signed_in", rest: [], isDefault: false },
-    },
+    defaultAgyAccountId: null,
   };
   const mock = createMockServer(state, { replyDelayMs: 0 });
   try {
-    // Explicit local default wins over signed-out pool fallback (`local_chosen`)
+    // Automatic rotation picks the first free pool account (`auto`)
     const chosenRes = await mock.transport.fetch(
       new Request("http://preview.invalid/api/accounts/start?provider=claude"),
     );
     assert.equal(chosenRes.status, 200);
     const chosen = (await chosenRes.json()) as { accountId: string | null; reason: string };
-    assert.equal(chosen.accountId, null);
-    assert.equal(chosen.reason, "local_chosen");
+    assert.equal(chosen.accountId, "acct-claude-work");
+    assert.equal(chosen.reason, "auto");
+
+    // Adding a duplicate local login for the same provider returns 409 duplicate_account
+    const localCreate = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/accounts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: "Local login", provider: "claude", kind: "local" }),
+      }),
+    );
+    assert.equal(localCreate.status, 201);
+    const dupLocal = await mock.transport.fetch(
+      new Request("http://preview.invalid/api/accounts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ label: "Another local", provider: "claude", kind: "local" }),
+      }),
+    );
+    assert.equal(dupLocal.status, 409);
+    assert.deepEqual(await dupLocal.json(), { error: "duplicate_account", existingLabel: "Local login" });
 
     // Non-UTF-8 uploaded attachment is rejected by claude chat start with 400
     const binForm = new FormData();
