@@ -33,8 +33,13 @@ nonce, time_ms}` (label `rh/v1 hub-login`):
 
 `hub` is always the origin the client dialled (`wss://host[:port]`), never the
 one a `challenge` claims: a signature for one server is worthless at
-another. `time_ms` must be within 5 minutes of the server's clock. Signing in
-takes at most 30 s on the hub (10 s on a relay).
+another. `time_ms` must be within ±5 minutes of the hub's clock (on `/v1/client`,
+`/v1/agent`, `/v1/relay`, and HTTP `POST /v1/session`) and within ±1 minute
+(`60_000` ms) of a relay's clock (on `/v1/connect`). When `time_ms` is outside
+the window, the server rejects the request before database or ticket lookup with
+`code: "clock_skew"` and top-level `server_time_ms` (keeping WebSocket close
+`4401` / HTTP `401` for older clients). Signing in takes at most 30 s on the
+hub (10 s on a relay).
 
 ## `/v1/client` (device → hub)
 
@@ -48,11 +53,14 @@ hub    → main_device {machine, set_ms}          the account's main device
          … then frames and control both ways
 ```
 
-A refused sign-in is `error {code, message}` and a close: 4401 (`denied`:
-bad signature, clock, session not this device's own device session) or 4403
-(`removed`; `host_devices_off`: a host signing in as a device while the hub
-runs `DROPPEN_HUB_CHAIN_V3=off`; `account_suspended`). The web app renews its device session (HTTP) after a 4401 and
-reconnects.
+A refused sign-in is `error {code, message, server_time_ms?}` and a close: 4401
+(`clock_skew` with `server_time_ms` when `time_ms` is outside ±5 minutes of the
+hub's clock, checked before database lookup; `denied`: bad signature, session
+not this device's own device session) or 4403 (`removed`; `host_devices_off`: a
+host signing in as a device while the hub runs `DROPPEN_HUB_CHAIN_V3=off`;
+`account_suspended`). The web app renews its device session (HTTP) after a 4401
+`denied` and reconnects; on `clock_skew` it backs off slowly and prompts the
+user to sync their system clock.
 
 A sign-in also records when the device was last seen and, if the upgrade's
 `User-Agent` names a known device or browser, the device's short name
@@ -84,7 +92,7 @@ kept.
 | `stream_refused` | `ch`, `stream`, `code`, `retry_ms?` | a subscription the hub will not serve: `forbidden`, `invalid` (a `ch` in use), `limit` (256 per connection) |
 | `rotation` | `host`, `state`, `reason?` | a host's identity key renewal changed state (http.md [identity key renewals](http.md#identity-key-renewals)): `pending`, `attempt`, `staged`, `committed`, or `none` (withdrawn); `reason` when an attempt or a staging failed (`not_acked`, `conflict`, `expired`, `refused`, `interrupted`, `replaced`: the last two no evidence — ask again with a fresh nonce), or with `state: "staged"` and `reason: "replaced"` when a staged host's agent connection was replaced (the new sign-in owes the confirmation). `GET /v1/rotations` has the rest |
 | `host_dispute` | `host`, `kind`, `seen_ms` | evidence that someone else holds a host's key: `disputed` (a retired key's signed statement disputing the renewal that retired it — the only kind that isolates the host; http.md `POST /v1/rotations/{host}/disputes`), `retired_login` (a sign-in with a key a renewal retired), `not_acked`, `conflict` (a voided staging). At most 4 an hour per host; `GET /v1/rotations` `disputes` has the evidence itself |
-| `error` | `code`, `message`, `fp?` | see the codes below |
+| `error` | `code`, `message`, `fp?`, `retired_seq?`, `server_time_ms?` | see the codes below |
 
 `presence` items: `{id, state: "online"|"offline"|"unknown", since_ms,
 via?: [{relay, rtt_ms?}], relays?: bool}` — `unknown` for a while after the
@@ -142,11 +150,15 @@ dead from that moment, and whatever it still sends is dropped (a socket
 delivers data for a while after the hub's close). Any other agent connection
 of the host still open when it stages owes the confirmation below.
 
-**Sign-in errors.** A sign-in the hub cannot check now (its database) is
-`error {code: "unavailable"}` and 1011 — never `denied`, so an agent never
-takes it for a word about its key; it backs off and tries the same key again.
-A sign-in whose key changed between its check and `welcome` (a renewal
-committed meanwhile) is `error {code: "rotated"}` and 4401.
+**Sign-in errors.** A sign-in whose `time_ms` is outside ±5 minutes of the
+hub's clock is `error {code: "clock_skew", message, server_time_ms}` and 4401,
+checked before database lookup — never `denied`, so an agent with a staged
+rotation key never falls back to its old key on clock drift. A sign-in the hub
+cannot check now (its database) is `error {code: "unavailable"}` and 1011 —
+never `denied`, so an agent never takes it for a word about its key; it backs
+off and tries the same key again. A sign-in whose key changed between its check
+and `welcome` (a renewal committed meanwhile) is `error {code: "rotated"}` and
+4401.
 
 **The window.** While the host is staged, every sign-in with its current
 (old) key owes the new key's confirmation within 20 s of `welcome`: once its
@@ -211,8 +223,12 @@ hub   → welcome …                                as above: this is also its 
 `sig` is the `HubLogin {role: Agent}` signature under the new `sign_key` with
 the assigned ids (proof the agent holds it); `proof` is the enrollment proof
 the device checks (`GET /v1/enrollments/{token}`) before it adds the host
-(`[AddDevice3{host}, KeyEpochs]`; v2: `AddMachine`). Until the machine is in
-the chain its stream writes are dropped.
+(`[AddDevice3{host}, KeyEpochs]`; v2: `AddMachine`). If `enroll_proof`'s
+`time_ms` is outside ±5 minutes of the hub's clock, the hub answers
+`error {code: "clock_skew", message, server_time_ms}` and closes 4401; because
+`enroll` has already consumed the one-time enrollment code, the operator must
+sync the machine's clock and generate a new enrollment code before retrying.
+Until the machine is in the chain its stream writes are dropped.
 
 **A removed machine** (its account's chain has a `RemoveMachine` naming it)
 is cut off and stays out: its live connection gets the `CHAIN` frame with
@@ -338,7 +354,7 @@ in again closes its previous link (4001).
 |---|---|---|
 | `challenge` | `nonce`, `hub`, `version` | |
 | `welcome`, `registered` | `id`, `ticket_keys: [{kid, key}]` | the keys tickets are signed with |
-| `error` | `code`, `message` | `unknown_relay` (register next), `key_mismatch`, `denied`, `bad_token`, `bad_key`, `bad_origin`, `origin_proof` (at sign-in: the relay retries later; after `meta`: the old origin is kept and the link stays up), `origin_taken`, `refused`, `retired`, `too_many_attempts`, `bad_message`, `sign_in_first`, `unexpected`, `unavailable` |
+| `error` | `code`, `message`, `server_time_ms?` | `unknown_relay` (register next), `clock_skew` (with `server_time_ms`; checked before DB/token lookup on `login`/`register` and before signature check on `rotate`; 4401 on `login`/`register`, link stays up on `rotate`), `key_mismatch`, `denied`, `bad_token`, `bad_key`, `bad_origin`, `origin_proof` (at sign-in: the relay retries later; after `meta`: the old origin is kept and the link stays up), `origin_taken`, `refused`, `retired`, `too_many_attempts`, `bad_message`, `sign_in_first`, `unexpected`, `unavailable` |
 | `usage_ok` | `boot`, `seq` | a usage report is recorded |
 | `revoke` | `account`, `id` (`null`: the whole account, e.g. a deleted one), `at_ms`, `role?` (`"device"` or `"agent"`: only the tickets of that role — a host's device-role and agent tickets carry the same id; absent: both) | close those connections and refuse tickets issued at or before `at_ms`; replayed at every sign-in while in force. `role` only to a relay that named `revoke-role/1`; a relay ignores a role it does not know |
 | `replayed` | `revocations` | the replay is complete (a relay that just started waits for this before taking sign-ins) |
@@ -364,7 +380,11 @@ The ticket comes from `POST /v1/relays/tickets` (devices) or `relay_tickets`
 on `/v1/agent` (agents); `sig` is `HubLogin {role: RelayDevice|RelayAgent}`
 naming **the relay's origin**, under the key the ticket names. A relay that
 just started waits up to 5 s for the hub's replay of revocations before
-answering. A ticket that runs out and is not renewed closes the connection
+answering. A sign-in's `time_ms` must be within ±1 minute (`60_000` ms) of the
+relay's clock — stricter than the hub's ±5 minute window — and is checked
+before ticket parsing, revocation lookup, or signature verification; a skewed
+sign-in receives `error {code: "clock_skew", message, server_time_ms}` and
+closes 4401. A ticket that runs out and is not renewed closes the connection
 (4419). A relay takes a ticket (at sign-in or as a renewal) only if it runs
 no longer than the hub issues them for, `expires_ms − issued_ms` at most 15
 minutes (`droppen_proto::ticket::MAX_TICKET_LIFETIME_MS`), and its `issued_ms` is
@@ -383,7 +403,7 @@ out (4419).
 | `presence` | s2c | `machines: [{id, state: "online"|"offline", since_ms?}]` | devices: a snapshot (no `since_ms`), then changes |
 | `ticket_ok` | s2c | `expires_ms` | |
 | `goaway` | s2c | `retry_ms`, `reason` | the relay is draining: move to another |
-| `error` | s2c | `code`, `message`, `retry_ms?` | `denied`, `limit`, `expired`, `bad_ticket` (a renewal refused; the connection stays), `busy`, `bad_message`, `sign_in_first`, `unexpected` |
+| `error` | s2c | `code`, `message`, `retry_ms?`, `server_time_ms?` | `clock_skew` (with `server_time_ms`), `denied`, `limit`, `expired`, `bad_ticket` (a renewal refused; the connection stays), `busy`, `bad_message`, `sign_in_first`, `unexpected` |
 
 **Frames**: `OPEN` (devices only; an agent's is answered `CLOSE` 4400),
 `DATA`, `CREDIT`, `CLOSE`, `PING`, `PONG`; any other critical frame closes
@@ -478,6 +498,7 @@ Codes 4408 and 4412 from the agent are end to end: the hub and relays pass
 | `unexpected` | 4400 | a message this peer may not send now (or ever) |
 | `bad_frame` | 4400 | not one whole valid frame |
 | `sign_in_first` | 4401 | anything but sign-in before it |
+| `clock_skew` | 4401 | `time_ms` is outside the server's clock window (±5 min on the hub, ±1 min on a relay); includes `server_time_ms` (Unix epoch ms) and is checked before database or ticket lookup |
 | `denied` | 4401 | the sign-in does not verify |
 | `removed` | 4403 | the device or machine was removed from the account (the chain names it removed); do not reconnect as it |
 | `forbidden` | 4403 | `SUB` from a device not current in the chain |

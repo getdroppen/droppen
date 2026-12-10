@@ -52,6 +52,20 @@ pub struct AgentStatus {
     pub error: Option<String>,
     /// The hub refuses this computer's sign-in (retried; not a removal).
     pub refused: Option<String>,
+    /// Machine-readable refusal code from the hub when `refused` is set (for
+    /// example `"clock_skew"`).
+    pub refusal_code: Option<String>,
+    /// Estimated local clock offset from the hub in ms (`local_ms - server_time_ms`),
+    /// set when sign-in was refused for `clock_skew`.
+    pub clock_skew_ms: Option<i64>,
+    /// The hub's reported Unix epoch clock in ms, set when sign-in was refused
+    /// for `clock_skew`.
+    pub server_time_ms: Option<u64>,
+    /// Estimated local clock offset from a relay in ms (`local_ms - server_time_ms`),
+    /// set when a relay refuses sign-in for `clock_skew`.
+    pub relay_clock_skew_ms: Option<i64>,
+    /// The relay's reported Unix epoch clock in ms, set alongside `relay_clock_skew_ms`.
+    pub relay_server_time_ms: Option<u64>,
     /// The verified chain's seq.
     pub chain_seq: Option<u64>,
     /// How many current devices the chain lists.
@@ -89,6 +103,11 @@ impl AgentStatus {
             since_ms: None,
             error: None,
             refused: None,
+            refusal_code: None,
+            clock_skew_ms: None,
+            server_time_ms: None,
+            relay_clock_skew_ms: None,
+            relay_server_time_ms: None,
             chain_seq: None,
             devices: None,
             machines: None,

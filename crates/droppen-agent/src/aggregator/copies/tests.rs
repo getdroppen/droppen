@@ -1,4 +1,5 @@
 use super::*;
+use droppen_proto::record::{FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1};
 use serde_json::json;
 
 /// An agent state that is not enrolled yet (`AgentState::enrolling`

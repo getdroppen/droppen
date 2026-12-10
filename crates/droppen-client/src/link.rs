@@ -68,8 +68,12 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectError {
     /// The hub answered the login with `error {code, …}`: `denied` (renew
-    /// the device session), `removed`, `host_devices_off`, …
-    Refused { code: String, answer: String },
+    /// the device session), `clock_skew`, `removed`, `host_devices_off`, …
+    Refused {
+        code: String,
+        answer: String,
+        server_time_ms: Option<u64>,
+    },
     /// No answer, or not one that says (the network, a close, a timeout).
     Failed(String),
 }
@@ -126,6 +130,7 @@ pub async fn connect_device(hub: &HubUrl, account: &str, device: &str, sign: &Si
             Some(code) if welcome["t"] == "error" => ConnectError::Refused {
                 code: code.to_string(),
                 answer: welcome.to_string(),
+                server_time_ms: welcome["server_time_ms"].as_u64(),
             },
             _ => failed(format!("sign-in refused: {welcome}")),
         });

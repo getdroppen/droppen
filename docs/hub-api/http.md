@@ -437,12 +437,14 @@ device that kept its keys for a deleted account hears it on its next renewal
 the hub merely does not know — no such evidence — is `401 denied`, as ever:
 a hub restored from a backup or pointed at the wrong database never makes a
 browser wipe its keys.
-Errors: `401 denied` (anything wrong: unknown device, bad signature, stale
-or reused nonce, clock — never a check the hub could not make, which is
-`503 unavailable`), `401 rotated`, `403 device_removed`,
-`403 account_suspended`, `410 account_deleted`,
-`403 rotation_pending`, `400 bad_request` (`nonce`
-not 32 bytes of hex), `429 rate` (with `retry_after_ms`). Limits: 30 a
+Errors: `401 clock_skew` (with `server_time_ms`: `time_ms` is outside ±5
+minutes of the hub's clock, checked before database lookup, deleted-account
+checks, rate limits, and nonce consumption), `401 denied` (anything else wrong:
+unknown device, bad signature, stale or reused nonce — never a check the hub
+could not make, which is `503 unavailable`), `401 rotated`,
+`403 device_removed`, `403 account_suspended`, `410 account_deleted`,
+`403 rotation_pending`, `400 bad_request` (`nonce` not 32 bytes of hex),
+`429 rate` (with `retry_after_ms`). Limits: 30 a
 minute and 300 an hour per device, spent only by the device's own valid
 signature — the hub's table of answered nonces is shared, and no one device
 may fill it; a made-up signature naming the device, or another device of the

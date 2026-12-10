@@ -87,6 +87,15 @@ impl HttpError {
             _ => None,
         }
     }
+
+    /// The hub's reported Unix epoch clock in milliseconds (`{"server_time_ms": ...}`),
+    /// if present on an error response (for example `401 clock_skew`).
+    pub fn server_time_ms(&self) -> Option<u64> {
+        match self {
+            HttpError::Status { body, .. } => body["server_time_ms"].as_u64(),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for HttpError {

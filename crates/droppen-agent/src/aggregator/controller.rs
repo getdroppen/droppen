@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use gotcha_core::Schematic;
 use droppen_proto::chain::{Action, ChainError, ChainState, DeviceStatus, Signer};
+use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock};
 use droppen_proto::identity::MachineIdentity;
 use droppen_proto::wrap::{self, HostKeyContext, WrapError};
 use serde::{Deserialize, Serialize};
@@ -437,8 +438,20 @@ struct Controller {
     suspended: Option<(u64, u64)>,
 }
 
+/// How the controller sleeps between rounds.
+enum RoundWait {
+    Normal(Duration),
+    ClockSkew { local_ms: u64, server_time_ms: Option<u64> },
+}
+
 /// Run the controller until `env.cancel`.
 pub async fn run(env: Env) {
+    run_with_clock(env, Arc::new(SystemDualClock)).await;
+}
+
+pub(crate) async fn run_with_clock<C: DualClock>(env: Env, clock: C) {
+    let mut skew_backoff = ClockSkewBackoff::new();
+    let mut detector = ClockJumpDetector::with_clock(clock);
     let mut c = Controller {
         env,
         client: None,
@@ -457,17 +470,44 @@ pub async fn run(env: Env) {
         if c.env.cancel.is_cancelled() {
             break;
         }
-        let wait = c.round().await;
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            changed = c.env.chain.changed() => {
-                if changed.is_err() {
+        match c.round(&mut skew_backoff).await {
+            RoundWait::Normal(wait) => {
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    changed = c.env.chain.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    // Mail was pushed: read it now (the rounds above are the fallback).
+                    () = c.env.nudge.notified() => {}
+                    () = c.env.cancel.cancelled() => break,
+                }
+            }
+            // Clock-skew slow backoff must NOT be interrupted by `nudge.notified()`:
+            // only cancellation, a detected system clock jump, or turning off /
+            // leaving the aggregator wakes it early (without resetting backoff).
+            RoundWait::ClockSkew { local_ms, server_time_ms } => {
+                let refusal = crate::clock_skew::SkewRefusal {
+                    role: "aggregator-controller",
+                    local_ms,
+                    server_time_ms,
+                    message: "clock_skew",
+                };
+                if crate::clock_skew::wait_after_clock_skew_until(
+                    refusal,
+                    &mut skew_backoff,
+                    &mut detector,
+                    &c.env.cancel,
+                    std::future::pending(),
+                    || !c.env.switch.is_on() || c.env.enrollment.view().is_none(),
+                )
+                .await
+                    == crate::clock_skew::WaitOutcome::Cancelled
+                {
                     break;
                 }
             }
-            // Mail was pushed: read it now (the rounds above are the fallback).
-            () = c.env.nudge.notified() => {}
-            () = c.env.cancel.cancelled() => break,
         }
     }
     c.env.keys_out.send_replace(None);
@@ -494,24 +534,24 @@ impl Controller {
         self.env.timing.idle_every
     }
 
-    async fn round(&mut self) -> Duration {
+    async fn round(&mut self, skew_backoff: &mut ClockSkewBackoff) -> RoundWait {
         if !self.env.switch.is_on() {
-            return self.idle(None);
+            return RoundWait::Normal(self.idle(None));
         }
         let Some(view) = self.env.enrollment.view() else {
-            return self.idle(None);
+            return RoundWait::Normal(self.idle(None));
         };
         if let Some((account, device, at)) = &self.hub_removed {
             if *account == view.account && *device == view.me {
                 let left = (REMOVED_EVERY.as_millis() as u64).saturating_sub(droppen_base::time::now_ms_u64().saturating_sub(*at));
                 if left > 0 {
-                    return Duration::from_millis(left);
+                    return RoundWait::Normal(Duration::from_millis(left));
                 }
             }
             self.hub_removed = None;
         }
         if let Some(wait) = self.parked() {
-            return wait;
+            return RoundWait::Normal(wait);
         }
         // The client and the keys are bound to this enrollment.
         if self
@@ -521,7 +561,7 @@ impl Controller {
         {
             self.client = match DeviceClient::new(&view.hub, &view.account, &view.me) {
                 Ok(client) => Some(client),
-                Err(error) => return self.idle(Some(error)),
+                Err(error) => return RoundWait::Normal(self.idle(Some(error))),
             };
             self.keys = None;
             self.later.clear();
@@ -534,7 +574,7 @@ impl Controller {
                 Ok(keys) => self.keys = Some(keys.guarded(guard)),
                 Err(error) => {
                     tracing::error!(%error, "cannot read the other devices' keys");
-                    return self.idle(Some(error));
+                    return RoundWait::Normal(self.idle(Some(error)));
                 }
             }
         }
@@ -542,19 +582,25 @@ impl Controller {
         match self.work(&view).await {
             Ok(missing) => {
                 self.backoff = BACKOFF_MIN;
+                skew_backoff.reset();
                 self.report(&view, None);
-                if missing {
+                RoundWait::Normal(if missing {
                     self.env.timing.gap_every
                 } else {
                     self.env.timing.idle_every
-                }
+                })
+            }
+            Err(error @ HubError::ClockSkew { server_time_ms }) => {
+                let local_ms = droppen_base::time::now_ms_u64();
+                self.report(&view, Some(error.to_string()));
+                RoundWait::ClockSkew { local_ms, server_time_ms }
             }
             Err(HubError::Removed) => {
                 // The hub says this device was removed (while this computer was
                 // offline, say, so its chain never showed it): what it held to
                 // control the others goes now, and it stops asking (S2).
                 self.forget_removed(&view);
-                self.env.timing.idle_every.max(Duration::from_millis(1))
+                RoundWait::Normal(self.env.timing.idle_every.max(Duration::from_millis(1)))
             }
             Err(HubError::Suspended) => {
                 // Parked until the chain moves — the renewal committed (the
@@ -563,7 +609,7 @@ impl Controller {
                 tracing::info!(device = %view.me, "the hub suspends the device role while this computer's identity renewal is pending: parked until the chain moves");
                 self.suspended = Some((*self.env.chain.borrow(), droppen_base::time::now_ms_u64() + REFUSED_EVERY.as_millis() as u64));
                 self.report(&view, Some(HubError::Suspended.to_string()));
-                REFUSED_EVERY
+                RoundWait::Normal(REFUSED_EVERY)
             }
             Err(error) => {
                 let wait = match &error {
@@ -577,7 +623,7 @@ impl Controller {
                 };
                 tracing::warn!(%error, "the device role could not reach the hub; trying again in {wait:?}");
                 self.report(&view, Some(error.to_string()));
-                wait
+                RoundWait::Normal(wait)
             }
         }
     }
@@ -757,7 +803,9 @@ impl Controller {
         for admin in admins {
             match self.client.as_mut().expect("a client").ask(&admin).await {
                 Ok(()) => asked.push(admin),
-                Err(error @ (HubError::Unauthorized | HubError::Unreachable(_) | HubError::Suspended)) => return Err(error),
+                Err(error @ (HubError::Unauthorized | HubError::ClockSkew { .. } | HubError::Unreachable(_) | HubError::Suspended)) => {
+                    return Err(error)
+                }
                 Err(error) => tracing::warn!(%error, %admin, "could not ask an admin for keys"),
             }
         }

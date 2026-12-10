@@ -34,6 +34,13 @@ const RENEW_BEFORE_MS: u64 = 5 * 60 * 1000;
 /// Why a request to the hub failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubError {
+    /// `401 clock_skew`: this computer's system clock is outside the hub's
+    /// allowed skew window. Must not clear the held device session or trigger
+    /// removal handling.
+    ClockSkew {
+        /// The hub's reported Unix epoch clock in ms, when present.
+        server_time_ms: Option<u64>,
+    },
     /// The session is not (or no longer) good: mint a new one.
     Unauthorized,
     /// `403 device_removed`: the hub says this device was removed (only the
@@ -57,6 +64,10 @@ pub enum HubError {
 impl std::fmt::Display for HubError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            HubError::ClockSkew { server_time_ms } => {
+                let hint = droppen_proto::clock_skew::format_skew_hint(droppen_base::time::now_ms_u64(), *server_time_ms);
+                write!(f, "clock skew refused by the hub: {hint}")
+            }
             HubError::Unauthorized => f.write_str("the hub did not take this device's session"),
             HubError::Removed => f.write_str("the hub says this device was removed"),
             HubError::Off => f.write_str("the hub lets no device that runs AI act as a device now"),
@@ -83,6 +94,16 @@ pub trait HubOriginExt {
 impl HubOriginExt for str {
     fn http_base(&self) -> String {
         droppen_proto::netpolicy::ws_to_http(self)
+    }
+}
+
+/// Extract `Some(server_time_ms)` if `error` is an HTTP `401` with `error == "clock_skew"`.
+pub(crate) fn http_clock_skew(error: &HttpError) -> Option<Option<u64>> {
+    match error {
+        HttpError::Status { status, body, .. } if status.as_u16() == 401 && body["error"].as_str() == Some("clock_skew") => {
+            Some(crate::clock_skew::parse_server_time_ms(body))
+        }
+        _ => None,
     }
 }
 
@@ -150,6 +171,9 @@ impl DeviceClient {
         }
         let code = body["error"].as_str().unwrap_or_default().to_string();
         Err(match (status, code.as_str()) {
+            (401, "clock_skew") => HubError::ClockSkew {
+                server_time_ms: crate::clock_skew::parse_server_time_ms(body),
+            },
             (401, _) => HubError::Unauthorized,
             (403, "device_removed") => HubError::Removed,
             (403, "host_devices_off") => HubError::Off,
@@ -264,6 +288,12 @@ mod tests {
     fn refusals_are_told_apart() {
         let body = |code: &str| json!({"error": code});
         assert_eq!(DeviceClient::judge(204, &Value::Null), Ok(()));
+        assert_eq!(
+            DeviceClient::judge(401, &json!({"error": "clock_skew", "server_time_ms": 1_700_000_000_000u64})),
+            Err(HubError::ClockSkew {
+                server_time_ms: Some(1_700_000_000_000),
+            })
+        );
         assert_eq!(DeviceClient::judge(401, &body("denied")), Err(HubError::Unauthorized));
         assert_eq!(DeviceClient::judge(403, &body("device_removed")), Err(HubError::Removed));
         assert_eq!(DeviceClient::judge(403, &body("host_devices_off")), Err(HubError::Off));
@@ -279,5 +309,51 @@ mod tests {
             DeviceClient::judge(403, &body("not_an_admin")),
             Err(HubError::Refused(403, "not_an_admin".into()))
         );
+    }
+
+    #[tokio::test]
+    async fn clock_skew_401_preserves_session_while_denied_clears_it() {
+        let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_srv = mode.clone();
+        let app = axum::Router::new().route(
+            "/v1/me",
+            axum::routing::get(move || {
+                let m = mode_srv.load(std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if m == 0 {
+                        (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({"error": "clock_skew", "message": "skewed", "server_time_ms": 1_700_000_000_000u64})),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({"error": "denied", "message": "expired"})),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let mut client = DeviceClient::new(&origin, "a-1", "m-me").unwrap();
+        client.session = Some((zeroize::Zeroizing::new("valid-tok".into()), u64::MAX));
+
+        // 401 clock_skew must NOT clear self.session.
+        let err = client.me().await.unwrap_err();
+        assert_eq!(
+            err,
+            HubError::ClockSkew {
+                server_time_ms: Some(1_700_000_000_000)
+            }
+        );
+        assert!(client.signed_in(0), "401 clock_skew must keep the held device session");
+
+        // 401 denied MUST clear self.session.
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(client.me().await.unwrap_err(), HubError::Unauthorized);
+        assert!(!client.signed_in(0), "401 denied must clear the held device session");
     }
 }

@@ -682,3 +682,369 @@ fn a_relay_is_measured_once_at_a_time() {
     let (fourth, _) = measuring.begin(directory(&["c"]));
     assert_eq!(ids(&fourth), ["c"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn relay_clock_skew_backs_off_slowly_keeps_ticket_and_wakes_on_jump() {
+    use std::sync::atomic::AtomicU64;
+
+    struct FakeClock {
+        wall: AtomicU64,
+        mono: AtomicU64,
+    }
+    impl droppen_proto::clock_skew::DualClock for FakeClock {
+        fn wall_ms(&self) -> u64 {
+            self.wall.load(Ordering::SeqCst)
+        }
+        fn mono_ms(&self) -> u64 {
+            self.mono.load(Ordering::SeqCst)
+        }
+    }
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = attempts.clone();
+    let relay_addr = serve(axum::Router::new().route(
+        "/v1/connect",
+        get(move |ws: WebSocketUpgrade| {
+            let attempts = attempts_srv.clone();
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                    let challenge = json!({
+                        "t": "challenge",
+                        "nonce": hex(&[3; 32]),
+                        "relay": "sin-1",
+                        "origin": "ws://127.0.0.1",
+                        "version": 1,
+                    });
+                    let _ = socket.send(axum::extract::ws::Message::Text(challenge.to_string().into())).await;
+                    let _ = socket.recv().await;
+                    if n == 1 {
+                        let err = json!({
+                            "t": "error",
+                            "code": "clock_skew",
+                            "message": "system clock out of sync",
+                            "server_time_ms": 1_700_000_000_000u64,
+                        });
+                        let _ = socket.send(axum::extract::ws::Message::Text(err.to_string().into())).await;
+                        let _ = socket
+                            .send(axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 4401,
+                                reason: "system clock out of sync".into(),
+                            })))
+                            .await;
+                    } else {
+                        let ok = json!({"t": "welcome", "relay": "sin-1", "id": "m-1", "expires_ms": u64::MAX});
+                        let _ = socket.send(axum::extract::ws::Message::Text(ok.to_string().into())).await;
+                        while socket.recv().await.is_some() {}
+                    }
+                })
+            }
+        }),
+    ))
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = droppen_instance::paths::Paths::for_instance(dir.path().to_path_buf(), "relay-skew");
+    let identity = droppen_proto::identity::MachineIdentity::from_seed(&[8; 32]);
+    let st = crate::state::AgentState::enrolling("ws://127.0.0.1:9", "a-1", "m-1", [1; 16], 1_000);
+    let mut shared = crate::link::test_shared(&paths, st, identity, crate::streams::Handle::detached(), crate::rotation::no_restart());
+    // Simulate 60s–300s skew window: Hub accepts (±5m) while Relay rejects (±1m).
+    shared.health.lock().unwrap().connected = true;
+    let clock = Arc::new(FakeClock {
+        wall: AtomicU64::new(1_700_000_180_000),
+        mono: AtomicU64::new(5_000),
+    });
+    Arc::get_mut(&mut shared).unwrap().dual_clock = clock.clone();
+
+    let (_ticket_tx, ticket_rx) = watch::channel(Some(("signed-ticket".to_string(), u64::MAX)));
+    let cancel = CancellationToken::new();
+    let channels = Arc::new(AtomicUsize::new(0));
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let shared_check = shared.clone();
+    let task = tokio::spawn(run(
+        shared,
+        "sin-1".into(),
+        1,
+        Target {
+            origin: format!("ws://{relay_addr}"),
+            insecure: true,
+        },
+        ticket_rx,
+        cancel.clone(),
+        channels,
+        ev_tx,
+    ));
+
+    // Wait for first attempt (clock_skew).
+    for _ in 0..50 {
+        if attempts.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    // Wait until relay_clock_skew_ms is recorded on Health (proves refusal processed into backoff).
+    for _ in 0..50 {
+        if shared_check.health.lock().unwrap().relay_server_time_ms.is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    {
+        let h = shared_check.health.lock().unwrap();
+        assert!(h.connected, "relay clock_skew must NOT overwrite hub connected=true");
+        assert_eq!(h.refusal_code, None, "relay clock_skew must NOT overwrite hub refusal_code");
+        assert!(h.relay_clock_skew_ms.is_some(), "relay_clock_skew_ms must be exposed on Health");
+        assert_eq!(h.relay_server_time_ms, Some(1_700_000_000_000));
+    }
+
+    // Pump 4s (80 * 50ms) across real loopback WS I/O: must stay in slow backoff (no fast retry)
+    // and must NOT emit Revoked (kills fast-backoff regressions).
+    for _ in 0..80 {
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "relay must remain in slow backoff");
+        while let Ok(ev) = ev_rx.try_recv() {
+            assert!(!matches!(ev, Event::Revoked(..)), "clock_skew must NOT discard ticket as Revoked");
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+
+    // Jump wall clock back 3 minutes (> 15s) and advance 10s poll interval.
+    clock.wall.store(1_700_000_000_000, Ordering::SeqCst);
+    clock.mono.store(15_000, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(10)).await;
+
+    let mut attached = false;
+    for _ in 0..50 {
+        while let Ok(ev) = ev_rx.try_recv() {
+            assert!(!matches!(ev, Event::Revoked(..)), "clock_skew must never emit Revoked");
+            if matches!(ev, Event::Attached(_, 1, true)) {
+                attached = true;
+            }
+        }
+        if attached {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert!(attached, "relay must wake immediately on clock jump and attach with kept ticket");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    {
+        let h = shared_check.health.lock().unwrap();
+        assert!(h.connected);
+        assert_eq!(h.relay_clock_skew_ms, None, "relay attach must clear relay_clock_skew_ms");
+        assert_eq!(h.relay_server_time_ms, None, "relay attach must clear relay_server_time_ms");
+    }
+    cancel.cancel();
+    let _ = task.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn relay_clock_skew_survives_hub_reconnect_and_clears_on_cancel_or_attach() {
+    use std::sync::atomic::AtomicU64;
+    use axum::extract::WebSocketUpgrade;
+    use axum::routing::get;
+    use serde_json::json;
+
+    struct FakeClock {
+        wall: AtomicU64,
+        mono: AtomicU64,
+    }
+    impl droppen_proto::clock_skew::DualClock for FakeClock {
+        fn wall_ms(&self) -> u64 {
+            self.wall.load(Ordering::SeqCst)
+        }
+        fn mono_ms(&self) -> u64 {
+            self.mono.load(Ordering::SeqCst)
+        }
+    }
+
+    async fn spawn_skew_relay(server_time_ms: u64, accept: Arc<std::sync::atomic::AtomicBool>) -> std::net::SocketAddr {
+        serve(axum::Router::new().route(
+            "/v1/connect",
+            get(move |ws: WebSocketUpgrade| {
+                let accept = accept.clone();
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        let challenge = json!({"t": "challenge", "nonce": "aa".repeat(32)});
+                        let _ = socket.send(axum::extract::ws::Message::Text(challenge.to_string().into())).await;
+                        let _ = socket.recv().await;
+                        if accept.load(Ordering::SeqCst) {
+                            let ok = json!({"t": "welcome", "relay": "r", "id": "m-1", "expires_ms": u64::MAX});
+                            let _ = socket.send(axum::extract::ws::Message::Text(ok.to_string().into())).await;
+                            while socket.recv().await.is_some() {}
+                        } else {
+                            let err = json!({
+                                "t": "error",
+                                "code": "clock_skew",
+                                "message": "system clock out of sync",
+                                "server_time_ms": server_time_ms,
+                            });
+                            let _ = socket.send(axum::extract::ws::Message::Text(err.to_string().into())).await;
+                            let _ = socket
+                                .send(axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
+                                    code: 4401,
+                                    reason: "system clock out of sync".into(),
+                                })))
+                                .await;
+                        }
+                    })
+                }
+            }),
+        ))
+        .await
+    }
+
+    let sin_time = 1_700_000_000_000u64;
+    let fra_time = 1_700_000_060_000u64;
+    let sin_accept = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fra_accept = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sin_addr = spawn_skew_relay(sin_time, sin_accept.clone()).await;
+    let fra_addr = spawn_skew_relay(fra_time, fra_accept).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = droppen_instance::paths::Paths::for_instance(dir.path().to_path_buf(), "relay-skew-track");
+    let identity = droppen_proto::identity::MachineIdentity::from_seed(&[9; 32]);
+    let st = crate::state::AgentState::enrolling("ws://127.0.0.1:9", "a-1", "m-1", [1; 16], 1_000);
+    let mut shared = crate::link::test_shared(&paths, st, identity, crate::streams::Handle::detached(), crate::rotation::no_restart());
+    let clock = Arc::new(FakeClock {
+        wall: AtomicU64::new(1_700_000_180_000),
+        mono: AtomicU64::new(5_000),
+    });
+    Arc::get_mut(&mut shared).unwrap().dual_clock = clock.clone();
+
+    let (_t1, rx1) = watch::channel(Some(("ticket-1".to_string(), u64::MAX)));
+    let (_t2, rx2) = watch::channel(Some(("ticket-2".to_string(), u64::MAX)));
+    let cancel_sin = CancellationToken::new();
+    let cancel_fra = CancellationToken::new();
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+
+    let sin_task = tokio::spawn(run(
+        shared.clone(),
+        "sin-1".into(),
+        1,
+        Target {
+            origin: format!("ws://{sin_addr}"),
+            insecure: true,
+        },
+        rx1,
+        cancel_sin.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        ev_tx.clone(),
+    ));
+    for _ in 0..50 {
+        if shared.health.lock().unwrap().relay_server_time_ms == Some(sin_time) {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert_eq!(shared.health.lock().unwrap().relay_server_time_ms, Some(sin_time));
+
+    let fra_task = tokio::spawn(run(
+        shared.clone(),
+        "fra-1".into(),
+        2,
+        Target {
+            origin: format!("ws://{fra_addr}"),
+            insecure: true,
+        },
+        rx2,
+        cancel_fra.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        ev_tx,
+    ));
+    for _ in 0..50 {
+        if shared.health.lock().unwrap().relay_server_time_ms == Some(fra_time) {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert_eq!(shared.health.lock().unwrap().relay_server_time_ms, Some(fra_time));
+
+    // 1. Hub reconnects (`set_health(true)`) while both relays stay in slow backoff:
+    //    relay clock-skew fields MUST remain visible (no false negative).
+    shared.set_health(true, None);
+    {
+        let h = shared.health.lock().unwrap();
+        assert!(h.connected);
+        assert!(h.relay_clock_skew_ms.is_some(), "hub reconnect must not clear active relay skew");
+        assert_eq!(h.relay_server_time_ms, Some(fra_time));
+    }
+
+    // 2. Removing/cancelling `fra-1` clears only `fra-1`, falling back to still-skewed `sin-1`.
+    cancel_fra.cancel();
+    let _ = fra_task.await;
+    {
+        let h = shared.health.lock().unwrap();
+        assert!(h.relay_clock_skew_ms.is_some(), "sin-1 is still in clock_skew backoff");
+        assert_eq!(h.relay_server_time_ms, Some(sin_time));
+    }
+
+    // 3. Letting `sin-1` recover after clock jump clears the last active entry to None.
+    sin_accept.store(true, Ordering::SeqCst);
+    clock.wall.store(1_700_000_000_000, Ordering::SeqCst);
+    clock.mono.store(15_000, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let mut attached = false;
+    for _ in 0..50 {
+        while let Ok(ev) = ev_rx.try_recv() {
+            if matches!(ev, Event::Attached(ref id, 1, true) if id == "sin-1") {
+                attached = true;
+            }
+        }
+        if attached {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert!(attached, "sin-1 must attach after clock jump");
+    {
+        let h = shared.health.lock().unwrap();
+        assert_eq!(h.relay_clock_skew_ms, None);
+        assert_eq!(h.relay_server_time_ms, None);
+    }
+
+    // 4. Also verify cancelling the sole skewed relay clears Health immediately (no stale leak).
+    let solo_addr = spawn_skew_relay(sin_time, Arc::new(std::sync::atomic::AtomicBool::new(false))).await;
+    let (_t3, rx3) = watch::channel(Some(("ticket-3".to_string(), u64::MAX)));
+    let cancel_solo = CancellationToken::new();
+    let (ev_tx3, _ev_rx3) = mpsc::unbounded_channel();
+    let solo_task = tokio::spawn(run(
+        shared.clone(),
+        "nrt-1".into(),
+        3,
+        Target {
+            origin: format!("ws://{solo_addr}"),
+            insecure: true,
+        },
+        rx3,
+        cancel_solo.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        ev_tx3,
+    ));
+    for _ in 0..50 {
+        if shared.health.lock().unwrap().relay_server_time_ms == Some(sin_time) {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    assert_eq!(shared.health.lock().unwrap().relay_server_time_ms, Some(sin_time));
+    cancel_solo.cancel();
+    let _ = solo_task.await;
+    {
+        let h = shared.health.lock().unwrap();
+        assert_eq!(h.relay_clock_skew_ms, None, "cancelling last skewed relay must clear relay_clock_skew_ms");
+        assert_eq!(h.relay_server_time_ms, None, "cancelling last skewed relay must clear relay_server_time_ms");
+    }
+
+    cancel_sin.cancel();
+    let _ = sin_task.await;
+}

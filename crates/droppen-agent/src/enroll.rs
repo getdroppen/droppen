@@ -44,6 +44,13 @@ pub enum BeginError {
     Enrolled(String),
     /// The hub could not be reached (or went away mid-way).
     Unreachable(String),
+    /// The hub refused the enrollment because this device's clock is out of sync.
+    ClockSkew {
+        /// Local Unix epoch time (ms) when the enrollment was attempted.
+        local_ms: u64,
+        /// The hub's reported Unix epoch time (ms), when present.
+        server_time_ms: Option<u64>,
+    },
     /// The hub refused the code or the proof.
     Refused(String),
     /// This machine's own files, or a hub address that is not one.
@@ -54,6 +61,14 @@ impl std::fmt::Display for BeginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             BeginError::Enrolled(m) | BeginError::Unreachable(m) | BeginError::Refused(m) | BeginError::Local(m) => f.write_str(m),
+            BeginError::ClockSkew { local_ms, server_time_ms } => {
+                let hint = droppen_proto::clock_skew::format_skew_hint(*local_ms, *server_time_ms);
+                write!(
+                    f,
+                    "enrollment refused due to clock skew: {hint}. The one-time enrollment code was already consumed — \
+                     sync this device's system clock (for example by enabling NTP), generate a new enrollment code, and try again."
+                )
+            }
         }
     }
 }
@@ -96,6 +111,12 @@ impl AgentFiles {
             .map_err(BeginError::Unreachable)?;
         let assigned = hub::next_json(&mut source).await.map_err(BeginError::Unreachable)?;
         if assigned["t"] != "enroll_assigned" {
+            if assigned["t"] == "error" && assigned["code"] == "clock_skew" {
+                return Err(BeginError::ClockSkew {
+                    local_ms: now_ms_u64(),
+                    server_time_ms: crate::clock_skew::parse_server_time_ms(&assigned),
+                });
+            }
             return Err(BeginError::Refused(format!(
                 "the hub refused the enrollment code: {}",
                 assigned["message"]
@@ -126,6 +147,12 @@ impl AgentFiles {
         .map_err(BeginError::Unreachable)?;
         let welcome = hub::next_json(&mut source).await.map_err(BeginError::Unreachable)?;
         if welcome["t"] != "welcome" {
+            if welcome["t"] == "error" && welcome["code"] == "clock_skew" {
+                return Err(BeginError::ClockSkew {
+                    local_ms: time_ms,
+                    server_time_ms: crate::clock_skew::parse_server_time_ms(&welcome),
+                });
+            }
             return Err(BeginError::Refused(format!(
                 "the hub refused the enrollment proof: {}",
                 welcome["message"]
@@ -348,5 +375,48 @@ mod tests {
                 json!({"t": "chain_sub", "from": 0}),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn enrollment_clock_skew_returns_offset_and_new_code_guidance() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let hub = url.clone();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let challenge = json!({"t": "challenge", "nonce": hex(&[5; 32]), "hub": hub, "version": 1});
+            ws.send(Message::Text(challenge.to_string().into())).await.unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let v: Value = serde_json::from_str(text.as_str()).unwrap();
+                let answer = match v["t"].as_str() {
+                    Some("enroll") => json!({"t": "enroll_assigned", "account": "a-1", "machine": "m-1"}),
+                    Some("enroll_proof") => json!({
+                        "t": "error",
+                        "code": "clock_skew",
+                        "message": "clock out of sync",
+                        "server_time_ms": 1_700_000_000_000u64,
+                    }),
+                    _ => continue,
+                };
+                ws.send(Message::Text(answer.to_string().into())).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let files = AgentFiles::of(&droppen_instance::paths::Paths::for_instance(dir.path().to_path_buf(), "enroll-skew"));
+        let identity = MachineIdentity::from_seed(&[4; 32]);
+        let code = EnrollCode {
+            account_fingerprint: [1; 16],
+            secret: [2; 16],
+        };
+        let err = files.begin_enrollment(&identity, &code, &url).await.err().unwrap();
+        assert!(
+            matches!(err, BeginError::ClockSkew { server_time_ms: Some(1_700_000_000_000), .. }),
+            "{err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("NTP"), "missing NTP hint: {msg}");
+        assert!(msg.contains("new enrollment code"), "missing regenerate code hint: {msg}");
+        assert!(msg.contains("server_time_ms=1700000000000"), "missing offset/time info: {msg}");
     }
 }

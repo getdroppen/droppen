@@ -218,12 +218,22 @@ impl Control {
                 since_ms,
                 error,
                 refused,
+                refusal_code,
+                clock_skew_ms,
+                server_time_ms,
+                relay_clock_skew_ms,
+                relay_server_time_ms,
             } = run.health();
             status.running = !finished;
             status.connected = connected && !finished;
             status.since_ms = (since_ms > 0).then_some(since_ms);
             status.error = error;
             status.refused = refused;
+            status.refusal_code = refusal_code;
+            status.clock_skew_ms = clock_skew_ms;
+            status.server_time_ms = server_time_ms;
+            status.relay_clock_skew_ms = relay_clock_skew_ms;
+            status.relay_server_time_ms = relay_server_time_ms;
             return status;
         }
         drop(running);

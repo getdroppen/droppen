@@ -40,11 +40,12 @@ use droppen_base::backoff::Backoff;
 use droppen_client::follow::{check_page, Floor, FollowError, Follower, Step};
 use droppen_client::http::HttpError;
 use droppen_client::link::{ConnectError, Link};
-use droppen_client::streams::{json_body, FeedCopy, IndexCopy, Pages};
+use droppen_client::streams::{IndexCopy, Pages};
 use droppen_client::HubUrl;
+use droppen_proto::clock_skew::{format_skew_hint, ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock};
 use droppen_proto::frame::Frame;
 use droppen_proto::identity::MachineIdentity;
-use droppen_proto::record::{SignedHead, StreamId, FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1};
+use droppen_proto::record::{SignedHead, StreamId};
 use droppen_proto::wire::client::DeviceToHub;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -230,97 +231,7 @@ pub(super) fn followed(view: &View, ring: &KeyRing) -> Vec<Host> {
         .collect()
 }
 
-/// A copy being folded (also what the local gateway serves: [`super::live`]).
-pub(super) enum Fold {
-    Index(IndexCopy),
-    Status(Value),
-    /// A session, and the size (bytes of JSON) of each of its items: it is
-    /// counted as it is folded, and folding stops past [`MAX_SESSION_BYTES`].
-    Feed(FeedCopy, Vec<usize>),
-}
-
-/// Why a body was not folded in.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum FoldError {
-    /// The session copy passed [`MAX_SESSION_BYTES`].
-    TooLarge,
-    /// The body is not what the stream holds.
-    Bad(String),
-}
-
-/// The bytes an item takes in the copy (its JSON and a separator).
-fn item_size(item: &Value) -> usize {
-    serde_json::to_vec(item).map_or(0, |v| v.len()) + 1
-}
-
-impl Fold {
-    pub(super) fn empty(kind: Kind) -> Self {
-        match kind {
-            Kind::Index => Fold::Index(IndexCopy::default()),
-            Kind::Status => Fold::Status(Value::Null),
-            Kind::Session => Fold::Feed(FeedCopy::default(), Vec::new()),
-        }
-    }
-
-    pub(super) fn restore(kind: Kind, state: &str) -> Option<Self> {
-        Some(match kind {
-            Kind::Index => Fold::Index(serde_json::from_str(state).ok()?),
-            Kind::Status => Fold::Status(serde_json::from_str(state).ok()?),
-            Kind::Session => {
-                let copy: FeedCopy = serde_json::from_str(state).ok()?;
-                let sizes = copy.items.iter().map(item_size).collect();
-                Fold::Feed(copy, sizes)
-            }
-        })
-    }
-
-    pub(super) fn apply(&mut self, body: &(u16, Vec<u8>)) -> Result<(), FoldError> {
-        match self {
-            Fold::Index(copy) => copy.apply(&json_body(FMT_INDEX_V1, body).map_err(FoldError::Bad)?),
-            Fold::Status(copy) => *copy = json_body(FMT_STATUS_V1, body).map_err(FoldError::Bad)?,
-            Fold::Feed(copy, sizes) => {
-                let body = json_body(FMT_FEED_V1, body).map_err(FoldError::Bad)?;
-                copy.apply(&body).map_err(FoldError::Bad)?;
-                // Replace-from: the items kept are a prefix, the body's come after them.
-                let added = body["items"].as_array().map_or(0, Vec::len);
-                let kept = copy.items.len().saturating_sub(added);
-                if sizes.len() < kept {
-                    sizes.clear();
-                    sizes.extend(copy.items.iter().map(item_size));
-                } else {
-                    sizes.truncate(kept);
-                    sizes.extend(copy.items[kept..].iter().map(item_size));
-                }
-                if sizes.iter().sum::<usize>() > MAX_SESSION_BYTES {
-                    return Err(FoldError::TooLarge);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn to_json(&self) -> String {
-        match self {
-            Fold::Index(copy) => serde_json::to_string(copy),
-            Fold::Status(copy) => serde_json::to_string(copy),
-            Fold::Feed(copy, _) => serde_json::to_string(copy),
-        }
-        .unwrap_or_default()
-    }
-
-    /// The bodies that fold, from nothing, into this copy, as a JSON array's
-    /// text (the web's folds take them as the agent's own): the gateway's
-    /// snapshot (S1-7). A status is its last body; nothing for none yet.
-    pub(super) fn snapshot_bodies(&self) -> String {
-        use droppen_client::streams::Snapshot;
-        match self {
-            Fold::Index(copy) => copy.snapshot_bodies(),
-            Fold::Status(Value::Null) => "[]".into(),
-            Fold::Status(copy) => format!("[{copy}]"),
-            Fold::Feed(copy, _) => copy.snapshot_bodies(),
-        }
-    }
-}
+pub(super) use super::fold::{Fold, FoldError};
 
 /// A copy as it stands (after the catch-up, then after each head).
 struct Copied {
@@ -741,6 +652,8 @@ struct Stored {
 enum Ended {
     /// Reconnect (after the backoff).
     Again(String),
+    /// The hub refused session renewal due to clock skew.
+    ClockSkew { local_ms: u64, server_time_ms: Option<u64> },
     /// The session was refused: mint a new one, then reconnect.
     Unauthorized,
     /// The enrollment, the hub or the keys changed under it: start over now.
@@ -749,6 +662,12 @@ enum Ended {
     Off,
     /// The link's token.
     Cancelled,
+}
+
+/// How the copies task sleeps between rounds.
+enum CopiesWait {
+    Normal(Duration),
+    ClockSkew { local_ms: u64, server_time_ms: Option<u64> },
 }
 
 /// The copies task's state across connections.
@@ -775,6 +694,12 @@ struct Copies {
 
 /// Run the copies task until `env.cancel`.
 pub async fn run(env: Env) {
+    run_with_clock(env, Arc::new(SystemDualClock)).await;
+}
+
+pub(crate) async fn run_with_clock<C: DualClock>(env: Env, clock: C) {
+    let mut skew_backoff = ClockSkewBackoff::new();
+    let mut detector = ClockJumpDetector::with_clock(clock);
     let env_interest = env.live.interest();
     let mut c = Copies {
         env,
@@ -796,20 +721,47 @@ pub async fn run(env: Env) {
         // A round may wait on the hub (signing in, connecting): the link's
         // token ends it there too.
         let wait = tokio::select! {
-            wait = c.round() => wait,
+            wait = c.round(&mut skew_backoff) => wait,
             () = cancel.cancelled() => break,
         };
         if c.env.cancel.is_cancelled() {
             break;
         }
-        if wait.is_zero() {
-            continue;
-        }
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            changed = c.env.keys.changed() => if changed.is_err() { break },
-            changed = c.env.chain.changed() => if changed.is_err() { break },
-            () = c.env.cancel.cancelled() => break,
+        match wait {
+            CopiesWait::Normal(wait) => {
+                if wait.is_zero() {
+                    continue;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    changed = c.env.keys.changed() => if changed.is_err() { break },
+                    changed = c.env.chain.changed() => if changed.is_err() { break },
+                    () = c.env.cancel.cancelled() => break,
+                }
+            }
+            CopiesWait::ClockSkew { local_ms, server_time_ms } => {
+                let refusal = crate::clock_skew::SkewRefusal {
+                    role: "aggregator-copies",
+                    local_ms,
+                    server_time_ms,
+                    message: "clock_skew",
+                };
+                let (switch, enrollment, keys) = (&c.env.switch, &c.env.enrollment, &mut c.env.keys);
+                let keys_cleared = async { while keys.changed().await.is_ok() && keys.borrow().is_some() {} };
+                if crate::clock_skew::wait_after_clock_skew_until(
+                    refusal,
+                    &mut skew_backoff,
+                    &mut detector,
+                    &c.env.cancel,
+                    keys_cleared,
+                    || !switch.is_on() || enrollment.view().is_none(),
+                )
+                .await
+                    == crate::clock_skew::WaitOutcome::Cancelled
+                {
+                    break;
+                }
+            }
         }
     }
     c.drop_all();
@@ -882,10 +834,10 @@ impl Copies {
     }
 
     /// One connection, or the reason there is none: how long to wait after.
-    async fn round(&mut self) -> Duration {
+    async fn round(&mut self, skew_backoff: &mut ClockSkewBackoff) -> CopiesWait {
         let Some((view, _ring, hosts)) = self.ready() else {
             self.drop_all();
-            return IDLE_EVERY;
+            return CopiesWait::Normal(IDLE_EVERY);
         };
         self.env.live.set_hosts(&hosts.iter().map(|h| h.id.clone()).collect::<Vec<_>>());
         self.env.live.set_signers(&signers(&hosts));
@@ -893,7 +845,7 @@ impl Copies {
         if let Some(until) = self.quiet_until {
             let now = droppen_base::time::now_ms_u64();
             if now < until {
-                return Duration::from_millis(until - now).min(IDLE_EVERY);
+                return CopiesWait::Normal(Duration::from_millis(until - now).min(IDLE_EVERY));
             }
             self.quiet_until = None;
             self.parked = None;
@@ -902,14 +854,14 @@ impl Copies {
             // The store is created only once there is something to keep.
             if hosts.is_empty() && !super::store::path(&self.env.paths).exists() {
                 self.set_status(|s| *s = Status::default());
-                return IDLE_EVERY;
+                return CopiesWait::Normal(IDLE_EVERY);
             }
             match CopyStore::open(&self.env.paths, &view.account, &view.me, self.guard()) {
                 Ok(store) => {
                     self.store = Some(store);
                     if self.purge(&hosts).is_err() {
                         self.drop_all();
-                        return IDLE_EVERY;
+                        return CopiesWait::Normal(IDLE_EVERY);
                     }
                     self.preload();
                 }
@@ -918,18 +870,18 @@ impl Copies {
                         tracing::warn!(%error, "cannot open the other devices' copies");
                     }
                     self.drop_all();
-                    return IDLE_EVERY;
+                    return CopiesWait::Normal(IDLE_EVERY);
                 }
             }
         }
         if self.purge(&hosts).is_err() {
             self.drop_all();
-            return IDLE_EVERY;
+            return CopiesWait::Normal(IDLE_EVERY);
         }
         if hosts.is_empty() {
             self.session = None;
             self.set_status(|s| *s = Status::default());
-            return IDLE_EVERY;
+            return CopiesWait::Normal(IDLE_EVERY);
         }
         // This computer's identity key was renewed and the link has not
         // restarted with the new one yet: no sign-in with the retired key
@@ -937,20 +889,20 @@ impl Copies {
         if !super::holds_named_keys(&view.chain, &view.me, &self.env.identity) {
             self.session = None;
             self.set_status(|s| s.error = Some("waiting for this device's renewed identity key".into()));
-            return IDLE_EVERY;
+            return CopiesWait::Normal(IDLE_EVERY);
         }
         // A staged identity key is kept and the link has not shown the key in
         // use is still current: the chain here may be stale.
         if self.env.may_sign_in.as_ref().is_some_and(|may| !may()) {
             self.session = None;
             self.set_status(|s| s.error = Some("waiting for the link to sign in (an identity key renewal is staged)".into()));
-            return IDLE_EVERY.min(Duration::from_secs(5));
+            return CopiesWait::Normal(IDLE_EVERY.min(Duration::from_secs(5)));
         }
         let hub = match HubUrl::parse(&view.hub) {
             Ok(hub) => hub,
             Err(error) => {
                 self.set_status(|s| s.error = Some(error));
-                return IDLE_EVERY;
+                return CopiesWait::Normal(IDLE_EVERY);
             }
         };
         let http = self
@@ -967,10 +919,12 @@ impl Copies {
         let session = Zeroizing::new(token.read().expect("token").to_string());
         let link = match droppen_client::link::connect_device(&hub, &view.account, &view.me, self.env.identity.signing_key(), &session).await {
             Ok(link) => Arc::new(link),
-            Err(ConnectError::Refused { code, .. }) => return self.refused(&view, &code),
-            Err(ConnectError::Failed(error)) => return self.failed(error),
+            Err(ConnectError::Refused { code, server_time_ms, .. }) if code == "clock_skew" => return self.clock_skew(server_time_ms),
+            Err(ConnectError::Refused { code, .. }) => return CopiesWait::Normal(self.refused(&view, &code)),
+            Err(ConnectError::Failed(error)) => return CopiesWait::Normal(self.failed(error)),
         };
         drop(session);
+        skew_backoff.reset();
         let started = std::time::Instant::now();
         self.set_status(|s| {
             s.connected = true;
@@ -984,20 +938,28 @@ impl Copies {
             self.backoff.reset();
         }
         match ended {
-            Ended::Cancelled => Duration::ZERO,
-            Ended::Rebind => Duration::ZERO,
+            Ended::Cancelled | Ended::Rebind => CopiesWait::Normal(Duration::ZERO),
             Ended::Off => {
                 tracing::info!("the aggregator was turned off, or its copies deleted: dropping what it held");
                 self.drop_all();
-                IDLE_EVERY
+                CopiesWait::Normal(IDLE_EVERY)
             }
+            Ended::ClockSkew { local_ms, server_time_ms } => CopiesWait::ClockSkew { local_ms, server_time_ms },
             Ended::Unauthorized => {
                 // A new session, after the backoff: a hub that keeps refusing is not hammered.
                 self.session = None;
-                self.failed("the hub did not take this device's session for a page".into())
+                CopiesWait::Normal(self.failed("the hub did not take this device's session for a page".into()))
             }
-            Ended::Again(why) => self.failed(why),
+            Ended::Again(why) => CopiesWait::Normal(self.failed(why)),
         }
+    }
+
+    /// The hub refused sign-in due to clock skew: keep the session and copies intact.
+    fn clock_skew(&self, server_time_ms: Option<u64>) -> CopiesWait {
+        let local_ms = droppen_base::time::now_ms_u64();
+        let hint = format_skew_hint(local_ms, server_time_ms);
+        self.set_status(|s| s.error = Some(format!("clock skew refused by the hub: {hint}")));
+        CopiesWait::ClockSkew { local_ms, server_time_ms }
     }
 
     /// A connection that failed: back off.
@@ -1061,7 +1023,7 @@ impl Copies {
     }
 
     /// The device session, minted when there is none or it expires soon.
-    async fn signed_in(&mut self, http: &reqwest::Client, hub: &HubUrl, view: &View) -> Result<Arc<RwLock<Zeroizing<String>>>, Duration> {
+    async fn signed_in(&mut self, http: &reqwest::Client, hub: &HubUrl, view: &View) -> Result<Arc<RwLock<Zeroizing<String>>>, CopiesWait> {
         let now = droppen_base::time::now_ms_u64();
         if let Some((token, expires)) = &self.session {
             if *expires > now + RENEW_BEFORE_MS {
@@ -1081,13 +1043,20 @@ impl Copies {
                 self.session = Some((token.clone(), expires));
                 Ok(token)
             }
-            Err(HttpError::Status { status, body, .. }) if status.as_u16() == 403 => {
-                Err(self.refused(view, body["error"].as_str().unwrap_or("forbidden")))
+            Err(error) => {
+                if let Some(server_time_ms) = super::hub::http_clock_skew(&error) {
+                    return Err(self.clock_skew(server_time_ms));
+                }
+                if let HttpError::Status { status, body, .. } = &error {
+                    if status.as_u16() == 403 {
+                        return Err(CopiesWait::Normal(self.refused(view, body["error"].as_str().unwrap_or("forbidden"))));
+                    }
+                }
+                Err(CopiesWait::Normal(self.failed(match error {
+                    HttpError::Network(e) => e.without_url().to_string(),
+                    other => other.to_string(),
+                })))
             }
-            Err(error) => Err(self.failed(match error {
-                HttpError::Network(e) => e.without_url().to_string(),
-                other => other.to_string(),
-            })),
         }
     }
 
@@ -1687,7 +1656,8 @@ impl Live {
         let hub = self.pages.hub.clone();
         match c.signed_in(&http, &hub, &self.view.clone()).await {
             Ok(token) => self.pages.token = token,
-            Err(_) => return Err(Ended::Again("the device session could not be renewed".into())),
+            Err(CopiesWait::ClockSkew { local_ms, server_time_ms }) => return Err(Ended::ClockSkew { local_ms, server_time_ms }),
+            Err(CopiesWait::Normal(_)) => return Err(Ended::Again("the device session could not be renewed".into())),
         }
         Ok(())
     }

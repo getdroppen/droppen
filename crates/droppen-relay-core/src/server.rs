@@ -38,6 +38,59 @@ use crate::route::{ConnId, Delivery, Peer, Relay};
 /// The relay could not take this sign-in: a close code and a reason.
 pub type Refusal = (u16, &'static str);
 
+/// Why [`Server::admit`] refused a sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmitRefusal {
+    /// The relay is starting and has not received the Hub's revocation replay yet (`1013`).
+    Busy(&'static str),
+    /// The peer's `time_ms` is outside `login_skew_ms` of the relay's clock (`4401`, `clock_skew`).
+    ClockSkew { server_time_ms: u64 },
+    /// The ticket expired (`4419`).
+    Expired(&'static str),
+    /// The Hub revoked this holder (`4403`).
+    Revoked(&'static str),
+    /// Any other sign-in refusal (`4401`, `denied`).
+    Denied(&'static str),
+}
+
+impl AdmitRefusal {
+    /// WebSocket close code for this refusal.
+    pub fn close_code(self) -> u16 {
+        match self {
+            Self::Busy(_) => CLOSE_BUSY,
+            Self::ClockSkew { .. } | Self::Denied(_) => CLOSE_DENIED,
+            Self::Expired(_) => CLOSE_EXPIRED,
+            Self::Revoked(_) => CLOSE_REVOKED,
+        }
+    }
+
+    /// Wire `error.code` for this refusal.
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Busy(_) => "busy",
+            Self::ClockSkew { .. } => "clock_skew",
+            Self::Expired(_) => "expired",
+            Self::Revoked(_) | Self::Denied(_) => "denied",
+        }
+    }
+
+    /// Human-readable reason sent in both the `error` frame and close frame.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Busy(reason) | Self::Expired(reason) | Self::Revoked(reason) | Self::Denied(reason) => reason,
+            Self::ClockSkew { .. } => "system clock out of sync",
+        }
+    }
+
+    /// Relay epoch timestamp (ms), set on [`Self::ClockSkew`] refusals.
+    pub fn server_time_ms(self) -> Option<u64> {
+        match self {
+            Self::ClockSkew { server_time_ms } => Some(server_time_ms),
+            _ => None,
+        }
+    }
+}
+
 /// The relay is shutting down or full: try elsewhere, or later.
 pub const CLOSE_RESTART: u16 = 1012;
 pub const CLOSE_BUSY: u16 = 1013;
@@ -279,16 +332,20 @@ impl Server {
     /// Check a ticket for this relay now: its signature, its relay, its
     /// expiry and whether the Hub revoked its holder since it was issued.
     pub fn check_ticket(&self, text: &str) -> Result<RelayTicket, TicketError> {
+        self.check_ticket_at(text, now_ms())
+    }
+
+    /// [`Server::check_ticket`] evaluated at a single caller-sampled timestamp `now`.
+    pub(crate) fn check_ticket_at(&self, text: &str, now: u64) -> Result<RelayTicket, TicketError> {
         let signed = SignedTicket::parse(text)?;
-        let ticket = signed.verify(|kid| self.key_of(kid), &self.config.id, now_ms())?;
-        if self.revoked(&ticket.account, &ticket.id, ticket.role, ticket.issued_ms) {
+        let ticket = signed.verify(|kid| self.key_of(kid), &self.config.id, now)?;
+        if self.revoked_at(&ticket.account, &ticket.id, ticket.role, ticket.issued_ms, now) {
             return Err(TicketError::Malformed("revoked".into()));
         }
         Ok(ticket)
     }
 
-    fn revoked(&self, account: &str, id: &str, role: TicketRole, issued_ms: u64) -> bool {
-        let now = now_ms();
+    fn revoked_at(&self, account: &str, id: &str, role: TicketRole, issued_ms: u64, now: u64) -> bool {
         let mut inner = self.lock();
         inner.revoked.retain(|r| r.until_ms > now);
         inner.revoked.iter().any(|r| {
@@ -300,25 +357,26 @@ impl Server {
     /// `nonce`. The signature is a `HubLogin` under the ticket's key, with
     /// the ticket's role and this relay's own origin, so neither a Hub
     /// sign-in nor another relay's is good here.
-    pub fn admit(&self, ticket: &str, time_ms: u64, sig: &str, nonce: [u8; 32]) -> Result<RelayTicket, Refusal> {
-        const DENIED: Refusal = (CLOSE_DENIED, "sign-in refused");
+    pub fn admit(&self, ticket: &str, time_ms: u64, sig: &str, nonce: [u8; 32]) -> Result<RelayTicket, AdmitRefusal> {
+        const DENIED: AdmitRefusal = AdmitRefusal::Denied("sign-in refused");
         // Before the Hub's first replay every ticket was issued before it,
         // and any may have been revoked while this relay was not listening.
         if self.config.hub.is_some() && !self.synced() {
-            return Err((CLOSE_BUSY, "the relay is starting: try again shortly"));
+            return Err(AdmitRefusal::Busy("the relay is starting: try again shortly"));
         }
-        let ticket = match self.check_ticket(ticket) {
+        let now = now_ms();
+        if now.abs_diff(time_ms) > self.config.timing.login_skew_ms {
+            return Err(AdmitRefusal::ClockSkew { server_time_ms: now });
+        }
+        let ticket = match self.check_ticket_at(ticket, now) {
             Ok(t) => t,
-            Err(TicketError::Expired) => return Err((CLOSE_EXPIRED, "the ticket expired")),
-            Err(TicketError::Malformed(m)) if m == "revoked" => return Err((CLOSE_REVOKED, "revoked")),
+            Err(TicketError::Expired) => return Err(AdmitRefusal::Expired("the ticket expired")),
+            Err(TicketError::Malformed(m)) if m == "revoked" => return Err(AdmitRefusal::Revoked("revoked")),
             Err(_) => return Err(DENIED),
         };
         let Some(sig) = crate::config::unhex(sig).and_then(|s| <[u8; 64]>::try_from(s).ok()) else {
             return Err(DENIED);
         };
-        if now_ms().abs_diff(time_ms) > self.config.timing.login_skew_ms {
-            return Err(DENIED);
-        }
         let login = HubLogin {
             role: ticket.role.login_role(),
             account: ticket.account.clone(),

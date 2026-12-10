@@ -29,6 +29,7 @@
 pub mod access;
 pub mod controller;
 pub mod copies;
+mod fold;
 pub mod hub;
 pub mod keys;
 pub mod live;

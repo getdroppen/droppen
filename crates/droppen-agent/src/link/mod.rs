@@ -58,9 +58,7 @@ mod mail;
 
 pub use connection::{enabled, start, LinkEnv, LinkHost, Running};
 #[cfg(test)]
-pub(super) use connection::run;
-#[cfg(test)]
-pub(super) use connection::test_shared;
+pub(crate) use connection::{run, test_shared};
 pub(super) use admit::{expire_pending, on_channel_frame};
 pub(super) use alerts::raise_alarm;
 pub(super) use lapse::{drop_ended, drop_removed};
@@ -115,6 +113,8 @@ pub(super) struct Shared {
     /// The clock every channel's control lapse, and a management request's
     /// twelve hours, are judged by ([`Clock`]).
     pub(super) clock: Clock,
+    /// Wall + monotonic clock pair used for clock-skew jump detection (injectable in tests).
+    pub(crate) dual_clock: Arc<dyn droppen_proto::clock_skew::DualClock>,
     /// A test's hook right after a handshake's admission, its state lock let
     /// go: where an attestation arriving then would have slipped past a
     /// channel whose lapse was registered only later.
@@ -127,6 +127,8 @@ pub(super) struct Shared {
     /// Whether the hub connection is up, since when, and why it last failed
     /// (the local API's `GET /api/cloud`).
     pub(super) health: Mutex<Health>,
+    /// Active per-relay `clock_skew` refusals, keyed by relay id.
+    pub(super) relay_clock_skews: Mutex<RelaySkewMap>,
     /// Renewing this device's identity key ([`super::rotation`]).
     pub(super) rotation: super::rotation::Rotation,
     /// Restarts the link in this process once a renewed key is in place.
@@ -150,6 +152,60 @@ pub struct Health {
     /// have it otherwise): retried with backoff, never taken as a removal —
     /// only this machine's verified chain removes it.
     pub refused: Option<String>,
+    /// Machine-readable refusal code from the hub when `refused` is set (for
+    /// example `"clock_skew"`).
+    pub refusal_code: Option<String>,
+    /// Estimated local clock offset from the hub in ms (`local_ms - server_time_ms`),
+    /// set when sign-in was refused for `clock_skew`.
+    pub clock_skew_ms: Option<i64>,
+    /// The hub's reported Unix epoch clock in ms, set when sign-in was refused
+    /// for `clock_skew`.
+    pub server_time_ms: Option<u64>,
+    /// Estimated local clock offset from a relay in ms (`local_ms - server_time_ms`),
+    /// set when a relay refuses sign-in for `clock_skew` (e.g. local clock off by
+    /// 1–5 min so the hub accepts while relays reject), and cleared once every
+    /// affected relay signs in or stops.
+    pub relay_clock_skew_ms: Option<i64>,
+    /// The relay's reported Unix epoch clock in ms, set alongside `relay_clock_skew_ms`.
+    pub relay_server_time_ms: Option<u64>,
+}
+
+/// Active per-relay `clock_skew` refusals, ordered by recency.
+#[derive(Default)]
+pub(super) struct RelaySkewMap {
+    seq: u64,
+    entries: HashMap<String, (u64, Option<i64>, Option<u64>)>,
+}
+
+impl RelaySkewMap {
+    fn record(&mut self, relay_id: &str, local_ms: u64, server_time_ms: Option<u64>) -> (Option<i64>, Option<u64>) {
+        self.seq = self.seq.wrapping_add(1);
+        let skew = server_time_ms.map(|srv| droppen_proto::clock_skew::skew_ms(local_ms, srv));
+        self.entries.insert(relay_id.to_string(), (self.seq, skew, server_time_ms));
+        (skew, server_time_ms)
+    }
+
+    fn remove(&mut self, relay_id: &str) -> (Option<i64>, Option<u64>) {
+        self.entries.remove(relay_id);
+        self.entries
+            .values()
+            .max_by_key(|(seq, _, _)| *seq)
+            .map(|&(_, skew, srv)| (skew, srv))
+            .unwrap_or((None, None))
+    }
+}
+
+/// Drop guard that clears a relay's active `clock_skew` entry whenever its
+/// task exits (whether cancelled, removed from the directory, or aborted).
+pub(super) struct RelaySkewGuard {
+    shared: Arc<Shared>,
+    id: String,
+}
+
+impl Drop for RelaySkewGuard {
+    fn drop(&mut self) {
+        self.shared.clear_relay_clock_skew(&self.id);
+    }
 }
 
 impl Shared {
@@ -179,7 +235,7 @@ impl Shared {
         }
     }
 
-    fn set_health(&self, connected: bool, error: Option<String>) {
+    pub(super) fn set_health(&self, connected: bool, error: Option<String>) {
         let mut health = self.health.lock().expect("health");
         if health.connected != connected || health.since_ms == 0 {
             health.since_ms = now_ms_u64();
@@ -188,9 +244,56 @@ impl Shared {
         if connected {
             health.error = None;
             health.refused = None;
+            health.refusal_code = None;
+            health.clock_skew_ms = None;
+            health.server_time_ms = None;
         } else if error.is_some() {
             health.error = error;
         }
+    }
+
+    pub(super) fn set_clock_skew(&self, message: String, local_ms: u64, server_time_ms: Option<u64>) {
+        let mut health = self.health.lock().expect("health");
+        if health.connected || health.since_ms == 0 {
+            health.since_ms = local_ms;
+        }
+        health.connected = false;
+        health.error = Some(message.clone());
+        health.refused = Some(message);
+        health.refusal_code = Some("clock_skew".into());
+        health.clock_skew_ms = server_time_ms.map(|srv| droppen_proto::clock_skew::skew_ms(local_ms, srv));
+        health.server_time_ms = server_time_ms;
+    }
+
+    pub(super) fn set_relay_clock_skew(&self, relay_id: &str, local_ms: u64, server_time_ms: Option<u64>) {
+        let mut skews = self.relay_clock_skews.lock().expect("relay clock skews");
+        let (skew, srv) = skews.record(relay_id, local_ms, server_time_ms);
+        let mut health = self.health.lock().expect("health");
+        health.relay_clock_skew_ms = skew;
+        health.relay_server_time_ms = srv;
+    }
+
+    pub(super) fn clear_relay_clock_skew(&self, relay_id: &str) {
+        let mut skews = self.relay_clock_skews.lock().expect("relay clock skews");
+        let (skew, srv) = skews.remove(relay_id);
+        let mut health = self.health.lock().expect("health");
+        health.relay_clock_skew_ms = skew;
+        health.relay_server_time_ms = srv;
+    }
+
+    pub(super) fn relay_skew_guard(self: &Arc<Self>, relay_id: &str) -> RelaySkewGuard {
+        RelaySkewGuard {
+            shared: self.clone(),
+            id: relay_id.to_string(),
+        }
+    }
+
+    pub(super) fn set_refused(&self, code: &str, message: String) {
+        let mut health = self.health.lock().expect("health");
+        health.refused = Some(message);
+        health.refusal_code = Some(code.into());
+        health.clock_skew_ms = None;
+        health.server_time_ms = None;
     }
 }
 
@@ -206,6 +309,24 @@ pub(super) type Pending = HashMap<u32, (String, Instant)>;
 const MAX_PENDING: usize = 256;
 /// …and none for longer than this (then it is refused, 4408).
 const PENDING_FOR: Duration = Duration::from_secs(30);
+
+#[cfg(feature = "test-support")]
+impl Running {
+    /// Record a relay-only `clock_skew` refusal on the running link's health (tests only).
+    pub fn set_relay_clock_skew_for_test(&self, local_ms: u64, server_time_ms: Option<u64>) {
+        self.shared.set_relay_clock_skew("test-relay", local_ms, server_time_ms);
+    }
+
+    /// Clear relay-only `clock_skew` fields on the running link's health (tests only).
+    pub fn clear_relay_clock_skew_for_test(&self) {
+        self.shared.clear_relay_clock_skew("test-relay");
+    }
+
+    /// Mark the hub connection state on the running link's health (tests only).
+    pub fn set_connected_for_test(&self, connected: bool) {
+        self.shared.set_health(connected, None);
+    }
+}
 
 #[cfg(test)]
 mod tests;

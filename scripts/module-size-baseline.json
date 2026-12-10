@@ -2,7 +2,7 @@
   "maxLoc": 1000,
   "files": {
     "crates/droppen-acp/src/transcript.rs": 1162,
-    "crates/droppen-agent/src/aggregator/copies.rs": 1730,
+    "crates/droppen-agent/src/aggregator/copies.rs": 1700,
     "crates/droppen-agent/src/rotation.rs": 1423,
     "crates/droppen-agent/src/state.rs": 1100,
     "crates/droppen-agent/src/streams/mod.rs": 2310,
