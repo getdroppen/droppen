@@ -14,13 +14,8 @@ use crate::routes::DriveState;
 
 use super::super::store::{self, AgentSessionMeta};
 use super::super::token::AgentsCaller;
-use super::resolve::{
-    is_chat, is_live_name_claimed_by_other, resolve_target, stable_name_of, validate_reason, AgentRequestCtx,
-    ResolvedTarget,
-};
-use super::types::{
-    ArchiveAgentSessionBody, ArchiveAgentSessionResponse, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse,
-};
+use super::resolve::{is_chat, is_live_name_claimed_by_other, resolve_target, stable_name_of, validate_reason, AgentRequestCtx, ResolvedTarget};
+use super::types::{ArchiveAgentSessionBody, ArchiveAgentSessionResponse, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse};
 use super::MAX_REASON_CHARS;
 
 #[cfg(not(test))]
@@ -33,17 +28,13 @@ const FORCE_ARCHIVE_SETTLE_ATTEMPTS: usize = 2;
 const FORCE_ARCHIVE_SETTLE_STEP: Duration = Duration::from_millis(5);
 
 #[cfg(test)]
-type ArchiveTaskDoneWaiters =
-    std::sync::Mutex<HashMap<(std::path::PathBuf, String), tokio::sync::oneshot::Sender<()>>>;
+type ArchiveTaskDoneWaiters = std::sync::Mutex<HashMap<(std::path::PathBuf, String), tokio::sync::oneshot::Sender<()>>>;
 
 #[cfg(test)]
 static ARCHIVE_TASK_DONE_WAITERS: std::sync::OnceLock<ArchiveTaskDoneWaiters> = std::sync::OnceLock::new();
 
 #[cfg(test)]
-pub(super) fn register_archive_task_done_waiter(
-    home: &std::path::Path,
-    target_ref: &str,
-) -> tokio::sync::oneshot::Receiver<()> {
+pub(super) fn register_archive_task_done_waiter(home: &std::path::Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     ARCHIVE_TASK_DONE_WAITERS
         .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
@@ -86,8 +77,7 @@ pub async fn archive_agent_session(
 ) -> Result<Json<ArchiveAgentSessionResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
-        sessions: owned_sessions,
-        ..
+        sessions: owned_sessions, ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
     let reason = validate_reason(&body.reason)?;
 
@@ -114,18 +104,10 @@ pub async fn archive_agent_session(
     // resident exists for this session; non-resident busy sessions (such as an
     // adopted legacy one-shot run or a terminal `--resume` session) and
     // non-delegating providers keep the route-level pre-check.
-    let delegate_busy_check =
-        !body.force && resident.is_some() && drive.providers.archive_checks_busy(target_source);
+    let delegate_busy_check = !body.force && resident.is_some() && drive.providers.archive_checks_busy(target_source);
 
     if !body.force && !delegate_busy_check {
-        if let Some(err) = check_agent_archive_busy(
-            drive,
-            target_source,
-            &target_id,
-            &target_ref,
-            summary_busy,
-            resident.as_ref(),
-        ) {
+        if let Some(err) = check_agent_archive_busy(drive, target_source, &target_id, &target_ref, summary_busy, resident.as_ref()) {
             return Err(err);
         }
     }
@@ -148,10 +130,7 @@ pub async fn archive_agent_session(
             interrupted = drive.providers.interrupt(target_source, &target_id);
             if let Some(info) = drive.providers.resident_info(target_source, &target_id) {
                 for msg in info.queued_messages.iter().filter(|m| !m.steered) {
-                    let _ = drive
-                        .providers
-                        .drop_queued_message(target_source, &target_id, &msg.id)
-                        .await;
+                    let _ = drive.providers.drop_queued_message(target_source, &target_id, &msg.id).await;
                 }
             }
             if interrupted {
@@ -184,22 +163,13 @@ pub async fn archive_agent_session(
 
         let mut audit_payload = format!("target={target_ref}\nforce={force}\ninterrupted={interrupted}\nreason={reason}");
         if !cleanup.cancelled_scheduled_tasks.is_empty() {
-            audit_payload.push_str(&format!(
-                "\ncancelled_scheduled_tasks={}",
-                cleanup.cancelled_scheduled_tasks.join(", ")
-            ));
+            audit_payload.push_str(&format!("\ncancelled_scheduled_tasks={}", cleanup.cancelled_scheduled_tasks.join(", ")));
         }
         if !cleanup.terminated_children.is_empty() {
-            audit_payload.push_str(&format!(
-                "\nterminated_children={}",
-                cleanup.terminated_children.join("; ")
-            ));
+            audit_payload.push_str(&format!("\nterminated_children={}", cleanup.terminated_children.join("; ")));
         }
         if !cleanup.surviving_children.is_empty() {
-            audit_payload.push_str(&format!(
-                "\nsurviving_children={}",
-                cleanup.surviving_children.join("; ")
-            ));
+            audit_payload.push_str(&format!("\nsurviving_children={}", cleanup.surviving_children.join("; ")));
         }
         if let Some(force_killed) = cleanup.force_killed.as_deref() {
             audit_payload.push_str(&format!("\nforce_killed={force_killed}"));
@@ -245,8 +215,7 @@ pub async fn archive_agent_session(
         }))
     });
 
-    task.await
-        .map_err(|_| ApiError::internal("archive session task failed"))?
+    task.await.map_err(|_| ApiError::internal("archive session task failed"))?
 }
 
 struct AgentBusyCounts {
@@ -266,8 +235,7 @@ impl AgentBusyCounts {
         include_resident_phase: bool,
     ) -> Self {
         let queued = resident.map_or(0, |r| r.queued as usize);
-        let phase_busy = include_resident_phase
-            && resident.is_some_and(|r| r.phase != droppen_sessions::ResidentPhase::Idle);
+        let phase_busy = include_resident_phase && resident.is_some_and(|r| r.phase != droppen_sessions::ResidentPhase::Idle);
         let running = drive.providers.is_running(target_source, target_id) || phase_busy || summary_busy;
         let caps = drive.providers.capabilities(target_source);
         let pending_permissions = if caps.permissions {
@@ -321,9 +289,7 @@ fn format_delegated_agent_busy_error(
     provider_msg: String,
 ) -> ApiError {
     let resident = drive.providers.resident_info(target_source, target_id);
-    let has_background = resident
-        .as_ref()
-        .is_some_and(|r| r.background > 0 || r.awaiting_background);
+    let has_background = resident.as_ref().is_some_and(|r| r.background > 0 || r.awaiting_background);
     let mut counts = AgentBusyCounts::snapshot(drive, target_source, target_id, summary_busy, resident.as_ref(), true);
     // Background-only refusal matches main: `force=true` does not stop tracked
     // background tasks, so preserve the provider's explanation rather than
@@ -349,15 +315,10 @@ fn resolve_archived_target(
         return Err(ApiError::bad_request("target is required"));
     }
     if let Some(parsed) = AgentsCaller::parse(trimmed) {
-        if let Some(found) = archived
-            .iter()
-            .find(|s| s.source == parsed.source() && s.id == parsed.id())
-        {
+        if let Some(found) = archived.iter().find(|s| s.source == parsed.source() && s.id == parsed.id()) {
             return Ok((found.source, found.id.clone()));
         }
-        return Err(ApiError::not_found(format!(
-            "archived session not found: {trimmed}"
-        )));
+        return Err(ApiError::not_found(format!("archived session not found: {trimmed}")));
     }
 
     let name = trimmed.strip_prefix('@').unwrap_or(trimmed);
@@ -404,9 +365,7 @@ fn resolve_archived_target(
     }
     match live_matches.len() {
         1 => Ok(live_matches.into_iter().next().expect("one archived live match")),
-        0 => Err(ApiError::not_found(format!(
-            "archived agent not found: {trimmed}"
-        ))),
+        0 => Err(ApiError::not_found(format!("archived agent not found: {trimmed}"))),
         _ => {
             let mut refs: Vec<String> = live_matches.iter().map(|(s, id)| key_of(*s, id)).collect();
             refs.sort();
@@ -431,17 +390,10 @@ pub async fn unarchive_agent_session(
         ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
-    let reason = body
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let reason = body.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     if let Some(ref r) = reason {
         if r.chars().count() > MAX_REASON_CHARS {
-            return Err(ApiError::bad_request(format!(
-                "reason exceeds the {MAX_REASON_CHARS} character limit"
-            )));
+            return Err(ApiError::bad_request(format!("reason exceeds the {MAX_REASON_CHARS} character limit")));
         }
     }
 
@@ -463,10 +415,7 @@ pub async fn unarchive_agent_session(
                     .iter()
                     .any(|s| s.source == parsed.source() && s.id == parsed.id() && !is_chat(&drive.paths, s));
                 if is_active_owned {
-                    return Err(ApiError::conflict(format!(
-                        "session {} is not archived",
-                        parsed.key()
-                    )));
+                    return Err(ApiError::conflict(format!("session {} is not archived", parsed.key())));
                 }
             }
             return Err(err);
@@ -475,16 +424,9 @@ pub async fn unarchive_agent_session(
     let target_ref = key_of(target_source, &target_id);
     let caller_ref = caller.key();
 
-    drive
-        .providers
-        .unarchive(target_source, &target_id)
-        .await
-        .map_err(ApiError::conflict)?;
+    drive.providers.unarchive(target_source, &target_id).await.map_err(ApiError::conflict)?;
 
-    let audit_payload = format!(
-        "target={target_ref}\nreason={}",
-        reason.as_deref().unwrap_or("")
-    );
+    let audit_payload = format!("target={target_ref}\nreason={}", reason.as_deref().unwrap_or(""));
     store::record_audit(
         &drive.paths,
         &caller_ref,

@@ -21,12 +21,11 @@ use crate::routes::{already_settled, permission_already_settled, DriveState};
 use super::super::store;
 use super::super::token::AgentsCaller;
 use super::resolve::{
-    is_chat, is_chat_path, observe_owned_names, preferred_agent_name, resolve_target, sender_display_name,
-    validate_reason, AgentRequestCtx,
+    is_chat, is_chat_path, observe_owned_names, preferred_agent_name, resolve_target, sender_display_name, validate_reason, AgentRequestCtx,
 };
 use super::types::{
-    AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody, AnswerAgentQuestionResponse,
-    ListPendingQuery, ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
+    AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody, AnswerAgentQuestionResponse, ListPendingQuery,
+    ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
 };
 
 /// `GET /api/agents/pending` — list pending permission prompts and questions across owned sessions.
@@ -37,14 +36,10 @@ pub async fn list_pending(
 ) -> Result<Json<ListPendingResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
-        sessions: owned_sessions,
-        ..
+        sessions: owned_sessions, ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
-    let eligible: Vec<&SessionSummary> = owned_sessions
-        .iter()
-        .filter(|s| !is_chat(&drive.paths, s))
-        .collect();
+    let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
 
     let target_filter = match query.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -91,11 +86,7 @@ pub async fn list_pending(
         if by_id.contains_key(parsed.id()) {
             continue;
         }
-        if meta
-            .cwd
-            .as_deref()
-            .is_some_and(|c| is_chat_path(&drive.paths, Path::new(c)))
-        {
+        if meta.cwd.as_deref().is_some_and(|c| is_chat_path(&drive.paths, Path::new(c))) {
             continue;
         }
         if !drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await
@@ -121,11 +112,7 @@ pub async fn list_pending(
             }
         }
         if let Some(prefix) = cwd_prefix {
-            if !ctx
-                .cwd
-                .as_deref()
-                .is_some_and(|c| Path::new(c).starts_with(Path::new(prefix)))
-            {
+            if !ctx.cwd.as_deref().is_some_and(|c| Path::new(c).starts_with(Path::new(prefix))) {
                 return false;
             }
         }
@@ -213,27 +200,15 @@ pub async fn answer_agent_permission(
     let decision = match body.decision.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some("allow") => Some(true),
         Some("deny") => Some(false),
-        Some(other) => {
-            return Err(ApiError::bad_request(format!(
-                "invalid decision '{other}'; expected 'allow' or 'deny'"
-            )))
-        }
+        Some(other) => return Err(ApiError::bad_request(format!("invalid decision '{other}'; expected 'allow' or 'deny'"))),
         None => None,
     };
-    let option_id = body
-        .option_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let option_id = body.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     if decision.is_none() && option_id.is_none() {
         return Err(ApiError::bad_request("either decision ('allow'|'deny') or optionId is required"));
     }
 
-    let eligible: Vec<&SessionSummary> = owned_sessions
-        .iter()
-        .filter(|s| !is_chat(&drive.paths, s))
-        .collect();
+    let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
     let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
     let target_source = resolved.source();
@@ -242,9 +217,7 @@ pub async fn answer_agent_permission(
     let caller_ref = caller.key();
 
     if target_source == caller.source() && target_id == caller.id() {
-        return Err(ApiError::bad_request(
-            "agents cannot answer permission prompts for their own session",
-        ));
+        return Err(ApiError::bad_request("agents cannot answer permission prompts for their own session"));
     }
     if !drive.providers.capabilities(target_source).permissions {
         return Err(ApiError::not_found("no such permission prompt"));
@@ -284,14 +257,8 @@ pub async fn answer_agent_permission(
             }
         }
     } else if decision == Some(true) {
-        let Some(opt) = stored
-            .options
-            .iter()
-            .find(|opt| opt.kind == PermissionOptionKind::AllowOnce)
-        else {
-            return Err(ApiError::bad_request(
-                "no single-use allow option available for this prompt",
-            ));
+        let Some(opt) = stored.options.iter().find(|opt| opt.kind == PermissionOptionKind::AllowOnce) else {
+            return Err(ApiError::bad_request("no single-use allow option available for this prompt"));
         };
         (true, Some(opt.id.clone()))
     } else {
@@ -304,15 +271,12 @@ pub async fn answer_agent_permission(
     };
 
     let answer_cap = drive.agents.limits().max_answers_per_minute.unwrap_or(0);
-    let reservation = drive
-        .agents
-        .reserve_answer(&caller_ref, Instant::now())
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                format!("agent answer rate limit ({answer_cap}/minute) reached"),
-            )
-        })?;
+    let reservation = drive.agents.reserve_answer(&caller_ref, Instant::now()).map_err(|_| {
+        ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("agent answer rate limit ({answer_cap}/minute) reached"),
+        )
+    })?;
 
     let from_name = sender_display_name(&drive.paths, &caller, caller_summary.as_ref(), all_meta.get(&caller_ref));
     let by = format!("agent:{from_name} ({caller_ref})");
@@ -320,11 +284,7 @@ pub async fn answer_agent_permission(
     let reply = if is_allow {
         PermissionReply::Select(selected_option_id.expect("AllowOnce always has an option id"))
     } else {
-        let tool = stored
-            .tool_name
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or("this tool");
+        let tool = stored.tool_name.as_deref().filter(|t| !t.is_empty()).unwrap_or("this tool");
         let deny_msg = format!("Permission for {tool} denied by agent {from_name} ({caller_ref}): {reason}");
         PermissionReply::DenyWithReason {
             option_id: selected_option_id,
@@ -395,17 +355,10 @@ pub async fn answer_agent_question(
         return Err(ApiError::bad_request("requestId is required"));
     }
 
-    let raw_answer = crate::routes::build_answer(
-        body.answers.unwrap_or_default(),
-        body.notes.unwrap_or_default(),
-        body.response,
-    );
+    let raw_answer = crate::routes::build_answer(body.answers.unwrap_or_default(), body.notes.unwrap_or_default(), body.response);
     questions::check_answer_size(&raw_answer).map_err(ApiError::bad_request)?;
 
-    let eligible: Vec<&SessionSummary> = owned_sessions
-        .iter()
-        .filter(|s| !is_chat(&drive.paths, s))
-        .collect();
+    let eligible: Vec<&SessionSummary> = owned_sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
     let resolved = resolve_target(drive, &body.target, &eligible, &all_meta).await?;
     let target_source = resolved.source();
@@ -414,9 +367,7 @@ pub async fn answer_agent_question(
     let caller_ref = caller.key();
 
     if target_source == caller.source() && target_id == caller.id() {
-        return Err(ApiError::bad_request(
-            "agents cannot answer questions for their own session",
-        ));
+        return Err(ApiError::bad_request("agents cannot answer questions for their own session"));
     }
     if !drive.providers.capabilities(target_source).questions {
         return Err(ApiError::not_found("no such question"));
@@ -444,15 +395,12 @@ pub async fn answer_agent_question(
     questions::check_answer_size(&delivered_answer).map_err(ApiError::bad_request)?;
 
     let answer_cap = drive.agents.limits().max_answers_per_minute.unwrap_or(0);
-    let reservation = drive
-        .agents
-        .reserve_answer(&caller_ref, Instant::now())
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                format!("agent answer rate limit ({answer_cap}/minute) reached"),
-            )
-        })?;
+    let reservation = drive.agents.reserve_answer(&caller_ref, Instant::now()).map_err(|_| {
+        ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("agent answer rate limit ({answer_cap}/minute) reached"),
+        )
+    })?;
 
     let by = format!("agent:{from_name} ({caller_ref})");
     let outcome = drive

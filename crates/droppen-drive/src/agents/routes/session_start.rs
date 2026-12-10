@@ -22,13 +22,9 @@ use super::super::bus::{wrap_initial_agent_prompt, ThrottleError};
 use super::super::store::{self, AgentAccount, AgentSessionMeta, LOCAL_ACCOUNT};
 use super::super::token::AgentsCaller;
 use super::resolve::{
-    account_pick, is_chat_path, preferred_agent_name, sender_display_name, validate_caller,
-    validate_idempotency_key, AccountPick, AgentRequestCtx,
+    account_pick, is_chat_path, preferred_agent_name, sender_display_name, validate_caller, validate_idempotency_key, AccountPick, AgentRequestCtx,
 };
-use super::types::{
-    AgentAccountEntry, ListAgentAccountsResponse, StartAgentSessionBody, StartAgentSessionResponse,
-    StartPermissionSource,
-};
+use super::types::{AgentAccountEntry, ListAgentAccountsResponse, StartAgentSessionBody, StartAgentSessionResponse, StartPermissionSource};
 use super::{MAX_MESSAGE_BYTES, MAX_TITLE_CHARS};
 
 #[cfg(not(test))]
@@ -64,31 +60,17 @@ pub async fn start_agent_session(
         )));
     }
 
-    let title = body
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned);
+    let title = body.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     if let Some(ref title) = title {
         if title.chars().count() > MAX_TITLE_CHARS {
-            return Err(ApiError::bad_request(format!(
-                "title exceeds the {MAX_TITLE_CHARS} character limit"
-            )));
+            return Err(ApiError::bad_request(format!("title exceeds the {MAX_TITLE_CHARS} character limit")));
         }
     }
 
-    let source = body
-        .source
-        .unwrap_or_else(|| Source::parse("claude").expect("default claude source"));
+    let source = body.source.unwrap_or_else(|| Source::parse("claude").expect("default claude source"));
     let model = body.model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let effort = body.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let permission = body
-        .permission
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let permission = body.permission.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     drive.providers.check_start(source, body.acp_agent.as_deref())?;
     validate_flags(
         drive.providers.model_rule(source),
@@ -103,22 +85,12 @@ pub async fn start_agent_session(
     if cwd_raw.is_empty() {
         return Err(ApiError::bad_request("cwd is required"));
     }
-    let resolved_cwd =
-        droppen_workbench::files::resolve_safe(&drive.paths, Some(cwd_raw)).map_err(|e| e.into_api("invalid working directory"))?;
-    if !tokio::fs::metadata(&resolved_cwd)
-        .await
-        .map(|m| m.is_dir())
-        .unwrap_or(false)
-    {
-        return Err(ApiError::bad_request(format!(
-            "not a directory: {}",
-            resolved_cwd.display()
-        )));
+    let resolved_cwd = droppen_workbench::files::resolve_safe(&drive.paths, Some(cwd_raw)).map_err(|e| e.into_api("invalid working directory"))?;
+    if !tokio::fs::metadata(&resolved_cwd).await.map(|m| m.is_dir()).unwrap_or(false) {
+        return Err(ApiError::bad_request(format!("not a directory: {}", resolved_cwd.display())));
     }
     if is_chat_path(&drive.paths, &resolved_cwd) {
-        return Err(ApiError::bad_request(
-            "cannot start an agent session in the instant chats directory",
-        ));
+        return Err(ApiError::bad_request("cannot start an agent session in the instant chats directory"));
     }
 
     let caller_ref = caller.key();
@@ -130,9 +102,7 @@ pub async fn start_agent_session(
         .unwrap_or(caller_ref.as_str())
         .to_string();
     if report_to.chars().count() > MAX_TITLE_CHARS {
-        return Err(ApiError::bad_request(format!(
-            "reportTo exceeds the {MAX_TITLE_CHARS} character limit"
-        )));
+        return Err(ApiError::bad_request(format!("reportTo exceeds the {MAX_TITLE_CHARS} character limit")));
     }
 
     let idempotency_key = match body.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -221,22 +191,13 @@ pub async fn start_agent_session(
             effort: fallback_effort,
             choice_confirmed: false,
             model_confirmed: false,
-            permission: meta
-                .as_ref()
-                .and_then(|m| m.permission.clone())
-                .or_else(|| fallback_permission.clone()),
+            permission: meta.as_ref().and_then(|m| m.permission.clone()).or_else(|| fallback_permission.clone()),
             permission_source: StartPermissionSource::from_meta(
                 meta.as_ref().and_then(|m| m.permission_source.as_deref()),
                 fallback_permission.is_some(),
             ),
-            created_by: meta
-                .as_ref()
-                .map(|m| m.created_by.clone())
-                .unwrap_or(caller_ref),
-            report_to: meta
-                .as_ref()
-                .map(|m| m.report_to.clone())
-                .unwrap_or(fallback_report_to),
+            created_by: meta.as_ref().map(|m| m.created_by.clone()).unwrap_or(caller_ref),
+            report_to: meta.as_ref().map(|m| m.report_to.clone()).unwrap_or(fallback_report_to),
             duplicate: true,
         }));
     }
@@ -267,10 +228,7 @@ async fn count_active_spawned(
     owned_sessions: &[SessionSummary],
     all_meta: &HashMap<String, AgentSessionMeta>,
 ) -> usize {
-    let owned_by_key: HashMap<String, &SessionSummary> = owned_sessions
-        .iter()
-        .map(|s| (key_of(s.source, &s.id), s))
-        .collect();
+    let owned_by_key: HashMap<String, &SessionSummary> = owned_sessions.iter().map(|s| (key_of(s.source, &s.id), s)).collect();
     let mut active = 0usize;
     for (session_ref, meta) in all_meta {
         if meta.created_by != caller_ref {
@@ -279,11 +237,7 @@ async fn count_active_spawned(
         let Some(parsed) = AgentsCaller::parse(session_ref) else {
             continue;
         };
-        if drive
-            .transcripts
-            .is_archived(&drive.paths, parsed.source(), parsed.id())
-            .await
-        {
+        if drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await {
             continue;
         }
         let has_resident = drive.providers.has_resident(parsed.source(), parsed.id());
@@ -322,11 +276,7 @@ async fn default_start_permission(drive: &crate::Drive, source: Source, acp_agen
         let safe_modes: Vec<&str> = modes
             .iter()
             .map(|m| m.id.as_str())
-            .filter(|id| {
-                !id.is_empty()
-                    && droppen_provider::models::valid_permission(id)
-                    && !crate::composer_prefs::is_dangerous(id)
-            })
+            .filter(|id| !id.is_empty() && droppen_provider::models::valid_permission(id) && !crate::composer_prefs::is_dangerous(id))
             .collect();
         if let Some(exact) = safe_modes.iter().find(|id| id.eq_ignore_ascii_case("auto")) {
             return Some((*exact).to_string());
@@ -339,9 +289,7 @@ async fn default_start_permission(drive: &crate::Drive, source: Source, acp_agen
         }
         return None;
     }
-    models
-        .permission_is_known("auto")
-        .then(|| "auto".to_string())
+    models.permission_is_known("auto").then(|| "auto".to_string())
 }
 
 /// The model a `start_session` that names none starts with on a CLI source:
@@ -359,10 +307,7 @@ async fn ui_default_model(drive: &crate::Drive, source: Source) -> Option<String
         .filter(|m| !m.is_empty() && rule.admits(m))
 }
 
-async fn execute_start_session(
-    ctx: StartSessionCtx,
-    qid: Option<String>,
-) -> Result<StartAgentSessionResponse, ApiError> {
+async fn execute_start_session(ctx: StartSessionCtx, qid: Option<String>) -> Result<StartAgentSessionResponse, ApiError> {
     let drive = &ctx.state.drive;
     let caller_ref = ctx.caller.key();
 
@@ -406,17 +351,11 @@ async fn execute_start_session(
         .map_err(|err| match err {
             ThrottleError::StartRateLimited => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!(
-                    "start_session hourly limit ({}/hour) reached",
-                    limits.max_starts_per_hour.unwrap_or(0)
-                ),
+                format!("start_session hourly limit ({}/hour) reached", limits.max_starts_per_hour.unwrap_or(0)),
             ),
             ThrottleError::ActiveSpawnLimitExceeded => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                format!(
-                    "active spawned session limit ({}) reached",
-                    limits.max_active_spawned.unwrap_or(0)
-                ),
+                format!("active spawned session limit ({}) reached", limits.max_active_spawned.unwrap_or(0)),
             ),
             _ => ApiError::new(StatusCode::TOO_MANY_REQUESTS, "start_session rate limit reached"),
         })?;
@@ -470,11 +409,7 @@ async fn execute_start_session(
         ..SendOptions::default()
     };
 
-    let id = match drive
-        .providers
-        .start_new_session(ctx.source, &ctx.resolved_cwd, &wrapped, &options)
-        .await
-    {
+    let id = match drive.providers.start_new_session(ctx.source, &ctx.resolved_cwd, &wrapped, &options).await {
         Ok(id) => {
             reservation.mark_spawned();
             id
@@ -614,7 +549,11 @@ async fn execute_start_session(
     // last, as it may wait for that first message: a caller that gives up
     // meanwhile loses this answer, not the session's lineage or its record.
     let started_on = match drive.providers.models(ctx.source) {
-        Some(models) => models.started_on(&models_query, &id, effective_model.as_deref(), effective_effort.as_deref()).await,
+        Some(models) => {
+            models
+                .started_on(&models_query, &id, effective_model.as_deref(), effective_effort.as_deref())
+                .await
+        }
         None => droppen_provider::models::StartedOn::picked(effective_model.as_deref(), effective_effort.as_deref()),
     };
 
@@ -640,10 +579,7 @@ async fn execute_start_session(
 }
 
 /// `GET /api/agents/accounts` — the stored logins `start_session` can name, by id and name only.
-pub async fn list_agent_accounts(
-    State(state): State<DriveState>,
-    caller: AgentsCaller,
-) -> Result<Json<ListAgentAccountsResponse>, ApiError> {
+pub async fn list_agent_accounts(State(state): State<DriveState>, caller: AgentsCaller) -> Result<Json<ListAgentAccountsResponse>, ApiError> {
     let drive = &state.drive;
     validate_caller(drive, &caller, None).await?;
     let stored = drive.accounts.list().await;

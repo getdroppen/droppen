@@ -16,27 +16,19 @@ mod types;
 use super::status;
 
 pub use lifecycle::{archive_agent_session, unarchive_agent_session};
-pub use messaging::{
-    cancel_agent_queued_message, list_agents, read_agent_transcript, read_agent_transcript_by_target,
-    send_agent_message,
-};
+pub use messaging::{cancel_agent_queued_message, list_agents, read_agent_transcript, read_agent_transcript_by_target, send_agent_message};
 pub use pending_answers::{answer_agent_permission, answer_agent_question, list_pending};
 pub use session_start::{list_agent_accounts, start_agent_session};
 pub use types::{
-    AgentAccountEntry, AgentLiveState, AgentPeer, AgentQueuedMessage, AgentTranscriptItem,
-    AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody,
-    AnswerAgentQuestionResponse, ArchiveAgentSessionBody, ArchiveAgentSessionResponse,
-    CancelQueuedMessageBody, CancelQueuedMessageResponse, ListAgentAccountsResponse, ListAgentsQuery,
-    ListAgentsResponse, ListPendingQuery, ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
-    QueuePosition, ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery, ReadAgentTranscriptResponse,
-    SendAgentMessageBody, SendAgentMessageResponse, SendDeliveryMode, SendDeliveryStatus,
-    StartAgentSessionBody, StartAgentSessionResponse, StartPermissionSource, UnarchiveAgentSessionBody,
-    UnarchiveAgentSessionResponse,
+    AgentAccountEntry, AgentLiveState, AgentPeer, AgentQueuedMessage, AgentTranscriptItem, AnswerAgentPermissionBody, AnswerAgentPermissionResponse,
+    AnswerAgentQuestionBody, AnswerAgentQuestionResponse, ArchiveAgentSessionBody, ArchiveAgentSessionResponse, CancelQueuedMessageBody,
+    CancelQueuedMessageResponse, ListAgentAccountsResponse, ListAgentsQuery, ListAgentsResponse, ListPendingQuery, ListPendingResponse,
+    PendingAgentPermission, PendingAgentQuestion, QueuePosition, ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery,
+    ReadAgentTranscriptResponse, SendAgentMessageBody, SendAgentMessageResponse, SendDeliveryMode, SendDeliveryStatus, StartAgentSessionBody,
+    StartAgentSessionResponse, StartPermissionSource, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse,
 };
 
-pub(super) use resolve::{
-    bus_send_options, can_receive, is_chat, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget,
-};
+pub(super) use resolve::{bus_send_options, can_receive, is_chat, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
 
 /// List sessions visible on the local agent bus.
 pub const AGENTS_LIST_PATH: &str = "/api/agents";

@@ -113,12 +113,7 @@ fn live_state(status: SessionStatus, pending_permission: bool, pending_question:
 /// None of this answers anything: delivering a message never routes through
 /// `answer_question`, so it can never approve a tool permission or answer a
 /// question meant for a person.
-pub(in crate::agents) async fn bus_send_options(
-    drive: &crate::Drive,
-    source: Source,
-    id: &str,
-    file_path: Option<&Path>,
-) -> SendOptions {
+pub(in crate::agents) async fn bus_send_options(drive: &crate::Drive, source: Source, id: &str, file_path: Option<&Path>) -> SendOptions {
     let picks = drive.cold_picks_for(source, id, file_path, false).await;
     SendOptions {
         picks,
@@ -126,15 +121,9 @@ pub(in crate::agents) async fn bus_send_options(
     }
 }
 
-pub(super) fn observe_owned_names(
-    drive: &crate::Drive,
-    sessions: &[&SessionSummary],
-    _all_meta: &HashMap<String, AgentSessionMeta>,
-) {
+pub(super) fn observe_owned_names(drive: &crate::Drive, sessions: &[&SessionSummary], _all_meta: &HashMap<String, AgentSessionMeta>) {
     for summary in sessions {
-        if summary.scope == SessionScope::Owned
-            && drive.providers.has_resident(summary.source, &summary.id)
-        {
+        if summary.scope == SessionScope::Owned && drive.providers.has_resident(summary.source, &summary.id) {
             if let Some(name) = summary.agent_name.as_deref() {
                 droppen_sessions::agent_names::observe(&drive.paths, summary.source, &summary.id, name);
             }
@@ -261,12 +250,7 @@ pub(super) fn fallback_self_peer(
 /// `Droppen` is the name Droppen's own status receipts go by
 /// ([`super::status`]), so a session that calls itself that — by agent name or
 /// title — is named by its ref instead.
-pub(super) fn sender_display_name(
-    paths: &Paths,
-    caller: &AgentsCaller,
-    summary: Option<&SessionSummary>,
-    meta: Option<&AgentSessionMeta>,
-) -> String {
+pub(super) fn sender_display_name(paths: &Paths, caller: &AgentsCaller, summary: Option<&SessionSummary>, meta: Option<&AgentSessionMeta>) -> String {
     let stored = droppen_sessions::agent_names::get(paths, caller.source(), caller.id());
     let name = chosen_display_name(caller, summary, meta, stored.as_ref());
     if super::status::is_reserved_name(&name) {
@@ -362,12 +346,10 @@ pub(super) fn is_live_name_claimed_by_other(
     all_names: &HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
     all_meta: &HashMap<String, AgentSessionMeta>,
 ) -> bool {
-    all_names
-        .iter()
-        .any(|(other_k, stored)| other_k != key && stored.primary() == Some(name))
-        || all_meta.iter().any(|(other_k, meta)| {
-            other_k != key && !all_names.contains_key(other_k) && meta.agent_name.as_deref() == Some(name)
-        })
+    all_names.iter().any(|(other_k, stored)| other_k != key && stored.primary() == Some(name))
+        || all_meta
+            .iter()
+            .any(|(other_k, meta)| other_k != key && !all_names.contains_key(other_k) && meta.agent_name.as_deref() == Some(name))
 }
 
 /// Session snapshot and validated caller loaded once at the start of each
@@ -379,11 +361,7 @@ pub(in crate::agents) struct AgentRequestCtx {
 }
 
 impl AgentRequestCtx {
-    pub(in crate::agents) async fn load(
-        drive: &crate::Drive,
-        caller: &AgentsCaller,
-        scope: ScopeFilter,
-    ) -> Result<Self, ApiError> {
+    pub(in crate::agents) async fn load(drive: &crate::Drive, caller: &AgentsCaller, scope: ScopeFilter) -> Result<Self, ApiError> {
         let bindings = drive.accounts.session_account_map().await;
         let drivers = drive.providers.driver_states();
         let sessions = drive
@@ -412,18 +390,12 @@ pub(in crate::agents) async fn resolve_target(
         return Err(ApiError::bad_request("target is required"));
     }
     if let Some(parsed) = AgentsCaller::parse(trimmed) {
-        if let Some(found) = sessions
-            .iter()
-            .copied()
-            .find(|s| s.source == parsed.source() && s.id == parsed.id())
-        {
+        if let Some(found) = sessions.iter().copied().find(|s| s.source == parsed.source() && s.id == parsed.id()) {
             return Ok(ResolvedTarget::Summary(Box::new(found.clone())));
         }
         let source = parsed.source();
         let id = parsed.id().to_string();
-        if !drive.transcripts.is_archived(&drive.paths, source, &id).await
-            && drive.providers.has_resident(source, &id)
-        {
+        if !drive.transcripts.is_archived(&drive.paths, source, &id).await && drive.providers.has_resident(source, &id) {
             // If a summary already exists on disk (e.g. an instant chat or an
             // external session deliberately excluded from `sessions`), never
             // fall through to `FreshResident`.
@@ -476,11 +448,7 @@ pub(in crate::agents) async fn resolve_target(
         let Some(parsed) = AgentsCaller::parse(k) else {
             continue;
         };
-        if meta
-            .cwd
-            .as_deref()
-            .is_some_and(|c| is_chat_path(&drive.paths, Path::new(c)))
-        {
+        if meta.cwd.as_deref().is_some_and(|c| is_chat_path(&drive.paths, Path::new(c))) {
             continue;
         }
         if !drive.transcripts.is_archived(&drive.paths, parsed.source(), parsed.id()).await
@@ -548,12 +516,10 @@ pub(in crate::agents) async fn validate_caller(
 ) -> Result<Option<SessionSummary>, ApiError> {
     let forbidden = || ApiError::new(StatusCode::FORBIDDEN, "caller session is not allowed on the agent bus");
     if let Some(sessions) = listed {
-        if let Some(summary) = sessions.iter().find(|s| {
-            s.source == caller.source()
-                && s.id == caller.id()
-                && s.scope == SessionScope::Owned
-                && !is_chat(&drive.paths, s)
-        }) {
+        if let Some(summary) = sessions
+            .iter()
+            .find(|s| s.source == caller.source() && s.id == caller.id() && s.scope == SessionScope::Owned && !is_chat(&drive.paths, s))
+        {
             return Ok(Some(summary.clone()));
         }
     }
@@ -563,8 +529,7 @@ pub(in crate::agents) async fn validate_caller(
         }
         return Err(forbidden());
     }
-    if !drive.transcripts.is_archived(&drive.paths, caller.source(), caller.id()).await
-        && drive.providers.has_resident(caller.source(), caller.id())
+    if !drive.transcripts.is_archived(&drive.paths, caller.source(), caller.id()).await && drive.providers.has_resident(caller.source(), caller.id())
     {
         return Ok(None);
     }
@@ -596,9 +561,7 @@ pub(super) fn validate_reason(raw: &str) -> Result<String, ApiError> {
         return Err(ApiError::bad_request("reason is required"));
     }
     if trimmed.chars().count() > MAX_REASON_CHARS {
-        return Err(ApiError::bad_request(format!(
-            "reason exceeds the {MAX_REASON_CHARS} character limit"
-        )));
+        return Err(ApiError::bad_request(format!("reason exceeds the {MAX_REASON_CHARS} character limit")));
     }
     Ok(trimmed.to_string())
 }
@@ -611,9 +574,7 @@ pub(super) fn validate_idempotency_key(raw: &str) -> Result<String, ApiError> {
         )));
     }
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_ascii_control()) {
-        return Err(ApiError::bad_request(
-            "idempotencyKey must not contain whitespace or control characters",
-        ));
+        return Err(ApiError::bad_request("idempotencyKey must not contain whitespace or control characters"));
     }
     Ok(trimmed.to_string())
 }

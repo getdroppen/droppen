@@ -22,15 +22,13 @@ use super::super::bus::{wrap_cross_session_message, ThrottleError};
 use super::super::store;
 use super::super::token::AgentsCaller;
 use super::resolve::{
-    bus_send_options, can_receive, fallback_self_peer, is_chat, observe_owned_names, parse_rfc3339_filter,
-    preferred_agent_name, resolve_target, sender_display_name, to_archived_peer, to_peer, truncate_chars,
-    AgentRequestCtx, PendingIndex, ResolvedTarget,
+    bus_send_options, can_receive, fallback_self_peer, is_chat, observe_owned_names, parse_rfc3339_filter, preferred_agent_name, resolve_target,
+    sender_display_name, to_archived_peer, to_peer, truncate_chars, AgentRequestCtx, PendingIndex, ResolvedTarget,
 };
 use super::types::{
-    AgentPeer, AgentQueuedMessage, AgentTranscriptItem, CancelQueuedMessageBody, CancelQueuedMessageResponse,
-    ListAgentsQuery, ListAgentsResponse, ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery,
-    ReadAgentTranscriptResponse, SendAgentMessageBody, SendAgentMessageResponse, SendDeliveryMode,
-    SendDeliveryStatus,
+    AgentPeer, AgentQueuedMessage, AgentTranscriptItem, CancelQueuedMessageBody, CancelQueuedMessageResponse, ListAgentsQuery, ListAgentsResponse,
+    ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery, ReadAgentTranscriptResponse, SendAgentMessageBody, SendAgentMessageResponse,
+    SendDeliveryMode, SendDeliveryStatus,
 };
 use super::{MAX_MESSAGE_BYTES, MAX_REASON_CHARS};
 
@@ -82,12 +80,13 @@ pub async fn list_agents(
         .map(|s| to_peer(drive, s, &pending, all_meta.get(&caller_ref), all_names.get(&caller_ref)).0)
         .unwrap_or_else(|| fallback_self_peer(drive, &caller, &pending, all_meta.get(&caller_ref), all_names.get(&caller_ref)));
 
-    let created_by_filter = query
-        .created_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|v| if v == "self" { caller_ref.as_str() } else { v });
+    let created_by_filter =
+        query
+            .created_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|v| if v == "self" { caller_ref.as_str() } else { v });
 
     let mut rows: Vec<(AgentPeer, Option<i64>)> = sessions
         .iter()
@@ -99,12 +98,7 @@ pub async fn list_agents(
                 .cwd
                 .as_deref()
                 .filter(|c| !c.is_empty())
-                .is_none_or(|prefix| {
-                    s.cwd
-                        .0
-                        .as_deref()
-                        .is_some_and(|cwd| Path::new(cwd).starts_with(Path::new(prefix)))
-                })
+                .is_none_or(|prefix| s.cwd.0.as_deref().is_some_and(|cwd| Path::new(cwd).starts_with(Path::new(prefix))))
         })
         .filter(|s| !active_only || s.status != SessionStatus::Idle)
         .filter(|s| query.activity.is_none_or(|wanted| s.activity == wanted))
@@ -125,10 +119,7 @@ pub async fn list_agents(
 
     if query.include_archived.unwrap_or(false) && !active_only {
         let active_keys: HashSet<(Source, String)> = sessions.iter().map(|s| (s.source, s.id.clone())).collect();
-        let archived = drive
-            .transcripts
-            .list_archived(&drive.paths, &bindings, query.source, scope_filter)
-            .await;
+        let archived = drive.transcripts.list_archived(&drive.paths, &bindings, query.source, scope_filter).await;
         for s in archived {
             if s.source == caller.source() && s.id == caller.id() {
                 continue;
@@ -140,12 +131,7 @@ pub async fn list_agents(
                 .cwd
                 .as_deref()
                 .filter(|c| !c.is_empty())
-                .is_some_and(|prefix| {
-                    !s.cwd
-                        .0
-                        .as_deref()
-                        .is_some_and(|cwd| Path::new(cwd).starts_with(Path::new(prefix)))
-                })
+                .is_some_and(|prefix| !s.cwd.0.as_deref().is_some_and(|cwd| Path::new(cwd).starts_with(Path::new(prefix))))
             {
                 continue;
             }
@@ -191,13 +177,7 @@ pub async fn list_agents(
         let ra = rank(a);
         let rb = rank(b);
         ra.cmp(&rb)
-            .then_with(|| {
-                if ra == 0 {
-                    a_wait.cmp(b_wait)
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
+            .then_with(|| if ra == 0 { a_wait.cmp(b_wait) } else { std::cmp::Ordering::Equal })
             .then_with(|| b.updated_at.cmp(&a.updated_at))
             .then_with(|| a.peer_ref.cmp(&b.peer_ref))
     });
@@ -224,9 +204,7 @@ pub async fn send_agent_message(
 ) -> Result<Json<SendAgentMessageResponse>, ApiError> {
     let drive = &state.drive;
     let AgentRequestCtx {
-        sessions,
-        caller_summary,
-        ..
+        sessions, caller_summary, ..
     } = AgentRequestCtx::load(drive, &caller, ScopeFilter::Owned).await?;
 
     let message = body.message.trim();
@@ -240,17 +218,10 @@ pub async fn send_agent_message(
         )));
     }
 
-    let reason = body
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let reason = body.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     if let Some(ref r) = reason {
         if r.chars().count() > MAX_REASON_CHARS {
-            return Err(ApiError::bad_request(format!(
-                "reason exceeds the {MAX_REASON_CHARS} character limit"
-            )));
+            return Err(ApiError::bad_request(format!("reason exceeds the {MAX_REASON_CHARS} character limit")));
         }
     }
 
@@ -289,28 +260,23 @@ pub async fn send_agent_message(
         }
     }
 
-    let reservation = drive
-        .agents
-        .reserve(&caller_ref, &target_ref, Instant::now())
-        .map_err(|err| match err {
-            ThrottleError::RateLimited => ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "cross-session rate limit reached for this target; wait before sending again",
-            ),
-            // Other calls' quotas: `reserve` refuses only on the pair's rate.
-            // Named rather than `_`, so a new refusal has to be placed here.
-            ThrottleError::StartRateLimited | ThrottleError::ActiveSpawnLimitExceeded | ThrottleError::AnswerRateLimited => {
-                ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached")
-            }
-        })?;
+    let reservation = drive.agents.reserve(&caller_ref, &target_ref, Instant::now()).map_err(|err| match err {
+        ThrottleError::RateLimited => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "cross-session rate limit reached for this target; wait before sending again",
+        ),
+        // Other calls' quotas: `reserve` refuses only on the pair's rate.
+        // Named rather than `_`, so a new refusal has to be placed here.
+        ThrottleError::StartRateLimited | ThrottleError::ActiveSpawnLimitExceeded | ThrottleError::AnswerRateLimited => {
+            ApiError::new(StatusCode::TOO_MANY_REQUESTS, "agent bus rate limit reached")
+        }
+    })?;
     let hop = reservation.hop();
 
     let from_name = sender_display_name(&drive.paths, &caller, caller_summary.as_ref(), all_meta.get(&caller_ref));
     let wrapped = wrap_cross_session_message(&caller_ref, &from_name, hop, message);
     let qid = uuid::Uuid::new_v4().to_string();
-    let queue_end = body
-        .queue_position
-        .unwrap_or_else(|| body.delivery.default_queue_position());
+    let queue_end = body.queue_position.unwrap_or_else(|| body.delivery.default_queue_position());
     let interrupt = body.delivery == SendDeliveryMode::Interrupt;
     // The target's driver stops its turn in flight as it queues the message
     // (`SendOptions::interrupt`). A session no driver here holds has no queue
@@ -341,9 +307,7 @@ pub async fn send_agent_message(
         Err(error) => {
             reservation.rollback();
             drive.agent_status.forget_token(target_source, &target_id, input);
-            return Err(ApiError::conflict(
-                error.client_message("failed to deliver cross-session message"),
-            ));
+            return Err(ApiError::conflict(error.client_message("failed to deliver cross-session message")));
         }
     };
 
@@ -376,12 +340,10 @@ pub async fn send_agent_message(
     // for a provider that does not say.
     let queue_position = if queued {
         sent.position.or_else(|| {
-            drive.providers.resident_info(target_source, &target_id).and_then(|info| {
-                info.queued_messages
-                    .iter()
-                    .position(|msg| msg.id == qid)
-                    .map(|idx| idx + 1)
-            })
+            drive
+                .providers
+                .resident_info(target_source, &target_id)
+                .and_then(|info| info.queued_messages.iter().position(|msg| msg.id == qid).map(|idx| idx + 1))
         })
     } else {
         None
@@ -444,17 +406,10 @@ pub async fn cancel_agent_queued_message(
         return Err(ApiError::bad_request("qid is required"));
     }
 
-    let reason = body
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let reason = body.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     if let Some(ref r) = reason {
         if r.chars().count() > MAX_REASON_CHARS {
-            return Err(ApiError::bad_request(format!(
-                "reason exceeds the {MAX_REASON_CHARS} character limit"
-            )));
+            return Err(ApiError::bad_request(format!("reason exceeds the {MAX_REASON_CHARS} character limit")));
         }
     }
 
@@ -467,24 +422,16 @@ pub async fn cancel_agent_queued_message(
     let caller_ref = caller.key();
 
     if target_source == caller.source() && target_id == caller.id() {
-        return Err(ApiError::bad_request(
-            "cannot cancel queued messages on your own session",
-        ));
+        return Err(ApiError::bad_request("cannot cancel queued messages on your own session"));
     }
 
-    match drive
-        .providers
-        .drop_queued_message(target_source, &target_id, qid)
-        .await
-    {
+    match drive.providers.drop_queued_message(target_source, &target_id, qid).await {
         QueueOutcome::Done => drive.agent_status.forget_input(&target_ref, qid),
         QueueOutcome::NoResident => {
             return Err(ApiError::not_found("this server holds no queue for that session"));
         }
         QueueOutcome::Unknown => {
-            return Err(ApiError::not_found(
-                "no such queued message; it may already have started",
-            ));
+            return Err(ApiError::not_found("no such queued message; it may already have started"));
         }
         QueueOutcome::AlreadySteered => {
             return Err(ApiError::conflict(
@@ -493,14 +440,10 @@ pub async fn cancel_agent_queued_message(
         }
         QueueOutcome::Refused { reason } => return Err(ApiError::conflict(reason)),
         QueueOutcome::NeedsRestart { .. } => {
-            return Err(ApiError::conflict(
-                "target session requires a restart before modifying its queue",
-            ));
+            return Err(ApiError::conflict("target session requires a restart before modifying its queue"));
         }
         QueueOutcome::Unreachable => {
-            return Err(ApiError::conflict(
-                "target session is temporarily unreachable; retry shortly",
-            ));
+            return Err(ApiError::conflict("target session is temporarily unreachable; retry shortly"));
         }
     }
 
@@ -680,16 +623,8 @@ async fn read_transcript_common(
         None => return Err(not_found()),
     };
 
-    let pending_permission_count = state_now
-        .permissions
-        .iter()
-        .filter(|p| p.state == PermissionState::Pending)
-        .count();
-    let pending_question_count = state_now
-        .questions
-        .iter()
-        .filter(|q| q.state == QuestionState::Pending)
-        .count();
+    let pending_permission_count = state_now.permissions.iter().filter(|p| p.state == PermissionState::Pending).count();
+    let pending_question_count = state_now.questions.iter().filter(|q| q.state == QuestionState::Pending).count();
     let resident = drive.providers.resident_info(source, &id);
     let queued_messages = queued_messages_from(resident.as_ref());
 

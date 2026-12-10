@@ -559,12 +559,7 @@ pub struct StartAgentSessionBody {
     /// account (moved off a rest), else the local login, or an account in the
     /// rotation pool standing in while the local login is signed out. Claude
     /// and Codex only.
-    #[serde(
-        default,
-        alias = "profile",
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, alias = "profile", deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
     pub account: Option<Option<String>>,
     /// Optional session ref this session should report back to (defaults to caller ref).
     #[serde(default)]
