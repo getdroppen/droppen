@@ -541,7 +541,6 @@ async fn a_checkpoint_goes_back_only_on_the_parse_it_was_taken_off() {
             started,
             transcript: Arc::new(newer),
             checkpoint: None,
-            prefix: None,
         });
         std::fs::set_permissions(&live.path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
         gate.open();
@@ -574,7 +573,6 @@ async fn a_parse_going_on_that_ends_after_a_newer_one_leaves_the_newer_one() {
             started,
             transcript: newer.clone(),
             checkpoint: None,
-            prefix: None,
         });
         gate.open();
     });

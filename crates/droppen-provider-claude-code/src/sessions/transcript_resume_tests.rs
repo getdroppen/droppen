@@ -577,12 +577,17 @@ async fn the_fixture_reads_as_it_should() {
     assert!(!items.iter().any(|item| item.text == "inside the agent"), "the sidechain is the agent's");
 }
 
-/// Subagent `.meta.json` files are cached by `(mtime, len)`: resuming after a
-/// transcript append does not re-read unchanged meta files, while modifying,
-/// adding, or deleting a meta file immediately invalidates and reflects the
-/// change without touching siblings.
+/// Subagent `.meta.json` files are cached by `(mtime, len)` once settled past
+/// the racy-clean window: resuming after a transcript append does not re-read
+/// unchanged meta files, while modifying, adding, or deleting a meta file
+/// immediately invalidates and reflects the change without touching siblings.
 #[tokio::test]
 async fn subagent_meta_cache_avoids_rereading_unchanged_files_and_invalidates_on_change() {
+    let settle = |path: &std::path::Path, secs_ago: u64| {
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
+        std::fs::File::options().write(true).open(path).expect("open").set_modified(at).expect("mtime");
+    };
+
     let oracle = Oracle::new();
     let sub_dir = subagent_dir(&oracle.path);
     let wf_dir = sub_dir.join("workflows");
@@ -594,6 +599,9 @@ async fn subagent_meta_cache_avoids_rereading_unchanged_files_and_invalidates_on
     std::fs::write(&meta_a1, json!({"toolUseId": "t1", "description": "first"}).to_string()).expect("a1");
     std::fs::write(&meta_a2, json!({"toolUseId": "t2", "description": "second"}).to_string()).expect("a2");
     std::fs::write(&meta_wf, json!({"toolUseId": "t3", "description": "workflow"}).to_string()).expect("w1");
+    for path in [&meta_a1, &meta_a2, &meta_wf] {
+        settle(path, 10);
+    }
 
     oracle.append(&line(assistant(
         0,
@@ -625,6 +633,8 @@ async fn subagent_meta_cache_avoids_rereading_unchanged_files_and_invalidates_on
     let meta_a3 = sub_dir.join("agent-a3.meta.json");
     std::fs::write(&meta_a2, json!({"toolUseId": "t2-updated", "description": "second updated"}).to_string()).expect("update a2");
     std::fs::write(&meta_a3, json!({"toolUseId": "t2", "description": "replacement"}).to_string()).expect("add a3");
+    settle(&meta_a2, 8);
+    settle(&meta_a3, 8);
     oracle.append(&line(assistant(2, json!([{"type": "text", "text": "after meta update"}]))));
     let third = resume(&oracle.paths, &oracle.path, (second.items, second.point, second.state))
         .await
@@ -635,13 +645,12 @@ async fn subagent_meta_cache_avoids_rereading_unchanged_files_and_invalidates_on
     assert_eq!(super::transcript::subagent_cache::meta_reads(&meta_a3), 1, "new a3 was read once");
     assert_eq!(super::transcript::subagent_cache::meta_reads(&meta_wf), 1, "untouched w1 stays cached");
 
-    // Same-length modification with bumped mtime must also invalidate.
+    // Same-length modification with a newer settled mtime must also invalidate.
     let old_body = std::fs::read_to_string(&meta_a1).expect("read a1");
     let new_body = old_body.replacen("\"t1\"", "\"t9\"", 1);
     assert_eq!(old_body.len(), new_body.len());
     std::fs::write(&meta_a1, new_body).expect("same-len write");
-    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-    std::fs::File::options().write(true).open(&meta_a1).expect("open").set_modified(future).expect("mtime");
+    settle(&meta_a1, 5);
     let fourth = resume(&oracle.paths, &oracle.path, (third.items, third.point, third.state))
         .await
         .expect("resumed after same-len mtime bump");

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -21,6 +21,11 @@ const MAX_CACHED_FILES: usize = 4096;
 
 /// Maximum number of distinct directories retained in the cache.
 const MAX_CACHED_DIRS: usize = 512;
+
+/// Minimum age a file's `mtime` must have relative to wall-clock time before
+/// its cached parse is trusted (Git-style racy-clean guard against same-length
+/// in-place rewrites on coarse-mtime filesystems).
+const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(2);
 
 /// Metadata signature used to detect edits or atomic replacements of a meta file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +51,13 @@ impl FileStamp {
             #[cfg(unix)]
             ino,
         })
+    }
+
+    /// Whether this file's `mtime` is settled enough (at least
+    /// [`RACY_CLEAN_WINDOW`] before `now`, and not in the future) to safely
+    /// cache and serve without re-reading disk.
+    fn is_settled(self, now: SystemTime) -> bool {
+        now.duration_since(self.modified).is_ok_and(|age| age >= RACY_CLEAN_WINDOW)
     }
 }
 
@@ -198,18 +210,26 @@ fn parse_meta_json(raw: &str, agent_id: String) -> Option<SubagentMeta> {
 }
 
 /// Read one `agent-<id>.meta.json` file through the bounded `(mtime, len)` cache.
+///
+/// Files whose `mtime` is within [`RACY_CLEAN_WINDOW`] of `SystemTime::now()`
+/// (or in the future) bypass both cache lookup and cache insertion so a
+/// same-length in-place rewrite on a coarse-mtime filesystem cannot be served
+/// stale.
 pub(super) async fn read_meta(path: &Path, agent_id: String) -> Option<SubagentMeta> {
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let now = SystemTime::now();
     let Ok(metadata) = tokio::fs::metadata(path).await else {
         lock_cache().remove_file(dir, path);
         return None;
     };
-    let stamp = FileStamp::from_metadata(&metadata);
-    if let Some(stamp) = stamp {
+    let settled_stamp = FileStamp::from_metadata(&metadata).filter(|stamp| stamp.is_settled(now));
+    if let Some(stamp) = settled_stamp {
         let cached = lock_cache().get(dir, path, stamp);
         if let Some(cached) = cached {
             return cached;
         }
+    } else {
+        lock_cache().remove_file(dir, path);
     }
     #[cfg(test)]
     test_reads::record(path);
@@ -218,7 +238,7 @@ pub(super) async fn read_meta(path: &Path, agent_id: String) -> Option<SubagentM
         return None;
     };
     let parsed = parse_meta_json(&raw, agent_id);
-    if let Some(stamp) = stamp {
+    if let Some(stamp) = settled_stamp {
         lock_cache().insert(dir, path, stamp, parsed.clone());
     }
     parsed
@@ -308,7 +328,16 @@ pub(crate) fn meta_reads(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    fn settle_mtime(path: &Path, secs_ago: u64) {
+        let at = SystemTime::now() - Duration::from_secs(secs_ago);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(at)
+            .expect("set mtime");
+    }
 
     fn sample_stamp(len: u64, secs: u64) -> FileStamp {
         FileStamp {
@@ -344,6 +373,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("agent-bad.meta.json");
         std::fs::write(&path, "{half-written").expect("write malformed");
+        settle_mtime(&path, 10);
 
         assert!(list_dir_metas(dir.path()).await.is_empty());
         assert_eq!(meta_reads(&path), 1);
@@ -351,6 +381,7 @@ mod tests {
         assert_eq!(meta_reads(&path), 1, "malformed file not re-read while unchanged");
 
         std::fs::write(&path, r#"{"toolUseId":"t-fixed","description":"ok"}"#).expect("repair");
+        settle_mtime(&path, 5);
         let metas = list_dir_metas(dir.path()).await;
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].tool_use_id.as_deref(), Some("t-fixed"));
@@ -359,5 +390,53 @@ mod tests {
         std::fs::remove_file(&path).expect("remove");
         assert!(list_dir_metas(dir.path()).await.is_empty());
         assert!(!lock_cache().dirs.contains_key(dir.path()), "deleted file pruned bucket");
+    }
+
+    #[tokio::test]
+    async fn racy_window_same_length_inplace_rewrite_is_never_served_stale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("agent-racy.meta.json");
+        let first_body = r#"{"toolUseId":"t1","description":"v1"}"#;
+        let second_body = r#"{"toolUseId":"t2","description":"v2"}"#;
+        assert_eq!(first_body.len(), second_body.len());
+
+        // Freshly written file (mtime within RACY_CLEAN_WINDOW): never served stale.
+        std::fs::write(&path, first_body).expect("write v1");
+        let orig_mtime = std::fs::metadata(&path).expect("stat").modified().expect("mtime");
+        let first = read_meta(&path, "racy".to_string()).await.expect("v1");
+        assert_eq!(first.tool_use_id.as_deref(), Some("t1"));
+        assert_eq!(meta_reads(&path), 1);
+
+        // Same-length in-place rewrite preserving exact coarse mtime: must re-read.
+        std::fs::write(&path, second_body).expect("write v2");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_modified(orig_mtime)
+            .expect("preserve mtime");
+        let second = read_meta(&path, "racy".to_string()).await.expect("v2");
+        assert_eq!(second.tool_use_id.as_deref(), Some("t2"), "racy-window rewrite must not return stale v1");
+        assert_eq!(meta_reads(&path), 2);
+
+        // Future mtime (clock skew) also bypasses cache.
+        let future = SystemTime::now() + Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_modified(future)
+            .expect("future mtime");
+        let _ = read_meta(&path, "racy".to_string()).await.expect("future 1");
+        let _ = read_meta(&path, "racy".to_string()).await.expect("future 2");
+        assert_eq!(meta_reads(&path), 4, "future mtime never hits cache");
+
+        // Once mtime is settled past RACY_CLEAN_WINDOW, cache hits 100%.
+        settle_mtime(&path, 10);
+        let settled_first = read_meta(&path, "racy".to_string()).await.expect("settled 1");
+        let settled_second = read_meta(&path, "racy".to_string()).await.expect("settled 2");
+        assert_eq!(settled_first.tool_use_id.as_deref(), Some("t2"));
+        assert_eq!(settled_second.tool_use_id.as_deref(), Some("t2"));
+        assert_eq!(meta_reads(&path), 5, "settled file cached after first read");
     }
 }

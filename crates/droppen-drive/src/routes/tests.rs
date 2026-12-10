@@ -741,39 +741,35 @@ async fn a_history_request_without_from_is_one_page() {
 }
 
 /// An unanchored history request (`fp = None`, as `loadLater` and
-/// `jumpToWindow` send) whose window sits safely before the cached parse's
-/// overlap tail reuses that parse after an append, without re-reading the file.
-/// Requests reaching into the tail overlap zone still read fresh.
+/// `jumpToWindow` send) reuses the cached parse when the file signature is
+/// unchanged, and refreshes from disk after an append so later lines that
+/// update earlier items (answered questions, late subagent tags) are never
+/// served stale.
 #[tokio::test]
-async fn an_unanchored_history_page_reuses_the_cached_parse_after_an_append() {
+async fn an_unanchored_history_page_reuses_same_sig_and_refreshes_after_an_append() {
     let _guard = droppen_sessions::index::exclusive().await;
     let (_dir, state) = state();
     let id = "history-unanchored-append";
     let file = fake::session(&state.paths, id, &lines(0..300));
     let (held_sig, held) = parse_now(&state.drive, &file).await;
+
+    // Unchanged signature hits the loader's exact-sig cache fast path.
+    let same_sig = history_from(&state, id, 250, None, None, Some(50)).await.expect("a range");
+    assert_eq!(same_sig.sig, held_sig, "reused the exact-sig cached parse");
+    assert_eq!(cached_sig(&state.drive, &file), Some(held_sig.clone()));
+    assert_eq!((same_sig.start_index, same_sig.end_index, same_sig.total_items), (50, 250, 300));
+    assert_eq!(texts(&same_sig.items), texts(&held.items[50..250]));
+
+    // Once the file grows, an unanchored request must not serve the older parse.
     append(&file, &lines(300..315));
     let now = file_signature(&file).await.expect("sig");
     assert_ne!(now, held_sig, "the file moved on");
 
-    // Ranged unanchored request (like `loadLater` / `jumpToWindow`) well before the tail.
-    let ranged = history_from(&state, id, 250, None, None, Some(50)).await.expect("a range");
-    assert_eq!(ranged.sig, held_sig, "reused the cached parse without re-reading");
-    assert_eq!(cached_sig(&state.drive, &file), Some(held_sig.clone()), "nothing was parsed");
-    assert_eq!((ranged.start_index, ranged.end_index, ranged.total_items), (50, 250, 300));
-    assert_eq!(texts(&ranged.items), texts(&held.items[50..250]));
-
-    // Plain unanchored page at the safe boundary `cached_len - RESUME_OVERLAP`.
-    let safe_before = held.len() - droppen_sessions::loader::RESUME_OVERLAP;
-    let page = history(&state, id, safe_before, None, None).await.expect("a page");
-    assert_eq!(page.sig, held_sig, "still served from the cached parse");
-    assert_eq!(cached_sig(&state.drive, &file), Some(held_sig.clone()));
-    assert_eq!(page.end_index, safe_before);
-
-    // Reaching into the tail overlap zone must read fresh to pick up new/rewritten tail items.
-    let tail = history(&state, id, safe_before + 1, None, None).await.expect("tail page");
-    assert_eq!(tail.sig, now, "tail request refreshed from disk");
-    assert!(read_again(&state.drive, &file).await);
-    assert_eq!(tail.total_items, 315);
+    let refreshed = history_from(&state, id, 250, None, None, Some(50)).await.expect("refreshed range");
+    assert_eq!(refreshed.sig, now, "appended file refreshed instead of returning stale cache");
+    assert!(read_again(&state.drive, &file).await, "loader parsed the new signature");
+    assert_eq!((refreshed.start_index, refreshed.end_index, refreshed.total_items), (50, 250, 315));
+    assert_eq!(texts(&refreshed.items), texts(&held.items[50..250]));
 }
 
 /// An unanchored history request must never return stale cached items when the

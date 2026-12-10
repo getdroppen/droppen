@@ -282,6 +282,83 @@ async fn a_file_created_or_deleted_under_a_mention_does_not_refuse_an_older_page
     probe.stop().await;
 }
 
+fn append_jsonl(path: &std::path::Path, value: Value) {
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).expect("append");
+    writeln!(file, "{value}").expect("write");
+}
+
+fn append_assistant_text(path: &std::path::Path, text: &str) {
+    append_jsonl(path, json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}));
+}
+
+/// An answer line appended after a cached parse updates an earlier
+/// `AskUserQuestion` item (`question = null`) far before the overlap tail:
+/// an unanchored history request must reflect the answered state rather than
+/// serving a stale cached parse.
+#[tokio::test]
+async fn an_unanchored_history_page_after_an_answer_is_not_stale() {
+    let probe = Probe::start().await;
+    let path = probe.seed_session(&probe.local_root(), SESSION_ID, &probe.workspace());
+    append_jsonl(
+        &path,
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which?", "options": [{"label": "a"}]}]}}]}}),
+    );
+    for i in 0..10 {
+        append_assistant_text(&path, &format!("line {i}"));
+    }
+    let history = format!("/api/sessions/claude/{SESSION_ID}/history");
+    let held = probe.get_json(&format!("{history}?before=12&from=0")).await;
+    assert_eq!(held["totalItems"], 12);
+    assert!(held["items"][1]["question"].is_array(), "pending question: {}", held["items"][1]);
+
+    append_jsonl(
+        &path,
+        json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "q1", "content": "a"}]}}),
+    );
+    let page = probe.get_json(&format!("{history}?before=9&from=0")).await;
+    assert!(
+        page["items"][1]["question"].is_null(),
+        "answered question served stale (sig {}, total {}): {}",
+        page["sig"],
+        page["totalItems"],
+        page["items"][1]
+    );
+    probe.stop().await;
+}
+
+/// A subagent meta file landing alongside a later transcript append tags an
+/// earlier `Task` item far before the overlap tail: an unanchored history
+/// request must carry the new `agent` tag rather than serving a stale cache.
+#[tokio::test]
+async fn an_unanchored_history_page_after_a_subagent_meta_is_not_stale() {
+    let probe = Probe::start().await;
+    let path = probe.seed_session(&probe.local_root(), SESSION_ID, &probe.workspace());
+    append_jsonl(
+        &path,
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "task1", "name": "Task", "input": {"description": "explore"}}]}}),
+    );
+    for i in 0..10 {
+        append_assistant_text(&path, &format!("line {i}"));
+    }
+    let history = format!("/api/sessions/claude/{SESSION_ID}/history");
+    let held = probe.get_json(&format!("{history}?before=12&from=0")).await;
+    assert_eq!(held["totalItems"], 12);
+    assert!(held["items"][1]["agent"].is_null());
+
+    let stem = path.to_string_lossy().strip_suffix(".jsonl").expect("jsonl").to_string();
+    let subagents = std::path::PathBuf::from(stem).join("subagents");
+    std::fs::create_dir_all(&subagents).expect("subagents");
+    std::fs::write(subagents.join("agent-a1.meta.json"), json!({"toolUseId": "task1"}).to_string()).expect("meta");
+    append_assistant_text(&path, "line 10");
+    let page = probe.get_json(&format!("{history}?before=9&from=0")).await;
+    assert_eq!(
+        page["items"][1]["agent"], "a1",
+        "subagent tag served stale (sig {}, total {}): {}",
+        page["sig"], page["totalItems"], page["items"][1]
+    );
+    probe.stop().await;
+}
+
 /// A user message that starts with a multi-byte character used to panic the
 /// transcript parser at a byte-2 slice. Every route that reads the transcript
 /// has to serve it.

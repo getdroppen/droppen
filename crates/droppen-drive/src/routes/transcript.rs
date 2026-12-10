@@ -38,7 +38,7 @@ pub async fn session_history(
             })
             .await
         }
-        None => cached_unanchored_history(&drive.transcripts, &file_path, &sig, before).await,
+        None => None,
     };
     let (sig, transcript) = match cached {
         Some(cached) => cached,
@@ -254,37 +254,6 @@ pub(super) const FIRST_UNREAD_MAX_LAG_BYTES: u64 = 8 << 20;
 /// watched session's feed would be.
 fn lags_like_a_live_feed(lag: droppen_sessions::Growth) -> bool {
     lag.bytes <= FIRST_UNREAD_MAX_LAG_BYTES && lag.millis <= FIRST_UNREAD_MAX_LAG_MS
-}
-
-/// Reuse the newest cached parse for an unanchored (`fp = None`) history
-/// request when the requested window sits strictly before the overlap tail and
-/// the on-disk file is provably an append-only extension of that cached prefix.
-///
-/// Returns `None` — falling back to a fresh load — on any truncation, rewrite,
-/// header edit, tail-zone request, or stale lag beyond a live feed's window.
-async fn cached_unanchored_history(
-    transcripts: &droppen_sessions::TranscriptSources,
-    file_path: &Path,
-    sig: &str,
-    before: usize,
-) -> Option<(String, Arc<droppen_sessions::loader::Transcript>)> {
-    let (cached_sig, transcript, prefix) = transcripts.newest_cached_with_prefix(file_path)?;
-    if cached_sig == sig {
-        return Some((cached_sig, transcript));
-    }
-    let safe_before = transcript.len().checked_sub(droppen_sessions::loader::RESUME_OVERLAP)?;
-    if before == 0 || before > safe_before {
-        return None;
-    }
-    let lag = match droppen_sessions::growth(&cached_sig, sig) {
-        Some(lag) => lag,
-        None => droppen_sessions::growth(&cached_sig, &file_signature(file_path).await?)?,
-    };
-    if !lags_like_a_live_feed(lag) {
-        return None;
-    }
-    let prefix = prefix?;
-    prefix.matches(file_path).await.then_some((cached_sig, transcript))
 }
 
 /// Every subagent that ever wrote under a session.

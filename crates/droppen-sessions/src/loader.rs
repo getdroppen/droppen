@@ -29,7 +29,6 @@
 //! on from what it read.
 
 mod fingerprint;
-mod prefix_mark;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -39,7 +38,6 @@ use std::sync::{Arc, Mutex};
 
 use fingerprint::fp_link;
 pub use fingerprint::{encode_fp, fingerprint_chain, Fp};
-pub use prefix_mark::PrefixMark;
 
 use super::resume::{ReadPoint, ResumableLines, Resumed, READ_ON_MAX};
 use super::util::TranscriptItem;
@@ -195,8 +193,6 @@ struct CachedTranscript {
     transcript: Arc<Transcript>,
     /// What the next parse goes on from, while nobody has taken it.
     checkpoint: Option<Checkpoint>,
-    /// Constant-cost byte-prefix mark captured before parsing at [`Self::sig`].
-    prefix: Option<PrefixMark>,
 }
 
 /// Every version's place in the order its parse started: taken when the first
@@ -231,11 +227,15 @@ static PARSES_STARTED: AtomicU64 = AtomicU64::new(0);
 /// LRU leans on.
 static TRANSCRIPTS: std::sync::LazyLock<Mutex<Vec<CachedTranscript>>> = std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
+fn lock_transcripts() -> std::sync::MutexGuard<'static, Vec<CachedTranscript>> {
+    TRANSCRIPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Remember a parsed entry unless the one remembered for its path started
 /// later ([`PARSES_STARTED`]). A parse left out drops its checkpoint, and so
 /// does one pushed out of the cache.
 fn remember_transcript(entry: CachedTranscript) {
-    let mut cache = TRANSCRIPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cache = lock_transcripts();
     if cache
         .iter()
         .any(|existing| existing.path == entry.path && existing.started > entry.started)
@@ -275,7 +275,7 @@ fn take_base(file_path: &Path, sig: &str) -> Base {
         drop_checkpoint(file_path);
         return Base::Whole(Mode::Full);
     }
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let mut cache = lock_transcripts();
     let Some(entry) = cache.iter_mut().find(|entry| entry.path == file_path) else {
         return Base::Whole(Mode::Full);
     };
@@ -328,7 +328,7 @@ impl Drop for Taken {
 /// not read the file, or went away, and the next one can still go on from it.
 /// On any other parse it would be read on from the wrong place.
 fn put_back(file_path: &Path, base: &Arc<Transcript>, checkpoint: Checkpoint) {
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let mut cache = lock_transcripts();
     if let Some(entry) = cache
         .iter_mut()
         .find(|entry| entry.path == file_path && Arc::ptr_eq(&entry.transcript, base) && entry.checkpoint.is_none())
@@ -340,7 +340,7 @@ fn put_back(file_path: &Path, base: &Arc<Transcript>, checkpoint: Checkpoint) {
 /// Drop the checkpoint of the parse of `file_path` remembered now, so the
 /// next parse reads the file whole.
 fn drop_checkpoint(file_path: &Path) {
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let mut cache = lock_transcripts();
     if let Some(entry) = cache.iter_mut().find(|entry| entry.path == file_path) {
         entry.checkpoint = None;
     }
@@ -390,12 +390,12 @@ impl Drop for Lane {
 /// test of what a reader gets with nothing cached.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_transcript(file_path: &Path) {
-    TRANSCRIPTS.lock().expect("cache").retain(|entry| entry.path != file_path);
+    lock_transcripts().retain(|entry| entry.path != file_path);
 }
 
 /// The remembered parse for `file_path`, at `sig` when one is demanded.
 fn cached_transcript(file_path: &Path, sig: Option<&str>) -> Option<Arc<Transcript>> {
-    let cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let cache = lock_transcripts();
     cache
         .iter()
         .find(|entry| entry.path == file_path && sig.is_none_or(|sig| entry.sig == sig))
@@ -548,7 +548,6 @@ impl TranscriptSources {
                     return Some(transcript);
                 }
                 let began = std::time::Instant::now();
-                let prefix = PrefixMark::capture(file_path, sig).await;
                 match self.read_version(paths, source, file_path, sig, &mut lane).await {
                     Ok(Version::Newer(transcript)) => {
                         tracing::debug!(path = %file_path.display(), "a version older than the one remembered, answered with that one");
@@ -578,7 +577,6 @@ impl TranscriptSources {
                             started: flight.started,
                             transcript: transcript.clone(),
                             checkpoint: read.checkpoint,
-                            prefix,
                         });
                         FAILED_READS.lock().expect("failed reads poisoned").remove(file_path);
                         if let Some(check) = read.check {
@@ -645,21 +643,11 @@ impl TranscriptSources {
     /// that a transcript appended to every few seconds does not cost it a parse
     /// of the whole file on every request.
     pub fn newest_cached(&self, file_path: &Path) -> Option<(String, Arc<Transcript>)> {
-        let cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+        let cache = lock_transcripts();
         cache
             .iter()
             .find(|entry| entry.path == file_path)
             .map(|entry| (entry.sig.clone(), entry.transcript.clone()))
-    }
-
-    /// [`Self::newest_cached`] paired with its [`PrefixMark`], for unanchored
-    /// callers that verify the cached prefix is still intact on disk.
-    pub fn newest_cached_with_prefix(&self, file_path: &Path) -> Option<(String, Arc<Transcript>, Option<PrefixMark>)> {
-        let cache = TRANSCRIPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache
-            .iter()
-            .find(|entry| entry.path == file_path)
-            .map(|entry| (entry.sig.clone(), entry.transcript.clone(), entry.prefix))
     }
 
     /// Read the version of `file_path` at `sig`: on from the newest parse
