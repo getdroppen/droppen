@@ -325,4 +325,77 @@ test.describe("cached-copy open & live sync scroll discipline", () => {
     expect(reopenedFresh.lastVisibleIndex).toBe(1361);
     expect(reopenedFresh.jumpVisible).toBe(false);
   });
+
+  test("local device copy (no fromCopy) leaving and re-entering during cached -> reconnecting backoff withholds /seen until live", async ({
+    page,
+  }, testInfo) => {
+    const isMobile = testInfo.project.name === "mobile-webkit";
+    await page.goto(
+      `/test/playwright/cached-acp-preview.html?mode=delta&closeOnce=1&delay=2500&historyDelay=250&theme=dark&lang=zh-CN&route=/sessions`,
+    );
+
+    await page.getByText("Refactor the parser module").first().click();
+    await expect(page.locator(".transcript-scroll")).toBeVisible();
+    await expect(page.locator('[data-window-boundary="top"]')).toContainText("100/1287");
+    await expect(page.locator('[data-signal="reconnecting"]')).toContainText(/重连中|reconnecting/i, {
+      timeout: 5_000,
+    });
+
+    // Leave the session and immediately re-enter while still in cached -> reconnecting backoff.
+    if (isMobile) {
+      await page.locator('a[title="返回"], a[title="back"]').first().click();
+      await expect(page.getByText("Refactor the parser module").first()).toBeVisible({ timeout: 5_000 });
+    } else {
+      await page.getByText("Release checklist triage").first().click();
+      await waitFrames(page, 2);
+    }
+    await page.getByText("Refactor the parser module").first().click();
+    await expect(page.locator(".transcript-scroll")).toBeVisible();
+    await expect(page.locator('[data-signal="reconnecting"]')).toBeVisible();
+
+    // Wait past useReportSeen's 300ms debounce while still showing the stale device copy.
+    await page.waitForTimeout(500);
+    const reconnectingStats = await readScrollStats(page);
+    const reconnectingMetrics = await readMetrics(page);
+    await maybeShot(page, `${testInfo.project.name}-reenter-phase1-reconnecting`);
+
+    expect(
+      reconnectingMetrics.seenCalls.filter((c) => c.phase === "cached").length,
+      `must not POST /seen after re-entering during cached -> reconnecting (got ${JSON.stringify(reconnectingMetrics.seenCalls)})`,
+    ).toBe(0);
+    expect(reconnectingMetrics.firstUnreadCalls.length, "must not query /first-unread during cached -> reconnecting").toBe(0);
+    expect(reconnectingMetrics.historyCalls.length, "must not auto-fetch /history during cached -> reconnecting").toBe(0);
+    expect(reconnectingStats.firstUnreadText, "first-unread pill must not appear on the stale device copy").toBeNull();
+
+    // Apply a tiny 12px upward jitter during reconnecting to verify live re-pins after remount.
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>(".transcript-scroll");
+      if (el && el.scrollTop > 10) el.scrollTop = Math.max(0, el.scrollTop - 12);
+    });
+    await waitFrames(page);
+
+    // Wait for backoff retry + live delta to complete.
+    await expect(page.locator('[data-signal="reconnecting"]')).toBeHidden({ timeout: 10_000 });
+    await expect(page.locator('[data-ti="1349"]')).toBeAttached({ timeout: 5_000 });
+    await expect
+      .poll(async () => (await readMetrics(page)).seenCalls.filter((c) => c.phase === "live").length, { timeout: 5_000 })
+      .toBeGreaterThanOrEqual(1);
+    await waitFrames(page);
+
+    const liveStats = await readScrollStats(page);
+    const liveMetrics = await readMetrics(page);
+    await maybeShot(page, `${testInfo.project.name}-reenter-phase2-live`);
+
+    expect(
+      liveStats.bottomGap,
+      `after re-entered cached -> reconnecting -> live, viewport must re-pin to live bottom (stats=${JSON.stringify(liveStats)})`,
+    ).toBeLessThan(80);
+    expect(liveStats.lastVisibleIndex, "newest message (1349) must be visible after live sync").toBe(1349);
+    expect(liveStats.jumpVisible, "jump-to-bottom button must stay hidden after live sync").toBe(false);
+    expect(liveMetrics.seenCalls.filter((c) => c.phase === "cached").length).toBe(0);
+    expect(liveMetrics.seenCalls.filter((c) => c.phase === "live").length).toBe(1);
+    if (isMobile) {
+      await expect(page.locator("[data-first-unread]")).toContainText("4");
+    }
+  });
 });
