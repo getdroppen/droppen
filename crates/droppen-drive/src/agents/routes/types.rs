@@ -1,3 +1,20 @@
+//! Request and response DTOs for the local agent bus HTTP endpoints.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use droppen_accounts::store::AccountProvider;
+use droppen_http::openapi_ext::double_option;
+use droppen_provider::QueueAt;
+use droppen_sessions::delivery::{PermissionOption, SessionPermission, SessionQuestion};
+use droppen_sessions::util::{ItemKind, QuestionEntry, Role};
+use droppen_sessions::{SessionActivity, SessionScope, SessionStatus, Source};
+
+use crate::routes::AnswerValue;
+
+use super::super::store::AgentAccount;
+
 /// High-level live state reported on each `AgentPeer` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,7 +157,7 @@ pub enum SendDeliveryMode {
 }
 
 impl SendDeliveryMode {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Queue => "queue",
             Self::Steer => "steer",
@@ -154,7 +171,7 @@ impl SendDeliveryMode {
     /// both say the message is about the work in flight, which a backlog
     /// written before it may have been superseded by: behind that backlog it
     /// would run last, after the very instructions it replaces.
-    const fn default_queue_position(self) -> QueuePosition {
+    pub(super) const fn default_queue_position(self) -> QueuePosition {
         match self {
             Self::Queue => QueuePosition::Tail,
             Self::Steer | Self::Interrupt => QueuePosition::Head,
@@ -176,7 +193,7 @@ pub enum QueuePosition {
 }
 
 impl QueuePosition {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Head => "head",
             Self::Tail => "tail",
@@ -206,7 +223,7 @@ pub enum SendDeliveryStatus {
 }
 
 impl SendDeliveryStatus {
-    const fn as_str(self) -> &'static str {
+    pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Delivered => "delivered",
             Self::Steered => "steered",
@@ -486,7 +503,7 @@ impl StartPermissionSource {
         }
     }
 
-    fn from_meta(raw: Option<&str>, fallback_explicit: bool) -> Self {
+    pub(super) fn from_meta(raw: Option<&str>, fallback_explicit: bool) -> Self {
         match raw {
             Some("explicit") => Self::Explicit,
             Some("default") => Self::Default,

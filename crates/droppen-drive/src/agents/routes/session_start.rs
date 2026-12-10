@@ -1,3 +1,36 @@
+//! Spawning supervised agent sessions and listing selectable logins.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use gotcha::axum::http::StatusCode;
+use gotcha::{Json, State};
+
+use droppen_accounts::store::AccountProvider;
+use droppen_base::time::iso8601;
+use droppen_http::error::ApiError;
+use droppen_http::extract::ApiJson;
+use droppen_provider::receipts::Kind;
+use droppen_provider::{AccountChoice, SendOptions};
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::{ScopeFilter, SessionActivity, SessionStatus, SessionSummary, Source};
+
+use crate::idempotent::{self, Begun, Key};
+use crate::routes::{from_answer, spawn_refusal, to_answer, validate_flags, DriveState};
+
+use super::super::bus::{wrap_initial_agent_prompt, ThrottleError};
+use super::super::store::{self, AgentAccount, AgentSessionMeta, LOCAL_ACCOUNT};
+use super::super::token::AgentsCaller;
+use super::resolve::{
+    account_pick, is_chat_path, preferred_agent_name, sender_display_name, validate_caller,
+    validate_idempotency_key, AccountPick, AgentRequestCtx,
+};
+use super::types::{
+    AgentAccountEntry, ListAgentAccountsResponse, StartAgentSessionBody, StartAgentSessionResponse,
+    StartPermissionSource,
+};
+use super::{MAX_MESSAGE_BYTES, MAX_TITLE_CHARS};
+
 #[cfg(not(test))]
 const AGENT_NAME_POLL_ATTEMPTS: usize = 15;
 #[cfg(not(test))]

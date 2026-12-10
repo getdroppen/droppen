@@ -1,7 +1,29 @@
+//! Target and caller resolution, peer projection, account selection, and input validation.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+use gotcha::axum::http::StatusCode;
+
+use droppen_accounts::rest::iso_ms;
+use droppen_accounts::store::AccountProvider;
+use droppen_http::error::ApiError;
+use droppen_instance::paths::Paths;
+use droppen_provider::permissions::Stored as StoredPermission;
+use droppen_provider::questions::Stored as StoredQuestion;
+use droppen_provider::SendOptions;
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::{chats_cwd, ScopeFilter, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+
+use super::super::store::{AgentSessionMeta, LOCAL_ACCOUNT};
+use super::super::token::AgentsCaller;
+use super::types::{AgentLiveState, AgentPeer};
+use super::{MAX_REASON_CHARS, MAX_TITLE_CHARS};
+
 /// Maximum character length of an `idempotencyKey`.
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
 
-fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
+pub(super) fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
     let chat_dir = chats_cwd(paths);
     if candidate == chat_dir {
         return true;
@@ -12,24 +34,24 @@ fn is_chat_path(paths: &Paths, candidate: &Path) -> bool {
     }
 }
 
-pub(super) fn is_chat(paths: &Paths, summary: &SessionSummary) -> bool {
+pub(in crate::agents) fn is_chat(paths: &Paths, summary: &SessionSummary) -> bool {
     summary.cwd.0.as_deref().map(Path::new).is_some_and(|p| is_chat_path(paths, p))
 }
 
-pub(super) fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
+pub(in crate::agents) fn can_receive(drive: &crate::Drive, summary: &SessionSummary) -> bool {
     if summary.scope != SessionScope::Owned || is_chat(&drive.paths, summary) {
         return false;
     }
     drive.providers.send_block(summary).is_none()
 }
 
-struct PendingIndex {
+pub(super) struct PendingIndex {
     perms: HashMap<String, i64>,
     questions: HashMap<String, i64>,
 }
 
 impl PendingIndex {
-    fn from_stores(perms: &[StoredPermission], questions: &[StoredQuestion]) -> Self {
+    pub(super) fn from_stores(perms: &[StoredPermission], questions: &[StoredQuestion]) -> Self {
         let mut perm_map = HashMap::new();
         for p in perms {
             perm_map
@@ -91,7 +113,7 @@ fn live_state(status: SessionStatus, pending_permission: bool, pending_question:
 /// None of this answers anything: delivering a message never routes through
 /// `answer_question`, so it can never approve a tool permission or answer a
 /// question meant for a person.
-pub(super) async fn bus_send_options(
+pub(in crate::agents) async fn bus_send_options(
     drive: &crate::Drive,
     source: Source,
     id: &str,
@@ -104,7 +126,7 @@ pub(super) async fn bus_send_options(
     }
 }
 
-fn observe_owned_names(
+pub(super) fn observe_owned_names(
     drive: &crate::Drive,
     sessions: &[&SessionSummary],
     _all_meta: &HashMap<String, AgentSessionMeta>,
@@ -120,7 +142,7 @@ fn observe_owned_names(
     }
 }
 
-fn preferred_agent_name(
+pub(super) fn preferred_agent_name(
     summary: Option<&SessionSummary>,
     meta: Option<&AgentSessionMeta>,
     stored: Option<&droppen_sessions::agent_names::StoredAgentNames>,
@@ -132,7 +154,7 @@ fn preferred_agent_name(
         .or_else(|| summary.and_then(|s| s.agent_name.clone()).filter(|n| !n.is_empty()))
 }
 
-fn to_peer(
+pub(super) fn to_peer(
     drive: &crate::Drive,
     summary: &SessionSummary,
     pending: &PendingIndex,
@@ -168,7 +190,7 @@ fn to_peer(
     (peer, waiting_ms)
 }
 
-fn to_archived_peer(
+pub(super) fn to_archived_peer(
     summary: &SessionSummary,
     meta: Option<&AgentSessionMeta>,
     stored_names: Option<&droppen_sessions::agent_names::StoredAgentNames>,
@@ -199,7 +221,7 @@ fn to_archived_peer(
     (peer, None)
 }
 
-fn fallback_self_peer(
+pub(super) fn fallback_self_peer(
     drive: &crate::Drive,
     caller: &AgentsCaller,
     pending: &PendingIndex,
@@ -239,7 +261,7 @@ fn fallback_self_peer(
 /// `Droppen` is the name Droppen's own status receipts go by
 /// ([`super::status`]), so a session that calls itself that — by agent name or
 /// title — is named by its ref instead.
-fn sender_display_name(
+pub(super) fn sender_display_name(
     paths: &Paths,
     caller: &AgentsCaller,
     summary: Option<&SessionSummary>,
@@ -280,7 +302,7 @@ fn chosen_display_name(
 }
 
 /// Target resolved across listed sessions or freshly spawned live residents.
-pub(super) enum ResolvedTarget {
+pub(in crate::agents) enum ResolvedTarget {
     Summary(Box<SessionSummary>),
     FreshResident {
         source: Source,
@@ -290,32 +312,32 @@ pub(super) enum ResolvedTarget {
 }
 
 impl ResolvedTarget {
-    fn source(&self) -> Source {
+    pub(super) fn source(&self) -> Source {
         match self {
             ResolvedTarget::Summary(s) => s.source,
             ResolvedTarget::FreshResident { source, .. } => *source,
         }
     }
 
-    fn id(&self) -> &str {
+    pub(super) fn id(&self) -> &str {
         match self {
             ResolvedTarget::Summary(s) => &s.id,
             ResolvedTarget::FreshResident { id, .. } => id,
         }
     }
 
-    pub(super) fn key(&self) -> String {
+    pub(in crate::agents) fn key(&self) -> String {
         key_of(self.source(), self.id())
     }
 
-    fn cwd(&self) -> Option<&str> {
+    pub(super) fn cwd(&self) -> Option<&str> {
         match self {
             ResolvedTarget::Summary(s) => s.cwd.0.as_deref(),
             ResolvedTarget::FreshResident { meta, .. } => meta.as_ref().and_then(|m| m.cwd.as_deref()),
         }
     }
 
-    fn file_path(&self) -> Option<&Path> {
+    pub(super) fn file_path(&self) -> Option<&Path> {
         match self {
             ResolvedTarget::Summary(s) if !s.file_path.is_empty() => Some(Path::new(&s.file_path)),
             _ => None,
@@ -323,7 +345,7 @@ impl ResolvedTarget {
     }
 }
 
-fn stable_name_of<'a>(
+pub(super) fn stable_name_of<'a>(
     key: &str,
     all_names: &'a HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
     all_meta: &'a HashMap<String, AgentSessionMeta>,
@@ -334,7 +356,7 @@ fn stable_name_of<'a>(
         .or_else(|| all_meta.get(key).and_then(|m| m.agent_name.as_deref()).filter(|s| !s.is_empty()))
 }
 
-fn is_live_name_claimed_by_other(
+pub(super) fn is_live_name_claimed_by_other(
     key: &str,
     name: &str,
     all_names: &HashMap<String, droppen_sessions::agent_names::StoredAgentNames>,
@@ -350,14 +372,14 @@ fn is_live_name_claimed_by_other(
 
 /// Session snapshot and validated caller loaded once at the start of each
 /// agent-bus handler.
-pub(super) struct AgentRequestCtx {
-    pub bindings: BTreeMap<String, String>,
-    pub sessions: Vec<SessionSummary>,
-    pub caller_summary: Option<SessionSummary>,
+pub(in crate::agents) struct AgentRequestCtx {
+    pub(in crate::agents) bindings: BTreeMap<String, String>,
+    pub(in crate::agents) sessions: Vec<SessionSummary>,
+    pub(in crate::agents) caller_summary: Option<SessionSummary>,
 }
 
 impl AgentRequestCtx {
-    pub(super) async fn load(
+    pub(in crate::agents) async fn load(
         drive: &crate::Drive,
         caller: &AgentsCaller,
         scope: ScopeFilter,
@@ -379,7 +401,7 @@ impl AgentRequestCtx {
 
 /// Unified target resolver supporting `<source>/<id>`, `agentName`, `@agentName`,
 /// and freshly spawned live residents whose transcript has not hit disk yet.
-pub(super) async fn resolve_target(
+pub(in crate::agents) async fn resolve_target(
     drive: &crate::Drive,
     target: &str,
     sessions: &[&SessionSummary],
@@ -519,7 +541,7 @@ pub(super) async fn resolve_target(
 
 /// Verify that the authenticated caller belongs to an active, owned, non-chat
 /// session on this Droppen instance.
-pub(super) async fn validate_caller(
+pub(in crate::agents) async fn validate_caller(
     drive: &crate::Drive,
     caller: &AgentsCaller,
     listed: Option<&[SessionSummary]>,
@@ -549,7 +571,7 @@ pub(super) async fn validate_caller(
     Err(forbidden())
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
+pub(super) fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -559,7 +581,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn parse_rfc3339_filter(raw: Option<&str>) -> Result<Option<chrono::DateTime<chrono::FixedOffset>>, ApiError> {
+pub(super) fn parse_rfc3339_filter(raw: Option<&str>) -> Result<Option<chrono::DateTime<chrono::FixedOffset>>, ApiError> {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -568,7 +590,7 @@ fn parse_rfc3339_filter(raw: Option<&str>) -> Result<Option<chrono::DateTime<chr
         .map_err(|_| ApiError::bad_request("invalid updatedSince: expected ISO-8601 / RFC 3339 timestamp"))
 }
 
-fn validate_reason(raw: &str) -> Result<String, ApiError> {
+pub(super) fn validate_reason(raw: &str) -> Result<String, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ApiError::bad_request("reason is required"));
@@ -581,7 +603,7 @@ fn validate_reason(raw: &str) -> Result<String, ApiError> {
     Ok(trimmed.to_string())
 }
 
-fn validate_idempotency_key(raw: &str) -> Result<String, ApiError> {
+pub(super) fn validate_idempotency_key(raw: &str) -> Result<String, ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS {
         return Err(ApiError::bad_request(format!(
@@ -598,7 +620,7 @@ fn validate_idempotency_key(raw: &str) -> Result<String, ApiError> {
 
 /// What `start_session`'s `account` asked for, checked against the stored accounts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum AccountPick {
+pub(super) enum AccountPick {
     /// Absent: wherever New Session starts a session that names no account.
     Unset,
     /// `null` or `"local"`: the CLI's own login.
@@ -615,7 +637,7 @@ enum AccountPick {
 ///
 /// A name stands for the id while exactly one account of the session's CLI
 /// carries it; `local` always means the CLI's own login.
-async fn account_pick(drive: &crate::Drive, source: Source, raw: Option<Option<&str>>) -> Result<AccountPick, ApiError> {
+pub(super) async fn account_pick(drive: &crate::Drive, source: Source, raw: Option<Option<&str>>) -> Result<AccountPick, ApiError> {
     let wanted = match raw {
         None => return Ok(AccountPick::Unset),
         Some(None) => return Ok(AccountPick::Local),

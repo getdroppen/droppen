@@ -1,3 +1,34 @@
+//! Listing and answering pending permission prompts and user questions across owned sessions.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Instant;
+
+use gotcha::axum::http::StatusCode;
+use gotcha::{Json, State};
+
+use droppen_accounts::rest::iso_ms;
+use droppen_http::error::ApiError;
+use droppen_http::extract::{ApiJson, ApiQuery};
+use droppen_provider::questions;
+use droppen_provider::{PermissionReply, Reply};
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::delivery::{PermissionOptionKind, PermissionState, QuestionState};
+use droppen_sessions::{ScopeFilter, SessionSummary, Source};
+
+use crate::routes::{already_settled, permission_already_settled, DriveState};
+
+use super::super::store;
+use super::super::token::AgentsCaller;
+use super::resolve::{
+    is_chat, is_chat_path, observe_owned_names, preferred_agent_name, resolve_target, sender_display_name,
+    validate_reason, AgentRequestCtx,
+};
+use super::types::{
+    AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody, AnswerAgentQuestionResponse,
+    ListPendingQuery, ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
+};
+
 /// `GET /api/agents/pending` — list pending permission prompts and questions across owned sessions.
 pub async fn list_pending(
     State(state): State<DriveState>,

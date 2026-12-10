@@ -1,3 +1,39 @@
+//! Peer listing, cross-session messaging, queue cancellation, and transcript reading.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::Instant;
+
+use gotcha::axum::http::StatusCode;
+use gotcha::{Json, State};
+
+use droppen_http::error::ApiError;
+use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+use droppen_provider::QueueOutcome;
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::delivery::{PermissionState, QuestionState};
+use droppen_sessions::util::ItemKind;
+use droppen_sessions::{file_signature, ScopeFilter, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+
+use crate::feed;
+use crate::routes::DriveState;
+
+use super::super::bus::{wrap_cross_session_message, ThrottleError};
+use super::super::store;
+use super::super::token::AgentsCaller;
+use super::resolve::{
+    bus_send_options, can_receive, fallback_self_peer, is_chat, observe_owned_names, parse_rfc3339_filter,
+    preferred_agent_name, resolve_target, sender_display_name, to_archived_peer, to_peer, truncate_chars,
+    AgentRequestCtx, PendingIndex, ResolvedTarget,
+};
+use super::types::{
+    AgentPeer, AgentQueuedMessage, AgentTranscriptItem, CancelQueuedMessageBody, CancelQueuedMessageResponse,
+    ListAgentsQuery, ListAgentsResponse, ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery,
+    ReadAgentTranscriptResponse, SendAgentMessageBody, SendAgentMessageResponse, SendDeliveryMode,
+    SendDeliveryStatus,
+};
+use super::{MAX_MESSAGE_BYTES, MAX_REASON_CHARS};
+
 /// Default and ceiling for `list_agents`.
 const DEFAULT_LIST_LIMIT: usize = 50;
 const MAX_LIST_LIMIT: usize = 200;

@@ -1,3 +1,28 @@
+//! Archiving and restoring owned agent sessions with busy checks and cleanup auditing.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use gotcha::{Json, State};
+
+use droppen_http::error::ApiError;
+use droppen_http::extract::ApiJson;
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::{ScopeFilter, SessionActivity, SessionStatus, SessionSummary, Source};
+
+use crate::routes::DriveState;
+
+use super::super::store::{self, AgentSessionMeta};
+use super::super::token::AgentsCaller;
+use super::resolve::{
+    is_chat, is_live_name_claimed_by_other, resolve_target, stable_name_of, validate_reason, AgentRequestCtx,
+    ResolvedTarget,
+};
+use super::types::{
+    ArchiveAgentSessionBody, ArchiveAgentSessionResponse, UnarchiveAgentSessionBody, UnarchiveAgentSessionResponse,
+};
+use super::MAX_REASON_CHARS;
+
 #[cfg(not(test))]
 const FORCE_ARCHIVE_SETTLE_ATTEMPTS: usize = 20;
 #[cfg(not(test))]
@@ -15,7 +40,7 @@ type ArchiveTaskDoneWaiters =
 static ARCHIVE_TASK_DONE_WAITERS: std::sync::OnceLock<ArchiveTaskDoneWaiters> = std::sync::OnceLock::new();
 
 #[cfg(test)]
-fn register_archive_task_done_waiter(
+pub(super) fn register_archive_task_done_waiter(
     home: &std::path::Path,
     target_ref: &str,
 ) -> tokio::sync::oneshot::Receiver<()> {

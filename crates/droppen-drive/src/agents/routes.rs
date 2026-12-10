@@ -13,6 +13,31 @@ mod resolve;
 mod session_start;
 mod types;
 
+use super::status;
+
+pub use lifecycle::{archive_agent_session, unarchive_agent_session};
+pub use messaging::{
+    cancel_agent_queued_message, list_agents, read_agent_transcript, read_agent_transcript_by_target,
+    send_agent_message,
+};
+pub use pending_answers::{answer_agent_permission, answer_agent_question, list_pending};
+pub use session_start::{list_agent_accounts, start_agent_session};
+pub use types::{
+    AgentAccountEntry, AgentLiveState, AgentPeer, AgentQueuedMessage, AgentTranscriptItem,
+    AnswerAgentPermissionBody, AnswerAgentPermissionResponse, AnswerAgentQuestionBody,
+    AnswerAgentQuestionResponse, ArchiveAgentSessionBody, ArchiveAgentSessionResponse,
+    CancelQueuedMessageBody, CancelQueuedMessageResponse, ListAgentAccountsResponse, ListAgentsQuery,
+    ListAgentsResponse, ListPendingQuery, ListPendingResponse, PendingAgentPermission, PendingAgentQuestion,
+    QueuePosition, ReadAgentTranscriptByTargetQuery, ReadAgentTranscriptQuery, ReadAgentTranscriptResponse,
+    SendAgentMessageBody, SendAgentMessageResponse, SendDeliveryMode, SendDeliveryStatus,
+    StartAgentSessionBody, StartAgentSessionResponse, StartPermissionSource, UnarchiveAgentSessionBody,
+    UnarchiveAgentSessionResponse,
+};
+
+pub(super) use resolve::{
+    bus_send_options, can_receive, is_chat, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget,
+};
+
 /// List sessions visible on the local agent bus.
 pub const AGENTS_LIST_PATH: &str = "/api/agents";
 /// Deliver a cross-session message to another session.
@@ -44,6 +69,45 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
 /// Maximum character length of a required justification `reason`.
 const MAX_REASON_CHARS: usize = 1_000;
+
+#[cfg(test)]
+use std::path::Path;
+#[cfg(test)]
+use std::time::{Duration, Instant};
+
+#[cfg(test)]
+use gotcha::axum::http::StatusCode;
+#[cfg(test)]
+use gotcha::State;
+
+#[cfg(test)]
+use droppen_accounts::rest::iso_ms;
+#[cfg(test)]
+use droppen_accounts::store::AccountProvider;
+#[cfg(test)]
+use droppen_http::error::ApiError;
+#[cfg(test)]
+use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+#[cfg(test)]
+use droppen_instance::paths::Paths;
+#[cfg(test)]
+use droppen_provider::AccountChoice;
+#[cfg(test)]
+use droppen_sessions::{chats_cwd, SessionScope, SessionStatus, SessionSummary, Source};
+
+#[cfg(test)]
+use crate::feed;
+#[cfg(test)]
+use crate::routes::DriveState;
+
+#[cfg(test)]
+use super::store::{self, AgentAccount, AgentSessionMeta};
+#[cfg(test)]
+use super::token::AgentsCaller;
+#[cfg(test)]
+use lifecycle::register_archive_task_done_waiter;
+#[cfg(test)]
+use resolve::{account_pick, AccountPick};
 
 #[cfg(test)]
 mod tests;
