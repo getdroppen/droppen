@@ -109,6 +109,27 @@ export function quotaWindowIcon(window: Pick<QuotaWindow, "label" | "windowMinut
   return window.label.includes("(") ? CalendarDotsIcon : CalendarBlankIcon;
 }
 
+type QuotaTranslate = (key: string, vars?: Record<string, string | number>) => string;
+
+function quotaWindowLabel(
+  w: Pick<QuotaWindow, "label" | "remainingPercent">,
+  t: QuotaTranslate,
+): string {
+  const rounded = Math.round(Math.max(0, Math.min(100, w.remainingPercent)));
+  return t("{{label}}: {{pct}}% left", { label: w.label, pct: rounded });
+}
+
+/** Accessible name combining the quota trigger heading with each active window's remaining %. */
+export function quotaGaugesAriaLabel(
+  windows: readonly QuotaWindow[] | null | undefined,
+  t: QuotaTranslate,
+): string {
+  const heading = t("subscription quota");
+  const live = activeWindows(windows);
+  if (live.length === 0) return heading;
+  return `${heading}: ${live.map((w) => quotaWindowLabel(w, t)).join(", ")}`;
+}
+
 /** The composer's inline fuel gauges: one tiny bar per active window, % left. */
 export function QuotaGauges({
   windows,
@@ -131,7 +152,7 @@ export function QuotaGauges({
           <span
             key={`${w.label} ${w.windowMinutes}`}
             className="flex items-center gap-0.5"
-            title={t("{{label}}: {{pct}}% left", { label: w.label, pct: rounded })}
+            title={quotaWindowLabel(w, t)}
           >
             {Icon && <Icon aria-hidden="true" className="mr-0.5 size-3 shrink-0 text-faint" />}
             <span data-signal="quota" className="h-[3px] w-5 overflow-hidden bg-border">

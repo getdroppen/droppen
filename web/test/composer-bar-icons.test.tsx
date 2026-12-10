@@ -264,25 +264,36 @@ test("ComposerQuota sets aria-label and renders inline window icons for Claude, 
 
   await i18n.changeLanguage("en");
   const claudeHtml = draw(<ComposerQuota source="claude" />, client);
-  const claudeBtn = buttonByAriaLabel(claudeHtml, "subscription quota");
+  const claudeBtn = buttonByAriaLabel(claudeHtml, "subscription quota: 5h: 57% left, weekly: 100% left");
   assert.ok(claudeBtn.inner.includes(SVG_CLOCK), "Claude ComposerQuota shows ClockIcon for 5h");
   assert.ok(claudeBtn.inner.includes(SVG_CALENDAR_BLANK), "Claude ComposerQuota shows CalendarBlankIcon for weekly");
   assert.match(claudeBtn.inner, /title="5h: 57% left"/);
   assert.match(claudeBtn.inner, /title="weekly: 100% left"/);
 
   const codexHtml = draw(<ComposerQuota source="codex" />, client);
-  const codexBtn = buttonByAriaLabel(codexHtml, "subscription quota");
+  const codexBtn = buttonByAriaLabel(codexHtml, "subscription quota: 5h: 80% left, daily: 90% left");
   assert.ok(codexBtn.inner.includes(SVG_CLOCK));
   assert.ok(codexBtn.inner.includes(SVG_CALENDAR_BLANK));
 
   const agyHtml = draw(<ComposerQuota source="agy" />, client);
-  const agyBtn = buttonByAriaLabel(agyHtml, "subscription quota");
+  const agyBtn = buttonByAriaLabel(agyHtml, "subscription quota: 5h (Gemini): 70% left, weekly (Gemini): 90% left");
   assert.ok(agyBtn.inner.includes(SVG_CLOCK));
   assert.ok(agyBtn.inner.includes(SVG_CALENDAR_DOTS));
 
+  // Fallback with an account but no active windows falls back to the bare trigger label.
+  const emptyClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  emptyClient.setQueryData(mq(LOCAL, "quota"), {
+    claude: null,
+    codex: null,
+    agy: null,
+    accounts: [{ id: "acc-1", label: "Work", kind: "oauth_token", usageEnabled: true, updatedAt: null, windows: [] }],
+  });
+  const emptyHtml = draw(<ComposerQuota source="claude" accountId="acc-1" />, emptyClient);
+  buttonByAriaLabel(emptyHtml, "subscription quota");
+
   await i18n.changeLanguage("zh-CN");
   const zhHtml = draw(<ComposerQuota source="claude" />, client);
-  buttonByAriaLabel(zhHtml, "订阅额度");
+  buttonByAriaLabel(zhHtml, "订阅额度: 5h：剩余 57%, weekly：剩余 100%");
   await i18n.changeLanguage("en");
 });
 

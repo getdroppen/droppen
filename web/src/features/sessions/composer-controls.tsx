@@ -8,7 +8,7 @@ import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigg
 import type { Glyph } from "@/components/glyph";
 import { activeRests, restChipText, restTitle, restTone } from "@/features/accounts/account-rest";
 import { isDynamicCatalogSource, PROVIDER_SPEC, quotaDoubtLabel } from "@/features/accounts/providers";
-import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges } from "@/features/accounts/quota-bits";
+import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
 import {
   accountUsageState,
   activeWindows,
@@ -1124,7 +1124,7 @@ export function ComposerQuota({
       <PopoverTrigger
         openOnHover
         delay={150}
-        aria-label={t("subscription quota")}
+        aria-label={quotaGaugesAriaLabel(gaugeWindows, t)}
         className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1.5 hover:bg-hover"
       >
         {gaugeWindows.length > 0 ? (
