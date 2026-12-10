@@ -31,7 +31,7 @@ import {
   localAccountFor,
   quotaKey,
   useAccounts,
-  useSupportsLocalAccounts,
+  useLocalAccountSupport,
   type AccountKind,
   type AccountProvider,
 } from "@/features/accounts/use-accounts";
@@ -116,8 +116,10 @@ export function AddAccountModal({
   const machine = useMachine();
   const queryClient = useQueryClient();
   const { data: accountList } = useAccounts();
-  const detectedLocalSupport = useSupportsLocalAccounts();
-  const localAccountsSupported = supportsLocalProp ?? detectedLocalSupport;
+  const detectedSupport = useLocalAccountSupport();
+  const localSupportReady = supportsLocalProp !== undefined ? true : detectedSupport.ready;
+  const localAccountsSupported = supportsLocalProp ?? detectedSupport.supported;
+  const localUnsupported = localSupportReady && !localAccountsSupported;
 
   const [step, setStep] = useState<Step>(initialStep);
   const [oauthMethod, setOauthMethod] = useState<OAuthMethod>("wizard");
@@ -236,7 +238,7 @@ export function AddAccountModal({
       return;
     }
     const nextKind = kindOfStep(choice);
-    if (nextKind === "local" && (!localAccountsSupported || localAccountFor(accounts, providerOfStep(choice)))) {
+    if (nextKind === "local" && (localUnsupported || localAccountFor(accounts, providerOfStep(choice)))) {
       return;
     }
     resetFormState(nextKind === "local" ? t("Local login") : "");
@@ -267,7 +269,7 @@ export function AddAccountModal({
                   : t("add Codex · env");
 
   const existingLocalForStep = kind === "local" ? localAccountFor(accounts, provider) : null;
-  const localRequiresUpdate = kind === "local" && !localAccountsSupported;
+  const localRequiresUpdate = kind === "local" && localUnsupported;
   const credentialReady =
     kind === "local"
       ? !existingLocalForStep && !localRequiresUpdate
@@ -363,7 +365,7 @@ export function AddAccountModal({
   const isLocalCard = (id: AccountStep) => kindOfStep(id) === "local";
   const firstEnabledId = providerGroups
     .flatMap((group) => group.choices)
-    .find((choice) => !choice.existingLocalLabel && !(isLocalCard(choice.id) && !localAccountsSupported))?.id;
+    .find((choice) => !choice.existingLocalLabel && !(isLocalCard(choice.id) && localUnsupported))?.id;
 
   const localHintText =
     provider === "codex"
@@ -392,7 +394,7 @@ export function AddAccountModal({
                 <div className={cn("grid grid-cols-1 gap-px border border-border bg-border", group.cols)}>
                   {group.choices.map((choice) => {
                     const alreadyAdded = Boolean(choice.existingLocalLabel);
-                    const requiresUpdate = isLocalCard(choice.id) && !localAccountsSupported;
+                    const requiresUpdate = isLocalCard(choice.id) && localUnsupported;
                     const cardDisabled = alreadyAdded || requiresUpdate;
                     return (
                       <button

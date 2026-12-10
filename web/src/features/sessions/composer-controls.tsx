@@ -15,9 +15,9 @@ import {
   quotaAge,
   quotaDoubt,
   useAccounts,
+  useLocalAccountSupport,
   useQuota,
   useStartAccount,
-  useSupportsLocalAccounts,
   type AccountQuota,
 } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
@@ -1088,7 +1088,8 @@ export function ComposerQuota({
 }) {
   const { t } = useTranslation();
   const { data } = useQuota();
-  const allowLegacy = !useSupportsLocalAccounts();
+  const localSupport = useLocalAccountSupport();
+  const allowLegacy = localSupport.ready && !localSupport.supported;
   // This server reads no quota for an ACP agent: its provider is the agent's to configure.
   if (source === "acp") return null;
 

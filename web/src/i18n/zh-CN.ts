@@ -1241,4 +1241,5 @@ export const zhCN: Record<string, string> = {
   "update required": "需要更新",
   "Update Droppen on this device first": "请先更新这台设备上的 Droppen",
   "Update Droppen on this device first to add local login as an account": "请先更新这台设备上的 Droppen 后再添加本地登录账号",
+  "automatic (local, pool fallback)": "自动（本地优先，失效时兜底）",
 };

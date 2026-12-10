@@ -13,6 +13,7 @@ import {
   accountProvider,
   accountsForProvider,
   accountUsageState,
+  classifyLocalAccountSupport,
   defaultAccountIdFor,
   isLegacyServerVersion,
   legacyStartAccountFor,
@@ -457,6 +458,37 @@ test("isLegacyServerVersion and supportsLocalAccounts distinguish <= v0.2.155 fr
       serverVersion: "0.2.156+gabcdef0",
     }),
     true,
+  );
+
+  // Multi-provider start probes resolve 0.2.155+g<rev> dev/main builds even when one provider has a pinned default
+  assert.equal(
+    classifyLocalAccountSupport({
+      list: { ...emptyList, accounts: [oauthAcc], defaultAccountId: "oauth-1" },
+      starts: [
+        { accountId: "oauth-1", reason: "default", model: null, placed: true },
+        { accountId: null, reason: "no_account", model: null, placed: false },
+        { accountId: null, reason: "no_account", model: null, placed: false },
+      ],
+      serverVersion: "0.2.155+gabc1234",
+    }),
+    "flattened",
+  );
+  assert.equal(
+    classifyLocalAccountSupport({
+      list: { ...emptyList, accounts: [oauthAcc], defaultAccountId: "oauth-1" },
+      starts: [
+        { accountId: "oauth-1", reason: "default", model: null, placed: true },
+        { accountId: null, reason: "local", model: null, placed: true },
+      ],
+      serverVersion: "0.2.155+gd3235408",
+    }),
+    "legacy",
+  );
+  assert.equal(
+    classifyLocalAccountSupport({
+      list: emptyList,
+    }),
+    "unknown",
   );
 
   // Legacy client-side start fallback matches v0.2.155 behavior

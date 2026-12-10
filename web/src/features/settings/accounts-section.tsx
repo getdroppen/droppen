@@ -19,7 +19,7 @@ import {
   localLoginOf,
   localLoginSignedOut,
   useAccounts,
-  useSupportsLocalAccounts,
+  useLocalAccountSupport,
   usageNotice,
   useQuota,
   type Account,
@@ -63,6 +63,7 @@ function DefaultProviderRow({
   defaultId,
   local,
   legacy,
+  supportReady,
   highlighted,
   onMakeDefault,
   onAddAccount,
@@ -72,6 +73,7 @@ function DefaultProviderRow({
   defaultId: string | null;
   local: LocalLogin | null;
   legacy: boolean;
+  supportReady: boolean;
   highlighted: boolean;
   onMakeDefault: (accountId: string | null, automatic?: boolean) => void;
   onAddAccount: () => void;
@@ -91,7 +93,7 @@ function DefaultProviderRow({
     : (defaultId ?? DEFAULT_AUTOMATIC);
   const options = legacy
     ? [
-        ...(legacyAutoOffered ? [{ value: DEFAULT_AUTOMATIC, label: t("automatic rotation") }] : []),
+        ...(legacyAutoOffered ? [{ value: DEFAULT_AUTOMATIC, label: t("automatic (local, pool fallback)") }] : []),
         {
           value: DEFAULT_LOCAL,
           label: legacySignedOut ? `${t("local login")} (${t("signed out")})` : t("local login"),
@@ -143,7 +145,7 @@ function DefaultProviderRow({
               aria-label={t("default account for {{provider}}", { provider: PROVIDER_NAME[provider] })}
             />
           </div>
-        ) : (
+        ) : supportReady ? (
           <div
             data-no-accounts={provider}
             className="flex flex-wrap items-center gap-2 text-xs text-muted @min-[36rem]/settings:justify-end"
@@ -154,7 +156,7 @@ function DefaultProviderRow({
               {t("add account")}
             </Button>
           </div>
-        )}
+        ) : null}
       </div>
       {legacySignedOut && (legacyAutomatic || legacyLocalChosen) && (
         <div
@@ -202,7 +204,10 @@ export function AccountsSection({
   const queryClient = useQueryClient();
   const { data, isPending, isFetching, isError, error } = useAccounts();
   const { data: settings } = useMachineSettings();
-  const localAccountsSupported = useSupportsLocalAccounts({ serverVersion: settings?.serverVersion });
+  const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
+    serverVersion: settings?.serverVersion,
+  });
+  const legacyAccounts = localSupportReady && !localAccountsSupported;
   // Shares the composer's cache; it is the only place that knows whether an
   // account's /usage login actually works.
   const { data: quota } = useQuota();
@@ -301,7 +306,8 @@ export function AccountsSection({
                 accounts={accountsForProvider(orderedAccounts, provider)}
                 defaultId={defaultIdFor(provider)}
                 local={localLoginOf(data, provider)}
-                legacy={!localAccountsSupported}
+                legacy={legacyAccounts}
+                supportReady={localSupportReady}
                 highlighted={highlightedProvider === provider}
                 onMakeDefault={(accountId, automatic) => setDefault.mutate({ accountId, provider, automatic })}
                 onAddAccount={() => setAddOpen(true)}
@@ -411,7 +417,7 @@ export function AccountsSection({
         open={addOpen}
         onOpenChange={setAddOpen}
         onSelectAcp={onSelectAcp}
-        supportsLocalAccounts={localAccountsSupported}
+        supportsLocalAccounts={localSupportReady ? localAccountsSupported : undefined}
         onAdded={(id) => {
           if (id) setRecentAddedId(id);
         }}

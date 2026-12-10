@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -91,7 +91,7 @@ export function useStartAccount(
   chooseModel = false,
   /** False for a start that runs on no account at all (an ACP agent): nothing is asked, and there is no start. */
   enabled = true,
-): { start: AccountStart | null; ready: boolean; notFound: boolean; confirm: () => Promise<boolean> } {
+): { start: AccountStart | null; serverStart: AccountStart | null; ready: boolean; notFound: boolean; confirm: () => Promise<boolean> } {
   const machine = useMachine();
   const api = useApi();
   const { data: list } = useAccounts();
@@ -115,7 +115,7 @@ export function useStartAccount(
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[4] === provider ? previous : undefined),
   });
   const notFound = query.data !== undefined && "notFound" in query.data;
-  const serverStart = query.data && "start" in query.data ? query.data.start : null;
+  const serverStart = enabled && query.data && "start" in query.data ? query.data.start : null;
   const localSupported = supportsLocalAccounts({ list, start: serverStart, startNotFound: notFound, serverVersion });
   const fallback = list
     ? localSupported
@@ -142,7 +142,7 @@ export function useStartAccount(
     if (fresh.isError) return true;
     return JSON.stringify(unwrap(fresh.data)) === shown;
   }, []);
-  return { start, ready: query.isFetched && !query.isPlaceholderData, notFound, confirm };
+  return { start, serverStart, ready: query.isFetched && !query.isPlaceholderData, notFound, confirm };
 }
 
 /** At most this many re-asks of the start answer for one send… */
@@ -457,48 +457,70 @@ export function isLegacyServerVersion(serverVersion: string | null | undefined):
 
 export interface LocalAccountSupportInput {
   list?: AccountList;
+  /** Single `GET /api/accounts/start` answer from the server (never a client-side fallback). */
   start?: AccountStart | null;
+  /** Multiple `GET /api/accounts/start` answers (e.g. probed across claude, codex, and agy). */
+  starts?: ReadonlyArray<AccountStart | null | undefined>;
+  /** True when `GET /api/accounts/start` returned 404 (pre-start-rule server). */
   startNotFound?: boolean;
+  /** Server version string from `/api/settings` or global feed (`settings.serverVersion`). */
   serverVersion?: string | null;
+}
+
+export type LocalAccountSupportVerdict = "flattened" | "legacy" | "unknown";
+
+/**
+ * Classifies whether the connected server supports flattened `kind: "local"`
+ * accounts (`"flattened"`), predates it (`"legacy"`), or cannot be determined
+ * yet (`"unknown"`).
+ *
+ * Protocol signals always take precedence over `serverVersion` so `main` /
+ * nightly / PR builds still stamped `0.2.155+g<rev>` (and preview mocks) are
+ * never misclassified as legacy, while released `<= v0.2.155` devices stay on
+ * legacy rendering.
+ */
+export function classifyLocalAccountSupport({
+  list,
+  start,
+  starts,
+  startNotFound,
+  serverVersion,
+}: LocalAccountSupportInput): LocalAccountSupportVerdict {
+  const allStarts: AccountStart[] = [];
+  if (start) allStarts.push(start);
+  if (starts) {
+    for (const s of starts) if (s) allStarts.push(s);
+  }
+
+  // 1. Definite flattened-server protocol signals.
+  if (list?.accounts.some((account) => account.kind === "local")) return "flattened";
+  if (allStarts.some((s) => FLATTENED_START_REASONS.has(s.reason))) return "flattened";
+
+  // 2. Definite legacy-server protocol signals.
+  if (startNotFound) return "legacy";
+  if (allStarts.some((s) => LEGACY_START_REASONS.has(s.reason))) return "legacy";
+  if (list?.local) {
+    for (const provider of CLI_PROVIDERS) {
+      const login = localLoginOf(list, provider);
+      if (login?.isDefault === true && defaultAccountIdFor(list, provider) === null) return "legacy";
+    }
+    if (list.local.claude && typeof list.local.claude.isDefault !== "boolean") return "legacy";
+  }
+
+  // 3. Version fallback when protocol signals are inconclusive (e.g. all three
+  //    providers have pinned non-local defaults returning "default"/"rotated").
+  const legacyVersion = isLegacyServerVersion(serverVersion);
+  if (legacyVersion !== null) return legacyVersion ? "legacy" : "flattened";
+
+  return "unknown";
 }
 
 /**
  * Whether the connected device's server supports flattened `kind: "local"`
- * accounts.
- *
- * Protocol signals take precedence over semver so developer builds and preview
- * mocks are never misclassified, and a brand-new flattened server with 0
- * accounts (`reason === "no_account"`) is always recognized as flattened while
- * `<= v0.2.155` cloud-connected devices stay on legacy rendering.
+ * accounts (defaults to `true` when inconclusive).
  */
-export function supportsLocalAccounts({
-  list,
-  start,
-  startNotFound,
-  serverVersion,
-}: LocalAccountSupportInput): boolean {
-  // 1. Definite flattened-server protocol signals.
-  if (list?.accounts.some((account) => account.kind === "local")) return true;
-  if (start && FLATTENED_START_REASONS.has(start.reason)) return true;
-
-  // 2. Definite legacy-server protocol signals.
-  if (startNotFound) return false;
-  if (start && LEGACY_START_REASONS.has(start.reason)) return false;
-  if (list?.local) {
-    for (const provider of CLI_PROVIDERS) {
-      const login = localLoginOf(list, provider);
-      if (login?.isDefault === true && defaultAccountIdFor(list, provider) === null) return false;
-    }
-    if (list.local.claude && typeof list.local.claude.isDefault !== "boolean") return false;
-  }
-
-  // 3. Version check for cloud-connected `<= v0.2.155` devices whose list has
-  //    no `local` row and whose start rule returned `"default"` / `"rotated"`
-  //    (or was not queried on this screen).
-  const legacyVersion = isLegacyServerVersion(serverVersion);
-  if (legacyVersion !== null) return !legacyVersion;
-
-  return true;
+export function supportsLocalAccounts(input: LocalAccountSupportInput): boolean {
+  return classifyLocalAccountSupport(input) !== "legacy";
 }
 
 /** Latest known `serverVersion` for the active machine from the feed or cached `/api/settings`. */
@@ -510,20 +532,100 @@ function useMachineServerVersion(explicit?: string | null): string | null {
   return explicit ?? feedSettings?.serverVersion ?? cachedSettings?.serverVersion ?? null;
 }
 
-/** Reactive wrapper around [`supportsLocalAccounts`] for the active machine. */
-export function useSupportsLocalAccounts(options?: {
+export interface UseLocalAccountSupportOptions {
+  /** Live server answer from `useStartAccount().serverStart` (never client fallback). */
   start?: AccountStart | null;
+  /** True when the caller's `useStartAccount()` received 404. */
   startNotFound?: boolean;
+  /** Whether the caller's own `useStartAccount()` has settled (when one is active). */
+  startReady?: boolean;
+  /**
+   * Whether to probe `GET /api/accounts/start` across `claude`/`codex`/`agy`
+   * when `list` alone is inconclusive (default `true`). Surfaces that already
+   * own `useStartAccount()` pass `false` so they never issue duplicate start
+   * calls alongside their model/chooseModel query, while still reading any
+   * cached probe results.
+   */
+  probe?: boolean;
   serverVersion?: string | null;
-}): boolean {
-  const { data: list } = useAccounts();
+}
+
+export interface LocalAccountSupportState {
+  supported: boolean;
+  ready: boolean;
+}
+
+/**
+ * Reactive flattened-vs-legacy server detector shared across Settings, Add
+ * modal, Stats, ComposerQuota, NewSession, ChatHome, and ScheduleSection.
+ *
+ * When `GET /api/accounts` alone does not prove the server's capabilities
+ * (no `kind: "local"` row and no legacy `local.isDefault` contradiction), probes
+ * `GET /api/accounts/start` across `claude`, `codex`, and `agy` through React
+ * Query's shared cache so `0.2.155+g<rev>` dev/main builds are accurately
+ * identified as flattened without redundant network requests, and reports
+ * `ready: false` while probes are still in flight to avoid flashing the wrong
+ * empty/legacy state on initial render.
+ */
+export function useLocalAccountSupport(options?: UseLocalAccountSupportOptions): LocalAccountSupportState {
+  const machine = useMachine();
+  const api = useApi();
+  const { data: list, isPending: accountsPending } = useAccounts();
   const serverVersion = useMachineServerVersion(options?.serverVersion);
-  return supportsLocalAccounts({
+
+  const directProtocol = classifyLocalAccountSupport({
     list,
     start: options?.start,
     startNotFound: options?.startNotFound,
+  });
+  const shouldProbe = (options?.probe ?? true) && list !== undefined && directProtocol === "unknown";
+
+  const probes = useQueries({
+    queries: CLI_PROVIDERS.map((provider) => ({
+      enabled: shouldProbe,
+      staleTime: 30_000,
+      queryKey: mq(machine, "accounts", "start-probe", provider, startInputs(list, provider)),
+      queryFn: async (): Promise<{ start: AccountStart } | { notFound: true }> => {
+        const res = await api.GET("/api/accounts/start", { params: { query: { provider } } });
+        if (res.response.status === 404) return { notFound: true };
+        if (!res.data) throw new ApiError(res.error);
+        return { start: res.data };
+      },
+    })),
+  });
+
+  const probeStarts = probes.map((q) => (q.data && "start" in q.data ? q.data.start : null));
+  const anyNotFound = Boolean(options?.startNotFound) || probes.some((q) => q.data !== undefined && "notFound" in q.data);
+
+  const protocolVerdict = classifyLocalAccountSupport({
+    list,
+    start: options?.start,
+    starts: probeStarts,
+    startNotFound: anyNotFound,
+  });
+  if (protocolVerdict !== "unknown") {
+    return { supported: protocolVerdict === "flattened", ready: true };
+  }
+
+  const callerPending = options?.startReady === false;
+  const probesPending = shouldProbe && probes.some((q) => q.isPending);
+  if (accountsPending || callerPending || probesPending) {
+    return { supported: true, ready: false };
+  }
+
+  const fullVerdict = classifyLocalAccountSupport({
+    list,
+    start: options?.start,
+    starts: probeStarts,
+    startNotFound: anyNotFound,
     serverVersion,
   });
+  return { supported: fullVerdict !== "legacy", ready: true };
+}
+
+/** Boolean convenience wrapper around [`useLocalAccountSupport`]. */
+export function useSupportsLocalAccounts(options?: UseLocalAccountSupportOptions): boolean {
+  return useLocalAccountSupport(options).supported;
 }
 
 /**

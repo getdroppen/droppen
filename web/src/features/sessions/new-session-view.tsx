@@ -41,9 +41,9 @@ import {
   localLoginOf,
   localLoginSignedOut,
   useAccounts,
+  useLocalAccountSupport,
   useQuota,
   useStartRecheck,
-  useSupportsLocalAccounts,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import { PROVIDER_NAME } from "@/lib/provider-name";
@@ -245,23 +245,26 @@ export function NewSessionView({
   // login stays a first-class picker option and 0 stored accounts is valid.
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
-  const localAccountsSupported = useSupportsLocalAccounts({
-    start: acp ? null : startAccount,
+  const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
+    start: acp ? null : startQuery.serverStart,
     startNotFound: acp ? false : startQuery.notFound,
+    startReady: acp ? true : startQuery.ready,
+    probe: false,
   });
-  const noAccounts = !acp && localAccountsSupported && accountList !== undefined && accounts.length === 0;
+  const legacyMode = localSupportReady && !localAccountsSupported;
+  const noAccounts = !acp && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;
   // A start left to the server is sent on an answer asked again at the press.
   const startCheck = useStartRecheck(startQuery);
-  const pickedLegacyLocal = !localAccountsSupported && accountChoice === "__legacy_local__";
+  const pickedLegacyLocal = legacyMode && accountChoice === "__legacy_local__";
   const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
   const resolvedAccount =
     !acp && startAccount?.accountId ? (accounts.find((a) => a.id === startAccount.accountId) ?? null) : null;
   const effectiveAccountId = pickedLegacyLocal ? null : (picked ?? startAccount?.accountId ?? null);
   const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
   const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
-  const legacyLocal = !acp && !localAccountsSupported ? localLoginOf(accountList, source) : null;
+  const legacyLocal = !acp && legacyMode ? localLoginOf(accountList, source) : null;
   const localSignedOut = !acp && (
-    localAccountsSupported
+    !legacyMode
       ? isLocalAccountSignedOut(effectiveAccount, effectiveQuota)
       : effectiveAccountId === null && localLoginSignedOut(legacyLocal)
   );
@@ -596,12 +599,12 @@ export function NewSessionView({
                   <AccountPicker
                     ghost
                     accounts={accounts}
-                    value={localAccountsSupported ? picked : effectiveAccountId}
-                    autoAccount={localAccountsSupported ? resolvedAccount : null}
-                    autoReason={localAccountsSupported ? (startAccount?.reason ?? null) : null}
-                    legacyLocal={localAccountsSupported ? undefined : legacyLocal}
-                    onSelect={(id) => setAccountChoice(!localAccountsSupported && id === null ? "__legacy_local__" : id)}
-                    allowAuto={localAccountsSupported}
+                    value={!legacyMode ? picked : effectiveAccountId}
+                    autoAccount={!legacyMode ? resolvedAccount : null}
+                    autoReason={!legacyMode ? (startAccount?.reason ?? null) : null}
+                    legacyLocal={!legacyMode ? undefined : legacyLocal}
+                    onSelect={(id) => setAccountChoice(legacyMode && id === null ? "__legacy_local__" : id)}
+                    allowAuto={!legacyMode}
                     provider={source}
                     disabled={busy}
                   />

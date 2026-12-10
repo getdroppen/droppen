@@ -21,9 +21,9 @@ import {
   localLoginOf,
   localLoginSignedOut,
   useAccounts,
+  useLocalAccountSupport,
   useQuota,
   useStartAccount,
-  useSupportsLocalAccounts,
 } from "@/features/accounts/use-accounts";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
@@ -241,14 +241,20 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   const { data: quota } = useQuota();
   const providerAccounts = accountsForProvider(accountList?.accounts ?? [], source);
   // The task sends its model, or none (the CLI's default): placed as it is.
-  const { start, notFound } = useStartAccount(source, model || null);
-  const localAccountsSupported = useSupportsLocalAccounts({ start, startNotFound: notFound });
-  const noAccounts = localAccountsSupported && accountList !== undefined && providerAccounts.length === 0;
+  const { start, serverStart, ready: startReady, notFound } = useStartAccount(source, model || null);
+  const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
+    start: serverStart,
+    startNotFound: notFound,
+    startReady,
+    probe: false,
+  });
+  const legacyMode = localSupportReady && !localAccountsSupported;
+  const noAccounts = localSupportReady && localAccountsSupported && accountList !== undefined && providerAccounts.length === 0;
   const startAccountId = start?.accountId ?? null;
   const modelAccount = source === "claude" || source === "agy" ? startAccountId : null;
   const startAccount = startAccountId ? (providerAccounts.find((a) => a.id === startAccountId) ?? null) : null;
   const startQuota = startAccount ? quota?.accounts.find((a) => a.id === startAccount.id) : undefined;
-  const runsSignedOut = localAccountsSupported
+  const runsSignedOut = !legacyMode
     ? isLocalAccountSignedOut(startAccount, startQuota)
     : startAccountId === null && localLoginSignedOut(localLoginOf(accountList, source));
   const { data: modelData } = useQuery({

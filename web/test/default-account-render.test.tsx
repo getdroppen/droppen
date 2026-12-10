@@ -823,6 +823,9 @@ test("AddAccountModal invalidates accounts on 409 duplicate_account and shows th
           : [];
         return Response.json(list(rows, "signed_in"));
       }
+      if (url.pathname === "/api/accounts/start" && request.method === "GET") {
+        return Response.json({ accountId: null, reason: "no_account", model: null, placed: false });
+      }
       if (url.pathname === "/api/accounts" && request.method === "POST") {
         addedInAnotherTab = true;
         return Response.json({ error: "duplicate_account", existingLabel: "My Local Claude" }, { status: 409 });
@@ -913,7 +916,111 @@ test("H1 legacy <= v0.2.155 server: local-only mode shows no 0-account banner, p
     defaultSelectProps("claude").options.map((o) => o.value),
     ["__automatic__", "__local__", WORK],
   );
+  assert.equal(
+    defaultSelectProps("claude").options[0]?.label,
+    "automatic (local, pool fallback)",
+    "N3: legacy server automatic option keeps legacy local-first fallback wording",
+  );
   assert.deepEqual(settingsMount.errors, []);
+});
+
+test("N1: 0.2.155+g<rev> dev/main build with 0 accounts and start=no_account is detected as flattened in Settings, AddAccountModal, and StatsView", async (t) => {
+  const sent: Sent[] = [];
+  reset(
+    sent,
+    list([], "signed_in"),
+    { accountId: null, reason: "no_account", model: null, placed: false },
+    { "/api/settings": { hostname: "dev-mac", serverVersion: "0.2.155+gabc1234" } },
+  );
+
+  const settingsMount = await mount(<AccountsSection />);
+  t.after(() => settingsMount.root.unmount());
+  await until("flattened 0-account guidance on dev build", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
+  assert.equal(defaultSelect("claude"), undefined, "0.2.155+g<rev> flattened server shows 0-account guidance, not legacy local select");
+
+  const addBtn = first((n) => n.hasAttribute("data-add-entry"));
+  assert.ok(addBtn);
+  propsOf(addBtn).onClick!();
+  await until("add modal pick step", () => !!document.querySelector('[data-add-modal-step="pick"]'));
+  for (const id of ["claude-local", "agy-local", "codex-local"]) {
+    const btn = document.querySelector<HTMLButtonElement>(`[data-add-type="${id}"]`);
+    assert.ok(btn, `${id} card exists`);
+    assert.equal(btn.disabled, false, `${id} card must stay enabled on 0.2.155+g<rev> flattened server`);
+    assert.equal(btn.getAttribute("data-requires-update"), null, `${id} must not show requires-update`);
+    assert.doesNotMatch(btn.textContent ?? "", /Update Droppen on this device first/);
+  }
+  settingsMount.root.unmount();
+
+  // Also verify multi-provider probe: Claude has pinned default (reason=default), Codex/AGY return no_account
+  const sentPinned: Sent[] = [];
+  reset(
+    sentPinned,
+    list([account(WORK, "work")], "signed_in", WORK),
+    (query: URLSearchParams) =>
+      query.get("provider") === "claude"
+        ? { accountId: WORK, reason: "default", model: null, placed: true }
+        : { accountId: null, reason: "no_account", model: null, placed: false },
+    { "/api/settings": { hostname: "dev-mac", serverVersion: "0.2.155+gabc1234" } },
+  );
+  const pinnedMount = await mount(<AccountsSection />);
+  t.after(() => pinnedMount.root.unmount());
+  await until("codex 0-account guidance after multi-provider probe", () => !!first((n) => n.getAttribute("data-no-accounts") === "codex"));
+  assert.deepEqual(
+    defaultSelectProps("claude").options.map((o) => o.value),
+    ["__automatic__", WORK],
+    "pinned-default Claude + 0-account Codex still identifies 0.2.155+g<rev> as flattened",
+  );
+  assert.deepEqual(settingsMount.errors, []);
+});
+
+test("N2: while start probe is still pending on a 0-account device, neither 0-account banner nor legacy update-required state flashes", async (t) => {
+  let releaseLegacy: (value: unknown) => void = () => undefined;
+  const pendingLegacy = new Promise((resolve) => (releaseLegacy = resolve));
+  const sentLegacy: Sent[] = [];
+  reset(
+    sentLegacy,
+    list([], "signed_in"),
+    () => pendingLegacy,
+    { "/api/settings": { hostname: "old-mac", serverVersion: "0.2.155+gd3235408" } },
+  );
+  const chatMount = await mount(<ChatHome />);
+  t.after(() => {
+    releaseLegacy({ accountId: null, reason: "local", model: null, placed: true });
+    chatMount.root.unmount();
+  });
+  await until("accounts loaded while start still pending", () => sentLegacy.some((s) => s.path === "/api/accounts") && sentLegacy.some((s) => s.path === "/api/accounts/start"));
+  await flush(40);
+  assert.equal(Boolean(first((n) => n.hasAttribute("data-no-accounts"))), false, "must not flash 0-account warning before start probe settles");
+
+  releaseLegacy({ accountId: null, reason: "local", model: null, placed: true });
+  await flush(40);
+  assert.equal(Boolean(first((n) => n.hasAttribute("data-no-accounts"))), false, "stays free of 0-account warning after legacy start settles");
+  chatMount.root.unmount();
+
+  let releaseDev: (value: unknown) => void = () => undefined;
+  const pendingDev = new Promise((resolve) => (releaseDev = resolve));
+  const sentDev: Sent[] = [];
+  reset(
+    sentDev,
+    list([], "signed_in"),
+    () => pendingDev,
+    { "/api/settings": { hostname: "dev-mac", serverVersion: "0.2.155+gabc1234" } },
+  );
+  const modalMount = await mount(<AddAccountModal open onOpenChange={() => {}} />);
+  t.after(() => {
+    releaseDev({ accountId: null, reason: "no_account", model: null, placed: false });
+    modalMount.root.unmount();
+  });
+  await until("modal rendered while start pending", () => !!document.querySelector('[data-add-type="claude-local"]'));
+  await flush(40);
+  assert.equal(
+    document.querySelector<HTMLButtonElement>('[data-add-type="claude-local"]')?.getAttribute("data-requires-update"),
+    null,
+    "must not flash requires-update on 0.2.155+g<rev> while start probe is still pending",
+  );
+  releaseDev({ accountId: null, reason: "no_account", model: null, placed: false });
+  await flush(40);
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-add-type="claude-local"]')?.disabled, false);
 });
 
 test("M1: ChatHome labels configured default as 'default · work' and rotated default as 'default (rotated) · spare' (never 'auto ·')", async (t) => {
@@ -968,11 +1075,16 @@ test("M2: new server never falls back to transitional Quota.codex in StatsView o
 
   // New server (>= v0.2.156): transitional data.codex MUST be ignored
   const sentNew: Sent[] = [];
-  reset(sentNew, list([], "signed_in"), undefined, {
-    "/api/stats/usage": emptyUsage,
-    "/api/stats/quota": staleMirrorQuota,
-    "/api/settings": { hostname: "new-mac", serverVersion: "0.2.156+gabcdef0" },
-  });
+  reset(
+    sentNew,
+    list([], "signed_in"),
+    { accountId: null, reason: "no_account", model: null, placed: false },
+    {
+      "/api/stats/usage": emptyUsage,
+      "/api/stats/quota": staleMirrorQuota,
+      "/api/settings": { hostname: "new-mac", serverVersion: "0.2.156+gabcdef0" },
+    },
+  );
   const statsNew = await mount(<StatsView />);
   t.after(() => statsNew.root.unmount());
   await until("stats loaded", () => sentNew.some((s) => s.path === "/api/stats/quota") && sentNew.some((s) => s.path === "/api/stats/usage"));

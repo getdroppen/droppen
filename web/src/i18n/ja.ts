@@ -1242,4 +1242,5 @@ export const ja: Record<string, string> = {
   "update required": "要アップデート",
   "Update Droppen on this device first": "先にこのデバイスの Droppen を更新してください",
   "Update Droppen on this device first to add local login as an account": "ローカルログインをアカウントとして追加するには、先にこのデバイスの Droppen を更新してください",
+  "automatic (local, pool fallback)": "自動（ローカル優先・フォールバック）",
 };

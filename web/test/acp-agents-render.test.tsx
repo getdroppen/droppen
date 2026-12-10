@@ -165,7 +165,7 @@ function device(sent: Sent[], state: DeviceState): Transport {
         });
       }
       if (url.pathname === "/api/accounts/start") {
-        return Response.json({ accountId: null, reason: "local", model: null, placed: true });
+        return Response.json({ accountId: null, reason: "no_account", model: null, placed: false });
       }
       if (url.pathname === "/api/accounts/default" && request.method === "PUT") {
         const b = body as { accountId: string | null; provider: "claude" | "codex" };

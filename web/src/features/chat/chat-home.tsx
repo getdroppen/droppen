@@ -14,9 +14,9 @@ import {
   localLoginOf,
   localLoginSignedOut,
   useAccounts,
+  useLocalAccountSupport,
   useQuota,
   useStartRecheck,
-  useSupportsLocalAccounts,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import { errorText } from "@/api/errors";
@@ -63,20 +63,23 @@ export function ChatHome() {
   const accounts = accountsForProvider(accountList?.accounts ?? [], cliSource);
   const startQuery = useComposerStart(cliSource);
   const { start: startAccount, ready: startReady } = startQuery;
-  const localAccountsSupported = useSupportsLocalAccounts({
-    start: backend === "api" ? null : startAccount,
+  const { supported: localAccountsSupported, ready: localSupportReady } = useLocalAccountSupport({
+    start: backend === "api" ? null : startQuery.serverStart,
     startNotFound: backend === "api" ? false : startQuery.notFound,
+    startReady: backend === "api" ? true : startReady,
+    probe: false,
   });
-  const noAccounts = backend !== "api" && localAccountsSupported && accountList !== undefined && accounts.length === 0;
+  const legacyMode = localSupportReady && !localAccountsSupported;
+  const noAccounts = backend !== "api" && localSupportReady && localAccountsSupported && accountList !== undefined && accounts.length === 0;
   const [accountChoice, setAccountChoice] = useState<string | null>(null);
-  const pickedLegacyLocal = !localAccountsSupported && accountChoice === "__legacy_local__";
+  const pickedLegacyLocal = legacyMode && accountChoice === "__legacy_local__";
   const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
   const resolvedAccount =
     startAccount?.accountId ? (accounts.find((a) => a.id === startAccount.accountId) ?? null) : null;
   const effectiveAccountId = pickedLegacyLocal ? null : (picked ?? startAccount?.accountId ?? null);
   const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
   const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
-  const legacyLocal = !localAccountsSupported ? localLoginOf(accountList, cliSource) : null;
+  const legacyLocal = legacyMode ? localLoginOf(accountList, cliSource) : null;
   const choice = useComposerChoice(
     cliSource,
     undefined,
@@ -87,7 +90,7 @@ export function ChatHome() {
   // Running on a stored `local` account (or legacy local login) known to be
   // signed out: allowed, and explained with how to sign in again.
   const localSignedOut = backend !== "api" && (
-    localAccountsSupported
+    !legacyMode
       ? isLocalAccountSignedOut(effectiveAccount, effectiveQuota)
       : effectiveAccountId === null && localLoginSignedOut(legacyLocal)
   );
@@ -346,16 +349,16 @@ export function ChatHome() {
                   choice={choice}
                   permission={false}
                   account={
-                    accounts.length > 0 && (localAccountsSupported || knowsStartRule(accountList, cliSource)) ? (
+                    accounts.length > 0 && (!legacyMode || knowsStartRule(accountList, cliSource)) ? (
                       <AccountPicker
                         ghost
                         accounts={accounts}
-                        value={localAccountsSupported ? picked : effectiveAccountId}
-                        autoAccount={localAccountsSupported ? resolvedAccount : null}
-                        autoReason={localAccountsSupported ? (startAccount?.reason ?? null) : null}
-                        legacyLocal={localAccountsSupported ? undefined : legacyLocal}
-                        onSelect={(id) => setAccountChoice(!localAccountsSupported && id === null ? "__legacy_local__" : id)}
-                        allowAuto={localAccountsSupported}
+                        value={!legacyMode ? picked : effectiveAccountId}
+                        autoAccount={!legacyMode ? resolvedAccount : null}
+                        autoReason={!legacyMode ? (startAccount?.reason ?? null) : null}
+                        legacyLocal={!legacyMode ? undefined : legacyLocal}
+                        onSelect={(id) => setAccountChoice(legacyMode && id === null ? "__legacy_local__" : id)}
+                        allowAuto={!legacyMode}
                         provider={cliSource}
                         disabled={start.isPending}
                       />

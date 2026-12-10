@@ -1241,4 +1241,5 @@ export const zhTW: Record<string, string> = {
   "update required": "需要更新",
   "Update Droppen on this device first": "請先更新這台裝置上的 Droppen",
   "Update Droppen on this device first to add local login as an account": "請先更新這台裝置上的 Droppen 後再新增本地登入帳號",
+  "automatic (local, pool fallback)": "自動（本地優先，失效時備援）",
 };
