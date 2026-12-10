@@ -752,3 +752,89 @@ test("ClockSkewScreen parent re-render with fresh onRetry closure does not reset
   await until(() => retries === 10, 1_500);
   assert.equal(retries, 10, "clock jump baseline must survive parent re-render and invoke latest onRetry");
 });
+
+test("Japanese clock skew copy uses compact natural spacing without stray spaces after units, while English keeps spaces", async () => {
+  const renderScreen = (offsetMs: number) => {
+    const now = 1_700_000_600_000;
+    return renderToStaticMarkup(
+      <I18nextProvider i18n={i18n}>
+        <ClockSkewScreen serverTimeMs={now - offsetMs} detectedAtMs={now} onRetry={() => undefined} />
+      </I18nextProvider>,
+    );
+  };
+  const renderLocal = (link: Record<string, unknown>) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, gcTime: Infinity } } });
+    client.setQueryData(cloudKey(LOCAL), {
+      state: "linked",
+      localAuth: true,
+      canManage: true,
+      hub: "wss://hub.example",
+      hubWeb: "https://hub.example",
+      owner: "me",
+      remoteAccess: [],
+      aggregator: { enabled: false },
+      account: { id: "a-1", email: "me@example.com", fingerprint: "aa bb" },
+      machine: { hostname: "laptop", id: "m-1", fingerprint: "cc dd" },
+      link,
+    });
+    const html = renderToStaticMarkup(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <DroppenSection />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    );
+    client.clear();
+    return html;
+  };
+
+  await i18n.changeLanguage("ja");
+  const jaAheadMin = renderScreen(10 * 60_000);
+  assert.ok(jaAheadMin.includes("約10分進んでいます"), `expected compact ja minutes ahead, got: ${jaAheadMin}`);
+  assert.ok(!jaAheadMin.includes("約 10") && !jaAheadMin.includes("分 進"), "must not put spaces around Japanese minute unit");
+
+  const jaBehindMin = renderScreen(-2 * 60_000);
+  assert.ok(jaBehindMin.includes("約2分遅れています"), `expected compact ja minutes behind, got: ${jaBehindMin}`);
+
+  const jaHubHours = renderLocal({
+    running: true,
+    connected: false,
+    sinceMs: null,
+    error: null,
+    refused: "raw",
+    refusalCode: "clock_skew",
+    clockSkewMs: 3 * 3_600_000,
+    serverTimeMs: 1_700_000_000_000,
+    alarms: [],
+  });
+  assert.ok(jaHubHours.includes("約3時間進んでいるため"), `expected compact ja hours ahead, got: ${jaHubHours}`);
+
+  const jaHubDays = renderLocal({
+    running: true,
+    connected: false,
+    sinceMs: null,
+    error: null,
+    refused: "raw",
+    refusalCode: "clock_skew",
+    clockSkewMs: 2 * 86_400_000,
+    serverTimeMs: 1_700_000_000_000,
+    alarms: [],
+  });
+  assert.ok(jaHubDays.includes("約2日進んでいるため"), `expected compact ja days ahead, got: ${jaHubDays}`);
+
+  const jaRelayBehind = renderLocal({
+    running: true,
+    connected: true,
+    sinceMs: 1_700_000_000_000,
+    error: null,
+    refused: null,
+    relayClockSkewMs: -2 * 60_000,
+    relayServerTimeMs: 1_700_000_120_000,
+    alarms: [],
+  });
+  assert.ok(jaRelayBehind.includes("約2分遅れているため"), `expected compact ja relay minutes behind, got: ${jaRelayBehind}`);
+
+  await i18n.changeLanguage("en");
+  assert.ok(renderScreen(10 * 60_000).includes("about 10 minutes ahead"), "English spacing must stay intact");
+  assert.ok(renderScreen(-2 * 60_000).includes("about 2 minutes behind"), "English spacing must stay intact");
+});

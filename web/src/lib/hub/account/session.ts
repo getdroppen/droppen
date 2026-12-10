@@ -7,7 +7,7 @@
  */
 import { type ChainState, type DeviceKeys, DeviceKeysUnreadable, hex, type KeyStore, loadDeviceKeys, signHubLogin } from "@/lib/e2e";
 import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubApiError, type HubSession } from "../api";
-import { ClockSkewBackoff, isClockSkewError } from "../clock-skew";
+import { ClockSkewBackoff, clockSkewInfoFromError, isClockSkewError, noteAccountClockSkew } from "../clock-skew";
 import {
   type AccountStorage,
   afreshKey,
@@ -80,19 +80,26 @@ export class AccountSession {
 
   renewSession(): Promise<void> {
     this.renewing ??= (async () => {
-      const nonce = await this.deps.api.sessionChallenge(this.basics.account, this.basics.deviceId);
-      const timeMs = Date.now();
-      const signature = await signHubLogin(
-        { role: "deviceSession", account: this.basics.account, id: this.basics.deviceId, hub: this.deps.origin, nonce, timeMs },
-        this.deps.keys.sign.privateKey,
-      );
-      const fresh = await this.deps.api.deviceSession({ account: this.basics.account, device: this.basics.deviceId, timeMs, nonce, signature });
-      Object.assign(this.deps.session, fresh);
-      this.resetClockSkew();
-      // The hub took these keys' signature for this id: they are the ones it was registered with.
-      if (this.deps.deviceSignNote.read() === null) this.deps.deviceSignNote.write(hex(this.deps.keys.signPublic));
-      this.deps.onSession?.({ ...this.deps.session });
-      this.schedule();
+      try {
+        const nonce = await this.deps.api.sessionChallenge(this.basics.account, this.basics.deviceId);
+        const timeMs = Date.now();
+        const signature = await signHubLogin(
+          { role: "deviceSession", account: this.basics.account, id: this.basics.deviceId, hub: this.deps.origin, nonce, timeMs },
+          this.deps.keys.sign.privateKey,
+        );
+        const fresh = await this.deps.api.deviceSession({ account: this.basics.account, device: this.basics.deviceId, timeMs, nonce, signature });
+        Object.assign(this.deps.session, fresh);
+        this.resetClockSkew();
+        // The hub took these keys' signature for this id: they are the ones it was registered with.
+        if (this.deps.deviceSignNote.read() === null) this.deps.deviceSignNote.write(hex(this.deps.keys.signPublic));
+        this.deps.onSession?.({ ...this.deps.session });
+        this.schedule();
+      } catch (error) {
+        if (isClockSkewError(error)) {
+          noteAccountClockSkew(this.basics.account, clockSkewInfoFromError(error, (this.deps.now ?? Date.now)()));
+        }
+        throw error;
+      }
     })().finally(() => {
       this.renewing = null;
     });
@@ -103,6 +110,7 @@ export class AccountSession {
     this.clockSkewBackoff.reset();
     this.skewUntilMs = 0;
     this.lastSkewError = null;
+    noteAccountClockSkew(this.basics.account, null);
   }
 
   async renewAfter401(stale: string): Promise<string | null> {

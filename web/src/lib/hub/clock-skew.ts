@@ -43,6 +43,41 @@ export function isClockSkewError(error: unknown): error is HubApiError & { reado
   return error instanceof HubApiError && error.code === CLOCK_SKEW_CODE;
 }
 
+/** Build `ClockSkewInfo` from an HTTP `clock_skew` `HubApiError`. */
+export function clockSkewInfoFromError(error: HubApiError, nowMs = Date.now()): ClockSkewInfo {
+  const serverTimeMs = parseServerTimeMs(error.serverTimeMs);
+  return { serverTimeMs, offsetMs: serverTimeMs !== null ? nowMs - serverTimeMs : null };
+}
+
+const accountClockSkews = new Map<string, ClockSkewInfo>();
+const accountClockSkewListeners = new Set<() => void>();
+
+/** Latest HTTP `clock_skew` refusal observed for `account` (`null` when clear). */
+export function accountClockSkew(account: string): ClockSkewInfo | null {
+  return accountClockSkews.get(account) ?? null;
+}
+
+/** Update or clear the active HTTP `clock_skew` state for `account` and notify listeners. */
+export function noteAccountClockSkew(account: string, info: ClockSkewInfo | null): void {
+  const prev = accountClockSkews.get(account) ?? null;
+  if (info === null) {
+    if (prev === null) return;
+    accountClockSkews.delete(account);
+  } else {
+    if (prev && prev.serverTimeMs === info.serverTimeMs && prev.offsetMs === info.offsetMs) return;
+    accountClockSkews.set(account, info);
+  }
+  for (const fn of [...accountClockSkewListeners]) fn();
+}
+
+/** Subscribe to changes in any account's HTTP `clock_skew` state. */
+export function onAccountClockSkew(fn: () => void): () => void {
+  accountClockSkewListeners.add(fn);
+  return () => {
+    accountClockSkewListeners.delete(fn);
+  };
+}
+
 /** Extract `ClockSkewInfo` from a WebSocket control frame (`{ t: "error", code: "clock_skew", server_time_ms? }`). */
 export function parseWsClockSkew(message: Record<string, unknown>, nowMs = Date.now()): ClockSkewInfo | null {
   if (message.t !== "error" || message.code !== CLOCK_SKEW_CODE) return null;

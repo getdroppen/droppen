@@ -292,7 +292,7 @@ export function formatClockSkewSpan(
   t: (key: string, vars?: Record<string, unknown>) => string,
 ): { direction: "ahead" | "behind"; span: string } {
   const { direction, unit, count } = clockSkewParts(offsetMs);
-  const span =
+  const raw =
     unit === "seconds"
       ? t("{{n}} seconds", { n: count })
       : unit === "minutes"
@@ -300,5 +300,7 @@ export function formatClockSkewSpan(
         : unit === "hours"
           ? t("{{n}} hours", { n: count })
           : t("{{n}} days", { n: count });
+  // `ja.ts` translates "{{n}} minutes" with a space ("{{n}} 分"); tighten it when spliced into Japanese prose.
+  const span = raw.replace(/^(\d+)\s+分$/, "$1分");
   return { direction, span };
 }

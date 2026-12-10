@@ -51,6 +51,9 @@ import type { FollowLink } from "../src/lib/hub/follow.js";
 const { ChainFollower, REMOVED_CLOSE } = await import("../src/lib/hub/follow.js");
 const { HubLink, SIGN_IN_REFUSED } = await import("../src/lib/hub/link.js");
 const { CloudApp } = await import("../src/features/cloud/cloud-app.js");
+const { AccountAlerts } = await import("../src/features/cloud/account-alerts.js");
+const { RelaySection } = await import("../src/features/cloud/relays.js");
+const { RelayPool } = await import("../src/lib/hub/relays.js");
 const { cloudKey, DroppenSection } = await import("../src/features/link/link-settings.js");
 const { linkErrorText } = await import("../src/features/link/opener.js");
 const { LinkReturnView } = await import("../src/features/link/link-return.js");
@@ -722,4 +725,202 @@ test("opener linkErrorText and LinkReturnView map 409 clock_skew to calibration 
   );
   assert.doesNotMatch(returnHtml, /raw clock skew error/);
   assert.match(returnHtml.toLowerCase(), /clock|time/);
+});
+
+test("open shell /devices on 401 unauthorized -> POST /v1/session 401 clock_skew: 0 unhandled rejections, renders clock-skew banner + retry, and clears on recovery", async () => {
+  const keys = await generateDeviceKeys();
+  const keptSession = { account: "a-shell-skew", token: "tok-stale", expiresMs: Date.now() + 30 * 60_000, device: "d-1" };
+  saveSession(keptSession);
+  localStorage.setItem(deviceKey("a-shell-skew"), "d-1");
+
+  let skewActive = true;
+  let sessionPostCalls = 0;
+  let registerDeviceCalls = 0;
+  let auth401Count = 0;
+  const serverTimeMs = Date.now() - 10 * 60_000;
+
+  fetchHandler = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    if (url.includes("/v1/devices") && method === "POST") {
+      registerDeviceCalls++;
+      return new Response(JSON.stringify({ id: "d-unexpected" }), { status: 201, headers: { "content-type": "application/json" } });
+    }
+    if (url.endsWith("/v1/session/challenge")) {
+      return new Response(JSON.stringify({ nonce: "77".repeat(32) }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.endsWith("/v1/session")) {
+      sessionPostCalls++;
+      if (skewActive) {
+        return new Response(
+          JSON.stringify({ error: "clock_skew", message: "clock skew too large", server_time_ms: serverTimeMs }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ account: "a-shell-skew", token: "tok-fresh", expires_ms: Date.now() + 3_600_000, device: "d-1" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.includes("/v1/relays")) {
+      if (skewActive || !String((init?.headers as Record<string, string> | undefined)?.authorization ?? "").includes("tok-fresh")) {
+        auth401Count++;
+        return new Response(JSON.stringify({ error: "unauthorized", message: "expired" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ relays: [], account_set: [], limit: 2, emergency: [], throttled: false, agents: {} }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.includes("/v1/me")) {
+      if (skewActive || !String((init?.headers as Record<string, string> | undefined)?.authorization ?? "").includes("tok-fresh")) {
+        auth401Count++;
+        return new Response(JSON.stringify({ error: "unauthorized", message: "expired" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          account: "a-shell-skew",
+          email: { address: "user@example.test", verified: true, verification: "none", due_ms: null },
+          devices: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  const api = new HubApi("https://hub.test");
+  const refusals: string[] = [];
+  const acctSession = new AccountSession(
+    { account: "a-shell-skew", deviceId: "d-1", emit: () => undefined },
+    {
+      api,
+      session: { ...keptSession },
+      keys,
+      origin: "https://hub.test",
+      deviceSignNote: { read: () => null, write: () => undefined },
+      getRefusal: () => (refusals[0] as never) ?? null,
+      setRefusalValue: (r) => void refusals.push(r),
+      onKeepFresh: () => undefined,
+      onStop: () => undefined,
+      random: () => 0,
+    },
+  );
+  api.renew = (stale) => acctSession.renewAfter401(stale);
+
+  const fakeAccount = {
+    account: "a-shell-skew",
+    deviceId: "d-1",
+    api,
+    session: (acctSession as unknown as { deps: { session: typeof keptSession } }).deps.session,
+    keys,
+    refusal: null,
+    standing: "active" as const,
+    chain: {
+      isV3: true,
+      seq: 1,
+      pendingPasskeyJoins: () => [],
+      pendingRecoveries: () => [],
+      activeDevices: () => [],
+      deviceRecord: () => undefined,
+      entryAt: () => undefined,
+    },
+    isAdmin: true,
+    rotationDue: false,
+    missingUserKey: null,
+    missingHostKeys: [] as string[],
+    alerts: () => [],
+    pendingRecoveries: () => [],
+    pendingPasskeys: () => [],
+    heldChanges: () => [],
+    version: 0,
+    onChange: () => () => undefined,
+    renewSession: () => acctSession.renewSession(),
+  };
+
+  let wakeCalls = 0;
+  const fakeLink = {
+    state: "open" as const,
+    clockSkew: null,
+    onState: () => () => undefined,
+    onClockSkew: () => () => undefined,
+    onControl: () => () => undefined,
+    onPresence: () => () => undefined,
+    onChain: () => () => undefined,
+    wake: () => {
+      wakeCalls++;
+    },
+  };
+
+  const pool = new RelayPool({
+    api,
+    account: fakeAccount as never,
+    storage: memoryStorage(),
+  });
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+
+  root = createRoot(container);
+  try {
+    pool.start();
+    const renderDevices = async (key: number) => {
+      await act(async () => {
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <I18nextProvider i18n={i18n}>
+              <AccountAlerts account={fakeAccount as never} link={fakeLink as never} where="devices" onRemovePasskey={() => undefined} />
+              <RelaySection key={key} pool={pool} machine={null} />
+            </I18nextProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    // Simulate navigating to /devices 4 times while HTTP 401 -> session 401 clock_skew is active.
+    for (let i = 1; i <= 4; i++) {
+      await renderDevices(i);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 25));
+      });
+    }
+
+    assert.equal(unhandled.length, 0, `expected 0 unhandled rejections on /devices, got ${unhandled.length}: ${String(unhandled[0])}`);
+    assert.ok(auth401Count >= 2, `expected multiple 401 responses, got ${auth401Count}`);
+    assert.equal(sessionPostCalls, 1, "POST /v1/session must stay capped at 1 inside backoff window");
+    assert.equal(registerDeviceCalls, 0, "registerDevice must never be called");
+    assert.deepEqual(refusals, [], "must not set refusal on clock_skew");
+    assert.ok(loadSession(), "kept session in localStorage must remain intact");
+
+    const banner = container.querySelector('[data-testid="clock-skew-banner"]');
+    assert.ok(banner, "open shell /devices must render clock-skew banner");
+    assert.match(banner.textContent ?? "", /about 10 minutes ahead/i);
+    const retryBtn = container.querySelector<HTMLButtonElement>('[data-testid="clock-skew-banner-retry"]');
+    assert.ok(retryBtn, "clock-skew banner must expose a retry button");
+
+    // Hub recovers -> click retry -> banner clears cleanly with 0 unhandled rejections.
+    skewActive = false;
+    await act(async () => {
+      retryBtn.click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    assert.equal(unhandled.length, 0, `expected 0 unhandled rejections after recovery, got ${unhandled.length}`);
+    assert.equal(container.querySelector('[data-testid="clock-skew-banner"]'), null, "clock-skew banner must clear after successful retry");
+    assert.ok(wakeCalls >= 1, "retry button must wake HubLink");
+    assert.equal(sessionPostCalls, 2, "manual retry must attempt POST /v1/session once");
+  } finally {
+    pool.stop();
+    acctSession.stopSession();
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
