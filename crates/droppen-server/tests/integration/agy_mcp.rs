@@ -583,8 +583,8 @@ async fn agy_archive_revokes_proxy_tokens_via_http_and_agents_routes() {
 }
 
 /// Covers lease-expiry respawn (within vs past 72h grace), deduplicated
-/// `AgentRefused` + `StdioUnsupported` notices, and `FsGuard` blocking reads of
-/// `instance.db` while permitting workspace reads.
+/// `AgentRefused` notices, and `FsGuard` blocking reads of `instance.db` while
+/// permitting workspace reads.
 #[tokio::test]
 async fn agy_expired_lease_respawns_notices_deduplicate_and_fs_guard_blocks_db() {
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -598,14 +598,6 @@ async fn agy_expired_lease_respawns_notices_deduplicate_and_fs_guard_blocks_db()
     let server = TestServer::start_at(home.path(), None).await;
     add_http_server(&server, "example-broken", upstream, "/broken", Some(&["agy"])).await;
     add_http_server(&server, "example-memory", upstream, "/mcp", Some(&["agy"])).await;
-    let (status, body) = server
-        .json(
-            "PUT",
-            "/api/mcp-servers/example-local",
-            &json!({"transport": "stdio", "command": "/usr/local/bin/example-mcp", "env": format!("EXAMPLE_TOKEN={SECRET}")}),
-        )
-        .await;
-    assert_eq!(status, 200, "{body}");
 
     let id = start_agy(&server, &work, "call mcp example-memory recall").await;
     let detail = wait_for(&server, &id, "first turn", finished).await;
@@ -617,9 +609,8 @@ async fn agy_expired_lease_respawns_notices_deduplicate_and_fs_guard_blocks_db()
         .filter(|item| !item["mcpNotice"].is_null())
         .cloned()
         .collect();
-    assert_eq!(notices.len(), 2, "AgentRefused + StdioUnsupported notices: {notices:#?}");
-    assert!(notices.iter().any(|n| n["mcpNotice"] == json!({"reason": "agent_refused", "servers": ["example-broken"]})));
-    assert!(notices.iter().any(|n| n["mcpNotice"] == json!({"reason": "stdio_unsupported", "servers": ["example-local"]})));
+    assert_eq!(notices.len(), 1, "AgentRefused notice: {notices:#?}");
+    assert_eq!(notices[0]["mcpNotice"], json!({"reason": "agent_refused", "servers": ["example-broken"]}));
     assert_eq!(files_containing(&work, SECRET), Vec::<PathBuf>::new());
 
     let first_token = bridge_env(&work, "example-memory")[1].1.clone();
@@ -654,7 +645,7 @@ async fn agy_expired_lease_respawns_notices_deduplicate_and_fs_guard_blocks_db()
         .iter()
         .filter(|item| !item["mcpNotice"].is_null())
         .count();
-    assert_eq!(notice_count_after, 2, "identical notices are not duplicated on respawn");
+    assert_eq!(notice_count_after, 1, "identical notice is not duplicated on respawn");
 
     // FsGuard blocks reading Droppen's instance.db while permitting workspace files.
     let db = server.paths.instance_db();

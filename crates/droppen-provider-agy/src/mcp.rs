@@ -57,9 +57,9 @@ impl AgyRuns {
         .await
     }
 
-    /// Compute deduplicated notices for extra MCP servers left out of session `id`.
-    pub(crate) fn mcp_notices(&self, id: &str, dropped: &[String], unsupported: &[String]) -> Vec<McpNotice> {
-        self.mcp_noticed.take_notices(id, dropped, unsupported)
+    /// Compute a deduplicated notice for extra MCP servers left out of session `id`.
+    pub(crate) fn mcp_notice(&self, id: &str, dropped: &[String]) -> Option<McpNotice> {
+        self.mcp_noticed.take_notice(id, dropped)
     }
 
     /// Forget recorded extra-MCP notices for session `id` (called on archive).

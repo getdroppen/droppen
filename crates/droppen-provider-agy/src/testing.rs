@@ -1,12 +1,9 @@
 //! Test-only helpers for overriding the `agy` executable path without mutating
-//! process-global `PATH`.
+//! process-global `PATH` or environment variables.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-
-/// Test-only environment variable overriding the `agy` executable path.
-pub const TEST_AGY_BIN_ENV: &str = "DROPPEN_TEST_AGY_BIN";
 
 fn overrides() -> &'static Mutex<HashMap<PathBuf, PathBuf>> {
     static MAP: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();

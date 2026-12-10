@@ -4,9 +4,25 @@
 use std::time::Instant;
 
 use droppen_acp::transcript::Record;
+use droppen_provider::idle_exit::IdleChildGuard;
 use droppen_sessions::Source;
 
 use super::Driver;
+
+/// Idle-retirement clock and child-guard state.
+pub(super) struct IdleState {
+    pub(super) since: Instant,
+    pub(super) guard: IdleChildGuard,
+}
+
+impl IdleState {
+    pub(super) fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            guard: IdleChildGuard::new(false),
+        }
+    }
+}
 
 impl Driver {
     /// Whether this driver has no in-flight turn, no preparing respawn/turn,
@@ -17,7 +33,7 @@ impl Driver {
             && !state.active
             && !state.preparing
             && state.queue.is_empty()
-            && self.hold.is_none()
+            && self.rotation.hold.is_none()
             && self.pending_permissions.is_empty()
     }
 
@@ -36,7 +52,7 @@ impl Driver {
                 )
             }
         };
-        self.idle_guard.next_deadline(self.idle_since, grace, env_override)
+        self.idle.guard.next_deadline(self.idle.since, grace, env_override)
     }
 
     /// Atomically verify idle (no work, queue, hold, pending permission, or
@@ -52,8 +68,8 @@ impl Driver {
             let mut handles = runs.handles.lock().unwrap_or_else(|e| e.into_inner());
             if !self.is_idle_for_retirement()
                 || !self.cmds.is_empty()
-                || !self.perms_rx.is_empty()
-                || !self.conn.events.is_empty()
+                || !self.runtime.perms_rx.is_empty()
+                || !self.runtime.conn.events.is_empty()
             {
                 false
             } else {
@@ -79,7 +95,7 @@ impl Driver {
     /// `"agy"` so MCP bridges never falsely block idle retirement.
     pub(super) async fn try_idle_retire(&mut self) -> bool {
         if !self.is_idle_for_retirement() {
-            self.idle_guard.on_busy();
+            self.idle.guard.on_busy();
             return false;
         }
         let grace = self
@@ -95,22 +111,22 @@ impl Driver {
                 )
             });
         let Some(after) = grace else {
-            self.idle_guard.clear_child_block();
+            self.idle.guard.clear_child_block();
             return false;
         };
-        if self.idle_since.elapsed() < after {
+        if self.idle.since.elapsed() < after {
             return false;
         }
-        self.idle_guard.clear_backoff();
-        let Some(_permit) = self.idle_guard.try_acquire_retire_permit(&self.host, &self.session_id) else {
+        self.idle.guard.clear_backoff();
+        let Some(_permit) = self.idle.guard.try_acquire_retire_permit(&self.host, &self.session_id) else {
             return false;
         };
-        if self.client.has_running_terminals() {
-            self.idle_guard.note_async_guard_blocked();
-            self.idle_since = Instant::now();
+        if self.runtime.client.has_running_terminals() {
+            self.idle.guard.note_async_guard_blocked();
+            self.idle.since = Instant::now();
             return false;
         }
-        let Some(pid) = self.process.pid() else {
+        let Some(pid) = self.runtime.process.pid() else {
             return self.leave_if_idle();
         };
         let Some(runs) = self.runs.upgrade() else {
@@ -134,18 +150,18 @@ impl Driver {
             pid,
             json_files,
             &extra_specs,
-            self.idle_since,
+            self.idle.since,
         )
         .await;
         let mut ceiling_notice = None;
-        if !self.idle_guard.check_children(
+        if !self.idle.guard.check_children(
             descendants,
             droppen_provider::idle_exit::child_block_max_hold(),
             "Antigravity agent",
             &self.session_id,
             |notice| ceiling_notice = Some(notice),
         ) {
-            self.idle_since = Instant::now();
+            self.idle.since = Instant::now();
             return false;
         }
         if let Some(notice) = ceiling_notice {

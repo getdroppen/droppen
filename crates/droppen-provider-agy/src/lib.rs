@@ -80,18 +80,13 @@ impl AgyLaunchSpec {
     }
 }
 
-fn agy_program(#[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))] home: &Path) -> String {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        if let Some(override_bin) = crate::testing::agy_bin_override(home) {
-            return override_bin;
-        }
-        if let Ok(path) = std::env::var(crate::testing::TEST_AGY_BIN_ENV) {
-            if !path.trim().is_empty() {
-                return path;
-            }
-        }
-    }
+#[cfg(any(test, feature = "test-support"))]
+fn agy_program(home: &Path) -> String {
+    crate::testing::agy_bin_override(home).unwrap_or_else(|| "agy".to_string())
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn agy_program(_home: &Path) -> String {
     "agy".to_string()
 }
 
@@ -224,7 +219,7 @@ impl AgyRuns {
         text: &str,
         options: &SendOptions,
     ) -> Result<String, InjectError> {
-        let _permit = gate.permit().await;
+        let permit = gate.permit().await;
         let workdir = session_workdir(&self.host.paths, Some(cwd));
         let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await;
         let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
@@ -270,7 +265,7 @@ impl AgyRuns {
             cwd: &workdir.to_string_lossy(),
         }
         .stamped()];
-        for notice in self.mcp_notices(&session_id, &opened.dropped, &opened.unsupported) {
+        if let Some(notice) = self.mcp_notice(&session_id, &opened.dropped) {
             records.push(Record::McpNotice(&notice).stamped());
         }
         transcript.append(&records).await;
@@ -284,6 +279,10 @@ impl AgyRuns {
             account_id: account_id.clone(),
             turbo,
         });
+        // Release SpawnGate once the live handle is in the map so we never
+        // hold SpawnGate while awaiting the driver task (which itself may
+        // acquire SpawnGate during a respawn).
+        drop(permit);
 
         let msg = build_message(text, options, account_id);
         handle.send(msg, options.placement()).await?;
@@ -326,14 +325,36 @@ impl AgyRuns {
             }
         }
 
-        let _permit = gate.permit().await;
-        if let Some(handle) = self.handle(id) {
-            let msg = build_message(text, options, explicit_account.clone());
+        for _ in 0..5 {
+            let permit = gate.permit().await;
+            if let Some(handle) = self.handle(id) {
+                // Release SpawnGate before awaiting the driver so a concurrent
+                // respawn inside the driver cannot deadlock on SpawnGate.
+                drop(permit);
+                let msg = build_message(text, options, explicit_account.clone());
+                if let Ok(result) = handle.try_send(msg, options.placement()).await {
+                    return result;
+                }
+                continue;
+            }
+
+            let (handle, account_id) = self.cold_open_session(id, options).await?;
+            // Live handle is now registered in `self.handles`; release the
+            // gate before awaiting the driver's send reply.
+            drop(permit);
+            let msg = build_message(text, options, account_id);
             if let Ok(result) = handle.try_send(msg, options.placement()).await {
                 return result;
             }
         }
+        Err(InjectError::message("session driver stopped"))
+    }
 
+    async fn cold_open_session(
+        self: &Arc<Self>,
+        id: &str,
+        options: &SendOptions,
+    ) -> Result<(Handle, Option<String>), InjectError> {
         let transcript_path = crate::sessions::store(&self.host.paths)
             .locate_flat(id)
             .await
@@ -395,13 +416,8 @@ impl AgyRuns {
             transcript.append(&[switch]).await;
         }
         transcript.append_replay_if_empty(&opened.replay).await;
-        let notices: Vec<serde_json::Value> = self
-            .mcp_notices(id, &opened.dropped, &opened.unsupported)
-            .into_iter()
-            .map(|notice| Record::McpNotice(&notice).stamped())
-            .collect();
-        if !notices.is_empty() {
-            transcript.append(&notices).await;
+        if let Some(notice) = self.mcp_notice(id, &opened.dropped) {
+            transcript.append(&[Record::McpNotice(&notice).stamped()]).await;
         }
 
         let handle = self.spawn_driver(SpawnDriverArgs {
@@ -413,8 +429,7 @@ impl AgyRuns {
             account_id: account_id.clone(),
             turbo,
         });
-        let msg = build_message(text, options, account_id);
-        handle.send(msg, options.placement()).await
+        Ok((handle, account_id))
     }
 
     fn spawn_driver(self: &Arc<Self>, args: SpawnDriverArgs) -> Handle {
@@ -427,8 +442,6 @@ impl AgyRuns {
             account_id,
             turbo,
         } = args;
-        let (perms_tx, perms_rx) = mpsc::unbounded_channel();
-        started.client.attach_permissions(perms_tx);
 
         let (tx, cmds) = mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::opened(
@@ -466,11 +479,7 @@ impl AgyRuns {
             runs: Arc::downgrade(self),
             state,
             cmds,
-            perms_rx,
-            process: started.process,
-            stderr: started.stderr,
-            client: started.client,
-            conn: started.conn,
+            started,
             account_id,
             turbo,
             mcp_lease: opened.lease,
