@@ -9,6 +9,9 @@ fn a_private_path_is_refused_with_a_code_and_a_message() {
     );
 }
 
+use std::time::{Duration, SystemTime};
+
+use super::uploads::{write_sent_marker, SENT_UPLOAD_MARKER};
 use super::*;
 
 fn paths() -> Paths {
@@ -160,7 +163,7 @@ async fn sweep_uploads_reclaims_only_stale_unsent_uploads_and_keeps_sent_ones() 
     assert!(Path::new(&unsent_fresh.path).exists(), "fresh unsent upload must survive the sweep");
 }
 
-/// 25 hours ago, past [`UNSENT_UPLOAD_TTL`].
+/// 25 hours ago, past [`super::uploads::UNSENT_UPLOAD_TTL`].
 fn stale() -> SystemTime {
     SystemTime::now() - Duration::from_secs(25 * 60 * 60)
 }
@@ -326,6 +329,198 @@ async fn sweep_uploads_keeps_an_upload_whose_marker_it_cannot_look_up() {
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     assert!(!abandoned.exists(), "stale unsent upload should be swept");
     assert!(kept, "a marker lookup that fails keeps the upload");
+}
+
+#[tokio::test]
+async fn mark_uploads_sent_creates_regular_marker_and_is_idempotent() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::new(home.path().to_path_buf());
+    let roots = FileRoots::of(&paths);
+    let upload = roots
+        .save_attachment(&UploadedFile {
+            name: "photo.png".into(),
+            bytes: b"png".to_vec(),
+        })
+        .await
+        .expect("save upload");
+    let dir = Path::new(&upload.path).parent().expect("uuid dir");
+    let marker = dir.join(SENT_UPLOAD_MARKER);
+
+    assert!(std::fs::symlink_metadata(&marker).is_err(), "marker must not exist before marking");
+
+    roots.mark_uploads_sent(std::slice::from_ref(&upload.path)).await;
+    let first = std::fs::symlink_metadata(&marker).expect("marker created");
+    assert!(first.file_type().is_file(), "marker must be a regular file");
+    assert_eq!(first.len(), 0);
+
+    // A repeated call is idempotent and does not rewrite or truncate an existing regular marker.
+    std::fs::write(&marker, b"already-marked").expect("seed existing marker");
+    roots.mark_uploads_sent(std::slice::from_ref(&upload.path)).await;
+    let second = std::fs::symlink_metadata(&marker).expect("marker remains");
+    assert!(second.file_type().is_file(), "marker must remain a regular file");
+    assert_eq!(
+        std::fs::read(&marker).expect("read existing marker"),
+        b"already-marked",
+        "re-marking must not truncate an existing regular marker"
+    );
+
+    age_past_ttl(dir);
+    roots.sweep_uploads().await;
+    assert!(Path::new(&upload.path).exists(), "idempotently marked upload must survive sweep");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mark_uploads_sent_does_not_follow_a_symlink_marker() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::new(home.path().to_path_buf());
+    let roots = FileRoots::of(&paths);
+    let upload = roots
+        .save_attachment(&UploadedFile {
+            name: "sent.png".into(),
+            bytes: b"png".to_vec(),
+        })
+        .await
+        .expect("save upload");
+    let dir = Path::new(&upload.path).parent().expect("uuid dir");
+    let sentinel = home.path().join("sentinel.txt");
+    std::fs::write(&sentinel, b"do-not-truncate").expect("write sentinel");
+    let marker = dir.join(SENT_UPLOAD_MARKER);
+    std::os::unix::fs::symlink(&sentinel, &marker).expect("plant marker symlink");
+
+    roots.mark_uploads_sent(std::slice::from_ref(&upload.path)).await;
+
+    assert_eq!(
+        std::fs::read(&sentinel).expect("read sentinel"),
+        b"do-not-truncate",
+        "marking sent must never follow or truncate a symlink target"
+    );
+    assert!(
+        std::fs::symlink_metadata(&marker).expect("marker lstat").file_type().is_symlink(),
+        "symlink marker must be left untouched"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mark_uploads_sent_does_not_follow_a_dangling_symlink_marker() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::new(home.path().to_path_buf());
+    let roots = FileRoots::of(&paths);
+    let upload = roots
+        .save_attachment(&UploadedFile {
+            name: "sent.png".into(),
+            bytes: b"png".to_vec(),
+        })
+        .await
+        .expect("save upload");
+    let dir = Path::new(&upload.path).parent().expect("uuid dir");
+    let missing_target = home.path().join("must-not-be-created.txt");
+    let marker = dir.join(SENT_UPLOAD_MARKER);
+    std::os::unix::fs::symlink(&missing_target, &marker).expect("plant dangling marker symlink");
+
+    roots.mark_uploads_sent(std::slice::from_ref(&upload.path)).await;
+
+    assert!(
+        std::fs::symlink_metadata(&missing_target).is_err(),
+        "marking sent must not create the target of a dangling symlink"
+    );
+    assert!(
+        std::fs::symlink_metadata(&marker).expect("marker lstat").file_type().is_symlink(),
+        "dangling symlink marker must be left untouched"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mark_uploads_sent_refuses_a_symlink_upload_directory() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::new(home.path().to_path_buf());
+    let roots = FileRoots::of(&paths);
+    let elsewhere = home.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("create elsewhere");
+    std::fs::write(elsewhere.join("note.txt"), b"mine").expect("write note");
+    std::fs::create_dir_all(paths.uploads_dir()).expect("create uploads dir");
+    let link_dir = paths.uploads_dir().join(uuid::Uuid::new_v4().to_string());
+    std::os::unix::fs::symlink(&elsewhere, &link_dir).expect("plant dir symlink");
+
+    roots.mark_uploads_sent(&[link_dir.join("note.txt").to_string_lossy().into_owned()]).await;
+
+    assert!(
+        std::fs::symlink_metadata(elsewhere.join(SENT_UPLOAD_MARKER)).is_err(),
+        "marking sent must not follow a symlinked upload directory"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mark_uploads_sent_refuses_a_symlink_uploads_root() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::new(home.path().to_path_buf());
+    let roots = FileRoots::of(&paths);
+    let elsewhere = home.path().join("elsewhere-uploads");
+    let subdir = elsewhere.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&subdir).expect("create elsewhere subdir");
+    std::fs::write(subdir.join("note.txt"), b"mine").expect("write note");
+    let uploads = paths.uploads_dir();
+    std::fs::create_dir_all(uploads.parent().expect("uploads parent")).expect("create parent");
+    std::os::unix::fs::symlink(&elsewhere, &uploads).expect("plant uploads root symlink");
+
+    let attached = uploads
+        .join(subdir.file_name().expect("uuid name"))
+        .join("note.txt")
+        .to_string_lossy()
+        .into_owned();
+    roots.mark_uploads_sent(&[attached]).await;
+
+    assert!(
+        std::fs::symlink_metadata(subdir.join(SENT_UPLOAD_MARKER)).is_err(),
+        "marking sent must not follow a symlinked uploads root"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mark_uploads_sent_works_when_home_has_a_symlink_ancestor() {
+    let outer = tempfile::tempdir().expect("tempdir");
+    let real_home = outer.path().join("real-home");
+    std::fs::create_dir_all(&real_home).expect("real home");
+    let linked_home = outer.path().join("linked-home");
+    std::os::unix::fs::symlink(&real_home, &linked_home).expect("link home");
+
+    let paths = Paths::new(linked_home);
+    let roots = FileRoots::of(&paths);
+    let upload = roots
+        .save_attachment(&UploadedFile {
+            name: "photo.png".into(),
+            bytes: b"png".to_vec(),
+        })
+        .await
+        .expect("save upload");
+    let dir = Path::new(&upload.path).parent().expect("uuid dir");
+    let marker = dir.join(SENT_UPLOAD_MARKER);
+
+    roots.mark_uploads_sent(std::slice::from_ref(&upload.path)).await;
+
+    let meta = std::fs::symlink_metadata(&marker).expect("marker created under symlinked home ancestor");
+    assert!(meta.file_type().is_file(), "marker must be a regular file");
+}
+
+#[tokio::test]
+async fn write_sent_marker_rejects_directory_marker_and_accepts_existing_regular_file() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let dir_with_subdir_marker = home.path().join("dir-marker");
+    std::fs::create_dir_all(dir_with_subdir_marker.join(SENT_UPLOAD_MARKER)).expect("create marker dir");
+
+    let err = write_sent_marker(&dir_with_subdir_marker)
+        .await
+        .expect_err("directory at marker path must be refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    let normal_dir = home.path().join("normal");
+    std::fs::create_dir_all(&normal_dir).expect("create normal dir");
+    write_sent_marker(&normal_dir).await.expect("first write succeeds");
+    write_sent_marker(&normal_dir).await.expect("second write is idempotent");
 }
 
 #[test]
