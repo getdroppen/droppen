@@ -28,15 +28,18 @@
 //! ([`LANES`]): one that comes while another goes on waits for it, and goes
 //! on from what it read.
 
+mod fingerprint;
+mod prefix_mark;
+
 use std::any::Any;
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use base64::Engine;
-use sha2::{Digest, Sha256};
+use fingerprint::fp_link;
+pub use fingerprint::{encode_fp, fingerprint_chain, Fp};
+pub use prefix_mark::PrefixMark;
 
 use super::resume::{ReadPoint, ResumableLines, Resumed, READ_ON_MAX};
 use super::util::TranscriptItem;
@@ -47,55 +50,6 @@ use droppen_instance::paths::Paths;
 /// `feed`'s module docs. Those are the items the parser may still
 /// rewrite in place, so they are neither trusted nor fingerprinted.
 pub const RESUME_OVERLAP: usize = 3;
-
-/// One link of a transcript's fingerprint chain: 128 bits of SHA-256.
-pub type Fp = [u8; 16];
-
-fn truncate_digest(digest: &[u8]) -> Fp {
-    let mut fp = [0u8; 16];
-    fp.copy_from_slice(&digest[..16]);
-    fp
-}
-
-/// The chain's first link, which is what makes a fingerprint name a *file* and
-/// not just a run of items: a transcript copied elsewhere (an adoption) is
-/// another file, and a client resuming against it gets a fresh window.
-fn fp_seed(file_path: &Path) -> Fp {
-    let mut hasher = Sha256::new();
-    hasher.update(b"remote-hand transcript fingerprint v1\0");
-    hasher.update(file_path.as_os_str().as_encoded_bytes());
-    truncate_digest(&hasher.finalize())
-}
-
-/// The link after `previous` for `item` as its transcript wrote it: without
-/// the mentioned-file chips, which say what the filesystem held at parse time
-/// ([`TranscriptItem::as_transcribed`]). Two parses of an unchanged file chain
-/// the same, whatever was created or deleted in between.
-fn fp_link(previous: &Fp, item: &TranscriptItem) -> Fp {
-    let mut hasher = Sha256::new();
-    hasher.update(previous);
-    hasher.update(serde_json::to_vec(item.as_transcribed()).unwrap_or_default());
-    truncate_digest(&hasher.finalize())
-}
-
-/// How a fingerprint is spelled on the wire and in a query string.
-pub fn encode_fp(fp: &Fp) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(fp)
-}
-
-/// The fingerprint chain of `items` read from `file_path`: entry `i` covers
-/// items `[0, i)`, so there are `items.len() + 1` of them. `items` are a
-/// [`Transcript`]'s, each behind its `Arc`, or a reader's own.
-pub fn fingerprint_chain(file_path: &Path, items: &[impl Borrow<TranscriptItem>]) -> Vec<Fp> {
-    let mut chain = Vec::with_capacity(items.len() + 1);
-    let mut link = fp_seed(file_path);
-    chain.push(link);
-    for item in items {
-        link = fp_link(&link, item.borrow());
-        chain.push(link);
-    }
-    chain
-}
 
 /// One parse of a transcript, plus the fingerprint of every prefix of it.
 ///
@@ -241,6 +195,8 @@ struct CachedTranscript {
     transcript: Arc<Transcript>,
     /// What the next parse goes on from, while nobody has taken it.
     checkpoint: Option<Checkpoint>,
+    /// Constant-cost byte-prefix mark captured before parsing at [`Self::sig`].
+    prefix: Option<PrefixMark>,
 }
 
 /// Every version's place in the order its parse started: taken when the first
@@ -275,23 +231,19 @@ static PARSES_STARTED: AtomicU64 = AtomicU64::new(0);
 /// LRU leans on.
 static TRANSCRIPTS: std::sync::LazyLock<Mutex<Vec<CachedTranscript>>> = std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// Remember a parse of `file_path` at `sig` that started at `started`, unless
-/// the one remembered for it started later ([`PARSES_STARTED`]); with it, what
-/// the next parse goes on from. A parse left out drops its checkpoint, and so
+/// Remember a parsed entry unless the one remembered for its path started
+/// later ([`PARSES_STARTED`]). A parse left out drops its checkpoint, and so
 /// does one pushed out of the cache.
-fn remember_transcript(file_path: &Path, sig: &str, started: u64, transcript: Arc<Transcript>, checkpoint: Option<Checkpoint>) {
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
-    if cache.iter().any(|entry| entry.path == file_path && entry.started > started) {
+fn remember_transcript(entry: CachedTranscript) {
+    let mut cache = TRANSCRIPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache
+        .iter()
+        .any(|existing| existing.path == entry.path && existing.started > entry.started)
+    {
         return;
     }
-    cache.retain(|entry| entry.path != file_path);
-    cache.push(CachedTranscript {
-        path: file_path.to_path_buf(),
-        sig: sig.to_string(),
-        started,
-        transcript,
-        checkpoint,
-    });
+    cache.retain(|existing| existing.path != entry.path);
+    cache.push(entry);
     if cache.len() > TRANSCRIPT_CACHE_MAX {
         cache.remove(0);
     }
@@ -596,6 +548,7 @@ impl TranscriptSources {
                     return Some(transcript);
                 }
                 let began = std::time::Instant::now();
+                let prefix = PrefixMark::capture(file_path, sig).await;
                 match self.read_version(paths, source, file_path, sig, &mut lane).await {
                     Ok(Version::Newer(transcript)) => {
                         tracing::debug!(path = %file_path.display(), "a version older than the one remembered, answered with that one");
@@ -619,7 +572,14 @@ impl TranscriptSources {
                             Mode::Fallback => reads.fallback += 1,
                         });
                         let transcript = Arc::new(read.transcript);
-                        remember_transcript(file_path, sig, flight.started, transcript.clone(), read.checkpoint);
+                        remember_transcript(CachedTranscript {
+                            path: file_path.to_path_buf(),
+                            sig: sig.to_string(),
+                            started: flight.started,
+                            transcript: transcript.clone(),
+                            checkpoint: read.checkpoint,
+                            prefix,
+                        });
                         FAILED_READS.lock().expect("failed reads poisoned").remove(file_path);
                         if let Some(check) = read.check {
                             self.check_against_whole(paths, source, file_path, sig, &transcript, check);
@@ -690,6 +650,16 @@ impl TranscriptSources {
             .iter()
             .find(|entry| entry.path == file_path)
             .map(|entry| (entry.sig.clone(), entry.transcript.clone()))
+    }
+
+    /// [`Self::newest_cached`] paired with its [`PrefixMark`], for unanchored
+    /// callers that verify the cached prefix is still intact on disk.
+    pub fn newest_cached_with_prefix(&self, file_path: &Path) -> Option<(String, Arc<Transcript>, Option<PrefixMark>)> {
+        let cache = TRANSCRIPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache
+            .iter()
+            .find(|entry| entry.path == file_path)
+            .map(|entry| (entry.sig.clone(), entry.transcript.clone(), entry.prefix))
     }
 
     /// Read the version of `file_path` at `sig`: on from the newest parse

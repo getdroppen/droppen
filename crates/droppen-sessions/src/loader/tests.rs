@@ -535,7 +535,14 @@ async fn a_checkpoint_goes_back_only_on_the_parse_it_was_taken_off() {
             ["a", "b", "c"].map(|text| make_item(Role::User, ItemKind::Text, text, None)).into(),
         );
         let started = PARSES_STARTED.fetch_add(1, Ordering::Relaxed);
-        remember_transcript(&live.path, &live.sig().await, started, Arc::new(newer), None);
+        remember_transcript(CachedTranscript {
+            path: live.path.clone(),
+            sig: live.sig().await,
+            started,
+            transcript: Arc::new(newer),
+            checkpoint: None,
+            prefix: None,
+        });
         std::fs::set_permissions(&live.path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
         gate.open();
     });
@@ -561,7 +568,14 @@ async fn a_parse_going_on_that_ends_after_a_newer_one_leaves_the_newer_one() {
     let ((read, current), ()) = tokio::join!(live.sources.load_checked(&live.paths, Source::Claude, &live.path, &sig), async {
         gate.reached().await;
         let started = PARSES_STARTED.fetch_add(1, Ordering::Relaxed);
-        remember_transcript(&live.path, "999999:9", started, newer.clone(), None);
+        remember_transcript(CachedTranscript {
+            path: live.path.clone(),
+            sig: "999999:9".to_string(),
+            started,
+            transcript: newer.clone(),
+            checkpoint: None,
+            prefix: None,
+        });
         gate.open();
     });
     assert!(current);
