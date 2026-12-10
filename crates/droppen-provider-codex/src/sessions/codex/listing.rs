@@ -1,8 +1,29 @@
+//! Codex session discovery, rollout metadata caching, ownership overlays,
+//! and session summary construction.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use droppen_base::time::{iso8601, mtime_ms};
+use droppen_http::openapi_ext::Nullable;
+use droppen_instance::paths::Paths;
+use droppen_sessions::compressed;
+use droppen_sessions::util::{read_head_lines, title_line, try_parse, FileCache};
+use droppen_sessions::{owned_sessions, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+use serde_json::Value;
+
+use super::super::codex_claims::{Claims, Verdict};
+use super::state_db::{
+    list_from_state_db, query_spawned_thread_row, query_thread_archived, query_thread_rollout_path, query_thread_row, ThreadRow,
+};
+use super::{codex_status, id_from_file_name, is_wrapper_text, CodexHome, CACHE_MAX};
+
 /// The first `session_meta` line can exceed 100 KiB (embedded base instructions).
 const HEAD_BYTES: usize = 512 * 1024;
 
 /// Apply the inferred status to a freshly built summary.
-async fn with_codex_status(mut summary: SessionSummary, updated_ms: i64) -> SessionSummary {
+pub(super) async fn with_codex_status(mut summary: SessionSummary, updated_ms: i64) -> SessionSummary {
     summary.status = codex_status(Path::new(&summary.file_path), updated_ms).await;
     summary
 }
@@ -15,21 +36,21 @@ async fn with_codex_status(mut summary: SessionSummary, updated_ms: i64) -> Sess
 /// name and an ownership verdict that come from elsewhere and can change while
 /// the rollout file does not move at all.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct FileMeta {
-    id: String,
-    file_path: PathBuf,
-    cwd: Option<String>,
-    title_fallback: Option<String>,
-    updated_ms: i64,
-    updated_at: String,
-    created_at: String,
-    size_bytes: u64,
+pub(super) struct FileMeta {
+    pub(super) id: String,
+    pub(super) file_path: PathBuf,
+    pub(super) cwd: Option<String>,
+    pub(super) title_fallback: Option<String>,
+    pub(super) updated_ms: i64,
+    pub(super) updated_at: String,
+    pub(super) created_at: String,
+    pub(super) size_bytes: u64,
 }
 
 /// The near tier: what this process has already read, keyed by rollout path.
 /// Behind it is [`droppen_sessions::index`], which remembers the same thing across a
 /// restart.
-static META_CACHE: LazyLock<FileCache<FileMeta>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
+pub(super) static META_CACHE: LazyLock<FileCache<FileMeta>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
 
 /// Every `*.jsonl` under `dir`, however deeply nested, and every `*.jsonl.zst`
 /// Codex compressed one to: each rollout once, by its file name and its plain
@@ -68,7 +89,7 @@ async fn collect_session_files(dir: &Path) -> Vec<(String, PathBuf)> {
 /// `file_path` is the rollout's plain path, in whichever form it is on disk: a
 /// compressed one's head is decoded. Both tiers key it by that path, the length
 /// of its text and its mtime, which a change of form leaves as they were.
-async fn file_meta(file_path: &Path, id: &str) -> std::io::Result<FileMeta> {
+pub(super) async fn file_meta(file_path: &Path, id: &str) -> std::io::Result<FileMeta> {
     let (found, metadata) = compressed::locate(file_path).await?;
     let mtime = mtime_ms(&metadata);
     let size = compressed::content_len(&found, &metadata).await;
@@ -172,7 +193,7 @@ impl CodexHome {
     }
 }
 
-async fn is_codex_archived(paths: &Paths, id: &str) -> bool {
+pub(super) async fn is_codex_archived(paths: &Paths, id: &str) -> bool {
     if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
         return false;
     }
@@ -251,7 +272,7 @@ fn row_to_summary(row: &ThreadRow, size_bytes: u64) -> (SessionSummary, i64) {
 }
 
 /// Build a list row from a scanned rollout file.
-fn meta_to_summary(meta: &FileMeta, names: &HashMap<String, String>) -> SessionSummary {
+pub(super) fn meta_to_summary(meta: &FileMeta, names: &HashMap<String, String>) -> SessionSummary {
     let title = names
         .get(&meta.id)
         .map(String::as_str)
@@ -391,8 +412,8 @@ pub async fn list_archived_codex_sessions(paths: &Paths) -> Vec<SessionSummary> 
 /// `None` and an empty set are different answers and the caller depends on it:
 /// no `~/.codex/sessions` at all means codex has never run here, which is no
 /// evidence that any particular thread is gone. See
-/// [`super::codex_claims::prune`], the only caller.
-pub(super) async fn rollout_ids(paths: &Paths) -> Option<HashSet<String>> {
+/// [`super::super::codex_claims::prune`], the only caller.
+pub(in crate::sessions) async fn rollout_ids(paths: &Paths) -> Option<HashSet<String>> {
     let sessions = paths.codex_sessions();
     if !tokio::fs::try_exists(&sessions).await.unwrap_or(false) {
         return None;
@@ -442,7 +463,7 @@ impl FinishExt for Vec<SessionSummary> {
 /// Promote this instance's own threads, and drop the ones a sibling made.
 ///
 /// Every user-visible codex row in the crate is built by this file, so this is
-/// the one place the three-way verdict of [`super::codex_claims`] has to be
+/// the one place the three-way verdict of [`super::super::codex_claims`] has to be
 /// applied — the chat list, the global feed and the session count all flow from
 /// [`list_codex_sessions`], and the detail view from [`find_codex_session`],
 /// which runs [`FinishExt::finish`] on its single row so a hidden thread cannot
@@ -492,7 +513,7 @@ async fn list_by_scanning_dir(paths: &Paths, dir: &Path) -> Vec<SessionSummary> 
 /// Locate a Codex thread's rollout file (plain path, matching how every
 /// Codex reader names rollouts), whether active or archived, without exposing
 /// threads owned by a sibling instance or mutating summary caches.
-async fn find_codex_session_file_including_archived(paths: &Paths, id: &str) -> Option<PathBuf> {
+pub(super) async fn find_codex_session_file_including_archived(paths: &Paths, id: &str) -> Option<PathBuf> {
     if !droppen_sessions::reference::is_path_segment_id(id) {
         return None;
     }

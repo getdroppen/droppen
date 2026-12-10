@@ -1,3 +1,24 @@
+//! Codex rollout transcript parsing, resumable streaming state, CLI choice
+//! inspection, context usage reading, and structured file citations.
+
+use std::path::Path;
+use std::sync::LazyLock;
+
+use droppen_base::time::mtime_ms;
+use droppen_instance::paths::Paths;
+use droppen_sessions::compressed;
+use droppen_sessions::context::ContextUsage;
+use droppen_sessions::item_log::ItemLog;
+use droppen_sessions::mentions::{FileCitation, Mentions};
+use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
+use droppen_sessions::util::{make_item, read_tail_lines, try_parse, FileCache, ItemKind, Role, TranscriptItem};
+use droppen_sessions::{CliChoice, Source};
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+
+use super::super::codex_tools::{CodexTools, Context};
+use super::{id_from_file_name, is_wrapper_text, CodexSessions, CACHE_MAX};
+
 /// The model/effort/permission a Codex session last ran with: its newest
 /// `turn_context`, however far back ([`CliChoice::read_back`]). Codex writes
 /// one only as a turn starts, and a turn's output can run to many MB.
@@ -466,7 +487,7 @@ static CONTEXT_CACHE: LazyLock<FileCache<Option<ContextUsage>>> = LazyLock::new(
 /// not occupancy. `last_token_usage.input_tokens` is the per-turn figure and
 /// already includes whatever was replayed out of the cache, matching what the
 /// Claude arm sums by hand.
-async fn read_codex_context(file_path: &Path) -> Option<ContextUsage> {
+pub(super) async fn read_codex_context(file_path: &Path) -> Option<ContextUsage> {
     let (found, metadata) = compressed::locate(file_path).await.ok()?;
     let (mtime, len) = (mtime_ms(&metadata), metadata.len());
     if let Some(cached) = CONTEXT_CACHE.get(&found, mtime, len) {

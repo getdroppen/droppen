@@ -29,29 +29,41 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
 
+use droppen_base::time::now_ms;
+use droppen_instance::paths::Paths;
+use droppen_sessions::children::ReadMarksExt;
+use droppen_sessions::compressed;
+use droppen_sessions::resume::Resumable;
+use droppen_sessions::sources::{TokenUsage, UsageFile, UsageFold};
+use droppen_sessions::util::{date_of, is_jsonl, num, read_tail_lines, try_parse, TranscriptItem};
+use droppen_sessions::{owned_sessions, CliChoice, SessionStatus, SessionSummary, Source};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use droppen_sessions::children::{ReadMarksExt, SessionChild, SessionChildKind, SessionChildStatus, SpawnOrderExt};
-use droppen_sessions::compressed;
-use super::codex_claims::{Claims, Verdict};
-use super::codex_tools::{CodexTools, Context};
-use droppen_instance::paths::Paths;
-use droppen_base::time::{iso8601, mtime_ms, now_ms};
-use droppen_sessions::context::ContextUsage;
-use droppen_sessions::item_log::ItemLog;
-use droppen_sessions::mentions::{FileCitation, Mentions};
-use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
-use droppen_sessions::sources::{TokenUsage, UsageFile, UsageFold};
-use droppen_sessions::util::{
-    date_of, is_jsonl, make_item, num, read_head_lines, read_tail_lines, title_line, try_parse, BoundedMap, FileCache, ItemKind, Role,
-    TranscriptItem,
-};
-use droppen_sessions::{owned_sessions, CliChoice, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
-use droppen_http::openapi_ext::Nullable;
+mod listing;
+mod state_db;
+mod transcript;
+
+pub use listing::{count_codex_sessions, find_codex_session, list_archived_codex_sessions, list_codex_sessions};
+pub(super) use listing::rollout_ids;
+pub(crate) use state_db::{has_active_subagent_threads, open_state_db};
+pub use transcript::{file_citations, parse_codex_transcript, read_codex_cli_choice, read_codex_transcript};
+
+use listing::{find_codex_session_file_including_archived, is_codex_archived};
+use state_db::{codex_children, codex_disk_presence, spawned_threads, SpawnedThread};
+use transcript::read_codex_context;
+
+#[cfg(test)]
+use droppen_sessions::children::SessionChildStatus;
+#[cfg(test)]
+use droppen_sessions::util::{make_item, ItemKind, Role};
+#[cfg(test)]
+use droppen_sessions::SessionScope;
+#[cfg(test)]
+use listing::{file_meta, meta_to_summary, with_codex_status, FileMeta, META_CACHE};
+#[cfg(test)]
+use state_db::FAILED;
 
 /// The files in `~/.codex` that only the session list and the model list read:
 /// Codex's thread index, its per-thread name index and its model cache.

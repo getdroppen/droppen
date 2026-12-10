@@ -1,3 +1,22 @@
+//! Codex SQLite state-database discovery, thread queries, disk presence probes,
+//! and delegated subagent thread resolution.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
+
+use droppen_base::time::{iso8601, mtime_ms};
+use droppen_http::openapi_ext::Nullable;
+use droppen_instance::paths::Paths;
+use droppen_sessions::children::{ReadMarksExt, SessionChild, SessionChildKind, SessionChildStatus, SpawnOrderExt};
+use droppen_sessions::compressed;
+use droppen_sessions::util::{read_tail_lines, title_line, try_parse, BoundedMap, FileCache};
+use droppen_sessions::{SessionStatus, Source};
+use serde_json::Value;
+
+use super::{codex_status, id_from_file_name, CodexHome, CACHE_MAX, TAIL_BYTES};
+
 /// Cache of `(codex_dir_mtime_ms -> latest_state_db result)` so repeated state
 /// DB queries do not rescan `~/.codex` on every call when the directory has not
 /// changed.
@@ -77,16 +96,16 @@ impl CodexHome {
 
 /// One visible row of the `threads` table.
 #[derive(Debug, Clone)]
-struct ThreadRow {
-    id: String,
-    title: Option<String>,
-    first_user_message: Option<String>,
-    cwd: Option<String>,
-    git_branch: Option<String>,
-    updated_at: i64,
-    updated_at_ms: Option<i64>,
-    rollout_path: String,
-    created_at: i64,
+pub(super) struct ThreadRow {
+    pub(super) id: String,
+    pub(super) title: Option<String>,
+    pub(super) first_user_message: Option<String>,
+    pub(super) cwd: Option<String>,
+    pub(super) git_branch: Option<String>,
+    pub(super) updated_at: i64,
+    pub(super) updated_at_ms: Option<i64>,
+    pub(super) rollout_path: String,
+    pub(super) created_at: i64,
 }
 
 /// The columns and the visibility filter both queries share.
@@ -112,7 +131,7 @@ fn read_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
 
 /// Open the state database read-only with a short busy timeout so transient
 /// Codex writes do not immediately fail reads.
-pub(crate) fn open_state_db_strict(db: &Path) -> Result<rusqlite::Connection, String> {
+fn open_state_db_strict(db: &Path) -> Result<rusqlite::Connection, String> {
     let conn = rusqlite::Connection::open_with_flags(
         db,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
@@ -129,7 +148,7 @@ pub(crate) fn open_state_db(db: &Path) -> Option<rusqlite::Connection> {
 
 /// Every visible (`archived = false`) or archived (`archived = true`) thread,
 /// newest first, or `None` when the database is missing or incompatible.
-fn list_from_state_db(db: &Path, archived: bool) -> Option<Vec<ThreadRow>> {
+pub(super) fn list_from_state_db(db: &Path, archived: bool) -> Option<Vec<ThreadRow>> {
     let connection = open_state_db(db)?;
     let cmp = if archived { "!=" } else { "=" };
     let mut statement = connection
@@ -143,7 +162,7 @@ fn list_from_state_db(db: &Path, archived: bool) -> Option<Vec<ThreadRow>> {
 
 /// `None` means the database is unavailable (fall back to scanning); `Some(None)`
 /// means the thread exists but must stay hidden, or is simply unknown.
-fn query_thread_row(db: &Path, id: &str) -> Option<Option<ThreadRow>> {
+pub(super) fn query_thread_row(db: &Path, id: &str) -> Option<Option<ThreadRow>> {
     let connection = open_state_db(db)?;
     let mut statement = connection
         .prepare(&format!("{THREAD_COLUMNS} WHERE id = ? AND archived = 0 AND source NOT LIKE '{{%'"))
@@ -158,7 +177,7 @@ fn query_thread_row(db: &Path, id: &str) -> Option<Option<ThreadRow>> {
 /// `Some(true)` when `id` has a row in Codex's state DB with `archived != 0`,
 /// `Some(false)` when the DB is readable and the thread is not archived, and
 /// `None` when the DB is unavailable (fall back to scanning `archived_sessions`).
-fn query_thread_archived(db: &Path, id: &str) -> Option<bool> {
+pub(super) fn query_thread_archived(db: &Path, id: &str) -> Option<bool> {
     let connection = open_state_db(db)?;
     let mut statement = connection.prepare("SELECT archived FROM threads WHERE id = ? LIMIT 1").ok()?;
     match statement.query_row([id], |row| row.get::<_, i64>(0)) {
@@ -172,7 +191,7 @@ fn query_thread_archived(db: &Path, id: &str) -> Option<bool> {
 /// (active, archived, or subagent). Returns `Some(Some(path))` when a row with
 /// a non-empty `rollout_path` exists, `Some(None)` when the DB is readable and
 /// no such row exists, and `None` when the DB cannot be opened or queried.
-fn query_thread_rollout_path(db: &Path, id: &str) -> Option<Option<String>> {
+pub(super) fn query_thread_rollout_path(db: &Path, id: &str) -> Option<Option<String>> {
     let connection = open_state_db(db)?;
     let mut statement = connection.prepare("SELECT rollout_path FROM threads WHERE id = ? LIMIT 1").ok()?;
     match statement.query_row([id], |row| row.get::<_, Option<String>>(0)) {
@@ -256,7 +275,7 @@ async fn probe_codex_dir(dir: &Path, id: &str) -> droppen_sessions::DiskPresence
 
 /// Three-state disk presence probe for a Codex thread across `state_5.sqlite`,
 /// `~/.codex/sessions`, and `~/.codex/archived_sessions`.
-async fn codex_disk_presence(paths: &Paths, id: &str) -> droppen_sessions::DiskPresence {
+pub(super) async fn codex_disk_presence(paths: &Paths, id: &str) -> droppen_sessions::DiskPresence {
     if !droppen_sessions::reference::is_path_segment_id(id) {
         return droppen_sessions::DiskPresence::Missing;
     }
@@ -301,9 +320,9 @@ async fn codex_disk_presence(paths: &Paths, id: &str) -> droppen_sessions::DiskP
 /// `source` says subagent but which has no edge — Codex's own guardian review,
 /// which no conversation delegated — is not one of these, and stays hidden.
 #[derive(Debug, Clone)]
-struct SpawnedThread {
+pub(super) struct SpawnedThread {
     id: String,
-    parent_id: String,
+    pub(super) parent_id: String,
     /// The name Codex gave it (`agent_nickname`), or its title.
     name: String,
     /// What it was spawned as (`agent_role`), when Codex says.
@@ -342,7 +361,7 @@ fn spawned_threads_from_state_db(db: &Path) -> Option<Vec<SpawnedThread>> {
 }
 
 /// Every delegated subagent thread Codex knows of.
-async fn spawned_threads(paths: &Paths) -> Vec<SpawnedThread> {
+pub(super) async fn spawned_threads(paths: &Paths) -> Vec<SpawnedThread> {
     CodexHome::of(paths).on_state_db(spawned_threads_from_state_db).await.flatten().unwrap_or_default()
 }
 
@@ -352,7 +371,7 @@ async fn spawned_threads(paths: &Paths) -> Vec<SpawnedThread> {
 /// answer what a file that does not change says. Backed by
 /// [`droppen_sessions::index`] so the first relist after a boot does not have
 /// to decode every compressed subagent rollout again either.
-static FAILED: LazyLock<FileCache<bool>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
+pub(super) static FAILED: LazyLock<FileCache<bool>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
 
 /// How a subagent thread is doing: whether it is still working, and whether
 /// its last turn ended in an error or was aborted.
@@ -494,7 +513,7 @@ pub(crate) async fn has_active_subagent_threads(paths: &Paths, parent_id: &str) 
 
 /// Codex children of `parent`, nested; `depth` guards against a cycle in a
 /// damaged edge table.
-async fn codex_children(
+pub(super) async fn codex_children(
     parent: &str,
     by_parent: &HashMap<&str, Vec<&SpawnedThread>>,
     marks: &BTreeMap<String, String>,
@@ -533,7 +552,7 @@ async fn codex_children(
 
 /// The delegated subagent thread `id`, when it is one: the thread row, and
 /// the thread that spawned it.
-fn query_spawned_thread_row(db: &Path, id: &str) -> Option<(ThreadRow, String)> {
+pub(super) fn query_spawned_thread_row(db: &Path, id: &str) -> Option<(ThreadRow, String)> {
     let connection = open_state_db(db)?;
     let mut statement = connection
         .prepare(
@@ -555,7 +574,7 @@ impl CodexHome {
     ///
     /// SQLite is a blocking API, and discovering `state_<N>.sqlite` touches the
     /// filesystem, so both run inside `spawn_blocking`.
-    async fn on_state_db<T: Send + 'static>(&self, query: impl FnOnce(&Path) -> T + Send + 'static) -> Option<T> {
+    pub(super) async fn on_state_db<T: Send + 'static>(&self, query: impl FnOnce(&Path) -> T + Send + 'static) -> Option<T> {
         let home = self.clone();
         tokio::task::spawn_blocking(move || {
             let db = home.state_db();
