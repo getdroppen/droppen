@@ -335,38 +335,204 @@ fn enforced(env: &mut Env, asked: Option<&str>) -> Option<String> {
     env.get(AUTO_COMPACT_WINDOW_ENV).cloned()
 }
 
-/// A `[1m]` on an alias the account maps is what a gateway session looks
-/// like: the ask is `opus` and only the environment names the real model.
-/// The window is made explicit so the CLI compacts before the request
-/// rather than waiting for a refusal it will not recognise.
+/// Third-party gateway sessions running a non-official `[1m]` model — whether
+/// named on `--model`, via `ANTHROPIC_MODEL`, or through an alias mapping —
+/// receive `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000` so the CLI compacts
+/// proactively rather than waiting for an unrecognised 400 error.
 #[test]
-fn a_long_context_model_gets_the_cli_compacting_on_its_own() {
-    let mut env = env_of(&[(MAPPED_MODEL_ENV[0], "deepseek-v4.1-flash[1m]")]);
+fn a_third_party_gateway_long_context_model_gets_the_cli_compacting_on_its_own() {
+    let base = (crate::login::CLAUDE_BASE_URL_ENV, "https://gateway.example.com");
+
+    // Mapped alias on a third-party gateway.
+    let mut env = env_of(&[base, (MAPPED_MODEL_ENV[0], "deepseek-v4.1-flash[1m]")]);
     assert_eq!(enforced(&mut env, Some("opus")), Some(LARGE_CONTEXT_WINDOW.to_string()));
-    // On the ask itself too, in any case.
-    assert_eq!(
-        enforced(&mut Env::new(), Some("DeepSeek-V4.1-Flash[1M]")),
-        Some(LARGE_CONTEXT_WINDOW.to_string())
-    );
-    // A long-context generation with no marker is the same window.
-    assert_eq!(enforced(&mut Env::new(), Some("fable")), Some(LARGE_CONTEXT_WINDOW.to_string()));
+
+    // Pinned via ANTHROPIC_MODEL with no --model flag.
+    let mut env = env_of(&[base, (MODEL_ENV, "deepseek-v4.1-flash[1m]")]);
+    assert_eq!(enforced(&mut env, None), Some(LARGE_CONTEXT_WINDOW.to_string()));
+
+    // Asked directly on --model, case-insensitive, including a model whose name
+    // embeds an official tier word as a non-prefix segment.
+    for asked in [
+        "synthetic-gateway-model[1m]",
+        "DeepSeek-V4.1-Flash[1M]",
+        "glm-haiku-fast[1m]",
+        "deepseek/deepseek-v4.1-flash[1m]",
+    ] {
+        let mut env = env_of(&[base]);
+        assert_eq!(
+            enforced(&mut env, Some(asked)),
+            Some(LARGE_CONTEXT_WINDOW.to_string()),
+            "{asked}"
+        );
+    }
+
+    // Without a third-party ANTHROPIC_BASE_URL, even a custom [1m] model is not
+    // auto-injected.
+    assert_eq!(enforced(&mut Env::new(), Some("synthetic-gateway-model[1m]")), None);
 }
 
-/// The window the account already declared for the gateway is the true
-/// one, so that is the threshold — not the long-context default.
+/// Official Claude paths — OAuth, local bare login, direct official API key
+/// (with or without explicit `api.anthropic.com`), and reverse proxies serving
+/// official Claude models — never get `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+/// injected, preserving `/autocompact`, `settings.json`, and the CLI default.
+#[test]
+fn official_claude_sessions_are_left_to_the_cli_even_on_1m_models() {
+    let official_1m_models = [
+        "claude-opus-4-8[1m]",
+        "claude-sonnet-4-6[1M]",
+        "opus[1m]",
+        "sonnet[1m]",
+        "haiku[1m]",
+        "fable",
+        "fable[1m]",
+        "mythos",
+        "opus-5",
+        "claude-opus-5",
+        "opusplan[1m]",
+        "anthropic/claude-opus-4-8[1m]",
+        "us.anthropic.claude-sonnet-4-6-v1:0[1m]",
+        "anthropic.claude-opus-4-6-v1[1m]",
+    ];
+
+    // 1. OAuth account (no autoCompactWindow configured).
+    for model in official_1m_models {
+        let mut env = env_of(&[("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oauth-test")]);
+        assert_eq!(enforced(&mut env, Some(model)), None, "oauth {model}");
+    }
+
+    // 2. Local bare login (empty env).
+    for model in official_1m_models {
+        assert_eq!(enforced(&mut Env::new(), Some(model)), None, "local {model}");
+    }
+
+    // 3. Direct official API key (without base URL, and with api.anthropic.com).
+    for base in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("https://api.anthropic.com"),
+        Some("https://api.anthropic.com/"),
+        Some("https://API.ANTHROPIC.COM:443/v1"),
+        Some("https://api.anthropic.com./v1"),
+    ] {
+        let mut vars = vec![("ANTHROPIC_API_KEY", "sk-ant-api-test")];
+        if let Some(url) = base {
+            vars.push((crate::login::CLAUDE_BASE_URL_ENV, url));
+        }
+        for model in official_1m_models {
+            let mut env = env_of(&vars);
+            assert_eq!(enforced(&mut env, Some(model)), None, "api-key base={base:?} {model}");
+        }
+    }
+
+    // 4. Reverse proxy (custom ANTHROPIC_BASE_URL) serving official Claude models
+    //    via asked, ANTHROPIC_MODEL, or alias mappings.
+    let proxy = (crate::login::CLAUDE_BASE_URL_ENV, "https://proxy.corp.example");
+    for model in official_1m_models {
+        let mut env = env_of(&[proxy, ("ANTHROPIC_AUTH_TOKEN", "proxy-token")]);
+        assert_eq!(enforced(&mut env, Some(model)), None, "proxy asked {model}");
+
+        let mut env = env_of(&[proxy, (MODEL_ENV, model)]);
+        assert_eq!(enforced(&mut env, None), None, "proxy ANTHROPIC_MODEL {model}");
+
+        let mut env = env_of(&[proxy, (MAPPED_MODEL_ENV[0], model)]);
+        assert_eq!(enforced(&mut env, Some("opus")), None, "proxy mapped {model}");
+    }
+}
+
+/// Exact classification boundary tests for official API host and model checks.
+#[test]
+fn official_host_and_model_predicates_match_documented_rules() {
+    for official_url in [
+        "https://api.anthropic.com",
+        "https://api.anthropic.com/",
+        "https://api.anthropic.com/v1",
+        "http://api.anthropic.com:443/v1?x=1",
+        "https://API.ANTHROPIC.COM./v1",
+        "https://user@api.anthropic.com",
+        "api.anthropic.com",
+    ] {
+        assert!(is_official_anthropic_base_url(official_url), "expected official: {official_url}");
+    }
+    for third_party_url in [
+        "",
+        "   ",
+        "https://gateway.example.com",
+        "https://api.anthropic.com.proxy.example.com",
+        "https://proxy.example.com/api.anthropic.com",
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+    ] {
+        assert!(!is_official_anthropic_base_url(third_party_url), "expected non-official: {third_party_url}");
+    }
+
+    for official_model in [
+        "claude",
+        "claude-opus-4-8[1m]",
+        "CLAUDE-SONNET-4-6[1M]",
+        "claude-opus-4-8@20260401[1m]",
+        "anthropic/claude-opus-4-8[1m]",
+        "publishers/anthropic/models/claude-sonnet-4-6[1m]",
+        "anthropic.claude-opus-4-6-v1[1m]",
+        "us.anthropic.claude-sonnet-4-6-v1:0[1m]",
+        "opus[1m]",
+        "opus-5",
+        "opusplan[1m]",
+        "sonnet[1m]",
+        "haiku[1m]",
+        "fable",
+        "mythos",
+    ] {
+        assert!(is_official_claude_model(official_model), "expected official model: {official_model}");
+    }
+    for non_official_model in [
+        "",
+        "   ",
+        "deepseek-v4.1-flash[1m]",
+        "synthetic-gateway-model[1m]",
+        "glm-5[1m]",
+        "glm-haiku-fast[1m]",
+        "acme-sonnet-coder[1m]",
+        "opusx[1m]",
+        "deepseek/deepseek-v4.1-flash[1m]",
+        "anthropic/custom-model[1m]",
+    ] {
+        assert!(!is_official_claude_model(non_official_model), "expected non-official model: {non_official_model}");
+    }
+}
+
+/// The window the account explicitly declared via `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
+/// is always enforced when it is a positive integer; non-numeric or zero values
+/// are ignored and only fall back to `1000000` on a third-party gateway `[1m]`
+/// model.
 #[test]
 fn the_declared_gateway_window_is_the_one_enforced() {
-    let mut env = env_of(&[(MAX_CONTEXT_TOKENS_ENV, "500000"), (MAPPED_MODEL_ENV[1], "deepseek[1m]")]);
+    let base = (crate::login::CLAUDE_BASE_URL_ENV, "https://gateway.example.com");
+
+    let mut env = env_of(&[base, (MAX_CONTEXT_TOKENS_ENV, "500000"), (MAPPED_MODEL_ENV[1], "deepseek[1m]")]);
     assert_eq!(enforced(&mut env, Some("sonnet")), Some("500000".to_string()));
-    // A declaration that is not a number is no declaration.
-    let mut env = env_of(&[(MAX_CONTEXT_TOKENS_ENV, "lots"), (MAPPED_MODEL_ENV[1], "deepseek[1m]")]);
-    assert_eq!(enforced(&mut env, Some("sonnet")), Some(LARGE_CONTEXT_WINDOW.to_string()));
+
+    // Positive CLAUDE_CODE_MAX_CONTEXT_TOKENS applies even without [1m] or base URL.
+    let mut env = env_of(&[(MAX_CONTEXT_TOKENS_ENV, "256000")]);
+    assert_eq!(enforced(&mut env, Some("sonnet")), Some("256000".to_string()));
+
+    // A non-numeric or zero declaration is ignored: third-party gateway [1m]
+    // falls back to 1000000, while non-gateway sessions remain unset.
+    for invalid in ["lots", "0", ""] {
+        let mut gw = env_of(&[base, (MAX_CONTEXT_TOKENS_ENV, invalid), (MAPPED_MODEL_ENV[1], "deepseek[1m]")]);
+        assert_eq!(enforced(&mut gw, Some("sonnet")), Some(LARGE_CONTEXT_WINDOW.to_string()), "gw {invalid:?}");
+
+        let mut bare = env_of(&[(MAX_CONTEXT_TOKENS_ENV, invalid)]);
+        assert_eq!(enforced(&mut bare, Some("claude-opus-4-8[1m]")), None, "bare {invalid:?}");
+    }
 }
 
 #[test]
 fn an_auto_compact_window_the_account_named_is_kept() {
     let mut env = env_of(&[
         (AUTO_COMPACT_WINDOW_ENV, "300000"),
+        (crate::login::CLAUDE_BASE_URL_ENV, "https://gateway.example.com"),
         (MAPPED_MODEL_ENV[0], "deepseek[1m]"),
         (MAX_CONTEXT_TOKENS_ENV, "1000000"),
     ]);
@@ -374,9 +540,10 @@ fn an_auto_compact_window_the_account_named_is_kept() {
 }
 
 /// The window an account's settings name is the window, for every model:
-/// it reaches the spawn as the account's own variable, which the
-/// long-context fill-in leaves alone. Cleared, the fill-in is back to what
-/// it always was.
+/// it reaches the spawn as the account's own variable, which
+/// `enforce_auto_compaction` leaves alone. Once cleared on an OAuth account,
+/// no variable is injected even for 1M models (`fable`, `claude-opus-4-8[1m]`),
+/// returning the session to the CLI default.
 #[tokio::test]
 async fn an_accounts_window_setting_wins_over_the_long_context_fill_in() {
     use droppen_accounts::store::{AccountPatch, AccountsStore, Credential};
@@ -401,17 +568,23 @@ async fn an_accounts_window_setting_wins_over_the_long_context_fill_in() {
 
     store.update(&account.id, set(None)).await.expect("update").expect("found");
     let launched: Env = store.account_env(&account.id).await.expect("launch").env.into_iter().collect();
-    assert_eq!(enforced(&mut launched.clone(), Some("fable")), Some(LARGE_CONTEXT_WINDOW.to_string()));
-    assert_eq!(enforced(&mut launched.clone(), Some("sonnet")), None);
+    for asked in [Some("fable"), Some("claude-opus-4-8[1m]"), Some("opus[1m]"), Some("sonnet"), None] {
+        assert_eq!(enforced(&mut launched.clone(), asked), None, "cleared oauth {asked:?}");
+    }
 }
 
-/// An ordinary 200k model already compacts on its own: the CLI recognises
-/// it, so there is nothing to correct and no environment churn.
+/// An ordinary 200k model already compacts on its own — even on a third-party
+/// gateway — so there is nothing to correct and no environment churn.
 #[test]
 fn an_ordinary_model_is_left_to_the_cli() {
     assert_eq!(enforced(&mut Env::new(), Some("sonnet")), None);
     assert_eq!(enforced(&mut Env::new(), Some("claude-sonnet-5")), None);
     assert_eq!(enforced(&mut Env::new(), None), None);
+    let mut gateway = env_of(&[
+        (crate::login::CLAUDE_BASE_URL_ENV, "https://gateway.example.com"),
+        (MODEL_ENV, "glm-5"),
+    ]);
+    assert_eq!(enforced(&mut gateway, Some("glm-5")), None);
 }
 
 #[test]

@@ -415,6 +415,195 @@ async fn an_accounts_auto_compact_window_reaches_the_cli_and_a_change_reaches_th
     }
 }
 
+/// Real shim + fake `claude` child-process environment matrix for
+/// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`:
+///
+/// 1. OAuth without `autoCompactWindow` on 1M models (`claude-opus-4-8[1m]`,
+///    `fable`): unset.
+/// 2. Local machine login on 1M model: unset.
+/// 3. Direct official API key (bare and with `api.anthropic.com`) on 1M model:
+///    unset.
+/// 4. Third-party gateway (`ANTHROPIC_BASE_URL` != `api.anthropic.com`):
+///    - non-official `[1m]` model via `--model` (`synthetic-gateway-model[1m]`):
+///      `1000000`;
+///    - non-official `[1m]` model via `ANTHROPIC_MODEL`: `1000000`;
+///    - official Claude 1M model behind a reverse proxy: unset;
+///    - explicit `CLAUDE_CODE_MAX_CONTEXT_TOKENS=500000`: `500000`.
+/// 5. Account with explicit `autoCompactWindow` (OAuth 500k on 1M model):
+///    `500000`.
+#[tokio::test]
+async fn auto_compact_window_enforcement_is_scoped_in_spawned_claude_env() {
+    let server = Server::start().await;
+    let root = server.managed_root();
+
+    let spawn_in = |name: &str, extra: Value| {
+        let server = &server;
+        let name = name.to_string();
+        let dir = server.home().join(&name);
+        std::fs::create_dir_all(&dir).expect("case workspace");
+        async move {
+            let mut body = json!({"source": "claude", "cwd": dir.to_string_lossy(), "text": "start"});
+            if let Some(obj) = extra.as_object() {
+                for (key, value) in obj {
+                    body[key] = value.clone();
+                }
+            }
+            server.send_ok("POST", "/api/sessions/new", body, 200).await;
+            let spawn = claude_spawn(&dir, 1).await;
+            assert!(spawn.is_resident(), "{name}: expected resident process: {:?}", spawn.argv);
+            spawn
+        }
+    };
+
+    // 1. OAuth (unset autoCompactWindow) + 1M models -> no CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+    let oauth = server
+        .create(json!({"label": "OAuth", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
+    for (dir, model) in [("case-oauth-1m", "claude-opus-4-8[1m]"), ("case-oauth-fable", "fable")] {
+        let spawn = spawn_in(dir, json!({"accountId": oauth, "model": model})).await;
+        assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), None, "{dir}: must leave CLI default");
+        assert_env(
+            &spawn,
+            server.claude_env(&[("CLAUDE_CONFIG_DIR", &root), ("CLAUDE_CODE_OAUTH_TOKEN", OAUTH_SECRET)]),
+            dir,
+        );
+    }
+
+    // 2. Local login + 1M model -> no CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+    let spawn = spawn_in("case-local-1m", json!({"accountId": null, "model": "claude-opus-4-8[1m]"})).await;
+    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), None, "local login must leave CLI default");
+    assert_env(&spawn, server.claude_env(&[]), "case-local-1m");
+
+    // 3. Direct official API key (bare and explicit api.anthropic.com) + 1M model -> unset.
+    let api_key = server
+        .create(json!({"label": "OfficialKey", "kind": "env", "env": "ANTHROPIC_API_KEY=spawn-env-official-key"}))
+        .await;
+    let spawn = spawn_in("case-apikey-1m", json!({"accountId": api_key, "model": "claude-opus-4-8[1m]"})).await;
+    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), None, "direct API key must leave CLI default");
+    assert_env(
+        &spawn,
+        server.claude_env(&[("CLAUDE_CONFIG_DIR", &root), ("ANTHROPIC_API_KEY", "spawn-env-official-key")]),
+        "case-apikey-1m",
+    );
+
+    let official_url_key = server
+        .create(json!({
+            "label": "OfficialUrlKey",
+            "kind": "env",
+            "env": "ANTHROPIC_API_KEY=spawn-env-official-url-key\nANTHROPIC_BASE_URL=https://api.anthropic.com",
+        }))
+        .await;
+    let spawn = spawn_in("case-official-url-1m", json!({"accountId": official_url_key, "model": "claude-opus-4-8[1m]"})).await;
+    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), None, "direct api.anthropic.com must leave CLI default");
+    assert_env(
+        &spawn,
+        server.claude_env(&[
+            ("CLAUDE_CONFIG_DIR", &root),
+            ("ANTHROPIC_API_KEY", "spawn-env-official-url-key"),
+            ("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+        ]),
+        "case-official-url-1m",
+    );
+
+    // 4a. Third-party gateway + non-official [1m] asked model -> 1000000.
+    let gateway = server
+        .create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK}))
+        .await;
+    let spawn = spawn_in(
+        "case-gateway-custom-1m",
+        json!({"accountId": gateway, "model": "synthetic-gateway-model[1m]"}),
+    )
+    .await;
+    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), Some("1000000"));
+    assert_env(
+        &spawn,
+        server.claude_env(&[
+            ("CLAUDE_CONFIG_DIR", &root),
+            ("ANTHROPIC_AUTH_TOKEN", "spawn-env-gateway-token"),
+            ("ANTHROPIC_BASE_URL", "https://gateway.example.com"),
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000"),
+        ]),
+        "case-gateway-custom-1m",
+    );
+
+    // 4b. Third-party gateway + non-official [1m] via ANTHROPIC_MODEL (no --model) -> 1000000.
+    let gateway_env_model = server
+        .create(json!({
+            "label": "GatewayEnvModel",
+            "kind": "env",
+            "env": "ANTHROPIC_AUTH_TOKEN=spawn-env-gateway-token\nANTHROPIC_BASE_URL=https://gateway.example.com\nANTHROPIC_MODEL=synthetic-gateway-model[1m]",
+        }))
+        .await;
+    let spawn = spawn_in("case-gateway-env-model-1m", json!({"accountId": gateway_env_model})).await;
+    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), Some("1000000"));
+    assert_env(
+        &spawn,
+        server.claude_env(&[
+            ("CLAUDE_CONFIG_DIR", &root),
+            ("ANTHROPIC_AUTH_TOKEN", "spawn-env-gateway-token"),
+            ("ANTHROPIC_BASE_URL", "https://gateway.example.com"),
+            ("ANTHROPIC_MODEL", "synthetic-gateway-model[1m]"),
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000"),
+        ]),
+        "case-gateway-env-model-1m",
+    );
+
+    // 4c. Reverse proxy (custom ANTHROPIC_BASE_URL) serving an official Claude 1M model -> unset.
+    let spawn = spawn_in("case-proxy-official-1m", json!({"accountId": gateway, "model": "claude-opus-4-8[1m]"})).await;
+    assert_eq!(
+        spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+        None,
+        "reverse proxy serving official Claude model must not force 1M window"
+    );
+    assert_env(
+        &spawn,
+        server.claude_env(&[
+            ("CLAUDE_CONFIG_DIR", &root),
+            ("ANTHROPIC_AUTH_TOKEN", "spawn-env-gateway-token"),
+            ("ANTHROPIC_BASE_URL", "https://gateway.example.com"),
+        ]),
+        "case-proxy-official-1m",
+    );
+
+    // 4d. Explicit CLAUDE_CODE_MAX_CONTEXT_TOKENS -> injected verbatim.
+    let gateway_declared = server
+        .create(json!({
+            "label": "GatewayDeclared",
+            "kind": "env",
+            "env": "ANTHROPIC_AUTH_TOKEN=spawn-env-gateway-token\nANTHROPIC_BASE_URL=https://gateway.example.com\nCLAUDE_CODE_MAX_CONTEXT_TOKENS=500000",
+        }))
+        .await;
+    let spawn = spawn_in("case-gateway-max-tokens", json!({"accountId": gateway_declared})).await;
+    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), Some("500000"));
+    assert_env(
+        &spawn,
+        server.claude_env(&[
+            ("CLAUDE_CONFIG_DIR", &root),
+            ("ANTHROPIC_AUTH_TOKEN", "spawn-env-gateway-token"),
+            ("ANTHROPIC_BASE_URL", "https://gateway.example.com"),
+            ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "500000"),
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "500000"),
+        ]),
+        "case-gateway-max-tokens",
+    );
+
+    // 5. Account with explicit autoCompactWindow (OAuth 500k on 1M model) -> 500000.
+    server
+        .send_ok("PATCH", &format!("/api/accounts/{oauth}"), json!({"autoCompactWindow": 500_000}), 200)
+        .await;
+    let spawn = spawn_in("case-oauth-explicit-window", json!({"accountId": oauth, "model": "claude-opus-4-8[1m]"})).await;
+    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), Some("500000"));
+    assert_env(
+        &spawn,
+        server.claude_env(&[
+            ("CLAUDE_CONFIG_DIR", &root),
+            ("CLAUDE_CODE_OAUTH_TOKEN", OAUTH_SECRET),
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "500000"),
+        ]),
+        "case-oauth-explicit-window",
+    );
+}
+
 /// Seed a session in the server's own root and bind it to `account`.
 async fn bound_session(server: &Server, account: &str) -> PathBuf {
     let workspace = server.workspace();
