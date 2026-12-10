@@ -240,7 +240,11 @@ fn item_pairs(item: &Json, context: Context<'_>) -> Vec<Pair> {
                         ..Outcome::default()
                     }),
                 };
-                let mut pair = Pair::new(id, ToolDisplay::call("image_gen", first_line_of(&prompt, LINE), None, Some(prompt)), result);
+                let mut pair = Pair::new(
+                    id,
+                    ToolDisplay::call("image_gen", first_line_of(&prompt, LINE), None, Some(prompt)),
+                    result,
+                );
                 // Never `result`: it is the image itself, base64, megabytes of it.
                 pair.images = saved.as_deref().and_then(|saved| thumbnail(saved, context));
                 vec![pair]
@@ -397,14 +401,7 @@ impl CodexTools {
 
     /// One row per file an `apply_patch` envelope touches; `false` when it
     /// names none, and the caller shows the envelope as it is.
-    fn patch_rows(
-        &mut self,
-        items: &mut ItemLog,
-        call_id: Option<&str>,
-        envelope: &str,
-        timestamp: Option<&str>,
-        model: Option<&str>,
-    ) -> bool {
+    fn patch_rows(&mut self, items: &mut ItemLog, call_id: Option<&str>, envelope: &str, timestamp: Option<&str>, model: Option<&str>) -> bool {
         let files = parse_envelope(envelope);
         if files.is_empty() {
             return false;
@@ -499,14 +496,7 @@ impl CodexTools {
     }
 
     /// An `event_msg` `item_completed`: the record of a call a cell made.
-    pub fn item_completed(
-        &mut self,
-        items: &mut ItemLog,
-        event: &Json,
-        timestamp: Option<&str>,
-        model: Option<&str>,
-        context: Context<'_>,
-    ) {
+    pub fn item_completed(&mut self, items: &mut ItemLog, event: &Json, timestamp: Option<&str>, model: Option<&str>, context: Context<'_>) {
         let Some(item) = event.get("item").and_then(Value::as_object) else {
             return;
         };
@@ -655,7 +645,10 @@ impl OpenCell {
 
 /// Whether the open cell's own row is still the newest item.
 fn is_last_row(items: &ItemLog, cell: &OpenCell) -> bool {
-    cell.index + 1 == items.len() && items.get(cell.index).is_some_and(|row| row.tool_use_id.as_deref() == Some(cell.call_id.as_str()))
+    cell.index + 1 == items.len()
+        && items
+            .get(cell.index)
+            .is_some_and(|row| row.tool_use_id.as_deref() == Some(cell.call_id.as_str()))
 }
 
 fn push_call(items: &mut ItemLog, display: ToolDisplay, id: Option<String>, timestamp: Option<&str>, model: Option<&str>) {
