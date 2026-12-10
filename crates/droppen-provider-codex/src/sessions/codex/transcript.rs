@@ -289,9 +289,9 @@ impl CodexParse {
             return;
         }
 
-        let has_input_image = parts.iter().any(|part| {
-            part.get("type").and_then(Value::as_str) == Some("input_image") || part.get("image_url").is_some()
-        });
+        let has_input_image = parts
+            .iter()
+            .any(|part| part.get("type").and_then(Value::as_str) == Some("input_image") || part.get("image_url").is_some());
         let text_parts: Vec<&str> = parts
             .iter()
             .filter_map(|part| part.get("text").and_then(Value::as_str))
@@ -299,8 +299,7 @@ impl CodexParse {
             .collect();
         let joined = text_parts.join("\n");
         let delivery = if self.is_chat || has_input_image {
-            self.ensure_deliveries(paths)
-                .and_then(|deliveries| deliveries.lookup(&joined, timestamp))
+            self.ensure_deliveries(paths).and_then(|deliveries| deliveries.lookup(&joined, timestamp))
         } else {
             None
         };
@@ -429,7 +428,10 @@ async fn run(paths: &Paths, mut lines: ResumableLines, mut parse: CodexParse, mu
     while let Some(line) = lines.next_line().await? {
         parse.line(paths, &line, &mut items);
     }
-    parse.mentions.annotate(&paths.home, &mut items, parse.cwd.as_deref(), file_citations).await;
+    parse
+        .mentions
+        .annotate(&paths.home, &mut items, parse.cwd.as_deref(), file_citations)
+        .await;
     parse.made = items.len();
     let point = lines.point();
     let (items, changed_from) = items.into_parts();

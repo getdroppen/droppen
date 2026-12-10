@@ -20,8 +20,7 @@ use super::{codex_status, id_from_file_name, CodexHome, CACHE_MAX, TAIL_BYTES};
 /// Cache of `(codex_dir_mtime_ms -> latest_state_db result)` so repeated state
 /// DB queries do not rescan `~/.codex` on every call when the directory has not
 /// changed.
-static STATE_DB_CACHE: LazyLock<BoundedMap<PathBuf, (f64, Result<Option<PathBuf>, String>)>> =
-    LazyLock::new(|| BoundedMap::new(64));
+static STATE_DB_CACHE: LazyLock<BoundedMap<PathBuf, (f64, Result<Option<PathBuf>, String>)>> = LazyLock::new(|| BoundedMap::new(64));
 
 impl CodexHome {
     /// Discover the newest `state_<N>.sqlite` under `~/.codex`.
@@ -54,9 +53,7 @@ impl CodexHome {
         let mut best: Option<(u32, PathBuf)> = None;
         let mut unrecognized_state_file: Option<String> = None;
         for entry in entries {
-            let entry = entry.map_err(|error| {
-                format!("cannot inspect entry in codex directory {}: {error}", self.0.display())
-            })?;
+            let entry = entry.map_err(|error| format!("cannot inspect entry in codex directory {}: {error}", self.0.display()))?;
             let name = entry.file_name();
             let Some(name_str) = name.to_str() else {
                 continue;
@@ -132,11 +129,8 @@ fn read_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
 /// Open the state database read-only with a short busy timeout so transient
 /// Codex writes do not immediately fail reads.
 fn open_state_db_strict(db: &Path) -> Result<rusqlite::Connection, String> {
-    let conn = rusqlite::Connection::open_with_flags(
-        db,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|error| format!("cannot open codex state db {}: {error}", db.display()))?;
+    let conn = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
+        .map_err(|error| format!("cannot open codex state db {}: {error}", db.display()))?;
     let _ = conn.busy_timeout(Duration::from_millis(500));
     Ok(conn)
 }
@@ -331,7 +325,8 @@ pub(super) struct SpawnedThread {
     updated_ms: i64,
 }
 
-const SPAWNED_THREADS_SQL: &str = "SELECT t.id, e.parent_thread_id, t.agent_nickname, t.agent_role, t.title, t.rollout_path, t.updated_at, t.updated_at_ms \
+const SPAWNED_THREADS_SQL: &str =
+    "SELECT t.id, e.parent_thread_id, t.agent_nickname, t.agent_role, t.title, t.rollout_path, t.updated_at, t.updated_at_ms \
      FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id WHERE t.archived = 0";
 
 fn spawned_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SpawnedThread> {
@@ -362,7 +357,11 @@ fn spawned_threads_from_state_db(db: &Path) -> Option<Vec<SpawnedThread>> {
 
 /// Every delegated subagent thread Codex knows of.
 pub(super) async fn spawned_threads(paths: &Paths) -> Vec<SpawnedThread> {
-    CodexHome::of(paths).on_state_db(spawned_threads_from_state_db).await.flatten().unwrap_or_default()
+    CodexHome::of(paths)
+        .on_state_db(spawned_threads_from_state_db)
+        .await
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Whether each subagent rollout's last turn failed, by the file and its
@@ -458,9 +457,7 @@ fn spawned_threads_strict_from_home(home: &CodexHome) -> Result<Vec<SpawnedThrea
         .map_err(|error| format!("codex subagent query failed on {}: {error}", db.display()))?;
     let mut out = Vec::new();
     for row in rows {
-        let thread = row.map_err(|error| {
-            format!("codex subagent row conversion failed on {}: {error}", db.display())
-        })?;
+        let thread = row.map_err(|error| format!("codex subagent row conversion failed on {}: {error}", db.display()))?;
         if !thread.id.is_empty() {
             out.push(thread);
         }

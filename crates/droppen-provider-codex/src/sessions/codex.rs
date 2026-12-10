@@ -45,8 +45,8 @@ mod listing;
 mod state_db;
 mod transcript;
 
-pub use listing::{count_codex_sessions, find_codex_session, list_archived_codex_sessions, list_codex_sessions};
 pub(super) use listing::rollout_ids;
+pub use listing::{count_codex_sessions, find_codex_session, list_archived_codex_sessions, list_codex_sessions};
 pub(crate) use state_db::{has_active_subagent_threads, open_state_db};
 pub use transcript::{file_citations, parse_codex_transcript, read_codex_cli_choice, read_codex_transcript};
 
@@ -80,10 +80,7 @@ impl CodexHome {
     /// Codex's thread index database: the newest `state_<N>.sqlite` in
     /// `~/.codex`, falling back to `state_5.sqlite` when none exists yet.
     pub fn state_db(&self) -> PathBuf {
-        self.latest_state_db()
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| self.0.join("state_5.sqlite"))
+        self.latest_state_db().ok().flatten().unwrap_or_else(|| self.0.join("state_5.sqlite"))
     }
 
     /// Codex's optional per-thread name index.

@@ -14,9 +14,7 @@ use droppen_sessions::{owned_sessions, SessionActivity, SessionScope, SessionSta
 use serde_json::Value;
 
 use super::super::codex_claims::{Claims, Verdict};
-use super::state_db::{
-    list_from_state_db, query_spawned_thread_row, query_thread_archived, query_thread_rollout_path, query_thread_row, ThreadRow,
-};
+use super::state_db::{list_from_state_db, query_spawned_thread_row, query_thread_archived, query_thread_rollout_path, query_thread_row, ThreadRow};
 use super::{codex_status, id_from_file_name, is_wrapper_text, CodexHome, CACHE_MAX};
 
 /// The first `session_meta` line can exceed 100 KiB (embedded base instructions).
@@ -552,22 +550,24 @@ pub async fn find_codex_session(paths: &Paths, id: &str) -> Option<SessionSummar
     droppen_sessions::index::install(paths);
     let home = CodexHome::of(paths);
 
-    let summary = match home.on_state_db({
-        let id = id.to_string();
-        move |db| query_thread_row(db, &id)
-    })
-    .await
-    .flatten()
+    let summary = match home
+        .on_state_db({
+            let id = id.to_string();
+            move |db| query_thread_row(db, &id)
+        })
+        .await
+        .flatten()
     {
         // Archived, a subagent thread, or unknown: stay hidden — unless it is a
         // thread a conversation delegated, which opens from its parent's tree.
         Some(None) => {
-            let (row, parent_id) = home.on_state_db({
-                let id = id.to_string();
-                move |db| query_spawned_thread_row(db, &id)
-            })
-            .await
-            .flatten()?;
+            let (row, parent_id) = home
+                .on_state_db({
+                    let id = id.to_string();
+                    move |db| query_spawned_thread_row(db, &id)
+                })
+                .await
+                .flatten()?;
             let size = rollout_len(&row).await?;
             let (mut summary, updated_ms) = row_to_summary(&row, size);
             summary.parent_id = Nullable(Some(parent_id));
