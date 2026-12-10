@@ -1,3 +1,27 @@
+//! ACP session lifecycle: starting, sending, queued message actions, permission
+//! replies, archiving and unarchiving, and cold-start driver attachment.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use droppen_acp::conn;
+use droppen_acp::launch::StartedAcp;
+use droppen_acp::option_cache::Offered;
+use droppen_acp::runtime::Transcript;
+use droppen_acp::store::{archive_file, unarchive_file};
+use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome};
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Placement, SendOptions, Sent, SpawnGate, SpawnPermit};
+use droppen_sessions::Source;
+use tokio::sync::mpsc;
+
+use crate::agents::{AcpAgent, AcpAgentRegistry};
+use crate::driver::{Delivery, Driver, Handle, Message, State};
+use crate::picks::{apply_cold_picks, check_options, has_cold_picks, message, ColdPickOutcome};
+use crate::sessions::{read_header, store as acp_store, Record, Translator};
+use crate::spawn;
+use crate::{AcpRuns, Open, Recorded, Starting};
+
 impl AcpRuns {
     /// Start a new session on the configured agent `agent` in `cwd`, with its
     /// first message; this server's id for it is returned.
@@ -300,7 +324,7 @@ impl AcpRuns {
     /// If session `id`'s transcript currently records a different permission
     /// mode while no process is running, append an updated `config` record so
     /// the UI reflects the change immediately.
-    async fn record_offline_permission_change(&self, id: &str, next_permission: Option<&str>) {
+    pub(super) async fn record_offline_permission_change(&self, id: &str, next_permission: Option<&str>) {
         if self.acp_handle(id).is_some_and(|handle| handle.alive()) {
             return;
         }
@@ -336,7 +360,7 @@ impl AcpRuns {
 
     /// Start `agent` for the session `id` and open it: a new one in `cwd`, or
     /// the `recorded` one, reopened where it ran with `session/load`. Not under
-    /// the spawn gate: this is what can take as long as [`START_TIMEOUT`].
+    /// the spawn gate: this is what can take as long as [`crate::START_TIMEOUT`].
     async fn acp_open(
         &self,
         permit: &SpawnPermit<'_>,
@@ -428,7 +452,7 @@ impl AcpRuns {
     /// `starting` put in the map. The messages on their way are in its channel
     /// already, so the driver takes them first; one whose agent was edited
     /// meanwhile is retiring, and ends once it has run them.
-    fn acp_attach(self: &Arc<Self>, mut starting: Starting<'_>, agent: AcpAgent, id: &str, open: Open) {
+    pub(super) fn acp_attach(self: &Arc<Self>, mut starting: Starting<'_>, agent: AcpAgent, id: &str, open: Open) {
         let rx = starting.rx.take().expect("a session is attached once");
         let (in_flight, retire) = starting.handle.counters();
         let Open {

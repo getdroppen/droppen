@@ -1,5 +1,25 @@
+//! ACP driver state snapshots, offered-option probing and caching, agent
+//! reconfiguration and removal, and executable health checks.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use droppen_acp::acp_base_env;
+use droppen_acp::option_cache::Offered;
+use droppen_provider::{DriverStatesBuilder, InjectError, SpawnGate};
+#[cfg(test)]
+use droppen_sessions::Source;
+
+use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
+use crate::driver::{Handle, Message};
+use crate::models;
+use crate::picks::{check_pick_values, has_cold_picks};
+use crate::protocol::{category, option_for, ConfigOption, InitializeResponse, SessionModes};
+use crate::spawn;
+use crate::{scratch, AcpRuns, ScratchDir, CHECK_TIMEOUT, RUNNING_ON_WAIT, START_TIMEOUT};
+
 impl AcpRuns {
-    /// ACP's part of the session list's snapshot ([`ProviderRuns::add_to`]): the agent processes
+    /// ACP's part of the session list's snapshot ([`droppen_provider::ProviderRuns::add_to`]): the agent processes
     /// the list is to show, and the state of every one's run.
     pub(crate) fn acp_driver_states(&self, states: &mut DriverStatesBuilder) {
         // Already keyed `key_of`, so the keys go in as they are.
@@ -70,7 +90,7 @@ impl AcpRuns {
 
     /// What the agent `agent` last offered: its options, its models' own
     /// ladders and its legacy modes; `None` when that is not known.
-    fn offered(&self, agent: &str) -> Option<Offered> {
+    pub(super) fn offered(&self, agent: &str) -> Option<Offered> {
         self.remembered(agent)
     }
 
@@ -91,7 +111,7 @@ impl AcpRuns {
     /// Not for a message to the session `session` while a process runs it
     /// that knows its options: they are what it is checked against, and a
     /// probe that failed would keep a working session from being sent to.
-    async fn learn_offer(
+    pub(super) async fn learn_offer(
         self: &Arc<Self>,
         agent: &str,
         session: Option<&str>,
@@ -127,15 +147,15 @@ impl AcpRuns {
     }
 
     /// Refuse `message`'s picks that the agent does not offer
-    /// ([`check_choice`], [`check_switched_effort`]), saying what it does as
+    /// ([`crate::picks::check_choice`], [`crate::picks::check_switched_effort`]), saying what it does as
     /// the model list shows it ([`AcpRuns::acp_id_shown`]): with anything that
     /// looks like a credential taken out, but not the agent's own variables'
     /// values, which often name its model.
     ///
     /// `known` says what it offers was asked: then offering nothing is no
-    /// longer "not known yet", which [`check_choice`] lets through, and every
+    /// longer "not known yet", which [`crate::picks::check_choice`] lets through, and every
     /// pick is refused.
-    fn check_picks(
+    pub(super) fn check_picks(
         &self,
         agent: &AcpAgent,
         offered: &[ConfigOption],
@@ -212,13 +232,13 @@ impl AcpRuns {
     }
 
     /// The model and effort the session `id` reports once its first message
-    /// set them ([`Driver::configure`]): its options as its turn started, or
+    /// set them ([`crate::driver::Driver::configure`]): its options as its turn started, or
     /// as the message failed. Waited for at most [`RUNNING_ON_WAIT`]; `None`
     /// when they were not set by then, or no process runs it — or another
     /// does by then. Only a process that has started a turn of its own set
     /// them: a handle that carries a turn's end may carry the last process's
     /// ([`Handle::new`]), with options nothing set yet.
-    async fn acp_running_on(&self, id: &str) -> Option<droppen_provider::models::StartedOn> {
+    pub(super) async fn acp_running_on(&self, id: &str) -> Option<droppen_provider::models::StartedOn> {
         let deadline = tokio::time::Instant::now() + RUNNING_ON_WAIT;
         let process = self.acp_handle(id)?.shared();
         loop {
@@ -257,7 +277,7 @@ impl AcpRuns {
 
     /// Whether a turn of the agent `agent` is running, in any of its sessions,
     /// or a message is waiting for one.
-    fn acp_agent_busy(&self, agent: &str) -> bool {
+    pub(super) fn acp_agent_busy(&self, agent: &str) -> bool {
         self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values().any(|handle| handle.runs_on(agent) && handle.busy())
     }
 
@@ -335,7 +355,7 @@ impl AcpRuns {
     }
 
     /// [`AcpRuns::check_acp_agent`], waiting `patience` for the answer.
-    async fn check_acp_agent_within(&self, agent: &AcpAgent, patience: Duration) -> AcpCheck {
+    pub(super) async fn check_acp_agent_within(&self, agent: &AcpAgent, patience: Duration) -> AcpCheck {
         let env = agent.environment(acp_base_env(&self.host.paths.home));
         let searched = format!("PATH={}", env.get("PATH").map(String::as_str).unwrap_or(""));
         let redact = |text: &str| self.redact_acp(agent, text);

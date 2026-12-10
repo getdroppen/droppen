@@ -1,4 +1,15 @@
-fn message(text: &str, options: &SendOptions) -> Message {
+//! Message construction, per-message option and choice validation, and
+//! cold-reopen pick application for ACP sessions.
+
+use droppen_provider::common::new_uuid;
+use droppen_provider::{AccountChoice, InjectError, SendOptions};
+
+use crate::agents::AcpAgent;
+use crate::driver::Message;
+use crate::models;
+use crate::protocol::{category, option_for, ConfigOption, SessionModes};
+
+pub(super) fn message(text: &str, options: &SendOptions) -> Message {
     let picked = |value: &Option<String>| value.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned);
     Message {
         id: options.message_id.clone().unwrap_or_else(new_uuid),
@@ -17,7 +28,7 @@ fn message(text: &str, options: &SendOptions) -> Message {
 /// that asks for either is refused rather than quietly run on something else.
 /// Its model, effort and permission mode are its own configuration options (or
 /// legacy session modes), checked against what it publishes ([`check_choice`]).
-fn check_options(agent: &AcpAgent, options: &SendOptions) -> Result<(), InjectError> {
+pub(super) fn check_options(agent: &AcpAgent, options: &SendOptions) -> Result<(), InjectError> {
     let name = &agent.name;
     if options.account.named().is_some() || matches!(options.account, AccountChoice::Rule(_)) {
         return Err(InjectError::message(format!(
@@ -39,9 +50,9 @@ fn check_options(agent: &AcpAgent, options: &SendOptions) -> Result<(), InjectEr
 /// When a message is switching to a different model, the new model may publish
 /// a different `thought_level` ladder (or omit it altogether): `effort` is
 /// checked against that model's own ladder where the agent publishes one
-/// ([`check_switched_effort`]), and otherwise by [`Driver::configure`] once the
+/// ([`check_switched_effort`]), and otherwise by [`crate::driver::Driver::configure`] once the
 /// model switch completes.
-fn check_choice(
+pub(super) fn check_choice(
     agent: &AcpAgent,
     offered: &[ConfigOption],
     modes: Option<&SessionModes>,
@@ -115,8 +126,8 @@ fn check_choice(
 /// Refuse an effort the model a message switches to does not take, where the
 /// agent publishes that model's own ladder ([`models::Ladders`]): checked
 /// before anything starts rather than after the switch. A model the agent
-/// publishes no ladder for is left to [`Driver::configure`].
-fn check_switched_effort(
+/// publishes no ladder for is left to [`crate::driver::Driver::configure`].
+pub(super) fn check_switched_effort(
     agent: &AcpAgent,
     offered: &[ConfigOption],
     available_models: &[String],
@@ -138,7 +149,7 @@ fn check_switched_effort(
 }
 
 /// The refusal of `effort` on `model`, which takes `efforts`.
-fn no_effort(name: &str, effort: &str, model: &str, efforts: &[String]) -> String {
+pub(super) fn no_effort(name: &str, effort: &str, model: &str, efforts: &[String]) -> String {
     if efforts.is_empty() {
         format!("{name} has no effort \"{effort}\" for \"{model}\": that model takes no effort")
     } else {
@@ -150,7 +161,7 @@ fn no_effort(name: &str, effort: &str, model: &str, efforts: &[String]) -> Strin
 }
 
 /// What `option` may be set to, as a refusal names it.
-fn offered_values(option: &ConfigOption) -> String {
+pub(super) fn offered_values(option: &ConfigOption) -> String {
     offered_list(option.values().into_iter().map(|value| value.value.as_str()))
 }
 
@@ -173,7 +184,7 @@ fn for_model(model: Option<&str>) -> String {
 /// including per-model effort ladders ([`check_switched_effort`]) and the
 /// `known && empty` refusal when a probe proved the agent offers nothing.
 #[allow(clippy::too_many_arguments)]
-fn check_pick_values(
+pub(super) fn check_pick_values(
     agent: &AcpAgent,
     offered: &[ConfigOption],
     available_models: &[String],
@@ -201,7 +212,7 @@ fn check_pick_values(
 
 /// Whether `picks` carries any setting that a cold reopen would need the
 /// agent's offered options to validate before sending.
-fn has_cold_picks(picks: &droppen_provider::Picks, chat: bool) -> bool {
+pub(super) fn has_cold_picks(picks: &droppen_provider::Picks, chat: bool) -> bool {
     fn non_empty(value: &Option<String>) -> Option<&str> {
         value.as_deref().map(str::trim).filter(|v| !v.is_empty())
     }
@@ -220,15 +231,15 @@ fn has_cold_picks(picks: &droppen_provider::Picks, chat: bool) -> bool {
 /// skipped and returned as a user-visible notice for the session transcript (#770 N7).
 /// Outcome of applying stored composer picks to a cold ACP reopen (N6).
 #[derive(Debug, Default)]
-struct ColdPickOutcome {
-    notices: Vec<String>,
-    skipped_model: bool,
-    skipped_effort: bool,
-    skipped_permission: bool,
+pub(super) struct ColdPickOutcome {
+    pub(super) notices: Vec<String>,
+    pub(super) skipped_model: bool,
+    pub(super) skipped_effort: bool,
+    pub(super) skipped_permission: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_cold_picks(
+pub(super) fn apply_cold_picks(
     agent: &AcpAgent,
     offered: &[ConfigOption],
     available_models: &[String],

@@ -2,7 +2,7 @@
 //! session, spoken to over stdio.
 //!
 //! [ACP](https://agentclientprotocol.com) is JSON-RPC 2.0, one message per
-//! line. This server is its client half ([`conn`] for the wire, [`crate::protocol`]
+//! line. This server is its client half ([`droppen_acp::conn`] for the wire, [`crate::protocol`]
 //! for the messages), and uses the part of the protocol that holds a
 //! conversation:
 //!
@@ -61,28 +61,39 @@ pub mod testing;
 
 use droppen_acp::launch::StartedAcp;
 use droppen_acp::mcp::McpNoticeTracker;
-use droppen_acp::option_cache::{Offered, OptionCache};
-use droppen_acp::store::{archive_file, unarchive_file};
-use droppen_acp::{acp_base_env, conn};
+use droppen_acp::option_cache::OptionCache;
+pub(crate) use droppen_acp::acp_base_env;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
-use droppen_provider::{AccountChoice, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, SpawnPermit, StartAt};
+use droppen_provider::common::{QueueOutcome, ResidentState};
+use droppen_provider::{Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendTo, Sent, SpawnDecoration, SpawnGate, StartAt};
 use futures_util::future::BoxFuture;
-use crate::protocol::{category, option_for, ConfigOption, InitializeResponse, SessionModes};
-use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
-use crate::sessions::{read_header, store as acp_store, Record};
+use crate::protocol::{ConfigOption, SessionModes};
+use crate::agents::AcpAgentRegistry;
 use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
 use droppen_acp::runtime::Transcript;
 pub(crate) use driver::Handle;
-use driver::{Cmd, Delivery, Driver, Message, State};
-use crate::sessions::Translator;
+use driver::Cmd;
+pub(crate) use picks::{no_effort, offered_values};
 use tokio::sync::mpsc;
+
+#[cfg(test)]
+use crate::agents::{AcpAgent, AcpCheckState};
+#[cfg(test)]
+use crate::protocol::{category, option_for};
+#[cfg(test)]
+use crate::sessions::store as acp_store;
+#[cfg(test)]
+use driver::State;
+#[cfg(test)]
+use droppen_provider::{AccountChoice, Placement, SendOptions};
+#[cfg(test)]
+use picks::{apply_cold_picks, check_choice, check_options, check_switched_effort, message};
 
 /// How long an agent may take to start and open a session.
 ///
@@ -104,7 +115,7 @@ const RUNNING_ON_WAIT: Duration = Duration::from_secs(5);
 const RUNNING_ON_WAIT: Duration = Duration::from_millis(500);
 
 /// How long a probe that found an agent offering nothing is believed
-/// ([`Offered::found_nothing`]): long enough that picks made of it in a row
+/// ([`droppen_acp::option_cache::Offered::found_nothing`]): long enough that picks made of it in a row
 /// do not each start it again, short enough that one it offers something
 /// again is asked soon.
 #[cfg(not(test))]
