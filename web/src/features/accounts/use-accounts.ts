@@ -222,12 +222,9 @@ export function withoutAccount<T extends { accountId?: string | null; accountFro
 /** What of the list a start's answer depends on, as one string for a query key. */
 function startInputs(list: AccountList | undefined, provider: AccountProvider): string {
   if (!list) return "";
-  const local = localLoginOf(list, provider);
   return JSON.stringify([
     defaultAccountIdFor(list, provider),
-    local?.state ?? null,
-    local?.isDefault ?? null,
-    accountsForProvider(list.accounts, provider).map((a) => [a.id, a.rotation, (a.rest ?? []).map((r) => [r.scope, r.untilAt])]),
+    accountsForProvider(list.accounts, provider).map((a) => [a.id, a.kind, a.rotation, (a.rest ?? []).map((r) => [r.scope, r.untilAt])]),
   ]);
 }
 
@@ -245,6 +242,33 @@ export function accountProvider(account: Pick<Account, "provider">): AccountProv
 /** The accounts one CLI can run under, in the order the server lists them. */
 export function accountsForProvider(accounts: readonly Account[], provider: AccountProvider): Account[] {
   return accounts.filter((account) => accountProvider(account) === provider);
+}
+
+/** The stored `kind === "local"` account for `provider`, if the user has added one. */
+export function localAccountFor(accounts: readonly Account[], provider: AccountProvider): Account | null {
+  return accounts.find((account) => accountProvider(account) === provider && account.kind === "local") ?? null;
+}
+
+/** Whether `provider` already has a stored `kind === "local"` account. */
+export function hasLocalAccount(accounts: readonly Account[], provider: AccountProvider): boolean {
+  return localAccountFor(accounts, provider) !== null;
+}
+
+/**
+ * Whether a stored `kind === "local"` account is known to be signed out:
+ * either an active `auth` rest (a turn was refused for its credential) or an
+ * unhealed `not_logged_in` quota probe verdict.
+ */
+export function isLocalAccountSignedOut(
+  account: Pick<Account, "kind" | "rest"> | null | undefined,
+  quota?: Pick<AccountQuota, "error"> | null,
+  now = Date.now(),
+): boolean {
+  if (!account || account.kind !== "local") return false;
+  const authRest = (account.rest ?? []).some(
+    (rest) => rest.class === "auth" && (rest.untilAt === null || Date.parse(rest.untilAt) > now),
+  );
+  return authRest || quota?.error === "not_logged_in";
 }
 
 /**
@@ -322,21 +346,16 @@ export function restingFor(account: Pick<Account, "rest">, family: string | null
  * readings that rank the pool, a window about to run out). What a page shows
  * until the server's own answer ([`useStartAccount`]) is in:
  *
- * 1. the configured default ([`defaultAccountIdFor`]);
- * 2. the local login when somebody chose it as the default;
- * 3. the local login when nothing says it is signed out;
- * 4. signed out: an account of this CLI *in the auto-rotation pool* that is
- *    not resting under a scope covering `model` — the first in the list here;
- *    the server prefers the one with the most headroom — and never one out of
- *    the pool (an env block behind a gateway, a codex key nobody put in), which
- *    is not something to bill on somebody's behalf because their own login
- *    lapsed;
- * 5. nothing free there: the local login after all, labelled, with how to
- *    sign in again.
+ * Local-login accounts (`kind === "local"`) live in the provider's account
+ * list alongside every other account — there is no special local-first path:
  *
- * A server that predates the rule (its local login says nothing of being
- * chosen, `isDefault`) still starts on the default, else the local login,
- * whatever state that is in — and that is what is shown for it.
+ * 1. Empty provider account list: `no_account` (`accountId: null`, `placed: false`).
+ * 2. Configured default ([`defaultAccountIdFor`]): kept directly when the CLI
+ *    does not rotate or the account is out of the pool or not resting;
+ *    otherwise moved to another free account in the rotation pool (`rotated`).
+ * 3. No default (automatic rotation): first free account in the rotation pool,
+ *    else first account in the pool, else first non-resting account, else first
+ *    account (`auto`).
  */
 export function startAccountFor(
   list: AccountList,
@@ -344,18 +363,33 @@ export function startAccountFor(
   model?: string | null,
   now: number = Date.now(),
 ): AccountStart {
-  const on = (accountId: string | null, reason: StartReason): AccountStart => ({ accountId, reason, model: null, placed: true });
-  const configured = defaultAccountIdFor(list, provider);
-  if (configured) return on(configured, "default");
-  const local = localLoginOf(list, provider);
-  if (!local || !knowsStartRule(list, provider)) return on(null, "local");
-  if (local.isDefault) return on(null, "local_chosen");
-  if (!localLoginSignedOut(local)) return on(null, "local");
+  const on = (accountId: string | null, reason: StartReason, placed = true): AccountStart => ({
+    accountId,
+    reason,
+    model: null,
+    placed,
+  });
+  const pool = accountsForProvider(list.accounts, provider);
+  if (pool.length === 0) return on(null, "no_account", false);
+
   const family = provider === "claude" || provider === "agy" ? modelFamily(model, provider) : null;
-  const standIn = accountsForProvider(list.accounts, provider).find(
-    (account) => account.rotation && !restingFor(account, family, now),
-  );
-  return standIn ? on(standIn.id, "fallback") : on(null, "local_signed_out");
+  const rotates = PROVIDER_SPEC[provider].hasRotation;
+  const configured = defaultAccountIdFor(list, provider);
+  if (configured) {
+    const def = pool.find((account) => account.id === configured);
+    if (!def || !rotates || !def.rotation || !restingFor(def, family, now)) {
+      return on(configured, "default");
+    }
+    const standIn = pool.find((account) => account.id !== configured && account.rotation && !restingFor(account, family, now));
+    return standIn ? on(standIn.id, "rotated") : on(configured, "default");
+  }
+
+  const freePool = pool.find((account) => account.rotation && !restingFor(account, family, now));
+  if (freePool) return on(freePool.id, "auto");
+  const anyPool = pool.find((account) => account.rotation);
+  if (anyPool) return on(anyPool.id, "auto");
+  const freeAny = pool.find((account) => !restingFor(account, family, now));
+  return on((freeAny ?? pool[0]!).id, "auto");
 }
 
 /**
@@ -389,6 +423,7 @@ export async function continueOnAccount(
 export function accountKindLabel(kind: AccountKind): string {
   if (kind === "env") return "env";
   if (kind === "native_login") return "login";
+  if (kind === "local") return "local";
   return "OAuth";
 }
 
@@ -515,11 +550,14 @@ export function accountUsageState(
   usageEnabled: boolean,
   error: AccountQuotaError | undefined,
 ): AccountUsageState {
-  // Only an OAuth login has a `/usage` endpoint behind it. A pasted env block —
-  // Claude's or Codex's — never gets one, so it is not a login waiting to be
-  // fixed.
+  // Only OAuth, native_login, and local logins have quota probes. A pasted env
+  // block — Claude's or Codex's — never gets one, so it is not a login waiting
+  // to be fixed.
   if (kind === "env") return "not_applicable";
   if (error === "probe_failed") return "unavailable";
+  // A local-login account uses the device's own CLI login directly; there is
+  // no separate `/usage` wizard to enable.
+  if (kind === "local") return error === "not_logged_in" ? "login_expired" : "ready";
   if (!usageEnabled) return "login_needed";
   // Enabled once, and the probe now finds nobody logged in: the login expired.
   // The server still hands back the last good windows in this state, so the

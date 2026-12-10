@@ -63,13 +63,27 @@ const envBlock = (keys: string[]) => ({
 
 function initialAccounts(defaultMode: string): AccountList {
   return {
-    defaultAccountId: defaultMode === "account" ? "a0000000-0000-4000-8000-000000000001" : null,
+    defaultAccountId:
+      defaultMode === "account"
+        ? "a0000000-0000-4000-8000-000000000001"
+        : defaultMode === "local"
+          ? "a0000000-0000-4000-8000-000000000000"
+          : null,
     defaultCodexAccountId: null,
+    defaultAgyAccountId: null,
     local: {
-      claude: { state: "signed_out", rest: [AUTH_REST], isDefault: defaultMode === "local" },
+      claude: { state: "signed_in", rest: [], isDefault: defaultMode === "local" },
       codex: { state: "signed_in", rest: [], isDefault: false },
+      agy: { state: "unknown", rest: [], isDefault: false },
     },
     accounts: [
+      createAccount({
+        id: "a0000000-0000-4000-8000-000000000000",
+        label: "Local login",
+        kind: "local",
+        usageEnabled: true,
+        rotation: true,
+      }),
       createAccount({
         id: "a0000000-0000-4000-8000-000000000001",
         label: "Platform Engineering Primary Production Workspace",
@@ -107,7 +121,15 @@ function initialAccounts(defaultMode: string): AccountList {
         id: "a0000000-0000-4000-8000-000000000006",
         label: "Personal Sandbox & Evaluations",
         email: "personal.sandbox-evaluations@research-lab.example.com",
-        usageEnabled: false,
+        usageEnabled: true,
+        rotation: false,
+      }),
+      createAccount({
+        id: "c0000000-0000-4000-8000-000000000000",
+        label: "Codex Local",
+        provider: "codex",
+        kind: "local",
+        usageEnabled: true,
         rotation: false,
       }),
       createAccount({
@@ -184,6 +206,19 @@ function createAuditQuota(clock: Clock): Quota {
   return {
     accounts: [
       {
+        id: "a0000000-0000-4000-8000-000000000000",
+        label: "Local login",
+        provider: "claude",
+        kind: "local",
+        plan: "Max 20x",
+        usageEnabled: true,
+        updatedAt,
+        windows: [
+          createQuotaWindow("5h", 300, 18, RESUMES_SESSION),
+          createQuotaWindow("weekly", 10080, 29, RESUMES_WEEKLY),
+        ],
+      },
+      {
         id: "a0000000-0000-4000-8000-000000000001",
         label: "Platform Engineering Primary Production Workspace",
         kind: "oauth_token",
@@ -203,6 +238,29 @@ function createAuditQuota(clock: Clock): Quota {
         usageEnabled: true,
         updatedAt,
         windows: [createQuotaWindow("weekly", 10080, 100, RESUMES_WEEKLY)],
+      },
+      {
+        id: "a0000000-0000-4000-8000-000000000006",
+        label: "Personal Sandbox & Evaluations",
+        kind: "oauth_token",
+        email: "personal.sandbox-evaluations@research-lab.example.com",
+        usageEnabled: true,
+        error: "not_logged_in",
+        updatedAt: null,
+        windows: [],
+      },
+      {
+        id: "c0000000-0000-4000-8000-000000000000",
+        label: "Codex Local",
+        provider: "codex",
+        kind: "local",
+        plan: "pro",
+        usageEnabled: true,
+        updatedAt,
+        windows: [
+          createQuotaWindow("5h", 300, 15, RESUMES_SESSION),
+          createQuotaWindow("weekly", 10080, 42, RESUMES_WEEKLY),
+        ],
       },
       {
         id: "g0000000-0000-4000-8000-000000000001",
@@ -227,7 +285,7 @@ function createAuditQuota(clock: Clock): Quota {
 function AccountPickerAudit() {
   const { data } = useAccounts();
   const claudeAccounts = accountsForProvider(data?.accounts ?? [], "claude");
-  const [selected, setSelected] = useState<string | null>("a0000000-0000-4000-8000-000000000001");
+  const [selected, setSelected] = useState<string | null>(null);
   return (
     <div
       data-fixture-root=""
@@ -240,8 +298,9 @@ function AccountPickerAudit() {
         <AccountPicker
           accounts={claudeAccounts}
           value={selected}
+          autoAccount={claudeAccounts[0] ?? null}
           onSelect={setSelected}
-          allowLocal
+          allowAuto
           provider="claude"
         />
       </div>
@@ -259,6 +318,18 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
   const server = mountMockMachine((state, clock) => {
     const acp = createAuditAcpData(clock, "/home/studio", false);
     state.accounts = initialAccounts(defaultMode);
+    if (view === "session-header") {
+      state.accounts = {
+        ...state.accounts,
+        local: {
+          ...state.accounts.local!,
+          claude: { state: "signed_out", rest: [AUTH_REST], isDefault: false },
+        },
+        accounts: state.accounts.accounts.map((a) =>
+          a.id === "a0000000-0000-4000-8000-000000000000" ? { ...a, rest: [AUTH_REST] } : a,
+        ),
+      };
+    }
     state.accountLimitEvents = LIMIT_EVENTS;
     state.quota = createAuditQuota(clock);
     state.acpAgents = { agents: acpMode === "empty" ? [] : acp.agents, presets: acp.presets };

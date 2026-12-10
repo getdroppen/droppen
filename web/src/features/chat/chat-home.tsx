@@ -9,13 +9,14 @@ import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { AccountPicker, localLoginHint } from "@/features/accounts/account-picker";
 import {
   accountsForProvider,
-  knowsStartRule,
-  localLoginOf,
-  localLoginSignedOut,
+  isLocalAccountSignedOut,
   useAccounts,
+  useQuota,
   useStartRecheck,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
+import { errorText } from "@/api/errors";
+import { PROVIDER_NAME } from "@/lib/provider-name";
 import {
   ComposerBox,
   useComposerAttachments,
@@ -51,32 +52,31 @@ export function ChatHome() {
   // CLI backends reuse the synced composer defaults (model + effort).
   const cliSource = backend === "codex" ? "codex" : "claude";
   // Untouched, `POST /api/chats/new` names no account and the spawn follows the
-  // server's start rule — the default (moved off a rest), else the local login,
-  // else, while that is signed out and nobody chose it, an account in the
-  // auto-rotation pool. The picker shows the server's own answer for the model
-  // this chat will send, and with nothing stored the model is the one the
-  // server paired with that login (`useComposerStart`): sent with it, the chat
-  // lands where it is shown. A pick here is sent as the chat's own: "" is the
-  // local login, an id an account. The model list follows whichever it is.
+  // server's start rule (automatic rotation or configured default). Picking an
+  // account (including a stored `local` account) sends its UUID explicitly.
   const { data: accountList } = useAccounts();
+  const { data: quota } = useQuota();
   const accounts = accountsForProvider(accountList?.accounts ?? [], cliSource);
+  const noAccounts = backend !== "api" && accountList !== undefined && accounts.length === 0;
   const startQuery = useComposerStart(cliSource);
   const { start: startAccount, ready: startReady } = startQuery;
   const [accountChoice, setAccountChoice] = useState<string | null>(null);
-  const accountValue = accountChoice ?? startAccount?.accountId ?? "";
+  const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
+  const resolvedAccount =
+    startAccount?.accountId ? (accounts.find((a) => a.id === startAccount.accountId) ?? null) : null;
+  const effectiveAccountId = picked ?? startAccount?.accountId ?? null;
+  const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
+  const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
   const choice = useComposerChoice(
     cliSource,
     undefined,
     null,
-    accountValue || null,
-    accountChoice === null ? (startAccount?.model ?? null) : null,
+    effectiveAccountId,
+    picked === null ? (startAccount?.model ?? null) : null,
   );
-  // Running on a local login known to be signed out — picked by hand, chosen
-  // as the default, or the only login there is: allowed, and said, with how to
-  // fix it.
-  const localSignedOut = backend !== "api" && !accountValue && localLoginSignedOut(localLoginOf(accountList, cliSource));
-  // Accounts there are, but none in the pool free to stand in for it.
-  const noStandIn = accountChoice === null && startAccount?.reason === "local_signed_out" && accounts.length > 0;
+  // Running on a stored `local` account known to be signed out: allowed, and
+  // explained with how to sign in again.
+  const localSignedOut = backend !== "api" && isLocalAccountSignedOut(effectiveAccount, effectiveQuota);
 
   const { data: provider } = useQuery({
     queryKey: mq(machine, "chat-provider"),
@@ -108,11 +108,11 @@ export function ChatHome() {
       model: backend === "api" ? effectiveApiModel : choice.activeModel.id, effort: choice.activeEffort,
       ...(backend === "api"
         ? {}
-        : accountChoice !== null
-          ? { accountId: accountChoice || null }
+        : picked !== null
+          ? { accountId: picked }
           // A pair no model-less start would reach: the login has to be named.
-          : startAccount?.placed === false
-            ? { accountId: startAccount.accountId ?? null, accountFrom: "start" as const }
+          : startAccount?.placed === false && startAccount.accountId
+            ? { accountId: startAccount.accountId, accountFrom: "start" as const }
             : {}) });
   // What went out leaves the box; what was typed after the press stays.
   const start = useCreateConversation(chatInput, ({ submitted }) => setText((now) => (now === submitted.text ? "" : now)));
@@ -121,7 +121,7 @@ export function ChatHome() {
   const recheck = useStartRecheck(startQuery);
   // Left to the server, a chat waits for its answer to what is asked now: the
   // login and model shown are that answer's.
-  const leftToServer = backend !== "api" && accountChoice === null;
+  const leftToServer = backend !== "api" && picked === null;
   const canStart = start.canStart && (!leftToServer || startReady);
   const { sendQueued, noRoom, press: send, drop: dropPressed, putBack } = usePressedStart({
     text,
@@ -208,25 +208,43 @@ export function ChatHome() {
       >
         <div data-chat-new-column="" className={cn(COLUMN, "pb-3 max-md:pb-2")}>
           <div className="mb-2 md:hidden">{title}</div>
-          {start.isError && <Notice signal="failed">{start.error.message}</Notice>}
+          {start.isError && (
+            <Notice signal="failed">
+              {errorText(start.error)}
+              {backend !== "api" && (noAccounts || /no .*account|add an account/i.test(errorText(start.error))) && (
+                <>
+                  {" · "}
+                  <MachineLink to="/settings" search={agentsSearch(cliSource)} className="underline hover:text-fg">
+                    {t("add account in Settings")}
+                  </MachineLink>
+                </>
+              )}
+            </Notice>
+          )}
           <AttachmentNotices noRoom={noRoom} attachments={attachments} />
           {apiCleared.length > 0 && (
             <Notice signal="warn">{t("api chats take text only — the attachments were removed")}</Notice>
           )}
+          {noAccounts && (
+            <Notice signal="warn" data-no-accounts={cliSource}>
+              {t("No {{provider}} accounts added yet — add an account (including local login) to start sessions.", {
+                provider: PROVIDER_NAME[cliSource],
+              })}
+              {" · "}
+              <MachineLink to="/settings" search={agentsSearch(cliSource)} className="underline hover:text-fg">
+                {t("Settings")}
+              </MachineLink>
+            </Notice>
+          )}
           {localSignedOut && (
             <Notice signal="warn" local>
               {localLoginHint(cliSource, t)}
-              {accounts.length === 0 && (
+              {accounts.length > 1 && (
                 <>
                   {" — "}
-                  {t("or add an account")}
-                  {" · "}
-                  <MachineLink to="/settings" search={agentsSearch(cliSource)} className="underline hover:text-fg">
-                    {t("Settings")}
-                  </MachineLink>
+                  {t("or pick an account below")}
                 </>
               )}
-              {noStandIn && <>{" — "}{t("and no account in auto-rotation is free to take its place")}</>}
             </Notice>
           )}
           {backend === "api" && !providerReady && (
@@ -312,13 +330,14 @@ export function ChatHome() {
                   choice={choice}
                   permission={false}
                   account={
-                    accounts.length > 0 && knowsStartRule(accountList, cliSource) ? (
+                    accounts.length > 0 ? (
                       <AccountPicker
                         ghost
                         accounts={accounts}
-                        value={accountValue || null}
-                        onSelect={(id) => setAccountChoice(id ?? "")}
-                        allowLocal
+                        value={picked}
+                        autoAccount={resolvedAccount}
+                        onSelect={(id) => setAccountChoice(id)}
+                        allowAuto
                         provider={cliSource}
                         disabled={start.isPending}
                       />

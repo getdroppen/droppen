@@ -199,7 +199,7 @@ test("the ACP tab counts in red every agent whose last check failed; one never c
   assert.deepEqual(agoKey(new Date(AT - 50 * 3_600_000).toISOString(), AT), { key: "{{n}} d ago", n: 2 });
 });
 
-test("a CLI tab counts a signed-out local login and an expired usage login in amber, a refused credential in red, and not a limit rest", () => {
+test("a CLI tab counts an expired local or usage login in amber, a refused credential in red, and not a limit rest", () => {
   const rest = (klass: string) => ({ scope: "all", class: klass, untilAt: null, reason: "", observedAt: "2026-10-28T11:00:00Z", sessionId: null, source: "claude:result" });
   const oauth = (id: string, extra: Record<string, unknown> = {}) => ({
     id, label: id, kind: "oauth_token", provider: "claude", usageEnabled: true, rotation: true, rest: [],
@@ -207,6 +207,7 @@ test("a CLI tab counts a signed-out local login and an expired usage login in am
   });
   const list = {
     accounts: [
+      oauth("local-expired", { kind: "local" }),
       oauth("refused", { rest: [rest("auth")] }),
       oauth("resting", { rest: [{ ...rest("session"), untilAt: "2099-01-01T00:00:00Z" }] }),
       oauth("expired"),
@@ -215,9 +216,15 @@ test("a CLI tab counts a signed-out local login and an expired usage login in am
     ],
     defaultAccountId: null,
     defaultCodexAccountId: null,
-    local: { claude: { state: "signed_out", rest: [], isDefault: false }, codex: { state: "unknown", rest: [], isDefault: false } },
   } as never;
-  const quota = { accounts: [{ id: "expired", windows: [], error: "not_logged_in", updatedAt: null }], claude: null, codex: null } as never;
+  const quota = {
+    accounts: [
+      { id: "local-expired", windows: [], error: "not_logged_in", updatedAt: null },
+      { id: "expired", windows: [], error: "not_logged_in", updatedAt: null },
+    ],
+    claude: null,
+    codex: null,
+  } as never;
   assert.deepEqual(accountsSignal(list, quota, "claude", AT), { warn: 2, danger: 1 });
   assert.deepEqual(accountsSignal(list, quota, "codex", AT), { warn: 0, danger: 0 });
   assert.deepEqual(accountsSignal(undefined, quota, "claude", AT), { warn: 0, danger: 0 });

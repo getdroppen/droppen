@@ -9,8 +9,6 @@ import {
   accountsForProvider,
   accountUsageState,
   activeWindows,
-  localLoginOf,
-  localLoginSignedOut,
   usageNotice,
   type AccountList,
   type AccountProvider,
@@ -86,7 +84,7 @@ export function combineSignals(...signals: readonly TabSignal[]): TabSignal {
  */
 export function accountsSignal(list: AccountList | undefined, quota: Quota | undefined, provider: AccountProvider, now = Date.now()): TabSignal {
   if (!list) return NO_SIGNAL;
-  let warn = localLoginSignedOut(localLoginOf(list, provider)) ? 1 : 0;
+  let warn = 0;
   let danger = 0;
   for (const account of accountsForProvider(list.accounts, provider)) {
     if (activeRests(account, now).some((rest) => rest.class === "auth")) {

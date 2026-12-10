@@ -384,9 +384,10 @@ export function ClaudeQuotaOverview({
   provider = "claude",
   activeNotice,
 }: {
-  local: ClaudeQuota | AgyQuota | null;
+  /** Legacy transitional local quota when the server omits a `kind === "local"` entry from `accounts`. */
+  local?: ClaudeQuota | AgyQuota | null;
   accounts: AccountQuota[];
-  /** Bound account for the current session; null/undefined means local login. */
+  /** Bound account for the current session; null/undefined highlights the local row if any. */
   accountId?: string | null;
   /** Provider owning these quota cards (defaults to `"claude"`). */
   provider?: AccountProvider;
@@ -394,34 +395,41 @@ export function ClaudeQuotaOverview({
   activeNotice?: React.ReactNode;
 }) {
   const { t } = useTranslation();
-  const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
+  const hasLocalAccount = accounts.some((a) => a.kind === "local");
+  const active = accountId
+    ? (accounts.find((a) => a.id === accountId) ?? null)
+    : hasLocalAccount
+      ? (accounts.find((a) => a.kind === "local") ?? null)
+      : null;
   const others = active ? accounts.filter((a) => a.id !== active.id) : accounts;
-  const showLocal = !active || local !== null;
+  const showLegacyLocal = !hasLocalAccount && (!active || local != null);
   const localPlan = local && "plan" in local ? local.plan : null;
-  const localBlock = showLocal ? (
+  const localBlock = showLegacyLocal && local ? (
     <QuotaBlock
       key="local"
       provider={provider}
       title={localPlan ? `${t("local login")} · ${localPlan}` : t("local login")}
-      windows={local?.windows ?? []}
+      chip="local"
+      windows={local.windows ?? []}
       current={!accountId}
-      updatedAt={local?.updatedAt ?? null}
-      source={local?.source}
+      updatedAt={local.updatedAt ?? null}
+      source={local.source}
     />
   ) : null;
   const renderAccount = (a: AccountQuota) => (
     <QuotaBlock
       key={a.id}
       provider={provider}
-      title={a.label}
+      title={a.plan ? `${a.label} · ${a.plan}` : a.label}
       chip={accountKindLabel(a.kind)}
       email={a.email}
       windows={a.windows}
-      current={a.id === accountId}
+      current={a.id === active?.id}
       usage={accountUsageState(a.kind, a.usageEnabled, a.error)}
       updatedAt={a.updatedAt}
       source={a.source}
-      notice={a.id === accountId ? activeNotice : undefined}
+      blocked={a.blocked}
+      notice={a.id === active?.id ? activeNotice : undefined}
     />
   );
 

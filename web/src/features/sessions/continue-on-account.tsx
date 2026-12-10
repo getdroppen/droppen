@@ -62,7 +62,7 @@ export function ContinueOnAccountPanel({
   const machine = useMachine();
   const queryClient = useQueryClient();
   const { data: accountList } = useAccounts();
-  const accounts = accountsForProvider(accountList?.accounts ?? [], "claude");
+  const accounts = accountsForProvider(accountList?.accounts ?? [], "claude").filter((a) => a.kind !== "local");
   const [pending, setPending] = useState<{ id: string; label: string } | null>(null);
 
   const start = useMutation({

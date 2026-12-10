@@ -13,8 +13,17 @@ import { SelectField } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { MachineLink } from "@/app/machine-route";
 import { localLoginHint } from "@/features/accounts/account-picker";
-import { accountsForProvider, localLoginOf, localLoginSignedOut, useAccounts, useStartAccount } from "@/features/accounts/use-accounts";
+import {
+  accountsForProvider,
+  isLocalAccountSignedOut,
+  useAccounts,
+  useQuota,
+  useStartAccount,
+} from "@/features/accounts/use-accounts";
+import { agentsSearch } from "@/features/settings/agents/agents-tabs";
+import { PROVIDER_NAME } from "@/lib/provider-name";
 import {
   checkCron,
   describeCron,
@@ -221,27 +230,21 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
 
   // A schedule binds no account of its own: the runner spawns with
   // `use_default_account`, so the task runs wherever the server's start rule
-  // sends an unnamed start at three in the morning — the configured default
-  // (moved off a rest), else the local login, else, while that is signed out
-  // and nobody chose it, an account in the auto-rotation pool. This form asks
-  // the server where that is now, for the model the task names, and lists
-  // models for that login. Codex has no account to pick, so its key stays
-  // account-free.
+  // sends an unnamed start (configured default or automatic rotation across
+  // stored accounts, including any `local` account). This form asks the server
+  // where that is now, for the model the task names, and lists models for that
+  // login.
   const { data: accountList } = useAccounts();
+  const { data: quota } = useQuota();
+  const providerAccounts = accountsForProvider(accountList?.accounts ?? [], source);
+  const noAccounts = accountList !== undefined && providerAccounts.length === 0;
   // The task sends its model, or none (the CLI's default): placed as it is.
   const { start } = useStartAccount(source, model || null);
   const startAccountId = start?.accountId ?? null;
   const modelAccount = source === "claude" || source === "agy" ? startAccountId : null;
-  // The cases where the login a task runs on is not simply the one the user
-  // set: the local login signed out, with or without a stand-in. The task still
-  // runs, so the form says on what, rather than letting three in the morning
-  // find out.
-  const localSignedOut = localLoginSignedOut(localLoginOf(accountList, source));
-  const standInLabel =
-    start?.reason === "fallback" ? (accountList?.accounts.find((a) => a.id === startAccountId)?.label ?? null) : null;
-  const runsSignedOut = localSignedOut && !startAccountId;
-  const noStandIn =
-    start?.reason === "local_signed_out" && accountsForProvider(accountList?.accounts ?? [], source).length > 0;
+  const startAccount = startAccountId ? (providerAccounts.find((a) => a.id === startAccountId) ?? null) : null;
+  const startQuota = startAccount ? quota?.accounts.find((a) => a.id === startAccount.id) : undefined;
+  const runsSignedOut = isLocalAccountSignedOut(startAccount, startQuota);
   const { data: modelData } = useQuery({
     // The composer's own cache: same route, same source, same account, so
     // opening this form costs nothing on a page that has already asked.
@@ -355,20 +358,20 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
           <TabsTab value="agy">Antigravity</TabsTab>
         </TabsList>
       </Tabs>
-      {(standInLabel || runsSignedOut) && (
+      {noAccounts && (
+        <div data-signal="warn" data-no-accounts={source} className="font-mono text-2xs text-warn-fg">
+          {t("No {{provider}} accounts added yet — add an account (including local login) to start sessions.", {
+            provider: PROVIDER_NAME[source],
+          })}
+          {" · "}
+          <MachineLink to="/settings" search={agentsSearch(source)} className="underline hover:text-fg">
+            {t("Settings")}
+          </MachineLink>
+        </div>
+      )}
+      {runsSignedOut && (
         <div data-signal="warn" data-local-signed-out="" className="font-mono text-2xs text-warn-fg">
-          {standInLabel ? (
-            // Codex has no reading to heal its login by: only a turn that goes
-            // through on it does, and a task on the stand-in is not one.
-            source === "codex"
-              ? t("your own codex login on this device was refused, so this task runs on {{label}}; after `codex login`, run one chat or session on the local login to switch back", { label: standInLabel })
-              : t("your own login on this device is signed out, so this task runs on {{label}} until you sign in again", { label: standInLabel })
-          ) : (
-            <>
-              {localLoginHint(source, t)}
-              {noStandIn && <>{" — "}{t("and no account in auto-rotation is free to take its place")}</>}
-            </>
-          )}
+          {localLoginHint(source, t)}
         </div>
       )}
 

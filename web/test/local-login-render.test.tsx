@@ -84,20 +84,31 @@ async function mount(node: React.ReactNode) {
 const text = () => (container as FakeNode).textContent;
 const button = (label: RegExp) => first((n) => n.nodeName === "BUTTON" && label.test(n.textContent));
 
-test("the account rows name a signed-out local login, say how to fix it, and keep it a choice", async (t) => {
-  reset([], signedOut([account(ACCOUNT_A, "work")]));
+test("the account rows name a signed-out local account, say how to fix it, and keep it a choice alongside automatic rotation", async (t) => {
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login", [AUTH_REST]), kind: "local" };
+  reset([], signedOut([localAcc, account(ACCOUNT_A, "work")]));
   const picks: (string | null)[] = [];
   const { root, errors } = await mount(
-    <AccountRows accounts={[account(ACCOUNT_A, "work")] as never} value={ACCOUNT_A} allowLocal onSelect={(id) => void picks.push(id)} />,
+    <AccountRows
+      accounts={[localAcc, account(ACCOUNT_A, "work")] as never}
+      value={ACCOUNT_A}
+      allowAuto
+      onSelect={(id) => void picks.push(id)}
+    />,
   );
   t.after(() => root.unmount());
-  await until("the account list", () => !!first((n) => n.getAttribute("data-local-login") === "signed_out"));
+  await until("the local account row", () => !!first((n) => n.getAttribute("data-local-login") === "signed_out"));
+  const autoRow = first((n) => n.hasAttribute("data-auto-account"));
+  assert.ok(autoRow, "automatic rotation row is offered first");
+  assert.match(autoRow.textContent, /automatic rotation/);
   const row = first((n) => n.getAttribute("data-local-login") === "signed_out");
-  assert.ok(row, "the local login's row says what state it is in");
-  assert.match(row.textContent, /^local login \(not signed in\)/);
+  assert.ok(row, "the stored local account row says what state it is in");
+  assert.match(row.textContent, /^Local login \(signed out\)/);
   assert.match(row.textContent, /run `claude` in a terminal on this device, then `\/login`/, "and how to sign it back in");
   propsOf(row).onClick!();
-  assert.deepEqual(picks, [null], "picking it is still allowed");
+  propsOf(autoRow).onClick!();
+  assert.deepEqual(picks, [LOCAL_ACC, null], "picking local sends its UUID; picking automatic sends null");
   assert.deepEqual(errors, []);
 });
 
@@ -206,25 +217,22 @@ test("which failures read as the login being refused", () => {
   }
 });
 
-test("the start account and the local label follow the local login's state", () => {
+test("the start account picks uniformly across stored accounts and returns no_account when empty", () => {
   const t = (key: string) => key;
-  const list = (local: unknown, accounts: unknown[] = [account(ACCOUNT_A, "work"), account(ACCOUNT_B, "spare")], defaultAccountId: string | null = null) =>
-    ({ accounts, defaultAccountId, defaultCodexAccountId: null, local }) as unknown as AccountList;
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login"), kind: "local" };
+  const makeList = (accounts: unknown[] = [localAcc, account(ACCOUNT_A, "work"), account(ACCOUNT_B, "spare")], defaultAccountId: string | null = null) =>
+    ({ accounts, defaultAccountId, defaultCodexAccountId: null }) as unknown as AccountList;
   const out = signedOut([]).local;
   const unknown = { claude: { state: "unknown", rest: [] }, codex: { state: "unknown", rest: [] } };
-  assert.equal(startAccountFor(list(out), "claude").accountId, ACCOUNT_A, "signed out: the first account");
-  assert.equal(startAccountFor(list(out, [], null), "claude").accountId, null, "with no account, the local login is all there is");
-  assert.equal(startAccountFor(list(out, undefined, ACCOUNT_B), "claude").accountId, ACCOUNT_B, "a configured default always wins");
-  assert.equal(startAccountFor(list(unknown), "claude").accountId, null, "not known to be broken: the local login, as before");
-  assert.equal(startAccountFor(list(undefined), "claude").accountId, null, "an older server that says nothing");
+  assert.equal(startAccountFor(makeList([account(ACCOUNT_A, "work"), account(ACCOUNT_B, "spare")]), "claude").accountId, ACCOUNT_A);
+  assert.equal(startAccountFor(makeList([], null), "claude").reason, "no_account", "empty provider returns no_account");
+  assert.equal(startAccountFor(makeList([], null), "claude").accountId, null);
+  assert.equal(startAccountFor(makeList(undefined, ACCOUNT_B), "claude").accountId, ACCOUNT_B, "a configured default always wins");
+  assert.equal(startAccountFor(makeList(undefined, LOCAL_ACC), "claude").accountId, LOCAL_ACC, "local account can be configured default");
+  assert.equal(startAccountFor(makeList(), "codex").reason, "no_account", "codex has its own pool");
   assert.equal(
-    startAccountFor(list({ claude: { state: "signed_out", rest: [AUTH_REST] }, codex: { state: "unknown", rest: [] } }), "claude").accountId,
-    null,
-    "a server from before the start rule (no isDefault) starts on the local login whatever its state, and is shown doing so",
-  );
-  assert.equal(startAccountFor(list(out), "codex").accountId, null, "the codex login is its own");
-  assert.equal(
-    startAccountFor(list(out, [account(ACCOUNT_A, "work", [{ ...AUTH_REST, class: "weekly", untilAt: "2099-01-01T00:00:00Z" }]), account(ACCOUNT_B, "spare")]), "claude").accountId,
+    startAccountFor(makeList([account(ACCOUNT_A, "work", [{ ...AUTH_REST, class: "weekly", untilAt: "2099-01-01T00:00:00Z" }]), account(ACCOUNT_B, "spare")]), "claude").accountId,
     ACCOUNT_B,
     "an account resting on everything is skipped",
   );

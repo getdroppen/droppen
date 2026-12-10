@@ -675,9 +675,10 @@ async function auditAccounts(theme, view, context) {
   const initial = await measureVisuals();
   await snap(page, { path: `${out}/accounts-${theme}-${view.name}.png`, animations: "disabled" });
 
-  // Verify two-step `+ add` modal across all 5 types:
-  // - Step 1 lists all 5 types (claude-oauth, claude-env, codex-env, agy-native, acp)
-  // - Each account Step 2 opens with a back button and exactly 1 visible primary button (V10)
+  // Verify two-step `+ add` modal across all 8 types:
+  // - Step 1 lists Claude (local/oauth/env), Antigravity (local/native), Codex (local/env), and ACP
+  // - Already-added local logins (Claude & Codex) are disabled with data-already-added=true
+  // - Each enabled account Step 2 opens with a back button and exactly 1 visible primary button (V10)
   // - Picking ACP hands off cleanly to AgentDialog with focus inside AgentDialog (not stolen back to `+ add`)
   // - Escape closes both AgentDialog and AddAccountModal cleanly.
   await page.locator("[data-fixture-root] button[data-add-entry]").click();
@@ -685,8 +686,14 @@ async function auditAccounts(theme, view, context) {
   const step1Types = await page.evaluate(() =>
     [...document.querySelectorAll("[data-add-type]")].map((b) => b.getAttribute("data-add-type")),
   );
+  const step1DisabledLocals = await page.evaluate(() =>
+    [...document.querySelectorAll('[data-add-type][data-already-added="true"]')].map((b) => ({
+      type: b.getAttribute("data-add-type"),
+      disabled: b.disabled === true,
+    })),
+  );
   const step2Checks = {};
-  for (const type of ["claude-oauth", "claude-env", "codex-env", "agy-native"]) {
+  for (const type of ["claude-oauth", "claude-env", "agy-local", "agy-native", "codex-env"]) {
     await page.locator(`[data-add-type="${type}"]`).click();
     await page.waitForSelector(`[data-add-modal-step="${type}"]`);
     step2Checks[type] = await page.evaluate(() => ({
@@ -734,14 +741,14 @@ async function auditAccounts(theme, view, context) {
   await page.keyboard.press("Escape");
   await page.waitForTimeout(100);
   const modalClosed = await page.evaluate(() => !document.querySelector("[data-add-modal-step]"));
-  const addModalCheck = { step1Types, step2Checks, acpHandoff, ...acpAfterClose, modalClosed };
+  const addModalCheck = { step1Types, step1DisabledLocals, step2Checks, acpHandoff, ...acpAfterClose, modalClosed };
 
   // Desktop hover check: clickable controls respond on hover (rename button
   // underlines, action button paints hover), while non-clickable row background
   // stays unwashed (docs/ui-spec.md §3).
   let hover = null;
   if (view.name === "desktop") {
-    const firstRow = page.locator("[data-fixture-root] [data-account-list] [data-account-row]").first();
+    const firstRow = page.locator("[data-fixture-root] [data-account-list] [data-account-row]").nth(1);
     const rowBgBefore = await firstRow.evaluate((el) => getComputedStyle(el).backgroundColor);
     const box = await firstRow.boundingBox();
     if (box) await page.mouse.move(box.x + box.width * 0.5, box.y + 10);
@@ -835,8 +842,8 @@ async function auditAccounts(theme, view, context) {
   // The states typing brings inside the Advanced settings modal: invalid draft,
   // saving a window, clearing an overridden window, and old-device refusal.
   const typedStates = {};
-  const firstClaudeId = initial.rows[0]?.id;
-  const spareClaudeId = initial.rows[4]?.id;
+  const firstClaudeId = initial.rows[1]?.id;
+  const spareClaudeId = initial.rows[5]?.id;
   if (firstClaudeId) {
     await openAdvancedModal(firstClaudeId);
     const dialog = page.locator(`[data-account-advanced="${firstClaudeId}"]`).locator("xpath=ancestor::*[@role='dialog']");
@@ -941,13 +948,13 @@ async function auditAccounts(theme, view, context) {
   }
   if (
     !initial.pageHeader ||
-    initial.pageHeader.countText !== "9 accounts" ||
+    initial.pageHeader.countText !== "11 accounts" ||
     !initial.pageHeader.warn ||
     !initial.pageHeader.failed ||
     !initial.pageHeader.addPrimary ||
     initial.pageHeader.headingSize !== "14px"
   ) {
-    fail("accounts.page-header-signals", initial.pageHeader, "14px header with 9 accounts count, red + amber signals, and sole primary + add button");
+    fail("accounts.page-header-signals", initial.pageHeader, "14px header with 11 accounts count, red + amber signals, and sole primary + add button");
   }
   if (
     !initial.pageHeader?.addSameTopRow ||
@@ -959,18 +966,23 @@ async function auditAccounts(theme, view, context) {
   if (initial.limitLogs !== 1 || !initial.limitLogScope) {
     fail("accounts.single-limit-log", { limitLogs: initial.limitLogs, scope: initial.limitLogScope }, "one shared CLI limit log with a scope title");
   }
-  if (initial.allAccountRows.length !== 9 || initial.rows.length !== 6 || initial.codexRows.length !== 2 || initial.agyRows.length !== 1) {
-    fail("accounts.row-count", { total: initial.allAccountRows.length, claude: initial.rows.length, codex: initial.codexRows.length, agy: initial.agyRows.length }, "9 managed accounts in one unified list (6 Claude + 2 Codex + 1 Antigravity)");
+  if (initial.allAccountRows.length !== 11 || initial.rows.length !== 7 || initial.codexRows.length !== 3 || initial.agyRows.length !== 1) {
+    fail("accounts.row-count", { total: initial.allAccountRows.length, claude: initial.rows.length, codex: initial.codexRows.length, agy: initial.agyRows.length }, "11 accounts in one unified list (7 Claude incl. local + 3 Codex incl. local + 1 Antigravity)");
   }
   if (initial.allAccountRows.some((r) => !r.type || !r.handleRoleDesc)) {
     fail("accounts.type-and-handles", initial.allAccountRows, "every row renders a leading type column and sortable drag handle");
   }
   if (initial.acpCards !== 3) fail("accounts.acp-card-count", initial.acpCards, "3 synthetic ACP cards");
-  const step2Ok = ["claude-oauth", "claude-env", "codex-env", "agy-native"].every(
+  const step2Ok = ["claude-oauth", "claude-env", "agy-local", "agy-native", "codex-env"].every(
     (type) => addModalCheck.step2Checks?.[type]?.hasBack && addModalCheck.step2Checks?.[type]?.dialogPrimaries === 1,
   );
+  const disabledLocalsOk =
+    addModalCheck.step1DisabledLocals.length === 2 &&
+    addModalCheck.step1DisabledLocals.every((item) => item.disabled) &&
+    addModalCheck.step1DisabledLocals.map((item) => item.type).join(",") === "claude-local,codex-local";
   if (
-    addModalCheck.step1Types.join(",") !== "claude-oauth,claude-env,codex-env,agy-native,acp" ||
+    addModalCheck.step1Types.join(",") !== "claude-local,claude-oauth,claude-env,agy-local,agy-native,codex-local,codex-env,acp" ||
+    !disabledLocalsOk ||
     !step2Ok ||
     !addModalCheck.acpHandoff?.addModalClosed ||
     !addModalCheck.acpHandoff?.acpDialogOpen ||
@@ -980,7 +992,7 @@ async function auditAccounts(theme, view, context) {
     fail(
       "accounts.add-modal",
       addModalCheck,
-      "two-step + add modal lists all 5 types, opens Step 2 for every account type (with back button & 1 primary) and ACP AgentDialog, and closes cleanly on Escape",
+      "two-step + add modal lists all 8 types (Claude 3, Antigravity 2, Codex 2, ACP), disables existing local logins, opens Step 2 for every enabled type (with back button & 1 primary) and ACP AgentDialog, and closes cleanly on Escape",
     );
   }
   if (!addModalCheck.acpHandoff?.focusOnFirstPreset || !addModalCheck.focusReturnedToAdd) {
@@ -1063,15 +1075,14 @@ async function auditAccounts(theme, view, context) {
     }
   }
   if (initial.inlineCompact !== 0) fail("accounts.no-inline-compact", initial.inlineCompact, "no inline auto-compact buttons or editors in account rows");
-  if (!initial.localSignedOut) fail("accounts.local-signed-out", initial.localSignedOut, "signed-out local login alert is shown with data-signal=warn");
   if (!initial.quotaWarn) fail("accounts.quota-alert", initial.quotaWarn, "weekly limit alert is shown with data-signal=warn");
   if (limitLogCount < 3) fail("accounts.limit-log", limitLogCount, "expanding limit log reveals >= 3 synthetic entries");
 
   const states = modalFields.map((f) => f.state);
-  if (states.join(",") !== "default,set,block,set,block,default") {
-    fail("accounts.fields", states, "Advanced modal shows each Claude account's auto-compact state: default, set, block, set, block, default");
+  if (states.join(",") !== "default,default,set,block,set,block,default") {
+    fail("accounts.fields", states, "Advanced modal shows each Claude account's auto-compact state: default (local), default, set, block, set, block, default");
   }
-  const [plain, team, relay, gateway, spare, sandbox] = modalFields;
+  const [, plain, team, relay, gateway, spare, sandbox] = modalFields;
   if (spare && !(spare.disabled && spare.value === "500k" && /saved but not used/.test(spare.text))) fail("accounts.overridden", spare, "a window the block overrides is shown, as not in use");
   if (typedStates.warn?.invalid !== "true" || !/from 100k to 1M tokens/.test(typedStates.warn?.hint ?? "")) fail("accounts.warn", typedStates.warn, "50k: aria-invalid and the range, in the line the box points at");
   if (!/^saved: new sessions use it at once/.test(typedStates.saved ?? "")) fail("accounts.saved", typedStates.saved, "a live note says when the window takes effect");

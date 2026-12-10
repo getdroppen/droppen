@@ -639,12 +639,15 @@ async function mountNewChat(): Promise<void> {
   };
   mountMockMachine(
     (state) => {
+      const NEW_CHAT_LOCAL = "b0000000-0000-4000-8000-000000000000";
       state.accounts = {
-        accounts: signedOut ? [] : [createAccount({ id: NEW_CHAT_ACCOUNT, label: "work" })],
-        defaultAccountId: signedOut ? null : NEW_CHAT_ACCOUNT,
+        accounts: signedOut
+          ? [createAccount({ id: NEW_CHAT_LOCAL, label: "Local login", kind: "local", usageEnabled: true, rotation: true, rest: [authRest] })]
+          : [createAccount({ id: NEW_CHAT_ACCOUNT, label: "work" })],
+        defaultAccountId: signedOut ? NEW_CHAT_LOCAL : NEW_CHAT_ACCOUNT,
         defaultCodexAccountId: null,
         local: {
-          claude: { state: signedOut ? "signed_out" : "unknown", rest: signedOut ? [authRest] : [], isDefault: false },
+          claude: { state: signedOut ? "signed_out" : "unknown", rest: signedOut ? [authRest] : [], isDefault: signedOut },
           codex: { state: "unknown", rest: [], isDefault: false },
         },
       };

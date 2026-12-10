@@ -695,36 +695,49 @@ test("a local login picked by an earlier start is not carried into a session onc
   assert.equal("accountId" in startBody(sent), false, "the stale pick is dropped: untouched, the server decides");
 });
 
-test("with no account to fall back on, starting on a signed-out local login is still possible — and says how to fix it", async (t) => {
+test("with no accounts for a provider, the new-session view warns and links to Settings", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, "start", { ...NO_ACCOUNTS, local: SIGNED_OUT });
+  reset(sent, "start", NO_ACCOUNTS);
   const { root, errors } = await mount("/sessions/new");
   t.after(() => root.unmount());
-  await until("the warning", () => !!notice());
-  const warned = notice();
-  assert.ok(warned, "a warning above the composer");
-  assert.match(warned.textContent, /claude login on this device is signed out: run `claude` in a terminal on this device, then `\/login`/);
-  assert.match(warned.textContent, /or add an account · Settings/);
-  type("try anyway");
-  await flush();
-  propsOf(sendButton()).onClick!();
-  await until("the start", () => !!startBody(sent));
-  assert.equal("accountId" in startBody(sent), false, "untouched: the server starts it on the local login, its only login");
+  await until("the no-accounts warning", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
+  const warned = first((n) => n.getAttribute("data-no-accounts") === "claude")!;
+  assert.match(warned.textContent, /No Claude Code accounts added yet — add an account \(including local login\) to start sessions/);
+  assert.match(warned.textContent, /Settings/);
+  const settingsLink = first((n) => n.nodeName === "A" && /Settings/.test(n.textContent));
+  assert.equal(settingsLink?.getAttribute("href"), "/settings?section=accounts&provider=claude");
+  assert.equal(accountChip(), undefined, "no account picker when 0 accounts exist");
   assert.deepEqual(errors, []);
 });
 
-test("a local login nobody knows anything about is offered exactly as before", async (t) => {
+test("new-session account picker defaults to automatic rotation showing the resolved next account, including local accounts", async (t) => {
   const sent: Sent[] = [];
+  const LOCAL_ID = "00000000-0000-4000-8000-000000000000";
   reset(sent, "start", {
-    accounts: [account(ACCOUNT_A, "work")], defaultAccountId: null, defaultCodexAccountId: null,
-    local: { claude: { state: "unknown", rest: [] }, codex: { state: "unknown", rest: [] } },
+    accounts: [{ ...account(LOCAL_ID, "Local login"), kind: "local" }, account(ACCOUNT_A, "work")],
+    defaultAccountId: null,
+    defaultCodexAccountId: null,
   });
   const { root } = await mount("/sessions/new");
   t.after(() => root.unmount());
   await until("the account chip", () => !!accountChip());
-  assert.match(accountChip()?.textContent ?? "", /^local login$/);
+  assert.match(accountChip()?.textContent ?? "", /^auto · Local login$/);
   assert.equal(accountChip()?.getAttribute("data-signal"), null);
   assert.equal(notice(), undefined);
+});
+
+test("a 400 refusal when no accounts exist guides the user to add an account in Settings", async (t) => {
+  const sent: Sent[] = [];
+  reset(sent, "refuse", NO_ACCOUNTS);
+  const { root } = await mount("/sessions/new");
+  t.after(() => root.unmount());
+  await until("no accounts warning", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
+  type("start without accounts");
+  await flush();
+  propsOf(sendButton()).onClick!();
+  await until("error guidance", () => !!first((n) => n.nodeName === "A" && /add account in Settings/.test(n.textContent)));
+  const link = first((n) => n.nodeName === "A" && /add account in Settings/.test(n.textContent));
+  assert.equal(link?.getAttribute("href"), "/settings?section=accounts&provider=claude");
 });
 
 // ---------------------------------------------------------------- the layout

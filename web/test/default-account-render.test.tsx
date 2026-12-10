@@ -21,7 +21,9 @@ const { container, all, first, LOCAL, openLocalMachine, mountTree } = await boot
 const { ChatHome } = await import("../src/features/chat/chat-home.js");
 const { ScheduleSection } = await import("../src/features/settings/schedule-section.js");
 const { AccountsSection } = await import("../src/features/settings/accounts-section.js");
+const { AddAccountModal } = await import("../src/features/settings/add-account-modal.js");
 const { AccountRows } = await import("../src/features/accounts/account-picker.js");
+const { ClaudeQuotaOverview } = await import("../src/features/accounts/quota-bits.js");
 const { writeAccountOrder } = await import("../src/features/accounts/account-order.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 
@@ -129,14 +131,14 @@ test("an instant chat does not start on a signed-out local login: it shows, and 
   assert.deepEqual(errors, []);
 });
 
-test("with no account to fall back on, an instant chat says the local login is signed out and how to fix it", async (t) => {
+test("with no accounts for a provider, an instant chat warns and links to Settings", async (t) => {
   const sent: Sent[] = [];
   reset(sent, list([], "signed_out"));
   const { root } = await mount(<ChatHome />);
   t.after(() => root.unmount());
-  await until("the warning", () => !!notice());
-  assert.match(notice()!.textContent, /claude login on this device is signed out: run `claude` in a terminal on this device, then `\/login`/);
-  assert.match(notice()!.textContent, /or add an account · Settings/);
+  await until("the no-accounts warning", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
+  const warned = first((n) => n.getAttribute("data-no-accounts") === "claude")!;
+  assert.match(warned.textContent, /No Claude Code accounts added yet — add an account \(including local login\) to start sessions/);
   const settingsLink = first((n) => n.nodeName === "A" && /Settings/.test(n.textContent));
   assert.equal(settingsLink?.getAttribute("href"), "/settings?section=accounts&provider=claude");
   assert.equal(accountChip(), undefined, "no picker with nothing to pick");
@@ -150,28 +152,31 @@ test("with no account to fall back on, an instant chat says the local login is s
   assert.equal(apiLink?.getAttribute("href"), "/settings?section=accounts&provider=chat");
 });
 
-test("a local login nobody knows anything about stays the chat's default, as before", async (t) => {
+test("a stored local account participates in automatic rotation just like any regular account", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, list([account(WORK, "work")], "unknown"));
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login"), kind: "local", usageEnabled: true };
+  reset(sent, list([localAcc, account(WORK, "work")], "signed_in"));
   const { root } = await mount(<ChatHome />);
   t.after(() => root.unmount());
-  await until("the account chip", () => !!accountChip());
-  assert.match(accountChip()!.textContent, /^local login$/);
+  await until("the account chip", () => /Local login/.test(accountChip()?.textContent ?? ""));
+  assert.match(accountChip()!.textContent, /^auto · Local login$/);
   assert.equal(notice(), undefined);
-  await until("the models", () => modelQueries(sent).length > 0);
-  assert.ok(modelQueries(sent).every((id) => id === null), "the local login's models");
+  await until("the models", () => modelQueries(sent).includes(LOCAL_ACC));
 });
 
-test("a scheduled task's form says which login it will run on while the local login is signed out", async (t) => {
+test("a scheduled task's form warns when the resolved local account is signed out or when 0 accounts exist", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, list([account(WORK, "work", [RESTING]), account(SPARE, "spare")], "signed_out"));
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login", [AUTH_REST]), kind: "local", usageEnabled: true };
+  reset(sent, list([localAcc], "signed_out", LOCAL_ACC));
   const { root, errors } = await mount(<ScheduleSection />);
   t.after(() => root.unmount());
   await until("the section", () => !!first((n) => n.nodeName === "BUTTON" && /add scheduled task/.test(n.textContent)));
   propsOf(first((n) => n.nodeName === "BUTTON" && /add scheduled task/.test(n.textContent))).onClick!();
   await until("the note", () => !!notice());
-  assert.match(notice()!.textContent, /your own login on this device is signed out, so this task runs on spare until you sign in again/);
-  await until("the account's models", () => modelQueries(sent).includes(SPARE));
+  assert.match(notice()!.textContent, /claude login on this device is signed out: run `claude` in a terminal on this device, then `\/login`/);
+  await until("the account's models", () => modelQueries(sent).includes(LOCAL_ACC));
   assert.deepEqual(errors, []);
 });
 
@@ -212,20 +217,17 @@ async function startChat(sent: Sent[]): Promise<Record<string, unknown>> {
   return sent.find((s) => s.path === "/api/chats/new")?.body as Record<string, unknown>;
 }
 
-test("an account out of the auto-rotation pool never stands in for a signed-out local login", async (t) => {
+test("an account out of the auto-rotation pool never wins automatic rotation while a pool account exists", async (t) => {
   const sent: Sent[] = [];
   // First in the list, an env block behind a gateway; the one pool account is resting.
   reset(sent, list([gateway(GATEWAY, "gateway"), account(WORK, "work", [RESTING])], "signed_out"));
   const { root, errors } = await mount(<ChatHome />);
   t.after(() => root.unmount());
-  await until("the warning", () => !!notice());
-  assert.match(accountChip()!.textContent, /^local login \(not signed in\)$/, "not the gateway, not the resting account");
-  assert.match(notice()!.textContent, /claude login on this device is signed out: run `claude` in a terminal on this device, then `\/login`/);
-  assert.match(notice()!.textContent, /and no account in auto-rotation is free to take its place/);
-  await until("the models", () => modelQueries(sent).length > 0);
-  assert.ok(modelQueries(sent).every((id) => id === null), "the local login's models");
+  await until("the account chip", () => /work/.test(accountChip()?.textContent ?? ""));
+  assert.match(accountChip()!.textContent, /^auto · work$/, "stays inside the rotation pool, never spilling onto the gateway");
+  await until("the models", () => modelQueries(sent).includes(WORK));
   const body = await startChat(sent);
-  assert.equal("accountId" in body, false, "untouched: the server's rule, which keeps the gateway out too");
+  assert.equal("accountId" in body, false, "untouched: the server's rule decides");
   assert.deepEqual(errors, []);
 });
 
@@ -386,26 +388,28 @@ test("a pair no model-less start reaches is sent with its login named", async (t
   assert.deepEqual(errors, []);
 });
 
-test("the local login picked by hand while it is signed out is sent as the chat's own, and said", async (t) => {
+test("a signed-out local account picked by hand sends its UUID and shows the sign-in hint", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, list([account(WORK, "work"), account(SPARE, "spare")], "signed_out"));
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login", [AUTH_REST]), kind: "local", usageEnabled: true };
+  reset(sent, list([localAcc, account(WORK, "work"), account(SPARE, "spare")], "signed_out"));
   const { root, errors } = await mount(<ChatHome />);
   t.after(() => root.unmount());
   await until("the stand-in", () => /work/.test(accountChip()?.textContent ?? ""));
   assert.equal(notice(), undefined);
 
-  componentProps(accountChip(), "AccountPicker").onSelect!(null);
+  componentProps(accountChip(), "AccountPicker").onSelect!(LOCAL_ACC);
   await until("the warning", () => !!notice());
-  assert.match(accountChip()!.textContent, /^local login \(not signed in\)$/);
+  assert.match(accountChip()!.textContent, /^Local login \(signed out\)$/);
   assert.match(notice()!.textContent, /signed out: run `claude` in a terminal on this device, then `\/login`/);
   const body = await startChat(sent);
-  assert.equal(body.accountId, null, "the local login, as picked — not the stand-in");
+  assert.equal(body.accountId, LOCAL_ACC, "the stored local account UUID, as picked");
   assert.deepEqual(errors, []);
 });
 
-const defaultSelect = (provider: "claude" | "codex" = "claude") =>
+const defaultSelect = (provider: "claude" | "codex" | "agy" = "claude") =>
   first((n) => n.id === `default-select-${provider}`);
-const defaultSelectProps = (provider: "claude" | "codex" = "claude") =>
+const defaultSelectProps = (provider: "claude" | "codex" | "agy" = "claude") =>
   componentProps(defaultSelect(provider), "SelectFieldView") as {
     value: string;
     options: Array<{ value: string; label: string }>;
@@ -416,30 +420,39 @@ const noticeFor = (provider?: "claude" | "codex") =>
     ? first((n) => n.getAttribute("data-local-signed-out") === provider)
     : notice();
 
-test("settings: automatic, always the local login, or an account — and automatic names its stand-in while the local login is signed out", async (t) => {
+test("settings: streamlined default select has only automatic rotation + stored accounts (including local) and never hardcoded local fallback", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, list([gateway(GATEWAY, "gateway"), account(WORK, "work")], "signed_out"));
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login"), kind: "local", usageEnabled: true };
+  reset(sent, list([localAcc, gateway(GATEWAY, "gateway"), account(WORK, "work")], "signed_in"));
   const { root, errors } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
   await until("the default select", () => !!defaultSelect("claude"));
   const select = defaultSelectProps("claude");
   assert.deepEqual(
     select.options.map((o) => o.value),
-    ["__automatic__", "__local__", GATEWAY, WORK],
-    "automatic, the local login, then the Claude accounts",
+    ["__automatic__", LOCAL_ACC, GATEWAY, WORK],
+    "only automatic rotation + stored Claude accounts (including local), no __local__ sentinel",
   );
-  assert.equal(select.value, "__automatic__", "nobody chose: automatic");
-  assert.match(
-    noticeFor("claude")!.textContent,
-    /your own claude login on this device is signed out, so new sessions that name no account start on work until you sign in again/,
-    "the stand-in is the pool account, never the gateway listed first",
+  assert.equal(select.options[0]?.label, "automatic rotation");
+  assert.equal(select.value, "__automatic__", "no default set: automatic rotation");
+  assert.equal(
+    select.options.some((o) => /fallback/i.test(o.label) || o.value === "__local__"),
+    false,
+    "legacy local-priority fallback and hardcoded __local__ option are removed",
   );
 
-  select.onValueChange("__local__");
-  await until("the choice", () => sent.some((s) => s.path === "/api/accounts/default"));
-  assert.deepEqual(sent.filter((s) => s.path === "/api/accounts/default").at(-1)?.body, { accountId: null, provider: "claude" });
+  // Providers with 0 accounts show guidance + add account button instead of a dead select
+  const codexNoAccounts = first((n) => n.getAttribute("data-no-accounts") === "codex");
+  assert.ok(codexNoAccounts, "Codex default row shows 0-account guidance");
+  assert.match(codexNoAccounts.textContent, /No accounts yet — add an account \(including local login\) to start sessions/);
+  assert.equal(defaultSelect("codex"), undefined);
+
+  select.onValueChange(LOCAL_ACC);
+  await until("picking local account sends its UUID", () => sent.some((s) => s.path === "/api/accounts/default"));
+  assert.deepEqual(sent.filter((s) => s.path === "/api/accounts/default").at(-1)?.body, { accountId: LOCAL_ACC, provider: "claude" });
   defaultSelectProps("claude").onValueChange("__automatic__");
-  await until("back to automatic", () => sent.filter((s) => s.path === "/api/accounts/default").length === 2);
+  await until("picking automatic sends automatic: true", () => sent.filter((s) => s.path === "/api/accounts/default").length === 2);
   assert.deepEqual(sent.filter((s) => s.path === "/api/accounts/default").at(-1)?.body, { accountId: null, provider: "claude", automatic: true });
   assert.deepEqual(errors, []);
 });
@@ -562,55 +575,64 @@ test("AccountRows orders accounts by this browser's saved localStorage order", a
   assert.deepEqual(errors, []);
 });
 
-test("settings: a local login somebody chose stays chosen while it is signed out, and says so", async (t) => {
+test("settings: local account row renders in unified list with local kind, rotation switch, no re-auth button, signed-out hint, and safe delete confirmation", async (t) => {
   const sent: Sent[] = [];
-  const chosen = list([account(WORK, "work")], "signed_out");
-  chosen.local.claude = { ...chosen.local.claude, isDefault: true };
-  reset(sent, chosen);
-  const { root } = await mount(<AccountsSection />);
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login", [AUTH_REST]), kind: "local", usageEnabled: true, rotation: true };
+  reset(sent, list([localAcc, account(WORK, "work")], "signed_out", LOCAL_ACC));
+  const { root, errors } = await mount(<AccountsSection />);
   t.after(() => root.unmount());
-  await until("the default select", () => !!defaultSelect("claude"));
-  assert.equal(defaultSelectProps("claude").value, "__local__");
+  const localRow = () => first((n) => n.getAttribute("data-account-row") === LOCAL_ACC);
+  await until("the local account row", () => !!localRow());
+
+  // Default select points at the stored local account UUID
+  assert.equal(defaultSelectProps("claude").value, LOCAL_ACC);
+
+  // Leading type column names Claude Code · local
+  const typeEl = localRow()!.querySelector("[data-account-type]");
+  assert.equal(typeEl?.getAttribute("data-account-type"), "claude:local");
+  assert.match(typeEl?.textContent ?? "", /Claude Code.*local/);
+
+  // Signed-out local account shows the CLI re-login hint inline (never the /usage wizard button)
   assert.match(noticeFor("claude")!.textContent, /run `claude` in a terminal on this device, then `\/login`/);
-  assert.doesNotMatch(noticeFor("claude")!.textContent, /start on/, "a choice, not a lapse: nothing stands in for it");
-});
-
-test("settings: a codex stand-in says how codex's own login comes back", async (t) => {
-  const sent: Sent[] = [];
-  const codex = list([{ ...account(SPARE, "codex key"), provider: "codex", kind: "env", rotation: true }], "unknown");
-  codex.local.codex = { state: "signed_out", rest: [{ ...AUTH_REST, source: "codex:turn" }], isDefault: false };
-  reset(sent, codex);
-  const { root } = await mount(<AccountsSection />);
-  t.after(() => root.unmount());
-  await until("the codex note", () => /codex key/.test(noticeFor("codex")?.textContent ?? ""));
-  assert.match(
-    noticeFor("codex")!.textContent,
-    /codex login on this device was refused, so new sessions that name no account start on codex key; after `codex login`, run one chat or session on the local login to switch back/,
-  );
-});
-
-test("an older server: no automatic choice in settings, the old rule in the chat, and no account picker its chats would ignore", async (t) => {
-  const sent: Sent[] = [];
-  const old = { accounts: [account(WORK, "work"), account(SPARE, "spare")], defaultAccountId: null, defaultCodexAccountId: null,
-    local: { claude: { state: "signed_out", rest: [AUTH_REST] }, codex: { state: "unknown", rest: [] } } };
-  reset(sent, old);
-  const settings = await mount(<AccountsSection />);
-  await until("the default select", () => !!defaultSelect("claude"));
-  assert.equal(defaultSelectProps("claude").value, "__local__", "the local login: what an older server starts on");
   assert.equal(
-    defaultSelectProps("claude").options.some((o) => o.value === "__automatic__"),
+    [...localRow()!.querySelectorAll("button")].some((b) => /re-auth|edit|enable usage|log in to usage/i.test(b.textContent ?? "")),
     false,
-    "older server offers no automatic option",
+    "local account row omits re-auth/edit/usage-wizard buttons",
   );
-  settings.root.unmount();
 
-  const chat = await mount(<ChatHome />);
-  t.after(() => chat.root.unmount());
-  await until("the warning", () => !!notice());
-  assert.equal(accountChip(), undefined);
-  assert.match(notice()!.textContent, /signed out: run `claude` in a terminal on this device/);
-  await until("the models", () => modelQueries(sent).length > 0);
-  assert.ok(modelQueries(sent).every((id) => id === null), "the local login's models: where an older server starts the chat");
+  // Local account participates in auto-rotation toggle
+  const rotSwitch = localRow()!.querySelector('[role="switch"]');
+  assert.equal(rotSwitch?.getAttribute("aria-checked"), "true");
+  propsOf(rotSwitch as never).onClick!();
+  await until("rotation patch on local account", () => sent.some((s) => s.method === "PATCH" && s.path === `/api/accounts/${LOCAL_ACC}`));
+  assert.deepEqual(sent.find((s) => s.method === "PATCH" && s.path === `/api/accounts/${LOCAL_ACC}`)?.body, { rotation: false });
+
+  // Delete confirmation explicitly reassures that local CLI credentials on this device are untouched
+  const menuTrigger = localRow()!.querySelector(`[data-testid="actions-account-${LOCAL_ACC}"]`);
+  const menuItems = (componentProps(menuTrigger as never, "RowMenu").items as Array<{ id: string; onSelect: () => void }>);
+  menuItems.find((i) => i.id === `remove-${LOCAL_ACC}`)!.onSelect();
+  await until("local delete confirm prompt", () => /will not be touched/.test(localRow()!.textContent));
+  assert.match(
+    localRow()!.textContent,
+    /Remove this local login from Droppen\? Your local CLI credentials on this device will not be touched\./,
+  );
+  assert.deepEqual(errors, []);
+});
+
+test("settings: local account row preserves items-center vertical alignment alongside OAuth and native_login rows", async (t) => {
+  const sent: Sent[] = [];
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  const localAcc = { ...account(LOCAL_ACC, "Local login"), kind: "local", usageEnabled: true, rotation: true };
+  reset(sent, list([localAcc, account(WORK, "work")], "signed_in"));
+  const { root, errors } = await mount(<AccountsSection />);
+  t.after(() => root.unmount());
+  await until("local row", () => !!first((n) => n.getAttribute("data-account-row") === LOCAL_ACC));
+  const row = first((n) => n.getAttribute("data-account-row") === LOCAL_ACC)!;
+  const gridClass = row.querySelector("[data-account-type]")?.parentElement?.getAttribute("class") ?? "";
+  assert.match(gridClass, /\bitems-center\b/, "local row grid vertically centers columns");
+  assert.doesNotMatch(gridClass, /\bitems-start\b/);
+  assert.deepEqual(errors, []);
 });
 
 /** The props of the nearest component above `node` that takes `prop`. */
@@ -776,5 +798,73 @@ test("settings: account rows vertically center every grid column without top-rai
     assert.doesNotMatch(typeEl?.getAttribute("class") ?? "", /self-start/, `${id}: type column follows grid centering`);
     assert.ok(row.querySelector("[data-account-main]"), `${id}: main info column marked for layout checks`);
   }
+  assert.deepEqual(errors, []);
+});
+
+test("AddAccountModal shows a friendly error when POST /api/accounts returns 409 duplicate_account for local login", async (t) => {
+  const sent: Sent[] = [];
+  openLocalMachine({
+    fetch: async (request: Request) => {
+      const url = new URL(request.url);
+      const body = request.method === "GET" ? null : await request.json().catch(() => null);
+      sent.push({ method: request.method, path: url.pathname, query: url.search, body });
+      if (url.pathname === "/api/accounts" && request.method === "GET") {
+        return Response.json(list([], "signed_in"));
+      }
+      if (url.pathname === "/api/accounts" && request.method === "POST") {
+        return Response.json({ error: "duplicate_account", existingLabel: "My Local Claude" }, { status: 409 });
+      }
+      return Response.json({ error: "not here" }, { status: 404 });
+    },
+    socketUrl: async (path) => path,
+    openSocket: noopSocket,
+  });
+  const { root, errors } = await mount(<AddAccountModal open onOpenChange={() => {}} initialStep="claude-local" />);
+  t.after(() => root.unmount());
+  await until("local step 2", () => !!document.querySelector('[data-add-modal-step="claude-local"]'));
+  const stepEl = document.querySelector('[data-add-modal-step="claude-local"]')!;
+  const submitBtn = stepEl.querySelector<HTMLButtonElement>('button[data-variant="primary"]');
+  assert.ok(submitBtn, "submit button visible");
+  propsOf(submitBtn as never).onClick!();
+  await until("duplicate error shown", () => /Local login is already added as My Local Claude/.test(stepEl.textContent ?? ""));
+  assert.deepEqual(errors, []);
+});
+
+test("ClaudeQuotaOverview renders a stored local account once without duplicating a legacy local card", async (t) => {
+  reset([], list([], "signed_in"));
+  const now = new Date().toISOString();
+  const { root, errors } = await mount(
+    <ClaudeQuotaOverview
+      local={{ plan: "Max 20x", updatedAt: now, windows: [{ label: "5h", windowMinutes: 300, usedPercent: 20, remainingPercent: 80, resetsAt: null }] }}
+      accounts={[
+        {
+          id: "local-id",
+          label: "Local login",
+          kind: "local",
+          provider: "claude",
+          plan: "Max 20x",
+          usageEnabled: true,
+          updatedAt: now,
+          windows: [{ label: "5h", windowMinutes: 300, usedPercent: 20, remainingPercent: 80, resetsAt: null }],
+        },
+        {
+          id: WORK,
+          label: "work",
+          kind: "oauth_token",
+          provider: "claude",
+          usageEnabled: true,
+          updatedAt: now,
+          windows: [{ label: "5h", windowMinutes: 300, usedPercent: 40, remainingPercent: 60, resetsAt: null }],
+        },
+      ]}
+      accountId="local-id"
+    />,
+  );
+  t.after(() => root.unmount());
+  await until("quota cards", () => all().filter((n) => n.hasAttribute("data-quota-card")).length === 2);
+  const cards = all().filter((n) => n.hasAttribute("data-quota-card"));
+  assert.equal(cards.length, 2, "exactly 2 cards (local + work), no duplicate legacy local card");
+  assert.match(cards[0]!.textContent, /Local login · Max 20x/);
+  assert.match(cards[0]!.textContent, /local/);
   assert.deepEqual(errors, []);
 });

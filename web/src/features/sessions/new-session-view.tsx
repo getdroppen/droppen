@@ -37,12 +37,13 @@ import { LiveDot } from "@/components/live-dot";
 import { AccountPicker, localLoginHint } from "@/features/accounts/account-picker";
 import {
   accountsForProvider,
-  localLoginOf,
-  localLoginSignedOut,
+  isLocalAccountSignedOut,
   useAccounts,
+  useQuota,
   useStartRecheck,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
+import { PROVIDER_NAME } from "@/lib/provider-name";
 import { canStartOn, DevicePicker, deviceNote } from "@/features/machines/device-picker";
 import { errorText } from "@/api/errors";
 import { cn } from "@/lib/cn";
@@ -151,11 +152,8 @@ export function NewSessionView({
   const [pickedSource, setSourceState] = useState<SessionSource>(draft.source);
   const [pickedAcpAgent, setAcpAgent] = useState<string | null>(draft.source === "acp" ? (draft.acpAgent ?? null) : null);
   const [cwdPick, setCwdPick] = useState<string | null>(draft.cwd);
-  // null while untouched, so the stored default stays in force until picked.
-  const [accountChoice, setAccountChoice] = useState<string | null>(draft.account);
-  // Whether the account was picked in this view, rather than carried in by the
-  // draft from an earlier start.
-  const [accountPickedHere, setAccountPickedHere] = useState(false);
+  // null while untouched (automatic rotation); an account UUID when explicitly picked.
+  const [accountChoice, setAccountChoice] = useState<string | null>(draft.account || null);
   const attachments = useComposerAttachments(() => restoredAttachments(draft.attachments));
   // The composer as of the latest render, for a start accepted after it.
   const composerNow = useRef({ text, attachments: attachments.attachments });
@@ -195,6 +193,7 @@ export function NewSessionView({
   const tabStop = onScreen.includes(cwd) ? cwd : (onScreen[0] ?? null);
 
   const { data: accountList } = useAccounts();
+  const { data: quota } = useQuota();
   // Every configured ACP agent is an agent of its own here, by its name and
   // mark. A draft may name one since removed, or none (`?agent=acp`): once
   // the list is in, a removed one falls back to Claude Code, and none is the
@@ -236,31 +235,25 @@ export function NewSessionView({
   const failing = acp ? acpAgents.find((agent) => agent.id === acpAgent && checkFailed(agent.lastCheck)) : undefined;
   const manage = useMachineNavigate();
   const accounts = acp ? [] : accountsForProvider(accountList?.accounts ?? [], source);
-  // Untouched, the picker shows where the server will start a session that
-  // names no account — the default (moved off a rest), the local login, or,
-  // while that is signed out and nobody chose it, an account in the
-  // auto-rotation pool — for the model this start will send; with nothing
-  // stored, that model is the one the server paired with the login
-  // (`useComposerStart`). The start names no account, so the server's rule
-  // decides, and it lands where it is shown.
+  const noAccounts = !acp && accountList !== undefined && accounts.length === 0;
+  // Untouched, the picker shows automatic rotation (with the server's resolved
+  // next account from `GET /api/accounts/start`) and sends no `accountId` so
+  // the server's start rule decides. Picking any stored account (including a
+  // `local` account) sends its UUID explicitly.
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
   // A start left to the server is sent on an answer asked again at the press.
   const startCheck = useStartRecheck(startQuery);
-  // The draft keeps the account across starts, so a local login picked weeks
-  // ago, while it still worked, would otherwise go on deciding every session
-  // after it stopped. Picked here and now, it is honoured — and labelled.
-  const localSignedOutNow = !acp && localLoginSignedOut(localLoginOf(accountList, source));
-  const staleLocalPick = accountChoice === "" && !accountPickedHere && localSignedOutNow;
-  // `null` is untouched; "" the local login, picked; an id an account, picked.
-  const picked = staleLocalPick ? null : accountChoice;
-  const accountValue = picked ?? startAccount?.accountId ?? "";
-  // Starting on the local login while it is signed out: allowed — the user may
-  // be signing in right now — but said, with how to fix it.
-  const localSignedOut = !accountValue && localSignedOutNow;
+  const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
+  const resolvedAccount =
+    !acp && startAccount?.accountId ? (accounts.find((a) => a.id === startAccount.accountId) ?? null) : null;
+  const effectiveAccountId = picked ?? startAccount?.accountId ?? null;
+  const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
+  const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
+  const localSignedOut = !acp && isLocalAccountSignedOut(effectiveAccount, effectiveQuota);
   // The models on offer follow the account picked here: this is the one
   // surface where the credentials are chosen before the session exists.
-  const choice = useComposerChoice(source, undefined, null, accountValue || null, picked === null ? (startAccount?.model ?? null) : null, acpAgent);
+  const choice = useComposerChoice(source, undefined, null, effectiveAccountId, picked === null ? (startAccount?.model ?? null) : null, acpAgent);
 
   // The draft, kept as it changes — except while a start is in flight, when
   // the composer is empty only because the message is on its way: a reload
@@ -280,7 +273,6 @@ export function NewSessionView({
     setAcpAgent(next === "acp" ? nextAcpAgent : null);
     // A pick made for the other CLI names an account this one cannot use.
     setAccountChoice(null);
-    setAccountPickedHere(false);
     // And a start pressed for one CLI is not sent to another once its answer lands.
     dropPressed();
   };
@@ -309,9 +301,9 @@ export function NewSessionView({
     // Only a pick is sent; untouched, the server's start rule decides — unless
     // the pair shown is one no model-less start reaches, which has to be named.
     ...(acp ? {} : picked !== null
-      ? { accountId: picked || null }
-      : startAccount?.placed === false
-        ? { accountId: startAccount.accountId ?? null, accountFrom: "start" as const }
+      ? { accountId: picked }
+      : startAccount?.placed === false && startAccount.accountId
+        ? { accountId: startAccount.accountId, accountFrom: "start" as const }
         : {}),
   });
 
@@ -505,7 +497,17 @@ export function NewSessionView({
         <div className={cn(COLUMN, "pb-3 max-md:pb-2")}>
           {offline && <Notice signal="offline">{offline}</Notice>}
           {start.isError && !starting && (
-            <Notice signal="failed">{t("could not start the session:")} {errorText(start.error)}</Notice>
+            <Notice signal="failed">
+              {t("could not start the session:")} {errorText(start.error)}
+              {!acp && (noAccounts || /no .*account|add an account/i.test(errorText(start.error))) && (
+                <>
+                  {" · "}
+                  <MachineLink to="/settings" search={agentsSearch(source)} className="underline hover:text-fg">
+                    {t("add account in Settings")}
+                  </MachineLink>
+                </>
+              )}
+            </Notice>
           )}
           <AttachmentNotices noRoom={noRoom} attachments={attachments} />
           {sendQueued && picked === null && !attachments.anyUploading && (
@@ -513,19 +515,24 @@ export function NewSessionView({
               {t("choosing account…")}
             </div>
           )}
+          {noAccounts && !starting && (
+            <Notice signal="warn" data-no-accounts={source}>
+              {t("No {{provider}} accounts added yet — add an account (including local login) to start sessions.", {
+                provider: PROVIDER_NAME[source],
+              })}
+              {" · "}
+              <MachineLink to="/settings" search={agentsSearch(source)} className="underline hover:text-fg">
+                {t("Settings")}
+              </MachineLink>
+            </Notice>
+          )}
           {localSignedOut && !starting && (
             <Notice signal="warn" local>
               {localLoginHint(source, t)}
-              {" — "}
-              {accounts.length > 0 ? (
-                t("or pick an account below")
-              ) : (
+              {accounts.length > 1 && (
                 <>
-                  {t("or add an account")}
-                  {" · "}
-                  <MachineLink to="/settings" search={agentsSearch(source)} className="underline hover:text-fg">
-                    {t("Settings")}
-                  </MachineLink>
+                  {" — "}
+                  {t("or pick an account below")}
                 </>
               )}
             </Notice>
@@ -573,14 +580,10 @@ export function NewSessionView({
                   <AccountPicker
                     ghost
                     accounts={accounts}
-                    // "" is the local login, which the picker names `null`;
-                    // untouched, it shows where the server will start.
-                    value={accountValue || null}
-                    onSelect={(id) => {
-                      setAccountChoice(id ?? "");
-                      setAccountPickedHere(true);
-                    }}
-                    allowLocal
+                    value={picked}
+                    autoAccount={resolvedAccount}
+                    onSelect={(id) => setAccountChoice(id)}
+                    allowAuto
                     provider={source}
                     disabled={busy}
                   />

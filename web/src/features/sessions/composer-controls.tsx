@@ -1082,7 +1082,7 @@ export function ComposerQuota({
   accountId,
 }: {
   source: Source;
-  /** Account this session runs under; null/undefined means the local login. */
+  /** Account this session runs under; null/undefined falls back to the provider's local row if any. */
   accountId?: string | null;
 }) {
   const { t } = useTranslation();
@@ -1090,27 +1090,19 @@ export function ComposerQuota({
   // This server reads no quota for an ACP agent: its provider is the agent's to configure.
   if (source === "acp") return null;
 
-  const codex = source === "codex" ? data?.codex : null;
-  const provider = source === "agy" ? "agy" : "claude";
-  const accounts: AccountQuota[] = source === "codex" ? [] : (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === provider);
-  const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : null;
-  const local = source === "codex" ? null : PROVIDER_SPEC[provider].localQuota(data);
-  const gaugeWindows = activeWindows(codex ? codex.windows : active ? active.windows : local?.windows);
+  const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === source);
+  const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : (accounts.find((a) => a.kind === "local") ?? null);
+  const hasLocalInAccounts = accounts.some((a) => a.kind === "local");
+  const legacyCodex = source === "codex" && !hasLocalInAccounts ? data?.codex : null;
+  const legacyLocal = source === "codex" || hasLocalInAccounts ? null : PROVIDER_SPEC[source].localQuota(data);
+  const gaugeWindows = activeWindows(active ? active.windows : legacyCodex ? legacyCodex.windows : legacyLocal?.windows);
+  const isBlocked = active?.blocked === true || legacyCodex?.blocked === true;
 
-  if (source === "codex" ? !codex || gaugeWindows.length === 0 : gaugeWindows.length === 0 && accounts.length === 0) {
-    return null;
-  }
+  if (source === "codex" ? gaugeWindows.length === 0 && !isBlocked : gaugeWindows.length === 0 && accounts.length === 0) return null;
 
-  const codexAge = codex ? quotaAge(codex.updatedAt) : null;
-  const gaugeDoubt = codex
-    ? quotaDoubtLabel(codexAge === "stale" || codexAge === "unknown" ? codexAge : null, t)
-    : quotaDoubtLabel(
-        quotaDoubt(
-          active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready",
-          active ? active.updatedAt : (local?.updatedAt ?? null),
-        ),
-        t,
-      );
+  const gaugeDoubt = legacyCodex
+    ? quotaDoubtLabel((() => { const a = quotaAge(legacyCodex.updatedAt); return a === "stale" || a === "unknown" ? a : null; })(), t)
+    : quotaDoubtLabel(quotaDoubt(active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready", active ? active.updatedAt : (legacyLocal?.updatedAt ?? null)), t);
 
   return (
     <Popover>
@@ -1122,7 +1114,7 @@ export function ComposerQuota({
         {gaugeWindows.length > 0 ? (
           <>
             <QuotaGauges windows={gaugeWindows} />
-            {codex?.blocked === true && (
+            {isBlocked && (
               <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>
                 !
               </span>
@@ -1137,27 +1129,27 @@ export function ComposerQuota({
           <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
         )}
       </PopoverTrigger>
-      {codex ? (
+      {legacyCodex ? (
         <PopoverContent className="w-64 max-w-[calc(100vw-2rem)]">
           <QuotaBlock
             provider="codex"
-            title={codex.plan ?? "codex"}
-            windows={codex.windows}
+            title={legacyCodex.plan ?? "codex"}
+            windows={legacyCodex.windows}
             current
-            updatedAt={codex.updatedAt}
-            source={codex.source}
-            blocked={codex.blocked}
+            updatedAt={legacyCodex.updatedAt}
+            source={legacyCodex.source}
+            blocked={legacyCodex.blocked}
             notice={<BoundAccountRest accountId={accountId} />}
           />
         </PopoverContent>
       ) : (
         <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
           <ClaudeQuotaOverview
-            provider={provider}
-            local={local}
+            provider={source}
+            local={legacyLocal}
             accounts={accounts}
-            accountId={accountId}
-            activeNotice={accountId ? <BoundAccountRest accountId={accountId} /> : undefined}
+            accountId={active?.id ?? accountId}
+            activeNotice={active?.id || accountId ? <BoundAccountRest accountId={active?.id ?? accountId} /> : undefined}
           />
         </PopoverContent>
       )}

@@ -1512,19 +1512,31 @@ export function createMockServer(
   router.on("post", "/api/accounts", ({ body, reply }) => {
     const nowIso = new Date().toISOString();
     const provider = body.provider ?? "claude";
+    if (body.kind === "local") {
+      const existingLocal = state.accounts.accounts.find(
+        (a) => (a.provider ?? "claude") === provider && a.kind === "local",
+      );
+      if (existingLocal) {
+        return reply(409, {
+          error: "duplicate_account",
+          existingLabel: existingLocal.label,
+        });
+      }
+    }
     const id = `acct-${provider}-preview-${seq++}`;
     const envKeys = body.kind === "env" && body.env ? parseEnvKeys(body.env) : undefined;
     if (body.kind === "env" && body.env) {
       state.accountEnvBlocks.set(id, body.env);
     }
+    const defaultRotation = provider !== "codex" && body.kind !== "env";
     const created: components["schemas"]["Account"] = {
       id,
-      label: body.label.trim() || "Preview Account",
+      label: body.label.trim() || (body.kind === "local" ? "Local login" : "Preview Account"),
       provider,
       kind: body.kind,
       ...(envKeys ? { envKeys } : {}),
-      rotation: body.rotation ?? false,
-      usageEnabled: false,
+      rotation: body.rotation ?? defaultRotation,
+      usageEnabled: body.kind === "local",
       rest: [],
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1543,16 +1555,19 @@ export function createMockServer(
 
   router.on("put", "/api/accounts/default", ({ body }) => {
     const provider = body.provider ?? "claude";
+    const localRow = state.accounts.accounts.find((a) => (a.provider ?? "claude") === provider && a.kind === "local");
+    const nextDefault = body.automatic === true ? null : (body.accountId ?? localRow?.id ?? null);
     const local = state.accounts.local;
+    const localIsDefault = Boolean(localRow && nextDefault === localRow.id);
     if (provider === "codex") {
       state.accounts = {
         ...state.accounts,
-        defaultCodexAccountId: body.accountId ?? null,
+        defaultCodexAccountId: nextDefault,
         ...(local
           ? {
               local: {
                 ...local,
-                codex: { ...local.codex, isDefault: body.accountId === null && body.automatic !== true },
+                codex: { ...local.codex, isDefault: localIsDefault },
               },
             }
           : {}),
@@ -1560,12 +1575,12 @@ export function createMockServer(
     } else if (provider === "agy") {
       state.accounts = {
         ...state.accounts,
-        defaultAgyAccountId: body.accountId ?? null,
+        defaultAgyAccountId: nextDefault,
         ...(local
           ? {
               local: {
                 ...local,
-                agy: { ...(local.agy ?? { state: "unknown", rest: [] }), isDefault: body.accountId === null && body.automatic !== true },
+                agy: { ...(local.agy ?? { state: "unknown", rest: [] }), isDefault: localIsDefault },
               },
             }
           : {}),
@@ -1573,12 +1588,12 @@ export function createMockServer(
     } else {
       state.accounts = {
         ...state.accounts,
-        defaultAccountId: body.accountId ?? null,
+        defaultAccountId: nextDefault,
         ...(local
           ? {
               local: {
                 ...local,
-                claude: { ...local.claude, isDefault: body.accountId === null && body.automatic !== true },
+                claude: { ...local.claude, isDefault: localIsDefault },
               },
             }
           : {}),

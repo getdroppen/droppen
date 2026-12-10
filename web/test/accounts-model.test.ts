@@ -98,14 +98,20 @@ test("accounts from a server that predates providers are Claude accounts", () =>
 
 test("a row names the kind, and an env row names the variables it sets", () => {
   assert.equal(accountKindLabel("oauth_token"), "OAuth");
+  assert.equal(accountKindLabel("native_login"), "login");
+  assert.equal(accountKindLabel("local"), "local");
   assert.equal(accountKindLabel("env"), "env");
   assert.deepEqual(accountEnvKeys(claudeEnv), ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]);
   // An OAuth account has no block, and must not render an empty list.
   assert.deepEqual(accountEnvKeys(claudeOauth), []);
 });
 
-test("only an OAuth login has a /usage to enable", () => {
+test("accountUsageState treats local accounts as direct device logins (never login_needed)", () => {
   assert.equal(accountUsageState("oauth_token", true, undefined), "ready");
+  assert.equal(accountUsageState("oauth_token", false, undefined), "login_needed");
+  assert.equal(accountUsageState("local", false, undefined), "ready");
+  assert.equal(accountUsageState("local", true, "not_logged_in"), "login_expired");
+  assert.equal(accountUsageState("local", true, "probe_failed"), "unavailable");
   assert.equal(accountUsageState("env", false, undefined), "not_applicable");
 });
 
@@ -263,61 +269,83 @@ test("a warning survives a block that also has a real problem", () => {
 function startOf(...args: Parameters<typeof startAccountFor>) {
   const { accountId, reason, model, placed } = startAccountFor(...args);
   assert.equal(model, null, "the list alone never chooses a model");
-  assert.equal(placed, true);
-  return { accountId, reason };
+  return { accountId, reason, placed };
 }
 
-test("a signed-out local login is stood in for only by a free account in the auto-rotation pool", () => {
+test("startAccountFor picks uniformly across stored accounts (including local) with no special local-first fallback", () => {
   const AUTH = { scope: "all", class: "auth", untilAt: null, reason: "", observedAt: "2026-10-19T05:11:15Z" };
   const later = "2099-01-01T00:00:00Z";
+  const localAcc = account({ id: "local-1", kind: "local", rotation: true });
   const gateway = account({ id: "gateway", kind: "env", rotation: false });
   const resting = account({ id: "resting", rotation: true, rest: [{ ...AUTH, class: "session", untilAt: later }] as never });
   const opusOut = account({ id: "opus-out", rotation: true, rest: [{ ...AUTH, scope: "opus", class: "weekly", untilAt: later }] as never });
   const over = account({ id: "over", rotation: true, rest: [{ ...AUTH, class: "session", untilAt: "2000-01-01T00:00:00Z" }] as never });
   const spare = account({ id: "spare", rotation: true });
-  const signedOut = (accounts: Account[], over: Partial<AccountList> = {}): AccountList => ({
+  const makeList = (accounts: Account[], overList: Partial<AccountList> = {}): AccountList => ({
     defaultAccountId: null,
     defaultCodexAccountId: null,
+    defaultAgyAccountId: null,
     accounts,
-    local: { claude: { state: "signed_out", rest: [], isDefault: false }, codex: { state: "unknown", rest: [], isDefault: false } },
-    ...over,
-  } as AccountList);
+    ...overList,
+  });
 
-  assert.deepEqual(startOf(signedOut([gateway, resting, opusOut, spare]), "claude", "claude-sonnet-4-5"), {
+  // 0 accounts for provider -> no_account
+  assert.deepEqual(startOf(makeList([]), "claude"), { accountId: null, reason: "no_account", placed: false });
+
+  // Automatic rotation skips out-of-pool gateway and resting accounts, honors model-scoped rests
+  assert.deepEqual(startOf(makeList([gateway, resting, opusOut, spare]), "claude", "claude-sonnet-4-5"), {
     accountId: "opus-out",
-    reason: "fallback",
-  }, "past the gateway (out of the pool) and the account resting on everything; an opus rest is no bar to sonnet");
-  assert.equal(startOf(signedOut([gateway, resting, opusOut, spare]), "claude", "opus").accountId, "spare");
-  assert.equal(
-    startOf(signedOut([gateway, resting, opusOut, spare]), "claude", null).accountId,
-    "spare",
-    "a start naming no model is kept off every family's rest",
-  );
-  assert.equal(startOf(signedOut([over]), "claude").accountId, "over", "a rest that has ended is no rest");
-  assert.deepEqual(
-    startOf(signedOut([gateway, resting]), "claude"),
-    { accountId: null, reason: "local_signed_out" },
-    "nothing free in the pool: the local login, never the gateway",
-  );
+    reason: "auto",
+    placed: true,
+  });
+  assert.equal(startOf(makeList([gateway, resting, opusOut, spare]), "claude", "opus").accountId, "spare");
+  assert.equal(startOf(makeList([gateway, resting, opusOut, spare]), "claude", null).accountId, "spare");
+  assert.equal(startOf(makeList([over]), "claude").accountId, "over", "an expired rest is no rest");
 
-  const chosen = signedOut([spare]);
-  chosen.local!.claude.isDefault = true;
-  assert.deepEqual(startOf(chosen, "claude"), { accountId: null, reason: "local_chosen" }, "a chosen local login stands");
-  assert.deepEqual(
-    startOf(signedOut([gateway, spare], { defaultAccountId: "gateway" }), "claude"),
-    { accountId: "gateway", reason: "default" },
-    "a configured default is the user's, in the pool or not",
-  );
-  const known = signedOut([spare]);
-  known.local!.claude.state = "unknown";
-  assert.deepEqual(startOf(known, "claude"), { accountId: null, reason: "local" });
+  // Local account participates in automatic rotation just like any other pool account
+  assert.deepEqual(startOf(makeList([gateway, localAcc, spare]), "claude"), {
+    accountId: "local-1",
+    reason: "auto",
+    placed: true,
+  });
 
+  // All pool accounts resting: stay inside the pool rather than spilling onto out-of-pool gateway
+  assert.deepEqual(startOf(makeList([gateway, resting]), "claude"), {
+    accountId: "resting",
+    reason: "auto",
+    placed: true,
+  });
+
+  // Configured default is honored directly (even out-of-pool), or rotated off a rest if in pool
+  assert.deepEqual(startOf(makeList([gateway, spare], { defaultAccountId: "gateway" }), "claude"), {
+    accountId: "gateway",
+    reason: "default",
+    placed: true,
+  });
+  assert.deepEqual(startOf(makeList([localAcc, spare], { defaultAccountId: "local-1" }), "claude"), {
+    accountId: "local-1",
+    reason: "default",
+    placed: true,
+  });
+  assert.deepEqual(startOf(makeList([resting, spare], { defaultAccountId: "resting" }), "claude"), {
+    accountId: "spare",
+    reason: "rotated",
+    placed: true,
+  });
+
+  // Codex has no rotation pool: picks first usable account (local or env)
+  const codexLocal = account({ id: "codex-local", provider: "codex", kind: "local", rotation: false });
   const codexKey = account({ id: "codex-key", provider: "codex", kind: "env", rotation: false });
-  const codexOut = signedOut([codexKey]);
-  codexOut.local!.codex.state = "signed_out";
-  assert.deepEqual(startOf(codexOut, "codex"), { accountId: null, reason: "local_signed_out" }, "codex keys stay out unless put in");
-  codexKey.rotation = true;
-  assert.deepEqual(startOf(codexOut, "codex"), { accountId: "codex-key", reason: "fallback" });
+  assert.deepEqual(startOf(makeList([codexLocal, codexKey]), "codex"), {
+    accountId: "codex-local",
+    reason: "auto",
+    placed: true,
+  });
+  assert.deepEqual(startOf(makeList([codexLocal, codexKey], { defaultCodexAccountId: "codex-key" }), "codex"), {
+    accountId: "codex-key",
+    reason: "default",
+    placed: true,
+  });
 
   assert.equal(modelFamily("claude-opus-4-1"), "opus");
   assert.equal(modelFamily("Fable"), "fable");
