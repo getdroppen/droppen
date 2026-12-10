@@ -172,6 +172,7 @@ function tunnelFetch(opener: PipeOpener, request: Request, kind: "rpc" | "blob" 
     const rxQueue: Uint8Array[] = [];
     let rxClosed = false;
     let pulling = false;
+    const canAck = () => !rxClosed && state !== "done";
 
     const settle = () => {
       state = "done";
@@ -211,7 +212,7 @@ function tunnelFetch(opener: PipeOpener, request: Request, kind: "rpc" | "blob" 
                 const next = rxQueue.shift();
                 if (next) {
                   controller.enqueue(next);
-                  pipe.ack?.(next.byteLength);
+                  if (canAck()) pipe.ack?.(next.byteLength);
                   if (rxClosed && rxQueue.length === 0) controller.close();
                   return;
                 }
@@ -247,7 +248,7 @@ function tunnelFetch(opener: PipeOpener, request: Request, kind: "rpc" | "blob" 
           if (pulling && body) {
             pulling = false;
             body.enqueue(message.data);
-            pipe.ack(message.data.byteLength);
+            if (canAck()) pipe.ack(message.data.byteLength);
           } else {
             rxQueue.push(message.data);
           }

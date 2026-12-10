@@ -1,15 +1,10 @@
 import type { components } from "../../api/schema.js";
 import {
-  appendHistoryPage,
   applyStateFrame,
   applyTranscriptDelta,
-  historyQueryFor,
-  JUMP_WINDOW_AFTER,
-  JUMP_WINDOW_BEFORE,
+  type historyQueryFor,
   LIVE_WINDOW_CAP,
   LIVE_WINDOW_SLACK,
-  prependHistoryPage,
-  replaceWindowFromHistory,
   resumeMarksOf,
   resumeQuery,
   resyncMessage,
@@ -17,12 +12,21 @@ import {
   transcriptWindowOf,
   trimLiveWindow,
   trimWindowTail,
-  WINDOW_PAGE_SIZE,
   windowHasMoreAfter,
   type SessionStateFields,
   type TranscriptHistoryPage,
   type TranscriptWindow,
 } from "./session-feed-state.js";
+import {
+  HISTORY_CANCELLED,
+  HISTORY_TIMEOUT,
+  jumpToHistoryTail,
+  jumpToHistoryWindow,
+  loadEarlierHistory,
+  loadLaterHistory,
+  type FeedHistoryHost,
+  type HistoryRequestHandle,
+} from "./session-feed-history.js";
 import { createDraftStore, thinkingOf, type DraftStore } from "./stream-draft.js";
 import { isSessionSource } from "./new-session-flow";
 import { OPENING_ITEMS } from "./feed-constants.js";
@@ -338,9 +342,6 @@ export interface SessionFeedPoolOptions extends Partial<FeedPoolLimits> {
 }
 
 type SessionFeedOptions = Pick<SessionFeedPoolOptions, "historyTimeoutMs" | "resyncTimeoutMs">;
-
-const HISTORY_CANCELLED = Symbol("history_cancelled");
-const HISTORY_TIMEOUT = Symbol("history_timeout");
 
 /**
  * Four sockets is the page plus the three sessions most likely to be switched
@@ -1152,232 +1153,65 @@ export class SessionFeed {
     this.patch({ isLoadingEarlier: false, isLoadingLater: false });
   }
 
+  private historyHost(): FeedHistoryHost {
+    return {
+      source: this.source,
+      id: this.id,
+      deps: this.deps,
+      getView: () => this.view,
+      patch: (next) => this.patch(next),
+      setData: (fn) => this.setData(fn),
+      updateWindow: updateFeedWindow,
+      currentEpoch: () => this.epoch,
+      nextHistoryGeneration: () => ++this.historyGeneration,
+      isCurrentHistory: (epoch, gen) => this.epoch === epoch && this.historyGeneration === gen,
+      isLoadingEarlier: () => this.loadingEarlier,
+      setLoadingEarlier: (loading) => {
+        this.loadingEarlier = loading;
+      },
+      isLoadingLater: () => this.loadingLater,
+      setLoadingLater: (loading) => {
+        this.loadingLater = loading;
+      },
+      getEarlierBuffer: () => this.earlierBuffer,
+      setEarlierBuffer: (buf) => {
+        this.earlierBuffer = buf;
+      },
+      getLaterBuffer: () => this.laterBuffer,
+      setLaterBuffer: (buf) => {
+        this.laterBuffer = buf;
+      },
+      clearSavedScroll: () => {
+        this.savedScroll = null;
+      },
+      clearTailCatchup: () => {
+        this.tailCatchupResync = false;
+      },
+      abortHistory: (reason) => this.abortHistory(reason),
+      beginHistoryRequest: () => this.beginHistoryRequest(),
+      requestFullResync: (tailCatchup = false) => {
+        if (!this.run) return false;
+        const prevCatchup = this.tailCatchupResync;
+        if (tailCatchup) this.tailCatchupResync = true;
+        const sent = this.requestResync(this.run, null);
+        if (!sent) this.tailCatchupResync = prevCatchup;
+        return sent;
+      },
+    };
+  }
+
   /**
    * Page in the items before the window: 100 items at a time on normal upward
    * scrolling (buffering the remainder of a 200-item server page in memory and
    * trimming the tail past 800 back to 600), or — with `from` — reaching back
    * to `from` in one request (`historyQueryFor`).
    */
-  async loadEarlier(from?: number): Promise<void> {
-    const initial = this.view.data;
-    if (
-      !initial?.hasMoreBefore ||
-      initial.startIndex <= 0 ||
-      this.loadingEarlier ||
-      this.loadingLater ||
-      this.view.isResyncing ||
-      !isSessionSource(this.source)
-    ) {
-      return;
-    }
-    const epoch = this.epoch;
-    const gen = ++this.historyGeneration;
-    this.loadingEarlier = true;
-    this.patch({ isLoadingEarlier: true, historyError: null });
-
-    let activeController: AbortController | null = null;
-    try {
-      // Serve the buffered half of a prior 200-item server page in 100-item
-      // commits with zero extra network requests.
-      if (
-        from === undefined &&
-        this.earlierBuffer &&
-        this.earlierBuffer.endIndex === initial.startIndex &&
-        this.earlierBuffer.items.length > 0
-      ) {
-        const before = initial.startIndex;
-        await Promise.resolve();
-        if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-        const buf = this.earlierBuffer;
-        if (buf && buf.endIndex === before && buf.items.length > 0) {
-          const take = Math.min(WINDOW_PAGE_SIZE, buf.items.length);
-          const cut = buf.items.length - take;
-          const slice: TranscriptHistoryPage = {
-            sig: buf.sig,
-            items: cut === 0 ? buf.items : buf.items.slice(cut),
-            startIndex: buf.startIndex + cut,
-            endIndex: buf.endIndex,
-            totalItems: buf.totalItems,
-            hasMoreBefore: cut > 0 ? true : buf.hasMoreBefore,
-            startFp: cut === 0 ? buf.startFp : null,
-          };
-          const remainingBuffer =
-            cut > 0
-              ? {
-                  sig: buf.sig,
-                  items: buf.items.slice(0, cut),
-                  startIndex: buf.startIndex,
-                  endIndex: buf.startIndex + cut,
-                  totalItems: buf.totalItems,
-                  hasMoreBefore: buf.hasMoreBefore,
-                  startFp: buf.startFp,
-                }
-              : null;
-          let applied = false;
-          this.setData((prev) => {
-            if (!prev || prev.startIndex !== before) return prev;
-            const merged = prependHistoryPage(prev, { ...slice, sig: prev.sig });
-            if (merged === prev || merged.startIndex >= prev.startIndex) return prev;
-            applied = true;
-            this.earlierBuffer = remainingBuffer;
-            const next = trimWindowTail(merged);
-            if (next.endIndex < merged.endIndex) this.laterBuffer = null;
-            return updateFeedWindow(prev, next);
-          });
-          if (applied) return;
-          // Buffer no longer matches the window cursor; drop it and fetch fresh below.
-          this.earlierBuffer = null;
-        }
-      }
-
-      const MAX_AUTO_RETRIES = 1;
-      for (let attempt = 0; attempt <= MAX_AUTO_RETRIES; attempt++) {
-        const data = this.view.data;
-        const before = data?.startIndex ?? 0;
-        if (!data?.hasMoreBefore || before <= 0 || this.view.isResyncing) return;
-
-        const requestedSig = data.sig;
-        const requestedStartFp = data.startFp ?? null;
-        const req = this.beginHistoryRequest();
-        const { controller, aborted } = req;
-        activeController = controller;
-
-        let retryReason: string | null = null;
-        try {
-          // The query proves which prefix the page has to hang off, so the server
-          // can serve it however much the session has grown since.
-          const query = historyQueryFor(
-            {
-              startIndex: before,
-              endIndex: data.endIndex,
-              startFp: requestedStartFp,
-              prefixFp: data.prefixFp,
-            },
-            from,
-          );
-          const res = await Promise.race([
-            this.deps.fetchHistory(this.source, this.id, query, controller.signal),
-            aborted,
-          ]);
-          if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-          if (controller.signal.aborted) {
-            if (controller.signal.reason === HISTORY_TIMEOUT) {
-              this.patch({ historyError: "loading history timed out" });
-            }
-            return;
-          }
-          if (!res.page) {
-            // The items before this window are not the ones it was cut from any
-            // more, so it cannot be extended, only replaced.
-            if (res.status === 409) {
-              if (this.run && this.requestResync(this.run, null)) return;
-              throw new Error(res.error ?? "transcript_changed");
-            }
-            throw new Error(res.error ?? "empty history response");
-          }
-          const page = res.page;
-          // Offline copies verify `fp` on the request (returning 409 on mismatch)
-          // even though they omit per-page `startFp`; a concurrent `offline:<seq>`
-          // tail advance on the same copy still shares the verified prefix.
-          const offlineProven =
-            Boolean(query.fp) &&
-            requestedSig.startsWith("offline:") &&
-            page.sig.startsWith("offline:");
-          const prefixProven = Boolean(page.startFp) || offlineProven;
-
-          if (!prefixProven && page.sig !== requestedSig) {
-            throw new Error("session changed while loading history");
-          }
-          if (page.items.length === 0) {
-            retryReason = "empty history response";
-          } else {
-            let outcome: "applied" | "done" | "drifted" | "mismatch" = "applied";
-            this.setData((prev) => {
-              if (!prev || !prev.hasMoreBefore || prev.startIndex <= 0) {
-                outcome = "done";
-                return prev;
-              }
-              const prevPrefixProven =
-                Boolean(page.startFp) || (offlineProven && prev.sig.startsWith("offline:"));
-              // Whatever the socket did meanwhile, the page still fits a window
-              // that starts where it did on the same fingerprint.
-              if (
-                prev.startIndex !== before ||
-                prev.startFp !== requestedStartFp ||
-                (!prevPrefixProven && prev.sig !== requestedSig)
-              ) {
-                outcome = "drifted";
-                return prev;
-              }
-              let commitPage: TranscriptHistoryPage = prevPrefixProven ? { ...page, sig: prev.sig } : page;
-              let nextBuffer: TranscriptHistoryPage | null = null;
-              if (from === undefined && page.items.length > WINDOW_PAGE_SIZE && page.endIndex === before) {
-                const cut = page.items.length - WINDOW_PAGE_SIZE;
-                nextBuffer = {
-                  sig: prevPrefixProven ? prev.sig : page.sig,
-                  items: page.items.slice(0, cut),
-                  startIndex: page.startIndex,
-                  endIndex: page.startIndex + cut,
-                  totalItems: page.totalItems,
-                  hasMoreBefore: page.hasMoreBefore,
-                  startFp: page.startFp,
-                };
-                commitPage = {
-                  sig: prev.sig,
-                  items: page.items.slice(cut),
-                  startIndex: page.startIndex + cut,
-                  endIndex: page.endIndex,
-                  totalItems: page.totalItems,
-                  hasMoreBefore: true,
-                  startFp: null,
-                };
-              }
-              const merged = prependHistoryPage(prev, commitPage);
-              if (merged === prev || merged.startIndex >= prev.startIndex) {
-                outcome = "mismatch";
-                return prev;
-              }
-              this.earlierBuffer = nextBuffer;
-              // Only trim the tail during normal upward scrolling (`from === undefined`),
-              // preserving full contiguous reach for legacy `loadEarlier(from)` callers.
-              const next = from === undefined ? trimWindowTail(merged) : merged;
-              if (next.endIndex < merged.endIndex) this.laterBuffer = null;
-              return updateFeedWindow(prev, next);
-            });
-            if (outcome === "applied" || outcome === "done") return;
-            retryReason =
-              outcome === "drifted"
-                ? "session changed while loading history"
-                : "history page did not match the current window";
-          }
-        } finally {
-          req.done();
-        }
-
-        this.earlierBuffer = null;
-        if (attempt >= MAX_AUTO_RETRIES) {
-          throw new Error(retryReason);
-        }
-      }
-    } catch (err) {
-      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-      if (activeController?.signal.aborted) {
-        if (activeController.signal.reason === HISTORY_TIMEOUT) {
-          this.patch({ historyError: "loading history timed out" });
-        }
-        return;
-      }
-      this.patch({ historyError: err instanceof Error ? err.message : String(err) });
-    } finally {
-      if (this.epoch === epoch && this.historyGeneration === gen) {
-        this.loadingEarlier = false;
-        this.patch({ isLoadingEarlier: false });
-      }
-    }
+  loadEarlier(from?: number): Promise<void> {
+    return loadEarlierHistory(this.historyHost(), from);
   }
 
   /** Create a timed `AbortController` registered as `this.historyAbort` with a raceable abort promise. */
-  private beginHistoryRequest(): { controller: AbortController; aborted: Promise<never>; done(): void } {
+  private beginHistoryRequest(): HistoryRequestHandle {
     const controller = new AbortController();
     this.historyAbort = controller;
     const timer = setTimeout(() => {
@@ -1408,151 +1242,8 @@ export class SessionFeed {
    * at a time, trimming the head past 800 back to 600. Once the window reaches
    * `totalItems`, triggers a tail resync so live streaming resumes seamlessly.
    */
-  async loadLater(): Promise<void> {
-    const data = this.view.data;
-    if (
-      !data ||
-      !windowHasMoreAfter(data) ||
-      this.loadingLater ||
-      this.loadingEarlier ||
-      this.view.isResyncing ||
-      !isSessionSource(this.source)
-    ) {
-      return;
-    }
-    const after = data.endIndex;
-    const epoch = this.epoch;
-    const gen = ++this.historyGeneration;
-
-    const finishCatchup = (next: FeedState | null) => {
-      if (next && !windowHasMoreAfter(next) && this.run) {
-        this.laterBuffer = null;
-        this.tailCatchupResync = true;
-        this.requestResync(this.run, null);
-      }
-    };
-
-    if (
-      this.laterBuffer &&
-      this.laterBuffer.startIndex <= after &&
-      this.laterBuffer.endIndex > after
-    ) {
-      this.loadingLater = true;
-      this.patch({ isLoadingLater: true, laterHistoryError: null });
-      await Promise.resolve();
-      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-      const buf = this.laterBuffer;
-      let updated: FeedState | null = null;
-      if (buf && buf.startIndex <= after && buf.endIndex > after) {
-        const offset = after - buf.startIndex;
-        const available = buf.items.length - offset;
-        const take = Math.min(WINDOW_PAGE_SIZE, available);
-        const slice: TranscriptHistoryPage = {
-          sig: buf.sig,
-          items: buf.items.slice(offset, offset + take),
-          startIndex: after,
-          endIndex: after + take,
-          totalItems: buf.totalItems,
-          hasMoreBefore: after > 0,
-        };
-        this.laterBuffer =
-          offset + take < buf.items.length
-            ? {
-                sig: buf.sig,
-                items: buf.items.slice(offset + take),
-                startIndex: after + take,
-                endIndex: buf.endIndex,
-                totalItems: buf.totalItems,
-                hasMoreBefore: true,
-              }
-            : null;
-        this.setData((prev) => {
-          if (!prev || prev.endIndex !== after) return prev;
-          const merged = appendHistoryPage(prev, slice);
-          const trimmed = trimLiveWindow(merged);
-          if (trimmed.startIndex > merged.startIndex) this.earlierBuffer = null;
-          updated = updateFeedWindow(prev, trimmed);
-          return updated;
-        });
-      }
-      if (this.epoch === epoch && this.historyGeneration === gen) {
-        this.loadingLater = false;
-        this.patch({ isLoadingLater: false });
-        finishCatchup(updated);
-      }
-      return;
-    }
-
-    const req = this.beginHistoryRequest();
-    const { controller, aborted } = req;
-    this.loadingLater = true;
-    this.patch({ isLoadingLater: true, laterHistoryError: null });
-    let updated: FeedState | null = null;
-    try {
-      const wantBefore = Math.min(data.totalItems, after + WINDOW_PAGE_SIZE * 2);
-      const res = await Promise.race([
-        this.deps.fetchHistory(this.source, this.id, { before: wantBefore, from: after }, controller.signal),
-        aborted,
-      ]);
-      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-      if (controller.signal.aborted) {
-        if (controller.signal.reason === HISTORY_TIMEOUT) {
-          this.patch({ laterHistoryError: "loading history timed out" });
-        }
-        return;
-      }
-      if (!res.page) {
-        throw new Error(res.error ?? "empty history response");
-      }
-      const page = res.page;
-      this.setData((prev) => {
-        if (!prev || prev.endIndex !== after) return prev;
-        if (page.startIndex > after || page.endIndex <= after) return prev;
-        const offset = after - page.startIndex;
-        const available = page.items.length - offset;
-        const take = Math.min(WINDOW_PAGE_SIZE, available);
-        const commitSlice: TranscriptHistoryPage = {
-          sig: page.sig,
-          items: page.items.slice(offset, offset + take),
-          startIndex: after,
-          endIndex: after + take,
-          totalItems: page.totalItems,
-          hasMoreBefore: after > 0,
-        };
-        this.laterBuffer =
-          offset + take < page.items.length
-            ? {
-                sig: page.sig,
-                items: page.items.slice(offset + take),
-                startIndex: after + take,
-                endIndex: page.endIndex,
-                totalItems: page.totalItems,
-                hasMoreBefore: true,
-              }
-            : null;
-        const merged = appendHistoryPage(prev, commitSlice);
-        const trimmed = trimLiveWindow(merged);
-        if (trimmed.startIndex > merged.startIndex) this.earlierBuffer = null;
-        updated = updateFeedWindow(prev, trimmed);
-        return updated;
-      });
-    } catch (err) {
-      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-      if (controller.signal.aborted) {
-        if (controller.signal.reason === HISTORY_TIMEOUT) {
-          this.patch({ laterHistoryError: "loading history timed out" });
-        }
-        return;
-      }
-      this.patch({ laterHistoryError: err instanceof Error ? err.message : String(err) });
-    } finally {
-      req.done();
-      if (this.epoch === epoch && this.historyGeneration === gen) {
-        this.loadingLater = false;
-        this.patch({ isLoadingLater: false });
-        finishCatchup(updated);
-      }
-    }
+  loadLater(): Promise<void> {
+    return loadLaterHistory(this.historyHost());
   }
 
   /**
@@ -1561,72 +1252,8 @@ export class SessionFeed {
    * (at most 600 items). Falls back to a single 200-item page around `target`
    * against older servers that ignore `from`.
    */
-  async jumpToWindow(target: number): Promise<void> {
-    const data = this.view.data;
-    if (!data || this.view.isResyncing || !isSessionSource(this.source)) return;
-    if (target >= data.startIndex && target < data.endIndex) return;
-    this.abortHistory(HISTORY_CANCELLED);
-    this.earlierBuffer = null;
-    this.laterBuffer = null;
-    this.savedScroll = null;
-    const epoch = this.epoch;
-    const gen = ++this.historyGeneration;
-    const req = this.beginHistoryRequest();
-    const { controller, aborted } = req;
-    this.loadingEarlier = true;
-    this.loadingLater = false;
-    this.patch({ isLoadingEarlier: true, isLoadingLater: false, historyError: null, laterHistoryError: null });
-    let updated: FeedState | null = null;
-    try {
-      const total = Math.max(data.totalItems, target + 1);
-      const wantFrom = Math.max(0, target - JUMP_WINDOW_BEFORE);
-      const wantBefore = Math.min(total, target + JUMP_WINDOW_AFTER);
-      let res = await Promise.race([
-        this.deps.fetchHistory(this.source, this.id, { before: wantBefore, from: wantFrom }, controller.signal),
-        aborted,
-      ]);
-      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-      if (controller.signal.aborted) {
-        if (controller.signal.reason === HISTORY_TIMEOUT) this.patch({ historyError: "loading history timed out" });
-        return;
-      }
-      // Compatibility fallback for older servers that ignore `from` and return
-      // a fixed 200-item page ending at `before`: request centered on `target`.
-      if (res.page && (target < res.page.startIndex || target >= res.page.endIndex)) {
-        const fallbackBefore = Math.min(total, target + WINDOW_PAGE_SIZE);
-        res = await Promise.race([
-          this.deps.fetchHistory(this.source, this.id, { before: fallbackBefore }, controller.signal),
-          aborted,
-        ]);
-        if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-      }
-      if (!res.page) {
-        throw new Error(res.error ?? "empty history response");
-      }
-      const page = res.page;
-      this.setData((prev) => {
-        if (!prev) return prev;
-        updated = updateFeedWindow(prev, trimLiveWindow(replaceWindowFromHistory(prev, page)));
-        return updated;
-      });
-    } catch (err) {
-      if (this.epoch !== epoch || this.historyGeneration !== gen) return;
-      if (controller.signal.aborted) {
-        if (controller.signal.reason === HISTORY_TIMEOUT) this.patch({ historyError: "loading history timed out" });
-        return;
-      }
-      this.patch({ historyError: err instanceof Error ? err.message : String(err) });
-    } finally {
-      req.done();
-      if (this.epoch === epoch && this.historyGeneration === gen) {
-        this.loadingEarlier = false;
-        this.patch({ isLoadingEarlier: false });
-        if (updated && !windowHasMoreAfter(updated) && this.run) {
-          this.tailCatchupResync = true;
-          this.requestResync(this.run, null);
-        }
-      }
-    }
+  jumpToWindow(target: number): Promise<void> {
+    return jumpToHistoryWindow(this.historyHost(), target);
   }
 
   /**
@@ -1634,32 +1261,8 @@ export class SessionFeed {
    * (`hasMoreAfter === true`). Uses socket resync when live, or REST fallback
    * when disconnected.
    */
-  async jumpToTail(): Promise<void> {
-    const data = this.view.data;
-    if (!data || !windowHasMoreAfter(data) || !isSessionSource(this.source)) return;
-    this.abortHistory(HISTORY_CANCELLED);
-    this.earlierBuffer = null;
-    this.laterBuffer = null;
-    this.tailCatchupResync = false;
-    this.savedScroll = null;
-    this.historyGeneration++;
-    this.loadingEarlier = false;
-    this.loadingLater = false;
-    this.patch({ isLoadingEarlier: false, isLoadingLater: false, historyError: null, laterHistoryError: null });
-    if (this.run && this.requestResync(this.run, null)) return;
-    const epoch = this.epoch;
-    const gen = this.historyGeneration;
-    try {
-      const from = Math.max(0, data.totalItems - OPENING_ITEMS);
-      const res = await this.deps.fetchHistory(this.source, this.id, { before: data.totalItems, from });
-      if (this.epoch !== epoch || this.historyGeneration !== gen || !res.page) return;
-      this.setData((prev) => (prev ? updateFeedWindow(prev, trimLiveWindow(replaceWindowFromHistory(prev, res.page!))) : prev));
-    } catch (error) {
-      // Offline / error: leave the current window intact.
-      if (!(error instanceof DOMException && error.name === "AbortError")) {
-        console.warn("session feed history refresh failed", error);
-      }
-    }
+  jumpToTail(): Promise<void> {
+    return jumpToHistoryTail(this.historyHost());
   }
 
   /**

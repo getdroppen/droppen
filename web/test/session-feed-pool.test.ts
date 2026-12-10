@@ -1105,3 +1105,291 @@ test("offline copy history with null startFp tolerates concurrent offline:<seq> 
   assert.equal(feed.getView().data?.startIndex, 0);
   assert.equal(feed.getView().data?.endIndex, 251);
 });
+
+function detachedSnapshot(startIndex: number, endIndex: number, totalItems: number, sig = "v1") {
+  return {
+    type: "snapshot" as const,
+    sig,
+    summary: { id: "later-1", source: "claude", title: "Detached session", status: "idle" },
+    items: Array.from({ length: endIndex - startIndex }, (_, i) => transcriptItem({ text: `item-${startIndex + i}` })),
+    startIndex,
+    endIndex,
+    totalItems,
+    hasMoreBefore: startIndex > 0,
+    prefixFp: null,
+    startFp: startIndex > 0 ? `start@${startIndex}` : null,
+  };
+}
+
+test("loadLater empty pages (with or without remaining items) retry once and set laterHistoryError, then clear on recovery", async (t) => {
+  // Case 1: empty page while server still reports items after `after` (totalItems > after).
+  let calls1 = 0;
+  let succeedNext = false;
+  const { sockets: s1, feed: f1 } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls1 += 1;
+      const from = query.from ?? 400;
+      if (!succeedNext) {
+        return {
+          status: 200,
+          page: {
+            sig: "v1",
+            items: [],
+            startIndex: from,
+            endIndex: from,
+            totalItems: 1000,
+            hasMoreBefore: true,
+          },
+        };
+      }
+      return {
+        status: 200,
+        page: {
+          sig: "v1",
+          items: Array.from({ length: 100 }, (_, i) => transcriptItem({ text: `item-${from + i}` })),
+          startIndex: from,
+          endIndex: from + 100,
+          totalItems: 1000,
+          hasMoreBefore: true,
+        },
+      };
+    },
+  });
+  s1[0]!.open();
+  s1[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  await f1.loadLater();
+  assert.equal(calls1, 2, "auto-retries at most once on empty page with remaining items");
+  assert.equal(f1.getView().isLoadingLater, false);
+  assert.equal(f1.getView().laterHistoryError, "empty history response");
+  assert.equal(f1.getView().data?.endIndex, 400);
+
+  // Subsequent successful loadLater clears laterHistoryError and advances the window.
+  succeedNext = true;
+  await f1.loadLater();
+  assert.equal(calls1, 3);
+  assert.equal(f1.getView().laterHistoryError, null);
+  assert.equal(f1.getView().data?.endIndex, 500);
+
+  // Case 2: empty page where response reports no items after `after` (totalItems <= after).
+  let calls2 = 0;
+  const { sockets: s2, feed: f2 } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls2 += 1;
+      const from = query.from ?? 400;
+      return {
+        status: 200,
+        page: {
+          sig: "v2",
+          items: [],
+          startIndex: from,
+          endIndex: from,
+          totalItems: from,
+          hasMoreBefore: true,
+        },
+      };
+    },
+  });
+  s2[0]!.open();
+  s2[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  await f2.loadLater();
+  assert.equal(calls2, 2, "auto-retries at most once on empty page with no remaining items");
+  assert.equal(f2.getView().isLoadingLater, false);
+  assert.equal(f2.getView().laterHistoryError, "empty history response");
+  assert.equal(f2.getView().data?.endIndex, 400);
+});
+
+test("loadLater non-adjacent pages (gap ahead or behind window) retry once and set laterHistoryError", async (t) => {
+  // Case 1: gap ahead (page.startIndex > after).
+  let gapCalls = 0;
+  const { sockets: s1, feed: f1 } = await opened(t, {
+    fetchHistory: async () => {
+      gapCalls += 1;
+      return {
+        status: 200,
+        page: {
+          sig: "v1",
+          items: Array.from({ length: 100 }, (_, i) => transcriptItem({ text: `gap-${500 + i}` })),
+          startIndex: 500,
+          endIndex: 600,
+          totalItems: 1000,
+          hasMoreBefore: true,
+        },
+      };
+    },
+  });
+  s1[0]!.open();
+  s1[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  await f1.loadLater();
+  assert.equal(gapCalls, 2, "auto-retries at most once on gapped page");
+  assert.equal(f1.getView().isLoadingLater, false);
+  assert.equal(f1.getView().laterHistoryError, "history page did not match the current window");
+  assert.equal(f1.getView().data?.endIndex, 400);
+
+  // Case 2: stale page ending at or before `after` (page.endIndex <= after).
+  let behindCalls = 0;
+  const { sockets: s2, feed: f2 } = await opened(t, {
+    fetchHistory: async () => {
+      behindCalls += 1;
+      return {
+        status: 200,
+        page: {
+          sig: "v1",
+          items: Array.from({ length: 100 }, (_, i) => transcriptItem({ text: `old-${250 + i}` })),
+          startIndex: 250,
+          endIndex: 350,
+          totalItems: 1000,
+          hasMoreBefore: true,
+        },
+      };
+    },
+  });
+  s2[0]!.open();
+  s2[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  await f2.loadLater();
+  assert.equal(behindCalls, 2, "auto-retries at most once on behind-window page");
+  assert.equal(f2.getView().isLoadingLater, false);
+  assert.equal(f2.getView().laterHistoryError, "history page did not match the current window");
+  assert.equal(f2.getView().data?.endIndex, 400);
+});
+
+test("loadLater cursor drift retries once: recovers when next attempt aligns, sets laterHistoryError if still drifting", async (t) => {
+  // Case 1: drift once -> automatic retry reads updated endIndex and succeeds.
+  let calls1 = 0;
+  const { sockets: s1, feed: f1 } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls1 += 1;
+      const from = query.from ?? 400;
+      if (calls1 === 1) {
+        s1[0]!.frame({
+          ...detachedSnapshot(250, 450, 1000, "v2"),
+          type: "reset",
+        });
+      }
+      return {
+        status: 200,
+        page: {
+          sig: calls1 === 1 ? "v1" : "v2",
+          items: Array.from({ length: 100 }, (_, i) => transcriptItem({ text: `later-${from + i}` })),
+          startIndex: from,
+          endIndex: from + 100,
+          totalItems: 1000,
+          hasMoreBefore: true,
+        },
+      };
+    },
+  });
+  s1[0]!.open();
+  s1[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  await f1.loadLater();
+  assert.equal(calls1, 2, "retried once with the updated endIndex cursor");
+  assert.equal(f1.getView().laterHistoryError, null);
+  assert.equal(f1.getView().data?.startIndex, 250);
+  assert.equal(f1.getView().data?.endIndex, 550);
+
+  // Case 2: persistent cursor drift across both attempts -> stops and sets laterHistoryError.
+  let calls2 = 0;
+  const { sockets: s2, feed: f2 } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      calls2 += 1;
+      const from = query.from ?? 400;
+      const nextEnd = from + 10;
+      s2[0]!.frame({
+        ...detachedSnapshot(nextEnd - 200, nextEnd, 1000, `v${calls2 + 1}`),
+        type: "reset",
+      });
+      return {
+        status: 200,
+        page: {
+          sig: `v${calls2}`,
+          items: Array.from({ length: 100 }, (_, i) => transcriptItem({ text: `stale-${from + i}` })),
+          startIndex: from,
+          endIndex: from + 100,
+          totalItems: 1000,
+          hasMoreBefore: true,
+        },
+      };
+    },
+  });
+  s2[0]!.open();
+  s2[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  await f2.loadLater();
+  assert.equal(calls2, 2, "stops after at most 1 automatic retry");
+  assert.equal(f2.getView().isLoadingLater, false);
+  assert.equal(f2.getView().laterHistoryError, "session changed while loading history");
+});
+
+test("loadLater 409 conflict triggers socket resync when live, and sets laterHistoryError when offline", async (t) => {
+  // Case 1: live socket -> requests full reset resync without setting laterHistoryError.
+  const { sockets: s1, feed: f1 } = await opened(t, {
+    fetchHistory: async () => ({ status: 409, error: "transcript_changed" }),
+  });
+  s1[0]!.open();
+  s1[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  await f1.loadLater();
+  assert.equal(f1.getView().isResyncing, true, "409 starts socket resync");
+  assert.equal(f1.getView().laterHistoryError, null);
+  assert.deepEqual(s1[0]!.sent.map((frame) => JSON.parse(frame)), [{ type: "resync" }]);
+
+  s1[0]!.frame({ ...detachedSnapshot(800, 1000, 1000, "v2"), type: "reset" });
+  assert.equal(f1.getView().isResyncing, false);
+  assert.equal(f1.getView().laterHistoryError, null);
+
+  // Case 2: socket closed -> surfaces laterHistoryError instead of silently hanging.
+  const { sockets: s2, feed: f2 } = await opened(t, {
+    fetchHistory: async () => ({ status: 409, error: "transcript_changed" }),
+  });
+  s2[0]!.open();
+  s2[0]!.frame(detachedSnapshot(200, 400, 1000));
+  s2[0]!.drop();
+
+  await f2.loadLater();
+  assert.equal(f2.getView().isResyncing, false);
+  assert.equal(f2.getView().laterHistoryError, "transcript_changed");
+});
+
+test("loadLater falls back to network fetch when laterBuffer drifts during the buffered microtask", async (t) => {
+  const asked: Array<{ before: number; from?: number }> = [];
+  const { sockets, feed } = await opened(t, {
+    fetchHistory: async (_source, _id, query) => {
+      asked.push({ before: query.before, from: query.from });
+      const from = query.from ?? Math.max(0, query.before - 200);
+      const count = query.before - from;
+      return {
+        status: 200,
+        page: {
+          sig: "v1",
+          items: Array.from({ length: count }, (_, i) => transcriptItem({ text: `item-${from + i}` })),
+          startIndex: from,
+          endIndex: query.before,
+          totalItems: 1000,
+          hasMoreBefore: true,
+        },
+      };
+    },
+  });
+  sockets[0]!.open();
+  sockets[0]!.frame(detachedSnapshot(200, 400, 1000));
+
+  // First loadLater fetches [400..600), commits [400..500), buffers [500..600) in laterBuffer.
+  await feed.loadLater();
+  assert.equal(asked.length, 1);
+  assert.equal(feed.getView().data?.endIndex, 500);
+
+  // Second loadLater enters the laterBuffer branch and yields a microtask; before it commits,
+  // a reset moves the detached window to [300..520) (still hasMoreAfter).
+  const pending = feed.loadLater();
+  sockets[0]!.frame({ ...detachedSnapshot(300, 520, 1000, "v2"), type: "reset" });
+  await pending;
+
+  assert.equal(asked.length, 2, "stale laterBuffer fell back to a fresh network fetch");
+  assert.deepEqual(asked[1], { before: 720, from: 520 });
+  assert.equal(feed.getView().laterHistoryError, null);
+  assert.deepEqual([feed.getView().data?.startIndex, feed.getView().data?.endIndex], [300, 620]);
+});

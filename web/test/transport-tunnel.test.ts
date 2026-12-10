@@ -419,7 +419,6 @@ test("tunnelFetch applies upload drain backpressure and pull-based download ack"
   onmsg!({ kind: "binary", data: bytes("chunk-1") });
   onmsg!({ kind: "binary", data: bytes("chunk-2") });
   onmsg!({ kind: "binary", data: bytes("chunk-3") });
-  oncls!(0);
   assert.deepEqual(acked, [7], "at most one chunk is acked before the reader pulls");
 
   const reader = res.body!.getReader();
@@ -431,6 +430,69 @@ test("tunnelFetch applies upload drain backpressure and pull-based download ack"
   assert.deepEqual(acked, [7, 7, 7], "credit granted for third chunk once pulled");
   const third = await reader.read();
   assert.equal(new TextDecoder().decode(third.value), "chunk-3");
+  oncls!(0);
   const end = await reader.read();
   assert.equal(end.done, true);
+});
+
+test("tunnelFetch never calls pipe.ack after onclose while draining buffered chunks", async () => {
+  const ackedBeforeClose: number[] = [];
+  const ackedAfterClose: number[] = [];
+  let closed = false;
+  let onmsg: ((m: PipeMessage) => void) | null = null;
+  let oncls: ((code: number) => void) | null = null;
+
+  const transport = tunnelTransport({
+    open() {
+      return {
+        get onmessage() {
+          return onmsg;
+        },
+        set onmessage(fn) {
+          onmsg = fn;
+        },
+        get onclose() {
+          return oncls;
+        },
+        set onclose(fn) {
+          oncls = fn;
+        },
+        send() {},
+        ack(n) {
+          if (closed) {
+            ackedAfterClose.push(n);
+            throw new Error("ack called on closed pipe");
+          }
+          ackedBeforeClose.push(n);
+        },
+        close() {
+          closed = true;
+        },
+      };
+    },
+  });
+
+  const reqPromise = transport.fetch(new Request("http://machine.test/api/sessions/claude/s1/history?before=200"));
+  onmsg!({ kind: "head", status: 200, headers: [] });
+  const res = await reqPromise;
+
+  // Deliver 3 chunks and close the pipe before the reader starts draining.
+  onmsg!({ kind: "binary", data: bytes("chunk-1") });
+  onmsg!({ kind: "binary", data: bytes("chunk-2") });
+  onmsg!({ kind: "binary", data: bytes("chunk-3") });
+  assert.deepEqual(ackedBeforeClose, [7], "initial pull acks the first chunk while open");
+
+  oncls!(0);
+  assert.equal(closed, true, "pipe is closed after onclose(0)");
+
+  // Drain all buffered chunks after close: payload must be complete with zero post-close ack calls.
+  const reader = res.body!.getReader();
+  const decoded: string[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    decoded.push(new TextDecoder().decode(value));
+  }
+  assert.deepEqual(decoded, ["chunk-1", "chunk-2", "chunk-3"]);
+  assert.equal(ackedAfterClose.length, 0, "pipe.ack must not be called after the pipe has closed");
 });
