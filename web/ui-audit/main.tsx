@@ -358,6 +358,7 @@ const CLOUD_BAR_STATES: ReadonlyArray<
 > = [
   ["hub", { label: "hub" }],
   ["hub-retry", { label: "hubRetry", retryAt: loadedAt + 12_000, notice: true }],
+  ["clock-skew-retry", { label: "clockSkew", retryAt: loadedAt + 42_000, notice: true }],
   ["presence", { label: "connecting", step: { kind: "presence" } }],
   ["relay", { label: "connecting", step: { kind: "relay", city: "tokyo" } }],
   ["relay-long", { label: "connecting", step: { kind: "relay", city: "san-francisco" } }],

@@ -91,7 +91,11 @@ function failed(message: string, attempt?: Attempt, code?: string | null): Opene
  * name a command to type in its own spelling (`link-return.tsx` says the same).
  */
 export function linkErrorText(t: (key: string) => string, message: string, code?: string | null): string {
-  return code === "already_enrolled" ? t("This device is in a Droppen account already.") : message;
+  if (code === "already_enrolled") return t("This device is in a Droppen account already.");
+  if (code === "clock_skew") {
+    return t("This device's clock is too far off from server time. Turn on automatic date and time (NTP) in system settings, then start again for a new pairing code.");
+  }
+  return message;
 }
 
 /** The few window operations the opener needs (a test passes a fake). */

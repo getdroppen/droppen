@@ -112,4 +112,20 @@ export const linkZhTW: Record<string, string> = {
   "This device's identity key was replaced elsewhere (for example, it was restored from a backup made before a renewal, or another copy of its old key renewed it). To keep using it here, add it again under a new identity.": "這台裝置的身分金鑰已在別處更換（例如它從更換之前的備份還原，或舊金鑰的另一份副本做了更換）。要繼續在這裡使用，請以新身分重新新增。",
   "Its key here is put aside for good, a new one is made, and you sign it in with a new registration code. Remove its old entry on droppen.app too.": "這裡的舊金鑰會留檔、不再使用，並產生一把新的，你再用新的註冊碼讓它登入。也請在 droppen.app 上移除它的舊項目。",
   "the hub refused this device's sign-in · syncing the account before trying again": "Hub 拒絕了這台裝置的登入 · 正在同步帳號，之後再試",
+  // Clock skew calibration notices (`link-settings.tsx`, `opener.ts`, `link-return.tsx`, and shared span units).
+  "{{n}} hours": "{{n}} 小時",
+  "{{n}} days": "{{n}} 天",
+  "clock is out of sync · trying again": "系統時間有偏差 · 正在重試",
+  "This device's clock appears to be about {{span}} ahead of Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.":
+    "這台裝置的系統時間大約比 Droppen 伺服器快 {{span}}，登入已被拒絕。請在系統設定中開啟自動日期與時間（NTP），校準後會自動重新連線。",
+  "This device's clock appears to be about {{span}} behind Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.":
+    "這台裝置的系統時間大約比 Droppen 伺服器慢 {{span}}，登入已被拒絕。請在系統設定中開啟自動日期與時間（NTP），校準後會自動重新連線。",
+  "This device's clock is too far off from Droppen's servers, so its sign-in was refused. Turn on automatic date and time (NTP) in system settings; it will reconnect automatically once synced.":
+    "這台裝置的系統時間與 Droppen 伺服器相差過大，登入已被拒絕。請在系統設定中開啟自動日期與時間（NTP），校準後會自動重新連線。",
+  "Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} ahead (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.":
+    "已連線到 Droppen Hub，但遠端中繼拒絕了登入：這台裝置的系統時間大約快了 {{span}}（中繼僅允許 ±1 分鐘偏差）。請在系統設定中開啟自動日期與時間（NTP），以便恢復遠端連線。",
+  "Connected to Droppen's hub, but remote relays refused sign-in because this device's clock is about {{span}} behind (relays allow up to 1 minute). Turn on automatic date and time (NTP) in system settings so remote connections can work.":
+    "已連線到 Droppen Hub，但遠端中繼拒絕了登入：這台裝置的系統時間大約慢了 {{span}}（中繼僅允許 ±1 分鐘偏差）。請在系統設定中開啟自動日期與時間（NTP），以便恢復遠端連線。",
+  "This device's clock is too far off from server time. Turn on automatic date and time (NTP) in system settings, then start again for a new pairing code.":
+    "這台裝置的系統時間與伺服器時間相差過大。請在系統設定中開啟自動日期與時間（NTP），然後重新開始並產生新的配對碼。",
 };

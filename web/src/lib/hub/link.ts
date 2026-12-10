@@ -55,6 +55,7 @@
  */
 import { decodeFrame, encodeAttestation, type Attestation, type Frame, fromHex, hex, signHubLogin } from "@/lib/e2e";
 import { connLog, deltaOf, errorFields, type SampleFn } from "@/lib/connection-log";
+import { ClockSkewBackoff, type ClockSkewInfo, parseWsClockSkew, watchClockJump } from "./clock-skew";
 import { SocketLink, type SocketLike } from "./socket-link";
 
 /** The monotonic clock round trips are measured on. */
@@ -122,6 +123,12 @@ export interface LinkOptions {
   makeSocket?: (url: string) => SocketLike;
   random?: () => number;
   now?: () => number;
+  /** Monotonic clock for wall-clock jump detection during `clock_skew` backoff; `performance.now` by default. */
+  mono?: () => number;
+  /** Polling interval (ms) for clock-jump detection during `clock_skew` backoff; 10 s by default. */
+  clockJumpCheckMs?: number;
+  /** Drift threshold (ms) for clock-jump detection; 15 s by default. */
+  clockJumpThresholdMs?: number;
   /** {@link HEARTBEAT_MS} and {@link SILENCE_MS} unless a test says otherwise. */
   heartbeatMs?: number;
   silenceMs?: number;
@@ -149,9 +156,14 @@ export class HubLink extends SocketLink<LinkState> {
    * or the link is stopped.
    */
   retryAt: number | null = null;
+  /** Latest `clock_skew` refusal from the hub while disconnected; cleared once a sign-in succeeds or another refusal replaces it. */
+  clockSkew: ClockSkewInfo | null = null;
 
   private stopped = true;
   private backoff = BACKOFF_MIN;
+  private readonly clockSkewBackoff = new ClockSkewBackoff();
+  private socketClockSkew: ClockSkewInfo | null = null;
+  private stopClockJump: (() => void) | null = null;
   private openedAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -174,6 +186,7 @@ export class HubLink extends SocketLink<LinkState> {
   private readonly controlListeners = new Set<Listener<Record<string, unknown>>>();
   private readonly chainListeners = new Set<Listener<Uint8Array[]>>();
   private readonly retryListeners = new Set<Listener<number | null>>();
+  private readonly clockSkewListeners = new Set<Listener<ClockSkewInfo | null>>();
 
   constructor(private readonly opts: LinkOptions) {
     super();
@@ -192,6 +205,9 @@ export class HubLink extends SocketLink<LinkState> {
     this.stopped = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    this.stopJumpWatch();
+    this.clockSkewBackoff.reset();
+    this.socketClockSkew = null;
     this.setRetryAt(null);
     if (this.socket) this.logDrop(1000, "bye");
     this.socket?.close(1000, "bye");
@@ -221,6 +237,24 @@ export class HubLink extends SocketLink<LinkState> {
     if (this.retryAt === at) return;
     this.retryAt = at;
     for (const fn of [...this.retryListeners]) fn(at);
+  }
+
+  /** Hear {@link clockSkew} change: a `clock_skew` refusal landed or cleared. */
+  onClockSkew(fn: Listener<ClockSkewInfo | null>): () => void {
+    this.clockSkewListeners.add(fn);
+    return () => this.clockSkewListeners.delete(fn);
+  }
+
+  private setClockSkew(info: ClockSkewInfo | null): void {
+    if (this.clockSkew === info) return;
+    if (this.clockSkew && info && this.clockSkew.serverTimeMs === info.serverTimeMs && this.clockSkew.offsetMs === info.offsetMs) return;
+    this.clockSkew = info;
+    for (const fn of [...this.clockSkewListeners]) fn(info);
+  }
+
+  private stopJumpWatch(): void {
+    this.stopClockJump?.();
+    this.stopClockJump = null;
   }
 
   onPresence(fn: Listener<Map<string, MachinePresence>>): () => void {
@@ -303,7 +337,9 @@ export class HubLink extends SocketLink<LinkState> {
     if (this.state === "closed") {
       if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+      this.stopJumpWatch();
       this.backoff = BACKOFF_MIN;
+      this.clockSkewBackoff.reset();
       this.connect();
       return;
     }
@@ -356,6 +392,8 @@ export class HubLink extends SocketLink<LinkState> {
 
   private connect(): void {
     if (this.stopped) return;
+    this.stopJumpWatch();
+    this.socketClockSkew = null;
     this.setRetryAt(null);
     this.setState("connecting");
     this.attempt += 1;
@@ -396,16 +434,26 @@ export class HubLink extends SocketLink<LinkState> {
         heardMs: this.lastHeard > 0 ? now - this.lastHeard : null,
         attempt: this.attempt,
       });
+      const wasClockSkew = this.socketClockSkew !== null;
+      this.socketClockSkew = null;
       this.dropConnection();
-      if (ev.code === SIGN_IN_REFUSED && this.opts.renew && now - this.lastRenewMs > RENEW_EVERY_MS) {
-        // The session may have expired or been replaced: a fresh one for the next sign-in.
-        this.lastRenewMs = now;
-        connLog.emit("hub.renew");
-        void this.opts.renew().then(
-          () => this.scheduleReconnect(),
-          () => this.scheduleReconnect(),
-        );
+      if (wasClockSkew) {
+        this.scheduleClockSkewReconnect();
         return;
+      }
+      if (ev.code === SIGN_IN_REFUSED) {
+        this.clockSkewBackoff.reset();
+        this.setClockSkew(null);
+        if (this.opts.renew && now - this.lastRenewMs > RENEW_EVERY_MS) {
+          // The session may have expired or been replaced: a fresh one for the next sign-in.
+          this.lastRenewMs = now;
+          connLog.emit("hub.renew");
+          void this.opts.renew().then(
+            () => this.scheduleReconnect(),
+            () => this.scheduleReconnect(),
+          );
+          return;
+        }
       }
       this.scheduleReconnect();
     };
@@ -451,6 +499,10 @@ export class HubLink extends SocketLink<LinkState> {
       case "welcome":
         // A new connection: whether this hub carries channels is not known yet,
         // nor where the machines are now (its `presence` comes next).
+        this.socketClockSkew = null;
+        this.clockSkewBackoff.reset();
+        this.stopJumpWatch();
+        this.setClockSkew(null);
         this.carriesChannels = true;
         this.presenceHeard = false;
         this.doubted = false;
@@ -477,6 +529,16 @@ export class HubLink extends SocketLink<LinkState> {
         connLog.emit("hub.presence", { said: machines.length, online: machines.filter((m) => m.state === "online").length });
         for (const fn of this.presenceListeners) fn(this.presence);
         this.freshened();
+        return;
+      }
+      case "error": {
+        const skew = parseWsClockSkew(message, this.now());
+        if (skew) {
+          this.socketClockSkew = skew;
+          this.setClockSkew(skew);
+          connLog.emit("hub.error", { code: "clock_skew", serverTimeMs: skew.serverTimeMs, offsetMs: skew.offsetMs, attempt: this.attempt });
+        }
+        for (const fn of this.controlListeners) fn(message);
         return;
       }
       default:
@@ -589,6 +651,32 @@ export class HubLink extends SocketLink<LinkState> {
       this.reconnectTimer = null;
       this.connect();
     }, wait);
+    this.setRetryAt(this.now() + wait);
+  }
+
+  private scheduleClockSkewReconnect(): void {
+    if (this.stopped || this.reconnectTimer) return;
+    const wait = this.clockSkewBackoff.nextDelayMs(this.opts.random);
+    connLog.emit("hub.retry", { waitMs: wait, reason: "clock_skew", attempt: this.attempt });
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.stopJumpWatch();
+      this.connect();
+    }, wait);
+    this.stopJumpWatch();
+    this.stopClockJump = watchClockJump(
+      () => {
+        if (this.stopped || this.state !== "closed") return;
+        connLog.emit("link.wake", { on: "hub", reason: "clock_jump", attempt: this.attempt });
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+        this.stopJumpWatch();
+        this.clockSkewBackoff.reset();
+        this.backoff = BACKOFF_MIN;
+        this.connect();
+      },
+      { now: this.opts.now, mono: this.opts.mono, intervalMs: this.opts.clockJumpCheckMs, thresholdMs: this.opts.clockJumpThresholdMs },
+    );
     this.setRetryAt(this.now() + wait);
   }
 }

@@ -21,6 +21,7 @@
  */
 import { decodeFrame, type Frame, fromHex, hex, signHubLogin } from "@/lib/e2e";
 import { connLog, deltaOf } from "@/lib/connection-log";
+import { type ClockSkewInfo, parseWsClockSkew } from "./clock-skew";
 import { LINK_LOST, type PresenceState } from "./link";
 import { SocketLink, type SocketLike } from "./socket-link";
 
@@ -63,6 +64,10 @@ export class RelayLink extends SocketLink<RelayLinkState> {
   lastClose: number | null = null;
   /** Why it closed or was refused, for the picker's "last failure". */
   lastError: string | null = null;
+  /** Machine-readable code from the relay's `error` frame (e.g. `"clock_skew"`), if any. */
+  lastErrorCode: string | null = null;
+  /** Latest `clock_skew` refusal from the relay; cleared on welcome or reconnect. */
+  clockSkew: ClockSkewInfo | null = null;
   /** The relay said it is draining. */
   goingAway = false;
   /** The latest `ping`/`pong` round trip (ms). */
@@ -188,6 +193,8 @@ export class RelayLink extends SocketLink<RelayLinkState> {
       this.setState("connecting");
       this.goingAway = false;
       this.lastError = null;
+      this.lastErrorCode = null;
+      this.clockSkew = null;
       this.dialledAt = this.now();
       this.openedAt = 0;
       connLog.emit("relay.connecting", { relay: this.opts.relay });
@@ -234,7 +241,7 @@ export class RelayLink extends SocketLink<RelayLinkState> {
       socket.onclose = (ev) => {
         if (this.socket !== socket) return;
         this.lastClose = ev.code ?? null;
-        fail(ev.reason || `the relay closed the connection (${ev.code ?? "?"})`);
+        fail(this.lastError || ev.reason || `the relay closed the connection (${ev.code ?? "?"})`);
         this.drop(ev.code ?? 1006, ev.reason ?? "", { by: "socket", clean: ev.wasClean ?? null });
       };
       socket.onerror = () => {
@@ -270,6 +277,8 @@ export class RelayLink extends SocketLink<RelayLinkState> {
         return;
       }
       case "welcome":
+        this.clockSkew = null;
+        this.lastErrorCode = null;
         this.lastHeard = this.lastBeat = this.now();
         this.heartbeat = setInterval(() => this.beat(), this.opts.heartbeatMs ?? HEARTBEAT_MS);
         this.openedAt = this.now();
@@ -294,9 +303,16 @@ export class RelayLink extends SocketLink<RelayLinkState> {
         connLog.emit("relay.goaway", { relay: this.opts.relay, retryMs: Number(message.retry_ms) || 0, reason: String(message.reason ?? ""), channels: this.routes.size });
         for (const fn of [...this.goawayListeners]) fn({ retryMs: Number(message.retry_ms) || 0, reason: String(message.reason ?? "") });
         return;
-      case "error":
+      case "error": {
+        this.lastErrorCode = typeof message.code === "string" ? message.code : null;
         this.lastError = typeof message.message === "string" ? message.message : String(message.code ?? "error");
+        const skew = parseWsClockSkew(message, this.now());
+        if (skew) {
+          this.clockSkew = skew;
+          connLog.emit("relay.failure", { relay: this.opts.relay, code: "clock_skew", serverTimeMs: skew.serverTimeMs, offsetMs: skew.offsetMs });
+        }
         return;
+      }
       default:
         return;
     }

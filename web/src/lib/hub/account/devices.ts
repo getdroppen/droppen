@@ -102,6 +102,7 @@ export function refusalOf(error: unknown): Refusal | null {
   if (!(error instanceof HubApiError)) return null;
   if (hubErrorKind(error) === "accountDeleted") return "deleted";
   if (error.status === 403 && error.code === "device_removed") return "removed";
+  if (error.status === 401 && error.code === "clock_skew") return null;
   if (error.status === 401) return "denied";
   return null;
 }

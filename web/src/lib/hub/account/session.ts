@@ -7,6 +7,7 @@
  */
 import { type ChainState, type DeviceKeys, DeviceKeysUnreadable, hex, type KeyStore, loadDeviceKeys, signHubLogin } from "@/lib/e2e";
 import { CODE_PAIRING_WINDOW_MS, type HubApi, type HubSession } from "../api";
+import { ClockSkewBackoff, isClockSkewError } from "../clock-skew";
 import {
   type AccountStorage,
   afreshKey,
@@ -46,6 +47,7 @@ export class AccountSession {
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
   private keepFreshFlag = false;
   private lastRenewal: { token: string; atMs: number } | null = null;
+  private readonly clockSkewBackoff = new ClockSkewBackoff();
 
   constructor(
     private readonly basics: AccountBasics,
@@ -82,6 +84,7 @@ export class AccountSession {
       );
       const fresh = await this.deps.api.deviceSession({ account: this.basics.account, device: this.basics.deviceId, timeMs, nonce, signature });
       Object.assign(this.deps.session, fresh);
+      this.clockSkewBackoff.reset();
       // The hub took these keys' signature for this id: they are the ones it was registered with.
       if (this.deps.deviceSignNote.read() === null) this.deps.deviceSignNote.write(hex(this.deps.keys.signPublic));
       this.deps.onSession?.({ ...this.deps.session });
@@ -149,6 +152,7 @@ export class AccountSession {
         this.renewSession().catch((error: unknown) => {
           const refused = refusalOf(error);
           if (refused) this.setRefusal(refused);
+          else if (isClockSkewError(error)) this.schedule(this.clockSkewBackoff.nextDelayMs());
           else this.schedule(RENEW_RETRY_MS);
         });
       },

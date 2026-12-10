@@ -68,6 +68,8 @@ function failureText(t: (key: string, options?: Record<string, unknown>) => stri
       return t("Create a local account for this device first, in Settings → Access. Once it is signed in to Droppen, your other devices are reachable through it, so it must not be open to anyone.");
     case "hub_unreachable":
       return t("This device could not reach droppen.app. Check its connection, then start again from Droppen on this device.");
+    case "clock_skew":
+      return t("This device's clock is too far off from server time. Turn on automatic date and time (NTP) in system settings, then start again for a new pairing code.");
     case "unreachable":
       return t("Droppen on this device did not answer. Is it still running?");
     default:

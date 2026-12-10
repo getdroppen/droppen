@@ -28,6 +28,7 @@ import { isLinkPath, LinkFlow, NoOpenerScreen, startHandshake, useNoOpener } fro
 import { provideCloudParts } from "@/app/cloud-parts";
 import { prefetchViews } from "@/app/view-prefetch";
 import { CloudBar } from "./cloud-bar";
+import { ClockSkewScreen } from "./clock-skew-screen";
 import { AddDeviceHint, SideBySideTip } from "./onboarding-hints";
 import { CopyWindowNotice } from "./plan";
 
@@ -53,6 +54,7 @@ const LAZY_FALLBACK = (
 
 // The sign-in screen and how it asks, for the tests that preview it.
 export { AuthScreen, authMethod } from "./auth-screen";
+export { ClockSkewScreen };
 export { ClearFailures };
 export type { AuthMethod } from "./auth-screen";
 
@@ -108,6 +110,8 @@ type Phase =
   | { kind: "unsupported"; missing: string[]; compat: boolean; session: HubSession; held: HeldSession }
   /** This browser's device keys did not come (`reason`): nothing replaced; try again, or (chosen) a new device. */
   | { kind: "keysUnreadable"; session: HubSession; reason: UnreadableReason; message: string }
+  /** The hub refused the device-session sign-in for `clock_skew`: keys and kept session stay intact. */
+  | { kind: "clockSkew"; session: HubSession; serverTimeMs: number | null; detectedAtMs: number; held: HeldSession }
   /** `held`: the hub session the page was using, ended by this screen's sign-out (no account is open to end it). */
   | { kind: "error"; message: string; held?: HeldSession };
 
@@ -347,14 +351,16 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         setPhase({ kind: "shell", account, link, shell });
       } catch (error) {
         if (stale()) return;
+        const held: HeldSession = { api, token: (opened.current?.account === session.account && opened.current.session.token) || session.token, account: session.account, store };
+        if (error instanceof HubApiError && error.code === "clock_skew") {
+          return setPhase({ kind: "clockSkew", session, serverTimeMs: error.serverTimeMs ?? null, detectedAtMs: Date.now(), held });
+        }
         if ((error instanceof HubApiError && error.status === 401) || (error instanceof AccountError && error.kind === "refused")) {
           clearSession();
           // Someone who was signed in here: the sign-in form, not the landing page.
           if (publicPage(location.pathname) === "landing") goPublic(SIGN_IN_PATH, { replace: true });
           return setPhase({ kind: "auth", error: undefined });
         }
-        // The session the page was using (renewed, if the account opened), for these screens' sign-out to end.
-        const held: HeldSession = { api, token: (opened.current?.account === session.account && opened.current.session.token) || session.token, account: session.account, store };
         if (error instanceof AccountError && error.kind === "fork") return setPhase({ kind: "fork", message: error.message, held });
         // An algorithm the browser turned out not to know, past the check: the same screen, never "storage did not answer".
         if (error instanceof E2eUnsupportedError) {
@@ -571,6 +577,20 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           onNewDevice={() => {
             setPhase({ kind: "boot" });
             void proceed(session, { replaceUnreadableKeys: true });
+          }}
+        />
+      );
+    }
+    case "clockSkew": {
+      const { session } = phase;
+      return (
+        <ClockSkewScreen
+          serverTimeMs={phase.serverTimeMs}
+          detectedAtMs={phase.detectedAtMs}
+          held={phase.held}
+          onRetry={() => {
+            setPhase({ kind: "boot" });
+            void proceed(session);
           }}
         />
       );

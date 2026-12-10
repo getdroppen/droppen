@@ -157,7 +157,9 @@ export class ChainFollower {
       try {
         await this.opts.account.sync();
       } catch (error) {
-        refused = this.opts.account.refusal !== null || (error instanceof HubApiError && (error.status === 401 || error.status === 403));
+        refused =
+          this.opts.account.refusal !== null ||
+          (error instanceof HubApiError && error.code !== "clock_skew" && (error.status === 401 || error.status === 403));
         if (!refused) throw error;
       }
     }
