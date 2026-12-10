@@ -10,9 +10,9 @@
 //! an agent's message stamped `<timestamp>`; and the last one names the
 //! model, as a CLI's newest entry names what it runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use droppen_accounts::login::Logins;
 use droppen_http::openapi_ext::Nullable;
@@ -99,6 +99,62 @@ fn register(providers: &mut ProviderRegistry, registry: &Arc<InjectionRegistry>)
     providers.register(Arc::new(FakeProvider {
         runs: Arc::new(FakeRuns { host: registry.host.clone() }),
     }));
+}
+
+/// Outcome for a gated [`FakeProvider`] archive call in route tests.
+pub(crate) enum ArchiveOutcome {
+    Ok(droppen_provider::ArchiveCleanup),
+    Err(String),
+    Panic(&'static str),
+}
+
+struct ArchiveGate {
+    entered_tx: tokio::sync::oneshot::Sender<()>,
+    release_rx: tokio::sync::oneshot::Receiver<()>,
+    outcome: ArchiveOutcome,
+}
+
+static ARCHIVE_GATES: OnceLock<Mutex<HashMap<(PathBuf, String), ArchiveGate>>> = OnceLock::new();
+static ARCHIVED_SESSIONS: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
+
+/// Pause the next [`FakeProvider`] archive of `(paths, id)` until the returned
+/// release sender fires, returning `entered_rx` (notified once `archive` has
+/// started) and `release_tx`.
+pub(crate) fn gate_archive(
+    paths: &Paths,
+    id: &str,
+    outcome: ArchiveOutcome,
+) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    ARCHIVE_GATES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(
+            (paths.home.clone(), id.to_string()),
+            ArchiveGate {
+                entered_tx,
+                release_rx,
+                outcome,
+            },
+        );
+    (entered_rx, release_tx)
+}
+
+/// Whether [`FakeProvider`] completed archiving `(paths, id)`.
+pub(crate) fn was_archived(paths: &Paths, id: &str) -> bool {
+    ARCHIVED_SESSIONS
+        .get()
+        .is_some_and(|set| set.lock().unwrap_or_else(|error| error.into_inner()).contains(&(paths.home.clone(), id.to_string())))
+}
+
+fn mark_archived(key: (PathBuf, String)) {
+    ARCHIVED_SESSIONS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(key);
 }
 
 /// Where fake session `id`'s transcript is under `paths`.
@@ -396,8 +452,49 @@ impl Run for FakeProvider {
         false
     }
 
-    fn archive<'a>(&'a self, _gate: &'a SpawnGate, _id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
-        Box::pin(std::future::ready(Ok(droppen_provider::ArchiveCleanup::default())))
+    fn archive<'a>(&'a self, _gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
+        let key = (self.runs.host.paths.home.clone(), id.to_string());
+        let gated = ARCHIVE_GATES
+            .get()
+            .and_then(|map| map.lock().unwrap_or_else(|error| error.into_inner()).remove(&key));
+        let Some(gate) = gated else {
+            mark_archived(key);
+            return Box::pin(std::future::ready(Ok(droppen_provider::ArchiveCleanup::default())));
+        };
+        match gate.outcome {
+            ArchiveOutcome::Panic(message) => Box::pin(async move {
+                let _ = gate.entered_tx.send(());
+                let _ = gate.release_rx.await;
+                std::panic::resume_unwind(Box::new(message))
+            }),
+            ArchiveOutcome::Ok(cleanup) => {
+                let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    let _ = gate.entered_tx.send(());
+                    let _ = gate.release_rx.await;
+                    mark_archived(key);
+                    let _ = result_tx.send(Ok(cleanup));
+                });
+                Box::pin(async move {
+                    result_rx
+                        .await
+                        .unwrap_or_else(|_| Err("fake archive task aborted".to_string()))
+                })
+            }
+            ArchiveOutcome::Err(message) => {
+                let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    let _ = gate.entered_tx.send(());
+                    let _ = gate.release_rx.await;
+                    let _ = result_tx.send(Err(message));
+                });
+                Box::pin(async move {
+                    result_rx
+                        .await
+                        .unwrap_or_else(|_| Err("fake archive task aborted".to_string()))
+                })
+            }
+        }
     }
 }
 
