@@ -52,6 +52,7 @@ async function boot(): Promise<void> {
   const mode = params.get("mode") === "snapshot" ? "snapshot" : "delta";
   const delayMs = Number(params.get("delay") ?? "2500");
   const historyDelayMs = Number(params.get("historyDelay") ?? "250");
+  const closeOnce = params.get("closeOnce") === "1";
   const theme = params.get("theme") === "light" ? "light" : "dark";
   const lang = params.get("lang") ?? "zh-CN";
   const initialRoute = params.get("route") ?? "/sessions";
@@ -96,6 +97,7 @@ async function boot(): Promise<void> {
   };
   let lastReadAt: string | null = bundle.lastReadAt;
   let delayedFirstDeliver = false;
+  let sentCloseOnce = false;
   let targetSubId: number | null = null;
 
   const isLive = () => metrics.liveDeliveredAt !== null;
@@ -235,6 +237,32 @@ async function boot(): Promise<void> {
           parsed = JSON.parse(String(ev.data)) as { sub?: number; type?: string };
         } catch {
           parsed = null;
+        }
+        if (
+          parsed &&
+          targetSubId !== null &&
+          parsed.sub === targetSubId &&
+          (parsed.type === "delta" || parsed.type === "snapshot" || parsed.type === "state") &&
+          closeOnce &&
+          !sentCloseOnce
+        ) {
+          if (releaseTimer === null) {
+            const subToClose = targetSubId;
+            const scheduleClose = () => {
+              if (!document.querySelector(".transcript-scroll")) {
+                releaseTimer = setTimeout(scheduleClose, 50);
+                return;
+              }
+              releaseTimer = setTimeout(() => {
+                releaseTimer = null;
+                sentCloseOnce = true;
+                heldFrames.length = 0;
+                userOnMessage?.({ data: JSON.stringify({ sub: subToClose, type: "closed" }) });
+              }, 250);
+            };
+            scheduleClose();
+          }
+          return;
         }
         if (
           parsed &&

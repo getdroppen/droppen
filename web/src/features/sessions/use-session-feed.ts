@@ -35,6 +35,8 @@ interface SessionFeedResult {
   isError: boolean;
   /** Live, retrying, or the server has kept saying the session is not there. */
   connection: FeedConnection;
+  /** True while `data` is an unconfirmed cached copy awaiting its first live frame. */
+  awaitingLive: boolean;
   /**
    * What the feed waits for while there is nothing to show (`data` is
    * `null`): connecting, the server's answer, the offline copy's download
@@ -176,6 +178,7 @@ export function useSessionFeed(
   const {
     data,
     connection,
+    awaitingLive,
     isLoadingEarlier,
     isLoadingLater,
     isResyncing,
@@ -231,6 +234,7 @@ export function useSessionFeed(
     // so in a banner instead of replacing the page with "session not found".
     isError: connection === "gone" && data === null,
     connection,
+    awaitingLive,
     opening,
     loadEarlier,
     loadLater,

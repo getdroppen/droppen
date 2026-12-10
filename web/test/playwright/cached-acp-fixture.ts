@@ -428,7 +428,8 @@ export function createCachedAcpScenario(mode: "delta" | "snapshot" = "delta"): C
     omittedItems: cachedStartIndex,
     prefixFp: cachedPrefixFp,
     startFp: `sfp:${record.sigSeq}:${cachedStartIndex}`,
-    fromCopy: true,
+    // Real local IndexedDB device copies are persisted from live windows and do
+    // not set `fromCopy: true` (that flag belongs to hub mirror / offline copies).
   };
 
   return { state, record, cachedFeedState, lastReadAt };

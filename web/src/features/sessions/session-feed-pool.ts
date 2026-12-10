@@ -133,6 +133,8 @@ export interface FeedOpening {
 export interface FeedView {
   data: FeedState | null;
   connection: FeedConnection;
+  /** True while `data` is an unconfirmed cached copy waiting for its first live frame. */
+  awaitingLive: boolean;
   isLoadingEarlier: boolean;
   /** Whether a newer history page is currently being fetched while scrolled above the tail. */
   isLoadingLater: boolean;
@@ -432,6 +434,7 @@ export class SessionFeed {
   private view: FeedView = {
     data: null,
     connection: "live",
+    awaitingLive: false,
     isLoadingEarlier: false,
     isLoadingLater: false,
     isResyncing: false,
@@ -479,7 +482,7 @@ export class SessionFeed {
     if (held) {
       // In memory already: the view's first frame is the transcript, and the
       // first attach resumes from it without waiting for anything.
-      this.view = { ...this.view, data: held, connection: "cached" };
+      this.view = { ...this.view, data: held, connection: "cached", awaitingLive: true };
     } else if (persist && persist.has?.(this.key) !== false) {
       // Bounded: the copy is worth a moment's wait, never a transcript that
       // does not connect because the device's storage stopped answering. A
@@ -492,7 +495,7 @@ export class SessionFeed {
           done = true;
           clearTimeout(timer);
           this.hydrating = null;
-          if (data && !this.view.data) this.patch({ data, connection: "cached" });
+          if (data && !this.view.data) this.patch({ data, connection: "cached", awaitingLive: true });
           resolve();
         };
         const timer = setTimeout(() => finish(null), HYDRATE_WAIT_MS);
@@ -523,6 +526,7 @@ export class SessionFeed {
     if (
       merged.data === this.view.data &&
       merged.connection === this.view.connection &&
+      merged.awaitingLive === this.view.awaitingLive &&
       merged.isLoadingEarlier === this.view.isLoadingEarlier &&
       merged.isLoadingLater === this.view.isLoadingLater &&
       merged.isResyncing === this.view.isResyncing &&
@@ -564,7 +568,7 @@ export class SessionFeed {
     // The copy itself, read back, is not news; nor is a window torn down or
     // detached from the live tail (reading older history must not overwrite
     // the device's cold-start tail copy).
-    if (data && this.view.connection !== "cached" && !windowHasMoreAfter(data)) {
+    if (data && !this.view.awaitingLive && !windowHasMoreAfter(data)) {
       this.deps.persist?.save(this.key, persistable(data));
     }
   }
@@ -640,7 +644,7 @@ export class SessionFeed {
    */
   prefetch(idleMs: number): void {
     if (this.viewers.size > 0 || this.run !== null) return;
-    if (this.view.data !== null && this.view.connection !== "cached") return;
+    if (this.view.data !== null && !this.view.awaitingLive) return;
     this.start();
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => this.stop(), idleMs);
@@ -712,8 +716,7 @@ export class SessionFeed {
     this.savedScroll = null;
     this.drafts.clear();
     this.patch({
-      data: null,
-      connection: "live",
+      data: null, connection: "live", awaitingLive: false,
       historyError: null,
       laterHistoryError: null,
       isLoadingEarlier: false,
@@ -741,7 +744,7 @@ export class SessionFeed {
     this.drafts.clear();
     // A window read back from the device stays marked as such until a frame
     // has confirmed or replaced it.
-    this.patch({ connection: this.view.connection === "cached" ? "cached" : "live", historyError: null });
+    this.patch({ connection: this.view.awaitingLive ? "cached" : "live", historyError: null });
     this.connect(run);
   }
 
@@ -948,7 +951,7 @@ export class SessionFeed {
       run.closedFrames = 0;
       run.retrying = false;
       // A window, so nothing is waited for any more (`patch` clears `opening`).
-      this.patch({ data: snapshot, historyError: null, laterHistoryError: null, connection: "live", isResyncing: false });
+      this.patch({ data: snapshot, historyError: null, laterHistoryError: null, connection: "live", awaitingLive: false, isResyncing: false });
     } else if (m.type === "reset") {
       clearTimeout(this.resyncTimer);
       this.resyncTimer = undefined;
@@ -962,11 +965,7 @@ export class SessionFeed {
       this.laterBuffer = null;
       let nextData = prev;
       if (prev && window) {
-        if (
-          catchup &&
-          window.startIndex >= prev.startIndex &&
-          window.startIndex <= prev.endIndex
-        ) {
+        if (catchup && window.startIndex >= prev.startIndex && window.startIndex <= prev.endIndex) {
           // Splice the fresh tail (and its `prefixFp`) onto the caught-up window
           // so scroll position above the tail stays undisturbed.
           const keep = window.startIndex - prev.startIndex;
@@ -992,7 +991,7 @@ export class SessionFeed {
           nextData = updateFeedWindow(prev, trimLiveWindow(window));
         }
       }
-      this.patch({ data: nextData, historyError: null, laterHistoryError: null, isResyncing: false });
+      this.patch({ data: nextData, historyError: null, laterHistoryError: null, connection: "live", awaitingLive: false, isResyncing: false });
     } else if (m.type === "delta") {
       const delta = transcriptDeltaOf(m);
       // A resumed attach opens with a delta rather than a snapshot, and is
@@ -1001,7 +1000,7 @@ export class SessionFeed {
       run.retrying = false;
       const prev = this.view.data;
       if (!prev) {
-        this.patch({ connection: "live", opening: null });
+        this.patch({ connection: "live", awaitingLive: false, opening: null });
         return;
       }
       // When reading older history with the tail trimmed away (`hasMoreAfter`),
@@ -1020,7 +1019,7 @@ export class SessionFeed {
           nextTotal === prev.totalItems && nextSig === prev.sig
             ? prev
             : updateFeedWindow(prev, { ...prev, sig: nextSig, totalItems: nextTotal, hasMoreAfter: true });
-        this.patch({ connection: "live", opening: null, data: nextData });
+        this.patch({ connection: "live", awaitingLive: false, opening: null, data: nextData });
         return;
       }
       const grown = applyTranscriptDelta(prev, delta);
@@ -1072,6 +1071,7 @@ export class SessionFeed {
       }
       this.patch({
         connection: "live",
+        awaitingLive: false,
         opening: null,
         ...(run.resyncNeedsReset ? {} : { isResyncing: false }),
         data: updateFeedWindow(prev, window),
@@ -1795,7 +1795,7 @@ export function createSessionFeedPool(
       if (prefetchedFeed?.key === key) {
         if (!prefetchedFeed.watched && !prefetchedFeed.running) {
           const view = prefetchedFeed.getView();
-          if (view.data === null || view.connection === "cached") {
+          if (view.data === null || view.awaitingLive) {
             prefetchedFeed.prefetch(Math.min(idleMs, limits.idleMs));
           }
         }
