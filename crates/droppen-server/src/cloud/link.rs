@@ -464,9 +464,7 @@ pub(super) async fn complete_sign_in(
                     tracing::warn!(%message, "the hub is unreachable; the sign-in failed");
                     refusal(StatusCode::BAD_GATEWAY, "hub_unreachable", &message)
                 }
-                ControlError::Begin(err @ BeginError::ClockSkew { .. }) => {
-                    refusal(StatusCode::CONFLICT, "clock_skew", &err.to_string())
-                }
+                ControlError::Begin(err @ BeginError::ClockSkew { .. }) => refusal(StatusCode::CONFLICT, "clock_skew", &err.to_string()),
                 ControlError::Begin(BeginError::Refused(message)) => refusal(StatusCode::CONFLICT, "refused", &message),
                 ControlError::Begin(BeginError::Enrolled(message)) => refusal(StatusCode::CONFLICT, "already_enrolled", &message),
                 ControlError::Unavailable(message) => refusal(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &message),

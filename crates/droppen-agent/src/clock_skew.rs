@@ -26,55 +26,89 @@ pub(crate) fn parse_server_time_ms(value: &Value) -> Option<u64> {
     value.get("server_time_ms").and_then(Value::as_u64)
 }
 
+/// Context for logging a `clock_skew` refusal before entering slow backoff.
+pub(crate) struct SkewRefusal<'a> {
+    pub(crate) role: &'a str,
+    pub(crate) local_ms: u64,
+    pub(crate) server_time_ms: Option<u64>,
+    pub(crate) message: &'a str,
+}
+
 /// Log a `clock_skew` refusal with offset & NTP guidance, re-anchor `detector`,
 /// and sleep for the next slow-backoff interval (interrupted immediately by a
 /// clock jump or `cancel`).
 pub(crate) async fn wait_after_clock_skew<C: DualClock>(
-    role: &str,
-    local_ms: u64,
-    server_time_ms: Option<u64>,
-    message: &str,
+    refusal: SkewRefusal<'_>,
     backoff: &mut ClockSkewBackoff,
     detector: &mut ClockJumpDetector<C>,
     cancel: &CancellationToken,
 ) -> WaitOutcome {
+    wait_after_clock_skew_until(refusal, backoff, detector, cancel, std::future::pending(), || false).await
+}
+
+/// Like [`wait_after_clock_skew`], but also wakes (returning [`WaitOutcome::Woken`]
+/// without resetting `backoff`) if `extra` completes or `should_wake()` returns
+/// `true` on any [`JUMP_POLL_INTERVAL`] (10 s) tick.
+pub(crate) async fn wait_after_clock_skew_until<C, F, W>(
+    refusal: SkewRefusal<'_>,
+    backoff: &mut ClockSkewBackoff,
+    detector: &mut ClockJumpDetector<C>,
+    cancel: &CancellationToken,
+    extra: F,
+    should_wake: W,
+) -> WaitOutcome
+where
+    C: DualClock,
+    F: Future<Output = ()>,
+    W: FnMut() -> bool,
+{
     let wait = backoff.next_delay();
-    let hint = format_skew_hint(local_ms, server_time_ms);
+    let hint = format_skew_hint(refusal.local_ms, refusal.server_time_ms);
     tracing::warn!(
-        role,
-        local_ms,
-        ?server_time_ms,
-        skew_ms = ?server_time_ms.map(|s| skew_ms(local_ms, s)),
+        role = refusal.role,
+        local_ms = refusal.local_ms,
+        server_time_ms = ?refusal.server_time_ms,
+        skew_ms = ?refusal.server_time_ms.map(|s| skew_ms(refusal.local_ms, s)),
         ?wait,
-        %message,
-        "{role} sign-in refused due to clock skew: {hint}"
+        message = %refusal.message,
+        "{} sign-in refused due to clock skew: {hint}",
+        refusal.role,
     );
     detector.reanchor();
-    let outcome = wait_clock_skew_for(wait, backoff, detector, cancel, std::future::pending()).await;
+    let outcome = wait_clock_skew_for(wait, backoff, detector, cancel, extra, should_wake).await;
     if outcome == WaitOutcome::ClockJumped {
-        tracing::info!(role, "system clock jump detected during clock-skew backoff; retrying immediately");
+        tracing::info!(
+            role = refusal.role,
+            "system clock jump detected during clock-skew backoff; retrying immediately"
+        );
     }
     outcome
 }
 
 /// Wait `wait` during clock-skew slow backoff, polling `detector` every
 /// [`JUMP_POLL_INTERVAL`] (10 s) so a system clock adjustment interrupts the
-/// sleep immediately and resets `backoff`.
-pub(crate) async fn wait_clock_skew_for<C, F>(
+/// sleep immediately and resets `backoff`, and `should_wake()` can end the
+/// wait without resetting `backoff`.
+pub(crate) async fn wait_clock_skew_for<C, F, W>(
     wait: Duration,
     backoff: &mut ClockSkewBackoff,
     detector: &mut ClockJumpDetector<C>,
     cancel: &CancellationToken,
     extra: F,
+    mut should_wake: W,
 ) -> WaitOutcome
 where
     C: DualClock,
     F: Future<Output = ()>,
+    W: FnMut() -> bool,
 {
-    let deadline = tokio::time::Instant::now() + wait;
-    let mut poll = tokio::time::interval(JUMP_POLL_INTERVAL);
+    if should_wake() {
+        return WaitOutcome::Woken;
+    }
+    let start = tokio::time::Instant::now();
+    let deadline = start + wait;
+    let mut poll = tokio::time::interval_at(start + JUMP_POLL_INTERVAL, JUMP_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    poll.tick().await;
     tokio::pin!(extra);
     loop {
         tokio::select! {
@@ -83,6 +117,9 @@ where
                 if detector.check() {
                     backoff.reset();
                     return WaitOutcome::ClockJumped;
+                }
+                if should_wake() {
+                    return WaitOutcome::Woken;
                 }
             }
             () = cancel.cancelled() => return WaitOutcome::Cancelled,
@@ -145,7 +182,15 @@ mod tests {
         });
 
         let start = tokio::time::Instant::now();
-        let outcome = wait_clock_skew_for(Duration::from_secs(600), &mut backoff, &mut detector, &cancel, std::future::pending()).await;
+        let outcome = wait_clock_skew_for(
+            Duration::from_secs(600),
+            &mut backoff,
+            &mut detector,
+            &cancel,
+            std::future::pending(),
+            || false,
+        )
+        .await;
         assert_eq!(outcome, WaitOutcome::ClockJumped);
         assert_eq!(backoff.step(), 0, "backoff must reset on clock jump");
         assert!(

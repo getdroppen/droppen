@@ -485,16 +485,22 @@ pub(crate) async fn run_with_clock<C: DualClock>(env: Env, clock: C) {
                 }
             }
             // Clock-skew slow backoff must NOT be interrupted by `nudge.notified()`:
-            // only cancellation or a detected system clock jump wakes it early.
+            // only cancellation, a detected system clock jump, or turning off /
+            // leaving the aggregator wakes it early (without resetting backoff).
             RoundWait::ClockSkew { local_ms, server_time_ms } => {
-                if crate::clock_skew::wait_after_clock_skew(
-                    "aggregator-controller",
+                let refusal = crate::clock_skew::SkewRefusal {
+                    role: "aggregator-controller",
                     local_ms,
                     server_time_ms,
-                    "clock_skew",
+                    message: "clock_skew",
+                };
+                if crate::clock_skew::wait_after_clock_skew_until(
+                    refusal,
                     &mut skew_backoff,
                     &mut detector,
                     &c.env.cancel,
+                    std::future::pending(),
+                    || !c.env.switch.is_on() || c.env.enrollment.view().is_none(),
                 )
                 .await
                     == crate::clock_skew::WaitOutcome::Cancelled

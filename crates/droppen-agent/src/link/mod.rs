@@ -159,6 +159,13 @@ pub struct Health {
     /// The hub's reported Unix epoch clock in ms, set when sign-in was refused
     /// for `clock_skew`.
     pub server_time_ms: Option<u64>,
+    /// Estimated local clock offset from a relay in ms (`local_ms - server_time_ms`),
+    /// set when a relay refuses sign-in for `clock_skew` (e.g. local clock off by
+    /// 1–5 min so the hub accepts while relays reject), and cleared once any relay
+    /// signs in or the hub reconnects.
+    pub relay_clock_skew_ms: Option<i64>,
+    /// The relay's reported Unix epoch clock in ms, set alongside `relay_clock_skew_ms`.
+    pub relay_server_time_ms: Option<u64>,
 }
 
 impl Shared {
@@ -200,6 +207,8 @@ impl Shared {
             health.refusal_code = None;
             health.clock_skew_ms = None;
             health.server_time_ms = None;
+            health.relay_clock_skew_ms = None;
+            health.relay_server_time_ms = None;
         } else if error.is_some() {
             health.error = error;
         }
@@ -216,6 +225,20 @@ impl Shared {
         health.refusal_code = Some("clock_skew".into());
         health.clock_skew_ms = server_time_ms.map(|srv| droppen_proto::clock_skew::skew_ms(local_ms, srv));
         health.server_time_ms = server_time_ms;
+        health.relay_clock_skew_ms = None;
+        health.relay_server_time_ms = None;
+    }
+
+    pub(super) fn set_relay_clock_skew(&self, local_ms: u64, server_time_ms: Option<u64>) {
+        let mut health = self.health.lock().expect("health");
+        health.relay_clock_skew_ms = server_time_ms.map(|srv| droppen_proto::clock_skew::skew_ms(local_ms, srv));
+        health.relay_server_time_ms = server_time_ms;
+    }
+
+    pub(super) fn clear_relay_clock_skew(&self) {
+        let mut health = self.health.lock().expect("health");
+        health.relay_clock_skew_ms = None;
+        health.relay_server_time_ms = None;
     }
 
     pub(super) fn set_refused(&self, code: &str, message: String) {
@@ -239,6 +262,24 @@ pub(super) type Pending = HashMap<u32, (String, Instant)>;
 const MAX_PENDING: usize = 256;
 /// …and none for longer than this (then it is refused, 4408).
 const PENDING_FOR: Duration = Duration::from_secs(30);
+
+#[cfg(feature = "test-support")]
+impl Running {
+    /// Record a relay-only `clock_skew` refusal on the running link's health (tests only).
+    pub fn set_relay_clock_skew_for_test(&self, local_ms: u64, server_time_ms: Option<u64>) {
+        self.shared.set_relay_clock_skew(local_ms, server_time_ms);
+    }
+
+    /// Clear relay-only `clock_skew` fields on the running link's health (tests only).
+    pub fn clear_relay_clock_skew_for_test(&self) {
+        self.shared.clear_relay_clock_skew();
+    }
+
+    /// Mark the hub connection state on the running link's health (tests only).
+    pub fn set_connected_for_test(&self, connected: bool) {
+        self.shared.set_health(connected, None);
+    }
+}
 
 #[cfg(test)]
 mod tests;

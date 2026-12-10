@@ -897,5 +897,34 @@ async fn cloud_link_finish_maps_clock_skew_to_409_and_get_cloud_exposes_health_f
     assert_eq!(body["link"]["serverTimeMs"], server_time);
     assert!(body["link"]["clockSkewMs"].is_i64(), "clockSkewMs must be a signed integer: {body}");
 
+    // 3. 60s–300s skew scenario: Hub stays connected (±5m) while relays reject (±1m) with `clock_skew`.
+    //    `GET /api/cloud` must expose `relayClockSkewMs` & `relayServerTimeMs` without altering
+    //    `connected`, and clear both once a relay attaches.
+    let relay_local = server_time + 120_000;
+    {
+        let running = state.cloud.control.running_link();
+        let run = running.as_ref().expect("link running");
+        run.set_connected_for_test(true);
+        run.set_relay_clock_skew_for_test(relay_local, Some(server_time));
+    }
+    let res = client.get(format!("{base}/api/cloud")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let relay_body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(relay_body["link"]["connected"], true);
+    assert!(relay_body["link"]["refusalCode"].is_null());
+    assert_eq!(relay_body["link"]["relayClockSkewMs"], 120_000);
+    assert_eq!(relay_body["link"]["relayServerTimeMs"], server_time);
+
+    {
+        let running = state.cloud.control.running_link();
+        running.as_ref().expect("link running").clear_relay_clock_skew_for_test();
+    }
+    let res = client.get(format!("{base}/api/cloud")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let cleared_body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(cleared_body["link"]["connected"], true);
+    assert!(cleared_body["link"]["relayClockSkewMs"].is_null());
+    assert!(cleared_body["link"]["relayServerTimeMs"].is_null());
+
     state.cloud.control.stop().await;
 }

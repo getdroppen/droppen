@@ -788,9 +788,10 @@ async fn run(
                         continue;
                     }
                     Err(RelayErr::ClockSkew { message, server_time_ms }) => {
-                        let role = format!("relay:{id}");
-                        if crate::clock_skew::wait_after_clock_skew(&role, now_ms_u64(), server_time_ms, &message, &mut skew_backoff, &mut detector, &cancel)
-                            .await
+                        let (local_ms, role) = (now_ms_u64(), format!("relay:{id}"));
+                        shared.set_relay_clock_skew(local_ms, server_time_ms);
+                        let refusal = crate::clock_skew::SkewRefusal { role: &role, local_ms, server_time_ms, message: &message };
+                        if crate::clock_skew::wait_after_clock_skew(refusal, &mut skew_backoff, &mut detector, &cancel).await
                             == crate::clock_skew::WaitOutcome::Cancelled
                         {
                             return;
@@ -892,6 +893,7 @@ async fn session(
         return Err(RelayErr::Other(format!("the relay refused the sign-in: {}", welcome["message"])));
     }
     tracing::info!(relay = %id, %origin, "signed in on a relay");
+    shared.clear_relay_clock_skew();
     let _ = events.send(Event::Attached(id.to_string(), generation, true));
     tickets.mark_unchanged();
 

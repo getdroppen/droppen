@@ -748,6 +748,8 @@ async fn relay_clock_skew_backs_off_slowly_keeps_ticket_and_wakes_on_jump() {
     let identity = droppen_proto::identity::MachineIdentity::from_seed(&[8; 32]);
     let st = crate::state::AgentState::enrolling("ws://127.0.0.1:9", "a-1", "m-1", [1; 16], 1_000);
     let mut shared = crate::link::test_shared(&paths, st, identity, crate::streams::Handle::detached(), crate::rotation::no_restart());
+    // Simulate 60s–300s skew window: Hub accepts (±5m) while Relay rejects (±1m).
+    shared.health.lock().unwrap().connected = true;
     let clock = Arc::new(FakeClock {
         wall: AtomicU64::new(1_700_000_180_000),
         mono: AtomicU64::new(5_000),
@@ -758,6 +760,7 @@ async fn relay_clock_skew_backs_off_slowly_keeps_ticket_and_wakes_on_jump() {
     let cancel = CancellationToken::new();
     let channels = Arc::new(AtomicUsize::new(0));
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let shared_check = shared.clone();
     let task = tokio::spawn(run(
         shared,
         "sin-1".into(),
@@ -782,12 +785,31 @@ async fn relay_clock_skew_backs_off_slowly_keeps_ticket_and_wakes_on_jump() {
     }
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
 
-    // Advance 5s: must stay in slow backoff (no fast retry) and must NOT emit Revoked.
-    tokio::time::advance(Duration::from_secs(5)).await;
-    tokio::task::yield_now().await;
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
-    while let Ok(ev) = ev_rx.try_recv() {
-        assert!(!matches!(ev, Event::Revoked(..)), "clock_skew must NOT discard ticket as Revoked");
+    // Wait until relay_clock_skew_ms is recorded on Health (proves refusal processed into backoff).
+    for _ in 0..50 {
+        if shared_check.health.lock().unwrap().relay_server_time_ms.is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    {
+        let h = shared_check.health.lock().unwrap();
+        assert!(h.connected, "relay clock_skew must NOT overwrite hub connected=true");
+        assert_eq!(h.refusal_code, None, "relay clock_skew must NOT overwrite hub refusal_code");
+        assert!(h.relay_clock_skew_ms.is_some(), "relay_clock_skew_ms must be exposed on Health");
+        assert_eq!(h.relay_server_time_ms, Some(1_700_000_000_000));
+    }
+
+    // Pump 4s (80 * 50ms) across real loopback WS I/O: must stay in slow backoff (no fast retry)
+    // and must NOT emit Revoked (kills fast-backoff regressions).
+    for _ in 0..80 {
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "relay must remain in slow backoff");
+        while let Ok(ev) = ev_rx.try_recv() {
+            assert!(!matches!(ev, Event::Revoked(..)), "clock_skew must NOT discard ticket as Revoked");
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
     }
 
     // Jump wall clock back 3 minutes (> 15s) and advance 10s poll interval.
@@ -811,6 +833,12 @@ async fn relay_clock_skew_backs_off_slowly_keeps_ticket_and_wakes_on_jump() {
     }
     assert!(attached, "relay must wake immediately on clock jump and attach with kept ticket");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    {
+        let h = shared_check.health.lock().unwrap();
+        assert!(h.connected);
+        assert_eq!(h.relay_clock_skew_ms, None, "relay attach must clear relay_clock_skew_ms");
+        assert_eq!(h.relay_server_time_ms, None, "relay attach must clear relay_server_time_ms");
+    }
     cancel.cancel();
     let _ = task.await;
 }

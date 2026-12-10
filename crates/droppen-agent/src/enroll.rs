@@ -410,7 +410,10 @@ mod tests {
             secret: [2; 16],
         };
         let err = files.begin_enrollment(&identity, &code, &url).await.err().unwrap();
-        assert!(matches!(err, BeginError::ClockSkew { server_time_ms: Some(1_700_000_000_000), .. }), "{err:?}");
+        assert!(
+            matches!(err, BeginError::ClockSkew { server_time_ms: Some(1_700_000_000_000), .. }),
+            "{err:?}"
+        );
         let msg = err.to_string();
         assert!(msg.contains("NTP"), "missing NTP hint: {msg}");
         assert!(msg.contains("new enrollment code"), "missing regenerate code hint: {msg}");

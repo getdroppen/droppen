@@ -237,3 +237,105 @@ async fn uplink_sign_in_classifies_clock_skew_origin_proof_and_retired() {
         .unwrap_err();
     assert!(matches!(err, droppen_relay_core::uplink::Ended::Fatal(_)), "got {err:?}");
 }
+
+async fn ws_login_probe(url: &str, origin: &str, holder: &SigningKey, ticket: &str, time_ms: u64, bad_sig: bool) -> (String, Value, Option<u16>) {
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.expect("connect to relay");
+    let first = ws.next().await.expect("challenge frame").expect("ws ok");
+    let challenge: Value = serde_json::from_str(first.to_text().expect("challenge text")).unwrap();
+    assert_eq!(challenge["t"], "challenge");
+    let nonce_hex = challenge["nonce"].as_str().expect("nonce");
+    let nonce: [u8; 32] = droppen_relay_core::config::unhex(nonce_hex).expect("hex").try_into().unwrap();
+
+    let sig = if bad_sig {
+        "00".repeat(64)
+    } else {
+        sign_login(holder, origin, nonce, time_ms)
+    };
+    let login = json!({
+        "t": "login",
+        "ticket": ticket,
+        "time_ms": time_ms,
+        "sig": sig,
+    });
+    ws.send(Message::Text(login.to_string().into())).await.unwrap();
+
+    let reply_msg = ws.next().await.expect("reply frame").expect("ws ok");
+    let raw = reply_msg.to_text().expect("reply text").to_string();
+    let parsed: Value = serde_json::from_str(&raw).expect("valid json");
+
+    let close_code = if parsed["t"] == "welcome" {
+        let _ = ws.close(None).await;
+        None
+    } else {
+        let mut code = None;
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Message::Close(Some(cf)) = frame {
+                code = Some(u16::from(cf.code));
+                break;
+            }
+        }
+        code
+    };
+    (raw, parsed, close_code)
+}
+
+#[tokio::test]
+async fn ws_login_returns_clock_skew_with_server_time_ms_and_keeps_denied_bytes_unchanged() {
+    let ticket_key = SigningKey::from_bytes(&[11; 32]);
+    let holder = SigningKey::from_bytes(&[12; 32]);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("ws://{addr}");
+    let config = Config {
+        bind: addr,
+        origin: origin.clone(),
+        hub: None,
+        id: "sin-1".into(),
+        key: SigningKey::from_bytes(&[7; 32]),
+        registration_token: None,
+        pinned_keys: Some(vec![(1, ticket_key.verifying_key().to_bytes())]),
+        state_dir: None,
+        trust_proxy: TrustProxy::None,
+        max_conns: 100,
+        drain: Duration::from_millis(50),
+        timing: Timing::default(),
+    };
+    let server = Server::new(config);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let srv_task = tokio::spawn(droppen_relay_core::run(server, listener, async move {
+        let _ = stop_rx.await;
+    }));
+
+    let ws_url = format!("{origin}/v1/connect");
+    let now = now_ms();
+    let ticket = make_ticket(&ticket_key, &holder, now.saturating_sub(1_000), now + 300_000);
+
+    // 1. Skewed timestamps (-120s and +61s) return `clock_skew` + `server_time_ms` and close with 4401.
+    for skewed in [now.saturating_sub(120_000), now + 61_000] {
+        let (_raw, parsed, close_code) = ws_login_probe(&ws_url, &origin, &holder, &ticket, skewed, false).await;
+        assert_eq!(parsed["t"], "error");
+        assert_eq!(parsed["code"], "clock_skew");
+        assert_eq!(parsed["message"], "system clock out of sync");
+        let srv_ms = parsed["server_time_ms"]
+            .as_u64()
+            .expect("clock_skew WS error must include server_time_ms");
+        assert!(srv_ms.abs_diff(now_ms()) < 5_000, "server_time_ms={srv_ms}");
+        assert_eq!(close_code, Some(CLOSE_DENIED));
+    }
+
+    // 2. Within ±60s window (+59s) succeeds with `welcome`.
+    let (_raw, parsed, _) = ws_login_probe(&ws_url, &origin, &holder, &ticket, now + 59_000, false).await;
+    assert_eq!(parsed["t"], "welcome");
+    assert_eq!(parsed["relay"], "sin-1");
+    assert_eq!(parsed["id"], "m-1");
+
+    // 3. In-window bad signature returns exact byte-for-byte legacy `denied` frame (no server_time_ms) + 4401.
+    let (raw, parsed, close_code) = ws_login_probe(&ws_url, &origin, &holder, &ticket, now, true).await;
+    assert_eq!(raw, r#"{"t":"error","code":"denied","message":"sign-in refused"}"#);
+    assert_eq!(parsed["code"], "denied");
+    assert!(parsed.get("server_time_ms").is_none());
+    assert_eq!(close_code, Some(CLOSE_DENIED));
+
+    let _ = stop_tx.send(());
+    srv_task.await.unwrap().unwrap();
+}

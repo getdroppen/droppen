@@ -2038,6 +2038,28 @@
             ],
             "description": "The hub refuses this computer's sign-in: retried, and never taken as\na removal (only the verified chain removes it)."
           },
+          "relayClockSkewMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated local clock offset from a relay in ms (`local_ms - server_time_ms`),\nset when a relay refuses sign-in for `clock_skew` while the hub is connected."
+          },
+          "relayServerTimeMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The relay's reported Unix epoch clock in ms, set alongside `relay_clock_skew_ms`."
+          },
           "removedMs": {
             "anyOf": [
               {

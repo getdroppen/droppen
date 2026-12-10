@@ -268,10 +268,9 @@ async fn agent_hub_link_clock_skew_preserves_staged_key_updates_health_and_recov
         assert!(h.clock_skew_ms.is_some(), "clock_skew_ms must be computed");
     }
 
-    // Advance 5 seconds: must remain in slow backoff (>= 15s), no extra login attempt!
-    tokio::time::advance(Duration::from_secs(5)).await;
-    tokio::task::yield_now().await;
-    assert_eq!(attempts.load(Ordering::SeqCst), 1, "must stay in slow backoff");
+    // Pump 4s (80 * 50ms) across real loopback I/O: must remain in slow backoff (>= 15s),
+    // no extra login attempt (kills 500ms / 1s fast-retry regressions).
+    assert!(!pump_until(|| attempts.load(Ordering::SeqCst) >= 2).await, "must stay in slow backoff");
     assert!(!old_key_tried.load(Ordering::SeqCst));
 
     // Allow hub to accept (first rejecting staged key as `denied` -> then welcoming old key),
@@ -397,10 +396,12 @@ async fn aggregator_controller_clock_skew_keeps_keys_ignores_nudge_and_wakes_on_
     );
 
     // Nudging during clock_skew slow backoff MUST NOT wake the controller!
+    // Pump 4s (80 * 50ms) across real loopback HTTP I/O so any nudge-break or fast-retry mutation fails.
     nudge.notify_one();
-    tokio::time::advance(Duration::from_secs(5)).await;
-    tokio::task::yield_now().await;
-    assert_eq!(session_hits.load(Ordering::SeqCst), 1, "nudge must NOT interrupt clock_skew slow backoff");
+    assert!(
+        !pump_until(|| session_hits.load(Ordering::SeqCst) >= 2).await,
+        "nudge must NOT interrupt clock_skew slow backoff"
+    );
 
     // Disable skew on mock hub, trigger clock jump (>15s), advance 10s poll -> immediate recovery!
     skew_active.store(false, Ordering::SeqCst);
@@ -537,10 +538,11 @@ async fn aggregator_copies_clock_skew_preserves_session_and_copies_and_wakes_on_
     );
     assert_eq!(session_mints.load(Ordering::SeqCst), 1);
 
-    // Advance 5 seconds: still in slow backoff, no retry yet.
-    tokio::time::advance(Duration::from_secs(5)).await;
-    tokio::task::yield_now().await;
-    assert_eq!(ws_logins.load(Ordering::SeqCst), 1);
+    // Pump 4s (80 * 50ms) across real loopback WS I/O: still in slow backoff, no retry yet.
+    assert!(
+        !pump_until(|| ws_logins.load(Ordering::SeqCst) >= 2).await,
+        "copies must stay in slow backoff"
+    );
 
     // Resolve skew on hub and trigger DualClock jump (>15s).
     skew_active.store(false, Ordering::SeqCst);
@@ -560,4 +562,167 @@ async fn aggregator_copies_clock_skew_preserves_session_and_copies_and_wakes_on_
 
     cancel.cancel();
     let _ = task.await;
+}
+
+/// Turning the aggregator switch off during `clock_skew` slow backoff must wake
+/// both `controller` and `copies` promptly (within the 10s poll interval, never
+/// waiting out the 15s–600s backoff) so `keys_out` and in-memory `LiveCopies`
+/// are cleared immediately without hitting the hub again.
+#[tokio::test(start_paused = true)]
+async fn aggregator_switch_off_during_clock_skew_exits_backoff_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::for_instance(dir.path().to_path_buf(), "switch-off-skew");
+    let me = MachineIdentity::from_seed(&[10; 32]);
+
+    // Seed copies.db with one session row so copies preloads it into LiveCopies.
+    {
+        let mut store = CopyStore::open(&paths, "a-1", "m-me", Box::new(|| true)).unwrap();
+        let stream = droppen_proto::record::stream_id(&[0x22; 32], "claude", "s1").unwrap();
+        let host = MachineIdentity::from_seed(&[11; 32]);
+        let head = droppen_proto::record::StreamHead {
+            stream,
+            next_seq: 1,
+            epoch: 0,
+            link: [5; 32],
+            time_ms: 1_000,
+        }
+        .sign(host.signing_key());
+        store
+            .put(&crate::aggregator::store::Row {
+                host: "m-2".into(),
+                kind: crate::aggregator::store::Kind::Status,
+                name: String::new(),
+                stream,
+                epoch: 0,
+                head: Some(head),
+                state: Some(r#"{"online":true}"#.into()),
+                too_large: false,
+                head_key: Some(host.sign_public()),
+                updated_ms: 1_000,
+            })
+            .unwrap();
+    }
+
+    let session_hits = Arc::new(AtomicUsize::new(0));
+    let session_srv = session_hits.clone();
+    let app = axum::Router::new()
+        .route(
+            "/v1/session/challenge",
+            post(|| async { Json(json!({"nonce": droppen_base::text::hex(&[0x44; 32])})) }),
+        )
+        .route(
+            "/v1/session",
+            post(move || {
+                let hits = session_srv.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({
+                            "error": "clock_skew",
+                            "message": "clock out of sync",
+                            "server_time_ms": 1_700_000_000_000u64,
+                        })),
+                    )
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let (st, _, _) = build_enrolled_state(&origin, &me);
+    let enrollment = Arc::new(LinkEnrollment(Arc::new(Mutex::new(st))));
+    let switch = TestSwitch::on();
+    let (_chain_tx, chain_rx) = watch::channel(0u64);
+    let cancel = CancellationToken::new();
+
+    // Seed controller with one host key so it publishes a non-empty KeyRing to copies.
+    let mut initial_keys = HostKeys::load(&paths, "a-1", "m-me").unwrap();
+    initial_keys.put("m-2", 0, &[0x22; 32]).unwrap();
+    drop(initial_keys);
+    let (keys_tx, keys_rx) = watch::channel(None);
+
+    let ctrl_status = Arc::new(Mutex::new(controller::Status::default()));
+    let copies_status = Arc::new(Mutex::new(copies::Status::default()));
+    let live = LiveCopies::new();
+    let clock = FakeDualClock::new(1_700_000_600_000, 10_000);
+
+    let ctrl_task = tokio::spawn(controller::run_with_clock(
+        controller::Env {
+            paths: paths.clone(),
+            identity: Arc::new(MachineIdentity::from_seed(&[10; 32])),
+            enrollment: enrollment.clone(),
+            switch: switch.clone(),
+            chain: chain_rx.clone(),
+            nudge: Arc::new(Notify::new()),
+            cancel: cancel.clone(),
+            status: ctrl_status.clone(),
+            keys_out: keys_tx,
+            timing: controller::Timing::default(),
+            may_sign_in: None,
+            device_names: None,
+        },
+        clock.clone(),
+    ));
+
+    let copies_task = tokio::spawn(copies::run_with_clock(
+        copies::Env {
+            paths: paths.clone(),
+            identity: Arc::new(me),
+            enrollment,
+            switch: switch.clone(),
+            chain: chain_rx,
+            keys: keys_rx.clone(),
+            nudge: Arc::new(Notify::new()),
+            cancel: cancel.clone(),
+            status: copies_status.clone(),
+            live: live.clone(),
+            resync: None,
+            may_sign_in: None,
+        },
+        clock,
+    ));
+
+    // Wait until both controller and copies have hit clock_skew and entered slow backoff (>= 15s).
+    assert!(
+        pump_until(|| ctrl_status.lock().unwrap().error.as_deref().is_some_and(|e| e.contains("clock skew"))
+            && copies_status.lock().unwrap().error.as_deref().is_some_and(|e| e.contains("clock skew")))
+        .await,
+        "both controller and copies must enter clock_skew backoff"
+    );
+    assert!(keys_rx.borrow().is_some(), "controller published host keys before switch-off");
+    assert!(live.held() > 0, "copies preloaded status into LiveCopies before switch-off");
+    // Let both tasks park inside the slow-backoff select loop before toggling the switch.
+    tokio::time::advance(Duration::from_millis(100)).await;
+    tokio::task::yield_now().await;
+    let hits_before_off = session_hits.load(Ordering::SeqCst);
+
+    // Owner disables aggregator while both tasks are inside slow backoff (15s–600s).
+    switch.set(false);
+    // Advance strictly less than the 15s minimum backoff (10s poll tick fires, never backoff expiry).
+    tokio::time::advance(Duration::from_secs(10)).await;
+
+    assert!(
+        pump_until(|| !ctrl_status.lock().unwrap().running
+            && keys_rx.borrow().is_none()
+            && live.held() == 0
+            && copies_status.lock().unwrap().error.is_none())
+        .await,
+        "turning aggregator off during clock_skew backoff must clear controller keys and LiveCopies within 10s: ctrl_running={}, keys_none={}, live_held={}, copies_err={:?}",
+        ctrl_status.lock().unwrap().running,
+        keys_rx.borrow().is_none(),
+        live.held(),
+        copies_status.lock().unwrap().error,
+    );
+    assert_eq!(
+        session_hits.load(Ordering::SeqCst),
+        hits_before_off,
+        "turning aggregator off must not trigger extra hub sign-in retries"
+    );
+
+    cancel.cancel();
+    let _ = ctrl_task.await;
+    let _ = copies_task.await;
 }

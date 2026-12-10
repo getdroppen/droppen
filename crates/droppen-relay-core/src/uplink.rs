@@ -60,15 +60,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt};
-use rand::Rng;
 use droppen_proto::clock_skew::{
     format_skew_hint, skew_ms, ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock, JUMP_POLL_INTERVAL,
 };
 use droppen_proto::sig::{HubLogin, LoginRole};
 use droppen_proto::ticket::TicketRole;
 use droppen_proto::wire::relay::RelayToHub;
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use rand::Rng;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -123,10 +123,10 @@ async fn wait_clock_skew<C: DualClock>(
     detector: &mut ClockJumpDetector<C>,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> bool {
-    let deadline = tokio::time::Instant::now() + wait;
-    let mut poll = tokio::time::interval(JUMP_POLL_INTERVAL);
+    let start = tokio::time::Instant::now();
+    let deadline = start + wait;
+    let mut poll = tokio::time::interval_at(start + JUMP_POLL_INTERVAL, JUMP_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    poll.tick().await;
     loop {
         tokio::select! {
             () = tokio::time::sleep_until(deadline) => return true,
@@ -744,9 +744,13 @@ mod tests {
         assert!(sent_skew.load(Ordering::SeqCst));
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
 
-        // Advance 5 seconds: still in slow backoff (>= 15s), must NOT retry yet and must NOT exit fatally.
-        tokio::time::advance(Duration::from_secs(5)).await;
-        tokio::task::yield_now().await;
+        // Pump 4s (80 * 50ms) across real loopback I/O: still in slow backoff (>= 15s),
+        // must NOT retry yet (kills 500ms / 1s fast-retry regressions) and must NOT exit fatally.
+        for _ in 0..80 {
+            assert_eq!(attempts.load(Ordering::SeqCst), 1, "uplink must remain in slow backoff");
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(50)).await;
+        }
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert!(!task.is_finished(), "clock_skew must not terminate relay uplink fatally");
 

@@ -465,27 +465,27 @@ pub(crate) async fn run(shared: Arc<Shared>) {
                 return;
             }
         };
-        if let Err(ConnectionEnd::ClockSkew { message, local_ms, server_time_ms }) = result {
-            shared.set_clock_skew(format_skew_hint(local_ms, server_time_ms), local_ms, server_time_ms);
-            if shared.cancel.is_cancelled() {
-                return;
+        let failed_error = match result {
+            Err(ConnectionEnd::ClockSkew { message, local_ms, server_time_ms }) => {
+                shared.set_clock_skew(format_skew_hint(local_ms, server_time_ms), local_ms, server_time_ms);
+                if shared.cancel.is_cancelled() {
+                    return;
+                }
+                let refusal = crate::clock_skew::SkewRefusal { role: "hub", local_ms, server_time_ms, message: &message };
+                if crate::clock_skew::wait_after_clock_skew(refusal, &mut skew_backoff, &mut detector, &shared.cancel).await
+                    == crate::clock_skew::WaitOutcome::Cancelled
+                {
+                    return;
+                }
+                continue;
             }
-            if crate::clock_skew::wait_after_clock_skew("hub", local_ms, server_time_ms, &message, &mut skew_backoff, &mut detector, &shared.cancel)
-                .await
-                == crate::clock_skew::WaitOutcome::Cancelled
-            {
-                return;
-            }
-            continue;
-        }
+            Ok(()) => None,
+            Err(ConnectionEnd::Failed(error)) => Some(error),
+        };
         if shared.health.lock().expect("health").refusal_code.as_deref() != Some("clock_skew") {
             skew_backoff.reset();
         }
-        let err_msg = match &result {
-            Ok(()) => "the hub closed the connection".into(),
-            Err(ConnectionEnd::Failed(e)) => e.clone(),
-            Err(ConnectionEnd::ClockSkew { .. }) => unreachable!("handled above"),
-        };
+        let err_msg = failed_error.clone().unwrap_or_else(|| "the hub closed the connection".into());
         shared.set_health(false, Some(err_msg));
         if shared.state.lock().expect("agent state").removed() {
             tracing::warn!("this machine was removed from the account: the hub link stops");
@@ -495,10 +495,9 @@ pub(crate) async fn run(shared: Arc<Shared>) {
         if shared.cancel.is_cancelled() {
             return;
         }
-        match result {
-            Ok(()) => tracing::info!("hub connection closed; reconnecting"),
-            Err(ConnectionEnd::Failed(error)) => tracing::warn!(%error, "hub connection failed; reconnecting"),
-            Err(ConnectionEnd::ClockSkew { .. }) => unreachable!("handled above"),
+        match failed_error {
+            None => tracing::info!("hub connection closed; reconnecting"),
+            Some(error) => tracing::warn!(%error, "hub connection failed; reconnecting"),
         }
         // A renewal of this device's identity key: the staged key signs in now.
         if shared.rotation.take_again() {

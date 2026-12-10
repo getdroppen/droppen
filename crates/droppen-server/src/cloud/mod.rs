@@ -192,6 +192,11 @@ pub struct CloudLinkHealth {
     pub clock_skew_ms: Option<i64>,
     /// The hub's reported Unix epoch clock in ms, set when sign-in was refused for `clock_skew`.
     pub server_time_ms: Option<u64>,
+    /// Estimated local clock offset from a relay in ms (`local_ms - server_time_ms`),
+    /// set when a relay refuses sign-in for `clock_skew` while the hub is connected.
+    pub relay_clock_skew_ms: Option<i64>,
+    /// The relay's reported Unix epoch clock in ms, set alongside `relay_clock_skew_ms`.
+    pub relay_server_time_ms: Option<u64>,
     /// The verified device chain's seq.
     pub chain_seq: Option<u64>,
     /// Current devices and machines in the account.
@@ -635,6 +640,8 @@ async fn status_for(state: &CloudState, user: Option<&str>) -> CloudStatus {
             refusal_code: agent.refusal_code.clone(),
             clock_skew_ms: agent.clock_skew_ms,
             server_time_ms: agent.server_time_ms,
+            relay_clock_skew_ms: agent.relay_clock_skew_ms,
+            relay_server_time_ms: agent.relay_server_time_ms,
             chain_seq: agent.chain_seq,
             devices: agent.devices.map(|n| n as u64),
             machines: agent.machines.map(|n| n as u64),

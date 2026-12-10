@@ -3982,6 +3982,13 @@ export interface components {
              *     a removal (only the verified chain removes it).
              */
             refused?: string | null;
+            /**
+             * @description Estimated local clock offset from a relay in ms (`local_ms - server_time_ms`),
+             *     set when a relay refuses sign-in for `clock_skew` while the hub is connected.
+             */
+            relayClockSkewMs?: number | null;
+            /** @description The relay's reported Unix epoch clock in ms, set alongside `relay_clock_skew_ms`. */
+            relayServerTimeMs?: number | null;
             /** @description When this machine learnt it was removed. */
             removedMs?: number | null;
             /** @description Renewing this computer's identity key. */

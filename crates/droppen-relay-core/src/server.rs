@@ -336,7 +336,7 @@ impl Server {
     }
 
     /// [`Server::check_ticket`] evaluated at a single caller-sampled timestamp `now`.
-    pub fn check_ticket_at(&self, text: &str, now: u64) -> Result<RelayTicket, TicketError> {
+    pub(crate) fn check_ticket_at(&self, text: &str, now: u64) -> Result<RelayTicket, TicketError> {
         let signed = SignedTicket::parse(text)?;
         let ticket = signed.verify(|kid| self.key_of(kid), &self.config.id, now)?;
         if self.revoked_at(&ticket.account, &ticket.id, ticket.role, ticket.issued_ms, now) {
