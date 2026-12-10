@@ -178,12 +178,12 @@ where
             if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
                 too_large(format!("one request may carry {MAX_REQUEST_BYTES} bytes"), MAX_REQUEST_BYTES)
             } else {
-                coded(StatusCode::BAD_REQUEST, codes::INVALID, rejection.body_text())
+                coded(StatusCode::BAD_REQUEST, codes::INVALID, "failed to read request body")
             }
         })?;
-        serde_json::from_slice(&bytes)
+        droppen_http::extract::deserialize_json(&bytes)
             .map(PluginJson)
-            .map_err(|error| coded(StatusCode::BAD_REQUEST, codes::INVALID, error.to_string()))
+            .map_err(|error| coded(StatusCode::BAD_REQUEST, codes::INVALID, error.into_message()))
     }
 }
 
@@ -989,6 +989,73 @@ mod tests {
         assert_eq!(body["limit"], json!(MAX_REQUEST_BYTES));
         let (status, body) = send("{".into()).await;
         assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
+    }
+
+    #[tokio::test]
+    async fn plugin_json_redacts_secrets_from_400_errors() {
+        const SECRET: &str = "sk-secret-sentinel-998877";
+        const ALPHA_SECRET: &str = "ghp_secret_sentinel_998877";
+
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct StrictDoc {
+            count: u32,
+            #[serde(default)]
+            headers: std::collections::HashMap<String, u32>,
+        }
+
+        let put_doc = |PluginJson(body): PluginJson<PluginPutDoc>| async move { body.value.to_string() };
+        let put_strict = |PluginJson(doc): PluginJson<StrictDoc>| async move { format!("{}:{}", doc.count, doc.headers.len()) };
+        let mut router = gotcha::axum::Router::new()
+            .route("/put", gotcha::axum::routing::put(put_doc))
+            .route("/strict", gotcha::axum::routing::put(put_strict));
+
+        let mut send = |uri: &'static str, payload: String| {
+            let request = Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(payload))
+                .unwrap();
+            let fut = router.call(request);
+            async move {
+                let response = fut.await.unwrap();
+                let status = response.status();
+                let raw = gotcha::axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                let text = String::from_utf8(raw.to_vec()).unwrap();
+                let parsed = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+                (status, text, parsed)
+            }
+        };
+
+        let (status, raw, body) = send("/put", format!(r#"{{"expectedRevision":"{SECRET}","value":1}}"#)).await;
+        assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
+        assert_eq!(body["message"], json!("expectedRevision: invalid type"));
+        assert!(!raw.contains(SECRET), "leaked secret: {raw}");
+
+        let (status, raw, body) = send("/strict", format!(r#"{{"{ALPHA_SECRET}":1}}"#)).await;
+        assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
+        assert_eq!(body["message"], json!("invalid JSON body: unknown field"));
+        assert!(!raw.contains(ALPHA_SECRET), "leaked alpha secret: {raw}");
+
+        let (status, raw, body) = send("/strict", format!(r#"{{"count":1,"headers":{{"{SECRET}":"bad"}}}}"#)).await;
+        assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
+        assert_eq!(body["message"], json!("headers.<key>: invalid type"));
+        assert!(!raw.contains(SECRET), "leaked secret: {raw}");
+
+        let pat_secret = ["ghp", "_", "0123456789abcdef0123456789abcdef0123"].concat();
+        let (status, raw, body) = send("/strict", format!(r#"{{"count":1,"headers":{{"{pat_secret}":"bad"}}}}"#)).await;
+        assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
+        assert_eq!(body["message"], json!("headers.<key>: invalid type"));
+        assert!(!raw.contains(&pat_secret), "leaked pat secret: {raw}");
+
+        let (status, raw, body) = send("/put", format!(r#"{{"expectedRevision":null,"value":1}} {SECRET}"#)).await;
+        assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
+        assert!(
+            body["message"].as_str().unwrap_or_default().starts_with("invalid JSON syntax (at line "),
+            "unexpected message: {body}"
+        );
+        assert!(!raw.contains(SECRET), "leaked secret: {raw}");
     }
 
     /// The handler-level check is the second lock on the same door: the
