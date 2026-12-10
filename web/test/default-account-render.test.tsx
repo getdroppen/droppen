@@ -752,3 +752,29 @@ test("emptying the chat's box while it is held calls it off; what was pressed is
   assert.equal(propsOf(box()).value as unknown, "as pressed, then more", "what was typed after the press stays in the box");
   assert.deepEqual(errors, []);
 });
+
+test("settings: account rows vertically center every grid column without top-rail drift", async (t) => {
+  const sent: Sent[] = [];
+  const agy = { ...account(SPARE, "agy-work"), provider: "agy", kind: "native_login", usageEnabled: true, rotation: true };
+  reset(sent, list([account(WORK, "work", [RESTING]), agy], "signed_in"));
+  const { root, errors } = await mount(<AccountsSection />);
+  t.after(() => root.unmount());
+  const workRow = () => first((n) => n.getAttribute("data-account-row") === WORK);
+  await until("account rows", () => !!workRow());
+
+  for (const id of [WORK, SPARE]) {
+    const row = first((n) => n.getAttribute("data-account-row") === id)!;
+    const grid = row.querySelector("[data-account-type]")?.parentElement;
+    assert.ok(grid, `${id}: row grid exists`);
+    const gridClass = grid.getAttribute("class") ?? "";
+    assert.match(gridClass, /\bitems-center\b/, `${id}: row grid vertically centers columns`);
+    assert.doesNotMatch(gridClass, /\bitems-start\b/, `${id}: row grid does not pin columns to top`);
+    const handleWrap = row.querySelector("[data-drag-handle]")?.parentElement;
+    assert.ok(handleWrap, `${id}: drag handle wrapper exists`);
+    assert.doesNotMatch(handleWrap.getAttribute("class") ?? "", /self-start|mt-0\.5/, `${id}: drag handle has no top-rail offset`);
+    const typeEl = row.querySelector("[data-account-type]");
+    assert.doesNotMatch(typeEl?.getAttribute("class") ?? "", /self-start/, `${id}: type column follows grid centering`);
+    assert.ok(row.querySelector("[data-account-main]"), `${id}: main info column marked for layout checks`);
+  }
+  assert.deepEqual(errors, []);
+});

@@ -327,14 +327,14 @@ export function AccountRow({
 
       <div
         className={cn(
-          "grid gap-x-2 gap-y-2 @min-[44rem]/account:items-start @min-[44rem]/account:gap-x-3 @min-[44rem]/account:gap-y-0",
+          "grid items-center gap-x-2 gap-y-1.5 @min-[44rem]/account:gap-x-3 @min-[44rem]/account:gap-y-0",
           sortable
-            ? "grid-cols-[auto_minmax(0,1fr)_auto] @min-[44rem]/account:grid-cols-[1.5rem_8.5rem_minmax(0,1fr)_7.25rem_6.75rem]"
-            : "grid-cols-[minmax(0,1fr)_auto] @min-[44rem]/account:grid-cols-[8.5rem_minmax(0,1fr)_7.25rem_6.75rem]",
+            ? "grid-cols-[auto_minmax(0,1fr)_auto] @min-[44rem]/account:grid-cols-[1.5rem_8.5rem_minmax(0,1fr)_7.25rem_7.25rem]"
+            : "grid-cols-[minmax(0,1fr)_auto] @min-[44rem]/account:grid-cols-[8.5rem_minmax(0,1fr)_7.25rem_7.25rem]",
         )}
       >
         {sortable && (
-          <div className="col-start-1 row-start-1 flex items-center self-center @min-[44rem]/account:mt-0.5 @min-[44rem]/account:self-start">
+          <div className="col-start-1 row-start-1 flex items-center">
             <button
               type="button"
               data-drag-handle={account.id}
@@ -360,7 +360,7 @@ export function AccountRow({
         <div
           data-account-type={`${provider}:${account.kind}`}
           className={cn(
-            "row-start-1 min-w-0 self-center @min-[44rem]/account:self-start",
+            "row-start-1 min-w-0",
             sortable ? "col-start-2" : "col-start-1",
           )}
         >
@@ -380,6 +380,7 @@ export function AccountRow({
 
         {/* Main info column: editable label, default badge, email, quota bars, compact badge, rest chips. */}
         <div
+          data-account-main=""
           className={cn(
             "row-start-2 min-w-0 @min-[44rem]/account:col-span-1 @min-[44rem]/account:row-start-1",
             sortable ? "col-start-2 col-span-2 @min-[44rem]/account:col-start-3" : "col-start-1 col-span-2 @min-[44rem]/account:col-start-2",
