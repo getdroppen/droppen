@@ -39,7 +39,7 @@
     "web/src/features/cloud/hub-shell.ts": 1210,
     "web/src/features/landing/security/security-copy.ts": 1805,
     "web/src/features/landing/security/security.tsx": 1281,
-    "web/src/features/sessions/composer-controls.tsx": 1434,
+    "web/src/features/sessions/composer-controls.tsx": 1323,
     "web/src/features/sessions/session-detail.tsx": 1896,
     "web/src/features/sessions/session-feed-pool.ts": 1820,
     "web/src/features/sessions/session-search-view.tsx": 1234,
