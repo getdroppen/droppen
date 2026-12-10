@@ -24,9 +24,35 @@ async fn probing_account(probe: &Probe, label: &str, secret: &str) -> String {
     id
 }
 
+/// Find one account's quota entry by id.
+fn account_quota<'a>(quota: &'a Value, id: &str) -> &'a Value {
+    quota["accounts"]
+        .as_array()
+        .expect("accounts")
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .unwrap_or_else(|| panic!("account {id} missing from quota: {quota}"))
+}
+
+/// Add a single `kind: "local"` account for `provider` and return its id.
+async fn add_local(probe: &Probe, provider: &str) -> String {
+    probe
+        .send_ok(
+            "POST",
+            "/api/accounts",
+            json!({"label": "Local login", "kind": "local", "provider": provider}),
+            201,
+        )
+        .await["id"]
+        .as_str()
+        .expect("local id")
+        .to_string()
+}
+
 #[tokio::test]
 async fn the_local_plan_and_windows_come_back_together() {
-    let probe = Probe::start().await;
+    let probe = Probe::start_empty().await;
+    let claude_local_id = add_local(&probe, "claude").await;
     // The plan label is the one thing read out of the user's own credentials.
     std::fs::create_dir_all(probe.local_root()).expect("local root");
     std::fs::write(
@@ -45,8 +71,12 @@ async fn the_local_plan_and_windows_come_back_together() {
     assert_eq!(windows[0]["usedPercent"], 12.0);
     assert_eq!(windows[0]["remainingPercent"], 88.0);
     assert_eq!(windows[1]["label"], "weekly");
-    assert_eq!(quota["codex"], Value::Null, "no codex sessions, nothing to report");
-    assert_eq!(quota["accounts"].as_array().expect("accounts").len(), 0);
+    assert_eq!(quota["codex"], Value::Null, "no codex local account, nothing to report");
+    assert_eq!(quota["accounts"].as_array().expect("accounts").len(), 1);
+    let local_entry = account_quota(&quota, &claude_local_id);
+    assert_eq!(local_entry["plan"], "Max 20x");
+    assert_eq!(local_entry["tier"], "default_max_20x");
+    assert_eq!(local_entry["windows"].as_array().expect("windows").len(), 2);
 
     // Nothing out of the credentials file beyond the plan may ever be read.
     let raw = probe.get("/api/stats/quota").await.1;
@@ -63,7 +93,11 @@ async fn either_credentials_field_names_the_local_plan() {
     std::fs::create_dir_all(probe.local_root()).expect("local root");
     for (credentials, plan, tier) in [
         (r#"{"claudeAiOauth": {"subscriptionType": "pro"}}"#, json!("Pro"), Value::Null),
-        (r#"{"claudeAiOauth": {"rateLimitTier": "default_max_5x"}}"#, json!("Claude 5x"), json!("default_max_5x")),
+        (
+            r#"{"claudeAiOauth": {"rateLimitTier": "default_max_5x"}}"#,
+            json!("Claude 5x"),
+            json!("default_max_5x"),
+        ),
     ] {
         std::fs::write(probe.local_root().join(".credentials.json"), credentials).expect("credentials");
         let quota = probe.get_json("/api/stats/quota").await;
@@ -107,7 +141,7 @@ async fn a_config_dir_that_reports_nothing_is_not_logged_in() {
     std::fs::remove_file(probe.data_dir().join("accounts").join(&id).join("claude/usage.out")).expect("remove");
 
     let quota = probe.get_json("/api/stats/quota").await;
-    let account = &quota["accounts"][0];
+    let account = account_quota(&quota, &id);
     assert_eq!(account["usageEnabled"], true);
     assert_eq!(account["error"], "not_logged_in", "the CLI ran and said nothing about windows");
     assert_eq!(account["windows"].as_array().expect("windows").len(), 0);
@@ -121,9 +155,13 @@ async fn a_config_dir_that_reports_nothing_is_not_logged_in() {
     assert_eq!(verified["loggedIn"], true);
 
     let after = probe.get_json("/api/stats/quota").await;
-    let healed = &after["accounts"][0];
+    let healed = account_quota(&after, &id);
     assert_eq!(healed["error"], Value::Null, "verify_usage_login clears probeError: {healed}");
-    assert_eq!(healed["windows"].as_array().expect("windows").len(), 2, "probing resumes once cleared: {healed}");
+    assert_eq!(
+        healed["windows"].as_array().expect("windows").len(),
+        2,
+        "probing resumes once cleared: {healed}"
+    );
 
     probe.stop().await;
 }
@@ -182,7 +220,7 @@ async fn an_account_that_never_opted_in_is_never_probed() {
     plan_usage(&config_dir, USAGE);
 
     let quota = probe.get_json("/api/stats/quota").await;
-    let reported = &quota["accounts"][0];
+    let reported = account_quota(&quota, id);
     assert_eq!(reported["usageEnabled"], false);
     assert_eq!(reported["windows"].as_array().expect("windows").len(), 0);
     assert_eq!(reported["error"], Value::Null, "not probed at all is not an error to explain away");
@@ -215,14 +253,15 @@ async fn quota_once_stamped(probe: &Probe, accounts: usize) -> Value {
 
 #[tokio::test]
 async fn readings_are_cached_per_config_dir_and_probes_never_overlap() {
-    let probe = Probe::start().await;
+    let probe = Probe::start_empty().await;
+    let _local = add_local(&probe, "claude").await;
     let first = probing_account(&probe, "One", "sk-ant-oat01-ONE0123456789").await;
     let second = probing_account(&probe, "Two", "sk-ant-oat01-TWO0123456789").await;
     plan_usage(&probe.home, USAGE);
 
-    let quota = quota_once_stamped(&probe, 2).await;
+    let quota = quota_once_stamped(&probe, 3).await;
     let accounts = quota["accounts"].as_array().expect("accounts");
-    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts.len(), 3);
     for account in accounts {
         assert_eq!(account["windows"].as_array().expect("windows").len(), 2, "{account}");
         assert_eq!(account["error"], Value::Null);
@@ -264,7 +303,8 @@ async fn readings_are_cached_per_config_dir_and_probes_never_overlap() {
 /// whether it asks all at once or one after another.
 #[tokio::test]
 async fn hammering_the_quota_panel_cannot_buy_more_than_twenty_probes_an_hour() {
-    let probe = Probe::start().await;
+    let probe = Probe::start_empty().await;
+    let _local = add_local(&probe, "claude").await;
     let account = probing_account(&probe, "Hammered", "sk-ant-oat01-HAMMER0123456").await;
     plan_usage(&probe.home, USAGE);
 
@@ -315,7 +355,7 @@ async fn a_rate_limited_probe_is_never_mistaken_for_a_logged_out_account() {
     plan_usage(&config_dir, r#"{"result": "API Error: 429 Too Many Requests"}"#);
 
     let quota = probe.get_json("/api/stats/quota").await;
-    let account = &quota["accounts"][0];
+    let account = account_quota(&quota, &id);
     assert_eq!(
         account["error"], "probe_failed",
         "a 429 says the reading did not happen, not that the login is gone: {account}"
@@ -374,6 +414,22 @@ async fn codex_windows_fall_back_to_the_newest_recent_session_file() {
     assert_eq!(windows[0]["resetsAt"], "2024-08-01T00:00:00.000Z");
     assert_eq!(windows[1]["label"], "weekly");
     assert_eq!(windows[1]["resetsAt"], Value::Null);
+
+    // Codex Local MUST NEVER materialize `<data>/accounts/<id>/usage.json`
+    // (keeps external usage-file scanners from seeing Codex accounts as Claude).
+    let codex_local = probe.get_json("/api/accounts").await["accounts"]
+        .as_array()
+        .expect("accounts")
+        .iter()
+        .find(|a| a["provider"] == "codex" && a["kind"] == "local")
+        .expect("codex local")["id"]
+        .as_str()
+        .expect("codex local id")
+        .to_string();
+    assert!(
+        !probe.data_dir().join("accounts").join(&codex_local).join("usage.json").exists(),
+        "codex local must never write accounts/<id>/usage.json"
+    );
 
     probe.stop().await;
 }

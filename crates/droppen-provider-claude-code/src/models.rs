@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery, StartedOn};
-use droppen_provider::RunHost;
 use droppen_accounts::store::{Account, AccountKind, AccountsStore};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
+use droppen_provider::models::{ModelInfo, ModelList, ModelListSource, Models, ModelsQuery, StartedOn};
+use droppen_provider::RunHost;
 
 pub mod probe;
 
@@ -286,6 +286,9 @@ impl ClaudeModels {
         let Some(account) = accounts.get(id).await else {
             return (claude_fallback(), ModelListSource::Fallback);
         };
+        if account.kind == AccountKind::Local {
+            return self.cache.models(None).await;
+        }
         if account.kind == AccountKind::Env {
             // A block that names no model says nothing, and gets the guess it is.
             return match claude_env_models(&accounts.env_values(id, &CLAUDE_MODEL_VARS).await) {
@@ -337,7 +340,10 @@ impl Models for ClaudeModels {
     fn account_model<'a>(&'a self, account_id: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             let vars = self.accounts.env_values(account_id, &[CLAUDE_MODEL_VAR]).await;
-            vars.get(CLAUDE_MODEL_VAR).map(|model| model.trim()).filter(|model| !model.is_empty()).map(str::to_owned)
+            vars.get(CLAUDE_MODEL_VAR)
+                .map(|model| model.trim())
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned)
         })
     }
 
@@ -598,7 +604,10 @@ mod tests {
             StartedOn::picked(Some("haiku"), None),
             "haiku takes no effort, whatever it was handed"
         );
-        assert_eq!(models.started_on(&query(None), "no-such-session", None, None).await, StartedOn::picked(None, None));
+        assert_eq!(
+            models.started_on(&query(None), "no-such-session", None, None).await,
+            StartedOn::picked(None, None)
+        );
     }
 
     /// An account's effort as the CLI reads it — any case, around any space —
@@ -649,7 +658,10 @@ mod tests {
     #[tokio::test]
     async fn a_model_this_build_has_never_heard_of_accepts_the_whole_ladder() {
         let paths = Arc::new(Paths::new(PathBuf::from("/nonexistent")));
-        let models = ClaudeModels::new(paths.clone(), Arc::new(AccountsStore::new(paths, droppen_accounts::login::Logins::stand_ins())));
+        let models = ClaudeModels::new(
+            paths.clone(),
+            Arc::new(AccountsStore::new(paths, droppen_accounts::login::Logins::stand_ins())),
+        );
         for model in ["GLM-5.3-CYBERSECURITY-FP8", "qwen3-max", "glm-5-air"] {
             assert_eq!(
                 models.accepted_efforts(Some(model)).await,
@@ -657,5 +669,33 @@ mod tests {
                 "{model} is not a claude id and must not be given a claude id's ladder"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn claude_local_account_uses_local_model_cache_not_probe_dir_fallback() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+        let accounts = Arc::new(AccountsStore::new(paths.clone(), droppen_accounts::login::Logins::stand_ins()));
+        let local = accounts
+            .create(
+                "Local login",
+                droppen_accounts::store::AccountProvider::Claude,
+                droppen_accounts::store::Credential::Local,
+            )
+            .await
+            .expect("claude local");
+
+        let models = ClaudeModels::new(paths, accounts);
+        // Seed the local (`None` config dir) cache entry directly by calling
+        // `login_models(None)` and `login_models(Some(&local.id))` and ensuring
+        // `AccountKind::Local` takes the exact same path as `None` (not blocked
+        // by `probe_dir`).
+        let via_none = models.login_models(None).await;
+        let via_local = models.login_models(Some(&local.id)).await;
+        assert_eq!(via_local.1, via_none.1);
+        assert_eq!(via_local.0.len(), via_none.0.len());
+        // Verify `probe_dir` itself still rejects Local (proving `login_models`
+        // explicitly handles `AccountKind::Local` before `probe_dir`).
+        assert!(probe_dir(&models.accounts, &local).is_none());
     }
 }

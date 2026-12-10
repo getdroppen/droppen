@@ -11,7 +11,7 @@ use super::{
 use crate::limits::SCOPE_ALL;
 use crate::login::Logins;
 use crate::quota::QuotaWindow;
-use crate::store::Account;
+use crate::store::{Account, AccountKind};
 use droppen_sessions::account::{LimitClass, RotationOutcome};
 
 // ------------------------------------------------------------ the rules
@@ -94,7 +94,7 @@ pub fn choose(pool: &[PoolAccount], from: &str, bound: Option<&str>, family: Opt
         let free = pool
             .iter()
             .find(|account| account.id == bound)
-            .is_some_and(|account| !account.resting.iter().any(|scope| rest_covers(scope, family)));
+            .is_some_and(|account| !account.unavailable && !account.resting.iter().any(|scope| rest_covers(scope, family)));
         if free {
             return Plan::Switch(bound.to_string());
         }
@@ -123,12 +123,18 @@ pub struct PoolAccount {
     pub id: String,
     /// Its display name.
     pub label: String,
+    /// How it authenticates.
+    pub kind: AccountKind,
     /// Whether it is in the rotation pool.
     pub in_pool: bool,
     /// The scopes of its active rests.
     pub resting: Vec<String>,
     /// Its latest quota reading, window by window.
     pub windows: Vec<Window>,
+    /// Whether this account is known to be signed out (unhealed
+    /// `NotLoggedIn` probe verdict) and therefore unavailable for placement or
+    /// rotation.
+    pub unavailable: bool,
 }
 
 /// One quota window, with the two instants the choice needs as numbers.
@@ -254,7 +260,7 @@ pub fn candidates(pool: &[PoolAccount], current: &str, family: Option<&str>, now
     let mut unknown: Vec<&PoolAccount> = Vec::new();
     let mut spent: Vec<&PoolAccount> = Vec::new();
     for (index, account) in pool.iter().enumerate() {
-        if !account.in_pool || account.id == current {
+        if !account.in_pool || account.id == current || account.unavailable {
             continue;
         }
         if account.resting.iter().any(|scope| rest_covers(scope, family)) {
@@ -465,7 +471,7 @@ pub fn default_for_new_session(default_id: &str, pool: &[PoolAccount], family: O
     if !default.in_pool {
         return default_id.to_string();
     }
-    if default.resting.iter().any(|scope| rest_covers(scope, family)) {
+    if default.unavailable || default.resting.iter().any(|scope| rest_covers(scope, family)) {
         return candidates(pool, default_id, family, now_ms)
             .into_iter()
             .next()

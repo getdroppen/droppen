@@ -296,14 +296,20 @@ fn id_of(line: &str) -> String {
 #[tokio::test]
 async fn a_completed_turn_ends_a_refused_credential_rest_on_its_login() {
     use droppen_accounts::limits::Verdict;
-    use droppen_sessions::account::LimitClass;
     use droppen_accounts::local_login::LocalLoginState;
-    use droppen_accounts::rest::{now_ms, Observation, LOCAL_CODEX};
+    use droppen_accounts::rest::{now_ms, Observation};
+    use droppen_accounts::store::{AccountProvider, Credential};
+    use droppen_sessions::account::LimitClass;
     let mut h = Harness::new().await;
-    h.start().await;
     let accounts = h.driver.runs.host.accounts.clone();
+    let local_codex = accounts
+        .create("Local login", AccountProvider::Codex, Credential::Local)
+        .await
+        .expect("local codex");
+    h.driver.record.payload.codex_account = Some(local_codex.id.clone());
+    h.start().await;
     let rest = |class: LimitClass, until_ms: Option<i64>| Observation {
-        account_id: LOCAL_CODEX.to_string(),
+        account_id: local_codex.id.clone(),
         session_id: Some("test-thread".into()),
         source: "codex:turn",
         model: None,
@@ -320,7 +326,11 @@ async fn a_completed_turn_ends_a_refused_credential_rest_on_its_login() {
     assert_eq!(accounts.local_logins().codex.state, LocalLoginState::SignedOut);
 
     h.complete("failed").await;
-    assert_eq!(accounts.local_logins().codex.state, LocalLoginState::SignedOut, "a failed turn proves nothing");
+    assert_eq!(
+        accounts.local_logins().codex.state,
+        LocalLoginState::SignedOut,
+        "a failed turn proves nothing"
+    );
 
     accounts
         .limit_log()
@@ -628,7 +638,19 @@ async fn archive_uses_the_resident_and_removes_its_journal_only_after_ack() {
     let request = h.request().await;
     assert_eq!(request["method"], "thread/archive");
     assert_eq!(request["params"]["threadId"], "test-thread");
-    let saved = h.driver.runs.host.journal.read().pop().unwrap().decode::<CodexRun>().unwrap().payload.codex.unwrap();
+    let saved = h
+        .driver
+        .runs
+        .host
+        .journal
+        .read()
+        .pop()
+        .unwrap()
+        .decode::<CodexRun>()
+        .unwrap()
+        .payload
+        .codex
+        .unwrap();
     assert_eq!(saved.archive_request.as_deref(), request["id"].as_str());
     assert!(!saved.archived);
     h.event(json!({"id":request["id"],"result":{}})).await;
@@ -682,12 +704,28 @@ async fn archive_timeout_blocks_delivery_and_reconciles_late_ack_after_replay() 
     assert!(rx.await.unwrap().unwrap_err().to_string().contains("timed out"));
     let (reply, rx) = oneshot::channel();
     h.driver
-        .command(Cmd::Deliver(message("too late", &SendOptions::default()).unwrap(), Placement::default(), reply))
+        .command(Cmd::Deliver(
+            message("too late", &SendOptions::default()).unwrap(),
+            Placement::default(),
+            reply,
+        ))
         .await
         .unwrap();
     assert!(rx.await.unwrap().is_err());
     assert!(h.driver.state.queue.is_empty());
-    h.driver.state = h.driver.runs.host.journal.read().pop().unwrap().decode::<CodexRun>().unwrap().payload.codex.unwrap();
+    h.driver.state = h
+        .driver
+        .runs
+        .host
+        .journal
+        .read()
+        .pop()
+        .unwrap()
+        .decode::<CodexRun>()
+        .unwrap()
+        .payload
+        .codex
+        .unwrap();
     assert_eq!(h.driver.state.archive_request.as_deref(), request["id"].as_str());
     h.event(json!({"id":request["id"],"result":{}})).await;
     assert!(h.driver.state.archived);
@@ -1408,13 +1446,39 @@ async fn queue_and_pending_rpc_are_durable_before_acknowledgement() {
     h.enqueue("next").await;
     h.driver.submit(0, true).await.unwrap();
     let request = h.request().await;
-    let saved = h.driver.runs.host.journal.read().pop().unwrap().decode::<CodexRun>().unwrap().payload.codex.unwrap();
+    let saved = h
+        .driver
+        .runs
+        .host
+        .journal
+        .read()
+        .pop()
+        .unwrap()
+        .decode::<CodexRun>()
+        .unwrap()
+        .payload
+        .codex
+        .unwrap();
     assert_eq!(saved.queue[0].request.as_deref(), request["id"].as_str());
     // Reconstruct exactly the state adoption starts with, then consume the
     // response produced while remote-hand was disconnected.
     h.driver.state = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
     h.event(json!({"id":request["id"],"result":{"turnId":"turn-1"}})).await;
-    assert!(h.driver.runs.host.journal.read().remove(0).decode::<CodexRun>().unwrap().payload.codex.as_ref().unwrap().queue.is_empty());
+    assert!(h
+        .driver
+        .runs
+        .host
+        .journal
+        .read()
+        .remove(0)
+        .decode::<CodexRun>()
+        .unwrap()
+        .payload
+        .codex
+        .as_ref()
+        .unwrap()
+        .queue
+        .is_empty());
     assert_eq!(h.driver.state.active.as_deref(), Some("turn-1"));
 }
 
@@ -1445,13 +1509,19 @@ async fn unexpected_approval_requests_are_rejected_not_approved() {
         .await;
     assert_eq!(
         h.raw().await,
-        wire(r#"{"id":"req-7","error":{"code":-32601,"message":"interactive requests are not supported by Droppen"}}"#, &[])
+        wire(
+            r#"{"id":"req-7","error":{"code":-32601,"message":"interactive requests are not supported by Droppen"}}"#,
+            &[]
+        )
     );
     h.event(json!({"id":43,"method":"item/commandExecution/requestApproval","params":{}}))
         .await;
     assert_eq!(
         h.raw().await,
-        wire(r#"{"id":43,"error":{"code":-32601,"message":"interactive requests are not supported by Droppen"}}"#, &[])
+        wire(
+            r#"{"id":43,"error":{"code":-32601,"message":"interactive requests are not supported by Droppen"}}"#,
+            &[]
+        )
     );
 }
 
@@ -1468,9 +1538,38 @@ async fn dead_process_retains_queue_and_allows_explicit_withdrawal() {
     assert!(handle.visible());
     assert_eq!(handle.info().queued, 1);
     assert!(!handle.info().queued_messages[0].steered, "withdrawal is safe once the process is dead");
-    assert!(h.driver.runs.host.journal.read().remove(0).decode::<CodexRun>().unwrap().payload.codex.as_ref().unwrap().queue[0].uncertain);
+    assert!(
+        h.driver
+            .runs
+            .host
+            .journal
+            .read()
+            .remove(0)
+            .decode::<CodexRun>()
+            .unwrap()
+            .payload
+            .codex
+            .as_ref()
+            .unwrap()
+            .queue[0]
+            .uncertain
+    );
     assert_eq!(h.driver.runs.codex_queue_action("test-thread", &id, false).await, QueueOutcome::Done);
-    assert!(h.driver.runs.host.journal.read().remove(0).decode::<CodexRun>().unwrap().payload.codex.as_ref().unwrap().queue.is_empty());
+    assert!(h
+        .driver
+        .runs
+        .host
+        .journal
+        .read()
+        .remove(0)
+        .decode::<CodexRun>()
+        .unwrap()
+        .payload
+        .codex
+        .as_ref()
+        .unwrap()
+        .queue
+        .is_empty());
 }
 
 #[tokio::test]
@@ -1614,7 +1713,9 @@ async fn codex_idle_policy_honors_override_prefs_and_pinned_exemption() {
     assert_eq!(runs.effective_idle_grace("thread-a"), Some(Duration::from_millis(250)));
 
     // No active subagent threads in an empty home.
-    assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a").await.expect("empty home ok"));
+    assert!(!crate::sessions::codex::has_active_subagent_threads(paths, "thread-a")
+        .await
+        .expect("empty home ok"));
 }
 
 #[tokio::test]
@@ -1698,4 +1799,62 @@ async fn fatal_oversized_rpc_drains_pending_steer_as_unreachable() {
         .await
         .expect("driver exits when channel closes")
         .expect("driver task joined");
+}
+
+/// Resuming a legacy unbound Codex thread lazily adopts and binds the provider's
+/// `AccountKind::Local` account when one exists, keeping the bare launch while
+/// routing limit rests and events under the Local account's UUID.
+#[tokio::test]
+async fn legacy_unbound_codex_session_lazily_binds_to_codex_local_on_resume() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+    let instance = InstanceDirs::new(&paths.data_dir(), "default").expect("instance dirs");
+    let accounts = Arc::new(droppen_accounts::store::AccountsStore::new(
+        paths.clone(),
+        droppen_accounts::login::Logins::stand_ins(),
+    ));
+    let quota = Arc::new(droppen_accounts::quota::QuotaCache::new(
+        paths.clone(),
+        droppen_accounts::login::Logins::stand_ins(),
+    ));
+    struct NoopDecoration;
+    impl droppen_provider::SpawnDecoration for NoopDecoration {
+        fn decorate<'a>(
+            &'a self,
+            _source: droppen_sessions::Source,
+            _id: &'a str,
+            _env: &'a mut droppen_base::process_env::Env,
+        ) -> futures_util::future::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let reg = droppen_provider::InjectionRegistry::new(paths, &instance, accounts.clone(), quota, Arc::new(NoopDecoration));
+    let codex = Codex::new(reg);
+
+    let legacy_thread = "44444444-5555-4666-8777-888888888888";
+    // Before a Codex Local account exists, an unbound resume returns None cleanly.
+    assert!(codex
+        .codex_account(Some(legacy_thread), &SendOptions::default())
+        .await
+        .expect("no local yet")
+        .is_none());
+
+    let local = accounts
+        .create("Local Codex", AccountProvider::Codex, droppen_accounts::store::Credential::Local)
+        .await
+        .expect("create codex local");
+    let resolved = codex
+        .codex_account(Some(legacy_thread), &SendOptions::default())
+        .await
+        .expect("lazy bind codex local")
+        .expect("resolved to local");
+    assert_eq!(resolved.id, local.id);
+    assert!(resolved.launch.env.is_empty());
+    assert!(resolved.launch.extra_args.is_empty());
+    assert_eq!(
+        accounts.session_account_id_for(legacy_thread, AccountProvider::Codex).await.as_deref(),
+        Some(local.id.as_str()),
+        "legacy unbound Codex session must be lazily bound to Codex Local"
+    );
 }

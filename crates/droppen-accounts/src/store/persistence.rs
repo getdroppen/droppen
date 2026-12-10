@@ -9,7 +9,7 @@ use super::model::{
     AccountError, AccountKind, AccountList, AccountPatch, AccountProvider, AccountsSnapshot, Credential, StoredAccount,
 };
 use super::AccountsStore;
-use crate::local_login::LocalLogins;
+use crate::local_login::{LocalLogin, LocalLogins};
 use crate::quota::{self, UsageLogin};
 use crate::rest;
 use droppen_base::env_block::{is_env_name, EnvVar, DENIED_ENV_KEYS};
@@ -24,7 +24,7 @@ use droppen_sessions::account::LimitClass;
 /// sessions follow" — and a scalar is what `kv` is for. It keeps its own row so
 /// that changing it does not rewrite an account, which is the same reason the
 /// bindings got a table.
-const SETTINGS_SCOPE: &str = "accounts";
+pub(super) const SETTINGS_SCOPE: &str = "accounts";
 const DEFAULT_KEY: &str = "default-account-id";
 /// The same scalar for the other CLI. A second key rather than a second column
 /// on one row: "which login do new codex threads follow" is its own question,
@@ -32,18 +32,10 @@ const DEFAULT_KEY: &str = "default-account-id";
 const DEFAULT_CODEX_KEY: &str = "default-codex-account-id";
 /// The same scalar for Antigravity (`agy`).
 const DEFAULT_AGY_KEY: &str = "default-agy-account-id";
-/// What either default key holds when somebody chose the machine's own login.
-///
-/// Not the absence of a row: no row is "nobody chose", and a start that nobody
-/// pointed anywhere may take a stand-in when the local login is signed out
-/// ([`crate::rotation::start_choice`]). A chosen local login is never replaced.
-/// Never a uuid, so it cannot be mistaken for an account; [`load_snapshot`] drops it
-/// from `default_account_id` like any value naming no account.
-const LOCAL_DEFAULT: &str = "local";
 
 impl AccountProvider {
     /// What this provider's default account is filed under in `kv`.
-    fn default_key(self) -> &'static str {
+    pub(super) fn default_key(self) -> &'static str {
         match self {
             AccountProvider::Claude => DEFAULT_KEY,
             AccountProvider::Codex => DEFAULT_CODEX_KEY,
@@ -79,6 +71,7 @@ pub(super) fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<Sto
         None | Some("") | Some("oauth_token") => (AccountKind::OauthToken, Vec::new()),
         Some("env") => (AccountKind::Env, read_env(object.get("env"))),
         Some("native_login") => (AccountKind::NativeLogin, Vec::new()),
+        Some("local") => (AccountKind::Local, Vec::new()),
         Some(other) => {
             tracing::warn!(account = %id, kind = %other, "an account whose kind this build does not know is not an account");
             return None;
@@ -97,7 +90,7 @@ pub(super) fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<Sto
             }
             String::new()
         }
-        AccountKind::NativeLogin => String::new(),
+        AccountKind::NativeLogin | AccountKind::Local => String::new(),
     };
     if let Err(error) = validate_pairing(provider, kind) {
         tracing::warn!(account = %id, %error, "an account naming a credential its CLI cannot take is not an account");
@@ -109,6 +102,7 @@ pub(super) fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<Sto
         // of the bare token, and the duplicate check now compares blocks.
         AccountKind::Env => block_sha256(&env),
         AccountKind::NativeLogin => string("secretSha256").unwrap_or_else(|| sha256_hex(&format!("native_login:{id}"))),
+        AccountKind::Local => sha256_hex(format!("local:{}", provider.label())),
     };
     Some(StoredAccount {
         id: id.to_string(),
@@ -205,42 +199,79 @@ impl AccountsStore {
         }
     }
 
-    /// Whether somebody chose the machine's own login as this CLI's default,
-    /// rather than leaving the default unset (see [`LOCAL_DEFAULT`]).
+    /// The stored `kind == Local` account id for `provider`, if one has been added.
+    pub fn local_account_id(&self, provider: AccountProvider) -> Option<String> {
+        self.snapshot()
+            .accounts
+            .into_iter()
+            .find(|account| account.provider == provider && account.kind == AccountKind::Local)
+            .map(|account| account.id)
+    }
+
+    /// Whether the provider's default account currently points at its `Local` account.
     pub fn local_is_default(&self, provider: AccountProvider) -> bool {
-        self.db
-            .kv_get(SETTINGS_SCOPE, provider.default_key())
-            .is_some_and(|value| value == LOCAL_DEFAULT)
+        let snapshot = self.snapshot();
+        let default_id = match provider {
+            AccountProvider::Claude => snapshot.default_account_id.as_deref(),
+            AccountProvider::Codex => snapshot.default_codex_account_id.as_deref(),
+            AccountProvider::Agy => snapshot.default_agy_account_id.as_deref(),
+        };
+        let Some(default_id) = default_id else {
+            return false;
+        };
+        snapshot
+            .accounts
+            .iter()
+            .any(|account| account.provider == provider && account.kind == AccountKind::Local && account.id == default_id)
     }
 
     /// The whole list plus all CLI defaults, as `GET /api/accounts` returns it.
     pub async fn account_list(&self) -> AccountList {
         let file = self.snapshot();
+        let local = self.local_logins_from(&file);
         AccountList {
             default_account_id: Nullable(file.default_account_id.clone()),
             accounts: self.with_rests(file.accounts.iter().map(StoredAccount::to_public).collect()),
             default_codex_account_id: Nullable(file.default_codex_account_id.clone()),
             default_agy_account_id: Nullable(file.default_agy_account_id.clone()),
-            local: self.local_logins(),
+            local,
         }
     }
 
-    /// The machine's own logins, from this instance's rests and the machine's
-    /// shared readings of the local logins. Small reads, no spawn.
+    /// Transitional mirror of each CLI's local login, derived from its stored
+    /// [`AccountKind::Local`] row (if present). Small reads, no spawn.
     pub fn local_logins(&self) -> LocalLogins {
-        let reading = UsageLogin::Local
-            .reading_file(&self.paths)
-            .map(|path| quota::readings::load(&path))
-            .unwrap_or_default();
-        let agy_reading = UsageLogin::AgyLocal
-            .reading_file(&self.paths)
-            .map(|path| quota::readings::load(&path))
-            .unwrap_or_default();
-        let mut logins = self.logins.local_logins(&self.limit_log(), &reading, &agy_reading, rest::now_ms());
-        logins.claude.is_default = self.local_is_default(AccountProvider::Claude);
-        logins.codex.is_default = self.local_is_default(AccountProvider::Codex);
-        logins.agy.is_default = self.local_is_default(AccountProvider::Agy);
-        logins
+        self.local_logins_from(&self.snapshot())
+    }
+
+    fn local_logins_from(&self, snapshot: &AccountsSnapshot) -> LocalLogins {
+        let now = rest::now_ms();
+        let log = self.limit_log();
+        let mut rests = log.active_rests(now);
+        let build = |provider: AccountProvider, default_id: Option<&str>, rests: &mut std::collections::BTreeMap<String, Vec<rest::AccountRest>>| {
+            let Some(account) = snapshot.accounts.iter().find(|a| a.provider == provider && a.kind == AccountKind::Local) else {
+                return LocalLogin::default();
+            };
+            let reading = if provider == AccountProvider::Codex {
+                quota::readings::SharedReading::default()
+            } else {
+                UsageLogin::Account(account.id.clone())
+                    .reading_file(&self.paths)
+                    .map(|path| quota::readings::load(&path))
+                    .unwrap_or_default()
+            };
+            let refused_at = log.active_observed_ms(&account.id, LimitClass::Auth, now);
+            LocalLogin {
+                state: self.logins.of(provider).local_state(refused_at, &reading),
+                rest: rests.remove(&account.id).unwrap_or_default(),
+                is_default: default_id == Some(account.id.as_str()),
+            }
+        };
+        LocalLogins {
+            claude: build(AccountProvider::Claude, snapshot.default_account_id.as_deref(), &mut rests),
+            codex: build(AccountProvider::Codex, snapshot.default_codex_account_id.as_deref(), &mut rests),
+            agy: build(AccountProvider::Agy, snapshot.default_agy_account_id.as_deref(), &mut rests),
+        }
     }
 
     /// One row, as the store understands it, or nothing.
@@ -279,7 +310,7 @@ impl AccountsStore {
         let (secret, env) = match credential {
             Credential::Oauth(secret) => (normalize_secret(&secret)?, Vec::new()),
             Credential::Env(env) => (String::new(), env),
-            Credential::NativeLogin => (String::new(), Vec::new()),
+            Credential::NativeLogin | Credential::Local => (String::new(), Vec::new()),
         };
         // Proved to be spawnable before it is stored: a codex block with no key
         // variable in it is a row nothing could ever start.
@@ -288,6 +319,7 @@ impl AccountsStore {
             AccountKind::OauthToken => sha256_hex(&secret),
             AccountKind::Env => block_sha256(&env),
             AccountKind::NativeLogin => sha256_hex(&format!("native_login:{id}")),
+            AccountKind::Local => sha256_hex(format!("local:{}", provider.label())),
         };
         Ok((secret, env, hash))
     }
@@ -324,8 +356,10 @@ impl AccountsStore {
             kind,
             secret,
             secret_sha256: hash.clone(),
-            // Only the verify step (a real `claude auth status`) may turn this on.
-            usage_enabled: false,
+            // Local-login accounts read quota against the machine's own CLI
+            // login out of the box; OAuth and native-login accounts turn this
+            // on once their interactive verify step confirms a live login.
+            usage_enabled: kind == AccountKind::Local,
             created_at: now.clone(),
             updated_at: now,
             email: None,
@@ -348,7 +382,7 @@ impl AccountsStore {
                 // still refused.
                 if let Some(clash) = load_accounts(tx, &now)?
                     .into_iter()
-                    .find(|a| a.secret_sha256 == hash && a.provider == provider)
+                    .find(|a| a.provider == provider && (a.secret_sha256 == hash || (kind == AccountKind::Local && a.kind == AccountKind::Local)))
                 {
                     return Ok(Err(AccountError::Duplicate {
                         existing_id: clash.id,
@@ -391,6 +425,9 @@ impl AccountsStore {
                             AccountKind::Env => "this is an env account: replace its environment block, not a token".to_string(),
                             AccountKind::NativeLogin => {
                                 "this is a native-login account: sign in through its login wizard instead of pasting a credential".to_string()
+                            }
+                            AccountKind::Local => {
+                                "this is a local-login account: sign in through the CLI in a terminal instead of pasting a credential".to_string()
                             }
                         })));
                     }
@@ -487,12 +524,9 @@ impl AccountsStore {
         Ok(true)
     }
 
-    /// Point new sessions of one CLI at an account, or back at the local login
-    /// with `None`.
-    ///
-    /// `None` is written down as a choice ([`LOCAL_DEFAULT`]), not as the
-    /// absence of one: somebody who picked their own login keeps it even when
-    /// it is signed out, where an unset default would start on a stand-in.
+    /// Point new sessions of one CLI at a specific stored account (including a
+    /// [`AccountKind::Local`] account), or clear the default with `None` so new
+    /// sessions choose automatically from the pool.
     ///
     /// `Ok(false)` means there was no such account; an account belonging to the
     /// *other* CLI is refused rather than stored, because a default nothing can
@@ -503,7 +537,7 @@ impl AccountsStore {
             .db
             .write(|tx| match id {
                 None => {
-                    droppen_instance::db::kv_set_in(tx, SETTINGS_SCOPE, key, LOCAL_DEFAULT)?;
+                    droppen_instance::db::kv_remove_in(tx, SETTINGS_SCOPE, key)?;
                     Ok(Ok(true))
                 }
                 Some(id) => {
@@ -527,10 +561,8 @@ impl AccountsStore {
         Ok(known)
     }
 
-    /// Leave one CLI with no default at all — neither an account nor a chosen
-    /// local login — as a fresh install has: new sessions then start on the
-    /// local login, or on a stand-in while it is signed out
-    /// ([`crate::rotation::start_choice`]).
+    /// Clear one CLI's default account so new sessions choose automatically
+    /// from its pool ([`crate::rotation::start_choice`]).
     pub async fn clear_default(&self, provider: AccountProvider) -> Result<(), AccountError> {
         self.db
             .write(|tx| droppen_instance::db::kv_remove_in(tx, SETTINGS_SCOPE, provider.default_key()))
@@ -584,7 +616,7 @@ pub(super) fn load_accounts(conn: &Connection, now: &str) -> rusqlite::Result<Ve
 
 /// One account as the row holds it: the same JSON the file held, minus the array
 /// around it.
-fn payload_of(account: &StoredAccount) -> String {
+pub(super) fn payload_of(account: &StoredAccount) -> String {
     serde_json::to_string(account).unwrap_or_default()
 }
 

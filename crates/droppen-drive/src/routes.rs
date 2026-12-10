@@ -7,52 +7,49 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gotcha::axum::http::StatusCode;
 use gotcha::axum::extract::FromRef;
+use gotcha::axum::http::StatusCode;
 use gotcha::{api, GotchaRouter, Json, Schematic, State};
 use serde::{Deserialize, Serialize};
 
 use super::attachments::resolve_attachments;
 use super::composer_prefs::{ComposerChoice, ComposerPrefs};
 use super::idempotent::{self, Begun, Key};
+use crate::feed;
 use droppen_accounts::store::{AccountError, AccountProvider};
 use droppen_accounts::{account_not_found, provider_mismatch, AccountInputExt};
 use droppen_auth::MaybeIdentity;
-use crate::feed;
 use droppen_http::error::{ApiError, Hinted};
-use droppen_http::SendResult;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+use droppen_http::openapi_ext::{required_nullable, Nullable, Optional};
+use droppen_http::SendResult;
+use droppen_instance::paths::ClaudeRoot;
+use droppen_provider::models::ModelRule;
 use droppen_provider::permissions;
 use droppen_provider::questions::{self, Answer};
 use droppen_provider::receipts::{Kind, LOOKUP_CAP};
 use droppen_provider::{AccountChoice, AnswerOutcome, ContinueError, PermissionOutcome, PermissionReply, Reply, SendOptions};
-use droppen_http::openapi_ext::{required_nullable, Nullable, Optional};
-use droppen_instance::paths::ClaudeRoot;
 use droppen_sessions::delivery::{PermissionState, QuestionState, ReceiptLookup, ReceiptStatus, SessionPermission, SessionQuestion};
 use droppen_sessions::sidecars::{is_agent_id, AgentPath, Checklist};
 use droppen_sessions::util::TranscriptItem;
-use droppen_provider::models::ModelRule;
 use droppen_sessions::{chats_cwd, file_signature, SessionScope, Source};
-
 
 mod accounts;
 mod interactive;
-mod transcript;
-mod types;
 #[cfg(test)]
 mod tests;
+mod transcript;
+mod types;
 
 pub use accounts::*;
 pub use interactive::*;
-pub use transcript::*;
-pub use types::*;
-pub(crate) use interactive::{
-    already_settled, build_answer, map_live_question_outcome, map_permission_outcome, permission_already_settled,
-};
+pub(crate) use interactive::{already_settled, build_answer, map_live_question_outcome, map_permission_outcome, permission_already_settled};
 #[cfg(test)]
 use interactive::{expired_answer_options, settle_question};
+pub use transcript::*;
 #[cfg(test)]
 use transcript::{FIRST_UNREAD_MAX_LAG_BYTES, FIRST_UNREAD_MAX_LAG_MS};
+pub use types::*;
 
 // ------------------------------------------------------------------ validation
 
@@ -195,7 +192,8 @@ async fn start_session(state: DriveState, body: NewSession, qid: Option<String>)
     // ([`deliver_message`]): every one proven to come from `/api/uploads`, and
     // the resolved path — what was checked — is what reaches the CLI.
     let (images, attachments) = resolve_attachments(&drive.paths, body.images.0.unwrap_or_default(), body.files.0.unwrap_or_default())?;
-    let resolved = droppen_workbench::files::resolve_safe(&drive.paths, Some(&body.cwd)).map_err(|error| error.into_api("invalid working directory"))?;
+    let resolved =
+        droppen_workbench::files::resolve_safe(&drive.paths, Some(&body.cwd)).map_err(|error| error.into_api("invalid working directory"))?;
     // Catch a bad path here: a spawn in a missing cwd only fails asynchronously.
     if !tokio::fs::metadata(&resolved).await.map(|m| m.is_dir()).unwrap_or(false) {
         return Err(ApiError::bad_request(format!("not a directory: {}", resolved.display())));
@@ -213,12 +211,16 @@ async fn start_session(state: DriveState, body: NewSession, qid: Option<String>)
         acp_agent: body.acp_agent.0,
         ..send_options(body.model.0, body.effort.0, body.permission.0, body.account_id)
     };
-    let id = drive.providers.start_new_session(body.source, &resolved.to_string_lossy(), &body.text, &options)
+    let id = drive
+        .providers
+        .start_new_session(body.source, &resolved.to_string_lossy(), &body.text, &options)
         .await
         .map_err(|error| spawn_refusal(error, "cannot start session"))?;
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
-        droppen_workbench::files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
+        droppen_workbench::files::FileRoots::of(&drive.paths)
+            .mark_uploads_sent(&sent_uploads)
+            .await;
     }
     // Record the model, effort and permission this session started under so a
     // subsequent cold `--resume` reproduces the exact settings (#563). This is
@@ -426,7 +428,9 @@ async fn deliver_message(
                 }
                 let sent_uploads: Vec<String> = images.iter().chain(attachments.iter()).cloned().collect();
                 if !sent_uploads.is_empty() {
-                    droppen_workbench::files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
+                    droppen_workbench::files::FileRoots::of(&drive.paths)
+                        .mark_uploads_sent(&sent_uploads)
+                        .await;
                 }
                 if let Some(qid) = &qid {
                     drive.injections.host.note_receipt(source, &id, qid, ReceiptStatus::Sent);
@@ -448,9 +452,7 @@ async fn deliver_message(
     // Carry the session's own persisted settings (backfilling any missing
     // fields from its transcript when available) for any field the send leaves
     // open, used only when the provider has to cold-start a process.
-    let picks = drive
-        .cold_picks_for(source, &id, Some(Path::new(&summary.file_path)), chat)
-        .await;
+    let picks = drive.cold_picks_for(source, &id, Some(Path::new(&summary.file_path)), chat).await;
     let mut options = SendOptions {
         chat,
         images,
@@ -471,7 +473,11 @@ async fn deliver_message(
         Sender::Person => drive.agent_status.note_user_input(source, &id, qid.as_deref()),
         Sender::Plugin => drive.agent_status.note_plugin_input(source, &id, qid.as_deref()),
     };
-    let sent = match drive.providers.send_to_session(source, &id, summary.cwd.as_ref().map(String::as_str), &body.text, &options).await {
+    let sent = match drive
+        .providers
+        .send_to_session(source, &id, summary.cwd.as_ref().map(String::as_str), &body.text, &options)
+        .await
+    {
         Ok(sent) => sent,
         Err(error) => {
             drive.agent_status.forget_token(source, &id, input);
@@ -482,7 +488,9 @@ async fn deliver_message(
     drive.agents.reset_hops(source, &id);
     let sent_uploads: Vec<String> = options.images.iter().chain(options.files.iter()).cloned().collect();
     if !sent_uploads.is_empty() {
-        droppen_workbench::files::FileRoots::of(&drive.paths).mark_uploads_sent(&sent_uploads).await;
+        droppen_workbench::files::FileRoots::of(&drive.paths)
+            .mark_uploads_sent(&sent_uploads)
+            .await;
     }
     // Remember the model, effort and (safe, missing) permission this message
     // ran under so a later cold `--resume` reproduces the session's settings.
@@ -578,7 +586,8 @@ pub async fn session_receipts(
     state
         .drive
         .injections
-        .host.receipts()
+        .host
+        .receipts()
         .lookup(source, &id, &ids, droppen_provider::receipts::now_ms())
         .map(Json)
         .map_err(|error| ApiError::internal(format!("cannot read message receipts: {error}")))
@@ -594,7 +603,7 @@ pub async fn session_receipts(
 pub(crate) fn spawn_refusal(error: droppen_provider::InjectError, fallback: &str) -> ApiError {
     let message = error.client_message(fallback);
     match error {
-        droppen_provider::InjectError::ProviderMismatch { .. } => ApiError::bad_request(message),
+        droppen_provider::InjectError::ProviderMismatch { .. } | droppen_provider::InjectError::NoAccount { .. } => ApiError::bad_request(message),
         _ => ApiError::conflict(message),
     }
 }
@@ -645,7 +654,10 @@ pub(crate) async fn writable_session(drive: &crate::Drive, source: Source, id: &
     // as the list and detail paths before a mutating route decides from this
     // row; in particular, a reaped Codex run outranks the stale `task_started`
     // tail an interrupt can leave behind.
-    drive.providers.driver_states().apply(&drive.transcripts, std::slice::from_mut(&mut summary));
+    drive
+        .providers
+        .driver_states()
+        .apply(&drive.transcripts, std::slice::from_mut(&mut summary));
     if summary.scope == SessionScope::External {
         return Err(external_session(drive.transcripts.external_reason(source)));
     }
@@ -869,7 +881,10 @@ pub struct ArchiveResult {
     responses(200 = "Session archived (codex via the official CLI, claude via remote-hand's hidden list)"),
     errors(404 = "Session not found", 409 = "Archive failed, or the session belongs to another server (`external_session`)")
 )]
-pub async fn archive_session(State(state): State<DriveState>, ApiPath((source, id)): ApiPath<(Source, String)>) -> Result<Json<ArchiveResult>, ApiError> {
+pub async fn archive_session(
+    State(state): State<DriveState>,
+    ApiPath((source, id)): ApiPath<(Source, String)>,
+) -> Result<Json<ArchiveResult>, ApiError> {
     let drive = &state.drive;
     // Both arms leave this server: claude's `archived.json` is shared config, and
     // codex's updates the user's own state through its App Server or CLI. Neither is this
@@ -1030,9 +1045,11 @@ pub async fn put_composer_session(
     // notice banners matching the fields actually updated, preserving unrelated
     // notices (such as startup-child idle retirement notices or other fields).
     if body.model.0.is_some() || body.effort.0.is_some() || body.permission.0.is_some() {
-        state.drive.injections.host.clear_notices_matching(source, &id, |msg| {
-            notice_cleared_by_choice(msg, &body)
-        });
+        state
+            .drive
+            .injections
+            .host
+            .clear_notices_matching(source, &id, |msg| notice_cleared_by_choice(msg, &body));
     }
     Ok(Json(updated))
 }
@@ -1043,9 +1060,7 @@ fn notice_cleared_by_choice(msg: &str, choice: &ComposerChoice) -> bool {
     let any_setting = choice.model.0.is_some() || choice.effort.0.is_some() || choice.permission.0.is_some();
     (choice.model.0.is_some() && msg.starts_with("Skipped saved model "))
         || (choice.effort.0.is_some() && msg.starts_with("Skipped saved effort "))
-        || (choice.permission.0.is_some()
-            && (msg.starts_with("Skipped saved permission mode ")
-                || msg.starts_with("Skipped saved Turbo mode ")))
+        || (choice.permission.0.is_some() && (msg.starts_with("Skipped saved permission mode ") || msg.starts_with("Skipped saved Turbo mode ")))
         || (any_setting && msg.starts_with("Could not verify saved settings "))
 }
 

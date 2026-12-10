@@ -375,7 +375,13 @@ async fn execute_start_session(ctx: StartSessionCtx, qid: Option<String>) -> Res
                 let name = drive.accounts.get(&id).await.map_or_else(|| id.clone(), |found| found.label);
                 (AccountChoice::Account(id.clone()), Some(AgentAccount { id: Some(id), name }))
             }
-            None => (AccountChoice::Local, Some(AgentAccount::local())),
+            None => {
+                reservation.rollback();
+                return Err(ApiError::bad_request(format!(
+                    "no {} accounts configured; add an account (including local login) in Settings first",
+                    provider.label()
+                )));
+            }
         },
     };
 
@@ -584,20 +590,16 @@ pub async fn list_agent_accounts(State(state): State<DriveState>, caller: Agents
     validate_caller(drive, &caller, None).await?;
     let stored = drive.accounts.list().await;
     let mut defaults = BTreeMap::new();
-    for provider in [AccountProvider::Claude, AccountProvider::Codex] {
+    for provider in [AccountProvider::Claude, AccountProvider::Codex, AccountProvider::Agy] {
         let model = ui_default_model(drive, provider.source()).await;
         let start = droppen_accounts::rotation::start_for(&drive.accounts, &drive.quota, provider, model.as_deref()).await;
-        let account = match start.account_id.0 {
-            Some(id) => AgentAccount {
-                name: stored
-                    .iter()
-                    .find(|account| account.id == id)
-                    .map_or_else(|| id.clone(), |account| account.label.clone()),
-                id: Some(id),
-            },
-            None => AgentAccount::local(),
-        };
-        defaults.insert(provider.source().as_str().to_string(), account);
+        if let Some(id) = start.account_id.0 {
+            let name = stored
+                .iter()
+                .find(|account| account.id == id)
+                .map_or_else(|| id.clone(), |account| account.label.clone());
+            defaults.insert(provider.source().as_str().to_string(), AgentAccount { id: Some(id), name });
+        }
     }
     let accounts = stored
         .into_iter()
@@ -605,6 +607,7 @@ pub async fn list_agent_accounts(State(state): State<DriveState>, caller: Agents
             id: account.id,
             name: account.label,
             provider: account.provider,
+            kind: account.kind,
         })
         .collect();
     Ok(Json(ListAgentAccountsResponse { accounts, defaults }))

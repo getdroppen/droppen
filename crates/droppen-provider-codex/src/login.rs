@@ -3,12 +3,12 @@
 
 use futures_util::future::BoxFuture;
 
-use droppen_accounts::login::Login;
 use crate::quota::{app_server_call, CodexReadingExt};
+use droppen_accounts::login::Login;
 use droppen_accounts::quota::{CliTextExt, CodexQuota, ProbeRoots};
 use droppen_accounts::store::{AccountError, AccountKind, AccountLaunch, AccountProvider, CODEX_BASE_URL_VAR, CODEX_KEY_CANDIDATES};
-use droppen_base::env_block::EnvVar;
 use droppen_accounts::verify::{CliOutput, Scratch, Verdict, PROBE_PROMPT};
+use droppen_base::env_block::EnvVar;
 use droppen_base::process_env::{clean_env, clean_env_bare, resolve_on_path, Env};
 use droppen_instance::paths::Paths;
 use serde_json::Value;
@@ -189,6 +189,13 @@ impl Login for CodexLogin {
     /// because `app-server` reads no key variable of its own, so the block has
     /// to be *translated* — and a translation needs something to translate.
     fn spawn_env(&self, kind: AccountKind, secret: &str, env: &[EnvVar]) -> Result<AccountLaunch, AccountError> {
+        if kind == AccountKind::Local {
+            return Ok(AccountLaunch {
+                provider: AccountProvider::Codex,
+                env: Vec::new(),
+                extra_args: Vec::new(),
+            });
+        }
         let mut vars = kind.vars(secret, env);
         let key = CODEX_KEY_CANDIDATES
             .iter()
@@ -246,8 +253,8 @@ impl Login for CodexLogin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use droppen_base::env_block::parse_env_block;
     use droppen_accounts::verify::StubCli;
+    use droppen_base::env_block::parse_env_block;
     use droppen_base::process_env::set_child_path;
 
     /// A codex session stays on its account, whatever its model, and its
@@ -264,7 +271,14 @@ mod tests {
     #[test]
     fn only_codex_talking_about_the_key_counts_as_a_refusal() {
         // One marker each, so a marker that goes missing turns its line into a miss.
-        for text in ["invalid_api_key", "Incorrect API key", "Unauthorized", "Missing bearer", "Invalid API key", "status 401"] {
+        for text in [
+            "invalid_api_key",
+            "Incorrect API key",
+            "Unauthorized",
+            "Missing bearer",
+            "Invalid API key",
+            "status 401",
+        ] {
             assert!(is_codex_refusal(text), "{text}");
         }
         assert!(!is_codex_refusal("getaddrinfo ENOTFOUND api.openai.com"));
@@ -280,8 +294,15 @@ mod tests {
     #[test]
     fn a_finished_check_is_judged_by_its_words_and_then_its_exit() {
         let login = CodexLogin;
-        let refused = login.verdict(true, "", "ERROR: 401 Unauthorized: invalid_api_key for not-a-real-key", &["not-a-real-key"]);
-        let Verdict::Invalid(why) = refused else { panic!("a clean exit with a refusal is a refusal: {refused:?}") };
+        let refused = login.verdict(
+            true,
+            "",
+            "ERROR: 401 Unauthorized: invalid_api_key for not-a-real-key",
+            &["not-a-real-key"],
+        );
+        let Verdict::Invalid(why) = refused else {
+            panic!("a clean exit with a refusal is a refusal: {refused:?}")
+        };
         assert!(why.starts_with("the key was refused: "), "{why}");
         assert!(!why.contains("not-a-real-key"), "the key is taken out: {why}");
         assert!(matches!(login.verdict(false, "", "Incorrect API key provided", &[]), Verdict::Invalid(_)));
@@ -292,8 +313,13 @@ mod tests {
             Verdict::Unverifiable("the account is rate-limited, so the key could not be checked".to_string())
         );
         let failed = login.verdict(false, "", "getaddrinfo ENOTFOUND api.openai.com", &[]);
-        let Verdict::Unverifiable(why) = failed else { panic!("no verdict: {failed:?}") };
-        assert!(why.starts_with("the check itself failed, so the key was not tested: getaddrinfo ENOTFOUND"), "{why}");
+        let Verdict::Unverifiable(why) = failed else {
+            panic!("no verdict: {failed:?}")
+        };
+        assert!(
+            why.starts_with("the check itself failed, so the key was not tested: getaddrinfo ENOTFOUND"),
+            "{why}"
+        );
     }
 
     /// A check that cannot run proves nothing, and says it in codex's words.

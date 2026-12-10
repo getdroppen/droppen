@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use droppen_accounts::store::AccountProvider;
+use droppen_accounts::store::{AccountKind, AccountProvider};
 use droppen_http::openapi_ext::double_option;
 use droppen_provider::QueueAt;
 use droppen_sessions::delivery::{PermissionOption, SessionPermission, SessionQuestion};
@@ -645,8 +645,10 @@ pub struct AgentAccountEntry {
     pub id: String,
     /// The account's label, which `account` also takes while it is unique.
     pub name: String,
-    /// The CLI it logs in (`claude` or `codex`).
+    /// The CLI it logs in (`claude`, `codex`, or `agy`).
     pub provider: AccountProvider,
+    /// How this account authenticates (`local`, `oauth_token`, `native_login`, or `env`).
+    pub kind: AccountKind,
 }
 
 /// Response of `GET /api/agents/accounts`: names, never a credential.

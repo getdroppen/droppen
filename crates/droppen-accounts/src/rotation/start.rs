@@ -5,13 +5,12 @@ use std::sync::Arc;
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 
-use super::policy::{ahead_threshold_from_env, candidates, default_for_new_session, PoolAccount, Window};
-use crate::local_login::{LocalLogin, LocalLoginState};
+use super::policy::{ahead_threshold_from_env, candidates, default_for_new_session, rest_covers, PoolAccount, Window};
 use crate::login::Login;
 use crate::quota::readings::UsageLogin;
 use crate::quota::QuotaCache;
 use crate::rest;
-use crate::store::{AccountProvider, AccountsStore};
+use crate::store::{AccountKind, AccountProvider, AccountsStore};
 use droppen_http::openapi_ext::Nullable;
 use droppen_sessions::account::AccountRef;
 
@@ -23,19 +22,20 @@ use droppen_sessions::account::AccountRef;
 pub enum StartReason {
     /// The configured default.
     Default,
-    /// Another account in the pool: the configured default is resting, or
-    /// about to run out, on what the start asks for.
+    /// Another account in the pool: the configured default is resting, signed
+    /// out, or about to run out on what the start asks for.
     Rotated,
-    /// The machine's own login: no default, and nothing says it is signed out.
+    /// Selected automatically from the provider's accounts (no default set).
+    Auto,
+    /// No accounts are configured for this provider.
+    NoAccount,
+    /// Legacy transitional variant kept for older clients.
     Local,
-    /// The machine's own login, because somebody made it the default.
+    /// Legacy transitional variant kept for older clients.
     LocalChosen,
-    /// An account in the pool, standing in for the machine's own login: no
-    /// default, and the local login is signed out.
+    /// Legacy transitional variant kept for older clients.
     Fallback,
-    /// The machine's own login although it is signed out: no default, and no
-    /// account in the pool free to stand in for it. The start fails on its
-    /// credential and says how to sign in again.
+    /// Legacy transitional variant kept for older clients.
     LocalSignedOut,
 }
 
@@ -78,10 +78,8 @@ pub struct StartInputs {
     /// The CLI's login, which says whether its sessions move and which family
     /// a model is.
     pub login: Arc<dyn Login>,
-    /// Its configured default account.
+    /// Its configured default account (including a `Local` account, if chosen).
     pub default: Option<String>,
-    /// Its local login.
-    pub local: LocalLogin,
     /// Its accounts, as the choice sees them.
     pub pool: Vec<PoolAccount>,
     /// `DROPPEN_ROTATE_AHEAD_PERCENT`.
@@ -96,7 +94,6 @@ impl StartInputs {
         StartInputs {
             login: accounts.logins().of(provider).clone(),
             default: accounts.default_account_id(provider).await,
-            local: accounts.local_logins().of(provider),
             pool: pool_of(accounts, quota, provider).await,
             ahead: ahead_threshold_from_env(),
             now_ms: rest::now_ms(),
@@ -110,24 +107,10 @@ impl StartInputs {
     }
 
     fn place_family(&self, family: Option<&str>) -> AccountStart {
-        start_choice(
-            self.login.as_ref(),
-            self.default.as_deref(),
-            &self.local,
-            &self.pool,
-            family,
-            self.ahead,
-            self.now_ms,
-        )
+        start_choice(self.login.as_ref(), self.default.as_deref(), &self.pool, family, self.ahead, self.now_ms)
     }
 
-    /// Whether the model a start asks for can change the login it runs on:
-    /// a default resting (or about to run out) on one family and not another, a
-    /// signed-out local login whose stand-in depends on the family. The
-    /// families asked about are Claude Code's ([`START_FAMILIES`]) whichever
-    /// CLI starts, so for codex, whose models name no family, it is `true`
-    /// when a stand-in for its signed-out local login rests under one of them,
-    /// and the start then reads model lists it has no use for.
+    /// Whether the model a start asks for can change the login it runs on.
     pub fn model_matters(&self) -> bool {
         let first = self.place_family(None).account_id;
         START_FAMILIES[1..].iter().any(|family| self.place_family(*family).account_id != first)
@@ -135,9 +118,8 @@ impl StartInputs {
 
     /// The logins to try, in the order a start reaches them, for a start that
     /// will ask for a model of the login it lands on: the configured default,
-    /// or a local login nothing condemns (or somebody chose); then the pool,
-    /// ranked as a start naming no model would rank it, then the rest of the
-    /// pool; then the local login.
+    /// then the pool ranked by headroom, then the rest of the pool, then any
+    /// remaining stored accounts.
     pub fn start_order(&self) -> Vec<Option<String>> {
         let mut order: Vec<Option<String>> = Vec::new();
         let mut push = |login: Option<String>| {
@@ -145,10 +127,8 @@ impl StartInputs {
                 order.push(login);
             }
         };
-        match &self.default {
-            Some(default) => push(Some(default.clone())),
-            None if self.local.is_default || self.local.state != LocalLoginState::SignedOut => push(None),
-            None => {}
+        if let Some(default) = &self.default {
+            push(Some(default.clone()));
         }
         for id in candidates(&self.pool, self.default.as_deref().unwrap_or(""), None, self.now_ms) {
             push(Some(id));
@@ -156,7 +136,9 @@ impl StartInputs {
         for account in self.pool.iter().filter(|account| account.in_pool) {
             push(Some(account.id.clone()));
         }
-        push(None);
+        for account in &self.pool {
+            push(Some(account.id.clone()));
+        }
         order
     }
 
@@ -209,22 +191,20 @@ impl StartInputs {
 
 /// The login a new session that names no account starts on, all rules at once.
 ///
-/// 1. A configured default — moved, for claude, off a rest or a window about to
-///    run out by [`default_for_new_session`] (codex sessions never move).
-/// 2. The machine's own login when somebody chose it as the default.
-/// 3. The machine's own login when nothing says it is signed out.
-/// 4. Signed out, and nobody chose it: the first of [`candidates`] — an account
-///    *in the pool*, not resting under a scope that covers `family`. Never an
-///    account out of the pool: an env block or an API key behind a gateway is
-///    out of it by default for the module note's reason, and a start billed to
-///    one because the user's own login lapsed is not something to do on their
-///    behalf.
-/// 5. Nothing free in the pool: the local login after all, whose refusal says
-///    what to do, rather than an account that would only refuse as well.
+/// Local-login accounts (`AccountKind::Local`) live inside `pool` alongside
+/// every other account — there is no special local-first fallback path:
+///
+/// 1. Empty `pool`: [`StartReason::NoAccount`] (`account_id: null`).
+/// 2. A configured default present in `pool`: kept directly when its CLI does
+///    not rotate or the account is out of the pool; otherwise moved off a rest,
+///    unhealed `NotLoggedIn`, or near-limit window via [`default_for_new_session`].
+/// 3. No default (automatic rotation): best healthy pool candidate via
+///    [`candidates`]; if all pool accounts are resting/unavailable, stay within
+///    the pool rather than spilling onto an out-of-pool gateway; if no account
+///    is in the pool (e.g. Codex or env-only), pick the first usable account.
 pub fn start_choice(
     login: &dyn Login,
     default: Option<&str>,
-    local: &LocalLogin,
     pool: &[PoolAccount],
     family: Option<&str>,
     ahead: Option<f64>,
@@ -236,7 +216,15 @@ pub fn start_choice(
         model: Nullable(None),
         placed: true,
     };
-    if let Some(default) = default {
+    if pool.is_empty() {
+        return AccountStart {
+            account_id: Nullable(None),
+            reason: StartReason::NoAccount,
+            model: Nullable(None),
+            placed: false,
+        };
+    }
+    if let Some(default) = default.filter(|id| pool.iter().any(|account| account.id == *id)) {
         let chosen = if login.rotates() {
             default_for_new_session(default, pool, family, ahead, now_ms)
         } else {
@@ -245,16 +233,24 @@ pub fn start_choice(
         let reason = if chosen == default { StartReason::Default } else { StartReason::Rotated };
         return on(Some(chosen), reason);
     }
-    if local.is_default {
-        return on(None, StartReason::LocalChosen);
+    if let Some(best) = candidates(pool, "", family, now_ms).into_iter().next() {
+        return on(Some(best), StartReason::Auto);
     }
-    if local.state != LocalLoginState::SignedOut {
-        return on(None, StartReason::Local);
+    if pool.iter().any(|account| account.in_pool) {
+        let fallback = pool
+            .iter()
+            .find(|account| account.in_pool && !account.unavailable)
+            .or_else(|| pool.iter().find(|account| account.in_pool))
+            .map(|account| account.id.clone());
+        return on(fallback, StartReason::Auto);
     }
-    match candidates(pool, "", family, now_ms).into_iter().next() {
-        Some(stand_in) => on(Some(stand_in), StartReason::Fallback),
-        None => on(None, StartReason::LocalSignedOut),
-    }
+    let fallback = pool
+        .iter()
+        .find(|account| !account.unavailable && !account.resting.iter().any(|scope| rest_covers(scope, family)))
+        .or_else(|| pool.iter().find(|account| !account.unavailable))
+        .or_else(|| pool.first())
+        .map(|account| account.id.clone());
+    on(fallback, StartReason::Auto)
 }
 
 /// [`start_choice`] against the store: where a `provider` session asking for
@@ -291,21 +287,28 @@ pub async fn pool_of(accounts: &AccountsStore, quota: &QuotaCache, provider: Acc
         .await
         .into_iter()
         .filter(|account| account.provider == provider)
-        .map(|account| PoolAccount {
-            windows: if reads {
-                quota
-                    .cached(&UsageLogin::Account(account.id.clone()))
-                    .windows
-                    .iter()
-                    .map(Window::from_quota)
-                    .collect()
+        .map(|account| {
+            let usage_login = UsageLogin::Account(account.id.clone());
+            let windows = if reads {
+                quota.cached(&usage_login).windows.iter().map(Window::from_quota).collect()
             } else {
                 Vec::new()
-            },
-            resting: account.rest.iter().map(|rest| rest.scope.clone()).collect(),
-            in_pool: account.rotation,
-            label: account.label,
-            id: account.id,
+            };
+            // Local and native-login sessions share their credential with their
+            // usage probe, so an unhealed `NotLoggedIn` probe verdict means the
+            // login cannot start a session right now. Claude OAuth accounts run
+            // sessions on a separate `setup-token` from their `/usage` dir.
+            let unavailable =
+                reads && matches!(account.kind, AccountKind::Local | AccountKind::NativeLogin) && quota.is_unhealed_not_logged_in(&usage_login);
+            PoolAccount {
+                windows,
+                resting: account.rest.iter().map(|rest| rest.scope.clone()).collect(),
+                in_pool: account.rotation,
+                kind: account.kind,
+                label: account.label,
+                id: account.id,
+                unavailable,
+            }
         })
         .collect()
 }

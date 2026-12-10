@@ -377,20 +377,31 @@ impl Drop for ResidentReaper {
 }
 
 impl Probe {
-    /// Boot a server on an ephemeral port, rooted at a fresh home directory.
+    /// Boot a server on an ephemeral port, rooted at a fresh home directory
+    /// with local login accounts seeded for Claude, Codex, and Antigravity.
     pub async fn start() -> Probe {
         Probe::start_named(None).await
     }
 
-    /// The same, under an explicit instance name.
+    /// Boot a server on a fresh empty home directory with zero stored accounts
+    /// (for tests that exercise empty-store `/api/accounts` or 0-account refusal).
+    pub async fn start_empty() -> Probe {
+        Probe::start_named_with_local(None, false).await
+    }
+
+    /// The same as [`Probe::start`], under an explicit instance name.
     pub async fn start_named(instance: Option<&str>) -> Probe {
+        Probe::start_named_with_local(instance, true).await
+    }
+
+    async fn start_named_with_local(instance: Option<&str>, seed_local: bool) -> Probe {
         ensure_fake_clis_on_path();
         let home = tempfile::tempdir().expect("tempdir");
         // The marker the fake `claude` walks up to find the test's own root.
         std::fs::write(home.path().join(".rh-test-root"), "").expect("marker");
         let server = common::TestServer::start_at(home.path(), instance).await;
         let instance = instance.unwrap_or(droppen_instance::instance::DEFAULT_INSTANCE).to_string();
-        Probe {
+        let probe = Probe {
             home: home.path().to_path_buf(),
             residents: ResidentReaper {
                 home: home.path().to_path_buf(),
@@ -399,6 +410,24 @@ impl Probe {
             instance,
             server,
             _home: Some(home),
+        };
+        if seed_local {
+            probe.seed_local_accounts().await;
+        }
+        probe
+    }
+
+    /// Add `kind: "local"` accounts for Claude, Codex, and Antigravity (ignoring `409`).
+    pub async fn seed_local_accounts(&self) {
+        for provider in ["claude", "codex", "agy"] {
+            let (status, body) = self
+                .send(
+                    "POST",
+                    "/api/accounts",
+                    serde_json::json!({"label": "Local login", "kind": "local", "provider": provider}),
+                )
+                .await;
+            assert!(status == 201 || status == 409, "seed local {provider} -> {status}: {body}");
         }
     }
 
@@ -422,7 +451,7 @@ impl Probe {
         if !marker.exists() {
             std::fs::write(&marker, "").expect("marker");
         }
-        Probe {
+        let probe = Probe {
             home: home.to_path_buf(),
             instance: instance.to_string(),
             server: common::TestServer::start_at(home, Some(instance)).await,
@@ -431,7 +460,9 @@ impl Probe {
                 instance: instance.to_string(),
             },
             _home: None,
-        }
+        };
+        probe.seed_local_accounts().await;
+        probe
     }
 
     /// A second server on this one's home, under a different instance name.
@@ -532,7 +563,12 @@ impl Probe {
         let encoded = serde_json::to_vec(&body).expect("encode body");
         let (status, raw) = self
             .server
-            .request(method, path, &[("Content-Type", "application/json"), ("Authorization", &bearer)], &encoded)
+            .request(
+                method,
+                path,
+                &[("Content-Type", "application/json"), ("Authorization", &bearer)],
+                &encoded,
+            )
             .await;
         (status, parse(&raw))
     }
@@ -548,10 +584,7 @@ impl Probe {
         let secret = droppen_notify::notify::store::secret(&self.server.paths).await.expect("the bus's secret");
         let token = droppen_drive::agents::mint_token_with_secret(&secret, &self.instance, droppen_sessions::Source::Claude, caller);
         let bearer = format!("Bearer {token}");
-        let (status, raw) = self
-            .server
-            .request("GET", path, &[("Authorization", &bearer)], &[])
-            .await;
+        let (status, raw) = self.server.request("GET", path, &[("Authorization", &bearer)], &[]).await;
         (status, parse(&raw))
     }
 
@@ -559,15 +592,18 @@ impl Probe {
     /// and returning the `Attachment` the route answered — the path a message
     /// then attaches, exactly as the composer gets it.
     pub async fn upload(&self, filename: &str, content: &[u8]) -> Value {
-        let body = format!(
-            "--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n"
-        );
+        let body = format!("--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n");
         let mut multipart = body.into_bytes();
         multipart.extend_from_slice(content);
         multipart.extend_from_slice(b"\r\n--boundary--\r\n");
         let (status, response) = self
             .server
-            .request("POST", "/api/uploads", &[("Content-Type", "multipart/form-data; boundary=boundary")], &multipart)
+            .request(
+                "POST",
+                "/api/uploads",
+                &[("Content-Type", "multipart/form-data; boundary=boundary")],
+                &multipart,
+            )
             .await;
         assert_eq!(status, 200, "POST /api/uploads -> {status}: {response}");
         parse(&response)

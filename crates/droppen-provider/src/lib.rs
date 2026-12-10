@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 
 use droppen_accounts::store::{AccountError, AccountLaunch, AccountProvider};
+use droppen_base::process_env::redact_values_and_secrets;
+use droppen_base::procs;
+use droppen_base::time::iso8601;
 use droppen_instance::identity::ServerId;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
-use droppen_base::process_env::redact_values_and_secrets;
-use droppen_base::procs;
 use droppen_sessions::{Injection, InjectionRunState, SessionRef, Source};
-use droppen_base::time::iso8601;
 use gotcha::Schematic;
 
 pub mod chat_attachments;
@@ -42,7 +42,9 @@ pub mod testing;
 pub use common::{AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
-pub use registry::{has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt};
+pub use registry::{
+    has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt,
+};
 
 /// How often an adopted run's pid is probed.
 ///
@@ -71,6 +73,13 @@ pub enum InjectError {
         account: AccountProvider,
         /// The CLI being spawned.
         wanted: AccountProvider,
+    },
+    /// No account is configured for this provider (all accounts, including any
+    /// local-login account, were removed or none have been added yet).
+    #[error("no {} accounts configured; add an account (including local login) in Settings first", provider.label())]
+    NoAccount {
+        /// The CLI being started.
+        provider: AccountProvider,
     },
     /// The account store refused.
     #[error("{0}")]
@@ -403,29 +412,48 @@ impl RunHost {
                 reason = "no default account, the machine's own login is signed out, and no account in the pool is free",
                 "starting the new session on the signed-out local login; its first turn will say how to sign in"
             ),
-            StartReason::Default | StartReason::Local | StartReason::LocalChosen => {}
+            StartReason::NoAccount => tracing::info!(
+                provider = provider_name,
+                model = model.unwrap_or("-"),
+                "no accounts configured for provider; refusing to start a new session"
+            ),
+            StartReason::Default | StartReason::Auto | StartReason::Local | StartReason::LocalChosen => {}
         }
         to
     }
 
-    /// Resolve which stored account (or `None` for local login) a spawn should
-    /// run under, honoring explicit [`AccountChoice`], falling back to `bound`
-    /// for an existing session, and otherwise to [`Self::start_account`] when
-    /// `options.use_default_account` is set.
+    /// Resolve which stored account a spawn should run under, honoring explicit
+    /// [`AccountChoice`], falling back to `bound` for an existing session, and
+    /// otherwise to [`Self::start_account`] when `options.use_default_account`
+    /// is set. Starting a new session (`options.use_default_account`) when a
+    /// provider has no accounts (or requesting `AccountChoice::Local` after the
+    /// local account was deleted) returns [`InjectError::NoAccount`].
     pub async fn resolve_account(
         &self,
         provider: AccountProvider,
         options: &SendOptions,
         bound: Option<&str>,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, InjectError> {
         match &options.account {
-            AccountChoice::Local => None,
-            AccountChoice::Account(id) => Some(id.clone()),
-            AccountChoice::Rule(named) => self.rule_account(provider, named, options.model.as_deref()).await,
+            AccountChoice::Local => match self.accounts.local_account_id(provider) {
+                Some(id) => Ok(Some(id)),
+                None if options.use_default_account => Err(InjectError::NoAccount { provider }),
+                None => Ok(None),
+            },
+            AccountChoice::Account(id) => Ok(Some(id.clone())),
+            AccountChoice::Rule(named) => match self.rule_account(provider, named, options.model.as_deref()).await {
+                Some(id) => Ok(Some(id)),
+                None if options.use_default_account => Err(InjectError::NoAccount { provider }),
+                None => Ok(None),
+            },
             AccountChoice::Unset => match bound {
-                Some(bound) => Some(bound.to_string()),
-                None if options.use_default_account => self.start_account(provider, options.model.as_deref()).await,
-                None => None,
+                Some(bound) => Ok(Some(bound.to_string())),
+                None if options.use_default_account => self
+                    .start_account(provider, options.model.as_deref())
+                    .await
+                    .map(Some)
+                    .ok_or(InjectError::NoAccount { provider }),
+                None => Ok(None),
             },
         }
     }
@@ -792,15 +820,7 @@ pub trait PermissionPicks: Send + Sync {
 
     /// Clear specific stale persisted pick fields after cold resume skipped
     /// them so subsequent cold resumes do not repeat the same skip and notice (N6).
-    fn clear_stale_picks(
-        &self,
-        _source: Source,
-        _id: &str,
-        _clear_model: bool,
-        _clear_effort: bool,
-        _clear_permission: bool,
-    ) {
-    }
+    fn clear_stale_picks(&self, _source: Source, _id: &str, _clear_model: bool, _clear_effort: bool, _clear_permission: bool) {}
 }
 
 /// The alerts a run raises for the user's phone. The alert channels sit above
@@ -1636,7 +1656,13 @@ impl InjectionRegistry {
     ///   against a transcript the first is still writing;
     /// * the shim is minding a corpse, or the pid went while we were asking →
     ///   there is nothing to attach to, and the record is buried.
-    async fn reattach(self: Arc<Self>, runs: &Arc<dyn ProviderRuns>, record: &runs::RunRecord, claim: gate::SessionLease, boot: &gate::Boot<'_>) -> Reattached {
+    async fn reattach(
+        self: Arc<Self>,
+        runs: &Arc<dyn ProviderRuns>,
+        record: &runs::RunRecord,
+        claim: gate::SessionLease,
+        boot: &gate::Boot<'_>,
+    ) -> Reattached {
         let Some(shim_id) = record.shim.as_deref() else {
             // A resident record with no shim named cannot be dialled at all.
             // Only reachable from a record written by a server old enough to
@@ -1738,7 +1764,8 @@ impl InjectionRegistry {
             }),
             finished: finished_tx,
         });
-        self.host.runs
+        self.host
+            .runs
             .lock()
             .expect("injections poisoned")
             .insert(self.host.key_of(record.source, &record.session_id), run.clone());
@@ -2017,8 +2044,14 @@ mod tests {
             "an account the start rule named is the rule's, not a pick"
         );
         assert_eq!(AccountChoice::Rule("x".into()).named(), None, "and nothing binds it as somebody's choice");
-        assert_eq!(AccountChoice::from_start_request(Some(Some("x".into())), None), AccountChoice::Account("x".into()));
-        assert_eq!(AccountChoice::from_start_request(Some(None), Some(AccountFrom::Start)), AccountChoice::Local);
+        assert_eq!(
+            AccountChoice::from_start_request(Some(Some("x".into())), None),
+            AccountChoice::Account("x".into())
+        );
+        assert_eq!(
+            AccountChoice::from_start_request(Some(None), Some(AccountFrom::Start)),
+            AccountChoice::Local
+        );
     }
 
     #[test]
@@ -2037,7 +2070,10 @@ mod tests {
 
         host.publish_run(Source::Claude, "first", RunEntry::resident_turn("first"));
         assert!(host.running_run(Source::Claude, "first").is_some());
-        assert!(host.running_run(Source::Codex, "first").is_none(), "another source's session of that id has none");
+        assert!(
+            host.running_run(Source::Codex, "first").is_none(),
+            "another source's session of that id has none"
+        );
 
         host.rename_run(Source::Claude, "first", "second");
         assert!(host.run_injection(Source::Claude, "first").is_none(), "gone from the old id");

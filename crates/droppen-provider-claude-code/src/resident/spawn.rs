@@ -4,16 +4,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use droppen_accounts::store::AccountProvider;
 use crate::claude_roots;
-use droppen_provider::common::{new_uuid, session_workdir, CHAT_SYSTEM_PROMPT};
 use crate::resident;
-use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
 use crate::sessions::claude;
-use droppen_sessions::context::{context_window, ModelIdExt, LARGE_CONTEXT_WINDOW};
-use droppen_sessions::Source;
+use droppen_accounts::store::{AccountKind, AccountProvider};
 use droppen_base::process_env::{claude_env, claude_env_bare, clean_env_bare, Env};
 use droppen_instance::paths::{ClaudeRoot, Paths};
+use droppen_provider::common::{new_uuid, session_workdir, CHAT_SYSTEM_PROMPT};
+use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
+use droppen_sessions::context::{context_window, ModelIdExt, LARGE_CONTEXT_WINDOW};
+use droppen_sessions::Source;
 
 /// The instant-chat settings: the persona, and no tools at all.
 ///
@@ -166,10 +166,7 @@ pub(super) fn with_open_settings_from(recipe: &resident::Recipe, live: &resident
 /// with `--disallowedTools`.
 pub(super) fn insert_mcp_config_arg(args: &mut Vec<String>, path: &Path) {
     let pair = ["--mcp-config".to_string(), path.to_string_lossy().into_owned()];
-    if let Some(pos) = args
-        .iter()
-        .position(|a| a == "--permission-prompt-tool" || a == "--disallowedTools")
-    {
+    if let Some(pos) = args.iter().position(|a| a == "--permission-prompt-tool" || a == "--disallowedTools") {
         args.splice(pos..pos, pair);
     } else {
         args.extend(pair);
@@ -431,7 +428,8 @@ impl super::ClaudeCodeRuns {
     /// well. Refusing would only make the root's own login (which no-account
     /// sessions need) and account sessions mutually exclusive.
     async fn owned_claude_env(&self, account_id: Option<&str>) -> Result<Env, InjectError> {
-        let dir = claude_roots::ClaudeRoots::of(&self.host.paths).ensure_managed()
+        let dir = claude_roots::ClaudeRoots::of(&self.host.paths)
+            .ensure_managed()
             .await
             .map_err(|error| InjectError::Internal(format!("cannot create this instance's Claude root: {error}")))?;
         let mut vars = vec![("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())];
@@ -450,6 +448,15 @@ impl super::ClaudeCodeRuns {
             vars.extend(launch.env);
         }
         Ok(claude_env(vars))
+    }
+
+    /// The environment for a Claude `Local` account: uses the user's own
+    /// `~/.claude` (never sets `CLAUDE_CONFIG_DIR`) while merging non-root
+    /// launch variables such as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+    async fn local_claude_env(&self, account_id: &str) -> Result<Env, InjectError> {
+        let launch = self.host.accounts.account_env(account_id).await?;
+        require_provider(&launch, AccountProvider::Claude)?;
+        Ok(claude_env(launch.env.into_iter().filter(|(key, _)| key != "CLAUDE_CONFIG_DIR")))
     }
 }
 
@@ -504,16 +511,77 @@ impl super::ClaudeCodeRuns {
     /// only here.
     async fn resume_claude_env(&self, id: &str, options: &SendOptions) -> Result<(Env, ClaudeLogin), InjectError> {
         let found = claude::find_claude_session(&self.host.paths, id).await;
-        let bound = self.host.accounts.session_account_id(id).await;
-        let owned = found.map(|f| f.root) == Some(ClaudeRoot::Managed) || bound.is_some();
+        let bound = self.host.accounts.session_account_id_for(id, AccountProvider::Claude).await;
+        let bound_account = match bound.as_deref() {
+            Some(acc_id) => self.host.accounts.get(acc_id).await,
+            None => None,
+        };
+        let bound_is_local = bound_account.as_ref().is_some_and(|a| a.kind == AccountKind::Local);
+        let owned = match found.map(|f| f.root) {
+            Some(ClaudeRoot::Managed) => true,
+            Some(ClaudeRoot::Local) => false,
+            None => bound.is_some() && !bound_is_local,
+        };
 
         if !owned {
-            // An explicit account on a session in the user's own root is a mistake
-            // worth reporting; `accountId: null` on one is simply what it already does.
-            if options.account.named().is_some() {
-                return Err(InjectError::LocalSessionAccount);
+            match &options.account {
+                AccountChoice::Account(chosen) | AccountChoice::Rule(chosen) => {
+                    let chosen_account = self.host.accounts.get(chosen).await;
+                    if let Some(account) = &chosen_account {
+                        if account.provider != AccountProvider::Claude {
+                            return Err(InjectError::ProviderMismatch {
+                                account: account.provider,
+                                wanted: AccountProvider::Claude,
+                            });
+                        }
+                        if account.kind == AccountKind::Local {
+                            let env = self.local_claude_env(chosen).await?;
+                            if Some(chosen.as_str()) != bound.as_deref() {
+                                self.host.accounts.bind_session_account(id, Some(chosen), AccountProvider::Claude).await?;
+                            }
+                            let login = self.login_of(Some(chosen.clone())).await;
+                            return Ok((env, login));
+                        }
+                    }
+                    return Err(InjectError::LocalSessionAccount);
+                }
+                AccountChoice::Local => {
+                    if let Some(local_id) = self.host.accounts.local_account_id(AccountProvider::Claude) {
+                        let env = self.local_claude_env(&local_id).await?;
+                        if Some(local_id.as_str()) != bound.as_deref() {
+                            self.host
+                                .accounts
+                                .bind_session_account(id, Some(&local_id), AccountProvider::Claude)
+                                .await?;
+                        }
+                        let login = self.login_of(Some(local_id)).await;
+                        return Ok((env, login));
+                    }
+                    return Ok((claude_env_bare(), ClaudeLogin::default()));
+                }
+                AccountChoice::Unset => {
+                    if bound_is_local {
+                        if let Some(bound_id) = bound {
+                            let env = self.local_claude_env(&bound_id).await?;
+                            let login = self.login_of(Some(bound_id)).await;
+                            return Ok((env, login));
+                        }
+                    }
+                    // Lazily bind legacy unbound local-root sessions onto the
+                    // Claude Local account so rests, quota readings, and
+                    // `auto_compact_window` flow through the flattened account.
+                    if let Some(local_id) = self.host.accounts.local_account_id(AccountProvider::Claude) {
+                        let env = self.local_claude_env(&local_id).await?;
+                        self.host
+                            .accounts
+                            .bind_session_account(id, Some(&local_id), AccountProvider::Claude)
+                            .await?;
+                        let login = self.login_of(Some(local_id)).await;
+                        return Ok((env, login));
+                    }
+                    return Ok((claude_env_bare(), ClaudeLogin::default()));
+                }
             }
-            return Ok((claude_env_bare(), ClaudeLogin::default()));
         }
 
         // `accountId: null` means "no account token", which for an owned session is
@@ -522,7 +590,12 @@ impl super::ClaudeCodeRuns {
         let account_id = match &options.account {
             AccountChoice::Local => None,
             // Only a new start carries a rule's account; on a resume it is a name.
-            AccountChoice::Account(id) | AccountChoice::Rule(id) => Some(id.clone()),
+            AccountChoice::Account(chosen) | AccountChoice::Rule(chosen) => {
+                if self.host.accounts.get(chosen).await.is_some_and(|a| a.kind == AccountKind::Local) {
+                    return Err(InjectError::LocalSessionAccount);
+                }
+                Some(chosen.clone())
+            }
             AccountChoice::Unset => bound.clone(),
         };
         let env = self.owned_claude_env(account_id.as_deref()).await?;
@@ -628,32 +701,48 @@ impl super::ClaudeCodeRuns {
     /// Start a brand-new claude session in `cwd` and resolve once its id is known.
     pub(super) async fn claude_start(self: &Arc<Self>, gate: &SpawnGate, at: StartAt<'_>) -> Result<String, InjectError> {
         let StartAt { cwd, text, options } = at;
-        // The local-login default for a claude spawn; an account overwrites it
-        // below with a managed environment, which carries the marker too.
-        let mut env = claude_env_bare();
         let id = new_uuid();
-        let chosen = self.host.resolve_account(AccountProvider::Claude, options, None).await;
-        match &chosen {
-            Some(account_id) => {
-                env = self.owned_claude_env(Some(account_id)).await?;
+        let chosen = self.host.resolve_account(AccountProvider::Claude, options, None).await?;
+        let chosen_is_local = match chosen.as_deref() {
+            Some(account_id) => self
+                .host
+                .accounts
+                .get(account_id)
+                .await
+                .is_some_and(|account| account.kind == AccountKind::Local),
+            None => true,
+        };
+        let mut env = match (&chosen, chosen_is_local) {
+            (Some(account_id), false) => {
+                let env = self.owned_claude_env(Some(account_id)).await?;
                 // Bound before the spawn: a crash mid-launch must not leave a
                 // managed session nobody can resume.
-                self
-                    .host.accounts
+                self.host
+                    .accounts
                     .bind_session_account(&id, Some(account_id), AccountProvider::Claude)
                     .await?;
+                env
             }
-            // The local login writes into the user's own `~/.claude`, so this
-            // session's own directory will say it belongs to nobody. It belongs
-            // to us: we just made it, and refusing to send the *second* message
-            // to a session this server started would be absurd. Recorded before
-            // the spawn, like the binding above and for the same reason.
-            None => {
+            (Some(account_id), true) => {
+                let env = self.local_claude_env(account_id).await?;
+                self.host
+                    .accounts
+                    .bind_session_account(&id, Some(account_id), AccountProvider::Claude)
+                    .await?;
+                // Local-login sessions write into `~/.claude/projects`; record
+                // ownership before the spawn so resume knows this instance made it.
                 if let Err(error) = crate::sessions::claude::ClaudeCodeSessions.record_owned(&self.host.paths, &id).await {
                     tracing::error!(session = %id, %error, "cannot record this claude session as ours; it will list as external");
                 }
+                env
             }
-        }
+            (None, _) => {
+                if let Err(error) = crate::sessions::claude::ClaudeCodeSessions.record_owned(&self.host.paths, &id).await {
+                    tracing::error!(session = %id, %error, "cannot record this claude session as ours; it will list as external");
+                }
+                claude_env_bare()
+            }
+        };
         // Unlike a resume, a new session waits for the launch: there is no
         // session yet for a failure to be reported against. The resident's own
         // spawn is what is awaited — the id is ours either way, because a
@@ -663,8 +752,17 @@ impl super::ClaudeCodeRuns {
         let recipe = claude_recipe(&self.host.paths, Some(cwd), options, env, login);
         let (prompt, images, files) = claude_prompt_and_attachments(text, options);
         // A brand-new session's first message: nothing is ahead of it.
-        self.deliver(gate, &id, &prompt, images, files, recipe, options.message_id.clone(), Placement::default())
-            .await?;
+        self.deliver(
+            gate,
+            &id,
+            &prompt,
+            images,
+            files,
+            recipe,
+            options.message_id.clone(),
+            Placement::default(),
+        )
+        .await?;
         Ok(id)
     }
 }
@@ -679,7 +777,20 @@ impl super::ClaudeCodeRuns {
     /// `to` fits. A recipe that was not `from`'s to begin with, or a `from` the
     /// store no longer holds, is rebuilt from scratch the way the send path
     /// builds one instead.
-    pub(super) async fn retarget_recipe(&self, session: &str, recipe: &resident::Recipe, from: &str, to: &str) -> Result<resident::Recipe, InjectError> {
+    pub(super) async fn retarget_recipe(
+        &self,
+        session: &str,
+        recipe: &resident::Recipe,
+        from: &str,
+        to: &str,
+    ) -> Result<resident::Recipe, InjectError> {
+        // Hard guard: never mid-session rotate onto or off a Claude `Local`
+        // account (its transcript lives in `~/.claude`, not the managed root).
+        if self.host.accounts.get(from).await.is_some_and(|a| a.kind == AccountKind::Local)
+            || self.host.accounts.get(to).await.is_some_and(|a| a.kind == AccountKind::Local)
+        {
+            return Err(InjectError::LocalSessionAccount);
+        }
         let new = self.host.accounts.account_env(to).await?;
         require_provider(&new, AccountProvider::Claude)?;
         let old = match recipe.fingerprint.account.as_deref() {

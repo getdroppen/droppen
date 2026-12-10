@@ -33,8 +33,8 @@ use serde::{Deserialize, Serialize};
 
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
-use droppen_http::SendResult;
 use droppen_http::openapi_ext::{double_option, required_nullable, Nullable, Optional};
+use droppen_http::SendResult;
 use rest::AccountLimitEventList;
 use store::{Account, AccountError, AccountKind, AccountList, AccountPatch, AccountProvider, Credential};
 
@@ -117,17 +117,18 @@ pub struct AccountEnvBlock {
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountDefault {
-    /// The account new sessions follow; `null` chooses the local login, which
-    /// then stays where they start even while it is signed out.
+    /// The account new sessions follow (including a local-login account's UUID);
+    /// `null` with `automatic: true` clears the default for automatic rotation.
+    /// For transitional compatibility with older clients, `null` without
+    /// `automatic` selects the provider's local-login account when one exists,
+    /// otherwise clears the default.
     #[serde(deserialize_with = "required_nullable")]
     pub account_id: Nullable<String>,
     /// Which CLI's default to set; defaults to claude.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub provider: Optional<AccountProvider>,
-    /// `true` (with `accountId: null`) clears the default rather than choosing
-    /// the local login: new sessions then start on the local login, or — while
-    /// it is signed out — on an account in the auto-rotation pool standing in
-    /// for it (`GET /api/accounts/start`). What a fresh install has.
+    /// `true` (with `accountId: null`) clears the default so new sessions choose
+    /// automatically from the rotation pool (`GET /api/accounts/start`).
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub automatic: Optional<bool>,
 }
@@ -326,7 +327,10 @@ fn require_secret(secret: &str) -> Result<(), ApiError> {
 /// store's body: a launch for the other CLI is the same `provider_mismatch`
 /// here as at a spawn.
 async fn require_working(state: &AccountsState, provider: AccountProvider, credential: &Credential) -> Result<Option<String>, ApiError> {
-    let verdict = state.accounts.logins().verify_secret(&state.paths, provider, credential)
+    let verdict = state
+        .accounts
+        .logins()
+        .verify_secret(&state.paths, provider, credential)
         .await
         .map_err(|error| store_error(error, "cannot check the credential"))?;
     match verdict {
@@ -357,6 +361,8 @@ fn credential_of(kind: AccountKind, secret: Option<&str>, env: Option<&str>) -> 
         (AccountKind::NativeLogin, _, _) => Err(ApiError::bad_request(
             "a native_login account takes neither a token nor an environment block; sign in through its login wizard after creating it",
         )),
+        (AccountKind::Local, None, None) => Ok(Credential::Local),
+        (AccountKind::Local, _, _) => Err(ApiError::bad_request("a local account takes neither a token nor an environment block")),
         (AccountKind::OauthToken, _, Some(_)) | (AccountKind::Env, Some(_), _) => Err(ApiError::bad_request(
             "an OAuth account takes a token and an env account takes an environment block; send one, not both",
         )),
@@ -382,14 +388,17 @@ fn touches_credential(body: &AccountUpdate) -> bool {
     ),
     errors(400 = "Unusable label, or a token Anthropic refused")
 )]
-pub async fn create_account(State(state): State<AccountsState>, ApiJson(body): ApiJson<AccountCreate>) -> Result<WithStatus<Json<Account>, 201>, ApiError> {
+pub async fn create_account(
+    State(state): State<AccountsState>,
+    ApiJson(body): ApiJson<AccountCreate>,
+) -> Result<WithStatus<Json<Account>, 201>, ApiError> {
     body.label.require_label()?;
     let provider = body.provider.0.unwrap_or_default();
     // The shape is checked before a request is spent on the credential: a
     // combination that could never spawn is not worth a round trip to a vendor.
     store::validate_pairing(provider, body.kind).map_err(|error| store_error(error, "cannot store account"))?;
     let credential = credential_of(body.kind, body.secret.as_deref(), body.env.as_deref())?;
-    let unchecked = if matches!(credential, Credential::NativeLogin) {
+    let unchecked = if matches!(credential, Credential::NativeLogin | Credential::Local) {
         None
     } else {
         require_working(&state, provider, &credential).await?
@@ -506,23 +515,19 @@ pub async fn get_account_env(State(state): State<AccountsState>, ApiPath(id): Ap
 )]
 pub async fn delete_account(State(state): State<AccountsState>, ApiPath(id): ApiPath<String>) -> Result<Json<SendResult>, ApiError> {
     id.require_uuid()?;
-    if !state
-        .accounts
-        .delete(&id)
-        .await
-        .map_err(|e| store_error(e, "cannot delete account"))?
-    {
+    if !state.accounts.delete(&id).await.map_err(|e| store_error(e, "cannot delete account"))? {
         return Err(account_not_found());
     }
     Ok(Json(SendResult { accepted: true }))
 }
 
-/// Point new sessions at an account, or back at the local login.
+/// Point new sessions at a specific account (including a `local` account), or
+/// clear the default so new sessions choose automatically from the pool.
 #[api(
     id = "set_default_account",
     group = "accounts",
     summary = "Set the default account",
-    responses(200 = "Default account for new sessions (null chooses the local login, signed out or not; automatic clears it)"),
+    responses(200 = "Default account for new sessions (automatic: true clears it for automatic rotation; null without automatic selects the provider's local-login account if present, else clears it)"),
     errors(400 = "An accountId sent with automatic", 404 = "Account not found")
 )]
 pub async fn set_default_account(State(state): State<AccountsState>, ApiJson(body): ApiJson<AccountDefault>) -> Result<Json<AccountList>, ApiError> {
@@ -539,12 +544,19 @@ pub async fn set_default_account(State(state): State<AccountsState>, ApiJson(bod
             .map_err(|e| store_error(e, "cannot clear the default account"))?;
         return Ok(Json(state.accounts.account_list().await));
     }
-    if let Some(id) = account_id.as_deref() {
-        id.require_uuid()?;
-    }
+    let resolved_id = match account_id {
+        Some(id) => {
+            id.require_uuid()?;
+            Some(id)
+        }
+        // Transitional compatibility: older clients that send `{accountId: null}`
+        // without `automatic` intend to pin the provider's local-login account.
+        // Map it to that row's UUID when one exists, else clear the default.
+        None => state.accounts.local_account_id(provider),
+    };
     if !state
         .accounts
-        .set_default(account_id.as_deref(), provider)
+        .set_default(resolved_id.as_deref(), provider)
         .await
         .map_err(|e| store_error(e, "cannot set the default account"))?
     {
@@ -729,7 +741,11 @@ mod tests {
     struct NoModels;
 
     impl ModelIds for NoModels {
-        fn model_ids<'a>(&'a self, _source: droppen_sessions::Source, _account_id: Option<&'a str>) -> futures_util::future::BoxFuture<'a, Vec<String>> {
+        fn model_ids<'a>(
+            &'a self,
+            _source: droppen_sessions::Source,
+            _account_id: Option<&'a str>,
+        ) -> futures_util::future::BoxFuture<'a, Vec<String>> {
             Box::pin(async { Vec::new() })
         }
     }
@@ -744,10 +760,17 @@ mod tests {
         let paths = Arc::new(droppen_instance::paths::Paths::new(dir.path().to_path_buf()));
         let accounts = Arc::new(store::AccountsStore::new(paths.clone(), login::Logins::stand_ins()));
         let block = droppen_base::env_block::parse_env_block("ANTHROPIC_AUTH_TOKEN=t\nANTHROPIC_BASE_URL=https://relay.example").expect("block");
-        let account = accounts.create("Relay", AccountProvider::Claude, Credential::Env(block)).await.expect("stored");
+        let account = accounts
+            .create("Relay", AccountProvider::Claude, Credential::Env(block))
+            .await
+            .expect("stored");
         let renamed = "not-a-uuid";
         let db = rusqlite::Connection::open(paths.config_db()).expect("the store's database");
-        assert_eq!(db.execute("UPDATE accounts SET id = ?1 WHERE id = ?2", (renamed, &account.id)).expect("rename"), 1);
+        assert_eq!(
+            db.execute("UPDATE accounts SET id = ?1 WHERE id = ?2", (renamed, &account.id))
+                .expect("rename"),
+            1
+        );
         let state = AccountsState {
             accounts,
             quota: Arc::new(quota::QuotaCache::new(paths.clone(), login::Logins::stand_ins())),
@@ -760,7 +783,9 @@ mod tests {
         assert_eq!(read.err().expect("refused").status(), StatusCode::NOT_FOUND, "the block is not read");
         let deleted = delete_account(State(state), ApiPath(renamed.to_string())).await;
         assert_eq!(deleted.err().expect("refused").status(), StatusCode::NOT_FOUND);
-        let left: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE id = ?1", (renamed,), |row| row.get(0)).expect("count");
+        let left: i64 = db
+            .query_row("SELECT COUNT(*) FROM accounts WHERE id = ?1", (renamed,), |row| row.get(0))
+            .expect("count");
         assert_eq!(left, 1, "the row is not deleted");
     }
 
@@ -779,7 +804,10 @@ mod tests {
             .await
             .expect("stored");
         let block = droppen_base::env_block::parse_env_block("OPENAI_API_KEY=not-a-real-openai-key").expect("block");
-        let codex = accounts.create("Codex", AccountProvider::Codex, Credential::Env(block)).await.expect("stored");
+        let codex = accounts
+            .create("Codex", AccountProvider::Codex, Credential::Env(block))
+            .await
+            .expect("stored");
         let state = AccountsState {
             accounts: accounts.clone(),
             quota: Arc::new(quota::QuotaCache::new(paths.clone(), login::Logins::stand_ins())),
@@ -796,12 +824,20 @@ mod tests {
         let window = |reply: Result<Json<Account>, ApiError>| reply.expect("updated").0.auto_compact_window.0;
 
         assert_eq!(window(patch(&claude.id, r#"{"autoCompactWindow":500000}"#).await), Some(500_000));
-        assert_eq!(window(patch(&claude.id, r#"{"label":"Renamed"}"#).await), Some(500_000), "absent leaves it alone");
+        assert_eq!(
+            window(patch(&claude.id, r#"{"label":"Renamed"}"#).await),
+            Some(500_000),
+            "absent leaves it alone"
+        );
         for body in [r#"{"autoCompactWindow":99999}"#, r#"{"autoCompactWindow":1000001}"#] {
             let refused = patch(&claude.id, body).await.err().expect("refused");
             assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{body}");
         }
-        assert_eq!(accounts.get(&claude.id).await.expect("found").auto_compact_window.0, Some(500_000), "a refusal changes nothing");
+        assert_eq!(
+            accounts.get(&claude.id).await.expect("found").auto_compact_window.0,
+            Some(500_000),
+            "a refusal changes nothing"
+        );
         assert_eq!(window(patch(&claude.id, r#"{"autoCompactWindow":null}"#).await), None, "null clears it");
 
         for body in [r#"{"autoCompactWindow":500000}"#, r#"{"autoCompactWindow":null}"#] {
@@ -809,7 +845,11 @@ mod tests {
             assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{body}");
             assert!(refused.body().to_string().contains("only a claude account"), "{body}: {}", refused.body());
         }
-        for body in [r#"{"autoCompactWindow":"500k"}"#, r#"{"autoCompactWindow":-1}"#, r#"{"autoCompactWindow":500000.5}"#] {
+        for body in [
+            r#"{"autoCompactWindow":"500k"}"#,
+            r#"{"autoCompactWindow":-1}"#,
+            r#"{"autoCompactWindow":500000.5}"#,
+        ] {
             assert!(serde_json::from_str::<AccountUpdate>(body).is_err(), "{body}");
         }
     }
@@ -820,7 +860,12 @@ mod tests {
     #[test]
     fn a_route_takes_only_a_uuid_for_an_id_and_a_label_of_one_to_a_hundred_characters() {
         assert!("0b6f7a7e-2f7a-4d8e-9d0c-1a2b3c4d5e6f".require_uuid().is_ok());
-        for id in ["", "not-a-uuid", "../0b6f7a7e-2f7a-4d8e-9d0c-1a2b3c4d5e6f", "0b6f7a7e-2f7a-4d8e-9d0c-1a2b3c4d5e6f/x"] {
+        for id in [
+            "",
+            "not-a-uuid",
+            "../0b6f7a7e-2f7a-4d8e-9d0c-1a2b3c4d5e6f",
+            "0b6f7a7e-2f7a-4d8e-9d0c-1a2b3c4d5e6f/x",
+        ] {
             let error = id.require_uuid().expect_err(id);
             assert_eq!(error.status(), StatusCode::NOT_FOUND, "{id:?}");
             assert_eq!(error.body().to_string(), account_not_found().body().to_string(), "{id:?}");
@@ -852,7 +897,10 @@ mod tests {
             "unused",
         );
         assert_eq!(duplicate.status(), StatusCode::CONFLICT);
-        assert_eq!(duplicate.body().to_string(), r#"{"error":"duplicate_account","existingLabel":"Work \"main\""}"#);
+        assert_eq!(
+            duplicate.body().to_string(),
+            r#"{"error":"duplicate_account","existingLabel":"Work \"main\""}"#
+        );
     }
 
     #[test]

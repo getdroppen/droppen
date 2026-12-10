@@ -42,9 +42,8 @@ use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, Resident
 use droppen_provider::idle_exit::IdlePolicyOverride;
 use droppen_provider::models::{StartedOn, TURBO_PERMISSION};
 use droppen_provider::{
-    require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError,
-    InjectionRegistry, PermissionOutcome, PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo,
-    Sent, SpawnDecoration, SpawnGate, StartAt,
+    require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome,
+    PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, StartAt,
 };
 use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
@@ -164,13 +163,9 @@ impl AgyRuns {
                 let spec = AgyLaunchSpec::resolve(&self.host, account_id, false).await?;
                 let started = launch_agy(&spec, scratch.path(), &self.host.paths).await?;
                 started
-                    .probe_options(
-                        scratch.path(),
-                        START_TIMEOUT,
-                        Duration::from_secs(5),
-                        "Antigravity",
-                        |s| self.host.redact(s),
-                    )
+                    .probe_options(scratch.path(), START_TIMEOUT, Duration::from_secs(5), "Antigravity", |s| {
+                        self.host.redact(s)
+                    })
                     .await
             })
             .await
@@ -212,16 +207,10 @@ impl AgyRuns {
 
     /// Start a brand-new Antigravity session, resolving its account via the
     /// rotation pool when no explicit account was named.
-    pub async fn start_session(
-        self: &Arc<Self>,
-        gate: &SpawnGate,
-        cwd: &str,
-        text: &str,
-        options: &SendOptions,
-    ) -> Result<String, InjectError> {
+    pub async fn start_session(self: &Arc<Self>, gate: &SpawnGate, cwd: &str, text: &str, options: &SendOptions) -> Result<String, InjectError> {
         let permit = gate.permit().await;
         let workdir = session_workdir(&self.host.paths, Some(cwd));
-        let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await;
+        let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await?;
         let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
         let session_id = new_uuid();
 
@@ -291,29 +280,21 @@ impl AgyRuns {
 
     /// Send a message to an existing Antigravity session, reopening it via
     /// `session/load` if its process is not currently resident.
-    pub async fn send_to_session(
-        self: &Arc<Self>,
-        gate: &SpawnGate,
-        id: &str,
-        text: &str,
-        options: &SendOptions,
-    ) -> Result<Sent, InjectError> {
+    pub async fn send_to_session(self: &Arc<Self>, gate: &SpawnGate, id: &str, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
         let explicit_account = match &options.account {
             AccountChoice::Account(acc) => {
                 let launch = self.host.accounts.account_env(acc).await?;
                 require_provider(&launch, AccountProvider::Agy)?;
-                self.host
-                    .accounts
-                    .bind_session_account(id, Some(acc), AccountProvider::Agy)
-                    .await?;
+                self.host.accounts.bind_session_account(id, Some(acc), AccountProvider::Agy).await?;
                 Some(acc.clone())
             }
             AccountChoice::Local => {
+                let local_id = self.host.accounts.local_account_id(AccountProvider::Agy);
                 self.host
                     .accounts
-                    .bind_session_account(id, None, AccountProvider::Agy)
+                    .bind_session_account(id, local_id.as_deref(), AccountProvider::Agy)
                     .await?;
-                None
+                local_id
             }
             _ => None,
         };
@@ -350,11 +331,21 @@ impl AgyRuns {
         Err(InjectError::message("session driver stopped"))
     }
 
-    async fn cold_open_session(
-        self: &Arc<Self>,
-        id: &str,
-        options: &SendOptions,
-    ) -> Result<(Handle, Option<String>), InjectError> {
+    /// Resolve the account for a cold-resumed Antigravity session, lazily
+    /// binding legacy unbound sessions onto the Antigravity `Local` account
+    /// when one exists so rests and quota readings follow its UUID.
+    async fn resolve_resume_account(&self, id: &str) -> Result<Option<String>, InjectError> {
+        if let Some(bound) = self.host.accounts.session_account_id_for(id, AccountProvider::Agy).await {
+            return Ok(Some(bound));
+        }
+        let Some(local_id) = self.host.accounts.local_account_id(AccountProvider::Agy) else {
+            return Ok(None);
+        };
+        self.host.accounts.bind_session_account(id, Some(&local_id), AccountProvider::Agy).await?;
+        Ok(Some(local_id))
+    }
+
+    async fn cold_open_session(self: &Arc<Self>, id: &str, options: &SendOptions) -> Result<(Handle, Option<String>), InjectError> {
         let transcript_path = crate::sessions::store(&self.host.paths)
             .locate_flat(id)
             .await
@@ -363,16 +354,8 @@ impl AgyRuns {
             .await
             .ok_or_else(|| InjectError::message("unreadable Antigravity session header"))?;
         let workdir = session_workdir(&self.host.paths, header.cwd.as_deref());
-        let account_id = self
-            .host
-            .accounts
-            .session_account_id_for(id, AccountProvider::Agy)
-            .await;
-        let turbo = options
-            .permission
-            .as_deref()
-            .or(options.picks.permission.as_deref())
-            == Some(TURBO_PERMISSION);
+        let account_id = self.resolve_resume_account(id).await?;
+        let turbo = options.permission.as_deref().or(options.picks.permission.as_deref()) == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
         let launch = || launch_agy(&spec, &workdir, &self.host.paths);
@@ -645,14 +628,7 @@ impl Run for Agy {
     }
 
     fn recheck_holds(&self) {
-        let handles: Vec<Handle> = self
-            .runs
-            .handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .cloned()
-            .collect();
+        let handles: Vec<Handle> = self.runs.handles.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
         for handle in handles {
             handle.recheck_hold();
         }
@@ -735,9 +711,7 @@ impl Run for Agy {
             let Some(src) = transcripts.locate_flat(id).await else {
                 return Err("session not found".to_string());
             };
-            let dst = transcripts
-                .flat_archived_file(id)
-                .ok_or_else(|| "invalid session id".to_string())?;
+            let dst = transcripts.flat_archived_file(id).ok_or_else(|| "invalid session id".to_string())?;
             archive_file(&src, &dst)
                 .await
                 .map_err(|e| format!("cannot archive Antigravity session: {e}"))?;
@@ -753,9 +727,7 @@ impl Run for Agy {
             let Some(src) = transcripts.locate_flat_archived(id).await else {
                 return Err("archived session not found".to_string());
             };
-            let dst = transcripts
-                .flat_file(id)
-                .ok_or_else(|| "invalid session id".to_string())?;
+            let dst = transcripts.flat_file(id).ok_or_else(|| "invalid session id".to_string())?;
             unarchive_file(&src, &dst)
                 .await
                 .map_err(|e| format!("cannot restore Antigravity session: {e}"))?;

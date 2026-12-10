@@ -31,11 +31,7 @@ async fn upstream(seen: Arc<Mutex<Vec<String>>>) -> std::net::SocketAddr {
     let mcp = move |method: Method, headers: HeaderMap, body: Bytes| {
         let seen = Arc::clone(&seen);
         async move {
-            let auth = headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_string();
+            let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
             seen.lock().unwrap_or_else(|e| e.into_inner()).push(auth.clone());
             if auth != format!("Bearer {SECRET}") {
                 return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
@@ -142,6 +138,14 @@ async fn add_http_server(server: &TestServer, id: &str, upstream: std::net::Sock
 }
 
 async fn start_agy(server: &TestServer, work: &Path, text: &str) -> String {
+    let (seed_status, seed_body) = server
+        .json(
+            "POST",
+            "/api/accounts",
+            &json!({"label": "Local login", "kind": "local", "provider": "agy"}),
+        )
+        .await;
+    assert!(seed_status == 201 || seed_status == 409, "seed agy local -> {seed_status}: {seed_body}");
     let (status, body) = server
         .json("POST", "/api/sessions/new", &json!({"source": "agy", "cwd": work, "text": text}))
         .await;
@@ -240,7 +244,12 @@ fn bridge_env(work: &Path, name: &str) -> Vec<(String, String)> {
         .as_array()
         .expect("env")
         .iter()
-        .map(|var| (var["name"].as_str().expect("name").to_string(), var["value"].as_str().expect("value").to_string()))
+        .map(|var| {
+            (
+                var["name"].as_str().expect("name").to_string(),
+                var["value"].as_str().expect("value").to_string(),
+            )
+        })
         .collect()
 }
 
@@ -258,9 +267,7 @@ fn files_containing(dir: &Path, needle: &str) -> Vec<PathBuf> {
 }
 
 fn transcript_path(server: &TestServer, id: &str) -> PathBuf {
-    droppen_provider_agy::sessions::store(&server.paths)
-        .dir()
-        .join(format!("{id}.jsonl"))
+    droppen_provider_agy::sessions::store(&server.paths).dir().join(format!("{id}.jsonl"))
 }
 
 async fn proxy_call(server: &TestServer, token: &str) -> (u16, String) {
@@ -374,7 +381,10 @@ async fn agy_session_reaches_extra_mcp_and_redacts_credentials_everywhere() {
 
     assert_eq!(
         opened_with(&work),
-        [("session/new".to_string(), vec!["droppen-agents".to_string(), "example-memory".to_string()])],
+        [(
+            "session/new".to_string(),
+            vec!["droppen-agents".to_string(), "example-memory".to_string()]
+        )],
         "host droppen-agents + extra MCP attached once without duplication"
     );
     let env = bridge_env(&work, "example-memory");
@@ -389,7 +399,10 @@ async fn agy_session_reaches_extra_mcp_and_redacts_credentials_everywhere() {
     assert_eq!(started[0]["ok"], true);
     assert_eq!(started[0]["tools"], json!(["recall"]));
     assert!(
-        seen.lock().unwrap_or_else(|e| e.into_inner()).iter().all(|auth| auth == &format!("Bearer {SECRET}")),
+        seen.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .all(|auth| auth == &format!("Bearer {SECRET}")),
         "upstream received the stored credential"
     );
     assert!(seen.lock().unwrap_or_else(|e| e.into_inner()).len() >= 3);
@@ -455,7 +468,10 @@ async fn agy_mcp_config_changes_retire_idle_reload_busy_and_defer_running_termin
     assert!(texts(&detail).iter().any(|(_, text)| text == "mcp said: recalled with [redacted]"));
     assert_eq!(
         opened_with(&work).last().expect("reloaded"),
-        &("session/load".to_string(), vec!["droppen-agents".to_string(), "example-memory".to_string()])
+        &(
+            "session/load".to_string(),
+            vec!["droppen-agents".to_string(), "example-memory".to_string()]
+        )
     );
 
     // Deleting the server mid-turn must NOT cut the turn short; a queued
@@ -498,7 +514,10 @@ async fn agy_mcp_config_changes_retire_idle_reload_busy_and_defer_running_termin
     .await;
     assert_eq!(
         opened_with(&work).last().expect("reloaded with example-other"),
-        &("session/load".to_string(), vec!["droppen-agents".to_string(), "example-other".to_string()])
+        &(
+            "session/load".to_string(),
+            vec!["droppen-agents".to_string(), "example-other".to_string()]
+        )
     );
     server.stop().await;
 }
@@ -540,12 +559,8 @@ async fn agy_archive_revokes_proxy_tokens_via_http_and_agents_routes() {
             generation: &generation,
             nonce: held.nonce(),
         };
-        let extra_token = droppen_drive::mcp::mint_proxy_token_with_secret(
-            &secret,
-            droppen_instance::instance::DEFAULT_INSTANCE,
-            scope,
-        )
-        .expect("mint");
+        let extra_token =
+            droppen_drive::mcp::mint_proxy_token_with_secret(&secret, droppen_instance::instance::DEFAULT_INSTANCE, scope).expect("mint");
         assert_eq!(proxy_call(&server, &extra_token).await.0, 200);
 
         let (status, body) = if by_agents {

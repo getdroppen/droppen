@@ -18,17 +18,16 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::{mpsc, oneshot};
 
 use droppen_accounts::store::AccountProvider;
-use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_base::process_env::{clean_env, clean_env_bare, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_base::procs;
 use droppen_base::time::iso8601;
+use droppen_sessions::{Injection, InjectionRunState, Source};
 
 use droppen_provider::common::{busy_message, new_uuid, session_workdir, Phase, QueueOutcome, ResidentState, CHAT_SYSTEM_PROMPT};
 use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
 use droppen_provider::{
-    require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry,
-    Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt,
-    StdioMcpServer, WrittenAt,
+    require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunHost,
+    SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt, StdioMcpServer, WrittenAt,
 };
 
 mod driver;
@@ -37,13 +36,13 @@ mod protocol;
 mod tests;
 
 use driver::Driver;
-use protocol::{
-    prepare_message, reject_request, rpc, rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams,
-    Notification, Request, StoredParams, ThreadArchiveParams, ThreadParams, ThreadSettings, TurnInterruptParams,
-    TurnStartOnThread, TurnSteerParams, OVERSIZED_MESSAGE_ERROR,
-};
 #[cfg(test)]
 use protocol::message;
+use protocol::{
+    prepare_message, reject_request, rpc, rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, Request,
+    StoredParams, ThreadArchiveParams, ThreadParams, ThreadSettings, TurnInterruptParams, TurnStartOnThread, TurnSteerParams,
+    OVERSIZED_MESSAGE_ERROR,
+};
 
 /// Format a non-image file path suffix for Codex sessions without naming
 /// Claude's `Read` tool.
@@ -207,9 +206,7 @@ impl RetireSignal {
                 self.wait_fully_retired().await;
                 Ok(droppen_provider::ArchiveCleanup::default())
             }
-            Err(_) => Err(
-                "Codex force-archive cleanup is still in progress; retry archiving shortly".into(),
-            ),
+            Err(_) => Err("Codex force-archive cleanup is still in progress; retry archiving shortly".into()),
         }
     }
 
@@ -337,10 +334,7 @@ impl Handle {
     }
     pub(crate) fn visible(&self) -> bool {
         let state = self.shared.lock().unwrap();
-        !state.archived
-            && (self.alive()
-                || self.retire_signal.phase() == RetirePhase::Retiring
-                || !state.queue.is_empty())
+        !state.archived && (self.alive() || self.retire_signal.phase() == RetirePhase::Retiring || !state.queue.is_empty())
     }
     pub(crate) fn injection(&self) -> Option<Injection> {
         self.shared.lock().unwrap().injection.clone()
@@ -504,11 +498,7 @@ impl Codex {
     pub fn new(registry: Arc<InjectionRegistry>) -> Self {
         let models = crate::models::CodexModels::new(registry.host.paths.clone()).with_runs(registry.host.clone());
         Self {
-            runs: CodexRuns::new(
-                registry.host.clone(),
-                registry.decoration.clone(),
-                registry.instance.mcp_configs(),
-            ),
+            runs: CodexRuns::new(registry.host.clone(), registry.decoration.clone(), registry.instance.mcp_configs()),
             models,
         }
     }
@@ -556,12 +546,8 @@ impl CodexRuns {
             mcp_configs_dir,
             codex_servers: Mutex::new(HashMap::new()),
             idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride::from_env(),
-            process_cache: std::sync::RwLock::new(Arc::new(
-                droppen_provider::children::ProcessTableCache::default(),
-            )),
-            close_grace_ms: std::sync::atomic::AtomicU64::new(
-                droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", IDLE_CLOSE_GRACE).as_millis() as u64,
-            ),
+            process_cache: std::sync::RwLock::new(Arc::new(droppen_provider::children::ProcessTableCache::default())),
+            close_grace_ms: std::sync::atomic::AtomicU64::new(droppen_provider::env_ms("DROPPEN_CLOSE_GRACE_MS", IDLE_CLOSE_GRACE).as_millis() as u64),
             retire_term_grace_ms: std::sync::atomic::AtomicU64::new(
                 droppen_provider::env_ms("DROPPEN_RETIRE_TERM_GRACE_MS", IDLE_TERM_GRACE).as_millis() as u64,
             ),
@@ -582,7 +568,8 @@ impl CodexRuns {
     #[cfg(test)]
     pub(crate) fn set_retire_graces(&self, close: Duration, term: Duration) {
         self.close_grace_ms.store(close.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
-        self.retire_term_grace_ms.store(term.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.retire_term_grace_ms
+            .store(term.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Current effective post-turn idle grace for Codex session `id`.
@@ -601,10 +588,7 @@ impl CodexRuns {
     }
 
     pub(crate) fn process_cache(&self) -> Arc<droppen_provider::children::ProcessTableCache> {
-        self.process_cache
-            .read()
-            .expect("process_cache poisoned")
-            .clone()
+        self.process_cache.read().expect("process_cache poisoned").clone()
     }
 
     #[cfg(test)]
@@ -614,8 +598,7 @@ impl CodexRuns {
 
     #[cfg(test)]
     pub(crate) fn set_drop_pid_token_for_test(&self, drop_token: bool) {
-        self.drop_pid_token_for_test
-            .store(drop_token, std::sync::atomic::Ordering::Relaxed);
+        self.drop_pid_token_for_test.store(drop_token, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Best-effort cleanup of the per-app-server `0600` MCP credentials file
@@ -694,11 +677,7 @@ impl ProviderRuns for CodexRuns {
     }
 
     fn mcp_config_names(&self, record: &runs::RunRecord) -> Vec<String> {
-        record
-            .shim
-            .as_deref()
-            .map(|shim| vec![format!("codex-{shim}.json")])
-            .unwrap_or_default()
+        record.shim.as_deref().map(|shim| vec![format!("codex-{shim}.json")]).unwrap_or_default()
     }
 }
 
@@ -769,8 +748,7 @@ impl Run for Codex {
             // Resolved before anything is built, exactly as claude's send does: an
             // account that cannot be read must not reach a spawn.
             let account = self.codex_account(Some(id), options).await?;
-            self
-                .runs
+            self.runs
                 .codex_deliver(gate, Some(id), cwd, text, options, account)
                 .await
                 .map(|(_, sent)| sent)
@@ -795,7 +773,13 @@ impl Run for Codex {
             // does not exist until `thread/start` answers, and the next message has to
             // find the same login this one ran under.
             if let Some(account_id) = account_id {
-                if let Err(error) = self.runs.host.accounts.bind_session_account(&id, Some(&account_id), AccountProvider::Codex).await {
+                if let Err(error) = self
+                    .runs
+                    .host
+                    .accounts
+                    .bind_session_account(&id, Some(&account_id), AccountProvider::Codex)
+                    .await
+                {
                     tracing::error!(session = %id, %error, "cannot bind this codex session to its account; the next message will fall back to the default");
                 }
             }
@@ -876,18 +860,33 @@ impl Codex {
     /// no extra environment, codex's own `~/.codex/auth.json` and nothing else.
     async fn codex_account(&self, id: Option<&str>, options: &SendOptions) -> Result<Option<CodexAccount>, InjectError> {
         let bound = match id {
-            Some(id) => self.runs.host.accounts.session_account_id(id).await,
+            Some(id) => self.runs.host.accounts.session_account_id_for(id, AccountProvider::Codex).await,
             None => None,
         };
-        let chosen = self.runs.host.resolve_account(AccountProvider::Codex, options, bound.as_deref()).await;
+        let mut chosen = self.runs.host.resolve_account(AccountProvider::Codex, options, bound.as_deref()).await?;
+        // Lazily bind legacy unbound Codex sessions onto the Codex Local
+        // account when one exists so rests and limit events follow its UUID.
+        if chosen.is_none()
+            && id.is_some()
+            && matches!(
+                options.account,
+                droppen_provider::AccountChoice::Unset | droppen_provider::AccountChoice::Local
+            )
+        {
+            chosen = self.runs.host.accounts.local_account_id(AccountProvider::Codex);
+        }
         let Some(account_id) = chosen else { return Ok(None) };
         let launch = self.runs.host.accounts.account_env(&account_id).await?;
         require_provider(&launch, AccountProvider::Codex)?;
-        // An explicit choice on a thread that already exists is also a re-binding:
-        // the next message must find the account this one asked for.
-        if let (Some(id), Some(named)) = (id, options.account.named()) {
-            if Some(named) != bound.as_deref() {
-                self.runs.host.accounts.bind_session_account(id, Some(named), AccountProvider::Codex).await?;
+        // Persist explicit re-bindings and lazy legacy bindings so subsequent
+        // turns and limit records consistently reference the same account UUID.
+        if let Some(id) = id {
+            if Some(account_id.as_str()) != bound.as_deref() {
+                self.runs
+                    .host
+                    .accounts
+                    .bind_session_account(id, Some(&account_id), AccountProvider::Codex)
+                    .await?;
             }
         }
         Ok(Some(CodexAccount { id: account_id, launch }))
@@ -997,7 +996,8 @@ impl CodexRuns {
         }
         // Persist to SQLite outside the in-memory `handle.shared` lock.
         self.host.journal.add(record);
-        self.host.note_receipt(Source::Codex, id, qid, droppen_sessions::delivery::ReceiptStatus::Failed);
+        self.host
+            .note_receipt(Source::Codex, id, qid, droppen_sessions::delivery::ReceiptStatus::Failed);
         QueueOutcome::Done
     }
 
@@ -1012,11 +1012,7 @@ impl CodexRuns {
 
     /// A loaded thread's writer owns its archive operation too. A separate
     /// `codex archive` cannot acquire that writer lock, even between turns.
-    pub(crate) async fn archive_codex(
-        self: &Arc<Self>,
-        gate: &SpawnGate,
-        id: &str,
-    ) -> Result<droppen_provider::ArchiveCleanup, String> {
+    pub(crate) async fn archive_codex(self: &Arc<Self>, gate: &SpawnGate, id: &str) -> Result<droppen_provider::ArchiveCleanup, String> {
         let mut cleanup = droppen_provider::ArchiveCleanup::default();
         for attempt in 0..4 {
             // Match delivery's gate: no new resident or accepted message can slip
@@ -1078,9 +1074,7 @@ impl CodexRuns {
                 }
             }
             // Includes legacy or unreachable residents and other server instances.
-            permit
-                .claim(Source::Codex, id)
-                .map_err(|error| claim_refusal(error).to_string())?;
+            permit.claim(Source::Codex, id).map_err(|error| claim_refusal(error).to_string())?;
             // Reserve the session slot while the gate is still held so concurrent
             // `codex_deliver` calls see `archive_request` immediately rather than
             // starting a new handle after we release the global gate.
@@ -1137,7 +1131,8 @@ impl CodexRuns {
             }
             guard.committed = true;
             for record in self
-                .host.journal
+                .host
+                .journal
                 .read()
                 .into_iter()
                 .filter(|r| r.source == Source::Codex && r.session_id == id)
@@ -1159,9 +1154,7 @@ impl CodexRuns {
                 return Err("Codex session is already active".into());
             }
         }
-        permit
-            .claim(Source::Codex, id)
-            .map_err(|error| claim_refusal(error).to_string())?;
+        permit.claim(Source::Codex, id).map_err(|error| claim_refusal(error).to_string())?;
         permit.ungate();
         unarchive_codex_session(&permit, &self.host.paths, id).await?;
         self.codex_servers.lock().unwrap().remove(id);
@@ -1220,10 +1213,8 @@ impl CodexRuns {
         // endpoints/gateways work identically to Claude.
         if options.effort.is_none() {
             if let Some(effort) = cold_options.effort.as_deref() {
-                let (models, list_source) = crate::models::codex_models(
-                    &crate::sessions::codex::CodexHome::of(&self.host.paths).models_cache(),
-                )
-                .await;
+                let (models, list_source) =
+                    crate::models::codex_models(&crate::sessions::codex::CodexHome::of(&self.host.paths).models_cache()).await;
                 if list_source == droppen_provider::models::ModelListSource::Cache {
                     let known_efforts = cold_options
                         .model
@@ -1249,14 +1240,12 @@ impl CodexRuns {
                 }
             }
         }
-        let cold_message = if cold_options.model == options.model
-            && cold_options.effort == options.effort
-            && cold_options.permission == options.permission
-        {
-            live_message.clone()
-        } else {
-            prepare_message(&self.host.paths, text, &cold_options).await?
-        };
+        let cold_message =
+            if cold_options.model == options.model && cold_options.effort == options.effort && cold_options.permission == options.permission {
+                live_message.clone()
+            } else {
+                prepare_message(&self.host.paths, text, &cold_options).await?
+            };
         // The gate is held to decide where the message goes and to reserve the
         // session for it, and not while an app server starts, an old one shuts
         // down or the driver takes the message: those take minutes at worst,
@@ -1290,17 +1279,11 @@ impl CodexRuns {
                         permit.ungate();
                         match delivery.taken_raw().await {
                             Ok(result) => return Ok((id.to_owned(), result?)),
-                            Err(_)
-                                if attempt < 4
-                                    && (handle.is_retiring()
-                                        || !self.codex_handle(id).is_some_and(|cur| cur.same_as(handle))) =>
-                            {
+                            Err(_) if attempt < 4 && (handle.is_retiring() || !self.codex_handle(id).is_some_and(|cur| cur.same_as(handle))) => {
                                 // Driver retired cleanly while idle before
                                 // taking this message (or a sibling send already
                                 // replaced it); wait for lease release and retry.
-                                if handle.is_retiring()
-                                    && handle.wait_retired().await == RetirePhase::TimedOut
-                                {
+                                if handle.is_retiring() && handle.wait_retired().await == RetirePhase::TimedOut {
                                     return Err(InjectError::message(
                                         "Codex App Server did not exit after SIGTERM; terminate the stuck process and retry",
                                     ));
@@ -1310,11 +1293,7 @@ impl CodexRuns {
                             Err(_) => return Err(InjectError::message("Codex App Server disconnected")),
                         }
                     }
-                    Err(_)
-                        if attempt < 4
-                            && (handle.is_retiring()
-                                || !self.codex_handle(id).is_some_and(|cur| cur.same_as(handle))) =>
-                    {
+                    Err(_) if attempt < 4 && (handle.is_retiring() || !self.codex_handle(id).is_some_and(|cur| cur.same_as(handle))) => {
                         drop(permit);
                         if handle.is_retiring() && handle.wait_retired().await == RetirePhase::TimedOut {
                             return Err(InjectError::message(
@@ -1335,7 +1314,10 @@ impl CodexRuns {
                 return Err(InjectError::message("a message is already running for this session"));
             }
             // Also excludes a legacy codex exec inherited during this upgrade.
-            if self.codex_injection(id).is_some_and(|injection| injection.state == InjectionRunState::Running) {
+            if self
+                .codex_injection(id)
+                .is_some_and(|injection| injection.state == InjectionRunState::Running)
+            {
                 return Err(InjectError::message("a message is already running for this session"));
             }
             // Reserved, with the message on its way: a send for this session from
@@ -1345,7 +1327,8 @@ impl CodexRuns {
             if let Some(existing) = existing {
                 retire(&existing).await?;
             }
-            self.codex_spawn(&mut permit, Some(id), cwd, &cold_options, account, Some(starting)).await?;
+            self.codex_spawn(&mut permit, Some(id), cwd, &cold_options, account, Some(starting))
+                .await?;
             for notice in &skipped_notices {
                 self.host.record_notice(Source::Codex, id, notice.clone());
             }
@@ -1710,7 +1693,10 @@ impl Drop for Starting {
         let mut servers = self.runs.codex_servers.lock().unwrap();
         // Only its own entry: an old process reported dead meanwhile is what
         // the session is now.
-        if servers.get(&self.id).is_some_and(|handle| Arc::ptr_eq(&handle.shared, &self.handle.shared)) {
+        if servers
+            .get(&self.id)
+            .is_some_and(|handle| Arc::ptr_eq(&handle.shared, &self.handle.shared))
+        {
             match self.before.take() {
                 Some(before) => servers.insert(self.id.clone(), before),
                 None => servers.remove(&self.id),
@@ -1827,12 +1813,7 @@ pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec
     let Some(key) = sanitize_codex_mcp_key(&server.name) else {
         return Vec::new();
     };
-    let encoded_args = server
-        .args
-        .iter()
-        .map(|arg| toml_string(arg))
-        .collect::<Vec<_>>()
-        .join(",");
+    let encoded_args = server.args.iter().map(|arg| toml_string(arg)).collect::<Vec<_>>().join(",");
     vec![
         "-c".to_string(),
         format!("mcp_servers.{key}.command={}", toml_string(&server.command.to_string_lossy())),
@@ -1860,11 +1841,9 @@ fn write_codex_mcp_config(path: &Path, server: &StdioMcpServer) -> Result<(), St
         .map(|(_, v)| v.as_str())
         .ok_or_else(|| format!("missing {AGENTS_TOKEN_ENV}"))?;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        droppen_base::fsutil::ensure_private_dir(parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        droppen_base::fsutil::ensure_private_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
-    let payload = serde_json::to_vec(&serde_json::json!({ "url": url, "token": token }))
-        .map_err(|error| error.to_string())?;
+    let payload = serde_json::to_vec(&serde_json::json!({ "url": url, "token": token })).map_err(|error| error.to_string())?;
     droppen_base::fsutil::write_private_reporting_path(path, &payload)
 }
 
@@ -1886,7 +1865,10 @@ mod mcp_tests {
             ],
         };
         let args = codex_mcp_args(&server, &cfg);
-        assert!(args.iter().all(|a| !a.contains("rha1.secret-token")), "token must stay out of argv: {args:?}");
+        assert!(
+            args.iter().all(|a| !a.contains("rha1.secret-token")),
+            "token must stay out of argv: {args:?}"
+        );
         assert_eq!(args[0], "-c");
         assert_eq!(args[1], "mcp_servers.droppen_agents.command=\"/usr/local/bin/droppen\"");
         assert_eq!(args[3], "mcp_servers.droppen_agents.args=[\"mcp-agents\"]");
@@ -1927,15 +1909,10 @@ mod mcp_tests {
             args[1],
             r#"mcp_servers.droppen_agents.command="/Applications/My App/bin/droppen\"quoted\"""#
         );
-        assert_eq!(
-            args[3],
-            r#"mcp_servers.droppen_agents.args=["mcp-agents","arg with \"space\"\\slash"]"#
-        );
+        assert_eq!(args[3], r#"mcp_servers.droppen_agents.args=["mcp-agents","arg with \"space\"\\slash"]"#);
         assert_eq!(
             args[5],
-            format!(
-                r#"mcp_servers.droppen_agents.env={{{AGENTS_CONFIG_ENV}="/tmp/my \"quoted\"\\path with spaces/codex-1.json"}}"#
-            )
+            format!(r#"mcp_servers.droppen_agents.env={{{AGENTS_CONFIG_ENV}="/tmp/my \"quoted\"\\path with spaces/codex-1.json"}}"#)
         );
 
         for invalid_name in ["", "   ", "---", "___"] {
