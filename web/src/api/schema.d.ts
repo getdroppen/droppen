@@ -1228,6 +1228,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp-servers/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import extra MCP servers from Claude Code
+         * @description Import selected extra MCP servers directly from trusted Claude Code
+         *     configuration files on the server. Accepts only `(source, rawName)`
+         *     selectors and optional overrides (never filesystem paths or credentials),
+         *     persists each server under per-id serialization with secret-free audit
+         *     logging, refreshes redaction secrets, and optionally runs connectivity
+         *     checks without rolling back saved servers on check failure.
+         */
+        post: operations["import_mcp_servers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp-servers/import-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List MCP servers importable from Claude Code
+         * @description Scan trusted Claude Code configuration files (`~/.claude.json` and this
+         *     instance's managed `.claude.json`) for extra MCP servers that can be
+         *     imported into Droppen. Returns metadata only (`headerNames`, `envNames`,
+         *     query-masked URLs, and `argsCount`) — never credential values, raw stdio
+         *     arguments, or local filesystem paths.
+         */
+        get: operations["mcp_import_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mcp-servers/{id}": {
         parameters: {
             query?: never;
@@ -4602,6 +4651,119 @@ export interface components {
             /** @description HTTP header value. Stored privately and never echoed back. */
             value: string;
         };
+        /** @description One secret-free candidate discovered from a trusted Claude Code `.claude.json`. */
+        McpImportCandidate: {
+            /** @description Whether this instance already has a row stored under `suggestedId`. */
+            alreadyExists: boolean;
+            /** @description Number of stdio arguments (raw `args` are never returned by discovery). */
+            argsCount?: number;
+            /** @description Stdio executable command, when present and single-line. */
+            command?: string;
+            /** @description Whether the other Claude Code source also contains a candidate with the same `suggestedId`. */
+            duplicateInOtherSource: boolean;
+            /** @description Valid stdio environment variable names (values are never returned). */
+            envNames: string[];
+            /** @description Valid HTTP header names configured on this entry (values are never returned). */
+            headerNames: string[];
+            /** @description Entry key under top-level `mcpServers` (clipped when over 128 bytes). */
+            rawName: string;
+            /** @description Which trusted source contained this entry (`local` or `managed`). */
+            source: components["schemas"]["ClaudeRoot"];
+            /** @description Suggested initial `enabled` state (`false` when Claude Code marks `disabled: true`). */
+            suggestedEnabled: boolean;
+            /** @description Normalized slug id suggested for Droppen's `mcp_servers` table. */
+            suggestedId: string;
+            /** @description Detected transport (`http` or `stdio`), when recognized. */
+            transport?: components["schemas"]["McpTransport"];
+            /** @description Present when this entry cannot be imported; explains why without leaking values. */
+            unsupportedReason?: components["schemas"]["McpImportUnsupportedReason"];
+            /** @description Query-masked HTTP URL (`?key=[redacted]`), returned only after `validate_url` succeeds. */
+            url?: string;
+            /** @description Non-blocking warnings to display before import. */
+            warnings: components["schemas"]["McpImportWarning"][];
+        };
+        /** @description Response of `GET /api/mcp-servers/import-candidates`. */
+        McpImportCandidatesResponse: {
+            /** @description Secret-free candidates discovered in `local`-first order. */
+            candidates: components["schemas"]["McpImportCandidate"][];
+            /** @description Scan status for each trusted Claude Code configuration file. */
+            sources: components["schemas"]["McpImportSourceInfo"][];
+        };
+        /** @description One server selected for import in `POST /api/mcp-servers/import`. */
+        McpImportItemRequest: {
+            /** @description Optional ACP agent allowlist override; empty applies to all ACP agents. */
+            agents?: string[];
+            /** @description Optional enabled override; defaults to `false` if Claude Code marks `disabled: true`, else `true`. */
+            enabled?: boolean;
+            /** @description Optional target slug id override; defaults to the normalized `rawName`. */
+            id?: string;
+            /** @description Optional display name override. */
+            name?: string;
+            /** @description Whether to overwrite an existing server with the same target id (defaults to `false`). */
+            overwrite?: boolean;
+            /** @description Exact key under top-level `mcpServers` in that source file. */
+            rawName: string;
+            /** @description Which trusted source to read the server from (`local` or `managed`). */
+            source: components["schemas"]["ClaudeRoot"];
+        };
+        /** @description Result for one item requested in `POST /api/mcp-servers/import`. */
+        McpImportItemResult: {
+            /** @description Connectivity check outcome when `imported` and `runCheck` was enabled. */
+            check?: components["schemas"]["McpServerCheck"];
+            /** @description Target server slug id resolved for this item. */
+            id: string;
+            /** @description Entry key requested for this item. */
+            rawName: string;
+            /** @description Static reason code when `skipped` or `failed` (never contains secrets or raw parser errors). */
+            reason?: string;
+            /** @description Saved server projection when `imported` (same cloud/local redaction as `PUT`). */
+            server?: components["schemas"]["McpServerInfo"];
+            /** @description Source requested for this item. */
+            source: components["schemas"]["ClaudeRoot"];
+            /** @description Outcome (`imported`, `skipped`, or `failed`). */
+            status: components["schemas"]["McpImportItemStatus"];
+        };
+        /**
+         * @description Per-item outcome of `POST /api/mcp-servers/import`.
+         * @enum {string}
+         */
+        McpImportItemStatus: "imported" | "skipped" | "failed";
+        /** @description Request body of `POST /api/mcp-servers/import`. */
+        McpImportRequest: {
+            /** @description Servers to import from trusted Claude Code files (`1..=32`). */
+            items: components["schemas"]["McpImportItemRequest"][];
+            /** @description Whether to run connectivity checks after saving (defaults to `true`). */
+            runCheck?: boolean;
+        };
+        /** @description Response of `POST /api/mcp-servers/import`. */
+        McpImportResponse: {
+            /** @description Per-item results in request order. */
+            results: components["schemas"]["McpImportItemResult"][];
+        };
+        /** @description Summary of one scanned Claude Code configuration source (never includes paths). */
+        McpImportSourceInfo: {
+            /** @description Number of non-skipped candidate entries discovered in this source. */
+            serverCount: number;
+            /** @description Which trusted Claude Code root was scanned (`local` or `managed`). */
+            source: components["schemas"]["ClaudeRoot"];
+            /** @description Outcome of opening and parsing this source file. */
+            status: components["schemas"]["McpImportSourceStatus"];
+        };
+        /**
+         * @description Outcome of reading one trusted Claude Code configuration file.
+         * @enum {string}
+         */
+        McpImportSourceStatus: "ok" | "missing" | "unreadable" | "invalid" | "too_large" | "symlink_refused";
+        /**
+         * @description Machine-readable reason why a discovered Claude Code MCP entry cannot be imported.
+         * @enum {string}
+         */
+        McpImportUnsupportedReason: "unsupported_transport" | "env_template_unsupported" | "oauth_unsupported" | "unsupported_field" | "denied_header" | "denied_env_key" | "invalid_url" | "invalid_command" | "invalid_headers" | "invalid_args" | "invalid_env" | "invalid_name" | "invalid_config";
+        /**
+         * @description Non-blocking warning surfaced for an importable candidate.
+         * @enum {string}
+         */
+        McpImportWarning: "cleartext_http" | "stdio_exec" | "duplicate_source";
         /** @description Extra MCP servers a session runs without, and why. */
         McpNotice: {
             /** @description Why the session runs without them. */
@@ -9516,6 +9678,78 @@ export interface operations {
                 };
             };
             /** @description Scoped session or agent token refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    import_mcp_servers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Request body of `POST /api/mcp-servers/import`. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Per-item import outcomes and optional redacted connectivity checks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpImportResponse"];
+                };
+            };
+            /** @description Empty or oversized batch, invalid id/name/agents, duplicate target id, or reserved/loopback server */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    mcp_import_candidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Secret-free MCP server import candidates discovered from Claude Code */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpImportCandidatesResponse"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens are refused) */
             403: {
                 headers: {
                     [name: string]: unknown;

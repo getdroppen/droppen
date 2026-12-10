@@ -325,6 +325,8 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         // non-error status is `Use`; adding, changing, removing, and checking
         // (including reading redacted check errors) is `Posture`.
         ("GET", "/api/mcp-servers", Use),
+        ("GET", "/api/mcp-servers/import-candidates", Posture),
+        ("POST", "/api/mcp-servers/import", Posture),
         ("PUT", "/api/mcp-servers/{id}", Posture),
         ("DELETE", "/api/mcp-servers/{id}", Posture),
         ("POST", "/api/mcp-servers/{id}/check", Posture),

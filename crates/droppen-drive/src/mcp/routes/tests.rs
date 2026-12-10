@@ -183,7 +183,33 @@ async fn handlers_enforce_primary_credentials_directly_without_guard_and_filter_
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            last_mcp_server_check(State(state.clone()), bad, ApiPath("example-stdio".into()))
+            last_mcp_server_check(State(state.clone()), bad.clone(), ApiPath("example-stdio".into()))
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            list_mcp_import_candidates(State(state.clone()), bad.clone())
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let import_req = McpImportRequest {
+            items: vec![crate::mcp::import::McpImportItemRequest {
+                source: droppen_instance::paths::ClaudeRoot::Local,
+                raw_name: "example".into(),
+                id: None.into(),
+                name: None.into(),
+                enabled: None.into(),
+                agents: None.into(),
+                overwrite: false,
+            }],
+            run_check: Some(false).into(),
+        };
+        assert_eq!(
+            import_mcp_servers(State(state.clone()), bad, ApiJson(import_req))
                 .await
                 .unwrap_err()
                 .status(),
@@ -201,12 +227,49 @@ async fn handlers_enforce_primary_credentials_directly_without_guard_and_filter_
     assert_eq!(cloud_list.servers[0].args_count.0, Some(2));
 
     // L-c: nor does a cloud device's own PUT echo them.
-    let cloud_put = put_mcp_server(State(state), cloud_use, ApiPath("example-stdio".into()), ApiJson(body))
+    let cloud_put = put_mcp_server(State(state.clone()), cloud_use.clone(), ApiPath("example-stdio".into()), ApiJson(body))
         .await
         .expect("cloud put ok")
         .0;
     assert_eq!(cloud_put.args.0, None, "a PUT over the cloud bridge must not echo raw args");
     assert_eq!(cloud_put.args_count.0, Some(2));
+
+    // Cloud import also returns `info_for_use()` (argsCount without raw args).
+    std::fs::write(
+        dir.path().join(".claude.json"),
+        serde_json::to_string(&serde_json::json!({
+            "mcpServers": {
+                "cloud-stdio": {
+                    "command": "example-bin",
+                    "args": ["--secret", "cloud-arg-dddddddd"]
+                }
+            }
+        }))
+        .expect("encode"),
+    )
+    .expect("write .claude.json");
+    let cloud_import = import_mcp_servers(
+        State(state),
+        cloud_use,
+        ApiJson(McpImportRequest {
+            items: vec![crate::mcp::import::McpImportItemRequest {
+                source: droppen_instance::paths::ClaudeRoot::Local,
+                raw_name: "cloud-stdio".into(),
+                id: None.into(),
+                name: None.into(),
+                enabled: None.into(),
+                agents: None.into(),
+                overwrite: false,
+            }],
+            run_check: Some(false).into(),
+        }),
+    )
+    .await
+    .expect("cloud import ok")
+    .0;
+    let imported_srv = cloud_import.results[0].server.as_ref().expect("imported server");
+    assert_eq!(imported_srv.args.0, None, "cloud import must not echo raw args");
+    assert_eq!(imported_srv.args_count.0, Some(2));
 }
 
 /// #785 r6: the check route checks a server on this computer by the

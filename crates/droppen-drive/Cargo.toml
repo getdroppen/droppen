@@ -43,6 +43,7 @@ gotcha = { workspace = true }
 # mathematical, fullwidth and compatibility letters a reader takes for ASCII
 # fold to it. Already in the tree through `idna`, so no new crate.
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+libc = "0.2"
 regex = "1"
 # The BYO-API chat's outbound HTTP (`chats`). `default-features = false` drops
 # `default-tls` (native-tls/OpenSSL) so the binary keeps linking nothing but
@@ -72,8 +73,6 @@ droppen-sessions = { path = "../droppen-sessions", features = ["test-support"] }
 # The plugin status's wire shape, which the settings frame's plugins must
 # match (`feed::global`'s tests).
 droppen-plugins = { path = "../droppen-plugins" }
-# A schedule test sets the process's file mode mask (`libc::umask`).
-libc = "0.2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 
