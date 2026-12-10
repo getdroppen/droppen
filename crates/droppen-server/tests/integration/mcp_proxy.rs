@@ -74,20 +74,32 @@ fn generation(server: &common::TestServer, id: &str) -> String {
     McpServerStore::of(&server.paths).get(id).expect("server configured").generation
 }
 
-fn scope<'a>(session_id: &'a str, server_id: &'a str, generation: &'a str) -> TokenScope<'a> {
+fn scope<'a>(session_id: &'a str, server_id: &'a str, generation: &'a str, nonce: &'a str) -> TokenScope<'a> {
     TokenScope {
         source: Source::Acp,
         session_id,
         agent_id: "example-agent",
         server_id,
         generation,
+        nonce,
     }
+}
+
+/// The nonce of a process of `session_id` on `server`, as one the server
+/// started holds: live for the rest of the test.
+fn process(server: &common::TestServer, session_id: &str) -> String {
+    static LEASES: std::sync::Mutex<Vec<droppen_drive::mcp::lease::Lease>> = std::sync::Mutex::new(Vec::new());
+    let lease = droppen_drive::mcp::lease::Lease::new(&server.paths, Source::Acp, session_id);
+    let nonce = lease.nonce().to_string();
+    LEASES.lock().unwrap().push(lease);
+    nonce
 }
 
 /// An `rhm1` token for `session_id` to reach server `id` as it is now.
 async fn mint(server: &common::TestServer, session_id: &str, id: &str) -> String {
     let generation = generation(server, id);
-    mint_proxy_token(&server.paths, DEFAULT_INSTANCE, scope(session_id, id, &generation))
+    let nonce = process(server, session_id);
+    mint_proxy_token(&server.paths, DEFAULT_INSTANCE, scope(session_id, id, &generation, &nonce))
         .await
         .expect("mint rhm1")
 }
@@ -139,10 +151,11 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
     let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("secret");
     let valid_rhm1 = mint(&server, "sess-1", "example-memory").await;
     let memory_generation = generation(&server, "example-memory");
+    let nonce = process(&server, "sess-1");
     let expired_rhm1 = mint_proxy_token_with_secret_at(
         &secret,
         DEFAULT_INSTANCE,
-        scope("sess-1", "example-memory", &memory_generation),
+        scope("sess-1", "example-memory", &memory_generation, &nonce),
         u64::try_from(now_ms()).unwrap_or(0).saturating_sub(120_000),
         Duration::from_secs(60),
     )
@@ -150,7 +163,7 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
     let wrong_instance_rhm1 = mint_proxy_token_with_secret_at(
         &secret,
         "other-instance",
-        scope("sess-1", "example-memory", &memory_generation),
+        scope("sess-1", "example-memory", &memory_generation, &nonce),
         u64::try_from(now_ms()).unwrap_or(0),
         Duration::from_secs(60),
     )
@@ -228,6 +241,198 @@ async fn rhm1_proxy_rejects_forged_expired_wrong_scope_and_other_capabilities() 
         .await;
     assert_eq!(status, 401, "open server must still refuse anonymous /api/mcp-proxy: {status} {body}");
     assert_eq!(code(&body), "mcp_proxy_token_invalid");
+}
+
+/// Renewal through the real guard: a live token gets a new one that the
+/// proxy takes; an expired token, a revoked session and a token for another
+/// server get none, each with its code; and a user login or another
+/// capability cannot renew at all.
+#[tokio::test]
+async fn a_live_rhm1_is_renewed_and_an_expired_or_revoked_one_is_not() {
+    let stub = spawn_stub(Router::new().route(
+        "/mcp",
+        any(|| async { (StatusCode::OK, [("content-type", "application/json")], r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#) }),
+    ))
+    .await;
+    let home = tempfile::tempdir().expect("tempdir");
+    seed_user(home.path(), "ada").await;
+    let server = common::TestServer::start_guarded_at(home.path(), None).await;
+    let user_token = login(&server, "ada").await;
+    let upstream_url = format!("http://{stub}/mcp");
+    put_http_server(&server, Some(&user_token), "example-memory", &upstream_url, json!([]), true).await;
+    put_http_server(&server, Some(&user_token), "example-other", &upstream_url, json!([]), true).await;
+
+    let renew = |path: &'static str, token: String| {
+        let server = &server;
+        async move {
+            server
+                .request("POST", path, &[("Authorization", &format!("Bearer {token}"))], &[])
+                .await
+        }
+    };
+    let rpc = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let call = |token: String| {
+        let server = &server;
+        async move {
+            server
+                .request(
+                    "POST",
+                    "/api/mcp-proxy/example-memory",
+                    &[("Content-Type", "application/json"), ("Authorization", &format!("Bearer {token}"))],
+                    rpc,
+                )
+                .await
+        }
+    };
+
+    // Issued a minute ago: minting is deterministic, so a token renewed in the
+    // millisecond it was issued would be the same token.
+    let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("secret");
+    let generation = generation(&server, "example-memory");
+    let now = u64::try_from(now_ms()).unwrap_or(0);
+    let nonce = process(&server, "sess-1");
+    let live = mint_proxy_token_with_secret_at(&secret, DEFAULT_INSTANCE, scope("sess-1", "example-memory", &generation, &nonce), now - 60_000, Duration::from_secs(3600))
+        .expect("live rhm1");
+    let (status, body) = renew("/api/mcp-proxy/example-memory/token", live.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    let renewed = serde_json::from_str::<Value>(&body).expect("json")["token"].as_str().expect("token").to_string();
+    assert!(renewed.starts_with("rhm1.") && renewed != live);
+    assert_eq!(call(renewed.clone()).await.0, 200, "the proxy takes the renewed token");
+
+    // Another server's renewal route: the token's scope is not that server.
+    let (status, body) = renew("/api/mcp-proxy/example-other/token", live.clone()).await;
+    assert_eq!((status, code(&body)), (403, "mcp_proxy_server_mismatch".to_string()), "{body}");
+
+    // Renewal grace: expired a minute ago, it renews, and proxies nothing.
+    let expired = mint_proxy_token_with_secret_at(
+        &secret,
+        DEFAULT_INSTANCE,
+        scope("sess-1", "example-memory", &generation, &nonce),
+        u64::try_from(now_ms()).unwrap_or(0).saturating_sub(120_000),
+        Duration::from_secs(60),
+    )
+    .expect("expired rhm1");
+    let (status, body) = call(expired.clone()).await;
+    assert_eq!((status, code(&body)), (401, "mcp_proxy_token_expired".to_string()), "{body}");
+    let (status, body) = renew("/api/mcp-proxy/example-memory/token", expired).await;
+    assert_eq!(status, 200, "{body}");
+    // Past the grace, the guard refuses it before the handler: no renewal.
+    let ttl_and_grace = u64::try_from((droppen_drive::mcp::DEFAULT_TOKEN_TTL + droppen_drive::mcp::lease::RENEWAL_GRACE).as_millis()).unwrap_or(0);
+    let long_expired = mint_proxy_token_with_secret_at(
+        &secret,
+        DEFAULT_INSTANCE,
+        scope("sess-1", "example-memory", &generation, &nonce),
+        u64::try_from(now_ms()).unwrap_or(0).saturating_sub(ttl_and_grace + 60_000),
+        droppen_drive::mcp::DEFAULT_TOKEN_TTL,
+    )
+    .expect("long expired rhm1");
+    let (status, body) = renew("/api/mcp-proxy/example-memory/token", long_expired).await;
+    assert_eq!((status, code(&body)), (401, "mcp_proxy_token_expired".to_string()), "{body}");
+
+    // Neither a user login nor another capability renews anything.
+    let rha1 = droppen_drive::agents::token::mint_token_with_secret(&secret, DEFAULT_INSTANCE, Source::Acp, "sess-1");
+    for other in [user_token.clone(), rha1] {
+        let (status, body) = renew("/api/mcp-proxy/example-memory/token", other).await;
+        assert_eq!((status, code(&body)), (401, "mcp_proxy_token_invalid".to_string()), "{body}");
+    }
+
+    // Archived (revoked): the renewed token stops working, and renews nothing.
+    droppen_drive::mcp::McpServers::new(std::sync::Arc::new(server.paths.clone())).revoke_session(Source::Acp, "sess-1");
+    let (status, body) = renew("/api/mcp-proxy/example-memory/token", renewed.clone()).await;
+    assert_eq!((status, code(&body)), (401, "mcp_proxy_token_revoked".to_string()), "{body}");
+    assert_eq!(call(renewed).await.0, 401);
+    server.stop().await;
+}
+
+/// Renewal grace: a bridge whose token expired an hour ago, as if the machine
+/// slept through its renewal, renews it on waking (the guard takes a token
+/// that far past its expiry on the renewal route only) and goes on: its
+/// requests reach the upstream again.
+#[tokio::test]
+async fn a_bridge_whose_token_expired_while_asleep_renews_it_and_goes_on() {
+    let stub = spawn_stub(Router::new().route(
+        "/mcp",
+        any(|body: Bytes| async move {
+            let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let id = request.get("id").cloned().unwrap_or(Value::Null);
+            let answer = json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "stub-mcp"}}});
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
+                .body(Body::from(answer.to_string()))
+                .unwrap()
+        }),
+    ))
+    .await;
+    let home = tempfile::tempdir().expect("tempdir");
+    seed_user(home.path(), "ada").await;
+    let server = common::TestServer::start_guarded_at(home.path(), None).await;
+    let user_token = login(&server, "ada").await;
+    put_http_server(&server, Some(&user_token), "example-memory", &format!("http://{stub}/mcp"), json!([]), true).await;
+    let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("secret");
+    let generation = generation(&server, "example-memory");
+    let nonce = process(&server, "sess-wake");
+    let ttl = droppen_drive::mcp::DEFAULT_TOKEN_TTL;
+    let issued = u64::try_from(now_ms()).unwrap_or(0) - u64::try_from(ttl.as_millis()).unwrap_or(0) - 3_600_000;
+    let token = mint_proxy_token_with_secret_at(&secret, DEFAULT_INSTANCE, scope("sess-wake", "example-memory", &generation, &nonce), issued, ttl)
+        .expect("an expired rhm1");
+    let proxy_url = format!("http://{}/api/mcp-proxy/example-memory", server.addr);
+
+    let said = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_droppen-server"))
+            .arg("mcp-bridge")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env(MCP_URL_ENV, &proxy_url)
+            .env(MCP_TOKEN_ENV, &token)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn mcp-bridge");
+        let mut stdin = child.stdin.take().expect("stdin");
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut ask = |id: u64, method: &str| -> Option<Value> {
+            writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"protocolVersion": "2025-03-26"}})).ok()?;
+            rx.recv_timeout(Duration::from_secs(10)).ok().and_then(|line| serde_json::from_str(&line).ok())
+        };
+        // Its first requests may go out before the renewal is in.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut said = Vec::new();
+        let mut id = 0;
+        while std::time::Instant::now() < deadline {
+            id += 1;
+            let Some(answer) = ask(id, "initialize") else { break };
+            let done = answer.get("result").is_some();
+            said.push(answer);
+            if done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if let Some(answer) = ask(id + 1, "ping") {
+            said.push(answer);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        said
+    })
+    .await
+    .expect("join");
+    let results = said.iter().filter(|answer| answer.get("result").is_some()).count();
+    assert_eq!(results, 2, "renewed, then answered, and the next request too: {said:?}");
+    for refused in said.iter().filter(|answer| answer.get("error").is_some()) {
+        assert!(refused["error"]["message"].as_str().unwrap_or("").contains("mcp_proxy_token_expired"), "{said:?}");
+    }
+    server.stop().await;
 }
 
 /// Disabling or deleting a server revokes proxy access immediately, recreating

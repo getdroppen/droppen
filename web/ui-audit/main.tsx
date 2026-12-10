@@ -32,7 +32,9 @@
  * receipts, flat and in bubbles, each sender with its card:
  * `cross-session.tsx`), `?fixture=accounts` (Settings › Agents & accounts,
  * the Claude Code tab, each account's auto-compact window: `accounts.tsx`),
- * plus `?theme=dark`. `?fixture=session-audit` is a synthetic transcript for
+ * `?fixture=mcp-notice` (a session's lines about the extra MCP servers it
+ * runs without, `&lang=`: `mcp-notice.tsx`), plus `?theme=dark`.
+ * `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
  * `&state=working` for a folded run that grows.
@@ -104,6 +106,7 @@ import { mountAccounts } from "./accounts";
 import { mountSessionList } from "./session-list";
 import { mountSearchLazyFold } from "./search-lazy-fold";
 import { mountCrossSession } from "./cross-session";
+import { mountMcpNotice } from "./mcp-notice";
 import { mountToolUse } from "./tool-use";
 import { mountUpdates } from "./updates";
 import { mountWelcome } from "./welcome";
@@ -975,6 +978,8 @@ if (fixture === "new-chat") {
   await mountToolUse(query);
 } else if (fixture === "cross-session") {
   await mountCrossSession(query);
+} else if (fixture === "mcp-notice") {
+  await mountMcpNotice(query);
 } else if (fixture === "quota") {
   await mountQuota(query);
 } else if (fixture === "accounts") {

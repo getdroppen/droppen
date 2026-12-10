@@ -24,12 +24,14 @@ use std::time::Duration;
 
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::acp_base_env;
+use droppen_acp::client::FsGuard;
 use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::protocol::{ConfigOption, SessionModes};
 use droppen_acp::runtime::Transcript;
 use droppen_acp::store::{archive_file, unarchive_file};
 use droppen_acp::transcript::{read_latest_header, Record};
+use droppen_instance::paths::Paths;
 use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_provider::children::ProcessTableCache;
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome, ResidentState};
@@ -75,9 +77,9 @@ impl AgyLaunchSpec {
 }
 
 /// Spawn `agy` with `spec` in `workdir`.
-pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, home: &Path) -> Result<StartedAcp, InjectError> {
+pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Paths) -> Result<StartedAcp, InjectError> {
     let mut base_env: Env = clean_env_bare();
-    let mut fallback: Env = acp_base_env(home);
+    let mut fallback: Env = acp_base_env(&paths.home);
     for (k, v) in &spec.env {
         base_env.insert(k.clone(), v.clone());
         fallback.insert(k.clone(), v.clone());
@@ -91,6 +93,7 @@ pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, home: &Path
         fallback_env: Some(fallback),
         not_found_error: Some("the `agy` CLI is not on PATH; install Antigravity CLI 1.5.26+ first"),
         install_hint: None,
+        guard: FsGuard::of(paths),
     })
     .await
 }
@@ -139,7 +142,7 @@ impl AgyRuns {
                     .tempdir()
                     .map_err(|e| InjectError::Internal(e.to_string()))?;
                 let spec = AgyLaunchSpec::resolve(&self.host, account_id, false).await?;
-                let started = launch_agy(&spec, scratch.path(), &self.host.paths.home).await?;
+                let started = launch_agy(&spec, scratch.path(), &self.host.paths).await?;
                 started
                     .probe_options(
                         scratch.path(),
@@ -192,11 +195,11 @@ impl AgyRuns {
         let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
-        let mut started = launch_agy(&spec, &workdir, &self.host.paths.home).await?;
+        let mut started = launch_agy(&spec, &workdir, &self.host.paths).await?;
         let (perms_tx, perms_rx) = mpsc::unbounded_channel();
         started.client.attach_permissions(perms_tx);
 
-        let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new())).await {
+        let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new(), START_TIMEOUT)).await {
             Ok(Ok(opened)) => opened,
             Ok(Err(error)) => return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await),
             Err(_) => {
@@ -314,7 +317,7 @@ impl AgyRuns {
             == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
-        let mut started = launch_agy(&spec, &workdir, &self.host.paths.home).await?;
+        let mut started = launch_agy(&spec, &workdir, &self.host.paths).await?;
         let (perms_tx, perms_rx) = mpsc::unbounded_channel();
         started.client.attach_permissions(perms_tx);
 
@@ -326,13 +329,13 @@ impl AgyRuns {
         // native session with transcript handoff context.
         let opened = match tokio::time::timeout(
             START_TIMEOUT,
-            started.conn.open(header.agent_session_id.as_deref(), &workdir, Vec::new()),
+            started.conn.open(header.agent_session_id.as_deref(), &workdir, Vec::new(), Vec::new(), START_TIMEOUT),
         )
         .await
         {
             Ok(Ok(opened)) => opened,
             _ => {
-                let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new())).await {
+                let opened = match tokio::time::timeout(START_TIMEOUT, started.conn.open(None, &workdir, Vec::new(), Vec::new(), START_TIMEOUT)).await {
                     Ok(Ok(opened)) => opened,
                     Ok(Err(error)) => {
                         return Err(started.fail("Antigravity", error.to_string(), |s| self.host.redact(s)).await);

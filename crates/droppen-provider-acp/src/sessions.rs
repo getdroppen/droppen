@@ -60,7 +60,7 @@ use droppen_acp::transcript::cli_choice_through;
 use droppen_base::time::iso8601;
 use droppen_instance::paths::Paths;
 #[cfg(test)]
-use droppen_sessions::util::{ItemKind, Role, TranscriptItem, TurboChange};
+use droppen_sessions::util::{ItemKind, McpNotice, McpNoticeReason, Role, TranscriptItem, TurboChange};
 #[cfg(test)]
 use droppen_sessions::SessionScope;
 use droppen_sessions::{Purged, SessionSummary, Source};
@@ -453,6 +453,35 @@ pub(crate) mod tests {
         );
         assert_eq!(items[1].text, "Interrupted");
         assert!(items[2].is_error);
+    }
+
+    /// The extra MCP servers a session runs without are a line of the
+    /// session's own, with the reason and the servers a client says it in its
+    /// own language from, and the English for one that does not.
+    #[test]
+    fn extra_mcp_servers_left_out_are_said() {
+        let servers = ["example-broken".to_string()];
+        let refused = Record::McpNotice(&McpNotice { reason: McpNoticeReason::AgentRefused, servers: servers.to_vec() }).stamped();
+        assert_eq!(
+            unstamped(&refused.to_string()),
+            r#"{"reason":"agent_refused","servers":["example-broken"],"type":"mcp_notice","timestamp":"<timestamp>"}"#
+        );
+        let locals = ["example-local".to_string(), "example-other".to_string()];
+        let local = Record::McpNotice(&McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: locals.to_vec() }).stamped();
+        let empty = Record::McpNotice(&McpNotice { reason: McpNoticeReason::StdioUnsupported, servers: Vec::new() }).stamped();
+        let items = parse(&[refused, local, empty]);
+        assert_eq!(items.len(), 2, "one that names no server says nothing");
+        assert!(items.iter().all(|item| item.role == Role::System && item.kind == ItemKind::Text));
+        assert_eq!(
+            items[0].mcp_notice,
+            Some(McpNotice { reason: McpNoticeReason::AgentRefused, servers: servers.to_vec() })
+        );
+        assert_eq!(
+            items[0].text,
+            "The agent could not start with the extra MCP server example-broken, so this session runs without it. Check it in Settings."
+        );
+        assert_eq!(items[1].mcp_notice.as_ref().map(|notice| notice.servers.clone()), Some(locals.to_vec()));
+        assert!(items[1].text.contains("example-local, example-other") && items[1].text.contains("local command"), "{}", items[1].text);
     }
 
     /// The process going into Turbo and out of it is a line of the session's

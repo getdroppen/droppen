@@ -286,6 +286,17 @@ pub trait Run: Send + Sync {
             "unarchive is not supported for this provider".to_string(),
         )))
     }
+
+    /// The extra MCP servers the sessions of `agents` (every agent when empty)
+    /// are given have changed ([`crate::SpawnDecoration::extra_mcp_servers`]):
+    /// give them the servers as they are now. A process with nothing to do is
+    /// stopped now, and the session's next message starts one; one with a
+    /// turn running or messages waiting is started anew between turns, its
+    /// session reloaded, and takes messages meanwhile. Only a provider that
+    /// attaches extra MCP servers does anything.
+    fn renew_extra_mcp<'a>(&'a self, _gate: &'a SpawnGate, _agents: &'a [String]) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// Structured refusal returned by [`Run::archive_checked`] and
@@ -698,6 +709,15 @@ impl ProviderRegistry {
         self.archive_checked(source, id)
             .await
             .map_err(ArchiveRefusal::into_message)
+    }
+
+    /// See [`Run::renew_extra_mcp`], for every provider.
+    pub async fn renew_extra_mcp(&self, agents: &[String]) {
+        for source in self.sources().collect::<Vec<_>>() {
+            if let Some(run) = self.run(source) {
+                run.renew_extra_mcp(&self.gate, agents).await;
+            }
+        }
     }
 
     /// See [`Run::unarchive`]. A source no provider runs is refused: nothing

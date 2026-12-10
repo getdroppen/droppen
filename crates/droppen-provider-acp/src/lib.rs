@@ -48,13 +48,15 @@
 
 pub mod agents;
 mod driver;
+mod mcp;
 pub mod models;
 pub use droppen_acp::protocol;
 pub mod sessions;
+mod spawn;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-use droppen_acp::launch::{launch_acp, LaunchSpec, StartedAcp};
+use droppen_acp::launch::StartedAcp;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::store::{archive_file, unarchive_file};
 use droppen_acp::{acp_base_env, conn};
@@ -72,8 +74,8 @@ use crate::agents::{AcpAgent, AcpAgentRegistry, AcpCheck, AcpCheckState};
 use crate::sessions::{read_header, store as acp_store, Record};
 use droppen_sessions::{Injection, SessionSummary, Source};
 use droppen_http::error::ApiError;
-use droppen_base::process_env::clean_env_bare;
 use droppen_acp::runtime::Transcript;
+use droppen_sessions::util::McpNoticeReason;
 pub(crate) use driver::Handle;
 use driver::{Cmd, Delivery, Driver, Message, State};
 use crate::sessions::Translator;
@@ -85,9 +87,6 @@ use tokio::sync::mpsc;
 /// agent may be a Python program), and `session/load` reads and replays the
 /// whole history.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// What to do when an agent cannot be started, said after the reason.
-const INSTALL_HINT: &str = "Check its executable and arguments in Settings";
 
 /// How long a check waits for `initialize` to be answered.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -447,35 +446,6 @@ fn apply_cold_picks(
     }
     outcome
 }
-/// Start `agent` in `workdir` for a session, and connect to it: only under a
-/// permit, which a start takes under the spawn gate.
-async fn start(agent: &AcpAgent, workdir: &Path, home: &Path, _permit: &SpawnPermit<'_>) -> Result<StartedAcp, InjectError> {
-    launch(agent, workdir, home).await
-}
-
-/// Start `agent` in a scratch directory, to ask it something: no session, so
-/// no permit and no gate.
-async fn start_scratch(agent: &AcpAgent, scratch: &ScratchDir, home: &Path) -> Result<StartedAcp, InjectError> {
-    launch(agent, scratch.path(), home).await
-}
-
-/// Start `agent` in `workdir` and connect to it: its command line, over stdio,
-/// with its variables laid over the server's clean environment, in a process
-/// group of its own ([`droppen_acp::runtime::Process`]).
-async fn launch(agent: &AcpAgent, workdir: &Path, home: &Path) -> Result<StartedAcp, InjectError> {
-    launch_acp(LaunchSpec {
-        label: &agent.name,
-        program: &agent.command,
-        args: &agent.args,
-        workdir,
-        base_env: agent.environment(clean_env_bare()),
-        fallback_env: Some(agent.environment(acp_base_env(home))),
-        not_found_error: None,
-        install_hint: Some(INSTALL_HINT),
-    })
-    .await
-}
-
 /// A session whose agent is being started, outside the spawn gate. Its handle
 /// is in the map already, with the first message on its way, so the session
 /// is busy — it is not removed, archived or started twice — and a message
@@ -525,6 +495,8 @@ struct Open {
     modes: Option<SessionModes>,
     /// Where it runs, checked for workspace `.mcp.json` on idle exit.
     workdir: PathBuf,
+    /// What keeps its extra MCP servers' tokens good, held by its driver.
+    lease: Option<Arc<dyn droppen_provider::McpLease>>,
 }
 
 /// A scratch directory for an agent that is only asked something: removed
@@ -576,6 +548,10 @@ pub(crate) struct AcpRuns {
     /// The agent process behind each ACP session, keyed
     /// [`droppen_provider::RunHost::key_of`].
     acp_servers: Mutex<HashMap<String, Handle>>,
+    /// The extra MCP servers each session was last told it runs without, by
+    /// session id and [`McpNoticeReason`], so a session reopened as it was is
+    /// not told again ([`AcpRuns::mcp_notices`]).
+    mcp_noticed: Mutex<HashMap<(String, McpNoticeReason), Vec<String>>>,
     /// What each ACP agent last said it offers, by agent id: its model list
     /// and effort ladder, for the composer; see [`AcpRuns::acp_options`].
     acp_options: OptionCache,
@@ -588,6 +564,10 @@ pub(crate) struct AcpRuns {
     /// Test-only override for the startup child-block ceiling (N3).
     #[cfg(test)]
     child_block_cap_override: Mutex<Option<Option<Duration>>>,
+    /// Test-only override for how long one try at opening a session with its
+    /// extra MCP servers may take ([`AcpRuns::open_try`]).
+    #[cfg(test)]
+    open_try_override: Mutex<Option<Duration>>,
 }
 
 impl AcpRuns {
@@ -597,11 +577,14 @@ impl AcpRuns {
             host,
             decoration,
             acp_servers: Mutex::new(HashMap::new()),
+            mcp_noticed: Mutex::new(HashMap::new()),
             acp_options: OptionCache::with_empty_ttl(EMPTY_OFFER_TTL),
             idle_exit_override: droppen_provider::idle_exit::IdlePolicyOverride::from_env(),
             process_cache: droppen_provider::children::ProcessTableCache::default(),
             #[cfg(test)]
             child_block_cap_override: Mutex::new(None),
+            #[cfg(test)]
+            open_try_override: Mutex::new(None),
         })
     }
 
@@ -816,6 +799,16 @@ impl Run for Acp {
     fn unarchive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { self.runs.unarchive_acp(gate, id).await.map_err(|error| error.to_string()) })
     }
+
+    // The sessions of the agents whose extra MCP servers changed get them
+    // anew ([`AcpRuns::refresh_mcp_of`]); no message is refused for it.
+    fn renew_extra_mcp<'a>(&'a self, gate: &'a SpawnGate, agents: &'a [String]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let _permit = gate.permit().await;
+            self.runs
+                .refresh_mcp_of(|handle| agents.is_empty() || agents.iter().any(|agent| handle.runs_on(agent)));
+        })
+    }
 }
 
 impl AcpRuns {
@@ -857,7 +850,7 @@ impl AcpRuns {
     }
 
     async fn probe(&self, agent: &AcpAgent, scratch: &ScratchDir) -> Result<Offered, InjectError> {
-        let started = start_scratch(agent, scratch, &self.host.paths.home).await?;
+        let started = spawn::start_scratch(agent, scratch, &self.host.paths).await?;
         #[cfg(test)]
         self.host.step("agent probed", Source::Acp, None);
         started
@@ -1127,8 +1120,13 @@ impl AcpRuns {
     /// they are done. Under the spawn gate, so no message is handed to a
     /// process in between ([`Handle::takes_messages`]).
     fn renew_acp_processes(&self, agent: &str) {
+        self.renew_processes_of(|handle| handle.runs_on(agent));
+    }
+
+    /// [`AcpRuns::renew_acp_processes`], for the sessions `which` picks.
+    fn renew_processes_of(&self, which: impl Fn(&Handle) -> bool) {
         for handle in self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).values() {
-            if handle.runs_on(agent) && handle.alive() {
+            if which(handle) && handle.alive() {
                 handle.retire();
                 if !handle.busy() {
                     // Answered once it is gone; nothing waits for that.
@@ -1164,7 +1162,7 @@ impl AcpRuns {
                 return AcpCheck::ended(AcpCheckState::Failed, Some(redact(&format!("cannot make a scratch directory: {error}"))));
             }
         };
-        let mut started = match start_scratch(agent, &scratch, &self.host.paths.home).await {
+        let mut started = match spawn::start_scratch(agent, &scratch, &self.host.paths).await {
             Ok(started) => started,
             Err(error) => return AcpCheck::ended(AcpCheckState::Failed, Some(redact(&format!("{error}\n{searched}")))),
         };
@@ -1442,6 +1440,7 @@ impl AcpRuns {
             return Err(busy());
         }
         self.acp_servers.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.host.key_of(Source::Acp, id));
+        self.mcp_noticed.lock().unwrap_or_else(|e| e.into_inner()).retain(|(session, _), _| session != id);
         // M5: archiving clears dangerous permission modes (Turbo, `yolo`, etc.)
         // from both the transcript and stored composer picks while preserving
         // safe selections (`plan`, `accept-edits`, `default`, `model`, `effort`).
@@ -1585,6 +1584,9 @@ impl AcpRuns {
             let clean = self.redact_acp(agent, notice);
             said.push(Record::Notice { message: &clean }.stamped());
         }
+        for notice in self.mcp_notices(id, &opened.dropped, &opened.unsupported) {
+            said.push(Record::McpNotice(&notice).stamped());
+        }
         transcript.append(&said).await;
         Ok(Open {
             agent_session: opened.id,
@@ -1594,6 +1596,7 @@ impl AcpRuns {
             available_models: opened.available_models,
             modes: opened.modes,
             workdir,
+            lease: opened.lease,
         })
     }
 
@@ -1607,20 +1610,12 @@ impl AcpRuns {
         workdir: &Path,
         reopen: Option<&str>,
     ) -> Result<(StartedAcp, conn::Opened), InjectError> {
-        let mut started = start(agent, workdir, &self.host.paths.home, permit).await?;
+        let started = spawn::start(agent, workdir, &self.host.paths, permit).await?;
         #[cfg(test)]
         self.host.step("agent started", Source::Acp, Some(id));
-        let mcp_servers = self.decoration.mcp_servers(Source::Acp, id).await;
-        match tokio::time::timeout(START_TIMEOUT, started.conn.open(reopen, workdir, mcp_servers)).await {
-            Ok(Ok(opened)) => Ok((started, opened)),
-            failed => {
-                let reason = match failed {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => format!("{} did not open the session in time", agent.name),
-                };
-                Err(started.fail(&agent.name, reason, |s| self.redact_acp(agent, s)).await)
-            }
-        }
+        let request = self.open_request(id, agent, workdir, reopen).await;
+        let restart = || spawn::start(agent, workdir, &self.host.paths, permit);
+        self.open_in(started, request, restart).await
     }
 
     /// Give the session `id`'s started agent its driver, on the handle
@@ -1638,6 +1633,7 @@ impl AcpRuns {
             available_models,
             modes,
             workdir,
+            lease,
         } = open;
         let (perm_tx, perm_rx) = mpsc::unbounded_channel();
         client.attach_permissions(perm_tx);
@@ -1664,6 +1660,8 @@ impl AcpRuns {
             recorded_choice: None,
             workdir,
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
+            mcp_lease: lease,
+            mcp_refresh: starting.handle.mcp_refresh(),
         };
         tokio::spawn(driver.run());
     }
@@ -2203,6 +2201,74 @@ mod tests {
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
         program
+    }
+
+    /// A spawn decoration giving every ACP session one extra MCP server, a
+    /// bridge the stand-in is not asked to start.
+    struct OneExtraServer;
+
+    impl SpawnDecoration for OneExtraServer {
+        fn decorate<'a>(&'a self, _source: Source, _id: &'a str, _env: &'a mut droppen_base::process_env::Env) -> BoxFuture<'a, ()> {
+            Box::pin(std::future::ready(()))
+        }
+
+        fn extra_mcp_servers<'a>(&'a self, _source: Source, _id: &'a str, _agent: &'a str) -> BoxFuture<'a, droppen_provider::ExtraMcp> {
+            Box::pin(async {
+                droppen_provider::ExtraMcp {
+                    servers: vec![droppen_provider::StdioMcpServer {
+                        name: "example-slow".into(),
+                        command: "/bin/true".into(),
+                        args: vec!["mcp-bridge".into()],
+                        env: Vec::new(),
+                    }],
+                    ..droppen_provider::ExtraMcp::default()
+                }
+            })
+        }
+    }
+
+    /// r2 N6: a try with the extra MCP servers that runs out of time is not
+    /// followed by another on the same process, which may still be on it: a
+    /// new process opens the session without them, and the session says so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_try_that_runs_out_of_time_is_made_again_in_a_new_process_without_the_servers() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let base = droppen_provider::testing::injection_registry(home.path());
+        let paths = base.host.paths.clone();
+        let injections = droppen_provider::testing::injection_registry_on(base.host.clone(), base.instance.clone(), Arc::new(OneExtraServer));
+        let providers = droppen_provider::ProviderRegistry::new(injections, acp_only);
+        let runs = providers.provider::<Acp>().expect("the ACP provider").runs().clone();
+        *runs.open_try_override.lock().unwrap() = Some(Duration::from_millis(500));
+        configure_fake(&paths, home.path(), "fake", "FAKE_AGENT_MCP_HANG=1");
+        let dir = workdirs(home.path(), &["work"]).remove(0);
+
+        let id = tokio::time::timeout(
+            Duration::from_secs(30),
+            runs.acp_start(providers.gate(), "fake", &dir.to_string_lossy(), "hello", &SendOptions::default()),
+        )
+        .await
+        .expect("in time")
+        .expect("started");
+        until("the turn", || runs.acp_handle(&id).is_some_and(|handle| !handle.busy())).await;
+        let calls: Vec<serde_json::Value> = std::fs::read_to_string(dir.join("agent-calls.jsonl"))
+            .expect("calls")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        let opened: Vec<&serde_json::Value> = calls.iter().filter(|call| call["method"] == "session/new").collect();
+        assert_eq!(opened.len(), 2, "{calls:#?}");
+        assert_ne!(opened[0]["pid"], opened[1]["pid"], "the second in a new process");
+        // r3 L-d (S14): the first process was ended before the second was
+        // asked to open the session, not merely given up on.
+        assert_eq!(opened[1]["othersAlive"], serde_json::json!([]), "{calls:#?}");
+        assert_eq!(opened[0]["params"]["mcpServers"].as_array().map(Vec::len), Some(1));
+        assert_eq!(opened[1]["params"]["mcpServers"].as_array().map(Vec::len), Some(0));
+        let (_, file) = acp_store(&paths).locate_agent(&id).await.expect("transcript");
+        let items = crate::sessions::parse_transcript(&file).await.expect("items");
+        assert!(
+            items.iter().any(|item| item.mcp_notice.as_ref().is_some_and(|notice| notice.servers == ["example-slow"])),
+            "{items:#?}"
+        );
     }
 
     /// Configure the stand-in ACP agent the integration tests run as `id`,
@@ -3673,6 +3739,12 @@ mod tests {
         runs.record_offline_permission_change(&id, Some("default")).await;
         let after_off = crate::sessions::read_cli_choice(&transcript_file).await.expect("choice after off");
         assert_eq!(after_off.permission.0.as_deref(), Some("default"));
+
+        // 5. What the session was told of its extra MCP servers goes with it
+        //    on archive (r1 L6).
+        assert_eq!(runs.mcp_notices(&id, &["example-memory".to_string()], &[]).len(), 1);
+        runs.archive_acp(gate, &id).await.expect("archive");
+        assert!(runs.mcp_noticed.lock().unwrap().keys().all(|(session, _)| session != &id), "forgotten on archive");
     }
 
     /// Guardrail ④: stored `yolo`, custom agent-defined dangerous modes, and

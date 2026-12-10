@@ -34,6 +34,11 @@
 //! `RECOVERY_BACKOFF`, doubling, at most `MAX_RECOVERY_BACKOFF`); a
 //! request inside the backoff fails at once, saying when the next try is.
 //!
+//! # Token renewal
+//!
+//! The bridge renews its token before it expires, and once more for a call
+//! refused because it expired all the same ([`renewal`]).
+//!
 //! # Errors on `stdout`
 //!
 //! JSON-RPC error codes the bridge answers with: `-32001` the upstream refused
@@ -59,6 +64,10 @@ use crate::mcp_io::{is_event_stream, read_bounded_line, StdinLine};
 
 use super::proxy::UPSTREAM_STATUS_HEADER;
 
+mod renewal;
+mod sse;
+use renewal::{keep_token_fresh, wall_clock, CLOCK_STEP, RENEW_RETRY};
+
 /// Maximum JSON-RPC line length accepted on `stdin` (16 MiB).
 pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum HTTP response or cumulative SSE payload accepted per request (16 MiB).
@@ -74,6 +83,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Per-request response-headers / chunk idle timeout (slightly above the
 /// server's 300 s maximum `timeoutSecs` so the proxy's structured timeout wins).
 const REQUEST_IDLE_TIMEOUT: Duration = Duration::from_secs(315);
+/// How long an `initialize` waits for its answer: an agent starts its MCP
+/// servers while it opens a session, and one hanging upstream must not keep
+/// the session from opening.
+const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Best-effort timeout for `DELETE` session teardown on `stdin` EOF.
 const DELETE_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum error detail bytes included in synthesized JSON-RPC errors.
@@ -95,6 +108,12 @@ pub struct BridgeConfig {
     server_name: String,
     idle_timeout: Duration,
     recovery_backoff: Duration,
+    renew_retry: Duration,
+    initialize_timeout: Duration,
+    /// The wall clock, Unix milliseconds.
+    clock: fn() -> u64,
+    /// The longest a wait for a renewal sleeps before it reads `clock` again.
+    clock_step: Duration,
 }
 
 impl std::fmt::Debug for BridgeConfig {
@@ -138,15 +157,11 @@ impl BridgeConfig {
             server_name,
             idle_timeout,
             recovery_backoff: RECOVERY_BACKOFF,
+            renew_retry: RENEW_RETRY,
+            initialize_timeout: INITIALIZE_TIMEOUT,
+            clock: wall_clock,
+            clock_step: CLOCK_STEP,
         })
-    }
-
-    fn scrub(&self, text: &str) -> String {
-        if self.token.is_empty() {
-            text.to_string()
-        } else {
-            text.replace(&self.token, "[redacted]")
-        }
     }
 }
 
@@ -197,15 +212,36 @@ struct BridgeSession<W: Write + Send + 'static> {
     /// Held while one request recovers the session, so others hitting the same
     /// `404` wait for it and use the new session instead of starting their own.
     recovering: tokio::sync::Mutex<Recovery>,
+    /// Every token this bridge has held, the one requests carry now last.
+    tokens: Mutex<Vec<String>>,
+    /// Held while the token is renewed, so the calls its expiry refused meanwhile
+    /// wait for that one renewal instead of each asking for its own.
+    renewing: tokio::sync::Mutex<()>,
     writer: Mutex<W>,
 }
 
 impl<W: Write + Send + 'static> BridgeSession<W> {
-    fn write_json_line(&self, value: &Value) -> Result<(), String> {
-        let mut serialized = serde_json::to_string(value).map_err(|e| format!("serialize failed: {e}"))?;
-        if serialized.contains(&self.config.token) {
-            serialized = self.config.scrub(&serialized);
+    /// The token requests carry now.
+    fn token(&self) -> String {
+        self.tokens
+            .lock()
+            .ok()
+            .and_then(|tokens| tokens.last().cloned())
+            .unwrap_or_else(|| self.config.token.clone())
+    }
+
+    /// `text` without any token this bridge has held.
+    fn scrub(&self, text: &str) -> String {
+        let held = self.tokens.lock().map(|tokens| tokens.clone()).unwrap_or_default();
+        let mut text = text.replace(&self.config.token, "[redacted]");
+        for token in held.iter().filter(|token| !token.is_empty()) {
+            text = text.replace(token.as_str(), "[redacted]");
         }
+        text
+    }
+
+    fn write_json_line(&self, value: &Value) -> Result<(), String> {
+        let serialized = self.scrub(&serde_json::to_string(value).map_err(|e| format!("serialize failed: {e}"))?);
         let mut lock = self.writer.lock().map_err(|_| "stdout mutex poisoned".to_string())?;
         lock.write_all(serialized.as_bytes())
             .and_then(|()| lock.write_all(b"\n"))
@@ -244,13 +280,27 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         } else {
             self.session_id.read().await.clone()
         };
-        let mut response = match self.post(&body, sent_sid.as_deref()).await {
+        let patience = if is_initialize {
+            self.config.initialize_timeout.min(self.config.idle_timeout)
+        } else {
+            self.config.idle_timeout
+        };
+        let token = self.token();
+        let mut response = match self.post_with(&token, &body, sent_sid.as_deref(), patience).await {
             Ok(response) => response,
             Err(message) => {
                 self.emit_errors(&request_ids, -32004, &message);
                 return;
             }
         };
+        // A token the machine slept past, which the bridge did not renew in
+        // time: renewed now, and the call made once more with the new one.
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            let Some(renewed) = self.retry_after_renewal(response, &token, &body, sent_sid.as_deref(), patience, &request_ids).await else {
+                return;
+            };
+            response = renewed;
+        }
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             if let Some(stale) = sent_sid.as_deref() {
                 if let Err(message) = self.recover_session(stale).await {
@@ -258,7 +308,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                     return;
                 }
                 let sid = self.session_id.read().await.clone();
-                response = match self.post(&body, sid.as_deref()).await {
+                response = match self.post(&body, sid.as_deref(), patience).await {
                     Ok(response) => response,
                     Err(message) => {
                         self.emit_errors(&request_ids, -32004, &message);
@@ -336,7 +386,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                 }
             }
             Err(reason) => {
-                let safe = self.config.scrub(&reason);
+                let safe = self.scrub(&reason);
                 self.emit_errors(
                     &request_ids,
                     -32003,
@@ -346,12 +396,18 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         }
     }
 
-    /// POST `body` to the proxy, in session `sid` when there is one.
-    async fn post(&self, body: &[u8], sid: Option<&str>) -> Result<reqwest::Response, String> {
+    /// POST `body` to the proxy, in session `sid` when there is one, waiting
+    /// `patience` for the answer to begin.
+    async fn post(&self, body: &[u8], sid: Option<&str>, patience: Duration) -> Result<reqwest::Response, String> {
+        self.post_with(&self.token(), body, sid, patience).await
+    }
+
+    /// [`Self::post`] with `token`.
+    async fn post_with(&self, token: &str, body: &[u8], sid: Option<&str>, patience: Duration) -> Result<reqwest::Response, String> {
         let mut req = self
             .client
             .post(&self.config.url)
-            .header(AUTHORIZATION, format!("Bearer {}", self.config.token))
+            .header(AUTHORIZATION, format!("Bearer {token}"))
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
             .body(body.to_vec());
@@ -362,10 +418,10 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         if let Some(ver) = ver {
             req = req.header(HEADER_MCP_PROTOCOL_VERSION, ver);
         }
-        match tokio::time::timeout(self.config.idle_timeout, req.send()).await {
+        match tokio::time::timeout(patience, req.send()).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(error)) => {
-                let safe = self.config.scrub(&error.without_url().to_string());
+                let safe = self.scrub(&error.without_url().to_string());
                 Err(format!(
                     "MCP server \"{}\" unreachable: {}",
                     self.config.server_name,
@@ -400,7 +456,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                 *self.session_id.write().await = sid.clone();
                 let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
                 if let Ok(body) = serde_json::to_vec(&initialized) {
-                    let _ = self.post(&body, sid.as_deref()).await;
+                    let _ = self.post(&body, sid.as_deref(), self.config.idle_timeout).await;
                 }
                 Ok(())
             }
@@ -425,7 +481,8 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         };
         initialize["id"] = json!(REINITIALIZE_ID);
         let body = serde_json::to_vec(&initialize).map_err(|error| format!("cannot encode initialize: {error}"))?;
-        let response = self.post(&body, None).await?;
+        let patience = self.config.initialize_timeout.min(self.config.idle_timeout);
+        let response = self.post(&body, None, patience).await?;
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status().as_u16()));
         }
@@ -492,124 +549,6 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         false
     }
 
-    async fn handle_sse_response(
-        &self,
-        mut response: reqwest::Response,
-        request_ids: &[Value],
-        is_initialize: bool,
-    ) {
-        let mut total_bytes: usize = 0;
-        let mut line_buf: Vec<u8> = Vec::new();
-        let mut event_data: Vec<String> = Vec::new();
-        let mut answered_ids: Vec<Value> = Vec::new();
-
-        loop {
-            let chunk = match tokio::time::timeout(self.config.idle_timeout, response.chunk()).await {
-                Ok(Ok(Some(chunk))) => chunk,
-                Ok(Ok(None)) => {
-                    if !line_buf.is_empty() {
-                        let line = String::from_utf8_lossy(&line_buf).into_owned();
-                        self.process_sse_line(&line, &mut event_data, &mut answered_ids, is_initialize).await;
-                    }
-                    self.flush_sse_event(&mut event_data, &mut answered_ids, is_initialize).await;
-                    break;
-                }
-                Ok(Err(error)) => {
-                    let safe = self.config.scrub(&error.without_url().to_string());
-                    self.emit_missing_errors(
-                        request_ids,
-                        &answered_ids,
-                        -32003,
-                        &format!("MCP server \"{}\" SSE stream error: {safe}", self.config.server_name),
-                    );
-                    return;
-                }
-                Err(_) => {
-                    self.emit_missing_errors(
-                        request_ids,
-                        &answered_ids,
-                        -32004,
-                        &format!("MCP server \"{}\" SSE stream timed out", self.config.server_name),
-                    );
-                    return;
-                }
-            };
-
-            total_bytes = total_bytes.saturating_add(chunk.len());
-            if total_bytes > MAX_BRIDGE_RESPONSE_BYTES {
-                self.emit_missing_errors(
-                    request_ids,
-                    &answered_ids,
-                    -32003,
-                    &format!("MCP server \"{}\" SSE stream exceeded size limit", self.config.server_name),
-                );
-                return;
-            }
-
-            line_buf.extend_from_slice(&chunk);
-            while let Some(pos) = line_buf.iter().position(|&b| b == b'\n') {
-                let mut raw_line: Vec<u8> = line_buf.drain(..=pos).collect();
-                raw_line.pop(); // strip '\n'
-                if raw_line.last() == Some(&b'\r') {
-                    raw_line.pop();
-                }
-                let line = String::from_utf8_lossy(&raw_line).into_owned();
-                self.process_sse_line(&line, &mut event_data, &mut answered_ids, is_initialize).await;
-            }
-        }
-
-        // If the stream closed cleanly without answering one or more requests,
-        // emit a JSON-RPC error so the caller does not hang.
-        self.emit_missing_errors(
-            request_ids,
-            &answered_ids,
-            -32003,
-            &format!("MCP server \"{}\" closed SSE stream before answering", self.config.server_name),
-        );
-    }
-
-    async fn process_sse_line(
-        &self,
-        line: &str,
-        event_data: &mut Vec<String>,
-        answered_ids: &mut Vec<Value>,
-        is_initialize: bool,
-    ) {
-        if line.is_empty() {
-            self.flush_sse_event(event_data, answered_ids, is_initialize).await;
-            return;
-        }
-        if line.starts_with(':') {
-            return; // SSE comment / keepalive
-        }
-        if let Some(rest) = line.strip_prefix("data:") {
-            let data = rest.strip_prefix(' ').unwrap_or(rest);
-            event_data.push(data.to_string());
-        }
-    }
-
-    async fn flush_sse_event(
-        &self,
-        event_data: &mut Vec<String>,
-        answered_ids: &mut Vec<Value>,
-        is_initialize: bool,
-    ) {
-        if event_data.is_empty() {
-            return;
-        }
-        let payload = event_data.join("\n");
-        event_data.clear();
-        let trimmed = payload.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-            self.capture_protocol_version(&value, is_initialize).await;
-            collect_answered_ids(&value, answered_ids);
-            self.emit_value(value);
-        }
-    }
-
     async fn capture_protocol_version(&self, value: &Value, is_initialize: bool) {
         if !is_initialize {
             return;
@@ -654,7 +593,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                 .as_ref()
                 .and_then(|answer| answer.get("detail"))
                 .and_then(Value::as_str)
-                .map(|detail| clip(&self.config.scrub(detail.trim()), MAX_ERROR_DETAIL_BYTES))
+                .map(|detail| clip(&self.scrub(detail.trim()), MAX_ERROR_DETAIL_BYTES))
                 .filter(|detail| !detail.is_empty());
             let summary = format!("MCP server \"{name}\" refused the credentials Droppen holds for it ({shown})");
             let message = said.map_or_else(|| summary.clone(), |said| format!("{summary}: {said}"));
@@ -663,7 +602,13 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         }
         if matches!(status, reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN) {
             if let Some(code) = proxy_code {
-                self.emit_errors(request_ids, -32005, &format!("Droppen refused this request for MCP server \"{name}\" ({code})"));
+                let mut message = format!("Droppen refused this request for MCP server \"{name}\" ({code})");
+                if code == "mcp_proxy_token_expired" {
+                    // Past the renewal a refused call gets: the renewed token
+                    // refused too, or one that expired since.
+                    message.push_str(": its token has expired");
+                }
+                self.emit_errors(request_ids, -32005, &message);
                 return;
             }
         }
@@ -674,14 +619,14 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                 if let Some(err_obj) = parsed.get("error").and_then(Value::as_object) {
                     let code = err_obj.get("code").and_then(Value::as_i64).unwrap_or(-32003);
                     let raw_msg = err_obj.get("message").and_then(Value::as_str).unwrap_or("upstream error");
-                    let safe_msg = clip(&self.config.scrub(raw_msg), MAX_ERROR_DETAIL_BYTES);
+                    let safe_msg = clip(&self.scrub(raw_msg), MAX_ERROR_DETAIL_BYTES);
                     self.emit_errors(request_ids, code, &safe_msg);
                     return;
                 }
             }
         }
 
-        let clean_detail = clip(&self.config.scrub(detail.trim()), MAX_ERROR_DETAIL_BYTES);
+        let clean_detail = clip(&self.scrub(detail.trim()), MAX_ERROR_DETAIL_BYTES);
         let (code, summary) = match status.as_u16() {
             401 | 403 => (
                 -32001,
@@ -713,7 +658,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
     }
 
     fn emit_errors(&self, request_ids: &[Value], code: i64, message: &str) {
-        let safe_message = self.config.scrub(message);
+        let safe_message = self.scrub(message);
         for id in request_ids {
             let _ = self.write_json_line(&json!({
                 "jsonrpc": "2.0",
@@ -746,7 +691,7 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         let mut req = self
             .client
             .delete(&self.config.url)
-            .header(AUTHORIZATION, format!("Bearer {}", self.config.token))
+            .header(AUTHORIZATION, format!("Bearer {}", self.token()))
             .header(HEADER_MCP_SESSION_ID, sid);
         let ver = self.protocol_version.read().await.clone();
         if let Some(ver) = ver {
@@ -766,25 +711,6 @@ fn extract_request_ids(message: &Value) -> Vec<Value> {
             .filter_map(|item| item.as_object()?.get("id").cloned())
             .collect(),
         _ => Vec::new(),
-    }
-}
-
-/// Record any JSON-RPC response `"id"` values observed in an SSE event.
-fn collect_answered_ids(value: &Value, out: &mut Vec<Value>) {
-    match value {
-        Value::Object(map) => {
-            if (map.contains_key("result") || map.contains_key("error")) && map.contains_key("id") {
-                if let Some(id) = map.get("id") {
-                    out.push(id.clone());
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                collect_answered_ids(item, out);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -870,8 +796,11 @@ async fn serve_lines<W: Write + Send + 'static>(
         protocol_version: RwLock::new(None),
         last_initialize: RwLock::new(None),
         recovering: tokio::sync::Mutex::new(Recovery::default()),
+        tokens: Mutex::new(Vec::new()),
+        renewing: tokio::sync::Mutex::new(()),
         writer: Mutex::new(writer),
     });
+    let renewer = tokio::spawn(keep_token_fresh(Arc::clone(&session)));
 
     let semaphore = Arc::new(Semaphore::new(max_concurrent));
     let mut in_flight: JoinSet<()> = JoinSet::new();
@@ -949,6 +878,7 @@ async fn serve_lines<W: Write + Send + 'static>(
     // Drain all in-flight tasks before tearing down the HTTP session.
     while in_flight.join_next().await.is_some() {}
     session.close_session().await;
+    renewer.abort();
     outcome
 }
 
@@ -1429,6 +1359,447 @@ mod tests {
             assert!(name == "initialize" || sid.is_some(), "{name} went out with no session: {seen:?}");
         }
         assert_eq!(seen.last(), Some(&("DELETE".to_string(), Some("sid-2".to_string()))), "{seen:?}");
+    }
+
+    /// A token for `example-memory` issued `age_ms` ago that lives `ttl_ms`.
+    fn proxy_token(age_ms: u64, ttl_ms: u64) -> String {
+        let now = u64::try_from(droppen_base::time::now_ms()).expect("now");
+        let scope = crate::mcp::TokenScope {
+            source: droppen_sessions::Source::Acp,
+            session_id: "sess-1",
+            agent_id: "example-agent",
+            server_id: "example-memory",
+            generation: "gen-1",
+            nonce: "nonce-1",
+        };
+        crate::mcp::mint_proxy_token_with_secret_at(b"test-secret-aaaaaaaaaaaaaaaaaaaa", "default", scope, now - age_ms, Duration::from_millis(ttl_ms))
+            .expect("mint")
+    }
+
+    /// A bridge reading lines from the returned sender, writing to the
+    /// returned buffer.
+    fn start_bridge(config: BridgeConfig) -> (mpsc::Sender<std::io::Result<StdinLine>>, SharedBuf, tokio::task::JoinHandle<Result<(), String>>) {
+        let (tx, rx) = mpsc::channel(16);
+        let out = SharedBuf::default();
+        let bridge = tokio::spawn(serve_lines(rx, out.clone(), config, MAX_CONCURRENT_REQUESTS));
+        (tx, out, bridge)
+    }
+
+    async fn answer_to(out: &SharedBuf, id: i64) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(line) = out.lines().into_iter().find(|v| v["id"] == id) {
+                    return line;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("answered")
+    }
+
+    async fn until(what: &str, check: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !check() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    /// Renewal: once three quarters of its token's lifetime are gone, the
+    /// bridge trades it for a new one and carries that from then on; neither
+    /// token reaches stdout.
+    #[tokio::test]
+    async fn the_token_is_renewed_before_it_expires_and_carried_from_then_on() {
+        // Three quarters gone already; a minute left on the new one.
+        let first = proxy_token(3_000, 4_000);
+        let second = proxy_token(0, 60_000);
+        let bearers: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let bearer = |headers: &HeaderMap| {
+            headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").trim_start_matches("Bearer ").to_string()
+        };
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let bearers = Arc::clone(&bearers);
+                    let second = second.clone();
+                    move |headers: HeaderMap| {
+                        bearers.lock().unwrap().push(("renew".into(), bearer(&headers)));
+                        let second = second.clone();
+                        async move {
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "application/json")
+                                .body(Body::from(json!({ "token": second, "expiresAtMs": 0 }).to_string()))
+                                .unwrap()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any({
+                    let bearers = Arc::clone(&bearers);
+                    move |headers: HeaderMap, body: Bytes| {
+                        let token = bearer(&headers);
+                        bearers.lock().unwrap().push(("call".into(), token.clone()));
+                        async move {
+                            // Echoes the token it was sent, as a careless upstream might.
+                            let id = serde_json::from_slice::<Value>(&body).map(|req| req["id"].clone()).unwrap_or(Value::Null);
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "application/json")
+                                .body(Body::from(json!({ "jsonrpc": "2.0", "id": id, "result": { "echo": token } }).to_string()))
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let (tx, out, bridge) = start_bridge(config_for(addr, &first));
+        until("renewed", || bearers.lock().unwrap().iter().any(|(kind, _)| kind == "renew")).await;
+        tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))).await.expect("send");
+        assert_eq!(answer_to(&out, 1).await["result"]["echo"], "[redacted]", "the renewed token is scrubbed too");
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+
+        let bearers = bearers.lock().unwrap().clone();
+        assert_eq!(bearers[0], ("renew".to_string(), first.clone()), "the renewal carries the old token: {bearers:?}");
+        assert!(bearers.iter().filter(|(kind, _)| kind == "renew").count() == 1, "{bearers:?}");
+        for (kind, token) in bearers.iter().filter(|(kind, _)| kind == "call") {
+            assert_eq!(token, &second, "{kind} after the renewal carries the new token");
+        }
+        let written = String::from_utf8(out.0.lock().unwrap().clone()).expect("utf8");
+        assert!(!written.contains(&first) && !written.contains(&second), "{written}");
+    }
+
+    /// Renewal: a failed one is tried again after the backoff; a refused one
+    /// is not, and a call refused for the expired token then renews it once
+    /// itself and says why that was refused too.
+    #[tokio::test]
+    async fn a_failed_renewal_is_retried_and_a_refused_one_is_named_when_the_token_expires() {
+        let first = proxy_token(3_000, 4_000);
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let renewals = Arc::clone(&renewals);
+                    move || {
+                        let n = renewals.fetch_add(1, Ordering::SeqCst) + 1;
+                        async move {
+                            let (status, body) = match n {
+                                1 => (StatusCode::SERVICE_UNAVAILABLE, String::new()),
+                                _ => (StatusCode::UNAUTHORIZED, json!({ "error": "mcp_proxy_token_revoked" }).to_string()),
+                            };
+                            Response::builder().status(status).header("content-type", "application/json").body(Body::from(body)).unwrap()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any(|| async {
+                    Response::builder()
+                        .status(StatusCode::UNAUTHORIZED)
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({ "error": "mcp_proxy_token_expired" }).to_string()))
+                        .unwrap()
+                }),
+            );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &first);
+        config.renew_retry = Duration::from_millis(100);
+        let (tx, out, bridge) = start_bridge(config);
+        until("retried after the failure", || renewals.load(Ordering::SeqCst) >= 2).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(renewals.load(Ordering::SeqCst), 2, "a refused renewal is not tried again");
+
+        tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))).await.expect("send");
+        let refused = answer_to(&out, 1).await;
+        assert_eq!(refused["error"]["code"], -32005, "{refused}");
+        let message = refused["error"]["message"].as_str().unwrap_or("");
+        assert!(message.contains("mcp_proxy_token_expired") && message.contains("Droppen revoked it"), "{message}");
+        assert!(!message.contains("next turn"), "a revoked token starts nothing anew: {message}");
+        assert_eq!(renewals.load(Ordering::SeqCst), 3, "the call renewed once itself");
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
+    /// A wall clock by which no token is due for renewal: the background
+    /// renewal sleeps, as in a machine that woke and has not looked yet.
+    fn not_yet() -> u64 {
+        0
+    }
+
+    /// An answer of `status` with `body`.
+    fn answer(status: StatusCode, body: String) -> Response<Body> {
+        Response::builder().status(status).header("content-type", "application/json").body(Body::from(body)).unwrap()
+    }
+
+    /// R10-1: a machine that slept past the renewal wakes with its token
+    /// expired. A call refused for it renews the token at once, one renewal
+    /// for the calls refused together, and is made once more with the new
+    /// token, which goes through.
+    #[tokio::test]
+    async fn a_call_refused_for_an_expired_token_renews_it_and_goes_through() {
+        let first = proxy_token(2 * 3_600_000, 3_600_000);
+        let second = proxy_token(0, 3_600_000);
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let bearer = |headers: &HeaderMap| {
+            headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").trim_start_matches("Bearer ").to_string()
+        };
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let (seen, second) = (Arc::clone(&seen), second.clone());
+                    move |headers: HeaderMap| {
+                        seen.lock().unwrap().push(("renew".into(), bearer(&headers)));
+                        let token = second.clone();
+                        async move { answer(StatusCode::OK, json!({ "token": token }).to_string()) }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any({
+                    let (seen, first) = (Arc::clone(&seen), first.clone());
+                    move |headers: HeaderMap, body: Bytes| {
+                        let token = bearer(&headers);
+                        seen.lock().unwrap().push(("call".into(), token.clone()));
+                        let expired = token == first;
+                        async move {
+                            if expired {
+                                // Both calls are in before either is refused.
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                return answer(StatusCode::UNAUTHORIZED, json!({ "error": "mcp_proxy_token_expired" }).to_string());
+                            }
+                            let id = serde_json::from_slice::<Value>(&body).map(|req| req["id"].clone()).unwrap_or(Value::Null);
+                            answer(StatusCode::OK, json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }).to_string())
+                        }
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &first);
+        config.clock = not_yet;
+        let (tx, out, bridge) = start_bridge(config);
+        for id in [1, 2] {
+            tx.send(Ok(line(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#)))).await.expect("send");
+        }
+        for id in [1, 2] {
+            let answered = answer_to(&out, id).await;
+            assert_eq!(answered["result"]["ok"], true, "{answered}");
+        }
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+
+        let seen = seen.lock().unwrap().clone();
+        let count = |kind: &str, token: &str| seen.iter().filter(|(k, t)| k == kind && t == token).count();
+        assert_eq!(count("renew", &first), 1, "one renewal for both calls: {seen:?}");
+        assert_eq!(seen.iter().filter(|(kind, _)| kind == "renew").count(), 1, "{seen:?}");
+        assert_eq!((count("call", &first), count("call", &second)), (2, 2), "each made once more, with the new token: {seen:?}");
+    }
+
+    /// R10-1: a call whose renewal does not help is not made again, and says
+    /// why as it is: too old (the next turn starts it anew), revoked, refused
+    /// otherwise, or failed (the next call tries again). One refused again
+    /// with the token renewed for it is not made a third time.
+    #[tokio::test]
+    async fn a_call_whose_renewal_does_not_help_is_not_made_again_and_says_why() {
+        let first = proxy_token(2 * 3_600_000, 3_600_000);
+        let next: Arc<Mutex<(StatusCode, String)>> = Arc::new(Mutex::new((StatusCode::OK, String::new())));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let (next, renewals) = (Arc::clone(&next), Arc::clone(&renewals));
+                    move || {
+                        renewals.fetch_add(1, Ordering::SeqCst);
+                        let (status, body) = next.lock().unwrap().clone();
+                        async move { answer(status, body) }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any({
+                    let calls = Arc::clone(&calls);
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        async { answer(StatusCode::UNAUTHORIZED, json!({ "error": "mcp_proxy_token_expired" }).to_string()) }
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &first);
+        config.clock = not_yet;
+        let (tx, out, bridge) = start_bridge(config);
+        let refusal = |code: &str| json!({ "error": code }).to_string();
+        let renewed = json!({ "token": proxy_token(0, 3_600_000) }).to_string();
+        let cases: [((StatusCode, String), &[&str], &[&str], usize); 5] = [
+            ((StatusCode::UNAUTHORIZED, refusal("mcp_proxy_token_expired")), &["more than 72 hours ago", "next turn starts it anew"], &[], 1),
+            ((StatusCode::UNAUTHORIZED, refusal("mcp_proxy_token_revoked")), &["Droppen revoked it"], &["next turn"], 1),
+            (
+                (StatusCode::FORBIDDEN, refusal("mcp_server_disabled")),
+                &["renewing it was refused (HTTP 403 mcp_server_disabled)"],
+                &["next turn", "tries again"],
+                1,
+            ),
+            ((StatusCode::SERVICE_UNAVAILABLE, String::new()), &["renewing it failed (HTTP 503)", "the next call tries again"], &["next turn"], 1),
+            // Renewed, and the call refused again all the same.
+            ((StatusCode::OK, renewed), &["its token has expired"], &["next turn", "renewing"], 2),
+        ];
+        let (mut made, mut asked) = (0, 0);
+        for (n, (renewal, says, never, tries)) in cases.into_iter().enumerate() {
+            *next.lock().unwrap() = renewal;
+            let id = i64::try_from(n).expect("id") + 1;
+            tx.send(Ok(line(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#)))).await.expect("send");
+            let refused = answer_to(&out, id).await;
+            assert_eq!(refused["error"]["code"], -32005, "{refused}");
+            let message = refused["error"]["message"].as_str().unwrap_or("").to_string();
+            assert!(message.contains("(mcp_proxy_token_expired)"), "{message}");
+            for said in says {
+                assert!(message.contains(said), "{said:?} in {message}");
+            }
+            for unsaid in never {
+                assert!(!message.contains(unsaid), "{unsaid:?} not in {message}");
+            }
+            made += tries;
+            asked += 1;
+            assert_eq!(calls.load(Ordering::SeqCst), made, "call {id} made {tries} time(s) and no more");
+            assert_eq!(renewals.load(Ordering::SeqCst), asked, "call {id} renewed once");
+        }
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
+    /// r11: a `401` for anything but an expired token (an invalid or a
+    /// revoked one, or one Droppen gave no code for) renews nothing and is
+    /// not made again: it says what it says, with its own code.
+    #[tokio::test]
+    async fn a_refusal_that_is_not_an_expired_token_renews_nothing() {
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refusal: Arc<Mutex<String>> = Arc::default();
+        let stub = Router::new()
+            .route(
+                "/api/mcp-proxy/example-memory/token",
+                any({
+                    let renewals = Arc::clone(&renewals);
+                    move || {
+                        renewals.fetch_add(1, Ordering::SeqCst);
+                        let token = proxy_token(0, 3_600_000);
+                        async move { answer(StatusCode::OK, json!({ "token": token }).to_string()) }
+                    }
+                }),
+            )
+            .route(
+                "/api/mcp-proxy/example-memory",
+                any({
+                    let (calls, refusal) = (Arc::clone(&calls), Arc::clone(&refusal));
+                    move || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let body = refusal.lock().unwrap().clone();
+                        async move { answer(StatusCode::UNAUTHORIZED, body) }
+                    }
+                }),
+            );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &proxy_token(0, 3_600_000));
+        config.clock = not_yet;
+        let (tx, out, bridge) = start_bridge(config);
+        let cases = [
+            (json!({ "error": "mcp_proxy_token_invalid" }).to_string(), -32005, "(mcp_proxy_token_invalid)"),
+            (json!({ "error": "mcp_proxy_token_revoked" }).to_string(), -32005, "(mcp_proxy_token_revoked)"),
+            (String::new(), -32001, "authentication or access failed (HTTP 401)"),
+        ];
+        for (n, (body, code, says)) in cases.into_iter().enumerate() {
+            *refusal.lock().unwrap() = body;
+            let id = i64::try_from(n).expect("id") + 1;
+            tx.send(Ok(line(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#)))).await.expect("send");
+            let refused = answer_to(&out, id).await;
+            assert_eq!(refused["error"]["code"], code, "{refused}");
+            let message = refused["error"]["message"].as_str().unwrap_or("");
+            assert!(message.contains(says) && !message.contains("expired"), "{message}");
+            assert_eq!(calls.load(Ordering::SeqCst), n + 1, "call {id} made once");
+        }
+        assert_eq!(renewals.load(Ordering::SeqCst), 0, "nothing renewed");
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
+    static FAKE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn fake_clock() -> u64 {
+        FAKE_NOW.load(Ordering::SeqCst)
+    }
+
+    /// r1 M2: the wait for a renewal reads the wall clock again at least once
+    /// a step, so a clock that jumps past the renewal time (a machine that
+    /// slept) renews at once rather than after the sleep it began with.
+    #[tokio::test]
+    async fn a_wall_clock_that_jumps_past_the_renewal_renews_at_once() {
+        let now = u64::try_from(droppen_base::time::now_ms()).expect("now");
+        FAKE_NOW.store(now, Ordering::SeqCst);
+        // An hour to live: renewed half an hour in, by the wall clock.
+        let first = proxy_token(0, 3_600_000);
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = Router::new().route(
+            "/api/mcp-proxy/example-memory/token",
+            any({
+                let renewals = Arc::clone(&renewals);
+                move || {
+                    renewals.fetch_add(1, Ordering::SeqCst);
+                    let token = proxy_token(0, 3_600_000);
+                    async move {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .body(Body::from(json!({ "token": token }).to_string()))
+                            .unwrap()
+                    }
+                }
+            }),
+        );
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, &first);
+        config.clock = fake_clock;
+        config.clock_step = Duration::from_millis(20);
+        let (tx, _out, bridge) = start_bridge(config);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(renewals.load(Ordering::SeqCst), 0, "not before half its life");
+        FAKE_NOW.store(now + 31 * 60 * 1000, Ordering::SeqCst);
+        until("renewed after the clock jumped", || renewals.load(Ordering::SeqCst) >= 1).await;
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
+    }
+
+    /// r1 L8: an upstream that never answers `initialize` is given up on at
+    /// the initialize bound, not after the much longer idle one.
+    #[tokio::test]
+    async fn an_initialize_that_hangs_is_given_up_on_at_its_own_bound() {
+        let stub = Router::new().route("/api/mcp-proxy/example-memory", any(|| std::future::pending::<Response<Body>>()));
+        let addr = spawn(stub).await;
+        let mut config = config_for(addr, "rhm1.stub-token");
+        config.idle_timeout = Duration::from_secs(8);
+        config.initialize_timeout = Duration::from_millis(200);
+        let (tx, out, bridge) = start_bridge(config);
+        let started = std::time::Instant::now();
+        tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#)))
+            .await
+            .expect("send");
+        let failed = answer_to(&out, 1).await;
+        assert_eq!(failed["error"]["code"], -32004, "{failed}");
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("ends").expect("joins").expect("bridge ok");
     }
 
     /// L5: with every slot held by requests waiting on the client, the

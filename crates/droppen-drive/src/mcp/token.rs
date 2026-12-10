@@ -12,6 +12,9 @@
 //! * **Agent**: the ACP agent id the session runs, checked against the server's
 //!   `agents` filter on every request (`403 mcp_proxy_agent_not_allowed`), so
 //!   narrowing the filter takes effect at once.
+//! * **Process**: `nonce` names the process of the session the token was
+//!   issued to ([`super::lease`]); once that process ends, the token is
+//!   refused (`401 mcp_proxy_token_revoked`), renewed or not.
 //! * **Target server**: `server_id` must match the `{id}` path parameter of
 //!   `/api/mcp-proxy/{id}` (mismatch returns `403 mcp_proxy_server_mismatch`),
 //!   and `generation` must match the server row's: a server deleted and
@@ -28,6 +31,18 @@
 //! ([`DEFAULT_TOKEN_TTL`] / [`MAX_TOKEN_TTL`]), covering long-running sessions
 //! while bounding leaked-token lifetime. Verification checks
 //! `now_ms < exp_ms`, `exp_ms > iat_ms`, and `exp_ms - iat_ms <= MAX_TOKEN_TTL`.
+//!
+//! # Renewal
+//!
+//! A session can outlive one token: a pinned one stays up for days. Its
+//! `droppen mcp-bridge` therefore trades its token, while it still verifies,
+//! for a new one on `POST /api/mcp-proxy/{id}/token` once three quarters of
+//! its lifetime are gone. The new token has exactly the old one's scope and a
+//! fresh lifetime. The trade is checked like a proxied request (signature,
+//! expiry, generation, agent filter, the server enabled, the process alive),
+//! and is refused for a revoked session. What bounds the renewals is the
+//! process: once it ends, so do they. An expired token cannot be renewed;
+//! the session's process is started anew before its next turn instead.
 //!
 //! # Refusals
 //!
@@ -76,6 +91,10 @@ const TOKEN_DOMAIN: &str = "droppen-mcp-proxy:v1";
 pub const MCP_PROXY_PATH: &str = "/api/mcp-proxy/{id}";
 /// Loopback proxy path prefix matched by the auth guard.
 const MCP_PROXY_PREFIX: &str = "/api/mcp-proxy/";
+/// Token renewal route template.
+pub const MCP_PROXY_TOKEN_PATH: &str = "/api/mcp-proxy/{id}/token";
+/// What a server's proxy path gains for its token renewal route.
+pub const MCP_PROXY_TOKEN_SUFFIX: &str = "/token";
 
 /// Default lifetime for newly minted `rhm1` tokens (24 hours).
 pub const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -92,6 +111,7 @@ struct ProxyTokenClaims {
     agent_id: String,
     server_id: String,
     generation: String,
+    nonce: String,
     iat_ms: u64,
     exp_ms: u64,
 }
@@ -110,6 +130,8 @@ pub struct TokenScope<'a> {
     pub server_id: &'a str,
     /// That server row's generation ([`super::McpServer::generation`]).
     pub generation: &'a str,
+    /// The process of the session it is issued to ([`super::lease::Lease`]).
+    pub nonce: &'a str,
 }
 
 /// The `(session, server_id)` proved by a verified, unexpired `rhm1` bearer token.
@@ -125,6 +147,7 @@ pub struct McpProxyCaller {
     agent_id: String,
     server_id: String,
     generation: String,
+    nonce: String,
     iat_ms: u64,
     exp_ms: u64,
 }
@@ -160,6 +183,11 @@ impl McpProxyCaller {
         &self.generation
     }
 
+    /// The process of the session the token was issued to.
+    pub fn nonce(&self) -> &str {
+        &self.nonce
+    }
+
     /// Token issue timestamp (Unix milliseconds).
     pub fn iat_ms(&self) -> u64 {
         self.iat_ms
@@ -190,25 +218,39 @@ impl<S: Send + Sync> FromRequestParts<S> for McpProxyCaller {
     }
 }
 
-/// Whether `(method, path)` targets `/api/mcp-proxy/{id}` with a valid
-/// single-segment server slug.
+/// Whether `(method, path)` targets `/api/mcp-proxy/{id}` (or `POST` on its
+/// renewal route, `/api/mcp-proxy/{id}/token`) with a valid single-segment
+/// server slug.
 ///
 /// Checked by `droppen_auth::guard` before touching disk for the signing secret.
 pub fn is_mcp_proxy_request(method: &Method, path: &str) -> bool {
     if !matches!(*method, Method::POST | Method::DELETE | Method::GET) {
         return false;
     }
-    let Some(id) = path.strip_prefix(MCP_PROXY_PREFIX) else {
+    let Some(rest) = path.strip_prefix(MCP_PROXY_PREFIX) else {
         return false;
     };
+    let id = match rest.strip_suffix(MCP_PROXY_TOKEN_SUFFIX) {
+        Some(id) if *method == Method::POST => id,
+        _ => rest,
+    };
     !id.contains('/') && validate_server_id(id).is_ok()
+}
+
+/// `(issued, expires)` in Unix milliseconds of an `rhm1` token, read without
+/// verifying it: for the bridge, which holds the token but not the secret, to
+/// know when to renew it.
+pub fn token_lifetime(token: &str) -> Option<(u64, u64)> {
+    let payload = droppen_notify::notify::token::unverified_key(TOKEN_PREFIX, token)?;
+    let claims: ProxyTokenClaims = serde_json::from_str(&payload).ok()?;
+    (claims.exp_ms > claims.iat_ms).then_some((claims.iat_ms, claims.exp_ms))
 }
 
 /// Mint a stateless `rhm1` capability token for `scope` using an explicit
 /// `secret`, `issued_at_ms`, and `ttl` (clamped to `[1ms, MAX_TOKEN_TTL]`).
 ///
-/// Returns `None` if `session_id`, `agent_id` or `generation` is empty or
-/// `server_id` is not a valid extra MCP server slug.
+/// Returns `None` if `session_id`, `agent_id`, `generation` or `nonce` is
+/// empty or `server_id` is not a valid extra MCP server slug.
 pub fn mint_token_with_secret_at(
     secret: &[u8],
     instance: &str,
@@ -219,6 +261,7 @@ pub fn mint_token_with_secret_at(
     if scope.session_id.is_empty()
         || scope.agent_id.is_empty()
         || scope.generation.is_empty()
+        || scope.nonce.is_empty()
         || validate_server_id(scope.server_id).is_err()
     {
         return None;
@@ -234,6 +277,7 @@ pub fn mint_token_with_secret_at(
         agent_id: scope.agent_id.to_string(),
         server_id: scope.server_id.to_string(),
         generation: scope.generation.to_string(),
+        nonce: scope.nonce.to_string(),
         iat_ms: issued_at_ms,
         exp_ms,
     };
@@ -268,7 +312,7 @@ pub async fn mint_token(paths: &Paths, instance: &str, scope: TokenScope<'_>) ->
 /// [`McpProxyRefusal::Expired`] for a genuine token past `exp_ms`;
 /// [`McpProxyRefusal::Invalid`] for anything else that does not verify: wrong
 /// prefix/domain, bad MAC, wrong instance, malformed JSON, unknown `source`,
-/// empty `session_id`, `agent_id` or `generation`, invalid `server_id`, or an
+/// empty `session_id`, `agent_id`, `generation` or `nonce`, invalid `server_id`, or an
 /// inverted or over-long TTL (`> MAX_TOKEN_TTL`).
 pub fn verify_token_with_secret_at(
     secret: &[u8],
@@ -276,6 +320,32 @@ pub fn verify_token_with_secret_at(
     token: &str,
     current_ms: u64,
 ) -> Result<McpProxyCaller, McpProxyRefusal> {
+    let caller = verified(secret, instance, token)?;
+    if current_ms >= caller.exp_ms {
+        return Err(McpProxyRefusal::Expired);
+    }
+    Ok(caller)
+}
+
+/// [`verify_token_with_secret_at`] for a renewal (`POST
+/// /api/mcp-proxy/{id}/token`) and nothing else: a token past its expiry
+/// still verifies while it may be renewed ([`super::lease::renewable_at`]).
+pub fn verify_renewal_with_secret_at(
+    secret: &[u8],
+    instance: &str,
+    token: &str,
+    current_ms: u64,
+) -> Result<McpProxyCaller, McpProxyRefusal> {
+    let caller = verified(secret, instance, token)?;
+    if !super::lease::renewable_at(&caller, current_ms) {
+        return Err(McpProxyRefusal::Expired);
+    }
+    Ok(caller)
+}
+
+/// `token`'s claims, if it is a genuine `rhm1` token of `instance` signed with
+/// `secret`, whenever it expires.
+fn verified(secret: &[u8], instance: &str, token: &str) -> Result<McpProxyCaller, McpProxyRefusal> {
     let invalid = McpProxyRefusal::Invalid;
     let payload =
         droppen_notify::notify::token::verify_scoped(secret, TOKEN_PREFIX, TOKEN_DOMAIN, instance, token).ok_or(invalid)?;
@@ -284,6 +354,7 @@ pub fn verify_token_with_secret_at(
     if claims.session_id.is_empty()
         || claims.agent_id.is_empty()
         || claims.generation.is_empty()
+        || claims.nonce.is_empty()
         || validate_server_id(&claims.server_id).is_err()
     {
         return Err(invalid);
@@ -293,15 +364,13 @@ pub fn verify_token_with_secret_at(
     if lifetime == 0 || lifetime > max_ttl_ms {
         return Err(invalid);
     }
-    if current_ms >= claims.exp_ms {
-        return Err(McpProxyRefusal::Expired);
-    }
     Ok(McpProxyCaller {
         source,
         session_id: claims.session_id,
         agent_id: claims.agent_id,
         server_id: claims.server_id,
         generation: claims.generation,
+        nonce: claims.nonce,
         iat_ms: claims.iat_ms,
         exp_ms: claims.exp_ms,
     })
@@ -323,6 +392,26 @@ pub async fn caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Resul
     verify_token_with_secret(&secret, instance, offered)
 }
 
+/// Whether a request is a token's renewal (`POST /api/mcp-proxy/{id}/token`),
+/// the one route a token past its expiry is taken on ([`renewal_caller`]).
+pub fn is_renewal(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && path
+            .strip_prefix(MCP_PROXY_PREFIX)
+            .and_then(|rest| rest.strip_suffix(MCP_PROXY_TOKEN_SUFFIX))
+            .is_some_and(|id| !id.contains('/') && validate_server_id(id).is_ok())
+}
+
+/// [`caller`] for a renewal ([`is_renewal`]): a token past its expiry still
+/// proves its scope while it may be renewed ([`verify_renewal_with_secret_at`]).
+pub async fn renewal_caller(paths: &Paths, instance: &str, headers: &HeaderMap) -> Result<McpProxyCaller, McpProxyRefusal> {
+    let offered = droppen_http::bearer(headers).ok_or(McpProxyRefusal::Invalid)?;
+    let secret = droppen_notify::notify::store::read_secret(paths)
+        .await
+        .ok_or(McpProxyRefusal::Invalid)?;
+    verify_renewal_with_secret_at(&secret, instance, offered, u64::try_from(now_ms()).unwrap_or(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +426,7 @@ mod tests {
             agent_id: "example-agent",
             server_id,
             generation: "gen-1",
+            nonce: "nonce-1",
         }
     }
 
@@ -463,6 +553,23 @@ mod tests {
         assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/a/b"));
         assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/Bad_Name"));
         assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-servers/example-memory"));
+
+        // A server's renewal route takes a POST only.
+        assert!(is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/example-memory/token"));
+        assert!(!is_mcp_proxy_request(&Method::GET, "/api/mcp-proxy/example-memory/token"));
+        assert!(!is_mcp_proxy_request(&Method::DELETE, "/api/mcp-proxy/example-memory/token"));
+        assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy//token"));
+        assert!(!is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/a/b/token"));
+        assert!(is_mcp_proxy_request(&Method::POST, "/api/mcp-proxy/token"), "a server may be named token");
+    }
+
+    #[test]
+    fn a_holder_reads_its_token_lifetime_without_the_secret() {
+        let token = mint_token_with_secret_at(TEST_SECRET, "default", scope("example-memory"), NOW, Duration::from_secs(60))
+            .expect("mint");
+        assert_eq!(token_lifetime(&token), Some((NOW, NOW + 60_000)));
+        assert_eq!(token_lifetime("rhm1.e30.x"), None, "no claims");
+        assert_eq!(token_lifetime("rhn1.x.y"), None);
     }
 
     fn base64_url(bytes: &[u8]) -> String {

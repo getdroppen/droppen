@@ -16,7 +16,7 @@ use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
 use droppen_sessions::tool_display::diff_of;
 use droppen_sessions::util::{
     first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileCache, FileRef, ItemKind,
-    Role, ToolDisplay, TranscriptItem, TurboChange,
+    McpNotice, Role, ToolDisplay, TranscriptItem, TurboChange,
 };
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
 use futures_util::future::BoxFuture;
@@ -214,6 +214,8 @@ pub enum Record<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<&'a str>,
     },
+    /// `mcp_notice`: extra MCP servers the session runs without, and why.
+    McpNotice(&'a McpNotice),
 }
 
 impl Record<'_> {
@@ -235,6 +237,7 @@ impl Record<'_> {
             Record::Error { .. } => "error",
             Record::Notice { .. } => "notice",
             Record::Turbo { .. } => "turbo",
+            Record::McpNotice(_) => "mcp_notice",
         }
     }
 
@@ -738,12 +741,7 @@ impl AcpParser {
                     "compact" => items.push(make_item(Role::System, ItemKind::Compact, "Context compacted", at)),
                     "turn_end" => match field("stopReason") {
                         "cancelled" => items.push(make_item(Role::System, ItemKind::Text, "Interrupted", at)),
-                        "max_tokens" => items.push(make_item(
-                            Role::System,
-                            ItemKind::Text,
-                            "Stopped: the model's output limit was reached",
-                            at,
-                        )),
+                        "max_tokens" => items.push(make_item(Role::System, ItemKind::Text, "Stopped: the model's output limit was reached", at)),
                         "max_turn_requests" => items.push(make_item(
                             Role::System,
                             ItemKind::Text,
@@ -781,6 +779,7 @@ impl AcpParser {
                         });
                         items.push(item);
                     }
+                    "mcp_notice" => McpNotice::item(&entry, at).into_iter().for_each(|item| items.push(item)),
                     _ => {}
                 }
             }

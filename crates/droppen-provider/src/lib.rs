@@ -14,7 +14,7 @@ use droppen_accounts::store::{AccountError, AccountLaunch, AccountProvider};
 use droppen_instance::identity::ServerId;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
-use droppen_base::process_env::{redact_values_and_secrets, Env};
+use droppen_base::process_env::redact_values_and_secrets;
 use droppen_base::procs;
 use droppen_sessions::{Injection, InjectionRunState, SessionRef, Source};
 use droppen_base::time::iso8601;
@@ -23,6 +23,7 @@ use gotcha::Schematic;
 pub mod chat_attachments;
 pub mod children;
 pub mod common;
+mod decoration;
 pub mod drafts;
 pub mod gate;
 pub mod idle_exit;
@@ -39,6 +40,7 @@ pub mod shim;
 pub mod testing;
 
 pub use common::{AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
+pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
 pub use registry::{has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt};
 
@@ -312,52 +314,6 @@ pub fn require_provider(launch: &AccountLaunch, wanted: AccountProvider) -> Resu
         account: launch.provider,
         wanted,
     })
-}
-
-/// One stdio MCP server injected into a session when it opens or spawns.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StdioMcpServer {
-    /// Server name under which the agent exposes its tools.
-    pub name: String,
-    /// Executable path to launch.
-    pub command: PathBuf,
-    /// Command-line arguments passed to `command`.
-    pub args: Vec<String>,
-    /// Environment variables passed to the MCP server process.
-    pub env: Vec<(String, String)>,
-}
-
-/// What a spawn gains just before the CLI starts, beyond its root and its
-/// account: the notify channel and any host-managed stdio MCP servers.
-///
-/// A port, because what goes in is the channel's business and the spawn only
-/// knows when. Infallible: a session that cannot notify or attach a host MCP
-/// server is still a session, and one refused for want of either would be worse.
-pub trait SpawnDecoration: Send + Sync {
-    /// Add to `env` what session `id` of `source` starts with.
-    fn decorate<'a>(&'a self, source: Source, id: &'a str, env: &'a mut Env) -> BoxFuture<'a, ()>;
-
-    /// Host-managed stdio MCP servers to attach to session `id` of `source`.
-    fn mcp_servers<'a>(&'a self, _source: Source, _id: &'a str) -> BoxFuture<'a, Vec<StdioMcpServer>> {
-        Box::pin(async { Vec::new() })
-    }
-
-    /// Host-managed stdio MCP server descriptors (command and arguments)
-    /// without minting a session capability token yet, for providers such as
-    /// Codex `thread/start` that must pass `-c mcp_servers.*` before the
-    /// canonical session id is known.
-    fn pending_mcp_servers<'a>(&'a self, source: Source) -> BoxFuture<'a, Vec<StdioMcpServer>> {
-        Box::pin(async move {
-            self.mcp_servers(source, "")
-                .await
-                .into_iter()
-                .map(|mut server| {
-                    server.env.clear();
-                    server
-                })
-                .collect()
-        })
-    }
 }
 
 // ------------------------------------------------------------------ operations

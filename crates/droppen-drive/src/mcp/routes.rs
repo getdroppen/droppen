@@ -347,6 +347,7 @@ pub async fn put_mcp_server(
     ApiJson(body): ApiJson<McpServerUpdate>,
 ) -> Result<Json<McpServerInfo>, ApiError> {
     caller.require_primary(&state.drive.auth)?;
+    let before = state.drive.mcp.store().get(&id);
     let (saved, created) = state.drive.mcp.store().upsert(&id, &body).map_err(|err| match err {
         StoreError::Invalid(msg) => ApiError::bad_request(msg),
         StoreError::Conflict(msg) => ApiError::conflict(msg),
@@ -355,7 +356,37 @@ pub async fn put_mcp_server(
     let _ = state.drive.mcp.refresh_secrets();
     let action = if created { "mcp_server_create" } else { "mcp_server_update" };
     record_mcp_audit(&state.drive, &caller, action, &saved);
+    if let Some(agents) = attachment_change(before.as_ref(), Some(&saved)) {
+        renew_in_background(&state, agents);
+    }
     Ok(Json(if caller.is_cloud() { saved.info_for_use() } else { saved.info() }))
+}
+
+/// Give `agents`' sessions their extra MCP servers anew, on a task of its
+/// own: it waits for the spawn gate, which a session starting holds, and the
+/// change it follows is saved already.
+fn renew_in_background(state: &McpState, agents: Vec<String>) {
+    let providers = state.drive.providers.clone();
+    tokio::spawn(async move { providers.renew_extra_mcp(&agents).await });
+}
+
+/// The ACP agents whose sessions are given another set of extra MCP servers
+/// once `before` has become `after` (`None`: no server), every agent when the
+/// list is empty; `None` when no session's set changes. A changed URL, header
+/// or timeout is not a change of set: the proxy reads them on every request.
+fn attachment_change(before: Option<&McpServer>, after: Option<&McpServer>) -> Option<Vec<String>> {
+    let attached = |server: &&McpServer| super::attach::attached(server);
+    match (before.filter(attached), after.filter(attached)) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only.agents.clone()),
+        (Some(before), Some(after)) if before.agents == after.agents => None,
+        (Some(before), Some(after)) if before.agents.is_empty() || after.agents.is_empty() => Some(Vec::new()),
+        (Some(before), Some(after)) => {
+            let mut agents = before.agents.clone();
+            agents.extend(after.agents.iter().filter(|agent| !before.agents.contains(agent)).cloned());
+            Some(agents)
+        }
+    }
 }
 
 /// Remove an extra MCP server from this instance.
@@ -384,6 +415,9 @@ pub async fn delete_mcp_server(
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
     let _ = state.drive.mcp.refresh_secrets();
     record_mcp_audit(&state.drive, &caller, "mcp_server_delete", &removed);
+    if let Some(agents) = attachment_change(Some(&removed), None) {
+        renew_in_background(&state, agents);
+    }
     Ok(Json(SendResult { accepted: true }))
 }
 
@@ -480,6 +514,7 @@ impl McpState {
             )
             .delete("/api/mcp-proxy/{id}", super::proxy::proxy_delete)
             .get("/api/mcp-proxy/{id}", super::proxy::proxy_get)
+            .post("/api/mcp-proxy/{id}/token", super::proxy::renew_token)
     }
 }
 
@@ -738,5 +773,48 @@ mod tests {
         let checked = check_mcp_server(State(state), primary, ApiPath("example-memory".into())).await.expect("checked").0;
         assert_eq!(checked.state, McpServerCheckState::Ready, "{checked:?}");
         behind_a_proxy::done();
+    }
+
+    #[test]
+    fn only_a_change_of_what_sessions_are_given_renews_them() {
+        let server = |enabled: bool, transport: McpTransport, agents: &[&str]| McpServer {
+            id: "example-memory".into(),
+            name: "example-memory".into(),
+            enabled,
+            transport,
+            agents: agents.iter().map(|agent| (*agent).to_string()).collect(),
+            url: "https://mcp.example.test/mcp".into(),
+            headers: Vec::new(),
+            command: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            timeout_secs: None,
+            last_check: None,
+            generation: "gen-1".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let on = server(true, McpTransport::Http, &[]);
+        let off = server(false, McpTransport::Http, &[]);
+        let only_a = server(true, McpTransport::Http, &["agent-a"]);
+        let only_b = server(true, McpTransport::Http, &["agent-b"]);
+        let local = server(true, McpTransport::Stdio, &[]);
+
+        assert_eq!(attachment_change(None, Some(&on)), Some(vec![]), "created: every agent");
+        assert_eq!(attachment_change(Some(&on), None), Some(vec![]), "deleted: every agent");
+        assert_eq!(attachment_change(Some(&on), Some(&off)), Some(vec![]), "disabled");
+        assert_eq!(attachment_change(Some(&off), Some(&off)), None);
+        assert_eq!(attachment_change(None, Some(&only_a)), Some(vec!["agent-a".to_string()]));
+        assert_eq!(
+            attachment_change(Some(&only_a), Some(&only_b)),
+            Some(vec!["agent-a".to_string(), "agent-b".to_string()]),
+            "both the agent that loses it and the one that gains it"
+        );
+        assert_eq!(attachment_change(Some(&only_a), Some(&on)), Some(vec![]));
+        let mut moved = on.clone();
+        moved.url = "https://other.example.test/mcp".into();
+        assert_eq!(attachment_change(Some(&on), Some(&moved)), None, "a new URL is picked up by the proxy");
+        assert_eq!(attachment_change(None, Some(&local)), None, "a stdio server is not attached");
+        assert_eq!(attachment_change(Some(&local), Some(&on)), Some(vec![]));
     }
 }

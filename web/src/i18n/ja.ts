@@ -577,6 +577,9 @@ export const ja: Record<string, string> = {
   "Turbo applies after the current turn": "Turbo は現在のターンの後に適用されます",
   "Turbo on": "Turbo オン",
   "Turbo off": "Turbo オフ",
+  /* extra MCP servers a session runs without, and why */
+  "This session runs without the extra MCP servers {{servers}}: the agent could not start with them. Check them in Settings.": "このセッションは追加の MCP サーバー {{servers}} なしで動いています：エージェントがそれらを付けて起動できませんでした。設定で確認してください。",
+  "This session runs without the extra MCP servers {{servers}}: servers that run a local command are not supported in sessions yet, and a later version adds them.": "このセッションは追加の MCP サーバー {{servers}} なしで動いています：ローカルのコマンドを実行するサーバーはセッションでまだ使えません。今後のバージョンで対応します。",
   /* the model picker's list is a guess, and the session is running the wrong model */
   "model list is a static fallback — the CLI's own list could not be read":
     "モデル一覧は静的なフォールバックです — CLI 自身の一覧を読めませんでした",

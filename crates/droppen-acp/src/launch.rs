@@ -8,7 +8,7 @@ use std::time::Duration;
 use droppen_base::process_env::{apply_env, resolve_on_path, Env};
 use droppen_provider::InjectError;
 
-use crate::client::Client;
+use crate::client::{Client, FsGuard};
 use crate::conn::Conn;
 use crate::runtime::{Process, StderrTail};
 
@@ -25,6 +25,12 @@ pub struct StartedAcp {
 }
 
 impl StartedAcp {
+    /// Stop a child process that did not get as far as a driver, quietly.
+    pub async fn end(mut self) {
+        self.client.kill_all();
+        self.process.kill().await;
+    }
+
     /// Stop a child process that failed before a driver adopted it, appending
     /// its settled stderr tail and running `redact` on the final message.
     pub async fn fail(mut self, label: &str, reason: String, redact: impl Fn(&str) -> String) -> InjectError {
@@ -56,7 +62,7 @@ impl StartedAcp {
     ) -> Result<crate::option_cache::Offered, InjectError> {
         // Only answers are read: discard unsolicited session updates.
         self.conn.events.close();
-        let opened = match tokio::time::timeout(open_timeout, self.conn.open(None, workdir, Vec::new())).await {
+        let opened = match tokio::time::timeout(open_timeout, self.conn.open(None, workdir, Vec::new(), Vec::new(), open_timeout)).await {
             Ok(Ok(opened)) => opened,
             Ok(Err(error)) => return Err(self.fail(label, error.to_string(), redact).await),
             Err(_) => return Err(self.fail(label, format!("{label} did not open a session in time"), redact).await),
@@ -91,6 +97,8 @@ pub struct LaunchSpec<'a> {
     pub not_found_error: Option<&'a str>,
     /// Optional install hint appended to spawn failure messages.
     pub install_hint: Option<&'a str>,
+    /// What the agent's file requests may reach ([`FsGuard`]).
+    pub guard: FsGuard,
 }
 
 /// Resolve and spawn an ACP child process, wiring its stdio to [`Conn`] and [`StderrTail`].
@@ -142,7 +150,7 @@ pub async fn launch_acp(spec: LaunchSpec<'_>) -> Result<StartedAcp, InjectError>
     let stderr = child.stderr.take().ok_or_else(|| InjectError::Internal("ACP stderr missing".into()))?;
 
     let stderr = StderrTail::follow(stderr);
-    let client = Client::new(spec.workdir.to_path_buf(), env);
+    let client = Client::new(spec.workdir.to_path_buf(), env, spec.guard);
     let conn = Conn::start(stdin, stdout, client.clone()).await?;
     Ok(StartedAcp {
         process: Process::new(child),

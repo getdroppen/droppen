@@ -4582,6 +4582,18 @@ export interface components {
             /** @description HTTP header value. Stored privately and never echoed back. */
             value: string;
         };
+        /** @description Extra MCP servers a session runs without, and why. */
+        McpNotice: {
+            /** @description Why the session runs without them. */
+            reason: components["schemas"]["McpNoticeReason"];
+            /** @description The servers' ids. */
+            servers: string[];
+        };
+        /**
+         * @description Why a session runs without some of its extra MCP servers.
+         * @enum {string}
+         */
+        McpNoticeReason: "agent_refused" | "stdio_unsupported";
         /** @description Outcome of `POST /api/mcp-servers/{id}/check`. */
         McpServerCheck: {
             /** @description When the check finished, ISO-8601. */
@@ -7020,6 +7032,12 @@ export interface components {
             isError: boolean;
             /** @description What kind of content it carries. */
             kind: components["schemas"]["ItemKind"];
+            /**
+             * @description The session runs without some of the instance's extra MCP servers, and
+             *     why: set only on the system line that says so. `text` says the same in
+             *     English, for a client that does not read this.
+             */
+            mcpNotice?: components["schemas"]["McpNotice"];
             /** @description Small caption: wall time, exit code, description, workdir… */
             meta: string | null;
             /**

@@ -28,6 +28,22 @@ session publishes once switched to one — a rung it does not have becomes its
 first — and `FAKE_AGENT_VARIANTS=1` lists every model's ladder up front as
 `models.availableModels` `{model}-{effort}` variants, as Antigravity does.
 `FAKE_AGENT_OFFERS_NOTHING=1` makes its sessions offer no option and no mode.
+
+With `FAKE_AGENT_MCP_COMMAND` set, it starts each `mcp-bridge` MCP server its
+session is opened with, with that program in place of the server's command
+and only the server's own variables (and `PATH`), and runs `initialize`,
+`notifications/initialized` and `tools/list` on it; what each answered goes to
+`agent-mcp.jsonl` beside the call log, and what it wrote to stderr to
+`mcp-<name>.stderr`. A prompt `call mcp <server> <tool>` calls that tool and
+says what came back. A prompt `read file <path>` asks the client for the file
+(`fs/read_text_file`) and says what it got. `FAKE_AGENT_MCP_STRICT=1` refuses to open a session when
+one of its servers fails to start, naming it, as some agents do;
+`FAKE_AGENT_MCP_STRICT=quiet` refuses without saying which;
+`FAKE_AGENT_MCP_STRICT=flaky` refuses the first session it is asked to open
+with MCP servers for a reason of its own that mentions them in passing;
+`FAKE_AGENT_MCP_HANG=1` never answers a `session/new` or `session/load` that
+gives it any MCP server. A `session/new` or `session/load` it logs names the
+processes logged before it that still run (`othersAlive`).
 """
 import json
 import os
@@ -133,6 +149,119 @@ if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_SLOW_WITH_FLAG"):
 refused = {tuple(pair.split("=", 1)) for pair in os.environ.get("FAKE_AGENT_REFUSE", "").split(",") if "=" in pair}
 
 
+MCP_COMMAND = os.environ.get("FAKE_AGENT_MCP_COMMAND")
+MCP_STRICT = os.environ.get("FAKE_AGENT_MCP_STRICT")
+# The MCP servers the open session runs, by name.
+mcp_clients = {}
+
+
+class McpClient:
+    """One stdio MCP server this agent started, spoken to one request at a time."""
+
+    def __init__(self, name, command, args, env):
+        import subprocess
+        self.name = name
+        self.lock = threading.Lock()
+        self.next = 0
+        self.proc = subprocess.Popen(
+            [command] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=open(cwd / f"mcp-{name}.stderr", "ab"), env=env, text=True, bufsize=1)
+
+    def request(self, method, params):
+        with self.lock:
+            self.next += 1
+            request_id = self.next
+            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}) + "\n")
+            self.proc.stdin.flush()
+            while True:
+                line = self.proc.stdout.readline()
+                if not line:
+                    return {"error": {"message": "the MCP server exited"}}
+                message = json.loads(line)
+                if message.get("id") == request_id:
+                    return message
+
+    def notify(self, method):
+        with self.lock:
+            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method}) + "\n")
+            self.proc.stdin.flush()
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(10)
+        except Exception:
+            self.proc.kill()
+
+
+def start_mcp(servers):
+    """Start the bridges among `servers`; the names of those that failed."""
+    for client in mcp_clients.values():
+        client.close()
+    mcp_clients.clear()
+    failed = []
+    if not MCP_COMMAND:
+        return failed
+    for server in servers:
+        if server.get("args") != ["mcp-bridge"]:
+            continue
+        name = server["name"]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        env.update({var["name"]: var["value"] for var in server.get("env", [])})
+        client = McpClient(name, MCP_COMMAND, server["args"], env)
+        init = client.request("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                             "clientInfo": {"name": "fake-agent", "version": "0.1.0"}})
+        entry = {"server": name, "envNames": sorted(var["name"] for var in server.get("env", []))}
+        if "result" in init:
+            client.notify("notifications/initialized")
+            listed = client.request("tools/list", {})
+            entry["ok"] = True
+            entry["tools"] = [tool["name"] for tool in listed.get("result", {}).get("tools", [])]
+            mcp_clients[name] = client
+        else:
+            entry["ok"] = False
+            entry["error"] = init.get("error")
+            client.close()
+            failed.append(name)
+        with lock, (calls.parent / "agent-mcp.jsonl").open("a") as out:
+            out.write(json.dumps(entry) + "\n")
+    return failed
+
+
+flaky_left = [1 if os.environ.get("FAKE_AGENT_MCP_STRICT") == "flaky" else 0]
+
+
+def hangs(servers):
+    """Never answer, given any MCP server, with FAKE_AGENT_MCP_HANG."""
+    if servers and os.environ.get("FAKE_AGENT_MCP_HANG"):
+        nap(600)
+        return True
+    return False
+
+
+def flaky(request, servers):
+    """Refuse once, for a reason that is not about the servers, naming them."""
+    if not flaky_left[0] or not servers:
+        return False
+    flaky_left[0] -= 1
+    names = ", ".join(server["name"] for server in servers)
+    emit({"jsonrpc": "2.0", "id": request["id"],
+          "error": {"code": -32603, "message": f"too many requests while loading {names}; try again"}})
+    return True
+
+
+def refuse_for_mcp(request, failed):
+    """Refuse to open a session one of whose MCP servers failed, if strict."""
+    if not failed or not MCP_STRICT:
+        return False
+    for client in mcp_clients.values():
+        client.close()
+    mcp_clients.clear()
+    said = "an MCP server failed to start" if MCP_STRICT == "quiet" else f"MCP server {failed[0]} failed to start"
+    emit({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32603, "message": said}})
+    return True
+
+
 def session_state(session):
     return runtime.setdefault(session, {"model": MODELS[0][0], "reasoning_effort": "auto", "mode": MODES[0][0]})
 
@@ -176,6 +305,29 @@ def legacy_modes(session):
 def log(entry):
     with lock, calls.open("a") as out:
         out.write(json.dumps(entry) + "\n")
+
+
+def others_alive():
+    """The pids of the other processes that logged here and still run."""
+    pids = set()
+    try:
+        for line in calls.read_text().splitlines():
+            try:
+                pids.add(json.loads(line).get("pid"))
+            except ValueError:
+                pass
+    except OSError:
+        return []
+    alive = []
+    for pid in sorted(pid for pid in pids - {None, os.getpid()}):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        alive.append(pid)
+    return alive
 
 
 def emit(value):
@@ -235,6 +387,30 @@ def run_turn(request):
     params = request["params"]
     session = params["sessionId"]
     text = params["prompt"][0]["text"]
+    if text.startswith("call mcp "):
+        _, _, server, tool = text.split()[:4]
+        client = mcp_clients.get(server)
+        if client is None:
+            said = f"no MCP server {server}"
+        else:
+            called = client.request("tools/call", {"name": tool, "arguments": {}})
+            if "result" in called:
+                said = " ".join(part.get("text", "") for part in called["result"].get("content", []))
+            else:
+                said = f"error {called.get('error', {}).get('code')}: {called.get('error', {}).get('message')}"
+        update(session, chunk("agent_message_chunk", f"mcp said: {said}"))
+        answer(request, {"stopReason": "end_turn"})
+        return
+    if text.startswith("read file "):
+        path = text[len("read file "):].strip()
+        read = ask("fs/read_text_file", {"sessionId": session, "path": path})
+        if "result" in read:
+            said = f"read: {read['result'].get('content', '')}"
+        else:
+            said = f"refused {read.get('error', {}).get('code')}"
+        update(session, chunk("agent_message_chunk", said))
+        answer(request, {"stopReason": "end_turn"})
+        return
     if "leave terminal running" in text:
         ask("terminal/create", {"sessionId": session, "command": "/bin/sh", "args": ["-c", "sleep 30"]})
         answer(request, {"stopReason": "end_turn"})
@@ -312,7 +488,10 @@ for raw in sys.stdin:
             pending[0].set()
         continue
     params = request.get("params", {})
-    log({"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK"), "pid": os.getpid()})
+    entry = {"method": method, "params": params, "mark": os.environ.get("FAKE_AGENT_MARK"), "pid": os.getpid()}
+    if method in ("session/new", "session/load"):
+        entry["othersAlive"] = others_alive()
+    log(entry)
     nap(slow.get(method, 0))
     if method == "session/cancel":
         done = waiting.pop(params.get("sessionId"), None)
@@ -324,6 +503,8 @@ for raw in sys.stdin:
             "promptCapabilities": {"image": True, "embeddedContext": True}},
             "agentInfo": {"name": "fake-agent", "title": os.environ.get("FAKE_AGENT_TITLE", "Fake agent"), "version": "0.1.0"}})
     elif method == "session/new":
+        if hangs(params.get("mcpServers", [])) or flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
+            continue
         session = "f00dfeed0123456789abcdef01234567"
         runtime.pop(session, None)
         body = {"sessionId": session, "configOptions": config_options(session)}
@@ -359,6 +540,8 @@ for raw in sys.stdin:
         runtime.pop(params["sessionId"], None)
         answer(request, {})
     elif method == "session/load":
+        if hangs(params.get("mcpServers", [])) or flaky(request, params.get("mcpServers", [])) or refuse_for_mcp(request, start_mcp(params.get("mcpServers", []))):
+            continue
         session = params["sessionId"]
         update(session, chunk("user_message_chunk", "an old question"))
         update(session, chunk("agent_message_chunk", "an old answer"))

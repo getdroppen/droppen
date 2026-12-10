@@ -39,8 +39,10 @@
 //!   it read; a row this binary cannot parse still contributes its header,
 //!   env and URL query values, and is refused (`409`) rather than overwritten.
 
+pub mod attach;
 pub mod bridge;
 pub mod check;
+pub mod lease;
 pub mod proxy;
 pub(crate) mod redact;
 pub mod routes;
@@ -69,12 +71,13 @@ pub use store::{
     McpServerStore, McpServerUpdate, McpTransport, StoreError,
 };
 pub use token::{
-    caller as proxy_caller, is_mcp_proxy_request, mint_token as mint_proxy_token,
+    caller as proxy_caller, is_mcp_proxy_request, is_renewal as is_mcp_proxy_renewal, mint_token as mint_proxy_token,
     mint_token_with_secret as mint_proxy_token_with_secret,
     mint_token_with_secret_at as mint_proxy_token_with_secret_at,
     verify_token_with_secret as verify_proxy_token_with_secret,
+    renewal_caller as proxy_renewal_caller, verify_renewal_with_secret_at as verify_proxy_renewal_with_secret_at,
     verify_token_with_secret_at as verify_proxy_token_with_secret_at, McpProxyCaller, TokenScope, DEFAULT_TOKEN_TTL,
-    MAX_TOKEN_TTL, MCP_PROXY_PATH,
+    MAX_TOKEN_TTL, MCP_PROXY_PATH, MCP_PROXY_TOKEN_PATH,
 };
 
 /// How many proxied requests one extra MCP server serves at once; the next
@@ -229,8 +232,8 @@ impl McpServers {
 
     /// Revoke every `rhm1` token of `(source, session_id)` issued until now,
     /// for good: the watermark is stored in `instance_db`, so a restart keeps
-    /// it. For a session that is archived or deleted; nothing calls it until
-    /// the ACP wiring attaches extra MCP servers to sessions. Watermarks older than
+    /// it. Called when a session is archived, over HTTP or the agents' MCP
+    /// (a session is never deleted outright). Watermarks older than
     /// [`MAX_TOKEN_TTL`] are dropped on the way, since every token they could
     /// refuse has expired.
     pub fn revoke_session(&self, source: Source, session_id: &str) {
@@ -242,7 +245,10 @@ impl McpServers {
                 db.kv_remove(scope::MCP_PROXY_REVOKED, &key);
             }
         }
-        db.kv_set(scope::MCP_PROXY_REVOKED, &key_of(source, session_id), &now.to_string());
+        // Taken again as it is written: a token issued while the old ones
+        // were pruned is at or before the mark, and refused with them.
+        let mark = u64::try_from(now_ms()).unwrap_or(now);
+        db.kv_set(scope::MCP_PROXY_REVOKED, &key_of(source, session_id), &mark.to_string());
     }
 
     /// Whether `caller`'s session was revoked after its token was issued.
@@ -418,6 +424,7 @@ mod tests {
             agent_id: "example-agent",
             server_id: "example-memory",
             generation: "gen-1",
+            nonce: "nonce-1",
         };
         let token = mint_proxy_token_with_secret_at(SECRET, "default", scope, iat_ms, std::time::Duration::from_secs(60))
             .expect("mint");

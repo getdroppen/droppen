@@ -3814,6 +3814,73 @@ async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive
     );
 }
 
+/// A caller that goes away once its archive has started leaves no proxy token
+/// of the session's extra MCP servers alive: the detached archive task revokes
+/// them when the archive goes through (the route does so whatever the source),
+/// and an archive refused as busy revokes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_agent_session_revokes_proxy_tokens_when_caller_disconnects_mid_archive() {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "boss", SessionScope::Owned, "/repo");
+    for (id, status, at) in [
+        ("peer-revoke", SessionStatus::Idle, "2026-10-10T01:00:00.000Z"),
+        ("peer-revoke-busy", SessionStatus::Running, "2026-10-10T01:01:00.000Z"),
+    ] {
+        add_session_full(dir.path(), &cfg, Source::Claude, id, SessionScope::Owned, "/repo", Some(id), status, at);
+    }
+    let revoked = |id: &str| {
+        droppen_instance::db::at(state.paths.instance_db())
+            .kv_get(
+                droppen_instance::db::scope::MCP_PROXY_REVOKED,
+                &droppen_sessions::attention::seen::key_of(Source::Claude, id),
+            )
+            .is_some()
+    };
+
+    for (id, busy) in [("peer-revoke", false), ("peer-revoke-busy", true)] {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        {
+            let mut guard = cfg.lock().unwrap();
+            let key = (Source::Claude, id.to_string());
+            guard.residents.insert(key.clone());
+            if busy {
+                guard.busy_sessions.insert(key.clone());
+            }
+            guard.archive_gates.insert(key, (entered_tx, release_rx));
+        }
+        let target = format!("claude/{id}");
+        let done_rx = register_archive_task_done_waiter(&state.paths.home, &target);
+        let handler = tokio::spawn({
+            let state = state.clone();
+            async move {
+                archive_agent_session(
+                    State(state),
+                    caller_of("boss"),
+                    ApiJson(ArchiveAgentSessionBody { target, reason: "caller goes away".to_string(), force: false }),
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
+            .await
+            .expect("timed out waiting for provider archive to start")
+            .expect("entered_tx dropped");
+        // The caller goes away, as axum drops a handler whose client did.
+        handler.abort();
+        let _ = handler.await;
+        assert!(!revoked(id), "{id}: nothing is revoked before the archive is done");
+        let _ = release_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+            .await
+            .expect("timed out waiting for the detached archive task to exit")
+            .expect("done_tx dropped");
+        let archived = cfg.lock().unwrap().archived.contains(&(Source::Claude, id.to_string()));
+        assert_eq!(archived, !busy, "{id}: archived");
+        assert_eq!(revoked(id), !busy, "{id}: revoked as and only as it is archived");
+    }
+}
+
 #[tokio::test]
 async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_cold_resume() {
     let (dir, state, cfg) = build_harness();
