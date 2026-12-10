@@ -182,6 +182,8 @@ droppen-drive = { path = "../droppen-drive", features = ["test-support"] }
 # recorded (`droppen_provider_acp::testing`), for the provider registry's and
 # the agents' routes' tests.
 droppen-provider-acp = { path = "../droppen-provider-acp", features = ["test-support"] }
+# Per-home binary override for Antigravity integration tests without mutating global PATH.
+droppen-provider-agy = { path = "../droppen-provider-agy", features = ["test-support"] }
 # The resident's test harness (`resident::test_harness`), for the test in
 # `api::feed_session` that runs a resident through a real session feed.
 droppen-provider-claude-code = { path = "../droppen-provider-claude-code", features = ["test-support"] }

@@ -10,6 +10,7 @@
 pub mod client;
 pub mod conn;
 pub mod launch;
+pub mod mcp;
 pub mod option_cache;
 pub mod options;
 pub mod permissions;

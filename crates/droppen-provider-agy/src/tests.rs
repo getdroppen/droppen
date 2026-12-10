@@ -128,6 +128,20 @@ if args and args[0] == "acp":
         elif method == "session/new":
             session_counter += 1
             sid = f"agy-sess-{{os.getpid()}}-{{session_counter}}"
+            mcp_names = [s.get("name", "") for s in msg.get("params", {{}}).get("mcpServers", [])]
+            log({{"cmd": "open", "method": "session/new", "sid": sid, "pid": os.getpid(), "mcpServers": mcp_names, "gemini_dir": gemini_dir}})
+            if os.path.exists(os.path.join(os.getcwd(), "fail_spawn")):
+                sys.stderr.write("simulated spawn open failure\n")
+                sys.stderr.flush()
+                sys.exit(4)
+            if os.path.exists(os.path.join(os.getcwd(), "slow_open")):
+                import time
+                time.sleep(0.4)
+            if "bad-mcp" in mcp_names:
+                err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "failed to start MCP server bad-mcp"}}}}
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
+                continue
             resp = {{
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -197,6 +211,18 @@ if args and args[0] == "acp":
                 sys.stdout.write(json.dumps(err) + "\n")
                 sys.stdout.flush()
             else:
+                if "HOLD_TURN" in prompt_text:
+                    import time
+                    deadline = time.monotonic() + 15.0
+                    while time.monotonic() < deadline and not os.path.exists(os.path.join(os.getcwd(), "release_turn")):
+                        time.sleep(0.02)
+                if "SPAWN_BRIDGE" in prompt_text and os.path.exists(os.path.join(os.getcwd(), "spawn_bridge")):
+                    import subprocess, time
+                    bridge = os.path.join(os.getcwd(), "spawn_bridge")
+                    with open(bridge, "r", encoding="utf-8") as bf:
+                        cmd_parts = json.loads(bf.read())
+                    subprocess.Popen(cmd_parts, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.05)
                 if "ASK_PERM" in prompt_text:
                     perm_req = {{
                         "jsonrpc": "2.0",
@@ -238,8 +264,47 @@ if args and args[0] == "acp":
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()
         elif method == "session/load":
-            resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{}}}}
-            sys.stdout.write(json.dumps(resp) + "\n")
+            params = msg.get("params", {{}})
+            sid = params.get("sessionId", "")
+            mcp_names = [s.get("name", "") for s in params.get("mcpServers", [])]
+            log({{"cmd": "open", "method": "session/load", "sid": sid, "pid": os.getpid(), "mcpServers": mcp_names, "gemini_dir": gemini_dir}})
+            if os.path.exists(os.path.join(os.getcwd(), "fail_spawn")):
+                sys.stderr.write("simulated load open failure\n")
+                sys.stderr.flush()
+                sys.exit(4)
+            if os.path.exists(os.path.join(os.getcwd(), "slow_open")):
+                import time
+                time.sleep(0.4)
+            if os.path.exists(os.path.join(os.getcwd(), "fail_load")):
+                err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "session not found on this account"}}}}
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
+                continue
+            if "bad-mcp" in mcp_names:
+                err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "failed to start MCP server bad-mcp"}}}}
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
+                continue
+            else:
+                resp = {{
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {{
+                        "modes": {{
+                            "currentModeId": "auto",
+                            "availableModes": [
+                                {{"id": "auto", "name": "Auto"}},
+                                {{"id": "plan", "name": "Plan"}}
+                            ]
+                        }}
+                    }}
+                }}
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+        elif method == "session/set_mode":
+            params = msg.get("params", {{}})
+            log({{"cmd": "set_mode", "sid": params.get("sessionId", ""), "mode": params.get("modeId", ""), "pid": os.getpid()}})
+            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}}) + "\n")
             sys.stdout.flush()
         elif method in ("session/close", "session/cancel"):
             if req_id is not None:
@@ -761,4 +826,847 @@ async fn agy_auth_login_guards_and_verify_updates_quota_and_clears_auth_limit() 
         accounts.limit_log().active_for(&agy_acct.id, now_ms).is_empty(),
         "Auth limit cleared after successful verify"
     );
+}
+
+struct MockLease {
+    expired: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl droppen_provider::McpLease for MockLease {
+    fn expired(&self) -> bool {
+        self.expired.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for MockLease {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+    }
+}
+
+struct MockMcpDecoration {
+    host_servers: std::sync::Mutex<Vec<droppen_provider::StdioMcpServer>>,
+    extra_servers: std::sync::Mutex<Vec<droppen_provider::StdioMcpServer>>,
+    leases: std::sync::Mutex<Vec<(Arc<AtomicBool>, Arc<AtomicBool>)>>,
+}
+
+impl MockMcpDecoration {
+    fn new(
+        host_servers: Vec<droppen_provider::StdioMcpServer>,
+        extra_servers: Vec<droppen_provider::StdioMcpServer>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host_servers: std::sync::Mutex::new(host_servers),
+            extra_servers: std::sync::Mutex::new(extra_servers),
+            leases: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn set_extra(&self, servers: Vec<droppen_provider::StdioMcpServer>) {
+        *self.extra_servers.lock().unwrap_or_else(|e| e.into_inner()) = servers;
+    }
+
+    fn lease_states(&self) -> Vec<(bool, bool)> {
+        self.leases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(exp, drop_flag)| (exp.load(Ordering::Acquire), drop_flag.load(Ordering::Acquire)))
+            .collect()
+    }
+
+    fn expire_latest_lease(&self) {
+        if let Some((exp, _)) = self.leases.lock().unwrap_or_else(|e| e.into_inner()).last() {
+            exp.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl droppen_provider::SpawnDecoration for MockMcpDecoration {
+    fn decorate<'a>(
+        &'a self,
+        _source: Source,
+        _id: &'a str,
+        _env: &'a mut droppen_base::process_env::Env,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn mcp_servers<'a>(
+        &'a self,
+        source: Source,
+        _id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+        assert_eq!(source, Source::Agy);
+        let list = self.host_servers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Box::pin(async move { list })
+    }
+
+    fn extra_mcp_servers<'a>(
+        &'a self,
+        source: Source,
+        _id: &'a str,
+        agent: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, droppen_provider::ExtraMcp> {
+        assert_eq!(source, Source::Agy);
+        assert_eq!(agent, "agy");
+        let servers = self.extra_servers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let lease: Option<Arc<dyn droppen_provider::McpLease>> = if servers.is_empty() {
+            None
+        } else {
+            let expired = Arc::new(AtomicBool::new(false));
+            let dropped = Arc::new(AtomicBool::new(false));
+            self.leases
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((expired.clone(), dropped.clone()));
+            Some(Arc::new(MockLease { expired, dropped }))
+        };
+        Box::pin(async move { droppen_provider::ExtraMcp { servers, lease } })
+    }
+
+    fn extra_mcp_specs<'a>(
+        &'a self,
+        agent: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+        assert_eq!(agent, "agy");
+        let servers = self.extra_servers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Box::pin(async move { servers })
+    }
+}
+
+fn setup_agy_with_decoration(
+    home: &Path,
+    decoration: Arc<dyn droppen_provider::SpawnDecoration>,
+) -> (Arc<Paths>, Arc<AccountsStore>, Arc<ProviderRegistry>) {
+    let paths = Arc::new(Paths::new(home.to_path_buf()));
+    let dirs = InstanceDirs::new(&paths.data_dir(), "agy-mcp-test").expect("valid instance");
+    dirs.create().expect("dirs");
+    let logins = Logins {
+        agy: Arc::new(AgyLogin),
+        ..Logins::stand_ins()
+    };
+    let accounts = Arc::new(AccountsStore::new(paths.clone(), logins.clone()));
+    let quota = Arc::new(QuotaCache::new(paths.clone(), logins));
+    let injections = InjectionRegistry::new(paths.clone(), &dirs, accounts.clone(), quota, decoration);
+    let providers = ProviderRegistry::new(injections, |reg, inj| {
+        reg.register(Arc::new(Agy::new(inj.clone())));
+    });
+    (paths, accounts, providers)
+}
+
+fn read_open_events(log: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["cmd"] == "open")
+        .collect()
+}
+
+async fn wait_turn_done(providers: &ProviderRegistry, session_id: &str, min_prompts: usize, log: &Path) {
+    for _ in 0..300 {
+        let prompts = std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["cmd"] == "prompt")
+            .count();
+        if prompts >= min_prompts {
+            if let Some(inj) = providers.injection_for(Source::Agy, session_id) {
+                if inj.state != InjectionRunState::Running {
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for {min_prompts} turn(s) to finish");
+}
+
+#[tokio::test]
+async fn agy_injects_mcp_on_start_rotation_and_cold_recovery_fallback() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    let host_mcp = droppen_provider::StdioMcpServer {
+        name: "droppen-agents".into(),
+        command: PathBuf::from("/usr/bin/env"),
+        args: vec!["true".into()],
+        env: Vec::new(),
+    };
+    let extra_mcp = droppen_provider::StdioMcpServer {
+        name: "memory-a".into(),
+        command: PathBuf::from("/usr/bin/env"),
+        args: vec!["true".into()],
+        env: Vec::new(),
+    };
+    let refused_mcp = droppen_provider::StdioMcpServer {
+        name: "bad-mcp".into(),
+        command: PathBuf::from("/usr/bin/env"),
+        args: vec!["true".into()],
+        env: Vec::new(),
+    };
+    let decoration = MockMcpDecoration::new(vec![host_mcp], vec![extra_mcp, refused_mcp]);
+    let (paths, accounts, providers) = setup_agy_with_decoration(home.path(), decoration.clone());
+    let acct_a = accounts
+        .create("Account A", AccountProvider::Agy, Credential::NativeLogin)
+        .await
+        .expect("acct A");
+    let acct_b = accounts
+        .create("Account B", AccountProvider::Agy, Credential::NativeLogin)
+        .await
+        .expect("acct B");
+
+    let agy_bin = install_fake_agy(&bin, &log, Some(&acct_a.id));
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy provider");
+    let opts = SendOptions {
+        account: AccountChoice::Account(acct_a.id.clone()),
+        ..SendOptions::default()
+    };
+    let work_str = work.to_string_lossy().into_owned();
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "first turn",
+                options: &opts,
+            },
+        )
+        .await
+        .expect("start");
+    wait_turn_done(&providers, &session_id, 2, &log).await;
+
+    // Both initial start (A) and rotation respawn (B) attempted host + extra MCP
+    // and fell back cleanly after the agent refused `bad-mcp`.
+    let opens = read_open_events(&log);
+    let accepted: Vec<&serde_json::Value> = opens
+        .iter()
+        .filter(|o| o["mcpServers"] == serde_json::json!(["droppen-agents", "memory-a"]))
+        .collect();
+    assert_eq!(accepted.len(), 2, "start + rotation respawn after dropping bad-mcp: {opens:?}");
+    // Lease #0 was dropped on rotation respawn; lease #1 is still held.
+    let leases = decoration.lease_states();
+    assert_eq!(leases.len(), 2);
+    assert!(leases[0].1, "first lease dropped on respawn");
+    assert!(!leases[1].1, "second lease still active");
+
+    // AgentRefused notice for `bad-mcp` was written once (not duplicated on respawn).
+    let transcript_path = agy_store(&paths).locate_flat(&session_id).await.expect("transcript");
+    let raw = std::fs::read_to_string(&transcript_path).expect("read transcript");
+    let notice_count = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["type"] == "mcp_notice")
+        .count();
+    assert_eq!(notice_count, 1, "deduplicated notice across respawn: {raw}");
+    assert!(agy.agy_runs().has_mcp_notices(&session_id));
+
+    // Shut down live driver, then fail `session/load` on cold recovery: must
+    // restart a fresh process and call `session/new` with a fresh lease.
+    agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+    assert!(decoration.lease_states()[1].1, "second lease dropped on shutdown");
+
+    std::fs::write(work.join("fail_load"), "1").expect("fail_load");
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "cold fallback",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("cold fallback send");
+    wait_turn_done(&providers, &session_id, 3, &log).await;
+
+    let opens = read_open_events(&log);
+    let failed_load = opens
+        .iter()
+        .find(|o| o["method"] == "session/load")
+        .expect("attempted session/load before fallback");
+    let fresh_open = opens.last().expect("fresh session/new after fallback");
+    assert_eq!(fresh_open["method"], "session/new");
+    assert_ne!(failed_load["pid"], fresh_open["pid"], "cold fallback must restart a fresh process");
+    assert_eq!(fresh_open["mcpServers"], serde_json::json!(["droppen-agents", "memory-a"]));
+    let leases = decoration.lease_states();
+    assert_eq!(leases.len(), 4);
+    assert!(leases[2].1, "failed load lease dropped");
+    assert!(!leases[3].1, "fresh fallback lease active");
+
+    // Archive clears `mcp_noticed` and drops the live lease.
+    agy.run().archive(providers.gate(), &session_id).await.expect("archive");
+    assert!(!agy.agy_runs().has_mcp_notices(&session_id), "archive clears mcp_noticed");
+    assert!(decoration.lease_states()[3].1, "archive drops live lease");
+    let _ = acct_b;
+}
+
+#[tokio::test]
+async fn agy_renew_extra_mcp_filters_agents_and_expired_lease_respawns() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    let extra_a = droppen_provider::StdioMcpServer {
+        name: "memory-a".into(),
+        command: PathBuf::from("/usr/bin/env"),
+        args: vec!["true".into()],
+        env: Vec::new(),
+    };
+    let extra_b = droppen_provider::StdioMcpServer {
+        name: "memory-b".into(),
+        command: PathBuf::from("/usr/bin/env"),
+        args: vec!["true".into()],
+        env: Vec::new(),
+    };
+    let decoration = MockMcpDecoration::new(Vec::new(), vec![extra_a]);
+    let (_paths, _accounts, providers) = setup_agy_with_decoration(home.path(), decoration.clone());
+    let agy_bin = install_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy provider");
+    let work_str = work.to_string_lossy().into_owned();
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "hello",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("start");
+    wait_turn_done(&providers, &session_id, 1, &log).await;
+
+    // Unrelated agent filter leaves the live AGY session untouched.
+    providers.renew_extra_mcp(&["opencode".to_string()]).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(agy.run().resident(&session_id).is_some(), "unrelated agent filter must not retire agy");
+
+    // Matching "agy" filter retires the idle session immediately.
+    decoration.set_extra(vec![extra_b]);
+    providers.renew_extra_mcp(&["agy".to_string()]).await;
+    for _ in 0..100 {
+        if agy.run().resident(&session_id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(agy.run().resident(&session_id).is_none(), "idle agy session retired on renew_extra_mcp");
+    assert!(decoration.lease_states()[0].1, "first lease dropped on idle refresh retirement");
+
+    // Next send cold-reopens with the updated server list via session/load.
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "second turn",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("send after retire");
+    wait_turn_done(&providers, &session_id, 2, &log).await;
+    let opens = read_open_events(&log);
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[1]["method"], "session/load");
+    assert_eq!(opens[1]["mcpServers"], serde_json::json!(["memory-b"]));
+
+    // Expiring the lease causes the next turn to respawn before prompting.
+    decoration.expire_latest_lease();
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "after lease expiry",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("send after lease expiry");
+    wait_turn_done(&providers, &session_id, 3, &log).await;
+    let opens = read_open_events(&log);
+    assert_eq!(opens.len(), 3, "expired lease triggered respawn: {opens:?}");
+    assert_eq!(opens[2]["method"], "session/load");
+
+    agy.run().archive(providers.gate(), &session_id).await.expect("archive");
+}
+
+#[tokio::test]
+async fn agy_idle_retire_exempts_extra_mcp_bridge_child() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    // A Python child process whose command and args carry no "mcp" substring so
+    // it is ONLY exempted if `driver/idle.rs` passes `extra_mcp_specs("agy")`.
+    let bridge_script = bin.join("custom-bridge-helper");
+    std::fs::write(&bridge_script, "#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n").expect("write bridge");
+    std::fs::set_permissions(&bridge_script, std::fs::Permissions::from_mode(0o755)).expect("chmod bridge");
+    let bridge_spec = droppen_provider::StdioMcpServer {
+        name: "memory".into(),
+        command: bridge_script.clone(),
+        args: vec!["serve-proxy".into()],
+        env: Vec::new(),
+    };
+    std::fs::write(
+        work.join("spawn_bridge"),
+        serde_json::to_string(&vec![bridge_script.to_string_lossy().to_string(), "serve-proxy".to_string()]).expect("json"),
+    )
+    .expect("write spawn_bridge");
+
+    let decoration = MockMcpDecoration::new(Vec::new(), vec![bridge_spec]);
+    let (_paths, _accounts, providers) = setup_agy_with_decoration(home.path(), decoration);
+    let agy_bin = install_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy provider");
+    agy.agy_runs().set_idle_override(Some(Some(Duration::from_millis(150))));
+
+    let work_str = work.to_string_lossy().into_owned();
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "SPAWN_BRIDGE then idle",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("start");
+    wait_turn_done(&providers, &session_id, 1, &log).await;
+
+    // Despite the running bridge child spawned during the turn, idle
+    // retirement must exempt it via `extra_mcp_specs("agy")` and retire promptly.
+    for _ in 0..40 {
+        if agy.run().resident(&session_id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        agy.run().resident(&session_id).is_none(),
+        "idle retirement must exempt extra MCP bridge descendants"
+    );
+}
+
+#[tokio::test]
+async fn agy_archive_and_respawn_do_not_deadlock_and_failed_respawn_exits_driver() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    let decoration = MockMcpDecoration::new(Vec::new(), Vec::new());
+    let (_paths, _accounts, providers) = setup_agy_with_decoration(home.path(), decoration);
+    let agy_bin = install_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy provider");
+    let work_str = work.to_string_lossy().into_owned();
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "initial turn",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("start");
+    wait_turn_done(&providers, &session_id, 1, &log).await;
+
+    // Trigger a slow Turbo respawn concurrently with `archive`: must complete
+    // promptly without SpawnGate AB-BA deadlock.
+    std::fs::write(work.join("slow_open"), "1").expect("slow_open");
+    agy.run().permission_picked(&session_id, droppen_provider::models::TURBO_PERMISSION);
+    let archive_result = tokio::time::timeout(
+        Duration::from_secs(10),
+        agy.run().archive(providers.gate(), &session_id),
+    )
+    .await
+    .expect("archive must never deadlock against respawn");
+
+    // If archive ran after respawn or refused while busy, ensure session is
+    // still healthy; if archive succeeded, unarchive before the zombie test.
+    if archive_result.is_ok() {
+        agy.run().unarchive(providers.gate(), &session_id).await.expect("unarchive");
+        agy.run()
+            .send(
+                providers.gate(),
+                SendTo {
+                    id: &session_id,
+                    text: "revive",
+                    cwd: None,
+                    options: &SendOptions::default(),
+                },
+            )
+            .await
+            .expect("revive");
+        wait_turn_done(&providers, &session_id, 2, &log).await;
+    } else {
+        // Wait for the slow respawn to finish settling.
+        for _ in 0..100 {
+            if agy
+                .run()
+                .resident(&session_id)
+                .is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+    let _ = std::fs::remove_file(work.join("slow_open"));
+
+    // Now force the next respawn (Turbo toggle via PermissionPicked) to fail:
+    // the driver must exit cleanly instead of remaining a zombie.
+    std::fs::write(work.join("fail_spawn"), "1").expect("fail_spawn");
+    let currently_turbo = agy
+        .run()
+        .resident(&session_id)
+        .and_then(|s| s.turbo.map(|t| t.on))
+        .unwrap_or(false);
+    let next_perm = if currently_turbo { "auto" } else { droppen_provider::models::TURBO_PERMISSION };
+    agy.run().permission_picked(&session_id, next_perm);
+
+    for _ in 0..150 {
+        if agy.run().resident(&session_id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        agy.run().resident(&session_id).is_none(),
+        "failed respawn after killing old process must exit driver cleanly (no zombie)"
+    );
+}
+
+#[tokio::test]
+async fn agy_failed_respawn_with_queued_messages_reports_all_and_exits_driver() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    let decoration = MockMcpDecoration::new(Vec::new(), Vec::new());
+    let (paths, _accounts, providers) = setup_agy_with_decoration(home.path(), decoration);
+    let agy_bin = install_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy provider");
+    let work_str = work.to_string_lossy().into_owned();
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "HOLD_TURN initial",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("start");
+
+    // Wait for the initial held turn to be actively running.
+    for _ in 0..200 {
+        if agy
+            .run()
+            .resident(&session_id)
+            .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Queue two follow-up messages behind the held turn.
+    let s1 = agy
+        .run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "queued one",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("queue 1");
+    let s2 = agy
+        .run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "queued two",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("queue 2");
+    assert!(s1.queued && s1.position == Some(1), "s1={s1:?}");
+    assert!(s2.queued && s2.position == Some(2), "s2={s2:?}");
+
+    // Force the respawn between turn 1 and `queued one` to fail after kill.
+    std::fs::write(work.join("fail_spawn"), "1").expect("fail_spawn");
+    providers.renew_extra_mcp(&["agy".to_string()]).await;
+    std::fs::write(work.join("release_turn"), "1").expect("release_turn");
+
+    // Driver MUST exit cleanly (not linger as a zombie because `queued two`
+    // remained in `state.queue`).
+    for _ in 0..200 {
+        if agy.run().resident(&session_id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        agy.run().resident(&session_id).is_none(),
+        "driver must exit cleanly after post-kill respawn failure even with remaining queued messages"
+    );
+
+    // Transcript MUST contain both the respawn error for `queued one` and a
+    // visible error reporting that `queued two` was not sent.
+    let transcript_path = agy_store(&paths).locate_flat(&session_id).await.expect("transcript");
+    let raw = std::fs::read_to_string(&transcript_path).expect("read transcript");
+    let errors: Vec<String> = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["type"] == "error")
+        .filter_map(|v| v["message"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        errors.len() >= 2,
+        "expected errors for both failed respawn and remaining queued message: {errors:#?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("1 queued message(s) were not sent")),
+        "missing queued-message drop notice: {errors:#?}"
+    );
+
+    // Once the binary recovers, a fresh send cold-starts cleanly.
+    std::fs::remove_file(work.join("fail_spawn")).expect("rm fail_spawn");
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "after recovery",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("send after recovery");
+    wait_turn_done(&providers, &session_id, 2, &log).await;
+    agy.run().archive(providers.gate(), &session_id).await.expect("archive");
+}
+
+#[tokio::test]
+async fn agy_failed_resolve_during_respawn_preserves_mcp_refresh() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    let extra_a = droppen_provider::StdioMcpServer {
+        name: "memory-a".into(),
+        command: PathBuf::from("/usr/bin/env"),
+        args: vec!["true".into()],
+        env: Vec::new(),
+    };
+    let decoration = MockMcpDecoration::new(Vec::new(), vec![extra_a]);
+    let (paths, accounts, providers) = setup_agy_with_decoration(home.path(), decoration);
+    let acct = accounts
+        .create("Ephemeral AGY", AccountProvider::Agy, Credential::NativeLogin)
+        .await
+        .expect("create account");
+
+    let agy_bin = install_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy provider");
+    let work_str = work.to_string_lossy().into_owned();
+    let opts = SendOptions {
+        account: AccountChoice::Account(acct.id.clone()),
+        ..SendOptions::default()
+    };
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "HOLD_TURN on account",
+                options: &opts,
+            },
+        )
+        .await
+        .expect("start");
+
+    for _ in 0..200 {
+        if agy
+            .run()
+            .resident(&session_id)
+            .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Delete the bound account so `AgyLaunchSpec::resolve` inside `respawn`
+    // fails, while `mcp_refresh` is armed and a follow-up message is queued.
+    accounts.delete(&acct.id).await.expect("delete account");
+    providers.renew_extra_mcp(&["agy".to_string()]).await;
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "fails resolve",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("queue follow-up");
+    std::fs::write(work.join("release_turn"), "1").expect("release_turn");
+
+    // Because `mcp_refresh` is NOT cleared before `resolve` fails, once the
+    // queued turn fails and the driver returns idle, `try_renew_mcp` must
+    // immediately retire the stale process instead of staying alive with a
+    // dropped refresh flag.
+    for _ in 0..200 {
+        if agy.run().resident(&session_id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        agy.run().resident(&session_id).is_none(),
+        "pending mcp_refresh must survive a failed AgyLaunchSpec::resolve and retire the idle process"
+    );
+    let transcript_path = agy_store(&paths).locate_flat(&session_id).await.expect("transcript");
+    let raw = std::fs::read_to_string(&transcript_path).expect("read transcript");
+    assert!(raw.contains("\"type\":\"error\""), "resolve failure recorded in transcript: {raw}");
+}
+
+#[tokio::test]
+async fn agy_non_turbo_permission_mode_restores_across_mcp_respawn() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    let decoration = MockMcpDecoration::new(Vec::new(), Vec::new());
+    let (_paths, _accounts, providers) = setup_agy_with_decoration(home.path(), decoration);
+    let agy_bin = install_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy provider");
+    let work_str = work.to_string_lossy().into_owned();
+    let plan_opts = SendOptions {
+        permission: Some("plan".to_string()),
+        ..SendOptions::default()
+    };
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "HOLD_TURN in plan mode",
+                options: &plan_opts,
+            },
+        )
+        .await
+        .expect("start");
+
+    for _ in 0..200 {
+        if agy
+            .run()
+            .resident(&session_id)
+            .is_some_and(|s| s.phase == droppen_provider::Phase::Working)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Trigger MCP refresh mid-turn and queue a follow-up with NO explicit
+    // permission: respawn reloads with default mode "auto", so `respawn` must
+    // restore the prior non-Turbo mode "plan".
+    providers.renew_extra_mcp(&["agy".to_string()]).await;
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "after mcp respawn",
+                cwd: None,
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("queue follow-up");
+    std::fs::write(work.join("release_turn"), "1").expect("release_turn");
+    wait_turn_done(&providers, &session_id, 2, &log).await;
+
+    let set_modes: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["cmd"] == "set_mode")
+        .collect();
+    assert_eq!(set_modes.len(), 2, "initial turn + restored after MCP respawn: {set_modes:?}");
+    assert_eq!(set_modes[0]["mode"], "plan");
+    assert_eq!(set_modes[1]["mode"], "plan");
+    assert_ne!(set_modes[0]["pid"], set_modes[1]["pid"]);
+    assert_eq!(
+        agy.run()
+            .resident(&session_id)
+            .and_then(|s| s.turbo.and_then(|t| t.mode.0)),
+        Some("plan".to_string())
+    );
+    agy.run().archive(providers.gate(), &session_id).await.expect("archive");
 }

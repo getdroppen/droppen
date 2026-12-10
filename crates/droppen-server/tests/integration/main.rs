@@ -14,6 +14,7 @@ mod accounts;
 mod acp;
 mod acp_mcp;
 mod agents_status;
+mod agy_mcp;
 mod apps;
 mod attention;
 mod auth;
