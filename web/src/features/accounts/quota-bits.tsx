@@ -119,14 +119,14 @@ function quotaWindowLabel(
   return t("{{label}}: {{pct}}% left", { label: w.label, pct: rounded });
 }
 
-/** Accessible name combining the quota trigger heading with each active window's remaining %. */
+/** Accessible name combining the quota trigger heading with each active window's remaining % (or empty state). */
 export function quotaGaugesAriaLabel(
   windows: readonly QuotaWindow[] | null | undefined,
   t: QuotaTranslate,
 ): string {
   const heading = t("subscription quota");
   const live = activeWindows(windows);
-  if (live.length === 0) return heading;
+  if (live.length === 0) return `${heading}: ${t("no current data")}`;
   return `${heading}: ${live.map((w) => quotaWindowLabel(w, t)).join(", ")}`;
 }
 

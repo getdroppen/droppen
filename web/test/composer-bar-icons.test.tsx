@@ -233,33 +233,47 @@ test("ComposerQuota sets aria-label and renders inline window icons for Claude, 
   const now = new Date().toISOString();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   client.setQueryData(mq(LOCAL, "quota"), {
-    claude: {
-      plan: "Max 20x",
-      updatedAt: now,
-      source: "session",
-      windows: [
-        win({ label: "5h", windowMinutes: 300, usedPercent: 43, remainingPercent: 57, resetsAt: future }),
-        win({ label: "weekly", windowMinutes: 10080, usedPercent: 0, remainingPercent: 100, resetsAt: future }),
-      ],
-    },
-    codex: {
-      plan: "Pro",
-      updatedAt: now,
-      source: "app_server",
-      blocked: false,
-      windows: [
-        win({ label: "5h", windowMinutes: 300, usedPercent: 20, remainingPercent: 80, resetsAt: future }),
-        win({ label: "daily", windowMinutes: 1440, usedPercent: 10, remainingPercent: 90, resetsAt: future }),
-      ],
-    },
-    agy: {
-      updatedAt: now,
-      windows: [
-        win({ label: "5h (Gemini)", windowMinutes: 300, usedPercent: 30, remainingPercent: 70, resetsAt: future }),
-        win({ label: "weekly (Gemini)", windowMinutes: 10080, usedPercent: 10, remainingPercent: 90, resetsAt: future }),
-      ],
-    },
-    accounts: [],
+    accounts: [
+      {
+        id: "local-claude",
+        label: "Local Claude",
+        provider: "claude",
+        kind: "local",
+        usageEnabled: true,
+        updatedAt: now,
+        source: "session",
+        windows: [
+          win({ label: "5h", windowMinutes: 300, usedPercent: 43, remainingPercent: 57, resetsAt: future }),
+          win({ label: "weekly", windowMinutes: 10080, usedPercent: 0, remainingPercent: 100, resetsAt: future }),
+        ],
+      },
+      {
+        id: "local-codex",
+        label: "Local Codex",
+        provider: "codex",
+        kind: "local",
+        usageEnabled: true,
+        blocked: false,
+        updatedAt: now,
+        source: "app_server",
+        windows: [
+          win({ label: "5h", windowMinutes: 300, usedPercent: 20, remainingPercent: 80, resetsAt: future }),
+          win({ label: "daily", windowMinutes: 1440, usedPercent: 10, remainingPercent: 90, resetsAt: future }),
+        ],
+      },
+      {
+        id: "local-agy",
+        label: "Local AGY",
+        provider: "agy",
+        kind: "local",
+        usageEnabled: true,
+        updatedAt: now,
+        windows: [
+          win({ label: "5h (Gemini)", windowMinutes: 300, usedPercent: 30, remainingPercent: 70, resetsAt: future }),
+          win({ label: "weekly (Gemini)", windowMinutes: 10080, usedPercent: 10, remainingPercent: 90, resetsAt: future }),
+        ],
+      },
+    ],
   });
 
   await i18n.changeLanguage("en");
@@ -280,20 +294,19 @@ test("ComposerQuota sets aria-label and renders inline window icons for Claude, 
   assert.ok(agyBtn.inner.includes(SVG_CLOCK));
   assert.ok(agyBtn.inner.includes(SVG_CALENDAR_DOTS));
 
-  // Fallback with an account but no active windows falls back to the bare trigger label.
+  // Fallback with an account but no active windows preserves "no current data" in the accessible name.
   const emptyClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   emptyClient.setQueryData(mq(LOCAL, "quota"), {
-    claude: null,
-    codex: null,
-    agy: null,
-    accounts: [{ id: "acc-1", label: "Work", kind: "oauth_token", usageEnabled: true, updatedAt: null, windows: [] }],
+    accounts: [{ id: "acc-1", label: "Work", provider: "claude", kind: "oauth_token", usageEnabled: true, updatedAt: null, windows: [] }],
   });
   const emptyHtml = draw(<ComposerQuota source="claude" accountId="acc-1" />, emptyClient);
-  buttonByAriaLabel(emptyHtml, "subscription quota");
+  buttonByAriaLabel(emptyHtml, "subscription quota: no current data");
 
   await i18n.changeLanguage("zh-CN");
   const zhHtml = draw(<ComposerQuota source="claude" />, client);
   buttonByAriaLabel(zhHtml, "订阅额度: 5h：剩余 57%, weekly：剩余 100%");
+  const zhEmptyHtml = draw(<ComposerQuota source="claude" accountId="acc-1" />, emptyClient);
+  buttonByAriaLabel(zhEmptyHtml, "订阅额度: 暂无当前数据");
   await i18n.changeLanguage("en");
 });
 
