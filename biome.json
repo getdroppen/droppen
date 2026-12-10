@@ -15,7 +15,8 @@
       "!web/src/api/schema.d.ts",
       "!web/src/api/hub-schema.d.ts",
       "!web/dist",
-      "!web/dist-preview"
+      "!web/dist-preview",
+      "!web/dist-preview-www"
     ]
   },
   "css": {

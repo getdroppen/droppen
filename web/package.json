@@ -7,8 +7,10 @@
   "scripts": {
     "dev": "vite",
     "dev:preview": "vite --config preview/vite.preview.config.ts",
+    "dev:preview:www": "vite --config preview/vite.preview-www.config.ts",
     "build": "vite build",
     "build:preview": "vite build --config preview/vite.preview.config.ts",
+    "build:preview:www": "vite build --config preview/vite.preview-www.config.ts",
     "gen:api": "openapi-typescript ../openapi/openapi.json -o src/api/schema.d.ts",
     "gen:pwa": "node scripts/gen-pwa-assets.mjs",
     "test": "tsx --test test/*.test.ts test/*.test.tsx",
