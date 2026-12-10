@@ -310,7 +310,12 @@ pub fn sign_rotate_ack(new_key: &SigningKey, account: &str, host: &str, proof_bo
 
 /// Whether `signature` is `new_sign`'s [`rotate_ack_body`] signature.
 pub fn verify_rotate_ack(new_sign: &[u8; 32], account: &str, host: &str, proof_body: &[u8], login_nonce: &[u8; 32], signature: &[u8; 64]) -> bool {
-    sig::verify(new_sign, sig::ROTATE_ACK, &rotate_ack_body(account, host, proof_body, login_nonce), signature)
+    sig::verify(
+        new_sign,
+        sig::ROTATE_ACK,
+        &rotate_ack_body(account, host, proof_body, login_nonce),
+        signature,
+    )
 }
 
 /// What a host's retired sign key signs to dispute the renewal that retired

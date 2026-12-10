@@ -5,13 +5,13 @@ use std::collections::BTreeSet;
 
 use crate::sig;
 
-#[cfg(doc)]
-use super::{rules, CONTROL_FRESHNESS_MS, MANAGE_FRESHNESS_MS};
 use super::{
     machine_key_commit, rotate_dispute_body, user_key_commit, Accept, Action, Attestation, ChainError, ChainState, Checkpoint, DeviceKeys,
     DeviceRecord, DeviceStatus, Draft, Entry, Freshness, OpenPause, PauseRecord, RetiredKeys, Signer, SlotRecord, ATTESTATION_SKEW_MS, VERSION,
     VERSION_3,
 };
+#[cfg(doc)]
+use super::{rules, CONTROL_FRESHNESS_MS, MANAGE_FRESHNESS_MS};
 
 impl ChainState {
     /// The entries after seq `seq` (all of them for `None`): what a verifier
@@ -275,9 +275,9 @@ impl ChainState {
     /// Whether any device the chain ever named — in whatever state — holds
     /// or held `key`, as its sign or its DH key.
     pub fn ever_named(&self, key: &[u8; 32]) -> bool {
-        self.devices.values().any(|d| {
-            d.info.sign_key == *key || d.info.dh_key == *key || d.retired.iter().any(|r| r.sign_key == *key || r.dh_key == *key)
-        })
+        self.devices
+            .values()
+            .any(|d| d.info.sign_key == *key || d.info.dh_key == *key || d.retired.iter().any(|r| r.sign_key == *key || r.dh_key == *key))
     }
 
     /// A current host: an active device that runs AI (v2: a current machine).

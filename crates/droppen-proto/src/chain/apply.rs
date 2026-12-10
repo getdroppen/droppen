@@ -792,7 +792,9 @@ impl ChainState {
                         for (host, ids) in removals {
                             if ids.is_empty()
                                 || !ascending(ids)
-                                || ids.iter().any(|id| id == host || !self.devices.contains_key(id) || self.admin(id).is_some())
+                                || ids
+                                    .iter()
+                                    .any(|id| id == host || !self.devices.contains_key(id) || self.admin(id).is_some())
                             {
                                 return Err(not_allowed(seq, rules::PAUSE_IDS));
                             }
