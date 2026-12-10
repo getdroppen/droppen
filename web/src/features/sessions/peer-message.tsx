@@ -37,6 +37,81 @@ import { mq } from "@/lib/machines/query";
 type SessionSummary = components["schemas"]["SessionSummary"];
 type SessionPeek = components["schemas"]["SessionPeek"];
 
+/** Sentinel title emitted by the Claude, Codex, and ACP backends when a session has no title yet. */
+const UNTITLED_TITLE = "(untitled)";
+const RESERVED_SENDER_FOLDED = "droppen";
+const COMBINING_MARK = /[\u0300-\u036F\u1AB0-\u1AFF\u1DC0-\u1DFF\u20D0-\u20FF\uFE20-\uFE2F]/g;
+
+/**
+ * Lookalike letters folded to ASCII by the backend's `fold_char`
+ * (`crates/droppen-drive/src/agents/bus.rs`) for `is_reserved_name`.
+ */
+const LOOKALIKE_GROUPS: readonly [string, string][] = [
+  ["a", "\u0430\u0410\u03B1\u0391\u1D00"],
+  ["b", "\u0412\u0392\u044C\u0299"],
+  ["c", "\u0441\u0421\u03F2\u03F9\u1D04"],
+  ["d", "\u0501\u1D05"],
+  ["e", "\u0435\u0415\u03B5\u0395\u1D07"],
+  ["g", "\u0261\u0262"],
+  ["h", "\u041D\u0397\u04BB\u029C"],
+  ["i", "\u0456\u0406\u03B9\u0399\u04CF\u0131\u0269\u026A"],
+  ["j", "\u0458\u0408\u03F3\u1D0A"],
+  ["k", "\u043A\u041A\u03BA\u039A\u1D0B"],
+  ["l", "\u029F"],
+  ["m", "\u041C\u039C\u1D0D"],
+  ["n", "\u039D\u0578\u0274"],
+  ["o", "\u043E\u041E\u03BF\u039F\u03C3\u0585\u1D0F"],
+  ["p", "\u0440\u0420\u03C1\u03A1\u1D18"],
+  ["r", "\u0280"],
+  ["s", "\u0455\u0405\uA731"],
+  ["t", "\u0442\u0422\u03C4\u03A4\u1D1B"],
+  ["u", "\u03C5\u1D1C"],
+  ["v", "\u03BD\u1D20"],
+  ["w", "\u1D21"],
+  ["x", "\u0445\u0425\u03C7\u03A7"],
+  ["y", "\u0443\u0423\u03B3\u028F"],
+  ["z", "\u0396\u1D22"],
+];
+
+const LOOKALIKE_TO_ASCII = new Map<string, string>(
+  LOOKALIKE_GROUPS.flatMap(([ascii, chars]) => [...chars].map((ch) => [ch, ascii] as const)),
+);
+
+/**
+ * Whether `name` folds to the reserved `"droppen"` sender name (mirroring
+ * `is_reserved_name` + `read_text_as` in `droppen-drive`).
+ */
+function isReservedSenderName(name: string): boolean {
+  const normalized = name.normalize("NFKD").replace(COMBINING_MARK, "");
+  let folded = "";
+  for (const ch of normalized) {
+    const cp = ch.codePointAt(0)!;
+    const mapped =
+      LOOKALIKE_TO_ASCII.get(ch) ??
+      (cp >= 0xff01 && cp <= 0xff5e ? String.fromCodePoint(cp - 0xfee0) : ch);
+    const lower = mapped >= "A" && mapped <= "Z" ? mapped.toLowerCase() : mapped;
+    if ((lower >= "a" && lower <= "z") || (lower >= "0" && lower <= "9")) {
+      folded += lower;
+    }
+  }
+  return folded === RESERVED_SENDER_FOLDED;
+}
+
+function nonEmpty(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * A session title worth showing in place of an envelope name, or `null` when
+ * blank, the untitled sentinel, or a spoofing form of Droppen's reserved name.
+ */
+export function usableTitle(title: string | null | undefined): string | null {
+  const trimmed = nonEmpty(title);
+  if (!trimmed || trimmed === UNTITLED_TITLE || isReservedSenderName(trimmed)) return null;
+  return trimmed;
+}
+
 /** The link look of a session's name: ink, underlined on hover, focus or while its card is open. */
 const NAME_CLASS =
   "min-w-0 break-words text-fg decoration-1 underline-offset-2 hover:underline focus-visible:underline data-[popup-open]:underline";
@@ -84,7 +159,7 @@ export function SessionName({
 }: {
   /** The session the name stands for, as the envelope's ref says; `null` when none does. */
   target: SessionTarget | null;
-  /** The name as the message gave it. */
+  /** The session's display label: its current list title when usable, else the envelope's name or ref. */
   label: string;
   /** The ref as the envelope wrote it, for a card about a session the list does not have. */
   envelopeRef: string | null;
@@ -244,9 +319,9 @@ function SessionCard({
   );
 }
 
-/** A lineage ref as the card names it: its session's title, else the ref itself. */
+/** A lineage ref as the card names it: its session's title when usable, else the ref itself. */
 function lineageName(lineage: { ref: string; title: string | undefined }): string {
-  return lineage.title ?? lineage.ref;
+  return usableTitle(lineage.title) ?? lineage.ref;
 }
 
 /**
@@ -288,6 +363,7 @@ export function SessionCardView({
   cardId?: string;
 }) {
   const { t } = useTranslation();
+  const title = usableTitle(row?.title) ?? label;
   const source = row ? (row.source === "acp" && row.acpAgent ? `acp/${row.acpAgent}` : row.source) : (target?.source ?? null);
   const idle = row ? activityBadge(row).kind === "idle" : false;
   const model = peek?.model ? (peek.effort ? `${peek.model} · ${peek.effort}` : peek.model) : null;
@@ -300,8 +376,8 @@ export function SessionCardView({
   return (
     <div id={cardId} data-session-card={row ? "listed" : "unlisted"} className="flex min-w-0 flex-col gap-2">
       <div className="min-w-0">
-        <div id={titleId} className="line-clamp-2 text-xs font-semibold break-words text-fg" title={row?.title ?? label}>
-          {row?.title ?? label}
+        <div id={titleId} className="line-clamp-2 text-xs font-semibold break-words text-fg" title={title}>
+          {title}
         </div>
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-2xs text-muted">
           {row && <ActivityChipView row={row} />}
@@ -347,8 +423,9 @@ function useAcpAgentOf(target: SessionTarget | null): string | null {
 
 /**
  * A message another session sent this one: signed by that session — its
- * name as the envelope gave it, a link to it with a card on it, its CLI —
- * never by the person, and drawn without the person's raised band.
+ * current title from this device's session list when usable, else the name
+ * the envelope gave it, a link to it with a card on it, its CLI — never by
+ * the person, and drawn without the person's raised band.
  *
  * In a bubble (the bubble transcript), its own bubble on the left, the side
  * of everyone but the reader; its head is the bubble's.
@@ -356,8 +433,9 @@ function useAcpAgentOf(target: SessionTarget | null): string | null {
 export function PeerMessageRow({ item, message, inBubble }: { item: TranscriptItem; message: CrossSessionMessage; inBubble: boolean }) {
   const { t } = useTranslation();
   const target = useMemo(() => sessionTargetOf(message.ref), [message.ref]);
+  const feedTitle = useTitleOf(message.ref);
   const acpAgent = useAcpAgentOf(target);
-  const label = message.from ?? message.ref ?? t("another session");
+  const label = usableTitle(feedTitle) ?? nonEmpty(message.from) ?? nonEmpty(message.ref) ?? t("another session");
   const source = target ? (target.source === "acp" && acpAgent ? `acp/${acpAgent}` : target.source) : null;
   return (
     <div data-peer-message="" className={inBubble ? "py-1" : "border-b border-border px-4 pt-2 pb-2.5"}>
@@ -380,8 +458,9 @@ export function PeerMessageRow({ item, message, inBubble }: { item: TranscriptIt
  * what state and for how long, what it is waiting on or stopped by, and the
  * first line it last said, in at most two lines. The session it is about is
  * named by a link to it, with its card — the session the envelope's `subject`
- * names, by the name it gives it, never the body's: without a `subject` the
- * name is only text. Colour only for state: an error or a lost process in
+ * names, by its current title from this device's session list when usable,
+ * else the name the envelope gives it, never the body's: without a `subject`
+ * the name is only text. Colour only for state: an error or a lost process in
  * red, a wait or a loop limit in amber, the rest as quiet as any system line.
  */
 export function PeerReceiptLine({
@@ -398,7 +477,10 @@ export function PeerReceiptLine({
   const [, ...rest] = statusReceiptFacts(receipt, (key, values) => t(key, values));
   const ref = subject?.ref ?? null;
   const target = useMemo(() => sessionTargetOf(ref), [ref]);
-  const name = subject ? (subject.name ?? subject.ref) : (receipt.session.name ?? receipt.session.ref);
+  const subjectTitle = useTitleOf(ref);
+  const name = subject
+    ? (usableTitle(subjectTitle) ?? nonEmpty(subject.name) ?? subject.ref)
+    : (nonEmpty(receipt.session.name) ?? receipt.session.ref);
   const last = receipt.lastLine?.text ? `${receipt.lastLine.text}${receipt.lastLine.truncated ? "…" : ""}` : null;
   const signal =
     receipt.event === "error" || receipt.event === "exit"

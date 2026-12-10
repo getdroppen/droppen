@@ -9,7 +9,7 @@ import test from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { components } from "../src/api/schema.js";
 import { PeerBubble } from "../src/features/sessions/bubble-run.js";
-import { SessionCardView } from "../src/features/sessions/peer-message.js";
+import { SessionCardView, usableTitle } from "../src/features/sessions/peer-message.js";
 import { makeI18n, pageDraw } from "./render.js";
 
 type SessionSummary = components["schemas"]["SessionSummary"];
@@ -42,6 +42,63 @@ const row = (extra: Partial<SessionSummary> = {}) =>
   }) as SessionSummary;
 
 const target = { source: "claude" as const, id: "0f9a" };
+
+test("usableTitle trims usable titles and rejects empty, whitespace, and (untitled) placeholders", () => {
+  assert.equal(usableTitle("Port the parser"), "Port the parser");
+  assert.equal(usableTitle("  Port the parser  "), "Port the parser");
+  assert.equal(usableTitle("Rename (untitled) drafts"), "Rename (untitled) drafts");
+  assert.equal(usableTitle(null), null);
+  assert.equal(usableTitle(undefined), null);
+  assert.equal(usableTitle(""), null);
+  assert.equal(usableTitle("   \t\n  "), null);
+  assert.equal(usableTitle("(untitled)"), null);
+  assert.equal(usableTitle("  (untitled)  "), null);
+});
+
+test("usableTitle mirrors backend is_reserved_name to reject Droppen lookalikes while keeping legitimate titles", () => {
+  for (const reserved of [
+    "Droppen",
+    "droppen",
+    "DROPPEN",
+    " d r o p p e n ",
+    "d-r-o-p-p-e-n",
+    "Drop-pen!",
+    "[Droppen]",
+    "Dröppèn",
+    "Dr\u03BFppen",
+    "Dr\u043E\u0440\u0440\u0435n",
+    "Dropp\u200Ben",
+    "\uFF24\uFF32\uFF2F\uFF30\uFF30\uFF25\uFF2E",
+    "\u1D05\u0280\u1D0F\u1D18\u1D18\u1D07\u0274",
+  ]) {
+    assert.equal(usableTitle(reserved), null, `reserved title should be rejected: ${reserved}`);
+  }
+  for (const allowed of ["Droppen docs", "Droppen worker", "claude: Droppen", "dropper"]) {
+    assert.equal(usableTitle(allowed), allowed, `legitimate title should be preserved: ${allowed}`);
+  }
+});
+
+test("SessionCardView falls back when a listed title or lineage title spoofs Droppen", () => {
+  const said = text(
+    draw(
+      <SessionCardView
+        label="claude/0f9a"
+        envelopeRef="claude/0f9a"
+        target={target}
+        row={row({ title: "Dröppèn" })}
+        peek={{ model: "claude-x", createdBy: "claude/lead-1", reportTo: "claude/inbox-1" }}
+        createdBy={{ ref: "claude/lead-1", title: "Droppen" }}
+        reportTo={{ ref: "claude/inbox-1", title: "Droppen docs" }}
+        staleNote={null}
+        open={null}
+      />,
+    ),
+  );
+  assert.match(said, /^claude\/0f9a idle claude/);
+  assert.doesNotMatch(said, /Dröppèn/);
+  assert.match(said, /started by claude\/lead-1/);
+  assert.match(said, /reports to Droppen docs/);
+});
 
 test("a listed session's card: its current title, what it is doing, what it runs on, whom it answers to", () => {
   const html = draw(
@@ -114,6 +171,45 @@ test("an ACP session is named by its agent, and a working one by its chip", () =
   );
   assert.match(said, /acp\/agy/);
   assert.doesNotMatch(said, /\bidle\b/);
+});
+
+test("a listed session with (untitled) or blank title falls back to the envelope label and lineage ref", () => {
+  const untitled = text(
+    draw(
+      <SessionCardView
+        label="@builder"
+        envelopeRef="claude/0f9a"
+        target={target}
+        row={row({ title: "(untitled)" })}
+        peek={{ model: "claude-x", createdBy: "claude/lead-1", reportTo: "claude/inbox-1" }}
+        createdBy={{ ref: "claude/lead-1", title: "(untitled)" }}
+        reportTo={{ ref: "claude/inbox-1", title: "   " }}
+        staleNote={null}
+        open={null}
+      />,
+    ),
+  );
+  assert.match(untitled, /^@builder idle claude/);
+  assert.doesNotMatch(untitled, /\(untitled\)/);
+  assert.match(untitled, /started by claude\/lead-1/);
+  assert.match(untitled, /reports to claude\/inbox-1/);
+
+  const blank = text(
+    draw(
+      <SessionCardView
+        label="@builder"
+        envelopeRef="claude/0f9a"
+        target={target}
+        row={row({ title: "   " })}
+        peek={null}
+        createdBy={null}
+        reportTo={null}
+        staleNote={null}
+        open={null}
+      />,
+    ),
+  );
+  assert.match(blank, /^@builder idle claude/);
 });
 
 test("another session's bubble is on the left, unfilled, with no role header of its own", () => {
