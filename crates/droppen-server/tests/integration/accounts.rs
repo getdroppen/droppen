@@ -96,10 +96,14 @@ async fn the_default_is_an_account_a_chosen_local_login_or_automatic_and_start_s
         .send(
             "POST",
             "/api/sessions/new",
-            json!({"source": "claude", "cwd": probe.workspace().to_string_lossy(), "message": "hello"}),
+            json!({"source": "claude", "cwd": probe.workspace().to_string_lossy(), "text": "hello"}),
         )
         .await;
     assert_eq!(status, 400, "zero-account claude start must return 400: {body}");
+    assert!(
+        body["error"].as_str().is_some_and(|err| err.contains("accounts configured")),
+        "expected NoAccount refusal, got: {body}"
+    );
 
     // Adding a Local account works, and a second Local for the same provider is 409 duplicate_account.
     let local_acct = probe
@@ -143,9 +147,7 @@ async fn the_default_is_an_account_a_chosen_local_login_or_automatic_and_start_s
     );
 
     // Selecting the Local account as default sets defaultAccountId to its UUID and mirrors local.claude.isDefault.
-    let chosen_local = probe
-        .send_ok("PUT", "/api/accounts/default", json!({"accountId": local_id}), 200)
-        .await;
+    let chosen_local = probe.send_ok("PUT", "/api/accounts/default", json!({"accountId": local_id}), 200).await;
     assert_eq!(chosen_local["defaultAccountId"], Value::String(local_id.clone()));
     assert_eq!(chosen_local["local"]["claude"]["isDefault"], true);
     assert_eq!(
@@ -163,12 +165,17 @@ async fn the_default_is_an_account_a_chosen_local_login_or_automatic_and_start_s
         "and a refused request changes nothing"
     );
 
-    // Both `accountId: null` and `accountId: null, automatic: true` clear the default back to auto-rotate.
-    let cleared = probe
-        .send_ok("PUT", "/api/accounts/default", json!({"accountId": null}), 200)
-        .await;
-    assert_eq!(cleared["defaultAccountId"], Value::Null);
-    assert_eq!(cleared["local"]["claude"]["isDefault"], false);
+    // Transitional compatibility: `{accountId: null}` without `automatic` selects
+    // the provider's local-login account when one exists, whereas `{accountId: null,
+    // automatic: true}` clears the default back to automatic pool rotation.
+    probe.send_ok("PUT", "/api/accounts/default", json!({"accountId": id}), 200).await;
+    let compat_local = probe.send_ok("PUT", "/api/accounts/default", json!({"accountId": null}), 200).await;
+    assert_eq!(compat_local["defaultAccountId"], Value::String(local_id.clone()));
+    assert_eq!(compat_local["local"]["claude"]["isDefault"], true);
+    assert_eq!(
+        start("").await,
+        json!({"accountId": local_id, "reason": "default", "model": null, "placed": true})
+    );
 
     let automatic = probe
         .send_ok("PUT", "/api/accounts/default", json!({"accountId": null, "automatic": true}), 200)
@@ -177,9 +184,16 @@ async fn the_default_is_an_account_a_chosen_local_login_or_automatic_and_start_s
     assert_eq!(automatic["local"]["claude"]["isDefault"], false);
     assert_eq!(start("").await["reason"], "auto");
 
-    // Deleting every account (including Local) brings back 400 on new session start.
-    probe.send_ok("DELETE", &format!("/api/accounts/{id}"), json!({}), 200).await;
+    // Once the Local account is deleted, `{accountId: null}` without `automatic`
+    // also clears the default cleanly (back to automatic rotation over remaining accounts).
     probe.send_ok("DELETE", &format!("/api/accounts/{local_id}"), json!({}), 200).await;
+    probe.send_ok("PUT", "/api/accounts/default", json!({"accountId": id}), 200).await;
+    let cleared_no_local = probe.send_ok("PUT", "/api/accounts/default", json!({"accountId": null}), 200).await;
+    assert_eq!(cleared_no_local["defaultAccountId"], Value::Null);
+    assert_eq!(cleared_no_local["local"]["claude"]["isDefault"], false);
+
+    // Deleting the remaining account brings back 400 (NoAccount) on new session start.
+    probe.send_ok("DELETE", &format!("/api/accounts/{id}"), json!({}), 200).await;
     assert_eq!(
         start("").await,
         json!({"accountId": null, "reason": "no_account", "model": null, "placed": false})
@@ -188,10 +202,14 @@ async fn the_default_is_an_account_a_chosen_local_login_or_automatic_and_start_s
         .send(
             "POST",
             "/api/sessions/new",
-            json!({"source": "claude", "cwd": probe.workspace().to_string_lossy(), "message": "hello"}),
+            json!({"source": "claude", "cwd": probe.workspace().to_string_lossy(), "text": "hello"}),
         )
         .await;
     assert_eq!(status_after, 400, "deleting all accounts must refuse new session with 400: {body_after}");
+    assert!(
+        body_after["error"].as_str().is_some_and(|err| err.contains("accounts configured")),
+        "expected NoAccount refusal after deleting all accounts, got: {body_after}"
+    );
 
     probe.stop().await;
 }
@@ -215,7 +233,10 @@ async fn a_start_choosing_its_model_gets_a_login_and_a_model_that_land_together(
         "nothing resting: any model lands on the default, so none is chosen"
     );
 
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as i64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
     rusqlite::Connection::open(probe.instance_db())
         .expect("instance db")
         .execute(
@@ -423,9 +444,7 @@ async fn a_session_binding_follows_the_root_the_session_lives_in() {
 
     // A session in the user's own root keeps the user's own login — it cannot
     // bind to a managed account, but CAN bind to the Claude Local account.
-    let claude_local_id = probe
-        .get_json("/api/accounts")
-        .await["accounts"]
+    let claude_local_id = probe.get_json("/api/accounts").await["accounts"]
         .as_array()
         .expect("accounts")
         .iter()
@@ -479,11 +498,17 @@ async fn a_session_binding_follows_the_root_the_session_lives_in() {
     for (source, refusal) in [
         (
             "codex",
-            (400, json!({"error": "continue_not_supported", "hint": "a codex session switches accounts in place; bind it to the account instead"})),
+            (
+                400,
+                json!({"error": "continue_not_supported", "hint": "a codex session switches accounts in place; bind it to the account instead"}),
+            ),
         ),
         (
             "claude",
-            (409, json!({"error": "session_not_on_local_login", "hint": "this session already runs in this server's own root; switch its account instead"})),
+            (
+                409,
+                json!({"error": "session_not_on_local_login", "hint": "this session already runs in this server's own root; switch its account instead"}),
+            ),
         ),
     ] {
         let path = format!("/api/sessions/{source}/{managed}/continue");

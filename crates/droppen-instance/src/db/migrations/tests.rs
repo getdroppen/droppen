@@ -394,10 +394,7 @@ fn step_fifteen_enforces_at_most_one_local_account_per_provider() {
     assert!(dup_explicit.is_err(), "second claude local row must violate unique index");
 
     let dup_implicit = db.write(|conn| {
-        conn.execute(
-            "INSERT INTO accounts (id, payload) VALUES ('c-dup2', '{\"kind\":\"local\"}')",
-            [],
-        )?;
+        conn.execute("INSERT INTO accounts (id, payload) VALUES ('c-dup2', '{\"kind\":\"local\"}')", [])?;
         Ok(())
     });
     assert!(

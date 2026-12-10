@@ -77,24 +77,13 @@ pub fn build_switch_decision(
     };
     let notice = match ahead {
         Some(near) => rotation::ahead_notice(&from.label, &to.label, near, hit.until.as_deref()),
-        None => rotation::notice(
-            RotationOutcome::Switched,
-            &from.label,
-            &to.label,
-            &hit.reason,
-            hit.until.as_deref(),
-        ),
+        None => rotation::notice(RotationOutcome::Switched, &from.label, &to.label, &hit.reason, hit.until.as_deref()),
     };
     (decision, notice)
 }
 
 /// Build a [`Decision`] and user-visible notice for holding a queue after a limit hit.
-pub fn build_hold_decision(
-    session_id: &str,
-    from: &AccountRef,
-    hit: &LimitHit,
-    outcome: RotationOutcome,
-) -> (Decision, String) {
+pub fn build_hold_decision(session_id: &str, from: &AccountRef, hit: &LimitHit, outcome: RotationOutcome) -> (Decision, String) {
     let decision = Decision {
         session_id: session_id.to_string(),
         at_ms: rest::now_ms(),
@@ -248,11 +237,7 @@ pub async fn evaluate_hold(
         return HoldCheck::AccountChanged;
     }
     let lapsed = hold.until_ms.is_some_and(|until| now_ms >= until);
-    let resting = host
-        .accounts
-        .limit_log()
-        .rest_until(&hold.account, &hold.scope, now_ms)
-        .is_some();
+    let resting = host.accounts.limit_log().rest_until(&hold.account, &hold.scope, now_ms).is_some();
     if lapsed || !resting {
         return HoldCheck::Lift;
     }
@@ -290,13 +275,7 @@ pub async fn plan_ahead_switch(
         .collect();
     rotation::near_window(&own, family, threshold, now_ms)?;
 
-    if provider == AccountProvider::Claude
-        && host
-            .accounts
-            .get(from_id)
-            .await
-            .is_some_and(|account| account.kind == AccountKind::Local)
-    {
+    if provider == AccountProvider::Claude && host.accounts.get(from_id).await.is_some_and(|account| account.kind == AccountKind::Local) {
         return None;
     }
     let bound = host.accounts.session_account_id_for(session_id, provider).await;
@@ -447,8 +426,8 @@ mod tests {
         (dir, reg.host.clone())
     }
 
-    /// Constraint 3: Claude mid-session rotation hard-filters `AccountKind::Local`
-    /// (neither rotating OFF `Local` nor ONTO `Local`), whereas AGY `Local`
+    /// Claude mid-session rotation hard-filters `AccountKind::Local` (neither
+    /// rotating off `Local` nor onto `Local`), whereas Antigravity `Local`
     /// participates seamlessly in mid-session rotation in both directions.
     #[tokio::test]
     async fn claude_mid_session_rotation_excludes_local_while_agy_rotates_seamlessly() {

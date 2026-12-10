@@ -102,7 +102,7 @@ pub(super) fn sanitize_account(raw: &serde_json::Value, now: &str) -> Option<Sto
         // of the bare token, and the duplicate check now compares blocks.
         AccountKind::Env => block_sha256(&env),
         AccountKind::NativeLogin => string("secretSha256").unwrap_or_else(|| sha256_hex(&format!("native_login:{id}"))),
-        AccountKind::Local => sha256_hex(&format!("local:{}", provider.label())),
+        AccountKind::Local => sha256_hex(format!("local:{}", provider.label())),
     };
     Some(StoredAccount {
         id: id.to_string(),
@@ -200,7 +200,7 @@ impl AccountsStore {
     }
 
     /// The stored `kind == Local` account id for `provider`, if one has been added.
-    pub async fn local_account_id(&self, provider: AccountProvider) -> Option<String> {
+    pub fn local_account_id(&self, provider: AccountProvider) -> Option<String> {
         self.snapshot()
             .accounts
             .into_iter()
@@ -249,11 +249,7 @@ impl AccountsStore {
         let log = self.limit_log();
         let mut rests = log.active_rests(now);
         let build = |provider: AccountProvider, default_id: Option<&str>, rests: &mut std::collections::BTreeMap<String, Vec<rest::AccountRest>>| {
-            let Some(account) = snapshot
-                .accounts
-                .iter()
-                .find(|a| a.provider == provider && a.kind == AccountKind::Local)
-            else {
+            let Some(account) = snapshot.accounts.iter().find(|a| a.provider == provider && a.kind == AccountKind::Local) else {
                 return LocalLogin::default();
             };
             let reading = if provider == AccountProvider::Codex {
@@ -323,7 +319,7 @@ impl AccountsStore {
             AccountKind::OauthToken => sha256_hex(&secret),
             AccountKind::Env => block_sha256(&env),
             AccountKind::NativeLogin => sha256_hex(&format!("native_login:{id}")),
-            AccountKind::Local => sha256_hex(&format!("local:{}", provider.label())),
+            AccountKind::Local => sha256_hex(format!("local:{}", provider.label())),
         };
         Ok((secret, env, hash))
     }
@@ -384,10 +380,10 @@ impl AccountsStore {
                 // single key, and storing it once for claude must not make it
                 // unstorable for codex. Within one CLI it is still a merge and
                 // still refused.
-                if let Some(clash) = load_accounts(tx, &now)?.into_iter().find(|a| {
-                    a.provider == provider
-                        && (a.secret_sha256 == hash || (kind == AccountKind::Local && a.kind == AccountKind::Local))
-                }) {
+                if let Some(clash) = load_accounts(tx, &now)?
+                    .into_iter()
+                    .find(|a| a.provider == provider && (a.secret_sha256 == hash || (kind == AccountKind::Local && a.kind == AccountKind::Local)))
+                {
                     return Ok(Err(AccountError::Duplicate {
                         existing_id: clash.id,
                         existing_label: clash.label,

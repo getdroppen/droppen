@@ -20,9 +20,7 @@ use std::path::Path;
 
 use rusqlite::OptionalExtension;
 
-use super::model::{
-    account_dir_in, default_rotation, new_uuid, AccountKind, AccountProvider, StoredAccount,
-};
+use super::model::{account_dir_in, default_rotation, new_uuid, AccountKind, AccountProvider, StoredAccount};
 use super::persistence::{load_accounts, now_iso, payload_of, SETTINGS_SCOPE};
 use super::AccountsStore;
 use crate::local_login::LocalLoginState;
@@ -39,11 +37,7 @@ const INSTANCE_MIGRATION_KEY: &str = "local-rests-flattened-v1";
 const LEGACY_LOCAL_DEFAULT: &str = "local";
 const DEFAULT_LOCAL_LABEL: &str = "Local login";
 
-const ALL_PROVIDERS: [AccountProvider; 3] = [
-    AccountProvider::Claude,
-    AccountProvider::Codex,
-    AccountProvider::Agy,
-];
+const ALL_PROVIDERS: [AccountProvider; 3] = [AccountProvider::Claude, AccountProvider::Codex, AccountProvider::Agy];
 
 fn legacy_rest_sentinel(provider: AccountProvider) -> &'static str {
     match provider {
@@ -98,10 +92,7 @@ fn has_agy_local_credentials(paths: &Paths) -> bool {
 }
 
 fn dir_has_entry(dir: &Path) -> bool {
-    std::fs::read_dir(dir)
-        .ok()
-        .and_then(|mut entries| entries.next())
-        .is_some()
+    std::fs::read_dir(dir).ok().and_then(|mut entries| entries.next()).is_some()
 }
 
 fn dir_has_jsonl_nested(dir: &Path) -> bool {
@@ -132,11 +123,9 @@ fn dir_has_jsonl_flat(dir: &Path) -> bool {
 fn has_owned_sessions(instance_db: &Db, source: &str) -> bool {
     instance_db
         .read(|conn| {
-            conn.query_row(
-                "SELECT 1 FROM owned_sessions WHERE source = ?1 LIMIT 1",
-                (source,),
-                |row| row.get::<_, i64>(0),
-            )
+            conn.query_row("SELECT 1 FROM owned_sessions WHERE source = ?1 LIMIT 1", (source,), |row| {
+                row.get::<_, i64>(0)
+            })
             .optional()
         })
         .ok()
@@ -182,16 +171,10 @@ fn has_positive_evidence(paths: &Paths, instance_db: &Db, provider: AccountProvi
     }
     let has_sessions = match provider {
         AccountProvider::Claude => {
-            dir_has_jsonl_nested(&paths.claude_root(ClaudeRoot::Local).join("projects"))
-                || has_owned_sessions(instance_db, "claude")
+            dir_has_jsonl_nested(&paths.claude_root(ClaudeRoot::Local).join("projects")) || has_owned_sessions(instance_db, "claude")
         }
-        AccountProvider::Codex => {
-            dir_has_entry(&paths.codex_sessions()) || has_owned_sessions(instance_db, "codex")
-        }
-        AccountProvider::Agy => {
-            dir_has_jsonl_flat(&paths.instance_dir().join("agy-sessions"))
-                || has_owned_sessions(instance_db, "agy")
-        }
+        AccountProvider::Codex => dir_has_entry(&paths.codex_sessions()) || has_owned_sessions(instance_db, "codex"),
+        AccountProvider::Agy => dir_has_jsonl_flat(&paths.instance_dir().join("agy-sessions")) || has_owned_sessions(instance_db, "agy"),
     };
     if has_sessions {
         return true;
@@ -206,20 +189,7 @@ fn is_local_signed_out(paths: &Paths, limit_log: &LimitLog, logins: &Logins, pro
         .and_then(|login| login.reading_file(paths))
         .map(|path| readings::load(&path))
         .unwrap_or_default();
-    reading.is_unhealed_not_logged_in()
-        || logins.of(provider).local_state(refused_at, &reading) == LocalLoginState::SignedOut
-}
-
-fn has_usable_pool_account(accounts: &[StoredAccount], limit_log: &LimitLog, provider: AccountProvider, now_ms: i64) -> bool {
-    let rests = limit_log.active_rests(now_ms);
-    accounts.iter().any(|account| {
-        account.provider == provider
-            && account.kind != AccountKind::Local
-            && account.in_pool()
-            && !rests
-                .get(&account.id)
-                .is_some_and(|list| list.iter().any(|r| r.class == LimitClass::Auth))
-    })
+    reading.is_unhealed_not_logged_in() || logins.of(provider).local_state(refused_at, &reading) == LocalLoginState::SignedOut
 }
 
 /// Copy a legacy `local-usage.json` or `local-agy-usage.json` reading file into
@@ -257,13 +227,14 @@ impl AccountsStore {
     /// per-instance `instance_db` rest-key migration. Both are idempotent and
     /// fail-soft on unwritable paths (such as synthetic test paths).
     pub(super) fn migrate_flattened_local(&self) {
-        self.migrate_config_local_accounts();
-        self.migrate_instance_local_rests();
+        if self.migrate_config_local_accounts() {
+            self.migrate_instance_local_rests();
+        }
     }
 
-    fn migrate_config_local_accounts(&self) {
+    fn migrate_config_local_accounts(&self) -> bool {
         if self.db.kv_get(SETTINGS_SCOPE, CONFIG_MIGRATION_KEY).as_deref() == Some("1") {
-            return;
+            return true;
         }
         let instance_db = db::at(self.paths.instance_db());
         let limit_log = LimitLog::new(instance_db.clone());
@@ -295,10 +266,7 @@ impl AccountsStore {
                     )
                     .optional()?;
 
-                if let Some(existing_local) = accounts
-                    .iter()
-                    .find(|a| a.provider == provider && a.kind == AccountKind::Local)
-                {
+                if let Some(existing_local) = accounts.iter().find(|a| a.provider == provider && a.kind == AccountKind::Local) {
                     if raw_default.as_deref() == Some(LEGACY_LOCAL_DEFAULT) {
                         db::kv_set_in(tx, SETTINGS_SCOPE, default_key, &existing_local.id)?;
                     }
@@ -309,12 +277,9 @@ impl AccountsStore {
                     continue;
                 }
 
-                let existing_named_default = raw_default.as_deref().and_then(|id| {
-                    accounts
-                        .iter()
-                        .find(|a| a.id == id && a.provider == provider)
-                        .map(|a| a.id.as_str())
-                });
+                let existing_named_default = raw_default
+                    .as_deref()
+                    .and_then(|id| accounts.iter().find(|a| a.id == id && a.provider == provider).map(|a| a.id.as_str()));
                 let pinned_local = raw_default.as_deref() == Some(LEGACY_LOCAL_DEFAULT);
                 let rotation = if pinned_local || existing_named_default.is_some() {
                     Some(false)
@@ -328,7 +293,7 @@ impl AccountsStore {
                     label: DEFAULT_LOCAL_LABEL.to_string(),
                     kind: AccountKind::Local,
                     secret: String::new(),
-                    secret_sha256: sha256_hex(&format!("local:{}", provider.label())),
+                    secret_sha256: sha256_hex(format!("local:{}", provider.label())),
                     usage_enabled: true,
                     created_at: now.clone(),
                     updated_at: now.clone(),
@@ -338,23 +303,10 @@ impl AccountsStore {
                     rotation,
                     auto_compact_window: None,
                 };
-                tx.execute(
-                    "INSERT INTO accounts (id, payload) VALUES (?1, ?2)",
-                    (&account.id, payload_of(&account)),
-                )?;
+                tx.execute("INSERT INTO accounts (id, payload) VALUES (?1, ?2)", (&account.id, payload_of(&account)))?;
 
-                if pinned_local {
+                if pinned_local || (existing_named_default.is_none() && !is_local_signed_out(&self.paths, &limit_log, &self.logins, provider, now_ms)) {
                     db::kv_set_in(tx, SETTINGS_SCOPE, default_key, &id)?;
-                } else if existing_named_default.is_none() {
-                    let signed_out = is_local_signed_out(&self.paths, &limit_log, &self.logins, provider, now_ms);
-                    let other_usable = has_usable_pool_account(&accounts, &limit_log, provider, now_ms);
-                    if !signed_out {
-                        db::kv_set_in(tx, SETTINGS_SCOPE, default_key, &id)?;
-                    } else if !other_usable {
-                        // Local is signed out and no other pool account exists;
-                        // leave default unset so auto-rotate picks any account
-                        // added later without sticking to a broken local login.
-                    }
                 }
 
                 if provider != AccountProvider::Codex {
@@ -370,14 +322,19 @@ impl AccountsStore {
                 for (provider, id) in readings_to_copy {
                     copy_legacy_reading(&self.paths, provider, &id);
                 }
+                true
             }
             Err(error) => {
                 tracing::debug!(database = %self.db.path().display(), %error, "skipping local account flattening migration");
+                false
             }
         }
     }
 
     fn migrate_instance_local_rests(&self) {
+        if self.db.kv_get(SETTINGS_SCOPE, CONFIG_MIGRATION_KEY).as_deref() != Some("1") {
+            return;
+        }
         let instance_db = db::at(self.paths.instance_db());
         if instance_db.kv_get(SETTINGS_SCOPE, INSTANCE_MIGRATION_KEY).as_deref() == Some("1") {
             return;

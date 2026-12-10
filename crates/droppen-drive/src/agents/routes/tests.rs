@@ -15,9 +15,8 @@ use droppen_instance::paths::ClaudeRoot;
 use droppen_provider::models::{ModelList, ModelListSource, ModelRule, Models, ModelsQuery, PermissionModeInfo};
 use droppen_provider::permissions::{PermissionSpec, CLAUDE_ALLOW, CLAUDE_ALLOW_ALWAYS, CLAUDE_DENY};
 use droppen_provider::{
-    AnswerOutcome, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry,
-    PermissionOutcome, PermissionReply, Phase, Provider, ProviderRegistry, ProviderRuns, QueueOutcome, Reply,
-    ResidentState, Run, RunHost, SendTo, Sent, SpawnGate, StartAt,
+    AnswerOutcome, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Phase, Provider,
+    ProviderRegistry, ProviderRuns, QueueOutcome, Reply, ResidentState, Run, RunHost, SendTo, Sent, SpawnGate, StartAt,
 };
 use droppen_sessions::context::ContextUsage;
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState, QuestionState};
@@ -118,13 +117,7 @@ struct HarnessConfig {
     /// Optional synchronization gate per session for `MockProvider::archive_inner`,
     /// mirroring a real detached provider completion that outlives a cancelled
     /// HTTP/MCP handler. Tuple is `(entered_tx, release_rx)`.
-    archive_gates: HashMap<
-        (Source, String),
-        (
-            tokio::sync::oneshot::Sender<()>,
-            tokio::sync::oneshot::Receiver<()>,
-        ),
-    >,
+    archive_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 struct MockReader {
@@ -208,10 +201,7 @@ impl Transcripts for MockReader {
             .filter(|(src, _)| *src == self.source)
             .map(|(_, id)| id.clone())
             .collect();
-        let out = ids
-            .into_iter()
-            .filter_map(|id| self.summary_filtered(&id, true))
-            .collect();
+        let out = ids.into_iter().filter_map(|id| self.summary_filtered(&id, true)).collect();
         Box::pin(std::future::ready(out))
     }
     fn find<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
@@ -380,11 +370,7 @@ impl Run for MockProvider {
         let key = (self.source, to.id.to_string());
         if cfg.busy_sessions.contains(&key) {
             cfg.residents.insert(key.clone());
-            let qid = to
-                .options
-                .message_id
-                .clone()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let qid = to.options.message_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             // As a driver does: the head is behind what the CLI already has,
             // and the turn in flight is stopped as the message lands.
             let queue = cfg.queues.entry(key.clone()).or_default();
@@ -462,11 +448,7 @@ impl Run for MockProvider {
         let key = (self.source, id.to_string());
         cfg.residents.contains(&key).then(|| {
             let queued_messages = cfg.queues.get(&key).cloned().unwrap_or_default();
-            let phase = if cfg.busy_sessions.contains(&key) {
-                Phase::Working
-            } else {
-                Phase::Idle
-            };
+            let phase = if cfg.busy_sessions.contains(&key) { Phase::Working } else { Phase::Idle };
             ResidentState {
                 phase,
                 stalled: false,
@@ -486,13 +468,7 @@ impl Run for MockProvider {
     fn open_question(&self, id: &str) -> Option<String> {
         self.cfg.lock().unwrap().open_questions.get(id).cloned()
     }
-    fn answer_question<'a>(
-        &'a self,
-        id: &'a str,
-        request_id: &'a str,
-        reply: Reply,
-        by: Option<String>,
-    ) -> BoxFuture<'a, AnswerOutcome> {
+    fn answer_question<'a>(&'a self, id: &'a str, request_id: &'a str, reply: Reply, by: Option<String>) -> BoxFuture<'a, AnswerOutcome> {
         self.cfg.lock().unwrap().question_replies.push(RecordedQuestionReply {
             session_id: id.to_string(),
             request_id: request_id.to_string(),
@@ -538,12 +514,8 @@ impl Run for MockProvider {
         });
         let (to, selected) = match &reply {
             PermissionReply::Select(opt) => (PermissionState::Resolved, Some(opt.as_str())),
-            PermissionReply::DenyWithReason { option_id: Some(opt), .. } => {
-                (PermissionState::Resolved, Some(opt.as_str()))
-            }
-            PermissionReply::DenyWithReason { option_id: None, .. } | PermissionReply::Cancel => {
-                (PermissionState::Cancelled, None)
-            }
+            PermissionReply::DenyWithReason { option_id: Some(opt), .. } => (PermissionState::Resolved, Some(opt.as_str())),
+            PermissionReply::DenyWithReason { option_id: None, .. } | PermissionReply::Cancel => (PermissionState::Cancelled, None),
         };
         let store = self.runs.host.permissions();
         let now = droppen_provider::permissions::now_ms();
@@ -612,13 +584,13 @@ impl Run for MockProvider {
         self.source == Source::Claude
     }
     fn archive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
-        Box::pin(async move {
-            self.archive_inner(id)
-                .await
-                .map_err(droppen_provider::ArchiveRefusal::into_message)
-        })
+        Box::pin(async move { self.archive_inner(id).await.map_err(droppen_provider::ArchiveRefusal::into_message) })
     }
-    fn archive_checked<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
+    fn archive_checked<'a>(
+        &'a self,
+        _: &'a SpawnGate,
+        id: &'a str,
+    ) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
         Some(self.archive_inner(id))
     }
     fn unarchive<'a>(&'a self, _: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -633,10 +605,7 @@ impl Run for MockProvider {
 }
 
 impl MockProvider {
-    fn archive_inner<'a>(
-        &'a self,
-        id: &'a str,
-    ) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>> {
+    fn archive_inner<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>> {
         let key = (self.source, id.to_string());
         let gate = {
             let mut cfg = self.cfg.lock().unwrap();
@@ -652,10 +621,7 @@ impl MockProvider {
                 let outcome = {
                     let mut guard = cfg.lock().unwrap();
                     let allow_stale = guard.archive_allow_stale_busy.contains(&key);
-                    if !allow_stale
-                        && (guard.busy_sessions.contains(&key)
-                            || guard.queues.get(&key).is_some_and(|q| !q.is_empty()))
-                    {
+                    if !allow_stale && (guard.busy_sessions.contains(&key) || guard.queues.get(&key).is_some_and(|q| !q.is_empty())) {
                         Err(droppen_provider::ArchiveRefusal::Busy(
                             "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
                         ))
@@ -667,22 +633,15 @@ impl MockProvider {
                 let _ = result_tx.send(outcome);
             });
             return Box::pin(async move {
-                result_rx.await.unwrap_or_else(|_| {
-                    Err(droppen_provider::ArchiveRefusal::Other(
-                        "archive task aborted".to_string(),
-                    ))
-                })
+                result_rx
+                    .await
+                    .unwrap_or_else(|_| Err(droppen_provider::ArchiveRefusal::Other("archive task aborted".to_string())))
             });
         }
         let mut cfg = self.cfg.lock().unwrap();
         let allow_stale = cfg.archive_allow_stale_busy.contains(&key);
-        let has_pending_prompt = !self.runs.host.permissions().pending_for(id).is_empty()
-            || !self.runs.host.questions().pending_for(id).is_empty();
-        if !allow_stale
-            && (cfg.busy_sessions.contains(&key)
-                || cfg.queues.get(&key).is_some_and(|q| !q.is_empty())
-                || has_pending_prompt)
-        {
+        let has_pending_prompt = !self.runs.host.permissions().pending_for(id).is_empty() || !self.runs.host.questions().pending_for(id).is_empty();
+        if !allow_stale && (cfg.busy_sessions.contains(&key) || cfg.queues.get(&key).is_some_and(|q| !q.is_empty()) || has_pending_prompt) {
             return Box::pin(std::future::ready(Err(droppen_provider::ArchiveRefusal::Busy(
                 "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving".to_string(),
             ))));
@@ -731,10 +690,7 @@ fn build_harness() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>)
     let cfg = Arc::new(Mutex::new(HarnessConfig::default()));
     let mut sources = TranscriptSources::default();
     for source in [Source::Claude, Source::Codex, Source::Acp] {
-        sources.register(Arc::new(MockReader {
-            source,
-            cfg: cfg.clone(),
-        }));
+        sources.register(Arc::new(MockReader { source, cfg: cfg.clone() }));
     }
     PENDING_CFG.with(|slot| *slot.borrow_mut() = Some(cfg.clone()));
     let drive = Drive::new(
@@ -904,7 +860,11 @@ async fn caller_validation_rejects_archived_deleted_chat_and_external_on_all_rou
         .0;
     assert_eq!(fresh_list.caller.peer_ref, "claude/fresh-live");
 
-    assert!(list_agents(State(state.clone()), caller_of("owned-a"), ApiQuery(ListAgentsQuery::default())).await.is_ok());
+    assert!(
+        list_agents(State(state.clone()), caller_of("owned-a"), ApiQuery(ListAgentsQuery::default()))
+            .await
+            .is_ok()
+    );
     assert!(read_agent_transcript(
         State(state.clone()),
         caller_of("owned-a"),
@@ -927,10 +887,7 @@ async fn cwd_prefix_uses_path_boundaries_and_chat_targets_return_404() {
     add_session(dir.path(), &cfg, "sibling", SessionScope::Owned, "/repo-2");
     add_session(dir.path(), &cfg, "chat-target", SessionScope::Owned, &chat_cwd_slash);
     // Regression: a live resident for an instant chat must still be excluded.
-    cfg.lock()
-        .unwrap()
-        .residents
-        .insert((Source::Claude, "chat-target".to_string()));
+    cfg.lock().unwrap().residents.insert((Source::Claude, "chat-target".to_string()));
 
     let listed = list_agents(
         State(state.clone()),
@@ -990,14 +947,20 @@ async fn a_cross_session_message_carries_the_sessions_own_picks_and_names_no_set
         permission: Optional(Some("auto".into())),
         ..Default::default()
     };
-    composer.update(Source::Claude, ModelRule::NAMED, Some("picked"), &picks).await.expect("pick");
+    composer
+        .update(Source::Claude, ModelRule::NAMED, Some("picked"), &picks)
+        .await
+        .expect("pick");
     // The latest pick anywhere, which `unpicked` never made.
     let elsewhere = ComposerChoice {
         model: Optional(Some("opus".into())),
         permission: Optional(Some("bypassPermissions".into())),
         ..Default::default()
     };
-    composer.update(Source::Claude, ModelRule::NAMED, None, &elsewhere).await.expect("default");
+    composer
+        .update(Source::Claude, ModelRule::NAMED, None, &elsewhere)
+        .await
+        .expect("default");
 
     for target in ["picked", "unpicked"] {
         send_agent_message(
@@ -1323,8 +1286,18 @@ async fn list_agents_paginates_over_60_sessions_and_annotates_pending_and_lineag
     );
 
     // Open a permission on s-02 (older) and a question on s-03 (newer).
-    state.drive.injections.host.permissions().open(&make_perm_spec("p1", "s-02", "Bash: ls"), 10_000);
-    state.drive.injections.host.questions().open("q1", "s-03", None, &make_question("Deploy?"), 20_000);
+    state
+        .drive
+        .injections
+        .host
+        .permissions()
+        .open(&make_perm_spec("p1", "s-02", "Bash: ls"), 10_000);
+    state
+        .drive
+        .injections
+        .host
+        .questions()
+        .open("q1", "s-03", None, &make_question("Deploy?"), 20_000);
     store::save_meta(
         &state.paths,
         Source::Claude,
@@ -1439,11 +1412,61 @@ async fn list_agents_paginates_over_60_sessions_and_annotates_pending_and_lineag
 #[tokio::test]
 async fn read_session_supports_unified_addressing_external_readonly_and_duplicate_conflict() {
     let (dir, state, cfg) = build_harness();
-    add_session_full(dir.path(), &cfg, Source::Claude, "boss", SessionScope::Owned, "/repo", Some("boss-a"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
-    add_session_full(dir.path(), &cfg, Source::Claude, "w1", SessionScope::Owned, "/repo", Some("unique-worker"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
-    add_session_full(dir.path(), &cfg, Source::Claude, "ext-1", SessionScope::External, "/repo", Some("term-1f"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
-    add_session_full(dir.path(), &cfg, Source::Claude, "dup-1", SessionScope::Owned, "/repo", Some("twin"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
-    add_session_full(dir.path(), &cfg, Source::Claude, "dup-2", SessionScope::Owned, "/repo", Some("twin"), SessionStatus::Idle, "2026-10-10T00:00:00.000Z");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "boss",
+        SessionScope::Owned,
+        "/repo",
+        Some("boss-a"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "w1",
+        SessionScope::Owned,
+        "/repo",
+        Some("unique-worker"),
+        SessionStatus::Idle,
+        "2026-10-10T00:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "ext-1",
+        SessionScope::External,
+        "/repo",
+        Some("term-1f"),
+        SessionStatus::Idle,
+        "2026-10-10T00:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "dup-1",
+        SessionScope::Owned,
+        "/repo",
+        Some("twin"),
+        SessionStatus::Idle,
+        "2026-10-10T00:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "dup-2",
+        SessionScope::Owned,
+        "/repo",
+        Some("twin"),
+        SessionStatus::Idle,
+        "2026-10-10T00:00:00.000Z",
+    );
 
     // Address by bare agentName and @agentName.
     for target in ["unique-worker", "@unique-worker", "claude/w1"] {
@@ -1590,7 +1613,9 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             "explicit dangerous permission mode must pass through"
         );
         assert!(guard.starts[0].text.starts_with("<cross-session-message from=\"claude/boss\""));
-        assert!(guard.starts[0].text.contains("permission=\"bypassPermissions\" permission-source=\"explicit\""));
+        assert!(guard.starts[0]
+            .text
+            .contains("permission=\"bypassPermissions\" permission-source=\"explicit\""));
         assert!(guard.starts_with_created_by("claude/boss"));
     }
 
@@ -1708,11 +1733,9 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         assert_eq!(guard.starts[1].permission.as_deref(), Some("auto"));
         assert!(guard.starts[1].text.contains("permission=\"auto\" permission-source=\"default\""));
         assert_eq!(guard.starts[2].permission.as_deref(), Some("danger-full-access"));
-        assert!(
-            guard.starts[2]
-                .text
-                .contains("permission=\"danger-full-access\" permission-source=\"explicit\"")
-        );
+        assert!(guard.starts[2]
+            .text
+            .contains("permission=\"danger-full-access\" permission-source=\"explicit\""));
     }
 
     // Reject CLI flag injection in permission mode.
@@ -1853,7 +1876,6 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
         .drive
         .accounts
         .local_account_id(AccountProvider::Claude)
-        .await
         .expect("seeded claude local");
     let expected_payload = format!(
         "source=claude\ncwd={}\npermission=bypassPermissions\npermission_source=explicit\naccount={claude_local_id}\nprompt=Audit the service",
@@ -1868,17 +1890,35 @@ trait StartTextCheck {
 
 impl StartTextCheck for HarnessConfig {
     fn starts_with_created_by(&self, caller: &str) -> bool {
-        self.starts
-            .first()
-            .is_some_and(|s| s.text.contains(&format!("created-by=\"{caller}\"")))
+        self.starts.first().is_some_and(|s| s.text.contains(&format!("created-by=\"{caller}\"")))
     }
 }
 
 #[tokio::test]
 async fn list_pending_and_answer_permission_enforce_all_guardrails() {
     let (dir, state, cfg) = build_harness();
-    add_session_full(dir.path(), &cfg, Source::Claude, "boss", SessionScope::Owned, "/repo", Some("chief"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
-    add_session_full(dir.path(), &cfg, Source::Claude, "worker", SessionScope::Owned, "/repo", Some("worker-1"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "boss",
+        SessionScope::Owned,
+        "/repo",
+        Some("chief"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "worker",
+        SessionScope::Owned,
+        "/repo",
+        Some("worker-1"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
 
     let perms = state.drive.injections.host.permissions().clone();
     perms.open(&make_perm_spec("perm-self", "boss", "Bash: self"), 100);
@@ -2017,17 +2057,34 @@ async fn list_pending_and_answer_permission_enforce_all_guardrails() {
     assert_eq!(audit[0].action, "answer_permission");
     assert_eq!(audit[0].request_id.as_deref(), Some("perm-deny"));
     assert_eq!(audit[0].reason.as_deref(), Some("wait for human approval"));
-    assert_eq!(
-        audit[0].content_sha256,
-        sha256_hex(b"deny:perm-deny:wait for human approval")
-    );
+    assert_eq!(audit[0].content_sha256, sha256_hex(b"deny:perm-deny:wait for human approval"));
 }
 
 #[tokio::test]
 async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
     let (dir, state, cfg) = build_harness();
-    add_session_full(dir.path(), &cfg, Source::Claude, "boss", SessionScope::Owned, "/repo", Some("chief"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
-    add_session_full(dir.path(), &cfg, Source::Claude, "worker", SessionScope::Owned, "/repo", Some("worker-1"), SessionStatus::Running, "2026-10-10T00:00:00.000Z");
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "boss",
+        SessionScope::Owned,
+        "/repo",
+        Some("chief"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
+    add_session_full(
+        dir.path(),
+        &cfg,
+        Source::Claude,
+        "worker",
+        SessionScope::Owned,
+        "/repo",
+        Some("worker-1"),
+        SessionStatus::Running,
+        "2026-10-10T00:00:00.000Z",
+    );
 
     let qs = state.drive.injections.host.questions().clone();
     qs.open("q-self", "boss", None, &make_question("Self?"), 100);
@@ -2112,10 +2169,7 @@ async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
         match &rec.reply {
             Reply::Answer(ans) => {
                 assert_eq!(ans.answers.get("Proceed?").map(String::as_str), Some("Yes"));
-                assert_eq!(
-                    ans.response.as_deref(),
-                    Some("[由 chief (claude/boss) 代答：boss approved rollout]")
-                );
+                assert_eq!(ans.response.as_deref(), Some("[由 chief (claude/boss) 代答：boss approved rollout]"));
             }
             other => panic!("expected Answer, got {other:?}"),
         }
@@ -2180,7 +2234,9 @@ async fn answer_question_injects_attribution_preserves_hops_and_rate_limits() {
     assert_eq!(over.status(), StatusCode::TOO_MANY_REQUESTS);
 
     let audit = store::list_audit(&state.paths, Some("claude/worker"), 30);
-    assert!(audit.iter().any(|e| e.action == "answer_question" && e.request_id.as_deref() == Some("q-1")));
+    assert!(audit
+        .iter()
+        .any(|e| e.action == "answer_question" && e.request_id.as_deref() == Some("q-1")));
 }
 
 #[tokio::test]
@@ -2321,10 +2377,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
     assert_eq!(fallback.delivery_status, SendDeliveryStatus::Queued);
     assert_eq!(fallback.queue_position, Some(1));
     assert!(
-        fallback
-            .steer_note
-            .as_deref()
-            .is_some_and(|n| n.contains("delivery='interrupt'")),
+        fallback.steer_note.as_deref().is_some_and(|n| n.contains("delivery='interrupt'")),
         "expected steer_note explaining refusal and interrupt option: {:?}",
         fallback.steer_note
     );
@@ -2350,10 +2403,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
     assert_eq!(interrupted.delivery_status, SendDeliveryStatus::Queued);
     assert_eq!(interrupted.queue_position, Some(1), "it runs next");
     assert_eq!(interrupted.queue_end, Some(QueuePosition::Head));
-    assert_eq!(
-        cfg.lock().unwrap().interrupted_sessions,
-        vec![(Source::Claude, "no-steer".to_string())]
-    );
+    assert_eq!(cfg.lock().unwrap().interrupted_sessions, vec![(Source::Claude, "no-steer".to_string())]);
 
     let worker_audit = store::list_audit(&state.paths, Some("claude/worker"), 10);
     assert!(worker_audit.iter().any(|e| {
@@ -2442,7 +2492,11 @@ async fn send_message_puts_a_waiting_message_at_the_head_or_the_tail_of_the_queu
     cfg.lock().unwrap().busy_sessions.insert(worker.clone());
     let first = send_to_worker(&state, "boss", "first", SendDeliveryMode::Queue, None).await;
     let second = send_to_worker(&state, "boss", "second", SendDeliveryMode::Queue, Some(QueuePosition::Tail)).await;
-    assert_eq!((first.queue_position, first.queue_end), (Some(1), Some(QueuePosition::Tail)), "tail by default");
+    assert_eq!(
+        (first.queue_position, first.queue_end),
+        (Some(1), Some(QueuePosition::Tail)),
+        "tail by default"
+    );
     assert_eq!((second.queue_position, second.queue_end), (Some(2), Some(QueuePosition::Tail)));
 
     // Named, the head: ahead of both, listed first, and still cancellable.
@@ -2478,24 +2532,44 @@ async fn send_message_puts_a_waiting_message_at_the_head_or_the_tail_of_the_queu
     assert!(behind.interrupted);
 
     // A steer the provider refuses leaves the message at the head by default.
-    cfg.lock()
-        .unwrap()
-        .refuse_steer_for
-        .insert(worker.clone(), "the agent takes the next message when the turn in flight ends".to_string());
+    cfg.lock().unwrap().refuse_steer_for.insert(
+        worker.clone(),
+        "the agent takes the next message when the turn in flight ends".to_string(),
+    );
     let steer = send_to_worker(&state, "lead", "steer me", SendDeliveryMode::Steer, None).await;
     assert_eq!(steer.delivery_status, SendDeliveryStatus::Queued);
     assert_eq!((steer.queue_position, steer.queue_end), (Some(1), Some(QueuePosition::Head)));
     assert!(steer.steer_note.is_some());
     assert_eq!(
         worker_queue(&state).await,
-        [steer.qid.clone(), urgent.qid.clone(), first.qid.clone(), second.qid.clone(), behind.qid.clone()]
+        [
+            steer.qid.clone(),
+            urgent.qid.clone(),
+            first.qid.clone(),
+            second.qid.clone(),
+            behind.qid.clone()
+        ]
     );
 
     let audit = store::list_audit(&state.paths, Some("claude/worker"), 20);
-    let summary = |qid: &str| audit.iter().find(|e| e.request_id.as_deref() == Some(qid)).map(|e| e.summary.clone()).unwrap_or_default();
+    let summary = |qid: &str| {
+        audit
+            .iter()
+            .find(|e| e.request_id.as_deref() == Some(qid))
+            .map(|e| e.summary.clone())
+            .unwrap_or_default()
+    };
     assert!(summary(&first.qid).contains("delivery=queue, queue=tail"), "{}", summary(&first.qid));
-    assert!(summary(&urgent.qid).contains("delivery=interrupt, queue=head"), "{}", summary(&urgent.qid));
-    assert!(summary(&behind.qid).contains("delivery=interrupt, queue=tail"), "{}", summary(&behind.qid));
+    assert!(
+        summary(&urgent.qid).contains("delivery=interrupt, queue=head"),
+        "{}",
+        summary(&urgent.qid)
+    );
+    assert!(
+        summary(&behind.qid).contains("delivery=interrupt, queue=tail"),
+        "{}",
+        summary(&behind.qid)
+    );
 }
 
 /// `queuePosition` takes `head` and `tail` and nothing else.
@@ -2627,19 +2701,12 @@ async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
 
     let audit = store::list_audit(&state.paths, Some("claude/worker"), 10);
     assert!(audit.iter().any(|e| {
-        e.action == "cancel_queued_message"
-            && e.request_id.as_deref() == Some(queued.qid.as_str())
-            && e.reason.as_deref() == Some("superseded")
+        e.action == "cancel_queued_message" && e.request_id.as_deref() == Some(queued.qid.as_str()) && e.reason.as_deref() == Some("superseded")
     }));
 }
 
 /// One `start_session` from `boss` in `cwd`, naming `account` as the wire would.
-async fn start_on(
-    state: &DriveState,
-    cwd: &Path,
-    source: Source,
-    account: Option<Option<&str>>,
-) -> Result<StartAgentSessionResponse, ApiError> {
+async fn start_on(state: &DriveState, cwd: &Path, source: Source, account: Option<Option<&str>>) -> Result<StartAgentSessionResponse, ApiError> {
     start_agent_session(
         State(state.clone()),
         caller_of("boss"),
@@ -2718,10 +2785,9 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         let spawned = guard.starts.last().expect("one start");
         assert_eq!(spawned.account, AccountChoice::Account(gateway.id.clone()));
         assert!(
-            spawned.text.contains(&format!(
-                " account=\"Opencolo Deepseek\" account-id=\"{}\"",
-                gateway.id
-            )),
+            spawned
+                .text
+                .contains(&format!(" account=\"Opencolo Deepseek\" account-id=\"{}\"", gateway.id)),
             "{}",
             spawned.text
         );
@@ -2734,9 +2800,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
     let audit = store::list_audit(&state.paths, Some(started.session_ref.as_str()), 10);
     let entry = audit.iter().find(|e| e.action == "start_session").expect("start audit");
     assert!(
-        entry
-            .summary
-            .contains(&format!("account=Opencolo Deepseek ({})", gateway.id)),
+        entry.summary.contains(&format!("account=Opencolo Deepseek ({})", gateway.id)),
         "{}",
         entry.summary
     );
@@ -2745,7 +2809,11 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         repo_dir.to_string_lossy(),
         gateway.id
     );
-    assert_eq!(entry.content_sha256, sha256_hex(expected_payload.as_bytes()), "the hashed payload names the account");
+    assert_eq!(
+        entry.content_sha256,
+        sha256_hex(expected_payload.as_bytes()),
+        "the hashed payload names the account"
+    );
     let response = serde_json::to_string(&started).expect("encode");
     assert!(response.contains(r#""account":{"id":""#), "{response}");
     assert!(secrets.iter().all(|secret| !response.contains(secret) && !entry.summary.contains(secret)));
@@ -2825,10 +2893,9 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         let spawned = guard.starts.last().expect("start");
         assert_eq!(spawned.account, AccountChoice::Account(claude_local.id.clone()));
         assert!(
-            spawned.text.contains(&format!(
-                " account=\"{}\" account-id=\"{}\"",
-                claude_local.label, claude_local.id
-            )),
+            spawned
+                .text
+                .contains(&format!(" account=\"{}\" account-id=\"{}\"", claude_local.label, claude_local.id)),
             "{}",
             spawned.text
         );
@@ -2882,18 +2949,11 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
     assert!(audit
         .iter()
         .any(|e| e.action == "start_session" && e.summary.contains(&format!("account=Work ({})", work.id))));
-    accounts
-        .clear_default(AccountProvider::Claude)
-        .await
-        .expect("clear default");
+    accounts.clear_default(AccountProvider::Claude).await.expect("clear default");
     let undefaulted = start_on(&state, &repo_dir, Source::Claude, None)
         .await
         .expect("start with no default picks an eligible pool account");
-    let undefaulted_id = undefaulted
-        .account
-        .as_ref()
-        .and_then(|a| a.id.clone())
-        .expect("resolved account id");
+    let undefaulted_id = undefaulted.account.as_ref().and_then(|a| a.id.clone()).expect("resolved account id");
     assert!(
         undefaulted_id == claude_local.id || undefaulted_id == work.id,
         "unexpected pool pick: {:?}",
@@ -2944,7 +3004,10 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         .await
         .expect_err("acp refuses an account");
     assert_eq!(acp.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(account_pick(&state.drive, Source::Acp, Some(None)).await.expect("null"), AccountPick::Local);
+    assert_eq!(
+        account_pick(&state.drive, Source::Acp, Some(None)).await.expect("null"),
+        AccountPick::Local
+    );
     assert_eq!(account_pick(&state.drive, Source::Acp, None).await.expect("absent"), AccountPick::Unset);
 
     // 8. list_accounts names every account by id, name and kind, and where an unnamed start goes (including agy).
@@ -2969,10 +3032,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
             && a.provider == AccountProvider::Claude
             && a.kind == droppen_accounts::store::AccountKind::Local
     }));
-    assert!(listed
-        .accounts
-        .iter()
-        .any(|a| a.id == codex.id && a.provider == AccountProvider::Codex));
+    assert!(listed.accounts.iter().any(|a| a.id == codex.id && a.provider == AccountProvider::Codex));
     assert_eq!(listed.defaults.get("claude"), Some(&gateway_named));
     assert_eq!(listed.defaults.get("codex"), Some(&codex_local_named));
     assert_eq!(listed.defaults.get("agy"), Some(&agy_local_named));
@@ -2996,9 +3056,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         .await
         .expect("list accounts")
         .0;
-    let absent = start_on(&state, &repo_dir, Source::Claude, None)
-        .await
-        .expect("start naming no account");
+    let absent = start_on(&state, &repo_dir, Source::Claude, None).await.expect("start naming no account");
     assert_eq!(absent.model.as_deref(), Some("opus"));
     assert_eq!(absent.account.as_ref(), listed.defaults.get("claude"));
     let encoded = serde_json::to_string(&listed).expect("encode");
@@ -3059,9 +3117,7 @@ async fn start_session_runs_on_the_account_it_names_refuses_unknown_ones_and_rec
         .expect("list accounts after deleting agy")
         .0;
     assert!(!listed_after.defaults.contains_key("agy"));
-    let err = start_on(&state, &repo_dir, Source::Agy, None)
-        .await
-        .expect_err("0 accounts returns 400");
+    let err = start_on(&state, &repo_dir, Source::Agy, None).await.expect_err("0 accounts returns 400");
     assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 }
 
@@ -3084,10 +3140,7 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
             "gemini".to_string(),
             vec!["default".into(), "accept-edits".into(), "yolo".into(), "plan".into()],
         );
-        guard.acp_permissions.insert(
-            "minimal".to_string(),
-            vec!["default".into(), "plan".into()],
-        );
+        guard.acp_permissions.insert("minimal".to_string(), vec!["default".into(), "plan".into()]);
     }
 
     // 1. A Claude session picks `bypassPermissions`, moving the Claude UI default.
@@ -3273,39 +3326,31 @@ async fn start_session_defaults_to_auto_never_inherits_dangerous_default_and_aud
         assert_eq!(guard.starts.len(), 8);
         assert!(guard.starts[0].text.contains("permission=\"auto\" permission-source=\"default\""));
         assert!(guard.starts[1].text.contains("permission=\"auto\" permission-source=\"default\""));
-        assert!(
-            guard.starts[2]
-                .text
-                .contains("permission=\"bypassPermissions\" permission-source=\"explicit\"")
-        );
-        assert!(
-            guard.starts[3]
-                .text
-                .contains("permission=\"danger-full-access\" permission-source=\"explicit\"")
-        );
+        assert!(guard.starts[2]
+            .text
+            .contains("permission=\"bypassPermissions\" permission-source=\"explicit\""));
+        assert!(guard.starts[3]
+            .text
+            .contains("permission=\"danger-full-access\" permission-source=\"explicit\""));
         assert!(guard.starts[4].text.contains("permission=\"auto\" permission-source=\"default\""));
-        assert!(
-            guard.starts[5]
-                .text
-                .contains("permission=\"accept-edits\" permission-source=\"default\"")
-        );
+        assert!(guard.starts[5].text.contains("permission=\"accept-edits\" permission-source=\"default\""));
         assert!(guard.starts[6].text.contains("permission-source=\"default\""));
         assert!(!guard.starts[6].text.contains("permission=\""));
         assert!(guard.starts[7].text.contains("permission=\"turbo\" permission-source=\"explicit\""));
     }
 
     let claude_default_audit = store::list_audit(&state.paths, Some(&claude_omitted.session_ref), 5);
-    assert!(claude_default_audit.iter().any(|e| {
-        e.action == "start_session" && e.summary.contains("permission=auto, permission_source=default")
-    }));
+    assert!(claude_default_audit
+        .iter()
+        .any(|e| { e.action == "start_session" && e.summary.contains("permission=auto, permission_source=default") }));
     let claude_explicit_audit = store::list_audit(&state.paths, Some(&claude_explicit.session_ref), 5);
-    assert!(claude_explicit_audit.iter().any(|e| {
-        e.action == "start_session" && e.summary.contains("permission=bypassPermissions, permission_source=explicit")
-    }));
+    assert!(claude_explicit_audit
+        .iter()
+        .any(|e| { e.action == "start_session" && e.summary.contains("permission=bypassPermissions, permission_source=explicit") }));
     let agy_default_audit = store::list_audit(&state.paths, Some(&agy_omitted.session_ref), 5);
-    assert!(agy_default_audit.iter().any(|e| {
-        e.action == "start_session" && e.summary.contains("permission=auto, permission_source=default")
-    }));
+    assert!(agy_default_audit
+        .iter()
+        .any(|e| { e.action == "start_session" && e.summary.contains("permission=auto, permission_source=default") }));
 }
 
 #[tokio::test]
@@ -3408,14 +3453,10 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
     assert!(!archived.interrupted);
 
     // Default `list_agents` omits archived sessions.
-    let default_list = list_agents(
-        State(state.clone()),
-        caller_of("boss"),
-        ApiQuery(ListAgentsQuery::default()),
-    )
-    .await
-    .expect("default list")
-    .0;
+    let default_list = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("default list")
+        .0;
     assert!(default_list.agents.iter().all(|p| p.id != "peer-idle"));
 
     // `list_agents(includeArchived: true)` includes the archived session marked `archived: true`.
@@ -3430,11 +3471,7 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
     .await
     .expect("list with archived")
     .0;
-    let archived_row = with_archived
-        .agents
-        .iter()
-        .find(|p| p.id == "peer-idle")
-        .expect("archived peer listed");
+    let archived_row = with_archived.agents.iter().find(|p| p.id == "peer-idle").expect("archived peer listed");
     assert!(archived_row.archived);
     assert!(!archived_row.can_receive);
 
@@ -3514,10 +3551,7 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
     assert!(forced.archived);
     assert!(forced.force);
     assert!(forced.interrupted);
-    assert_eq!(
-        cfg.lock().unwrap().interrupted_sessions,
-        vec![(Source::Claude, "peer-busy".to_string())]
-    );
+    assert_eq!(cfg.lock().unwrap().interrupted_sessions, vec![(Source::Claude, "peer-busy".to_string())]);
 
     // 5. `unarchive_session` restores archived session and rejects active (non-archived) ones.
     let not_archived_err = unarchive_agent_session(
@@ -3546,14 +3580,10 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
     assert!(restored.unarchived);
     assert_eq!(restored.target, "claude/peer-idle");
 
-    let after_restore = list_agents(
-        State(state.clone()),
-        caller_of("boss"),
-        ApiQuery(ListAgentsQuery::default()),
-    )
-    .await
-    .expect("list after restore")
-    .0;
+    let after_restore = list_agents(State(state.clone()), caller_of("boss"), ApiQuery(ListAgentsQuery::default()))
+        .await
+        .expect("list after restore")
+        .0;
     let restored_row = after_restore
         .agents
         .iter()
@@ -3569,11 +3599,9 @@ async fn archive_and_unarchive_session_enforce_guardrails_list_archived_and_audi
             && e.reason.as_deref() == Some("PR merged and done")
             && e.summary.contains("force=false")
     }));
-    assert!(idle_audit.iter().any(|e| {
-        e.action == "unarchive_session"
-            && e.caller_ref == "claude/boss"
-            && e.reason.as_deref() == Some("follow-up requested")
-    }));
+    assert!(idle_audit
+        .iter()
+        .any(|e| { e.action == "unarchive_session" && e.caller_ref == "claude/boss" && e.reason.as_deref() == Some("follow-up requested") }));
     let busy_audit = store::list_audit(&state.paths, Some("claude/peer-busy"), 10);
     assert!(busy_audit.iter().any(|e| {
         e.action == "archive_session"
@@ -3643,15 +3671,9 @@ async fn archive_agent_session_delegates_claude_busy_check_to_provider_and_keeps
             guard.busy_sessions.insert(key.clone());
             guard.residents.insert(key);
         }
-        guard
-            .archive_allow_stale_busy
-            .insert((Source::Claude, "claude-wrapup".to_string()));
-        guard
-            .archive_allow_stale_busy
-            .insert((Source::Codex, "codex-busy".to_string()));
-        guard
-            .archive_allow_stale_busy
-            .insert((Source::Acp, "acp-busy".to_string()));
+        guard.archive_allow_stale_busy.insert((Source::Claude, "claude-wrapup".to_string()));
+        guard.archive_allow_stale_busy.insert((Source::Codex, "codex-busy".to_string()));
+        guard.archive_allow_stale_busy.insert((Source::Acp, "acp-busy".to_string()));
     }
 
     // 1. Claude session in turn-end / finish wrap-up (mirror/summary still
@@ -3697,10 +3719,7 @@ async fn archive_agent_session_delegates_claude_busy_check_to_provider_and_keeps
 
     // 3. Non-Claude providers (Codex, ACP): keep existing route-level pre-check
     //    so busy sessions reject with 409 without invoking `Run::archive`.
-    for (source, target) in [
-        (Source::Codex, "codex/codex-busy"),
-        (Source::Acp, "acp/acp-busy"),
-    ] {
+    for (source, target) in [(Source::Codex, "codex/codex-busy"), (Source::Acp, "acp/acp-busy")] {
         let err = archive_agent_session(
             State(state.clone()),
             caller_of("boss"),
@@ -3714,12 +3733,7 @@ async fn archive_agent_session_delegates_claude_busy_check_to_provider_and_keeps
         .expect_err("non-claude busy session must still be pre-rejected at route layer");
         assert_eq!(err.status(), StatusCode::CONFLICT);
         assert!(
-            !cfg
-                .lock()
-                .unwrap()
-                .archive_calls
-                .iter()
-                .any(|(s, _)| *s == source),
+            !cfg.lock().unwrap().archive_calls.iter().any(|(s, _)| *s == source),
             "route pre-check must reject {target} before calling Run::archive"
         );
     }
@@ -3760,17 +3774,11 @@ async fn archive_agent_session_keeps_route_precheck_for_non_resident_busy_claude
     {
         let mut guard = cfg.lock().unwrap();
         // Neither session is in `guard.residents` (no local resident handle).
-        guard
-            .legacy_running_runs
-            .insert((Source::Claude, "claude-legacy-run".to_string()));
+        guard.legacy_running_runs.insert((Source::Claude, "claude-legacy-run".to_string()));
         // Simulate real `ClaudeCode::archive` succeeding immediately when there
         // is no local resident.
-        guard
-            .archive_allow_stale_busy
-            .insert((Source::Claude, "claude-terminal-run".to_string()));
-        guard
-            .archive_allow_stale_busy
-            .insert((Source::Claude, "claude-legacy-run".to_string()));
+        guard.archive_allow_stale_busy.insert((Source::Claude, "claude-terminal-run".to_string()));
+        guard.archive_allow_stale_busy.insert((Source::Claude, "claude-legacy-run".to_string()));
     }
 
     for target in ["claude/claude-terminal-run", "claude/claude-legacy-run"] {
@@ -3840,9 +3848,7 @@ async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive
         let busy_key = (Source::Claude, "peer-disconnect-busy".to_string());
         guard.residents.insert(busy_key.clone());
         guard.busy_sessions.insert(busy_key.clone());
-        guard
-            .archive_gates
-            .insert(busy_key, (busy_entered_tx, busy_release_rx));
+        guard.archive_gates.insert(busy_key, (busy_entered_tx, busy_release_rx));
     }
 
     // 1. Archive succeeds after handler disconnects -> both archive marker and
@@ -3879,11 +3885,7 @@ async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive
         .expect("timed out waiting for detached archive route task to exit")
         .expect("ok_done_tx dropped");
 
-    let is_archived = cfg
-        .lock()
-        .unwrap()
-        .archived
-        .contains(&(Source::Claude, "peer-disconnect".to_string()));
+    let is_archived = cfg.lock().unwrap().archived.contains(&(Source::Claude, "peer-disconnect".to_string()));
     let audits = store::list_audit(&state.paths, Some("claude/peer-disconnect"), 10);
     let has_audit = audits.iter().any(|e| {
         e.action == "archive_session"
@@ -3899,8 +3901,7 @@ async fn archive_agent_session_records_audit_when_caller_disconnects_mid_archive
     // 2. Archive refuses (busy) after handler disconnects -> wait
     //    deterministically for the detached route task itself to finish before
     //    asserting neither archive marker nor audit entry was recorded.
-    let busy_done_rx =
-        register_archive_task_done_waiter(&state.paths.home, "claude/peer-disconnect-busy");
+    let busy_done_rx = register_archive_task_done_waiter(&state.paths.home, "claude/peer-disconnect-busy");
     let state_for_busy = state.clone();
     let busy_handler = tokio::spawn(async move {
         archive_agent_session(
@@ -3979,7 +3980,11 @@ async fn archive_agent_session_revokes_proxy_tokens_when_caller_disconnects_mid_
                 archive_agent_session(
                     State(state),
                     caller_of("boss"),
-                    ApiJson(ArchiveAgentSessionBody { target, reason: "caller goes away".to_string(), force: false }),
+                    ApiJson(ArchiveAgentSessionBody {
+                        target,
+                        reason: "caller goes away".to_string(),
+                        force: false,
+                    }),
                 )
                 .await
             }
@@ -4076,7 +4081,11 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         .expect("list live")
         .0;
     assert_eq!(
-        listed_live.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
+        listed_live
+            .agents
+            .iter()
+            .find(|a| a.id == "ui-sess")
+            .and_then(|a| a.agent_name.as_deref()),
         Some("droppen-a1")
     );
 
@@ -4093,7 +4102,11 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         .expect("list cold")
         .0;
     assert_eq!(
-        listed_cold.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
+        listed_cold
+            .agents
+            .iter()
+            .find(|a| a.id == "ui-sess")
+            .and_then(|a| a.agent_name.as_deref()),
         Some("droppen-a1"),
         "persisted primary name stays visible when process is gone"
     );
@@ -4144,7 +4157,11 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
         .expect("list resumed")
         .0;
     assert_eq!(
-        listed_resumed.agents.iter().find(|a| a.id == "ui-sess").and_then(|a| a.agent_name.as_deref()),
+        listed_resumed
+            .agents
+            .iter()
+            .find(|a| a.id == "ui-sess")
+            .and_then(|a| a.agent_name.as_deref()),
         Some("droppen-a1"),
         "canonical agentName stays stable across cold resume"
     );
@@ -4212,7 +4229,10 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
     .await
     .expect("canonical owner must win over colliding live derived name")
     .0;
-    assert_eq!(canonical_wins.id, "ui-sess", "live colliding derived name must never hijack canonical owner");
+    assert_eq!(
+        canonical_wins.id, "ui-sess",
+        "live colliding derived name must never hijack canonical owner"
+    );
     assert_eq!(canonical_wins.agent_name.as_deref(), Some("droppen-a1"));
 
     // The colliding live session is unambiguously reachable via its own

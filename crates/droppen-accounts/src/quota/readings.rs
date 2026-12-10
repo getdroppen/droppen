@@ -351,9 +351,8 @@ impl SharedReading {
         }
         let at_ms = windows.iter().map(|w| w.read_at_ms).max().unwrap_or(i64::MIN);
         merge_into(&mut self.windows, windows.iter().cloned());
-        self.windows.retain(|held| {
-            windows.iter().any(|incoming| incoming.label == held.label) || !held.is_expired(at_ms)
-        });
+        self.windows
+            .retain(|held| windows.iter().any(|incoming| incoming.label == held.label) || !held.is_expired(at_ms));
     }
 
     /// Forget a remembered probe failure, keeping any stored windows.
@@ -407,11 +406,7 @@ impl SharedReading {
     pub fn record_probe(&mut self, probe: UsageProbe, started_at_ms: i64) {
         match probe.error {
             None => {
-                let newer_existing: Vec<StoredWindow> = self
-                    .windows
-                    .drain(..)
-                    .filter(|w| w.read_at_ms >= started_at_ms)
-                    .collect();
+                let newer_existing: Vec<StoredWindow> = self.windows.drain(..).filter(|w| w.read_at_ms >= started_at_ms).collect();
                 let incoming = probe
                     .windows
                     .into_iter()

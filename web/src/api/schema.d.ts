@@ -38,7 +38,8 @@ export interface paths {
         get?: never;
         /**
          * Set the default account
-         * @description Point new sessions at an account, or back at the local login.
+         * @description Point new sessions at a specific account (including a `local` account), or
+         *     clear the default so new sessions choose automatically from the pool.
          */
         put: operations["set_default_account"];
         post?: never;
@@ -2993,15 +2994,16 @@ export interface components {
         /** @description `PUT /api/accounts/default` body. */
         AccountDefault: {
             /**
-             * @description The account new sessions follow; `null` chooses the local login, which
-             *     then stays where they start even while it is signed out.
+             * @description The account new sessions follow (including a local-login account's UUID);
+             *     `null` with `automatic: true` clears the default for automatic rotation.
+             *     For transitional compatibility with older clients, `null` without
+             *     `automatic` selects the provider's local-login account when one exists,
+             *     otherwise clears the default.
              */
             accountId: string | null;
             /**
-             * @description `true` (with `accountId: null`) clears the default rather than choosing
-             *     the local login: new sessions then start on the local login, or — while
-             *     it is signed out — on an account in the auto-rotation pool standing in
-             *     for it (`GET /api/accounts/start`). What a fresh install has.
+             * @description `true` (with `accountId: null`) clears the default so new sessions choose
+             *     automatically from the rotation pool (`GET /api/accounts/start`).
              */
             automatic?: boolean;
             /** @description Which CLI's default to set; defaults to claude. */
@@ -3062,19 +3064,17 @@ export interface components {
             /** @description Every stored account. */
             accounts: components["schemas"]["Account"][];
             /**
-             * @description Account new claude sessions follow; `null` is none: the local login, or,
-             *     while it is signed out and nobody chose it (`local.claude.isDefault`), an
-             *     account in the pool standing in for it (`GET /api/accounts/start`).
+             * @description Account new claude sessions follow (including a `local` account's UUID);
+             *     `null` means automatic rotation across the pool (`GET /api/accounts/start`).
              */
             defaultAccountId: string | null;
-            /** @description Account new Antigravity (`agy`) sessions follow; `null` is none, as for claude. */
+            /** @description Account new Antigravity (`agy`) sessions follow; `null` means automatic rotation, as for claude. */
             defaultAgyAccountId?: string | null;
-            /** @description Account new codex sessions follow; `null` is none, as for claude. */
+            /** @description Account new codex sessions follow; `null` means automatic selection, as for claude. */
             defaultCodexAccountId: string | null;
             /**
-             * @description The machine's own login for each CLI — the one a session with no account
-             *     runs on — and whether it can start a session right now. A picker uses it
-             *     to stop offering a signed-out local login as the default.
+             * @description Transitional mirror of each CLI's local-login account state, active rests,
+             *     and whether it is the current default, derived from its stored `local` row.
              */
             local?: components["schemas"]["LocalLogins"];
         };
@@ -4502,10 +4502,8 @@ export interface components {
         /** @description The machine's own login for one CLI. */
         LocalLogin: {
             /**
-             * @description Somebody made it this CLI's default (`PUT /api/accounts/default` with
-             *     `null`, the local-login radio in Settings). A start that names no account
-             *     then runs on it whatever its state: a choice, not the absence of one, so
-             *     nothing takes its place when it is signed out.
+             * @description Whether this CLI's default account currently points to its stored
+             *     `local` account row.
              */
             isDefault?: boolean;
             /**
@@ -7355,7 +7353,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Default account for new sessions (null chooses the local login, signed out or not; automatic clears it) */
+            /** @description Default account for new sessions (automatic: true clears it for automatic rotation; null without automatic selects the provider's local-login account if present, else clears it) */
             200: {
                 headers: {
                     [name: string]: unknown;

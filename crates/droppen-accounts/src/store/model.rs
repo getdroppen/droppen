@@ -232,20 +232,18 @@ pub struct Account {
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountList {
-    /// Account new claude sessions follow; `null` is none: the local login, or,
-    /// while it is signed out and nobody chose it (`local.claude.isDefault`), an
-    /// account in the pool standing in for it (`GET /api/accounts/start`).
+    /// Account new claude sessions follow (including a `local` account's UUID);
+    /// `null` means automatic rotation across the pool (`GET /api/accounts/start`).
     pub default_account_id: Nullable<String>,
     /// Every stored account.
     pub accounts: Vec<Account>,
-    /// Account new codex sessions follow; `null` is none, as for claude.
+    /// Account new codex sessions follow; `null` means automatic selection, as for claude.
     pub default_codex_account_id: Nullable<String>,
-    /// Account new Antigravity (`agy`) sessions follow; `null` is none, as for claude.
+    /// Account new Antigravity (`agy`) sessions follow; `null` means automatic rotation, as for claude.
     #[serde(default)]
     pub default_agy_account_id: Nullable<String>,
-    /// The machine's own login for each CLI — the one a session with no account
-    /// runs on — and whether it can start a session right now. A picker uses it
-    /// to stop offering a signed-out local login as the default.
+    /// Transitional mirror of each CLI's local-login account state, active rests,
+    /// and whether it is the current default, derived from its stored `local` row.
     #[serde(default)]
     pub local: LocalLogins,
 }

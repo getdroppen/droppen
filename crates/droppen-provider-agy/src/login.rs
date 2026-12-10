@@ -59,14 +59,7 @@ impl Login for AgyLogin {
         }
     }
 
-    fn spawn_launch(
-        &self,
-        paths: &Paths,
-        account_id: &str,
-        kind: AccountKind,
-        secret: &str,
-        env: &[EnvVar],
-    ) -> Result<AccountLaunch, AccountError> {
+    fn spawn_launch(&self, paths: &Paths, account_id: &str, kind: AccountKind, secret: &str, env: &[EnvVar]) -> Result<AccountLaunch, AccountError> {
         match kind {
             AccountKind::NativeLogin => {
                 let gemini_dir = agy_gemini_dir_in(paths, account_id)?;
@@ -135,9 +128,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(dir.path().to_path_buf());
         let id = "11111111-2222-4333-8444-555555555555";
-        let launch = AgyLogin
-            .spawn_launch(&paths, id, AccountKind::NativeLogin, "", &[])
-            .expect("launch");
+        let launch = AgyLogin.spawn_launch(&paths, id, AccountKind::NativeLogin, "", &[]).expect("launch");
         assert_eq!(launch.provider, AccountProvider::Agy);
         assert!(launch.env.iter().any(|(k, v)| k == AGY_FILE_TOKEN_ENV && v == "1"));
         assert_eq!(launch.extra_args[0], "--gemini-dir");
@@ -149,9 +140,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Paths::new(dir.path().to_path_buf());
         let id = "22222222-3333-4444-8555-666666666666";
-        let launch = AgyLogin
-            .spawn_launch(&paths, id, AccountKind::Local, "", &[])
-            .expect("local launch");
+        let launch = AgyLogin.spawn_launch(&paths, id, AccountKind::Local, "", &[]).expect("local launch");
         assert_eq!(launch.provider, AccountProvider::Agy);
         assert!(
             !launch.env.iter().any(|(k, _)| k == AGY_FILE_TOKEN_ENV),

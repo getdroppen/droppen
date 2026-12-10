@@ -360,11 +360,7 @@ fn a_third_party_gateway_long_context_model_gets_the_cli_compacting_on_its_own()
         "deepseek/deepseek-v4.1-flash[1m]",
     ] {
         let mut env = env_of(&[base]);
-        assert_eq!(
-            enforced(&mut env, Some(asked)),
-            Some(LARGE_CONTEXT_WINDOW.to_string()),
-            "{asked}"
-        );
+        assert_eq!(enforced(&mut env, Some(asked)), Some(LARGE_CONTEXT_WINDOW.to_string()), "{asked}");
     }
 
     // Without a third-party ANTHROPIC_BASE_URL, even a custom [1m] model is not
@@ -464,7 +460,10 @@ fn official_host_and_model_predicates_match_documented_rules() {
         "http://127.0.0.1:8080",
         "http://[::1]:8080",
     ] {
-        assert!(!is_official_anthropic_base_url(third_party_url), "expected non-official: {third_party_url}");
+        assert!(
+            !is_official_anthropic_base_url(third_party_url),
+            "expected non-official: {third_party_url}"
+        );
     }
 
     for official_model in [
@@ -498,7 +497,10 @@ fn official_host_and_model_predicates_match_documented_rules() {
         "deepseek/deepseek-v4.1-flash[1m]",
         "anthropic/custom-model[1m]",
     ] {
-        assert!(!is_official_claude_model(non_official_model), "expected non-official model: {non_official_model}");
+        assert!(
+            !is_official_claude_model(non_official_model),
+            "expected non-official model: {non_official_model}"
+        );
     }
 }
 
@@ -521,7 +523,11 @@ fn the_declared_gateway_window_is_the_one_enforced() {
     // falls back to 1000000, while non-gateway sessions remain unset.
     for invalid in ["lots", "0", ""] {
         let mut gw = env_of(&[base, (MAX_CONTEXT_TOKENS_ENV, invalid), (MAPPED_MODEL_ENV[1], "deepseek[1m]")]);
-        assert_eq!(enforced(&mut gw, Some("sonnet")), Some(LARGE_CONTEXT_WINDOW.to_string()), "gw {invalid:?}");
+        assert_eq!(
+            enforced(&mut gw, Some("sonnet")),
+            Some(LARGE_CONTEXT_WINDOW.to_string()),
+            "gw {invalid:?}"
+        );
 
         let mut bare = env_of(&[(MAX_CONTEXT_TOKENS_ENV, invalid)]);
         assert_eq!(enforced(&mut bare, Some("claude-opus-4-8[1m]")), None, "bare {invalid:?}");
@@ -580,10 +586,7 @@ fn an_ordinary_model_is_left_to_the_cli() {
     assert_eq!(enforced(&mut Env::new(), Some("sonnet")), None);
     assert_eq!(enforced(&mut Env::new(), Some("claude-sonnet-5")), None);
     assert_eq!(enforced(&mut Env::new(), None), None);
-    let mut gateway = env_of(&[
-        (crate::login::CLAUDE_BASE_URL_ENV, "https://gateway.example.com"),
-        (MODEL_ENV, "glm-5"),
-    ]);
+    let mut gateway = env_of(&[(crate::login::CLAUDE_BASE_URL_ENV, "https://gateway.example.com"), (MODEL_ENV, "glm-5")]);
     assert_eq!(enforced(&mut gateway, Some("glm-5")), None);
 }
 
@@ -605,9 +608,9 @@ fn mcp_config_is_inserted_before_permission_prompt_tool() {
     assert!(!chat_args.iter().any(|a| a == "--mcp-config"), "chats never receive MCP config");
 }
 
-/// Constraint 3: A Claude session bound to `AccountKind::Local` resumes inside
-/// `~/.claude` (no `CLAUDE_CONFIG_DIR`) while merging `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
-/// refuses cross-root binding/switching, and `retarget_recipe` hard-rejects
+/// A Claude session bound to `AccountKind::Local` resumes inside `~/.claude`
+/// (no `CLAUDE_CONFIG_DIR`) while merging `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+/// refuses cross-root binding/switching, and `retarget_recipe` rejects
 /// `AccountKind::Local` as either `from` or `to`.
 #[tokio::test]
 async fn claude_local_resume_stays_in_local_root_with_auto_compact_window_and_blocks_retarget() {
@@ -619,12 +622,7 @@ async fn claude_local_resume_stays_in_local_root_with_auto_compact_window_and_bl
 
     struct NoopDecoration;
     impl SpawnDecoration for NoopDecoration {
-        fn decorate<'a>(
-            &'a self,
-            _source: Source,
-            _id: &'a str,
-            _env: &'a mut Env,
-        ) -> futures_util::future::BoxFuture<'a, ()> {
+        fn decorate<'a>(&'a self, _source: Source, _id: &'a str, _env: &'a mut Env) -> futures_util::future::BoxFuture<'a, ()> {
             Box::pin(async {})
         }
     }
@@ -664,12 +662,12 @@ async fn claude_local_resume_stays_in_local_root_with_auto_compact_window_and_bl
         .expect("bind local session");
 
     // Turn 2 resume BEFORE transcript lands on disk: still Local root (no CLAUDE_CONFIG_DIR) + auto_compact_window.
-    let (env_before, login_before) = runs
-        .resume_claude_env(session_id, &options())
-        .await
-        .expect("resume before transcript");
+    let (env_before, login_before) = runs.resume_claude_env(session_id, &options()).await.expect("resume before transcript");
     assert_eq!(login_before.account.as_deref(), Some(local.id.as_str()));
-    assert!(!env_before.contains_key("CLAUDE_CONFIG_DIR"), "Local session must NOT set CLAUDE_CONFIG_DIR");
+    assert!(
+        !env_before.contains_key("CLAUDE_CONFIG_DIR"),
+        "Local session must NOT set CLAUDE_CONFIG_DIR"
+    );
     assert_eq!(
         env_before.get(AUTO_COMPACT_WINDOW_ENV).map(String::as_str),
         Some("420000"),
@@ -681,10 +679,7 @@ async fn claude_local_resume_stays_in_local_root_with_auto_compact_window_and_bl
     std::fs::create_dir_all(&local_proj).expect("mkdir local projects");
     let local_jsonl = local_proj.join(format!("{session_id}.jsonl"));
     std::fs::write(&local_jsonl, "{}\n").expect("write transcript");
-    let (env_after, login_after) = runs
-        .resume_claude_env(session_id, &options())
-        .await
-        .expect("resume after transcript");
+    let (env_after, login_after) = runs.resume_claude_env(session_id, &options()).await.expect("resume after transcript");
     assert_eq!(login_after.account.as_deref(), Some(local.id.as_str()));
     assert!(!env_after.contains_key("CLAUDE_CONFIG_DIR"));
     assert_eq!(env_after.get(AUTO_COMPACT_WINDOW_ENV).map(String::as_str), Some("420000"));
@@ -718,4 +713,20 @@ async fn claude_local_resume_stays_in_local_root_with_auto_compact_window_and_bl
         runs.retarget_recipe(managed_sid, &dummy_recipe, &managed.id, &local.id).await,
         Err(InjectError::LocalSessionAccount)
     ));
+
+    // A legacy unbound session living in `~/.claude/projects` lazily adopts and
+    // binds the Claude Local account on resume, receiving its auto_compact_window
+    // while remaining in the local root (no CLAUDE_CONFIG_DIR).
+    let legacy_sid = "33333333-4444-4555-8666-777777777777";
+    std::fs::write(local_proj.join(format!("{legacy_sid}.jsonl")), "{}\n").expect("write legacy transcript");
+    assert_eq!(accounts.session_account_id_for(legacy_sid, AccountProvider::Claude).await, None);
+    let (legacy_env, legacy_login) = runs.resume_claude_env(legacy_sid, &options()).await.expect("resume legacy local session");
+    assert_eq!(legacy_login.account.as_deref(), Some(local.id.as_str()));
+    assert!(!legacy_env.contains_key("CLAUDE_CONFIG_DIR"));
+    assert_eq!(legacy_env.get(AUTO_COMPACT_WINDOW_ENV).map(String::as_str), Some("420000"));
+    assert_eq!(
+        accounts.session_account_id_for(legacy_sid, AccountProvider::Claude).await.as_deref(),
+        Some(local.id.as_str()),
+        "legacy local-root session must be lazily bound to Claude Local on resume"
+    );
 }

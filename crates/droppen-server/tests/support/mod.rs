@@ -563,7 +563,12 @@ impl Probe {
         let encoded = serde_json::to_vec(&body).expect("encode body");
         let (status, raw) = self
             .server
-            .request(method, path, &[("Content-Type", "application/json"), ("Authorization", &bearer)], &encoded)
+            .request(
+                method,
+                path,
+                &[("Content-Type", "application/json"), ("Authorization", &bearer)],
+                &encoded,
+            )
             .await;
         (status, parse(&raw))
     }
@@ -579,10 +584,7 @@ impl Probe {
         let secret = droppen_notify::notify::store::secret(&self.server.paths).await.expect("the bus's secret");
         let token = droppen_drive::agents::mint_token_with_secret(&secret, &self.instance, droppen_sessions::Source::Claude, caller);
         let bearer = format!("Bearer {token}");
-        let (status, raw) = self
-            .server
-            .request("GET", path, &[("Authorization", &bearer)], &[])
-            .await;
+        let (status, raw) = self.server.request("GET", path, &[("Authorization", &bearer)], &[]).await;
         (status, parse(&raw))
     }
 
@@ -590,15 +592,18 @@ impl Probe {
     /// and returning the `Attachment` the route answered — the path a message
     /// then attaches, exactly as the composer gets it.
     pub async fn upload(&self, filename: &str, content: &[u8]) -> Value {
-        let body = format!(
-            "--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n"
-        );
+        let body = format!("--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n");
         let mut multipart = body.into_bytes();
         multipart.extend_from_slice(content);
         multipart.extend_from_slice(b"\r\n--boundary--\r\n");
         let (status, response) = self
             .server
-            .request("POST", "/api/uploads", &[("Content-Type", "multipart/form-data; boundary=boundary")], &multipart)
+            .request(
+                "POST",
+                "/api/uploads",
+                &[("Content-Type", "multipart/form-data; boundary=boundary")],
+                &multipart,
+            )
             .await;
         assert_eq!(status, 200, "POST /api/uploads -> {status}: {response}");
         parse(&response)

@@ -93,7 +93,11 @@ async fn either_credentials_field_names_the_local_plan() {
     std::fs::create_dir_all(probe.local_root()).expect("local root");
     for (credentials, plan, tier) in [
         (r#"{"claudeAiOauth": {"subscriptionType": "pro"}}"#, json!("Pro"), Value::Null),
-        (r#"{"claudeAiOauth": {"rateLimitTier": "default_max_5x"}}"#, json!("Claude 5x"), json!("default_max_5x")),
+        (
+            r#"{"claudeAiOauth": {"rateLimitTier": "default_max_5x"}}"#,
+            json!("Claude 5x"),
+            json!("default_max_5x"),
+        ),
     ] {
         std::fs::write(probe.local_root().join(".credentials.json"), credentials).expect("credentials");
         let quota = probe.get_json("/api/stats/quota").await;
@@ -153,7 +157,11 @@ async fn a_config_dir_that_reports_nothing_is_not_logged_in() {
     let after = probe.get_json("/api/stats/quota").await;
     let healed = account_quota(&after, &id);
     assert_eq!(healed["error"], Value::Null, "verify_usage_login clears probeError: {healed}");
-    assert_eq!(healed["windows"].as_array().expect("windows").len(), 2, "probing resumes once cleared: {healed}");
+    assert_eq!(
+        healed["windows"].as_array().expect("windows").len(),
+        2,
+        "probing resumes once cleared: {healed}"
+    );
 
     probe.stop().await;
 }
@@ -409,9 +417,7 @@ async fn codex_windows_fall_back_to_the_newest_recent_session_file() {
 
     // Codex Local MUST NEVER materialize `<data>/accounts/<id>/usage.json`
     // (keeps external usage-file scanners from seeing Codex accounts as Claude).
-    let codex_local = probe
-        .get_json("/api/accounts")
-        .await["accounts"]
+    let codex_local = probe.get_json("/api/accounts").await["accounts"]
         .as_array()
         .expect("accounts")
         .iter()

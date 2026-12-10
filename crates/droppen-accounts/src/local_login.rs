@@ -62,10 +62,8 @@ pub struct LocalLogin {
     /// Its active rests, in the shape `Account.rest` uses — a refused credential
     /// as much as a quota window it ran out of.
     pub rest: Vec<AccountRest>,
-    /// Somebody made it this CLI's default (`PUT /api/accounts/default` with
-    /// `null`, the local-login radio in Settings). A start that names no account
-    /// then runs on it whatever its state: a choice, not the absence of one, so
-    /// nothing takes its place when it is signed out.
+    /// Whether this CLI's default account currently points to its stored
+    /// `local` account row.
     #[serde(default)]
     pub is_default: bool,
 }
@@ -148,5 +146,4 @@ mod tests {
         assert_eq!(logins.clone().of(AccountProvider::Codex).state, LocalLoginState::SignedOut);
         assert_eq!(logins.of(AccountProvider::Agy).state, LocalLoginState::SignedIn);
     }
-
 }

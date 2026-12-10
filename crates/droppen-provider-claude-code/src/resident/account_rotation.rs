@@ -1,8 +1,7 @@
 //! Rate-limit tracking, account rotation, hold management, and ahead-of-limit switching.
 
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, Choice, Hold,
-    HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, Choice, Hold, HoldCheck, LimitHit,
 };
 
 use super::*;
@@ -349,7 +348,6 @@ fn slash_model_confirmed(detail: Option<&str>) -> bool {
 }
 
 impl Driver {
-
     // ------------------------------------------------------------ rotation
 
     /// A limit ended this session's own turn: move the session, or hold its
@@ -367,7 +365,14 @@ impl Driver {
     pub(super) async fn rotate_after_limit(&mut self, verdict: &Verdict, switches: u8) -> bool {
         let Some(live) = self.live.clone() else { return false };
         let Some(from_id) = live.account.clone() else { return false };
-        if self.runs.host.accounts.get(&from_id).await.is_some_and(|a| a.kind == droppen_accounts::store::AccountKind::Local) {
+        if self
+            .runs
+            .host
+            .accounts
+            .get(&from_id)
+            .await
+            .is_some_and(|a| a.kind == droppen_accounts::store::AccountKind::Local)
+        {
             return false;
         }
         // Already holding against this account: the same limit again — a
@@ -456,7 +461,8 @@ impl Driver {
             }
         };
         self.runs
-            .host.accounts
+            .host
+            .accounts
             .bind_session_account(&self.id, Some(&to.id), AccountProvider::Claude)
             .await?;
         self.retarget_queue(&from.id, &recipe);
@@ -673,7 +679,14 @@ impl Driver {
         }
         let Some(live) = self.live.clone() else { return false };
         let Some(from_id) = live.account.clone() else { return false };
-        if self.runs.host.accounts.get(&from_id).await.is_some_and(|a| a.kind == droppen_accounts::store::AccountKind::Local) {
+        if self
+            .runs
+            .host
+            .accounts
+            .get(&from_id)
+            .await
+            .is_some_and(|a| a.kind == droppen_accounts::store::AccountKind::Local)
+        {
             return false;
         }
         // Already on its way somewhere: a waiting message names another
@@ -728,7 +741,8 @@ impl Driver {
             }
         };
         self.runs
-            .host.accounts
+            .host
+            .accounts
             .bind_session_account(&self.id, Some(&to.id), AccountProvider::Claude)
             .await?;
         self.retarget_queue(&from.id, &recipe);
@@ -744,7 +758,8 @@ impl Driver {
     /// from nothing.
     fn journalled_cwd(&self) -> Option<String> {
         self.runs
-            .host.journal
+            .host
+            .journal
             .read()
             .into_iter()
             .find(|record| record.run_id == self.record)
@@ -774,9 +789,7 @@ impl Driver {
             (Some(base), Some(from)) => self.runs.retarget_recipe(&self.id, base, from, account).await,
             _ => {
                 let cwd = self.journalled_cwd();
-                self.runs
-                    .recipe_from_settings(&self.id, &next.fingerprint, cwd.as_deref(), account)
-                    .await
+                self.runs.recipe_from_settings(&self.id, &next.fingerprint, cwd.as_deref(), account).await
             }
         };
         match built {

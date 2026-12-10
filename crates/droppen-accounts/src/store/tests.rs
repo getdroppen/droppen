@@ -83,7 +83,10 @@ async fn the_local_login_chosen_as_the_default_is_a_choice_not_a_blank() {
     assert_eq!(store.default_account_id(AccountProvider::Claude).await, None);
     assert!(!store.account_list().await.local.claude.is_default);
 
-    assert!(store.set_default(Some(&local_claude.id), AccountProvider::Claude).await.expect("local again"));
+    assert!(store
+        .set_default(Some(&local_claude.id), AccountProvider::Claude)
+        .await
+        .expect("local again"));
     assert!(store.local_is_default(AccountProvider::Claude));
     store.clear_default(AccountProvider::Claude).await.expect("automatic");
     assert!(!store.local_is_default(AccountProvider::Claude));
@@ -1134,10 +1137,10 @@ async fn a_window_is_not_taken_out_of_a_complaint_as_a_secret() {
     assert!(!redacted.contains("sk-ant-token-one"), "{redacted}");
 }
 
-/// Constraint 1: `AccountKind::Local` enforces uniqueness per provider, supports
-/// rename / rotation toggle / `auto_compact_window` (Claude only), refuses
-/// credential patching, and **deleting `Local` never touches host `~/.claude`,
-/// `~/.codex`, or `~/.gemini`**.
+/// `AccountKind::Local` enforces uniqueness per provider, supports renaming,
+/// rotation toggling, and Claude's `auto_compact_window`, refuses credential
+/// patching, and deleting a `Local` account never touches host CLI directories
+/// (`~/.claude`, `~/.codex`, `~/.gemini`).
 #[tokio::test]
 async fn local_accounts_enforce_uniqueness_support_edits_and_never_touch_host_dirs_on_delete() {
     let (dir, store) = store();
@@ -1228,8 +1231,8 @@ async fn local_accounts_enforce_uniqueness_support_edits_and_never_touch_host_di
     assert_eq!(std::fs::read(&agy_token).expect("agy host intact"), b"agy-host-secret");
 }
 
-/// Constraint 4a: A fresh host with zero accounts and zero positive evidence
-/// never creates ghost `Local` rows.
+/// A fresh host with zero accounts and zero positive evidence never creates
+/// ghost `Local` rows during migration.
 #[tokio::test]
 async fn migration_creates_zero_ghost_rows_on_empty_host() {
     let (_dir, store) = store();
@@ -1239,9 +1242,9 @@ async fn migration_creates_zero_ghost_rows_on_empty_host() {
     );
 }
 
-/// Constraint 4b + Constraint 2: Migration creates `Local` rows ONLY for
-/// providers with positive evidence, copies Claude legacy reading to
-/// `<data>/accounts/<id>/usage.json`, and NEVER writes `usage.json` for Codex.
+/// Flattening migration creates `Local` rows only for providers with positive
+/// evidence, copies Claude's legacy reading into `<data>/accounts/<id>/usage.json`,
+/// and never creates a `usage.json` file for Codex.
 #[tokio::test]
 async fn migration_creates_local_only_with_positive_evidence_and_never_writes_codex_usage() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1284,12 +1287,43 @@ async fn migration_creates_local_only_with_positive_evidence_and_never_writes_co
     );
 }
 
-/// Constraint 4c: Legacy `kv == "local"` default rewrites to the new `Local`
-/// UUID with `rotation = false`; when `kv` is unset and local is `NotLoggedIn`
-/// while another pool account is usable, migration does NOT pin `Local` as
-/// default (and `start_choice` routes to the healthy pool account).
+/// Legacy `kv == "local"` defaults rewrite to the migrated `Local` UUID with
+/// `rotation = false`. When default is unset and the local login carries an
+/// unhealed `NotLoggedIn` verdict while another pool account is usable,
+/// migration does not pin `Local` as default, and `pool_of` / `start_for`
+/// mark `Local` unavailable and skip it even when `Local` precedes other
+/// pool accounts in listing order.
 #[tokio::test]
 async fn migration_preserves_explicit_local_default_and_avoids_not_logged_in_default() {
+    struct PerLoginReads(Arc<dyn crate::login::Login>);
+    impl crate::login::Login for PerLoginReads {
+        fn spawn_env(&self, kind: AccountKind, secret: &str, env: &[droppen_base::env_block::EnvVar]) -> Result<AccountLaunch, AccountError> {
+            self.0.spawn_env(kind, secret, env)
+        }
+        fn verify<'a>(
+            &'a self,
+            paths: &'a Paths,
+            launch: &'a AccountLaunch,
+            secrets: &'a [&'a str],
+        ) -> futures_util::future::BoxFuture<'a, crate::verify::Verdict> {
+            self.0.verify(paths, launch, secrets)
+        }
+        fn rotates(&self) -> bool {
+            true
+        }
+        fn reads_per_login(&self) -> bool {
+            true
+        }
+    }
+    let logins_per_login = || {
+        let base = Logins::stand_ins();
+        Logins {
+            claude: Arc::new(PerLoginReads(base.claude)),
+            codex: base.codex,
+            agy: base.agy,
+        }
+    };
+
     // Case A: explicit legacy `"local"` default -> Local UUID default, rotation = false.
     {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1319,7 +1353,8 @@ async fn migration_preserves_explicit_local_default_and_avoids_not_logged_in_def
         );
     }
 
-    // Case B: unset default + NotLoggedIn local + healthy pool account -> do NOT set Local as default.
+    // Case B: unset default + NotLoggedIn local + healthy pool account -> do NOT set Local as default,
+    // and verify `pool_of` marks an unhealed NotLoggedIn Local unavailable even when Local comes first.
     {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
@@ -1338,10 +1373,7 @@ async fn migration_preserves_explicit_local_default_and_avoids_not_logged_in_def
             "updatedAt": "2026-01-01T00:00:00.000Z",
         });
         cfg.write(|conn| {
-            conn.execute(
-                "INSERT INTO accounts (id, payload) VALUES (?1, ?2)",
-                (pool_id, payload.to_string()),
-            )?;
+            conn.execute("INSERT INTO accounts (id, payload) VALUES (?1, ?2)", (pool_id, payload.to_string()))?;
             Ok(())
         })
         .expect("seed healthy account");
@@ -1358,13 +1390,17 @@ async fn migration_preserves_explicit_local_default_and_avoids_not_logged_in_def
         )
         .expect("not logged in reading");
 
-        let store = AccountsStore::new(paths.clone(), Logins::stand_ins());
+        let logins = logins_per_login();
+        let store = AccountsStore::new(paths.clone(), logins.clone());
         assert_eq!(
             store.default_account_id(AccountProvider::Claude).await,
             None,
             "must not pin a NotLoggedIn local account as default when a healthy pool account exists"
         );
-        let quota = crate::quota::QuotaCache::new(paths.clone(), Logins::stand_ins());
+        let quota = crate::quota::QuotaCache::new(paths.clone(), logins);
+        let pool = crate::rotation::pool_of(&store, &quota, AccountProvider::Claude).await;
+        let local_entry = pool.iter().find(|a| a.kind == AccountKind::Local).expect("local in pool");
+        assert!(local_entry.unavailable, "pool_of must mark unhealed NotLoggedIn Local unavailable");
         let start = crate::rotation::start_for(&store, &quota, AccountProvider::Claude, None).await;
         assert_eq!(
             start.account_id.0.as_deref(),
@@ -1372,16 +1408,53 @@ async fn migration_preserves_explicit_local_default_and_avoids_not_logged_in_def
             "auto-rotation skips unhealed NotLoggedIn Local and picks the healthy pool account: {start:?}"
         );
     }
+
+    // Case C: Local created FIRST (index 0 in listing order), ahead of Healthy,
+    // with an unhealed NotLoggedIn reading -> `pool_of` marks Local unavailable
+    // and `start_for` skips index 0 to pick Healthy.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+        let logins = logins_per_login();
+        let store = AccountsStore::new(paths.clone(), logins.clone());
+        let local = store
+            .create("Local Claude", AccountProvider::Claude, Credential::Local)
+            .await
+            .expect("local first");
+        let healthy = store
+            .create("Healthy", AccountProvider::Claude, oauth("sk-ant-healthy-2"))
+            .await
+            .expect("healthy second");
+        let local_usage = paths.data_dir().join("accounts").join(&local.id).join("usage.json");
+        std::fs::create_dir_all(local_usage.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &local_usage,
+            r#"{"windows":[],"probeError":"not_logged_in","probeErrorAtMs":1700000000000}"#,
+        )
+        .expect("seed not_logged_in");
+
+        let quota = crate::quota::QuotaCache::new(paths.clone(), logins);
+        let pool = crate::rotation::pool_of(&store, &quota, AccountProvider::Claude).await;
+        assert_eq!(pool[0].id, local.id, "Local must precede Healthy in pool order");
+        assert!(pool[0].unavailable, "Local with unhealed NotLoggedIn must be unavailable");
+        assert!(!pool[1].unavailable, "Healthy must remain available");
+        let start = crate::rotation::start_for(&store, &quota, AccountProvider::Claude, None).await;
+        assert_eq!(
+            start.account_id.0.as_deref(),
+            Some(healthy.id.as_str()),
+            "start_for must skip unavailable Local at index 0 and pick Healthy: {start:?}"
+        );
+    }
 }
 
-/// Constraint 4d: Cross-DB split migration — Instance A migrates `config_db`
-/// and its own `instance_db` rests, and sibling Instance B booting later STILL
-/// migrates its own `instance_db` `local:*` rests to the exact same UUID.
+/// Cross-DB split migration: Instance A migrates machine-wide `config_db` and
+/// its own `instance_db` rests, and sibling Instance B booting later still
+/// migrates its own `instance_db` `local:*` rests to the same UUID.
 #[tokio::test]
 async fn migration_splits_config_and_instance_dbs_across_sibling_instances() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let paths_a = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "alpha".into()));
-    let paths_b = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "beta".into()));
+    let paths_a = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "alpha"));
+    let paths_b = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "beta"));
 
     std::fs::create_dir_all(paths_a.claude_root(droppen_instance::paths::ClaudeRoot::Local)).expect("claude dir");
     std::fs::write(
@@ -1404,10 +1477,7 @@ async fn migration_splits_config_and_instance_dbs_across_sibling_instances() {
     }
 
     let store_a = AccountsStore::new(paths_a.clone(), Logins::stand_ins());
-    let local_id = store_a
-        .local_account_id(AccountProvider::Claude)
-        .await
-        .expect("alpha created claude local");
+    let local_id = store_a.local_account_id(AccountProvider::Claude).expect("alpha created claude local");
     assert!(
         store_a.limit_log().rest_until(&local_id, "all", 1700000000001).is_some(),
         "alpha migrated its own local:claude rest to the new UUID"
@@ -1420,7 +1490,7 @@ async fn migration_splits_config_and_instance_dbs_across_sibling_instances() {
     // Sibling instance beta boots AFTER config_db already has `local-flattened-v1`.
     let store_b = AccountsStore::new(paths_b.clone(), Logins::stand_ins());
     assert_eq!(
-        store_b.local_account_id(AccountProvider::Claude).await.as_deref(),
+        store_b.local_account_id(AccountProvider::Claude).as_deref(),
         Some(local_id.as_str()),
         "beta shares the exact same machine-level Local UUID"
     );

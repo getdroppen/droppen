@@ -150,12 +150,12 @@
         "description": "`PUT /api/accounts/default` body.",
         "properties": {
           "accountId": {
-            "description": "The account new sessions follow; `null` chooses the local login, which\nthen stays where they start even while it is signed out.",
+            "description": "The account new sessions follow (including a local-login account's UUID);\n`null` with `automatic: true` clears the default for automatic rotation.\nFor transitional compatibility with older clients, `null` without\n`automatic` selects the provider's local-login account when one exists,\notherwise clears the default.",
             "nullable": true,
             "type": "string"
           },
           "automatic": {
-            "description": "`true` (with `accountId: null`) clears the default rather than choosing\nthe local login: new sessions then start on the local login, or — while\nit is signed out — on an account in the auto-rotation pool standing in\nfor it (`GET /api/accounts/start`). What a fresh install has.",
+            "description": "`true` (with `accountId: null`) clears the default so new sessions choose\nautomatically from the rotation pool (`GET /api/accounts/start`).",
             "type": "boolean"
           },
           "provider": {
@@ -287,23 +287,23 @@
             "type": "array"
           },
           "defaultAccountId": {
-            "description": "Account new claude sessions follow; `null` is none: the local login, or,\nwhile it is signed out and nobody chose it (`local.claude.isDefault`), an\naccount in the pool standing in for it (`GET /api/accounts/start`).",
+            "description": "Account new claude sessions follow (including a `local` account's UUID);\n`null` means automatic rotation across the pool (`GET /api/accounts/start`).",
             "nullable": true,
             "type": "string"
           },
           "defaultAgyAccountId": {
-            "description": "Account new Antigravity (`agy`) sessions follow; `null` is none, as for claude.",
+            "description": "Account new Antigravity (`agy`) sessions follow; `null` means automatic rotation, as for claude.",
             "nullable": true,
             "type": "string"
           },
           "defaultCodexAccountId": {
-            "description": "Account new codex sessions follow; `null` is none, as for claude.",
+            "description": "Account new codex sessions follow; `null` means automatic selection, as for claude.",
             "nullable": true,
             "type": "string"
           },
           "local": {
             "$ref": "#/components/schemas/LocalLogins",
-            "description": "The machine's own login for each CLI — the one a session with no account\nruns on — and whether it can start a session right now. A picker uses it\nto stop offering a signed-out local login as the default."
+            "description": "Transitional mirror of each CLI's local-login account state, active rests,\nand whether it is the current default, derived from its stored `local` row."
           }
         },
         "required": [
@@ -3083,7 +3083,7 @@
         "description": "The machine's own login for one CLI.",
         "properties": {
           "isDefault": {
-            "description": "Somebody made it this CLI's default (`PUT /api/accounts/default` with\n`null`, the local-login radio in Settings). A start that names no account\nthen runs on it whatever its state: a choice, not the absence of one, so\nnothing takes its place when it is signed out.",
+            "description": "Whether this CLI's default account currently points to its stored\n`local` account row.",
             "type": "boolean"
           },
           "rest": {
@@ -8101,7 +8101,7 @@
     "/api/accounts/default": {
       "put": {
         "deprecated": false,
-        "description": "Point new sessions at an account, or back at the local login.",
+        "description": "Point new sessions at a specific account (including a `local` account), or\nclear the default so new sessions choose automatically from the pool.",
         "operationId": "set_default_account",
         "parameters": [],
         "requestBody": {
@@ -8124,7 +8124,7 @@
                 }
               }
             },
-            "description": "Default account for new sessions (null chooses the local login, signed out or not; automatic clears it)"
+            "description": "Default account for new sessions (automatic: true clears it for automatic rotation; null without automatic selects the provider's local-login account if present, else clears it)"
           },
           "400": {
             "content": {

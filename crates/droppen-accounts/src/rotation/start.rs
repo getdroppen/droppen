@@ -107,14 +107,7 @@ impl StartInputs {
     }
 
     fn place_family(&self, family: Option<&str>) -> AccountStart {
-        start_choice(
-            self.login.as_ref(),
-            self.default.as_deref(),
-            &self.pool,
-            family,
-            self.ahead,
-            self.now_ms,
-        )
+        start_choice(self.login.as_ref(), self.default.as_deref(), &self.pool, family, self.ahead, self.now_ms)
     }
 
     /// Whether the model a start asks for can change the login it runs on.
@@ -297,12 +290,7 @@ pub async fn pool_of(accounts: &AccountsStore, quota: &QuotaCache, provider: Acc
         .map(|account| {
             let usage_login = UsageLogin::Account(account.id.clone());
             let windows = if reads {
-                quota
-                    .cached(&usage_login)
-                    .windows
-                    .iter()
-                    .map(Window::from_quota)
-                    .collect()
+                quota.cached(&usage_login).windows.iter().map(Window::from_quota).collect()
             } else {
                 Vec::new()
             };
@@ -310,9 +298,8 @@ pub async fn pool_of(accounts: &AccountsStore, quota: &QuotaCache, provider: Acc
             // usage probe, so an unhealed `NotLoggedIn` probe verdict means the
             // login cannot start a session right now. Claude OAuth accounts run
             // sessions on a separate `setup-token` from their `/usage` dir.
-            let unavailable = reads
-                && matches!(account.kind, AccountKind::Local | AccountKind::NativeLogin)
-                && quota.is_unhealed_not_logged_in(&usage_login);
+            let unavailable =
+                reads && matches!(account.kind, AccountKind::Local | AccountKind::NativeLogin) && quota.is_unhealed_not_logged_in(&usage_login);
             PoolAccount {
                 windows,
                 resting: account.rest.iter().map(|rest| rest.scope.clone()).collect(),

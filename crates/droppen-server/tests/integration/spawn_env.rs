@@ -231,8 +231,13 @@ impl Server {
 
     /// Turn the notify channel on, as the settings page does.
     async fn notify_on(&self) {
-        self.send_ok("PUT", "/api/notify/config", json!({"enabled": true, "endpoint": "https://api.day.app/FAKEBARKDEVICEKEY0Wc31"}), 200)
-            .await;
+        self.send_ok(
+            "PUT",
+            "/api/notify/config",
+            json!({"enabled": true, "endpoint": "https://api.day.app/FAKEBARKDEVICEKEY0Wc31"}),
+            200,
+        )
+        .await;
     }
 
     /// `env` with what the notify channel gives claude session `id`: the
@@ -246,7 +251,10 @@ impl Server {
         let key = droppen_sessions::attention::seen::key_of(droppen_sessions::Source::Claude, id);
         let token = droppen_notify::notify::token::mint(&secret, droppen_instance::instance::DEFAULT_INSTANCE, &key);
         env.insert("PATH".to_string(), path);
-        env.insert("DROPPEN_NOTIFY_URL".to_string(), format!("http://127.0.0.1:{}/api/notify", self.addr.port()));
+        env.insert(
+            "DROPPEN_NOTIFY_URL".to_string(),
+            format!("http://127.0.0.1:{}/api/notify", self.addr.port()),
+        );
         env.insert("DROPPEN_NOTIFY_TOKEN".to_string(), token);
         env
     }
@@ -273,8 +281,11 @@ impl Server {
         for (rowid, payload) in rows {
             let mut task: Value = serde_json::from_str(&payload).expect("a task");
             task["nextRunAt"] = json!(due);
-            conn.execute("UPDATE scheduled_tasks SET payload = ?1 WHERE rowid = ?2", rusqlite::params![task.to_string(), rowid])
-                .expect("bring the task forward");
+            conn.execute(
+                "UPDATE scheduled_tasks SET payload = ?1 WHERE rowid = ?2",
+                rusqlite::params![task.to_string(), rowid],
+            )
+            .expect("bring the task forward");
         }
     }
 
@@ -302,7 +313,11 @@ async fn claude_spawn(dir: &Path, nth: usize) -> Spawn {
                 return spawn;
             }
         }
-        assert!(std::time::Instant::now() < deadline, "spawn {nth} was never recorded in {}", dir.display());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "spawn {nth} was never recorded in {}",
+            dir.display()
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -333,7 +348,9 @@ async fn a_claude_start_on_the_local_login_gets_the_server_environment_and_nothi
 #[tokio::test]
 async fn a_claude_start_on_an_oauth_account_gets_the_managed_root_and_the_token() {
     let server = Server::start().await;
-    let account = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    let account = server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     let spawn = start_claude(&server, json!({"accountId": account})).await;
     let root = server.managed_root();
     assert_env(
@@ -379,7 +396,9 @@ async fn claude_read(dir: &Path, text: &str) {
 #[tokio::test]
 async fn an_accounts_auto_compact_window_reaches_the_cli_and_a_change_reaches_the_next_message() {
     let server = Server::start().await;
-    let account = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    let account = server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     let window = |value: Value| {
         let (server, path) = (&server, format!("/api/accounts/{account}"));
         async move { server.send_ok("PATCH", &path, json!({"autoCompactWindow": value}), 200).await }
@@ -416,7 +435,11 @@ async fn an_accounts_auto_compact_window_reaches_the_cli_and_a_change_reaches_th
 
     send("nothing-changed").await;
     claude_read(&workspace, "nothing-changed").await;
-    assert_eq!(support::call_count(&workspace), 1, "the same window: the running process takes the message");
+    assert_eq!(
+        support::call_count(&workspace),
+        1,
+        "the same window: the running process takes the message"
+    );
 
     for (nth, value, expected) in [(2, json!(600_000), Some("600000")), (3, Value::Null, None)] {
         window(value).await;
@@ -494,7 +517,11 @@ async fn auto_compact_window_enforcement_is_scoped_in_spawned_claude_env() {
         .create(json!({"label": "OfficialKey", "kind": "env", "env": "ANTHROPIC_API_KEY=spawn-env-official-key"}))
         .await;
     let spawn = spawn_in("case-apikey-1m", json!({"accountId": api_key, "model": "claude-opus-4-8[1m]"})).await;
-    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), None, "direct API key must leave CLI default");
+    assert_eq!(
+        spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+        None,
+        "direct API key must leave CLI default"
+    );
     assert_env(
         &spawn,
         server.claude_env(&[("CLAUDE_CONFIG_DIR", &root), ("ANTHROPIC_API_KEY", "spawn-env-official-key")]),
@@ -508,8 +535,16 @@ async fn auto_compact_window_enforcement_is_scoped_in_spawned_claude_env() {
             "env": "ANTHROPIC_API_KEY=spawn-env-official-url-key\nANTHROPIC_BASE_URL=https://api.anthropic.com",
         }))
         .await;
-    let spawn = spawn_in("case-official-url-1m", json!({"accountId": official_url_key, "model": "claude-opus-4-8[1m]"})).await;
-    assert_eq!(spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), None, "direct api.anthropic.com must leave CLI default");
+    let spawn = spawn_in(
+        "case-official-url-1m",
+        json!({"accountId": official_url_key, "model": "claude-opus-4-8[1m]"}),
+    )
+    .await;
+    assert_eq!(
+        spawn.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+        None,
+        "direct api.anthropic.com must leave CLI default"
+    );
     assert_env(
         &spawn,
         server.claude_env(&[
@@ -521,9 +556,7 @@ async fn auto_compact_window_enforcement_is_scoped_in_spawned_claude_env() {
     );
 
     // 4a. Third-party gateway + non-official [1m] asked model -> 1000000.
-    let gateway = server
-        .create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK}))
-        .await;
+    let gateway = server.create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK})).await;
     let spawn = spawn_in(
         "case-gateway-custom-1m",
         json!({"accountId": gateway, "model": "synthetic-gateway-model[1m]"}),
@@ -634,14 +667,24 @@ async fn bound_session(server: &Server, account: &str) -> PathBuf {
         })],
     );
     server
-        .send_ok("PUT", &format!("/api/sessions/claude/{OWNED_ID}/account"), json!({"accountId": account}), 200)
+        .send_ok(
+            "PUT",
+            &format!("/api/sessions/claude/{OWNED_ID}/account"),
+            json!({"accountId": account}),
+            200,
+        )
         .await;
     workspace
 }
 
 async fn resume_claude(server: &Server, workspace: &Path) -> Spawn {
     server
-        .send_ok("POST", &format!("/api/sessions/claude/{OWNED_ID}/message"), json!({"text": "carry on"}), 200)
+        .send_ok(
+            "POST",
+            &format!("/api/sessions/claude/{OWNED_ID}/message"),
+            json!({"text": "carry on"}),
+            200,
+        )
         .await;
     let spawn = claude_spawn(workspace, 1).await;
     assert_eq!(spawn.flag("--resume"), Some(OWNED_ID));
@@ -671,7 +714,9 @@ async fn a_claude_resume_of_a_session_bound_to_an_env_account_gets_its_block() {
 #[tokio::test]
 async fn a_claude_resume_of_a_session_bound_to_an_oauth_account_gets_its_token() {
     let server = Server::start().await;
-    let account = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    let account = server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     let workspace = bound_session(&server, &account).await;
     let spawn = resume_claude(&server, &workspace).await;
     let root = server.managed_root();
@@ -719,7 +764,11 @@ async fn codex_spawn(dir: &Path, nth: usize) -> (Spawn, Value) {
             let spawn = Spawn::read_codex(dir).expect("codex spawn");
             return (spawn, requests[nth - 1].clone());
         }
-        assert!(std::time::Instant::now() < deadline, "app server {nth} never started in {}", dir.display());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "app server {nth} never started in {}",
+            dir.display()
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -808,7 +857,9 @@ async fn a_codex_start_with_no_account_is_the_bare_app_server() {
 #[tokio::test]
 async fn a_codex_start_on_an_env_account_gets_the_block_its_key_and_a_provider_of_its_own() {
     let server = Server::start().await;
-    let account = server.create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"})).await;
+    let account = server
+        .create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"}))
+        .await;
     let (spawn, start) = start_codex(&server, Some(&account)).await;
     let (rest, _) = strip_codex_mcp_args(&spawn.argv);
     assert_eq!(rest, provider_argv("https://relay.example.com/v1"));
@@ -856,7 +907,9 @@ use crate::common::seed_codex_rollout as seed_rollout;
 #[tokio::test]
 async fn a_codex_resume_on_an_env_account_restarts_the_app_server_under_it() {
     let server = Server::start().await;
-    let account = server.create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"})).await;
+    let account = server
+        .create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"}))
+        .await;
     let workspace = server.workspace();
     seed_rollout(server.home(), CODEX_THREAD, &workspace);
     let (first, _) = start_codex(&server, None).await;
@@ -895,10 +948,16 @@ async fn a_codex_resume_on_an_env_account_restarts_the_app_server_under_it() {
 #[tokio::test]
 async fn a_claude_chat_runs_on_the_default_account() {
     let server = Server::start().await;
-    server.create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK, "rotation": true})).await;
-    let account = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    server
+        .create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK, "rotation": true}))
+        .await;
+    let account = server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     server.make_default(&account, "claude").await;
-    server.send_ok("POST", "/api/chats/new", json!({"backend": "claude", "text": "hi"}), 200).await;
+    server
+        .send_ok("POST", "/api/chats/new", json!({"backend": "claude", "text": "hi"}), 200)
+        .await;
     let spawn = claude_spawn(&server.chats_dir(), 1).await;
     let root = server.managed_root();
     assert_env(
@@ -911,10 +970,16 @@ async fn a_claude_chat_runs_on_the_default_account() {
 #[tokio::test]
 async fn a_codex_chat_runs_on_the_default_account() {
     let server = Server::start().await;
-    server.create(json!({"label": "Fallback", "kind": "env", "env": CODEX_FALLBACK_BLOCK, "provider": "codex"})).await;
-    let account = server.create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"})).await;
+    server
+        .create(json!({"label": "Fallback", "kind": "env", "env": CODEX_FALLBACK_BLOCK, "provider": "codex"}))
+        .await;
+    let account = server
+        .create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"}))
+        .await;
     server.make_default(&account, "codex").await;
-    server.send_ok("POST", "/api/chats/new", json!({"backend": "codex", "text": "hi"}), 200).await;
+    server
+        .send_ok("POST", "/api/chats/new", json!({"backend": "codex", "text": "hi"}), 200)
+        .await;
     let (spawn, _) = codex_spawn(&server.chats_dir(), 1).await;
     assert_eq!(spawn.argv, provider_argv("https://relay.example.com/v1"));
     assert_env(
@@ -932,7 +997,9 @@ async fn a_codex_chat_runs_on_the_default_account() {
 #[tokio::test]
 async fn a_scheduled_claude_task_runs_on_the_default_account() {
     let server = Server::start().await;
-    server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     let account = server.create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK})).await;
     server.make_default(&account, "claude").await;
     let workspace = server.workspace();
@@ -968,10 +1035,16 @@ async fn a_scheduled_claude_task_runs_on_the_default_account() {
 #[tokio::test]
 async fn a_claude_start_the_rule_named_runs_where_the_rule_puts_it() {
     let server = Server::start_empty().await;
-    let pool = server.create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK, "rotation": true})).await;
-    let default = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    let pool = server
+        .create(json!({"label": "Gateway", "kind": "env", "env": CLAUDE_BLOCK, "rotation": true}))
+        .await;
+    let default = server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     let other = server
-        .create(json!({"label": "Other", "kind": "env", "env": "ANTHROPIC_AUTH_TOKEN=other-gateway-token\nANTHROPIC_BASE_URL=https://other.example.com"}))
+        .create(
+            json!({"label": "Other", "kind": "env", "env": "ANTHROPIC_AUTH_TOKEN=other-gateway-token\nANTHROPIC_BASE_URL=https://other.example.com"}),
+        )
         .await;
     server.make_default(&default, "claude").await;
     server.rest(&default, "opus");
@@ -1008,8 +1081,12 @@ async fn a_claude_start_the_rule_named_runs_where_the_rule_puts_it() {
 #[tokio::test]
 async fn a_codex_start_the_rule_named_runs_on_it() {
     let server = Server::start().await;
-    server.create(json!({"label": "Fallback", "kind": "env", "env": CODEX_FALLBACK_BLOCK, "provider": "codex"})).await;
-    let account = server.create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"})).await;
+    server
+        .create(json!({"label": "Fallback", "kind": "env", "env": CODEX_FALLBACK_BLOCK, "provider": "codex"}))
+        .await;
+    let account = server
+        .create(json!({"label": "Relay", "kind": "env", "env": CODEX_BLOCK, "provider": "codex"}))
+        .await;
     server.make_default(&account, "codex").await;
     let workspace = server.workspace();
     server
@@ -1046,7 +1123,12 @@ async fn acp_spawn(dir: &Path) -> Spawn {
             let strings = |value: &Value| value.as_str().expect("a string").to_string();
             return Spawn {
                 argv: spawned["argv"].as_array().expect("argv").iter().map(strings).collect(),
-                env: spawned["env"].as_object().expect("env").iter().map(|(key, value)| (key.clone(), strings(value))).collect(),
+                env: spawned["env"]
+                    .as_object()
+                    .expect("env")
+                    .iter()
+                    .map(|(key, value)| (key.clone(), strings(value)))
+                    .collect(),
             };
         }
         assert!(std::time::Instant::now() < deadline, "the agent never started in {}", dir.display());
@@ -1094,7 +1176,9 @@ async fn an_acp_start_gets_the_server_environment_and_the_agents_own_variables()
 async fn a_start_with_the_notify_channel_on_gets_the_channel_on_claude_only() {
     let server = Server::start().await;
     server.notify_on().await;
-    let account = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    let account = server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     let workspace = server.workspace();
     let started = server
         .send_ok(
@@ -1109,7 +1193,10 @@ async fn a_start_with_the_notify_channel_on_gets_the_channel_on_claude_only() {
     let root = server.managed_root();
     let expected = server.claude_env(&[("CLAUDE_CONFIG_DIR", &root), ("CLAUDE_CODE_OAUTH_TOKEN", OAUTH_SECRET)]);
     assert_env(&spawn, server.with_notify(expected, id).await, "claude start, notify on");
-    assert!(Path::new(&root).join("skills/droppen-notify/SKILL.md").exists(), "the skill is in the managed root");
+    assert!(
+        Path::new(&root).join("skills/droppen-notify/SKILL.md").exists(),
+        "the skill is in the managed root"
+    );
 
     let local = server.home().join("local");
     std::fs::create_dir_all(&local).expect("local");
@@ -1123,8 +1210,15 @@ async fn a_start_with_the_notify_channel_on_gets_the_channel_on_claude_only() {
         .await;
     let id = started["id"].as_str().expect("the session id");
     let spawn = claude_spawn(&local, 1).await;
-    assert_env(&spawn, server.with_notify(server.claude_env(&[]), id).await, "claude local login, notify on");
-    assert!(!server.home().join(".claude/skills/droppen-notify").exists(), "nothing is written into the user's own root");
+    assert_env(
+        &spawn,
+        server.with_notify(server.claude_env(&[]), id).await,
+        "claude local login, notify on",
+    );
+    assert!(
+        !server.home().join(".claude/skills/droppen-notify").exists(),
+        "nothing is written into the user's own root"
+    );
 
     let codex = server.home().join("codex");
     std::fs::create_dir_all(&codex).expect("codex");
@@ -1146,13 +1240,18 @@ async fn a_start_with_the_notify_channel_on_gets_the_channel_on_claude_only() {
 async fn a_claude_resume_with_the_notify_channel_on_gets_the_channel() {
     let server = Server::start().await;
     server.notify_on().await;
-    let account = server.create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET})).await;
+    let account = server
+        .create(json!({"label": "Work", "kind": "oauth_token", "secret": OAUTH_SECRET}))
+        .await;
     let workspace = bound_session(&server, &account).await;
     let spawn = resume_claude(&server, &workspace).await;
     let root = server.managed_root();
     let expected = server.claude_env(&[("CLAUDE_CONFIG_DIR", &root), ("CLAUDE_CODE_OAUTH_TOKEN", OAUTH_SECRET)]);
     assert_env(&spawn, server.with_notify(expected, OWNED_ID).await, "claude resume, notify on");
-    assert!(Path::new(&root).join("skills/droppen-notify/SKILL.md").exists(), "the skill is in the managed root");
+    assert!(
+        Path::new(&root).join("skills/droppen-notify/SKILL.md").exists(),
+        "the skill is in the managed root"
+    );
 }
 
 /// Ordinary Claude Code and Codex sessions each receive private (`0600`)

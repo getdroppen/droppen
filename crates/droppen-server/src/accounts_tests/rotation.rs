@@ -212,7 +212,13 @@ fn a_start_nobody_pointed_follows_flattened_pool_and_default_rules() {
         ..account("local", Vec::new())
     };
     let spare = account("spare", Vec::new());
-    let pool = [gateway.clone(), local_signed_out.clone(), resting.clone(), opus_spent.clone(), spare.clone()];
+    let pool = [
+        gateway.clone(),
+        local_signed_out.clone(),
+        resting.clone(),
+        opus_spent.clone(),
+        spare.clone(),
+    ];
     let claude = AccountProvider::Claude;
 
     assert_eq!(start(claude, None, &[], None), (None, StartReason::NoAccount));
@@ -291,7 +297,11 @@ fn a_start_choosing_its_model_settles_on_a_login_and_a_model_placed_on_it() {
         now_ms: NOW,
     };
     let on = |start: AccountStart| start.account_id.0;
-    assert_eq!(on(inputs.place(Some("opus[1m]"))).as_deref(), Some("e"), "one at a time: D's head goes to E");
+    assert_eq!(
+        on(inputs.place(Some("opus[1m]"))).as_deref(),
+        Some("e"),
+        "one at a time: D's head goes to E"
+    );
     assert_eq!(on(inputs.place(Some("fable"))).as_deref(), Some("d"), "and E's head comes back to D");
     assert!(inputs.model_matters());
     assert_eq!(inputs.start_order(), vec![Some("d".to_string()), Some("e".to_string())]);
@@ -381,7 +391,11 @@ fn a_family_is_named_by_the_start_s_own_cli() {
         login: crate::app::logins().claude.clone(),
         ..codex.clone()
     };
-    assert_eq!(claude.place(Some("opus")).account_id.0.as_deref(), Some("x"), "a fable rest is not an opus one");
+    assert_eq!(
+        claude.place(Some("opus")).account_id.0.as_deref(),
+        Some("x"),
+        "a fable rest is not an opus one"
+    );
     assert_eq!(
         codex.place(Some("opus")).account_id.0.as_deref(),
         Some("y"),
@@ -426,7 +440,11 @@ async fn a_start_against_the_store_treats_local_as_a_regular_pool_account() {
         may_rest: true,
     };
 
-    assert_eq!(start(AccountProvider::Claude, None).await, (None, StartReason::NoAccount), "nothing stored");
+    assert_eq!(
+        start(AccountProvider::Claude, None).await,
+        (None, StartReason::NoAccount),
+        "nothing stored"
+    );
 
     // Add a Claude Local account (rotates by default) and an Env gateway (out of pool by default).
     let local_claude = store
@@ -511,7 +529,10 @@ async fn a_start_against_the_store_treats_local_as_a_regular_pool_account() {
         )
         .await
         .expect("codex");
-    assert_eq!(start(AccountProvider::Codex, None).await, (Some(local_codex.id.clone()), StartReason::Auto));
+    assert_eq!(
+        start(AccountProvider::Codex, None).await,
+        (Some(local_codex.id.clone()), StartReason::Auto)
+    );
     store
         .limit_log()
         .record(&refused(&local_codex.id, LimitClass::Auth, None), now_ms())
@@ -527,11 +548,17 @@ async fn a_start_against_the_store_treats_local_as_a_regular_pool_account() {
         .set_default(Some(&local_codex.id), AccountProvider::Codex)
         .await
         .expect("local codex default");
-    assert_eq!(start(AccountProvider::Codex, None).await, (Some(local_codex.id.clone()), StartReason::Default));
+    assert_eq!(
+        start(AccountProvider::Codex, None).await,
+        (Some(local_codex.id.clone()), StartReason::Default)
+    );
 
     // A configured default is the user's and always wins — even one out of the pool.
     store.set_default(Some(&gateway.id), AccountProvider::Claude).await.expect("default");
-    assert_eq!(start(AccountProvider::Claude, None).await, (Some(gateway.id.clone()), StartReason::Default));
+    assert_eq!(
+        start(AccountProvider::Claude, None).await,
+        (Some(gateway.id.clone()), StartReason::Default)
+    );
 }
 
 /// A codex start goes to its configured default however that default

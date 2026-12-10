@@ -40,8 +40,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use droppen_instance::paths::Paths;
 use droppen_base::process_env::{redact_secrets, redact_values};
+use droppen_instance::paths::Paths;
 
 use super::login::Logins;
 use super::store::{AccountError, AccountProvider, Credential};
@@ -206,7 +206,10 @@ impl Drop for Scratch {
 pub fn paths_where_no_scratch_can_be_made(home: &std::path::Path) -> Paths {
     let paths = Paths::new(home.to_path_buf());
     let data = paths.data_dir();
-    assert!(data.starts_with(home), "DROPPEN_DATA_DIR is set, so this would write outside the test's home");
+    assert!(
+        data.starts_with(home),
+        "DROPPEN_DATA_DIR is set, so this would write outside the test's home"
+    );
     std::fs::create_dir_all(data.parent().expect("the data directory has a parent")).expect("data parent");
     std::fs::write(&data, "").expect("a file where the data directory goes");
     paths
@@ -322,9 +325,18 @@ mod tests {
     fn recording(claude: AccountProvider, codex: AccountProvider) -> (Logins, Calls) {
         let calls = Calls::default();
         let logins = Logins {
-            claude: Arc::new(Recording { provider: claude, calls: calls.clone() }),
-            codex: Arc::new(Recording { provider: codex, calls: calls.clone() }),
-            agy: Arc::new(Recording { provider: AccountProvider::Agy, calls: calls.clone() }),
+            claude: Arc::new(Recording {
+                provider: claude,
+                calls: calls.clone(),
+            }),
+            codex: Arc::new(Recording {
+                provider: codex,
+                calls: calls.clone(),
+            }),
+            agy: Arc::new(Recording {
+                provider: AccountProvider::Agy,
+                calls: calls.clone(),
+            }),
         };
         (logins, calls)
     }
@@ -341,12 +353,24 @@ mod tests {
 
         let refused = logins.verify_secret(&paths, AccountProvider::Claude, &claude).await;
         assert!(
-            matches!(refused, Err(AccountError::ProviderMismatch { account: AccountProvider::Claude, wanted: AccountProvider::Codex })),
+            matches!(
+                refused,
+                Err(AccountError::ProviderMismatch {
+                    account: AccountProvider::Claude,
+                    wanted: AccountProvider::Codex
+                })
+            ),
             "{refused:?}"
         );
         let refused = logins.verify_secret(&paths, AccountProvider::Codex, &codex).await;
         assert!(
-            matches!(refused, Err(AccountError::ProviderMismatch { account: AccountProvider::Codex, wanted: AccountProvider::Claude })),
+            matches!(
+                refused,
+                Err(AccountError::ProviderMismatch {
+                    account: AccountProvider::Codex,
+                    wanted: AccountProvider::Claude
+                })
+            ),
             "{refused:?}"
         );
         assert!(calls.lock().expect("calls").is_empty(), "no check ran");
@@ -377,7 +401,11 @@ mod tests {
 
     #[test]
     fn a_refusal_is_quoted_back_without_the_credential_in_it() {
-        let text = CliOutput { stdout: "", stderr: "Authentication failed for sk-ant-oat01-AbCdEfGhIjKlMnOp\n\nrun /login\n" }.reason(&[]);
+        let text = CliOutput {
+            stdout: "",
+            stderr: "Authentication failed for sk-ant-oat01-AbCdEfGhIjKlMnOp\n\nrun /login\n",
+        }
+        .reason(&[]);
         assert!(!text.contains("AbCdEfGhIjKlMnOp"), "the secret must never reach a response: {text}");
         assert!(text.contains("[redacted]"), "{text}");
         assert_eq!(text, "Authentication failed for sk-ant-\u{2026}[redacted] · run /login");
@@ -389,13 +417,21 @@ mod tests {
     #[test]
     fn the_credential_being_probed_is_removed_by_value_before_it_is_ever_stored() {
         let secret = "hunter2-gateway-issued-value";
-        let text = CliOutput { stdout: "", stderr: &format!("401 unauthorized for {secret} at https://gw/v1") }.reason(&[secret]);
+        let text = CliOutput {
+            stdout: "",
+            stderr: &format!("401 unauthorized for {secret} at https://gw/v1"),
+        }
+        .reason(&[secret]);
         assert!(!text.contains("hunter2"), "the value must not reach a 400 body: {text}");
         assert_eq!(text, "401 unauthorized for [redacted] at https://gw/v1");
 
         // And the pattern still runs underneath, for credentials this probe was
         // never handed — a login the CLI found for itself, a key in its output.
-        let both = CliOutput { stdout: "", stderr: "bad token hunter2-gateway-issued-value; config has sk-ant-oat01-AbCdEfGhIj" }.reason(&[secret]);
+        let both = CliOutput {
+            stdout: "",
+            stderr: "bad token hunter2-gateway-issued-value; config has sk-ant-oat01-AbCdEfGhIj",
+        }
+        .reason(&[secret]);
         assert!(!both.contains("hunter2") && !both.contains("AbCdEfGhIj"), "{both}");
 
         // A short "secret" is a word, and replacing every occurrence of one
@@ -406,13 +442,27 @@ mod tests {
 
     #[test]
     fn stdout_is_used_when_the_cli_said_nothing_on_stderr() {
-        assert_eq!(CliOutput { stdout: "{\"error\":\"invalid token\"}", stderr: "  \n" }.reason(&[]), "{\"error\":\"invalid token\"}");
-        assert_eq!(CliOutput { stdout: "", stderr: "" }.reason(&[]), "the claude CLI rejected the token without saying why");
+        assert_eq!(
+            CliOutput {
+                stdout: "{\"error\":\"invalid token\"}",
+                stderr: "  \n"
+            }
+            .reason(&[]),
+            "{\"error\":\"invalid token\"}"
+        );
+        assert_eq!(
+            CliOutput { stdout: "", stderr: "" }.reason(&[]),
+            "the claude CLI rejected the token without saying why"
+        );
     }
 
     #[test]
     fn a_wall_of_output_is_cut_to_something_showable() {
-        let text = CliOutput { stdout: "", stderr: &"x".repeat(4096) }.reason(&[]);
+        let text = CliOutput {
+            stdout: "",
+            stderr: &"x".repeat(4096),
+        }
+        .reason(&[]);
         assert!(text.len() <= MAX_REASON, "cut to {} characters", text.len());
     }
 

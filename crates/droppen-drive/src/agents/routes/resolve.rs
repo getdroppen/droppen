@@ -659,9 +659,7 @@ pub(super) async fn account_pick(drive: &crate::Drive, source: Source, raw: Opti
         let other_labelled: Vec<&str> = stored
             .iter()
             .filter(|account| {
-                account.provider == provider
-                    && account.kind != AccountKind::Local
-                    && account.label.trim().eq_ignore_ascii_case(LOCAL_ACCOUNT)
+                account.provider == provider && account.kind != AccountKind::Local && account.label.trim().eq_ignore_ascii_case(LOCAL_ACCOUNT)
             })
             .map(|account| account.id.as_str())
             .collect();

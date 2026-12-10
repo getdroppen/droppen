@@ -61,20 +61,12 @@ impl CodexQuotaCache {
     /// Start a probe when the reading has aged out, and hand back the run in
     /// flight so a caller can wait for it — or not.
     pub fn refresh(self: &Arc<Self>) -> Option<Pending> {
-        if let Some(entry) = self
-            .entry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-        {
+        if let Some(entry) = self.entry.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
             if entry.at.elapsed() < USAGE_TTL {
                 return None;
             }
         }
-        let mut in_flight = self
-            .in_flight
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(running) = in_flight.as_ref() {
             return Some(running.clone());
         }
@@ -86,10 +78,7 @@ impl CodexQuotaCache {
                 None => None,
             };
             cache.store(quota);
-            *cache
-                .in_flight
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            *cache.in_flight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         }
         .boxed()
         .shared();

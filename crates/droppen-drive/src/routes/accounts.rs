@@ -165,21 +165,21 @@ pub async fn continue_session_on_account(
     }
 
     let new_id = uuid::Uuid::new_v4().to_string();
-    let copy = state.drive.providers.continue_on_account(source, &id, &new_id).await.map_err(|error| match error {
-        ContinueError::Unsupported => continue_not_supported(source),
-        ContinueError::NotFound => ApiError::not_found("session not found"),
-        ContinueError::Taken => ApiError::conflict(error.to_string()),
-        ContinueError::Io(_) => {
-            tracing::warn!(session = %id, %error, "cannot copy a local-login session into this instance's root");
-            ApiError::internal("cannot copy the conversation")
-        }
-    })?;
-    if let Err(error) = state
+    let copy = state
         .drive
-        .accounts
-        .bind_session_account(&new_id, Some(&account.id), provider)
+        .providers
+        .continue_on_account(source, &id, &new_id)
         .await
-    {
+        .map_err(|error| match error {
+            ContinueError::Unsupported => continue_not_supported(source),
+            ContinueError::NotFound => ApiError::not_found("session not found"),
+            ContinueError::Taken => ApiError::conflict(error.to_string()),
+            ContinueError::Io(_) => {
+                tracing::warn!(session = %id, %error, "cannot copy a local-login session into this instance's root");
+                ApiError::internal("cannot copy the conversation")
+            }
+        })?;
+    if let Err(error) = state.drive.accounts.bind_session_account(&new_id, Some(&account.id), provider).await {
         // A copy with no account would list as a managed session that refuses
         // every message; better no copy at all.
         tracing::warn!(session = %id, continued = %new_id, %error, "cannot bind the continued session; removing the copy");
@@ -261,7 +261,11 @@ async fn write_binding(state: &DriveState, source: Source, id: &str, account_id:
     // limit until the choice has stood for a while (see
     // [`droppen_accounts::rotation::HAND_BINDING_GRACE_MS`]).
     if state.drive.providers.capabilities(source).rotations && account_id.is_some() {
-        state.drive.accounts.rotation_log().note_hand_binding(id, droppen_accounts::rest::now_ms());
+        state
+            .drive
+            .accounts
+            .rotation_log()
+            .note_hand_binding(id, droppen_accounts::rest::now_ms());
     }
     // The binding shows on the session row, so the list has to be re-read.
     state.refresh.request_refresh(Some((&source, id)));

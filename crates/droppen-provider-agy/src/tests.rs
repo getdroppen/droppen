@@ -793,10 +793,7 @@ async fn agy_auth_login_guards_and_verify_updates_quota_and_clears_auth_limit() 
         .create("AGY Account", AccountProvider::Agy, Credential::NativeLogin)
         .await
         .expect("agy account");
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let _ = accounts.limit_log().record(
         &droppen_accounts::rest::Observation {
             account_id: agy_acct.id.clone(),
@@ -852,10 +849,7 @@ struct MockMcpDecoration {
 }
 
 impl MockMcpDecoration {
-    fn new(
-        host_servers: Vec<droppen_provider::StdioMcpServer>,
-        extra_servers: Vec<droppen_provider::StdioMcpServer>,
-    ) -> Arc<Self> {
+    fn new(host_servers: Vec<droppen_provider::StdioMcpServer>, extra_servers: Vec<droppen_provider::StdioMcpServer>) -> Arc<Self> {
         Arc::new(Self {
             host_servers: std::sync::Mutex::new(host_servers),
             extra_servers: std::sync::Mutex::new(extra_servers),
@@ -893,11 +887,7 @@ impl droppen_provider::SpawnDecoration for MockMcpDecoration {
         Box::pin(async {})
     }
 
-    fn mcp_servers<'a>(
-        &'a self,
-        source: Source,
-        _id: &'a str,
-    ) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+    fn mcp_servers<'a>(&'a self, source: Source, _id: &'a str) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         assert_eq!(source, Source::Agy);
         let list = self.host_servers.lock().unwrap_or_else(|e| e.into_inner()).clone();
         Box::pin(async move { list })
@@ -926,10 +916,7 @@ impl droppen_provider::SpawnDecoration for MockMcpDecoration {
         Box::pin(async move { droppen_provider::ExtraMcp { servers, lease } })
     }
 
-    fn extra_mcp_specs<'a>(
-        &'a self,
-        agent: &'a str,
-    ) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+    fn extra_mcp_specs<'a>(&'a self, agent: &'a str) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         assert_eq!(agent, "agy");
         let servers = self.extra_servers.lock().unwrap_or_else(|e| e.into_inner()).clone();
         Box::pin(async move { servers })
@@ -1309,12 +1296,9 @@ async fn agy_archive_and_respawn_do_not_deadlock_and_failed_respawn_exits_driver
     // promptly without SpawnGate AB-BA deadlock.
     std::fs::write(work.join("slow_open"), "1").expect("slow_open");
     agy.run().permission_picked(&session_id, droppen_provider::models::TURBO_PERMISSION);
-    let archive_result = tokio::time::timeout(
-        Duration::from_secs(10),
-        agy.run().archive(providers.gate(), &session_id),
-    )
-    .await
-    .expect("archive must never deadlock against respawn");
+    let archive_result = tokio::time::timeout(Duration::from_secs(10), agy.run().archive(providers.gate(), &session_id))
+        .await
+        .expect("archive must never deadlock against respawn");
 
     // If archive ran after respawn or refused while busy, ensure session is
     // still healthy; if archive succeeded, unarchive before the zombie test.
@@ -1336,11 +1320,7 @@ async fn agy_archive_and_respawn_do_not_deadlock_and_failed_respawn_exits_driver
     } else {
         // Wait for the slow respawn to finish settling.
         for _ in 0..100 {
-            if agy
-                .run()
-                .resident(&session_id)
-                .is_some_and(|s| s.phase == droppen_provider::Phase::Idle)
-            {
+            if agy.run().resident(&session_id).is_some_and(|s| s.phase == droppen_provider::Phase::Idle) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1351,12 +1331,12 @@ async fn agy_archive_and_respawn_do_not_deadlock_and_failed_respawn_exits_driver
     // Now force the next respawn (Turbo toggle via PermissionPicked) to fail:
     // the driver must exit cleanly instead of remaining a zombie.
     std::fs::write(work.join("fail_spawn"), "1").expect("fail_spawn");
-    let currently_turbo = agy
-        .run()
-        .resident(&session_id)
-        .and_then(|s| s.turbo.map(|t| t.on))
-        .unwrap_or(false);
-    let next_perm = if currently_turbo { "auto" } else { droppen_provider::models::TURBO_PERMISSION };
+    let currently_turbo = agy.run().resident(&session_id).and_then(|s| s.turbo.map(|t| t.on)).unwrap_or(false);
+    let next_perm = if currently_turbo {
+        "auto"
+    } else {
+        droppen_provider::models::TURBO_PERMISSION
+    };
     agy.run().permission_picked(&session_id, next_perm);
 
     for _ in 0..150 {
@@ -1663,10 +1643,50 @@ async fn agy_non_turbo_permission_mode_restores_across_mcp_respawn() {
     assert_eq!(set_modes[1]["mode"], "plan");
     assert_ne!(set_modes[0]["pid"], set_modes[1]["pid"]);
     assert_eq!(
-        agy.run()
-            .resident(&session_id)
-            .and_then(|s| s.turbo.and_then(|t| t.mode.0)),
+        agy.run().resident(&session_id).and_then(|s| s.turbo.and_then(|t| t.mode.0)),
         Some("plan".to_string())
     );
     agy.run().archive(providers.gate(), &session_id).await.expect("archive");
+}
+
+/// Cold-resuming a legacy unbound Antigravity session lazily adopts and binds
+/// the Antigravity `Local` account when one exists so rests and quota readings
+/// follow its UUID.
+#[tokio::test]
+async fn legacy_unbound_agy_session_lazily_binds_to_agy_local_on_resume() {
+    use droppen_accounts::login::Logins;
+    use droppen_accounts::quota::QuotaCache;
+    use droppen_accounts::store::{AccountProvider, AccountsStore, Credential};
+    use droppen_base::process_env::Env;
+    use droppen_instance::instance::InstanceDirs;
+
+    struct NoopDecoration;
+    impl droppen_provider::SpawnDecoration for NoopDecoration {
+        fn decorate<'a>(&'a self, _source: Source, _id: &'a str, _env: &'a mut Env) -> futures_util::future::BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(dir.path().to_path_buf()));
+    let instance = InstanceDirs::new(&paths.data_dir(), "default").expect("instance dirs");
+    let accounts = Arc::new(AccountsStore::new(paths.clone(), Logins::stand_ins()));
+    let quota = Arc::new(QuotaCache::new(paths.clone(), Logins::stand_ins()));
+    let reg = droppen_provider::InjectionRegistry::new(paths, &instance, accounts.clone(), quota, Arc::new(NoopDecoration));
+    let runs = crate::AgyRuns::new(reg.host.clone(), Arc::new(NoopDecoration));
+
+    let legacy_sid = "55555555-6666-4777-8888-999999999999";
+    assert_eq!(runs.resolve_resume_account(legacy_sid).await.expect("no local yet"), None);
+
+    let local = accounts
+        .create("Local AGY", AccountProvider::Agy, Credential::Local)
+        .await
+        .expect("create agy local");
+    let resolved = runs.resolve_resume_account(legacy_sid).await.expect("lazy bind");
+    assert_eq!(resolved.as_deref(), Some(local.id.as_str()));
+    assert_eq!(
+        accounts.session_account_id_for(legacy_sid, AccountProvider::Agy).await.as_deref(),
+        Some(local.id.as_str()),
+        "legacy unbound AGY session must be lazily bound to AGY Local"
+    );
 }

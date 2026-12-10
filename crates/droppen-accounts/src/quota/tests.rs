@@ -574,10 +574,9 @@ fn only_an_unambiguous_429_counts_as_rate_limited() {
     assert!(!"processed 4290000 tokens across the week".is_rate_limited());
 }
 
-/// Constraint 2 (RED LINE): Codex `Local` quota lives exclusively in the
-/// in-memory `CodexQuotaCache` and MUST NEVER write `<data>/accounts/<id>/usage.json`
-/// (which would poison external `accounts/*/usage.json` scanners into picking
-/// Codex accounts for Claude dispatches).
+/// Codex `Local` quota lives exclusively in the in-memory `CodexQuotaCache` and
+/// never writes `<data>/accounts/<id>/usage.json`, keeping file-backed usage
+/// directories exclusive to Claude and Antigravity.
 #[tokio::test]
 async fn codex_local_quota_stays_in_memory_and_never_writes_account_usage_json() {
     use crate::store::{AccountKind, AccountProvider, AccountsStore, Credential};
@@ -593,9 +592,7 @@ async fn codex_local_quota_stays_in_memory_and_never_writes_account_usage_json()
 
     // 1. probe_target_for_kind must decline Codex Local.
     assert!(
-        login
-            .probe_target_for_kind(&paths, AccountProvider::Codex, AccountKind::Local)
-            .is_none(),
+        login.probe_target_for_kind(&paths, AccountProvider::Codex, AccountKind::Local).is_none(),
         "Codex Local has no file-backed probe target"
     );
 
@@ -617,9 +614,7 @@ async fn codex_local_quota_stays_in_memory_and_never_writes_account_usage_json()
     // 3. Also exercise sweep & fallback_for_kind — none may create usage.json.
     cache.sweep(&store).await;
     assert!(
-        cache
-            .fallback_for_kind(&login, AccountProvider::Codex, AccountKind::Local)
-            .is_none(),
+        cache.fallback_for_kind(&login, AccountProvider::Codex, AccountKind::Local).is_none(),
         "Codex Local fallback never schedules a file-backed probe"
     );
     assert!(
@@ -628,8 +623,8 @@ async fn codex_local_quota_stays_in_memory_and_never_writes_account_usage_json()
     );
 }
 
-/// Constraint 5: `AccountKind::Local` probes pass `config_dir: None`, share
-/// machine-wide `local-usage.probe.lock` / `local-agy-usage.probe.lock`, and
+/// `AccountKind::Local` probes pass `config_dir: None`, share machine-wide
+/// `local-usage.probe.lock` / `local-agy-usage.probe.lock`, and
 /// `ingest_session_for_kind` heals a remembered `NotLoggedIn` verdict.
 #[tokio::test]
 async fn local_probes_use_machine_lock_none_config_dir_and_self_heal_not_logged_in() {

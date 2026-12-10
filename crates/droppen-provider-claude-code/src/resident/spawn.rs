@@ -4,16 +4,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use droppen_accounts::store::{AccountKind, AccountProvider};
 use crate::claude_roots;
-use droppen_provider::common::{new_uuid, session_workdir, CHAT_SYSTEM_PROMPT};
 use crate::resident;
-use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
 use crate::sessions::claude;
-use droppen_sessions::context::{context_window, ModelIdExt, LARGE_CONTEXT_WINDOW};
-use droppen_sessions::Source;
+use droppen_accounts::store::{AccountKind, AccountProvider};
 use droppen_base::process_env::{claude_env, claude_env_bare, clean_env_bare, Env};
 use droppen_instance::paths::{ClaudeRoot, Paths};
+use droppen_provider::common::{new_uuid, session_workdir, CHAT_SYSTEM_PROMPT};
+use droppen_provider::{require_provider, AccountChoice, InjectError, Placement, SendOptions, SendTo, Sent, SpawnGate, StartAt, StdioMcpServer};
+use droppen_sessions::context::{context_window, ModelIdExt, LARGE_CONTEXT_WINDOW};
+use droppen_sessions::Source;
 
 /// The instant-chat settings: the persona, and no tools at all.
 ///
@@ -166,10 +166,7 @@ pub(super) fn with_open_settings_from(recipe: &resident::Recipe, live: &resident
 /// with `--disallowedTools`.
 pub(super) fn insert_mcp_config_arg(args: &mut Vec<String>, path: &Path) {
     let pair = ["--mcp-config".to_string(), path.to_string_lossy().into_owned()];
-    if let Some(pos) = args
-        .iter()
-        .position(|a| a == "--permission-prompt-tool" || a == "--disallowedTools")
-    {
+    if let Some(pos) = args.iter().position(|a| a == "--permission-prompt-tool" || a == "--disallowedTools") {
         args.splice(pos..pos, pair);
     } else {
         args.extend(pair);
@@ -431,7 +428,8 @@ impl super::ClaudeCodeRuns {
     /// well. Refusing would only make the root's own login (which no-account
     /// sessions need) and account sessions mutually exclusive.
     async fn owned_claude_env(&self, account_id: Option<&str>) -> Result<Env, InjectError> {
-        let dir = claude_roots::ClaudeRoots::of(&self.host.paths).ensure_managed()
+        let dir = claude_roots::ClaudeRoots::of(&self.host.paths)
+            .ensure_managed()
             .await
             .map_err(|error| InjectError::Internal(format!("cannot create this instance's Claude root: {error}")))?;
         let mut vars = vec![("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned())];
@@ -458,9 +456,7 @@ impl super::ClaudeCodeRuns {
     async fn local_claude_env(&self, account_id: &str) -> Result<Env, InjectError> {
         let launch = self.host.accounts.account_env(account_id).await?;
         require_provider(&launch, AccountProvider::Claude)?;
-        Ok(claude_env(
-            launch.env.into_iter().filter(|(key, _)| key != "CLAUDE_CONFIG_DIR"),
-        ))
+        Ok(claude_env(launch.env.into_iter().filter(|(key, _)| key != "CLAUDE_CONFIG_DIR")))
     }
 }
 
@@ -550,8 +546,14 @@ impl super::ClaudeCodeRuns {
                     return Err(InjectError::LocalSessionAccount);
                 }
                 AccountChoice::Local => {
-                    if let Some(local_id) = self.host.accounts.local_account_id(AccountProvider::Claude).await {
+                    if let Some(local_id) = self.host.accounts.local_account_id(AccountProvider::Claude) {
                         let env = self.local_claude_env(&local_id).await?;
+                        if Some(local_id.as_str()) != bound.as_deref() {
+                            self.host
+                                .accounts
+                                .bind_session_account(id, Some(&local_id), AccountProvider::Claude)
+                                .await?;
+                        }
                         let login = self.login_of(Some(local_id)).await;
                         return Ok((env, login));
                     }
@@ -565,6 +567,18 @@ impl super::ClaudeCodeRuns {
                             return Ok((env, login));
                         }
                     }
+                    // Lazily bind legacy unbound local-root sessions onto the
+                    // Claude Local account so rests, quota readings, and
+                    // `auto_compact_window` flow through the flattened account.
+                    if let Some(local_id) = self.host.accounts.local_account_id(AccountProvider::Claude) {
+                        let env = self.local_claude_env(&local_id).await?;
+                        self.host
+                            .accounts
+                            .bind_session_account(id, Some(&local_id), AccountProvider::Claude)
+                            .await?;
+                        let login = self.login_of(Some(local_id)).await;
+                        return Ok((env, login));
+                    }
                     return Ok((claude_env_bare(), ClaudeLogin::default()));
                 }
             }
@@ -577,13 +591,7 @@ impl super::ClaudeCodeRuns {
             AccountChoice::Local => None,
             // Only a new start carries a rule's account; on a resume it is a name.
             AccountChoice::Account(chosen) | AccountChoice::Rule(chosen) => {
-                if self
-                    .host
-                    .accounts
-                    .get(chosen)
-                    .await
-                    .is_some_and(|a| a.kind == AccountKind::Local)
-                {
+                if self.host.accounts.get(chosen).await.is_some_and(|a| a.kind == AccountKind::Local) {
                     return Err(InjectError::LocalSessionAccount);
                 }
                 Some(chosen.clone())
@@ -744,8 +752,17 @@ impl super::ClaudeCodeRuns {
         let recipe = claude_recipe(&self.host.paths, Some(cwd), options, env, login);
         let (prompt, images, files) = claude_prompt_and_attachments(text, options);
         // A brand-new session's first message: nothing is ahead of it.
-        self.deliver(gate, &id, &prompt, images, files, recipe, options.message_id.clone(), Placement::default())
-            .await?;
+        self.deliver(
+            gate,
+            &id,
+            &prompt,
+            images,
+            files,
+            recipe,
+            options.message_id.clone(),
+            Placement::default(),
+        )
+        .await?;
         Ok(id)
     }
 }
@@ -760,21 +777,17 @@ impl super::ClaudeCodeRuns {
     /// `to` fits. A recipe that was not `from`'s to begin with, or a `from` the
     /// store no longer holds, is rebuilt from scratch the way the send path
     /// builds one instead.
-    pub(super) async fn retarget_recipe(&self, session: &str, recipe: &resident::Recipe, from: &str, to: &str) -> Result<resident::Recipe, InjectError> {
+    pub(super) async fn retarget_recipe(
+        &self,
+        session: &str,
+        recipe: &resident::Recipe,
+        from: &str,
+        to: &str,
+    ) -> Result<resident::Recipe, InjectError> {
         // Hard guard: never mid-session rotate onto or off a Claude `Local`
         // account (its transcript lives in `~/.claude`, not the managed root).
-        if self
-            .host
-            .accounts
-            .get(from)
-            .await
-            .is_some_and(|a| a.kind == AccountKind::Local)
-            || self
-                .host
-                .accounts
-                .get(to)
-                .await
-                .is_some_and(|a| a.kind == AccountKind::Local)
+        if self.host.accounts.get(from).await.is_some_and(|a| a.kind == AccountKind::Local)
+            || self.host.accounts.get(to).await.is_some_and(|a| a.kind == AccountKind::Local)
         {
             return Err(InjectError::LocalSessionAccount);
         }
