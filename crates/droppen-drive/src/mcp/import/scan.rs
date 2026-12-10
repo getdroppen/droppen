@@ -64,7 +64,7 @@ impl ScannedSources {
         Self { sources }
     }
 
-    /// Build the secret-free `GET /api/mcp-servers/import-candidates` response.
+    /// Build the secret-free `GET /api/mcp-servers/import/candidates` response.
     pub(super) fn candidates_response(&self, existing_ids: &HashSet<String>) -> McpImportCandidatesResponse {
         let mut ids_by_source: HashMap<ClaudeRoot, HashSet<String>> = HashMap::new();
         for scanned in &self.sources {

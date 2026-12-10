@@ -63,8 +63,8 @@ async fn mcp_routes_enforce_bridge_posture_plugin_refusal_and_host_redaction() {
 
     assert_eq!(refusal("GET", "/api/mcp-servers", limited), None);
     for (method, path) in [
-        ("GET", "/api/mcp-servers/import-candidates"),
-        ("POST", "/api/mcp-servers/import"),
+        ("GET", "/api/mcp-servers/import/candidates"),
+        ("POST", "/api/mcp-servers/import/run"),
         ("PUT", "/api/mcp-servers/example-memory"),
         ("DELETE", "/api/mcp-servers/example-memory"),
         ("POST", "/api/mcp-servers/example-memory/check"),
@@ -93,17 +93,17 @@ async fn mcp_routes_enforce_bridge_posture_plugin_refusal_and_host_redaction() {
     )
     .await;
     assert!(matches!(status, 403 | 404), "plugin frame must be refused: {status}");
-    let (status, _) = send(&mut router, "GET", "/api/mcp-servers/import-candidates", &plugin_headers, None).await;
-    assert!(matches!(status, 403 | 404), "plugin frame must be refused on import-candidates: {status}");
+    let (status, _) = send(&mut router, "GET", "/api/mcp-servers/import/candidates", &plugin_headers, None).await;
+    assert!(matches!(status, 403 | 404), "plugin frame must be refused on import/candidates: {status}");
     let (status, _) = send(
         &mut router,
         "POST",
-        "/api/mcp-servers/import",
+        "/api/mcp-servers/import/run",
         &plugin_headers,
         Some(json!({ "items": [{ "source": "local", "rawName": "example" }] })),
     )
     .await;
-    assert!(matches!(status, 403 | 404), "plugin frame must be refused on import: {status}");
+    assert!(matches!(status, 403 | 404), "plugin frame must be refused on import/run: {status}");
 
     // Saving HTTP and stdio MCP secrets wires them straight into `RunHost::redact`
     // (which backs ACP, Claude Code, and Codex stderr/error redaction).

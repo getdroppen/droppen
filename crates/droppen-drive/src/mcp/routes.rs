@@ -546,7 +546,8 @@ pub async fn list_mcp_import_candidates(
 /// selectors and optional overrides (never filesystem paths or credentials),
 /// persists each server under per-id serialization with secret-free audit
 /// logging, refreshes redaction secrets, and optionally runs connectivity
-/// checks without rolling back saved servers on check failure.
+/// checks on enabled servers without rolling back saved servers on check
+/// failure (disabled servers are never executed during import).
 #[api(
     id = "import_mcp_servers",
     group = "mcp",
@@ -578,8 +579,8 @@ impl McpState {
     {
         router
             .get("/api/mcp-servers", list_mcp_servers)
-            .get("/api/mcp-servers/import-candidates", list_mcp_import_candidates)
-            .post("/api/mcp-servers/import", import_mcp_servers)
+            .get("/api/mcp-servers/import/candidates", list_mcp_import_candidates)
+            .post("/api/mcp-servers/import/run", import_mcp_servers)
             .put("/api/mcp-servers/{id}", put_mcp_server)
             .delete("/api/mcp-servers/{id}", delete_mcp_server)
             .post("/api/mcp-servers/{id}/check", check_mcp_server)

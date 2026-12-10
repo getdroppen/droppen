@@ -199,7 +199,7 @@ pub struct McpImportCandidate {
     pub unsupported_reason: Optional<McpImportUnsupportedReason>,
 }
 
-/// Response of `GET /api/mcp-servers/import-candidates`.
+/// Response of `GET /api/mcp-servers/import/candidates`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportCandidatesResponse {
@@ -209,7 +209,7 @@ pub struct McpImportCandidatesResponse {
     pub candidates: Vec<McpImportCandidate>,
 }
 
-/// One server selected for import in `POST /api/mcp-servers/import`.
+/// One server selected for import in `POST /api/mcp-servers/import/run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportItemRequest {
@@ -234,18 +234,18 @@ pub struct McpImportItemRequest {
     pub overwrite: bool,
 }
 
-/// Request body of `POST /api/mcp-servers/import`.
+/// Request body of `POST /api/mcp-servers/import/run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportRequest {
     /// Servers to import from trusted Claude Code files (`1..=32`).
     pub items: Vec<McpImportItemRequest>,
-    /// Whether to run connectivity checks after saving (defaults to `true`).
+    /// Whether to run connectivity checks after saving enabled servers (defaults to `true`; disabled servers are skipped).
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub run_check: Optional<bool>,
 }
 
-/// Per-item outcome of `POST /api/mcp-servers/import`.
+/// Per-item outcome of `POST /api/mcp-servers/import/run`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "snake_case")]
 pub enum McpImportItemStatus {
@@ -257,7 +257,7 @@ pub enum McpImportItemStatus {
     Failed,
 }
 
-/// Result for one item requested in `POST /api/mcp-servers/import`.
+/// Result for one item requested in `POST /api/mcp-servers/import/run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportItemResult {
@@ -280,7 +280,7 @@ pub struct McpImportItemResult {
     pub check: Optional<McpServerCheck>,
 }
 
-/// Response of `POST /api/mcp-servers/import`.
+/// Response of `POST /api/mcp-servers/import/run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportResponse {
@@ -362,7 +362,7 @@ fn plan_batch(items: Vec<McpImportItemRequest>, scanned: &ScannedSources) -> Res
     Ok(planned)
 }
 
-/// Orchestrator for `POST /api/mcp-servers/import`.
+/// Orchestrator for `POST /api/mcp-servers/import/run`.
 pub(super) struct McpImporter<'a> {
     state: &'a McpState,
     caller: &'a McpCaller,
@@ -384,7 +384,7 @@ impl<'a> McpImporter<'a> {
         let is_cloud = self.caller.is_cloud();
 
         let mut results = Vec::with_capacity(planned.len());
-        let mut imported_servers: Vec<(usize, McpServer)> = Vec::new();
+        let mut check_targets: Vec<(usize, McpServer)> = Vec::new();
         let mut any_imported = false;
         let mut renew_agents: Option<Vec<String>> = None;
 
@@ -393,21 +393,22 @@ impl<'a> McpImporter<'a> {
             if let Some(saved) = outcome.saved {
                 any_imported = true;
                 merge_renew_agents(&mut renew_agents, outcome.renew);
-                imported_servers.push((results.len(), saved));
+                if saved.enabled {
+                    check_targets.push((results.len(), saved));
+                }
             }
             results.push(outcome.result);
         }
 
         if any_imported {
-            // Refresh exact-value redaction secrets before renewing sessions or
-            // running checks so newly imported credentials are scrubbed across
-            // all diagnostics and sibling server checks.
+            // Keep the fallback secret cache current immediately after writes;
+            // check redaction also queries `ExtraSecrets::secrets()` live.
             let _ = self.state.drive.mcp.refresh_secrets();
             if let Some(agents) = renew_agents {
                 renew_in_background(self.state, agents);
             }
-            if run_check && !imported_servers.is_empty() {
-                self.run_checks(imported_servers, &mut results).await;
+            if run_check && !check_targets.is_empty() {
+                self.run_checks(check_targets, &mut results).await;
             }
         }
 
@@ -437,8 +438,13 @@ impl<'a> McpImporter<'a> {
 
         let _changing = self.state.drive.mcp.stdio().changing(&item.target_id).await;
         let db = droppen_instance::db::at(self.state.drive.paths.instance_db());
-        if !item.req.overwrite && db.get_mcp_server_row(&item.target_id).is_some() {
+        let existing_rows = db.list_mcp_server_rows();
+        let exists = existing_rows.contains_key(&item.target_id);
+        if !item.req.overwrite && exists {
             return SingleImportOutcome::skipped(&item, "already_exists");
+        }
+        if !exists && existing_rows.len() >= MAX_SERVERS {
+            return SingleImportOutcome::failed(&item, "limit_reached");
         }
 
         let before = self.state.drive.mcp.store().get(&item.target_id);
@@ -468,14 +474,7 @@ impl<'a> McpImporter<'a> {
                 }
             }
             Err(StoreError::Conflict(_)) => SingleImportOutcome::failed(&item, "conflict"),
-            Err(StoreError::Invalid(msg)) => {
-                let reason = if msg.contains("at most") && msg.contains("extra MCP servers") {
-                    "limit_reached"
-                } else {
-                    "invalid_config"
-                };
-                SingleImportOutcome::failed(&item, reason)
-            }
+            Err(StoreError::Invalid(_)) => SingleImportOutcome::failed(&item, "invalid_config"),
             Err(StoreError::Internal(_)) => SingleImportOutcome::failed(&item, "internal_error"),
         }
     }

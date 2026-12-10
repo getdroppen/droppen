@@ -635,3 +635,205 @@ async fn import_handles_conflicts_rename_overwrite_quoted_env_and_batch_validati
     assert_eq!(updated.name, "Overwritten");
     assert!(!updated.enabled);
 }
+
+#[test]
+fn self_invocation_loop_guard_blocks_remote_hand_server_env_wrappers_and_flags() {
+    let wrapped_cases = [
+        (
+            "rh-server",
+            json!({ "command": "/usr/local/bin/remote-hand-server", "args": ["mcp-bridge"] }),
+        ),
+        ("env-bare", json!({ "command": "env", "args": ["droppen", "mcp-bridge"] })),
+        (
+            "env-vars",
+            json!({ "command": "/usr/bin/env", "args": ["FOO=1", "remote-hand-server", "mcp-agents"] }),
+        ),
+        (
+            "env-split",
+            json!({ "command": "/usr/bin/env", "args": ["-S", "droppen --flag mcp-bridge"] }),
+        ),
+        (
+            "global-flags",
+            json!({ "command": "droppen", "args": ["--instance", "staging", "mcp-bridge"] }),
+        ),
+    ];
+    for (name, val) in wrapped_cases {
+        assert!(
+            matches!(classify_entry(name, &val), EntryDisposition::HardSkipped),
+            "{name} must be hard-skipped"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disabled_stdio_import_defaults_disabled_and_never_runs_check_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (paths, drive) = crate::fake::drive(dir.path());
+    let state = McpState { drive: drive.clone() };
+    let primary = McpCaller::primary();
+
+    let marker = dir.path().join("should-never-run.marker");
+    write_json(
+        &paths.home.join(".claude.json"),
+        &json!({
+            "mcpServers": {
+                "Disabled_Cmd": {
+                    "command": "/bin/sh",
+                    "args": ["-c", format!("touch '{}'", marker.display())],
+                    "disabled": true
+                }
+            }
+        }),
+    );
+
+    let res = import_mcp_servers(
+        gotcha::State(state),
+        primary,
+        droppen_http::extract::ApiJson(McpImportRequest {
+            items: vec![McpImportItemRequest {
+                source: ClaudeRoot::Local,
+                raw_name: "Disabled_Cmd".into(),
+                id: None.into(),
+                name: None.into(),
+                enabled: None.into(),
+                agents: None.into(),
+                overwrite: false,
+            }],
+            run_check: Some(true).into(),
+        }),
+    )
+    .await
+    .expect("import ok")
+    .0;
+
+    assert_eq!(res.results.len(), 1);
+    assert_eq!(res.results[0].status, McpImportItemStatus::Imported);
+    assert_eq!(res.results[0].server.as_ref().map(|s| s.enabled), Some(false));
+    assert!(
+        res.results[0].check.is_none(),
+        "disabled server must not be checked during import: {:?}",
+        res.results[0].check
+    );
+    let saved = McpServerStore::of(&paths).get("disabled-cmd").expect("persisted");
+    assert!(!saved.enabled, "Claude disabled:true must persist as enabled:false");
+    assert!(!marker.exists(), "disabled stdio server command must never execute when runCheck=true");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fifo_claude_json_is_refused_without_blocking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::for_instance(dir.path().to_path_buf(), "fifo-test"));
+    let fifo = paths.home.join(".claude.json");
+    let status = std::process::Command::new("mkfifo").arg(&fifo).status().expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed: {status}");
+
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(2), discover_candidates(paths))
+        .await
+        .expect("O_NONBLOCK must prevent hanging on a FIFO");
+    assert_eq!(resp.sources[0].status, McpImportSourceStatus::Unreadable);
+    assert!(resp.candidates.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn import_reports_exact_static_reason_codes_when_source_is_unavailable_or_missing() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (paths, drive) = crate::fake::drive(dir.path());
+    let state = McpState { drive: drive.clone() };
+    let primary = McpCaller::primary();
+    let local_file = paths.home.join(".claude.json");
+
+    let run_one = |raw_name: &str| {
+        let state = state.clone();
+        let primary = primary.clone();
+        let raw_name = raw_name.to_string();
+        async move {
+            import_mcp_servers(
+                gotcha::State(state),
+                primary,
+                droppen_http::extract::ApiJson(McpImportRequest {
+                    items: vec![McpImportItemRequest {
+                        source: ClaudeRoot::Local,
+                        raw_name,
+                        id: None.into(),
+                        name: None.into(),
+                        enabled: None.into(),
+                        agents: None.into(),
+                        overwrite: false,
+                    }],
+                    run_check: Some(false).into(),
+                }),
+            )
+            .await
+            .expect("import response")
+            .0
+            .results
+            .into_iter()
+            .next()
+            .expect("one result")
+        }
+    };
+
+    // 1. Missing source file -> source_missing.
+    let res = run_one("alpha").await;
+    assert_eq!(res.status, McpImportItemStatus::Failed);
+    assert_eq!(res.reason.as_deref(), Some("source_missing"));
+
+    // 2. Symlink source file -> source_symlink_refused.
+    let target = dir.path().join("target.json");
+    write_json(
+        &target,
+        &json!({ "mcpServers": { "alpha": { "type": "http", "url": "https://a.example.test/mcp" } } }),
+    );
+    symlink(&target, &local_file).expect("symlink");
+    let res = run_one("alpha").await;
+    assert_eq!(res.status, McpImportItemStatus::Failed);
+    assert_eq!(res.reason.as_deref(), Some("source_symlink_refused"));
+    std::fs::remove_file(&local_file).expect("rm symlink");
+
+    // 3. Invalid JSON -> source_invalid.
+    std::fs::write(&local_file, "{not-valid-json").expect("write invalid");
+    let res = run_one("alpha").await;
+    assert_eq!(res.status, McpImportItemStatus::Failed);
+    assert_eq!(res.reason.as_deref(), Some("source_invalid"));
+
+    // 4. Oversized file -> source_too_large.
+    let big = std::fs::File::create(&local_file).expect("create big");
+    big.set_len(MAX_IMPORT_FILE_BYTES + 1).expect("set_len");
+    drop(big);
+    let res = run_one("alpha").await;
+    assert_eq!(res.status, McpImportItemStatus::Failed);
+    assert_eq!(res.reason.as_deref(), Some("source_too_large"));
+
+    // 5. Valid file but missing entry key -> not_found.
+    write_json(&local_file, &json!({ "mcpServers": {} }));
+    let res = run_one("alpha").await;
+    assert_eq!(res.status, McpImportItemStatus::Failed);
+    assert_eq!(res.reason.as_deref(), Some("not_found"));
+
+    // 6. Capacity full (MAX_SERVERS rows) -> limit_reached without string matching.
+    let store = McpServerStore::of(&paths);
+    for i in 0..MAX_SERVERS {
+        store
+            .upsert(
+                &format!("srv-{i:02}"),
+                &McpServerUpdate {
+                    transport: Some(McpTransport::Http).into(),
+                    url: Some("https://a.example.test/mcp".into()).into(),
+                    ..Default::default()
+                },
+            )
+            .expect("seed server");
+    }
+    write_json(
+        &local_file,
+        &json!({ "mcpServers": { "extra-one": { "type": "http", "url": "https://extra.example.test/mcp" } } }),
+    );
+    let res = run_one("extra-one").await;
+    assert_eq!(res.status, McpImportItemStatus::Failed);
+    assert_eq!(res.reason.as_deref(), Some("limit_reached"));
+}

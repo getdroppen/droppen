@@ -323,10 +323,10 @@ async fn session_and_agent_tokens_receive_403_for_stdio_and_http_mcp_config() {
         assert_eq!(s, 403, "{label} GET check stdio: {b}");
         let (s, b) = req_with_token(&guarded, "GET", "/api/mcp-servers", tok, None).await;
         assert_eq!(s, 403, "{label} GET list: {b}");
-        let (s, b) = req_with_token(&guarded, "GET", "/api/mcp-servers/import-candidates", tok, None).await;
-        assert_eq!(s, 403, "{label} GET import-candidates: {b}");
-        let (s, b) = req_with_token(&guarded, "POST", "/api/mcp-servers/import", tok, Some(&import_body)).await;
-        assert_eq!(s, 403, "{label} POST import: {b}");
+        let (s, b) = req_with_token(&guarded, "GET", "/api/mcp-servers/import/candidates", tok, None).await;
+        assert_eq!(s, 403, "{label} GET import/candidates: {b}");
+        let (s, b) = req_with_token(&guarded, "POST", "/api/mcp-servers/import/run", tok, Some(&import_body)).await;
+        assert_eq!(s, 403, "{label} POST import/run: {b}");
     }
 
     // Existing server is still untouched.
@@ -352,10 +352,10 @@ async fn session_and_agent_tokens_receive_403_for_stdio_and_http_mcp_config() {
         assert_eq!(s, 403, "open server {label} DELETE stdio: {b}");
         let (s, b) = req_with_token(&open, "POST", "/api/mcp-servers/existing-stdio/check", tok, None).await;
         assert_eq!(s, 403, "open server {label} POST check stdio: {b}");
-        let (s, b) = req_with_token(&open, "GET", "/api/mcp-servers/import-candidates", tok, None).await;
-        assert_eq!(s, 403, "open server {label} GET import-candidates: {b}");
-        let (s, b) = req_with_token(&open, "POST", "/api/mcp-servers/import", tok, Some(&import_body)).await;
-        assert_eq!(s, 403, "open server {label} POST import: {b}");
+        let (s, b) = req_with_token(&open, "GET", "/api/mcp-servers/import/candidates", tok, None).await;
+        assert_eq!(s, 403, "open server {label} GET import/candidates: {b}");
+        let (s, b) = req_with_token(&open, "POST", "/api/mcp-servers/import/run", tok, Some(&import_body)).await;
+        assert_eq!(s, 403, "open server {label} POST import/run: {b}");
     }
     open.stop().await;
 }
@@ -688,8 +688,8 @@ async fn claude_code_import_discovers_redacted_candidates_imports_audits_and_che
     )
     .expect("write .claude.json");
 
-    // 1. GET /api/mcp-servers/import-candidates returns zero secrets and omits hard-skipped entries.
-    let (status, body) = req_with_token(&server, "GET", "/api/mcp-servers/import-candidates", &token, None).await;
+    // 1. GET /api/mcp-servers/import/candidates returns zero secrets and omits hard-skipped entries.
+    let (status, body) = req_with_token(&server, "GET", "/api/mcp-servers/import/candidates", &token, None).await;
     assert_eq!(status, 200, "{body}");
     for secret in [
         http_secret,
@@ -722,19 +722,20 @@ async fn claude_code_import_discovers_redacted_candidates_imports_audits_and_che
     let (status, _) = req_with_token(
         &server,
         "POST",
-        "/api/mcp-servers/import",
+        "/api/mcp-servers/import/run",
         &token,
         Some(&json!({ "items": [{ "source": "local", "rawName": "loopback-proxy" }] })),
     )
     .await;
     assert_eq!(status, 400);
 
-    // 3. Batch import: live HTTP (ready) + fail-echo (proves refresh_secrets ran before check)
-    //    + dead HTTP (unreachable, still persisted!) + stdio (quoted env) + unsupported sse.
+    // 3. Batch import: live HTTP (ready) + fail-echo (proves cross-server redaction scrubs sibling
+    //    credentials during batch checks) + dead HTTP (unreachable, still persisted!) + stdio
+    //    (quoted env) + unsupported sse.
     let (status, body) = req_with_token(
         &server,
         "POST",
-        "/api/mcp-servers/import",
+        "/api/mcp-servers/import/run",
         &token,
         Some(&json!({
             "items": [
@@ -786,7 +787,7 @@ async fn claude_code_import_discovers_redacted_candidates_imports_audits_and_che
     let (status, body) = req_with_token(
         &server,
         "POST",
-        "/api/mcp-servers/import",
+        "/api/mcp-servers/import/run",
         &token,
         Some(&json!({
             "items": [
@@ -827,5 +828,89 @@ async fn claude_code_import_discovers_redacted_candidates_imports_audits_and_che
     }
 
     mcp_task.abort();
+    server.stop().await;
+}
+
+/// Regression: static MCP import routes must not shadow valid server ids named
+/// `import` or `import-candidates` on `/api/mcp-servers/{id}`.
+#[tokio::test]
+async fn import_routes_do_not_shadow_import_or_import_candidates_server_ids() {
+    let home = tempfile::tempdir().expect("tempdir");
+    seed_user(home.path(), "ada").await;
+    let server = common::TestServer::start_guarded_at(home.path(), None).await;
+    let token = login(&server, "ada").await;
+
+    for id in ["import", "import-candidates"] {
+        let path = format!("/api/mcp-servers/{id}");
+        let check_path = format!("/api/mcp-servers/{id}/check");
+
+        let (status, body) = req_with_token(
+            &server,
+            "PUT",
+            &path,
+            &token,
+            Some(&json!({ "transport": "http", "url": "http://127.0.0.1:1/mcp" })),
+        )
+        .await;
+        assert_eq!(status, 200, "PUT create {id} must hit {{id}} handler: {body}");
+
+        let (status, body) = req_with_token(&server, "PUT", &path, &token, Some(&json!({ "enabled": false }))).await;
+        assert_eq!(status, 200, "PUT patch {id} must hit {{id}} handler: {body}");
+
+        let (status, body) = req_with_token(&server, "POST", &check_path, &token, None).await;
+        assert_eq!(status, 200, "POST check {id} must hit {{id}}/check handler: {body}");
+
+        let (status, body) = req_with_token(&server, "DELETE", &path, &token, None).await;
+        assert_eq!(status, 200, "DELETE {id} must hit {{id}} handler: {body}");
+
+        let (status, body) = req_with_token(&server, "DELETE", &path, &token, None).await;
+        assert_eq!(status, 404, "second DELETE {id} must return 404: {body}");
+    }
+
+    // Importing a Claude Code server whose rawName normalizes to `import` can still
+    // be edited and deleted through `/api/mcp-servers/import`.
+    std::fs::write(
+        home.path().join(".claude.json"),
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "import": { "type": "http", "url": "http://127.0.0.1:1/mcp" }
+            }
+        }))
+        .expect("encode claude json"),
+    )
+    .expect("write .claude.json");
+
+    let (status, body) = req_with_token(
+        &server,
+        "POST",
+        "/api/mcp-servers/import/run",
+        &token,
+        Some(&json!({
+            "items": [{ "source": "local", "rawName": "import" }],
+            "runCheck": false
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "import rawName=import failed: {body}");
+    let imported: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(imported["results"][0]["status"], "imported");
+    assert_eq!(imported["results"][0]["id"], "import");
+
+    let (status, body) = req_with_token(
+        &server,
+        "PUT",
+        "/api/mcp-servers/import",
+        &token,
+        Some(&json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, 200, "PUT imported server id=import must succeed: {body}");
+
+    let (status, body) = req_with_token(&server, "DELETE", "/api/mcp-servers/import", &token, None).await;
+    assert_eq!(status, 200, "DELETE imported server id=import must succeed: {body}");
+
+    let (status, body) = req_with_token(&server, "DELETE", "/api/mcp-servers/import", &token, None).await;
+    assert_eq!(status, 404, "second DELETE imported server id=import must return 404: {body}");
+
     server.stop().await;
 }

@@ -3376,7 +3376,7 @@
         "type": "object"
       },
       "McpImportCandidatesResponse": {
-        "description": "Response of `GET /api/mcp-servers/import-candidates`.",
+        "description": "Response of `GET /api/mcp-servers/import/candidates`.",
         "properties": {
           "candidates": {
             "description": "Secret-free candidates discovered in `local`-first order.",
@@ -3400,7 +3400,7 @@
         "type": "object"
       },
       "McpImportItemRequest": {
-        "description": "One server selected for import in `POST /api/mcp-servers/import`.",
+        "description": "One server selected for import in `POST /api/mcp-servers/import/run`.",
         "properties": {
           "agents": {
             "description": "Optional ACP agent allowlist override; empty applies to all ACP agents.",
@@ -3441,7 +3441,7 @@
         "type": "object"
       },
       "McpImportItemResult": {
-        "description": "Result for one item requested in `POST /api/mcp-servers/import`.",
+        "description": "Result for one item requested in `POST /api/mcp-servers/import/run`.",
         "properties": {
           "check": {
             "$ref": "#/components/schemas/McpServerCheck",
@@ -3481,7 +3481,7 @@
         "type": "object"
       },
       "McpImportItemStatus": {
-        "description": "Per-item outcome of `POST /api/mcp-servers/import`.",
+        "description": "Per-item outcome of `POST /api/mcp-servers/import/run`.",
         "enum": [
           "imported",
           "skipped",
@@ -3490,7 +3490,7 @@
         "type": "string"
       },
       "McpImportRequest": {
-        "description": "Request body of `POST /api/mcp-servers/import`.",
+        "description": "Request body of `POST /api/mcp-servers/import/run`.",
         "properties": {
           "items": {
             "description": "Servers to import from trusted Claude Code files (`1..=32`).",
@@ -3500,7 +3500,7 @@
             "type": "array"
           },
           "runCheck": {
-            "description": "Whether to run connectivity checks after saving (defaults to `true`).",
+            "description": "Whether to run connectivity checks after saving enabled servers (defaults to `true`; disabled servers are skipped).",
             "type": "boolean"
           }
         },
@@ -3510,7 +3510,7 @@
         "type": "object"
       },
       "McpImportResponse": {
-        "description": "Response of `POST /api/mcp-servers/import`.",
+        "description": "Response of `POST /api/mcp-servers/import/run`.",
         "properties": {
           "results": {
             "description": "Per-item results in request order.",
@@ -11386,10 +11386,44 @@
         ]
       }
     },
-    "/api/mcp-servers/import": {
+    "/api/mcp-servers/import/candidates": {
+      "get": {
+        "deprecated": false,
+        "description": "Scan trusted Claude Code configuration files (`~/.claude.json` and this\ninstance's managed `.claude.json`) for extra MCP servers that can be\nimported into Droppen. Returns metadata only (`headerNames`, `envNames`,\nquery-masked URLs, and `argsCount`) — never credential values, raw stdio\narguments, or local filesystem paths.",
+        "operationId": "mcp_import_candidates",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpImportCandidatesResponse"
+                }
+              }
+            },
+            "description": "Secret-free MCP server import candidates discovered from Claude Code"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens are refused)"
+          }
+        },
+        "summary": "List MCP servers importable from Claude Code",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/mcp-servers/import/run": {
       "post": {
         "deprecated": false,
-        "description": "Import selected extra MCP servers directly from trusted Claude Code\nconfiguration files on the server. Accepts only `(source, rawName)`\nselectors and optional overrides (never filesystem paths or credentials),\npersists each server under per-id serialization with secret-free audit\nlogging, refreshes redaction secrets, and optionally runs connectivity\nchecks without rolling back saved servers on check failure.",
+        "description": "Import selected extra MCP servers directly from trusted Claude Code\nconfiguration files on the server. Accepts only `(source, rawName)`\nselectors and optional overrides (never filesystem paths or credentials),\npersists each server under per-id serialization with secret-free audit\nlogging, refreshes redaction secrets, and optionally runs connectivity\nchecks on enabled servers without rolling back saved servers on check\nfailure (disabled servers are never executed during import).",
         "operationId": "import_mcp_servers",
         "parameters": [],
         "requestBody": {
@@ -11400,7 +11434,7 @@
               }
             }
           },
-          "description": "Request body of `POST /api/mcp-servers/import`.",
+          "description": "Request body of `POST /api/mcp-servers/import/run`.",
           "required": true
         },
         "responses": {
@@ -11436,40 +11470,6 @@
           }
         },
         "summary": "Import extra MCP servers from Claude Code",
-        "tags": [
-          "mcp"
-        ]
-      }
-    },
-    "/api/mcp-servers/import-candidates": {
-      "get": {
-        "deprecated": false,
-        "description": "Scan trusted Claude Code configuration files (`~/.claude.json` and this\ninstance's managed `.claude.json`) for extra MCP servers that can be\nimported into Droppen. Returns metadata only (`headerNames`, `envNames`,\nquery-masked URLs, and `argsCount`) — never credential values, raw stdio\narguments, or local filesystem paths.",
-        "operationId": "mcp_import_candidates",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/McpImportCandidatesResponse"
-                }
-              }
-            },
-            "description": "Secret-free MCP server import candidates discovered from Claude Code"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Primary user credential required (session and agent tokens are refused)"
-          }
-        },
-        "summary": "List MCP servers importable from Claude Code",
         "tags": [
           "mcp"
         ]
