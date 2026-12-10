@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ListChecksIcon, WarningIcon } from "@phosphor-icons/react";
+import { CpuIcon, GaugeIcon, ShieldCheckIcon, ShieldWarningIcon, WarningIcon } from "@phosphor-icons/react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
@@ -8,7 +8,7 @@ import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigg
 import type { Glyph } from "@/components/glyph";
 import { activeRests, restChipText, restTitle, restTone } from "@/features/accounts/account-rest";
 import { isDynamicCatalogSource, PROVIDER_SPEC, quotaDoubtLabel } from "@/features/accounts/providers";
-import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges } from "@/features/accounts/quota-bits";
+import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
 import {
   accountUsageState,
   activeWindows,
@@ -21,7 +21,7 @@ import {
   type AccountQuota,
 } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
-import { formatInt } from "@/lib/format";
+import type { IconComponent } from "@/lib/icon";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { usePrefs } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
@@ -756,6 +756,7 @@ export function ModelSelect({
   className,
   leading,
   allowCustom = true,
+  icon = ghost ? CpuIcon : undefined,
 }: {
   models: ModelInfo[];
   /** The active id; `""` selects `leading`, where a form offers one. */
@@ -770,6 +771,8 @@ export function ModelSelect({
   leading?: { value: string; label: string };
   /** Offer the box a model id can be typed into; off for an agent that takes only what it lists. */
   allowCustom?: boolean;
+  /** Optional leading icon on the closed trigger; defaults to `CpuIcon` in ghost toolbar mode. */
+  icon?: IconComponent;
 }) {
   const { t } = useTranslation();
   // Null while the box is closed; the draft while it is open, which is why ""
@@ -835,6 +838,7 @@ export function ModelSelect({
       ghost={ghost}
       className={className}
       label={t("model")}
+      icon={icon}
       value={value}
       options={leading ? [leading, ...options] : options}
       onChange={(next) => {
@@ -908,12 +912,20 @@ export function ComposerChoiceChips({
       {/* Absent, not disabled, for a model that takes no effort: an empty
           control in a toolbar reads as something that failed to load. */}
       {choice.activeEffort !== null && (
-        <ComposerSelect ghost label={t("effort")} value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
+        <ComposerSelect
+          ghost
+          icon={GaugeIcon}
+          label={t("effort")}
+          value={choice.activeEffort}
+          options={choice.effortOptions}
+          onChange={choice.setEffort}
+        />
       )}
       {account}
       {showPermission && (
         <ComposerSelect
           ghost
+          icon={permissionDanger ? ShieldWarningIcon : ShieldCheckIcon}
           label={t("permission")}
           value={choice.activePermission}
           options={permissionOptions}
@@ -1112,11 +1124,12 @@ export function ComposerQuota({
       <PopoverTrigger
         openOnHover
         delay={150}
+        aria-label={quotaGaugesAriaLabel(gaugeWindows, t)}
         className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1.5 hover:bg-hover"
       >
         {gaugeWindows.length > 0 ? (
           <>
-            <QuotaGauges windows={gaugeWindows} />
+            <QuotaGauges windows={gaugeWindows} showIcons />
             {isBlocked && (
               <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>
                 !
@@ -1160,135 +1173,7 @@ export function ComposerQuota({
   );
 }
 
-function contextTone(pct: number): string {
-  return pct > 85 ? "text-danger" : pct >= 60 ? "text-warn-fg" : "text-fg";
-}
-
-/**
- * How full the model's context window is, as a short bar — the same gauge the
- * account quotas use. Ink while there is room, amber past 60%, red past 85%.
- * Hidden until the session has made a request — a session that has never run
- * has no reading to show, which is not the same as zero.
- */
-export function ContextRing({
-  used,
-  contextWindow,
-}: {
-  used: number | null | undefined;
-  contextWindow: number;
-}) {
-  const { t } = useTranslation();
-  if (used === null || used === undefined || !(contextWindow > 0)) return null;
-  const pct = Math.max(0, Math.min(100, (used / contextWindow) * 100));
-  const tone = contextTone(pct);
-  return (
-    <span
-      data-signal={pct >= 60 ? "context" : undefined}
-      className={cn("flex h-6 shrink-0 items-center gap-1.5 px-1.5", tone)}
-      title={`${t("context")}: ${formatInt(used)}/${formatInt(contextWindow)}`}
-    >
-      <span aria-hidden="true" className="relative h-1 w-6 shrink-0 bg-border">
-        <span className="absolute inset-y-0 left-0 bg-current" style={{ width: `${pct}%` }} />
-      </span>
-      <span className="font-mono text-[10px] leading-none tabular-nums">{Math.round(pct)}%</span>
-    </span>
-  );
-}
-
-function checklistGlyph(status: string): { mark: string; tone: string } {
-  if (status === "completed") return { mark: "●", tone: "text-ok" };
-  if (status === "in_progress") return { mark: "◐", tone: "text-warn-fg" };
-  return { mark: "○", tone: "text-faint" };
-}
-
-/**
- * `☑ done/total` for the task checklist Claude Code keeps beside a session,
- * with the list itself one tap away. Claude-only (codex has no such sidecar),
- * and absent until the session has actually planned something.
- *
- * `toolTick` changes whenever the transcript grows a tool call — the sidecar is
- * only ever rewritten by one, so that is the cheapest possible "might have
- * changed" signal. Refetching is debounced, because a burst of calls would
- * otherwise poll the file once per item.
- */
-export function ChecklistChip({
-  source,
-  id,
-  toolTick,
-}: {
-  source: Source;
-  id: string;
-  toolTick: number;
-}) {
-  const api = useApi();
-  const machine = useMachine();
-  const { t } = useTranslation();
-  const { data, refetch } = useQuery({
-    enabled: source === "claude",
-    queryKey: mq(machine, "checklist", source, id),
-    queryFn: async () => {
-      const res = await api.GET("/api/sessions/{source}/{id}/checklist", {
-        params: { path: { source, id } },
-      });
-      // A session with no sidecar answers 404; that is "no checklist", not an
-      // error worth retrying or surfacing.
-      return res.data ?? null;
-    },
-    retry: false,
-    staleTime: 10_000,
-  });
-
-  // The tick the query above was fetched against. The mount fetch already
-  // read the sidecar as of this transcript, so only a tick that moves past it
-  // is news: refetching on the first one as well cost every session switch a
-  // second, identical request two seconds after the first.
-  const fetchedAt = useRef(toolTick);
-  useEffect(() => {
-    if (toolTick === 0 || toolTick === fetchedAt.current) return;
-    fetchedAt.current = toolTick;
-    // Each new tick restarts the wait, so a burst collapses into one refetch.
-    const timer = setTimeout(() => void refetch(), 2000);
-    return () => clearTimeout(timer);
-  }, [toolTick, refetch]);
-
-  if (!data || data.total === 0) return null;
-  return (
-    <Popover>
-      <PopoverTrigger
-        title={t("task checklist")}
-        className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
-      >
-        <ListChecksIcon className="size-3 shrink-0" />
-        <span className="tabular-nums">
-          {data.done}/{data.total}
-        </span>
-      </PopoverTrigger>
-      <PopoverContent className="max-h-[50vh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto">
-        <div className="mb-1 font-mono text-2xs text-faint">{t("task checklist")}</div>
-        <div className="flex flex-col gap-1">
-          {data.items.map((task) => {
-            const { mark, tone } = checklistGlyph(task.status);
-            return (
-              <div key={task.id} className="flex items-start gap-1.5 font-mono text-2xs">
-                <span className={cn("shrink-0 leading-4", tone)} title={task.status}>
-                  {mark}
-                </span>
-                <span
-                  className={cn(
-                    "min-w-0 leading-4 break-words",
-                    task.status === "completed" ? "text-faint line-through" : "text-fg",
-                  )}
-                >
-                  {task.title}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
+export { ChecklistChip, ContextRing } from "./composer-status";
 
 const pendingAutoGrow = new WeakMap<HTMLTextAreaElement, number>();
 
@@ -1356,6 +1241,8 @@ type ComposerSelectProps = {
   label?: string;
   /** Said after the label in the tooltip, in place of what the picked option means. */
   note?: string;
+  /** Optional leading Phosphor icon rendered before the value on the closed trigger. */
+  icon?: IconComponent;
 };
 
 export function ComposerSelect({ options, onChange, ...rest }: ComposerSelectProps) {
@@ -1375,6 +1262,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
   className,
   label,
   note,
+  icon: Icon,
 }: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
   const active = items.find((o) => o.value === value);
   const activeAbout = note ?? active?.about ?? active?.hint;
@@ -1402,6 +1290,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
               )
         }
       >
+        {Icon && <Icon aria-hidden="true" className={cn("mr-0.5 size-3 shrink-0", danger ? "text-danger" : "text-faint")} />}
         {/* Wide enough for a dated model id (`claude-haiku-4-5-20251001`), which
             is the longest thing this control has to say. The cap still exists so
             one freakish value cannot stretch the row, and the toolbar wraps

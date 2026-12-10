@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { RobotIcon, CaretLeftIcon, SparkleIcon, TerminalIcon } from "@phosphor-icons/react";
+import { CaretLeftIcon, CpuIcon, RobotIcon, SparkleIcon, TerminalIcon } from "@phosphor-icons/react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MachineLink } from "@/app/machine-route";
@@ -328,6 +328,7 @@ export function ChatHome() {
                   apiModels?.length ? (
                     <ComposerSelect
                       ghost
+                      icon={CpuIcon}
                       label={t("model")}
                       value={effectiveApiModel}
                       options={apiModels}

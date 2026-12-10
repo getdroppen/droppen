@@ -1,3 +1,4 @@
+import { CalendarBlankIcon, CalendarDotsIcon, ClockIcon, TimerIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
 import { formatRelative, formatResetAt, formatUntil } from "@/lib/format";
+import type { IconComponent } from "@/lib/icon";
 import { MachineLink } from "@/app/machine-route";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 
@@ -100,16 +102,59 @@ export function QuotaReadingNote({
   );
 }
 
+/** Pick a Phosphor icon describing a quota window's cadence and scope. */
+export function quotaWindowIcon(window: Pick<QuotaWindow, "label" | "windowMinutes">): IconComponent {
+  if (window.windowMinutes <= 0) return TimerIcon;
+  if (window.windowMinutes < 1440) return ClockIcon;
+  return window.label.includes("(") ? CalendarDotsIcon : CalendarBlankIcon;
+}
+
+type QuotaTranslate = (key: string, vars?: Record<string, string | number>) => string;
+
+function quotaWindowLabel(
+  w: Pick<QuotaWindow, "label" | "remainingPercent">,
+  t: QuotaTranslate,
+): string {
+  const rounded = Math.round(Math.max(0, Math.min(100, w.remainingPercent)));
+  return t("{{label}}: {{pct}}% left", { label: w.label, pct: rounded });
+}
+
+/** Accessible name combining the quota trigger heading with each active window's remaining % (or empty state). */
+export function quotaGaugesAriaLabel(
+  windows: readonly QuotaWindow[] | null | undefined,
+  t: QuotaTranslate,
+): string {
+  const heading = t("subscription quota");
+  const live = activeWindows(windows);
+  if (live.length === 0) return `${heading}: ${t("no current data")}`;
+  return `${heading}: ${live.map((w) => quotaWindowLabel(w, t)).join(", ")}`;
+}
+
 /** The composer's inline fuel gauges: one tiny bar per active window, % left. */
-export function QuotaGauges({ windows }: { windows: QuotaWindow[] }) {
+export function QuotaGauges({
+  windows,
+  showIcons = false,
+}: {
+  windows: QuotaWindow[];
+  /** Prefix each gauge with a cadence icon (short rolling vs daily/weekly). */
+  showIcons?: boolean;
+}) {
+  const { t } = useTranslation();
   const live = activeWindows(windows);
   if (live.length === 0) return null;
   return (
     <>
       {live.map((w) => {
         const remaining = Math.max(0, Math.min(100, w.remainingPercent));
+        const rounded = Math.round(remaining);
+        const Icon = showIcons ? quotaWindowIcon(w) : null;
         return (
-          <span key={`${w.label} ${w.windowMinutes}`} className="flex items-center gap-0.5">
+          <span
+            key={`${w.label} ${w.windowMinutes}`}
+            className="flex items-center gap-0.5"
+            title={quotaWindowLabel(w, t)}
+          >
+            {Icon && <Icon aria-hidden="true" className="mr-0.5 size-3 shrink-0 text-faint" />}
             <span data-signal="quota" className="h-[3px] w-5 overflow-hidden bg-border">
               {/* Anything left gets two pixels of bar: at one per cent the
                   honest width is a fifth of a pixel, which draws as nothing
@@ -120,7 +165,7 @@ export function QuotaGauges({ windows }: { windows: QuotaWindow[] }) {
               />
             </span>
             <span className="font-mono text-[9px] leading-none tabular-nums text-faint">
-              {Math.round(remaining)}%
+              {rounded}%
             </span>
           </span>
         );
