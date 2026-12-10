@@ -2052,7 +2052,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let (_paths, drive) = crate::fake::drive(dir.path());
             let state = McpState { drive: Arc::clone(&drive) };
-            let script = crate::mcp::host::test_server::write(dir.path());
+            let script = crate::mcp::host::test_support::write(dir.path());
             let create = McpServerUpdate {
                 transport: Some(McpTransport::Stdio).into(),
                 command: Some(script.to_string_lossy().into_owned()).into(),

@@ -858,7 +858,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (_paths, drive) = crate::fake::drive(dir.path());
         let state = McpState { drive: drive.clone() };
-        let script = crate::mcp::host::test_server::write(dir.path());
+        let script = crate::mcp::host::test_support::write(dir.path());
         let create = McpServerUpdate {
             transport: Some(McpTransport::Stdio).into(),
             command: Some(script.to_string_lossy().into_owned()).into(),
@@ -898,7 +898,7 @@ mod tests {
             has_plugin_caller: false,
             has_scoped_bearer: false,
         };
-        let script = crate::mcp::host::test_server::write(dir.path());
+        let script = crate::mcp::host::test_support::write(dir.path());
         let put = |body: McpServerUpdate| put_mcp_server(State(state.clone()), primary.clone(), ApiPath("example-local".into()), ApiJson(body));
         put(McpServerUpdate {
             transport: Some(McpTransport::Stdio).into(),

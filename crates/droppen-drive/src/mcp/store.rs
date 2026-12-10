@@ -403,14 +403,9 @@ impl McpServer {
         secrets
     }
 
-    /// Whether `other` connects or runs exactly as this does.
-    pub(crate) fn runs_like(&self, other: &McpServer) -> bool {
-        self.runtime_config() == other.runtime_config()
-    }
-
     /// Runtime connection/execution fingerprint for comparing whether a
     /// connectivity check still describes this configuration.
-    fn runtime_config(&self) -> RuntimeConfig<'_> {
+    pub(super) fn runtime_config(&self) -> RuntimeConfig<'_> {
         RuntimeConfig {
             transport: self.transport,
             url: &self.url,
@@ -427,7 +422,7 @@ impl McpServer {
 /// behavior; used as the single source of truth for `lastCheck` invalidation
 /// and concurrent `record_check` verification.
 #[derive(PartialEq, Eq)]
-struct RuntimeConfig<'a> {
+pub(super) struct RuntimeConfig<'a> {
     transport: McpTransport,
     url: &'a str,
     headers: &'a [HttpHeader],
