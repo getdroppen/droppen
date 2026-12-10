@@ -20,7 +20,7 @@
 //    for forks, deleted forks, non-default base branches, and Dependabot.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -175,6 +175,23 @@ function extractDeployGateScript(deployWorkflow: string): string {
   assert.ok(bodyEnd > bodyStart, "could not locate closing NODE marker in deploy allowlist gate step");
   return deployWorkflow
     .slice(bodyStart, bodyEnd)
+    .split("\n")
+    .map((line) => (line.startsWith("          ") ? line.slice(10) : line))
+    .join("\n");
+}
+
+/** Extract the inline bash publish step script from web-preview-deploy.yml. */
+function extractPublishStepScript(deployWorkflow: string): string {
+  const marker = "- name: Publish preview with locked Wrangler";
+  const stepStart = deployWorkflow.indexOf(marker);
+  assert.ok(stepStart >= 0, "could not locate publish step");
+  const runStart = deployWorkflow.indexOf("run: |\n", stepStart);
+  assert.ok(runStart >= 0, "could not locate run block in publish step");
+  const bodyStart = runStart + "run: |\n".length;
+  const nextStep = deployWorkflow.indexOf("\n      - name:", bodyStart);
+  assert.ok(nextStep > bodyStart, "could not locate end of publish step");
+  return deployWorkflow
+    .slice(bodyStart, nextStep)
     .split("\n")
     .map((line) => (line.startsWith("          ") ? line.slice(10) : line))
     .join("\n");
@@ -572,8 +589,12 @@ test("inline deploy gate script in web-preview-deploy.yml passes valid app + www
     assert.notEqual(blocked.status, 0, `expected deploy gate to reject worker name "${prodWorker}"`);
   }
 
-  // DNS label > 62 chars (`pr-<N>-www-<worker>`) must fail even if workerName <= 40 chars
+  // 40-char worker name + short PR number (`pr-123-www-` + 40 = 51 <= 62) must pass (boundary positive case).
   const maxWorker40 = "droppen-preview-123456789012345678901234"; // 40 chars
+  const boundaryOk = runGate(VALID_DIST_FILES, VALID_WWW_DIST_FILES, maxWorker40, "123");
+  assert.equal(boundaryOk.status, 0, `expected 40-char worker name + short PR to pass, stderr: ${boundaryOk.stderr}`);
+
+  // DNS label > 62 chars (`pr-<N>-www-<worker>`) must fail even if workerName <= 40 chars
   const dnsOverflow = runGate(VALID_DIST_FILES, VALID_WWW_DIST_FILES, maxWorker40, "1234567890123456");
   assert.notEqual(dnsOverflow.status, 0, "expected deploy gate to reject DNS label > 62 characters");
 
@@ -593,6 +614,90 @@ test("inline deploy gate script in web-preview-deploy.yml passes valid app + www
     const res = runGate(VALID_DIST_FILES, files);
     assert.notEqual(res.status, 0, `expected inline deploy gate to reject www tour case: ${label}`);
   }
+});
+
+test("publish step in web-preview-deploy.yml fails loudly when wrangler exits non-zero even after printing valid JSON", () => {
+  const deployWorkflow = readFileSync(DEPLOY_WORKFLOW_PATH, "utf8");
+  const publishScript = extractPublishStepScript(deployWorkflow);
+
+  const runPublish = (failOnAlias: string | null) => {
+    const tmp = mkdtempSync(join(tmpdir(), "droppen-publish-test-"));
+    const runnerTemp = join(tmp, "runner-temp");
+    mkdirSync(join(runnerTemp, "preview"), { recursive: true });
+    const githubOutput = join(tmp, "github-output.txt");
+    writeFileSync(githubOutput, "");
+    const callsLog = join(tmp, "calls.log");
+    writeFileSync(callsLog, "");
+    const fakeWrangler = join(tmp, "fake-wrangler.sh");
+    writeFileSync(
+      fakeWrangler,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'name=""',
+        'while [ $# -gt 0 ]; do',
+        '  if [ "$1" = "--name" ]; then name="$2"; shift 2; else shift; fi',
+        "done",
+        'echo "$name" >> "$CALLS_LOG"',
+        'printf \'{"preview":{"urls":["https://%s-droppen-preview.example.workers.dev"]}}\\n\' "$name"',
+        'if [ -n "${FAIL_ON_ALIAS:-}" ] && [ "$name" = "$FAIL_ON_ALIAS" ]; then',
+        "  exit 1",
+        "fi",
+        "",
+      ].join("\n"),
+    );
+    chmodSync(fakeWrangler, 0o755);
+
+    try {
+      const res = spawnSync("bash", ["-c", publishScript], {
+        cwd: join(runnerTemp, "preview"),
+        env: {
+          ...process.env,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_OUTPUT: githubOutput,
+          CLOUDFLARE_API_TOKEN: "synthetic-token",
+          CLOUDFLARE_ACCOUNT_ID: "synthetic-account",
+          WORKER_NAME: "droppen-preview",
+          PR_NUMBER: "123",
+          HEAD_SHA: "0123456789abcdef0123456789abcdef01234567",
+          WRANGLER_BIN: fakeWrangler,
+          WRANGLER_SEND_METRICS: "false",
+          CALLS_LOG: callsLog,
+          FAIL_ON_ALIAS: failOnAlias ?? "",
+        },
+        encoding: "utf8",
+      });
+      return {
+        res,
+        output: readFileSync(githubOutput, "utf8"),
+        calls: readFileSync(callsLog, "utf8")
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+      };
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  // App publish exits 1 despite printing valid JSON -> step must fail immediately, without publishing www or writing outputs.
+  const failApp = runPublish("pr-123");
+  assert.notEqual(failApp.res.status, 0, "expected publish step to fail when app wrangler preview exits non-zero");
+  assert.deepEqual(failApp.calls, ["pr-123"], "must stop before publishing www preview after app publish fails");
+  assert.equal(failApp.output, "", "must not write GITHUB_OUTPUT after app publish fails");
+
+  // Website publish exits 1 despite printing valid JSON -> step must fail and not write outputs.
+  const failWww = runPublish("pr-123-www");
+  assert.notEqual(failWww.res.status, 0, "expected publish step to fail when www wrangler preview exits non-zero");
+  assert.deepEqual(failWww.calls, ["pr-123", "pr-123-www"]);
+  assert.equal(failWww.output, "", "must not write GITHUB_OUTPUT after www publish fails");
+
+  // Clean publish succeeds and exports both URLs.
+  const ok = runPublish(null);
+  assert.equal(ok.res.status, 0, `expected clean publish step to pass, stderr: ${ok.res.stderr}`);
+  assert.deepEqual(ok.calls, ["pr-123", "pr-123-www"]);
+  assert.ok(ok.output.includes("preview_url=https://pr-123-droppen-preview.example.workers.dev"));
+  assert.ok(ok.output.includes("www_preview_url=https://pr-123-www-droppen-preview.example.workers.dev"));
 });
 
 test("locked .github/preview-wrangler lockfile pins only wrangler@4.171.0 with integrity hashes and zero scripts", () => {

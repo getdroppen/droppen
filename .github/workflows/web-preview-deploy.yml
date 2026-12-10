@@ -537,6 +537,7 @@ jobs:
             local config_file="$1"
             local preview_name="$2"
             local label="$3"
+            local url_file="$4"
             local out_file="$RUNNER_TEMP/wrangler-${preview_name}.json"
 
             "$WRANGLER_BIN" preview \
@@ -547,9 +548,9 @@ jobs:
               --tag "${short_sha}" \
               --message "PR #${PR_NUMBER} ${label} (${short_sha})" \
               --json \
-              > "$out_file"
+              > "$out_file" || return 1
 
-            OUT_FILE="$out_file" node <<'NODE'
+            OUT_FILE="$out_file" URL_FILE="$url_file" node <<'NODE' || return 1
           const fs = require("node:fs");
           const raw = fs.readFileSync(process.env.OUT_FILE, "utf8").trim();
           const start = raw.indexOf("{");
@@ -569,12 +570,16 @@ jobs:
             console.error("Unexpected preview URL host:", candidate);
             process.exit(1);
           }
-          process.stdout.write(parsed.origin);
+          fs.writeFileSync(process.env.URL_FILE, parsed.origin);
           NODE
           }
 
-          preview_url="$(publish_one "$RUNNER_TEMP/preview/wrangler.preview.jsonc" "pr-${PR_NUMBER}" "app")"
-          www_preview_url="$(publish_one "$RUNNER_TEMP/preview/wrangler.preview-www.jsonc" "pr-${PR_NUMBER}-www" "www")"
+          app_url_file="$RUNNER_TEMP/preview-app-url.txt"
+          www_url_file="$RUNNER_TEMP/preview-www-url.txt"
+          publish_one "$RUNNER_TEMP/preview/wrangler.preview.jsonc" "pr-${PR_NUMBER}" "app" "$app_url_file"
+          publish_one "$RUNNER_TEMP/preview/wrangler.preview-www.jsonc" "pr-${PR_NUMBER}-www" "www" "$www_url_file"
+          preview_url="$(cat "$app_url_file")"
+          www_preview_url="$(cat "$www_url_file")"
 
           {
             echo "preview_url=${preview_url}"
