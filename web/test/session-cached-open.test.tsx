@@ -1618,3 +1618,188 @@ test("feed awaitingLive persists across cached -> reconnecting -> stop -> reatta
   assert.equal(feed.getView().connection, "reconnecting");
   assert.equal(feed.getView().awaitingLive, false);
 });
+
+test("non-fitting delta (!grown) holds awaitingLive during resync and clears it on resync timeout so /seen and history loading recover", async (t) => {
+  // 1) Pool-level check: cached copy receives a non-fitting delta -> triggers resync while
+  // keeping awaitingLive=true; when resync times out, awaitingLive clears so the feed is not wedged.
+  const poolSockets: FakeSocket[] = [];
+  let poolHistoryCalls = 0;
+  const cachedState: FeedState = {
+    sig: "cached:1287",
+    summary: makeRow("pool-resync-timeout"),
+    injection: null,
+    canSend: false,
+    sendBlockReason: null,
+    cliChoice: null,
+    contextTokens: null,
+    contextWindow: 200_000,
+    claudeRoot: null,
+    account: null,
+    rotation: null,
+    receipts: [],
+    questions: [],
+    permissions: [],
+    notices: [],
+    items: Array.from({ length: 100 }, (_, i) => makeItem(1187 + i)),
+    startIndex: 1187,
+    endIndex: 1287,
+    totalItems: 1287,
+    hasMoreBefore: true,
+    hasMoreAfter: false,
+    omittedItems: 1187,
+    prefixFp: "fp-1284",
+    startFp: "sfp-1187",
+  };
+  const pool = createSessionFeedPool(
+    {
+      persist: {
+        load: async () => cachedState,
+        save: () => {},
+      },
+      socketUrl: async (path) => `ws://test${path}`,
+      openSocket: (url) => {
+        const ws = new FakeSocket(url);
+        poolSockets.push(ws);
+        return ws;
+      },
+      noteFailure: () => {},
+      fetchHistory: async () => {
+        poolHistoryCalls++;
+        return {
+          status: 200,
+          page: {
+            sig: "cached:1287",
+            items: Array.from({ length: 100 }, (_, i) => makeItem(1087 + i)),
+            startIndex: 1087,
+            endIndex: 1187,
+            totalItems: 1287,
+            hasMoreBefore: true,
+            startFp: "sfp-1087",
+          },
+        };
+      },
+      fetchState: async () => null,
+    },
+    { resyncTimeoutMs: 60 },
+  );
+  t.after(() => pool.dispose());
+
+  const feed = pool.feed("acp", "pool-resync-timeout");
+  const release = pool.acquire(feed, { current: true });
+  t.after(() => release());
+  await until("hydrated cached copy", () => feed.getView().data !== null, 1000);
+  await until("socket opened", () => poolSockets.length >= 1, 1000);
+  const ws = poolSockets[0]!;
+  ws.open();
+
+  // Send a non-fitting delta (fromIndex 1310 > endIndex 1287 -> applyTranscriptDelta returns null).
+  ws.frame({
+    type: "delta",
+    sig: "live:1315",
+    fromIndex: 1310,
+    items: Array.from({ length: 5 }, (_, i) => makeItem(1310 + i)),
+    endIndex: 1315,
+    totalItems: 1315,
+    prefixFp: "fp-1312",
+  });
+  await until("resync requested", () => ws.sent.some((m) => m.type === "resync"), 1000);
+  assert.equal(feed.getView().isResyncing, true);
+  assert.equal(feed.getView().awaitingLive, true, "awaitingLive stays true while resync is in flight");
+
+  await until("resync timed out", () => feed.getView().historyError === "session resync timed out", 1000);
+  assert.equal(feed.getView().isResyncing, false);
+  assert.equal(feed.getView().awaitingLive, false, "resync timeout must clear awaitingLive so view is not wedged");
+
+  await feed.loadEarlier();
+  assert.equal(poolHistoryCalls, 1, "loadEarlier must succeed after resync timeout");
+  assert.equal(feed.getView().data?.startIndex, 1087);
+
+  // 2) View-level check: clamp only DEFAULT_RESYNC_TIMEOUT_MS (10_000ms) -> 500ms so we can verify
+  // that /seen is withheld while resync is in flight (past 300ms debounce) and recovers on timeout.
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    origSetTimeout(fn, ms === 10_000 ? 500 : ms, ...args)) as typeof setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+  });
+
+  let trackedScrollTop = 0;
+  const trackedScrollHeight = 650;
+  const origScrollTopDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollTop")!;
+  const origClientHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "clientHeight")!;
+  const origScrollHeightDesc = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollHeight")!;
+  Object.defineProperty(window.Element.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? 600 : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollHeight : 0;
+    },
+  });
+  Object.defineProperty(window.Element.prototype, "scrollTop", {
+    configurable: true,
+    get() {
+      return this.classList?.contains("transcript-scroll") ? trackedScrollTop : 0;
+    },
+    set(v: number) {
+      if (this.classList?.contains("transcript-scroll")) {
+        const maxTop = Math.max(0, trackedScrollHeight - 600);
+        trackedScrollTop = Math.max(0, Math.min(Number(v), maxTop));
+      }
+    },
+  });
+  t.after(() => {
+    Object.defineProperty(window.Element.prototype, "scrollTop", origScrollTopDesc);
+    Object.defineProperty(window.Element.prototype, "clientHeight", origClientHeightDesc);
+    Object.defineProperty(window.Element.prototype, "scrollHeight", origScrollHeightDesc);
+  });
+
+  const h = await mountLocalDeviceCopySession({
+    sessionId: "sess-resync-timeout",
+    copyStart: 1187,
+    copyEnd: 1287,
+    copyPrefixFp: "fp-1284",
+    liveTotal: 1350,
+  });
+  t.after(() => h.unmount());
+
+  await until("cached local device copy mounted", () => container.querySelector(".transcript-scroll") !== null, 2000);
+  const hub = h.sockets.find((s) => s.url.startsWith("/api/events"))!;
+  await React.act(async () => hub.open());
+  await until("initial sub sent", () => hub.sent.some((m) => m.type === "sub"), 2000);
+  const sub = (hub.sent.find((m) => m.type === "sub")!.feeds as { sub: number }[])[0]!.sub;
+
+  // Deliver non-fitting delta -> !grown queues resync (500ms clamped timeout).
+  await React.act(async () => {
+    hub.frame({ type: "hello" });
+    hub.frame({
+      sub,
+      type: "delta",
+      sig: "live:1350",
+      fromIndex: 1310,
+      items: Array.from({ length: 5 }, (_, i) => makeItem(1310 + i)),
+      endIndex: 1315,
+      totalItems: 1315,
+      prefixFp: "fp-1312",
+    });
+  });
+  await until("resync frame sent", () => hub.sent.some((m) => m.type === "resync"), 1000);
+
+  // Wait 360ms (past 300ms /seen debounce, before 500ms resync timeout): /seen must stay withheld.
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 360))));
+  assert.equal(h.seenCalls.length, 0, "must not POST /seen while resync from !grown delta is still in flight");
+  assert.equal(h.historyCalls.length, 0, "must not auto-top-up /history while resync is still in flight");
+
+  // Once the 500ms resync timeout fires, awaitingLive clears and /seen + earlier-history retry recover.
+  await until("POST /seen recovers after resync timeout", () => h.seenCalls.length >= 1, 2000);
+  const retryBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+    b.textContent?.includes("retry loading earlier history"),
+  );
+  assert.ok(retryBtn, "retry loading earlier history button must appear after resync timeout");
+  await React.act(async () => retryBtn.click());
+  await until("earlier history request fires after resync timeout", () => h.historyCalls.length >= 1, 2000);
+});

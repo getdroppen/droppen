@@ -840,7 +840,7 @@ export class SessionFeed {
       if (run.stopped || this.run !== run || !run.resyncPending) return;
       run.resyncPending = false;
       run.resyncNeedsReset = false;
-      this.patch({ isResyncing: false, historyError: "session resync timed out" });
+      this.patch({ isResyncing: false, awaitingLive: false, historyError: "session resync timed out" });
     }, this.resyncTimeoutMs);
     ws.send(resyncMessage(held));
     return true;
