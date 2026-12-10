@@ -52,6 +52,7 @@ const { ChainFollower, REMOVED_CLOSE } = await import("../src/lib/hub/follow.js"
 const { HubLink, SIGN_IN_REFUSED } = await import("../src/lib/hub/link.js");
 const { CloudApp } = await import("../src/features/cloud/cloud-app.js");
 const { AccountAlerts } = await import("../src/features/cloud/account-alerts.js");
+const { accountClockSkew, noteAccountClockSkew } = await import("../src/lib/hub/clock-skew.js");
 const { RelaySection } = await import("../src/features/cloud/relays.js");
 const { RelayPool } = await import("../src/lib/hub/relays.js");
 const { cloudKey, DroppenSection } = await import("../src/features/link/link-settings.js");
@@ -922,5 +923,154 @@ test("open shell /devices on 401 unauthorized -> POST /v1/session 401 clock_skew
     pool.stop();
     acctSession.stopSession();
     process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("openAccount clears stale accountClockSkew when retry sync succeeds without session renewal (no lingering ClockSkewBanner)", async () => {
+  const store = new MemoryKeyStore();
+  await loadDeviceKeys(store);
+  const storage = memoryStorage();
+  storage.setItem(deviceKey("a-skew-no-renew"), "d-1");
+  const serverTimeMs = Date.now() - 10 * 60_000;
+  let clockFixed = false;
+  let sessionPostCalls = 0;
+
+  fetchHandler = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/v1/session/challenge")) {
+      return new Response(JSON.stringify({ nonce: "88".repeat(32) }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.endsWith("/v1/session")) {
+      sessionPostCalls++;
+      return new Response(
+        JSON.stringify({ error: "clock_skew", message: "clock skew too large", server_time_ms: serverTimeMs }),
+        { status: 401, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.includes("/v1/chain")) {
+      if (!clockFixed) {
+        return new Response(JSON.stringify({ error: "unauthorized", message: "expired" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ entries: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.includes("/v1/me")) {
+      return new Response(
+        JSON.stringify({
+          account: "a-skew-no-renew",
+          email: { address: "user@example.test", verified: true, verification: "none", due_ms: null },
+          devices: [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  const api = new HubApi("https://hub.test");
+  const makeOpenable = (own: { account: string; token: string; expiresMs: number; device?: string }, id: string, keys: Awaited<ReturnType<typeof generateDeviceKeys>>) => {
+    const refusals: string[] = [];
+    const sess = new AccountSession(
+      { account: own.account, deviceId: id, emit: () => undefined },
+      {
+        api,
+        session: own,
+        keys,
+        origin: "https://hub.test",
+        deviceSignNote: { read: () => null, write: () => undefined },
+        getRefusal: () => (refusals[0] as never) ?? null,
+        setRefusalValue: (r) => void refusals.push(r),
+        onKeepFresh: () => undefined,
+        onStop: () => undefined,
+      },
+    );
+    const acct = {
+      account: own.account,
+      deviceId: id,
+      api,
+      session: own,
+      keys,
+      keyring: { load: async () => undefined } as never,
+      renewer: (stale: string) => sess.renewAfter401(stale),
+      chain: {
+        isV3: true,
+        seq: 1,
+        device: () => undefined,
+        pendingPasskeyJoins: () => [],
+        pendingRecoveries: () => [],
+        activeDevices: () => [],
+        deviceRecord: () => undefined,
+        entryAt: () => undefined,
+      } as never,
+      standing: "active" as const,
+      pinned: false,
+      refusal: null,
+      lostDevice: null,
+      lostWhy: null,
+      isAdmin: true,
+      rotationDue: false,
+      missingUserKey: null,
+      missingHostKeys: [] as string[],
+      alerts: () => [],
+      pendingRecoveries: () => [],
+      pendingPasskeys: () => [],
+      heldChanges: () => [],
+      version: 0,
+      onChange: () => () => undefined,
+      renewSession: () => sess.renewSession(),
+      sync: async () => {
+        await api.chain(own.token, 0);
+        return 0;
+      },
+      setRefusal: (r: string) => sess.setRefusal(r as never),
+      confirmRemoval: async () => false,
+      stopSession: () => sess.stopSession(),
+      settle: async () => undefined,
+    };
+    return { account: acct, session: sess };
+  };
+
+  noteAccountClockSkew("a-other-acct", { serverTimeMs, offsetMs: 600_000 });
+  try {
+    // Attempt 1 (clock fast): session appears expiring -> renewSession hits 401 clock_skew and records accountClockSkew.
+    const fastClockSession = { account: "a-skew-no-renew", token: "tok-valid", expiresMs: Date.now() - 1_000, device: "d-1" };
+    await assert.rejects(
+      openAccount(api, fastClockSession, store, { storage }, (own, id, keys) => makeOpenable(own, id, keys)),
+      (err: unknown) => err instanceof HubApiError && err.code === "clock_skew",
+    );
+    assert.equal(sessionPostCalls, 1);
+    assert.ok(accountClockSkew("a-skew-no-renew"), "initial clock_skew must record accountClockSkew");
+
+    // Attempt 2 (user synced clock and clicked Retry): kept session is no longer expiring, GET /v1/chain succeeds 200 without renewal.
+    clockFixed = true;
+    const validSession = { account: "a-skew-no-renew", token: "tok-valid", expiresMs: Date.now() + 30 * 60_000, device: "d-1" };
+    const opened = await openAccount(api, validSession, store, { storage }, (own, id, keys) => makeOpenable(own, id, keys));
+    assert.equal(sessionPostCalls, 1, "retry must succeed via direct sync() without calling POST /v1/session");
+    assert.equal(accountClockSkew("a-skew-no-renew"), null, "openAccount must clear stale accountClockSkew once sync() succeeds");
+    assert.ok(accountClockSkew("a-other-acct"), "clearing this account must not affect other accounts");
+
+    const fakeLink = {
+      state: "open" as const,
+      clockSkew: null,
+      onState: () => () => undefined,
+      onClockSkew: () => () => undefined,
+      onControl: () => () => undefined,
+      onPresence: () => () => undefined,
+      onChain: () => () => undefined,
+      wake: () => undefined,
+    };
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nextProvider i18n={i18n}>
+          <AccountAlerts account={opened as never} link={fakeLink as never} where="devices" onRemovePasskey={() => undefined} />
+        </I18nextProvider>
+      </QueryClientProvider>,
+    );
+    assert.doesNotMatch(html, /data-testid="clock-skew-banner"/, "ClockSkewBanner must not linger after recovery");
+  } finally {
+    noteAccountClockSkew("a-skew-no-renew", null);
+    noteAccountClockSkew("a-other-acct", null);
   }
 });

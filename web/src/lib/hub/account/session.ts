@@ -306,6 +306,7 @@ export async function openAccount<T extends OpenableAccount>(
   try {
     if (sessionFlow.sessionExpiring()) await account.renewSession();
     await account.sync();
+    sessionFlow.resetClockSkew();
   } catch (error) {
     const refused = account.refusal ?? refusalOf(error);
     if (!refused) throw error;
