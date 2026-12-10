@@ -183,7 +183,7 @@ where
         })?;
         droppen_http::extract::deserialize_json(&bytes)
             .map(PluginJson)
-            .map_err(|message| coded(StatusCode::BAD_REQUEST, codes::INVALID, message))
+            .map_err(|error| coded(StatusCode::BAD_REQUEST, codes::INVALID, error.into_message()))
     }
 }
 
@@ -1042,6 +1042,12 @@ mod tests {
         assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
         assert_eq!(body["message"], json!("headers.<key>: invalid type"));
         assert!(!raw.contains(SECRET), "leaked secret: {raw}");
+
+        let pat_secret = ["ghp", "_", "0123456789abcdef0123456789abcdef0123"].concat();
+        let (status, raw, body) = send("/strict", format!(r#"{{"count":1,"headers":{{"{pat_secret}":"bad"}}}}"#)).await;
+        assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));
+        assert_eq!(body["message"], json!("headers.<key>: invalid type"));
+        assert!(!raw.contains(&pat_secret), "leaked pat secret: {raw}");
 
         let (status, raw, body) = send("/put", format!(r#"{{"expectedRevision":null,"value":1}} {SECRET}"#)).await;
         assert_eq!((status, body["error"].clone()), (StatusCode::BAD_REQUEST, json!("invalid")));

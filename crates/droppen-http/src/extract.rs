@@ -13,22 +13,23 @@
 //!
 //! They are drop-in: `Json` → `ApiJson`, `Path` → `ApiPath`, `Query` → `ApiQuery`.
 
-use std::error::Error as StdError;
-use std::fmt::Write as _;
+mod json_body;
 
-use gotcha::axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use gotcha::axum::body::Bytes;
+use gotcha::axum::extract::rejection::{PathRejection, QueryRejection};
 use gotcha::axum::extract::{FromRequest, FromRequestParts, Request};
 use gotcha::axum::http::request::Parts;
-use gotcha::axum::http::StatusCode;
+use gotcha::axum::http::{header, HeaderMap, StatusCode};
 use gotcha::oas::{Parameter, RequestBody};
 use gotcha::{Either, Json, ParameterProvider, Path, Query};
 use serde::de::DeserializeOwned;
-use serde_path_to_error::Segment;
 
 use super::error::ApiError;
 
+pub use json_body::{deserialize_json, JsonBodyError};
+
 /// A JSON body whose rejection is a `400 {"error": …}` with a sanitized message
-/// that never echoes input values or logs the raw error.
+/// that never echoes input values, dynamic map keys, or logs the raw error.
 pub struct ApiJson<T>(pub T);
 
 impl<T, S> FromRequest<S> for ApiJson<T>
@@ -39,24 +40,20 @@ where
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match Json::<T>::from_request(request, state).await {
-            Ok(Json(value)) => Ok(ApiJson(value)),
-            Err(rejected) => Err(ApiError::bad_request(sanitize_json_rejection(rejected.rejection()))),
+        if !is_json_content_type(request.headers()) {
+            return Err(ApiError::bad_request("Expected request with `Content-Type: application/json`"));
         }
+        let bytes = Bytes::from_request(request, state).await.map_err(|err| {
+            if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                ApiError::bad_request("request body too large")
+            } else {
+                ApiError::bad_request("failed to read request body")
+            }
+        })?;
+        deserialize_json(&bytes)
+            .map(ApiJson)
+            .map_err(|err| ApiError::bad_request(err.into_message()))
     }
-}
-
-/// Deserialize a JSON byte slice into `T`, returning a fail-closed, sanitized
-/// error message suitable for an HTTP `400` response body.
-///
-/// The error string reports only safe field paths and error categories (or a
-/// line/column location for syntax errors), never echoes raw input values or
-/// unrecognized field/variant names, and writes nothing to logs.
-pub fn deserialize_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|err| sanitize_path_error(&err))?;
-    deserializer.end().map_err(|err| format_syntax_error(&err))?;
-    Ok(value)
 }
 
 impl<T> ParameterProvider for ApiJson<T>
@@ -122,6 +119,27 @@ where
     }
 }
 
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    let Some(content_type) = headers.get(header::CONTENT_TYPE) else {
+        return false;
+    };
+    let Ok(content_type) = content_type.to_str() else {
+        return false;
+    };
+    let essence = content_type.split(';').next().unwrap_or("").trim();
+    let Some((ty, subtype)) = essence.split_once('/') else {
+        return false;
+    };
+    if !ty.eq_ignore_ascii_case("application") {
+        return false;
+    }
+    let subtype = subtype.trim();
+    subtype.eq_ignore_ascii_case("json")
+        || subtype
+            .rsplit_once('+')
+            .is_some_and(|(prefix, suffix)| !prefix.is_empty() && suffix.eq_ignore_ascii_case("json"))
+}
+
 /// What went wrong, in one line, without the status axum would have used.
 trait RejectionText {
     fn text(&self) -> String;
@@ -143,207 +161,12 @@ fn body_text(rejection: &impl RejectionText) -> String {
     rejection.text().replace('\n', " ")
 }
 
-fn sanitize_json_rejection(rejection: &JsonRejection) -> String {
-    match rejection {
-        JsonRejection::JsonDataError(err) => {
-            let Some(inner) = err.source().and_then(StdError::source) else {
-                return "invalid JSON body".to_string();
-            };
-            if let Some(path_err) = inner.downcast_ref::<serde_path_to_error::Error<serde_json::Error>>() {
-                sanitize_path_error(path_err)
-            } else if let Some(json_err) = inner.downcast_ref::<serde_json::Error>() {
-                sanitize_json_error(json_err)
-            } else {
-                "invalid JSON body".to_string()
-            }
-        }
-        JsonRejection::JsonSyntaxError(err) => {
-            let Some(inner) = err.source().and_then(StdError::source) else {
-                return "invalid JSON syntax".to_string();
-            };
-            if let Some(path_err) = inner.downcast_ref::<serde_path_to_error::Error<serde_json::Error>>() {
-                format_syntax_error(path_err.inner())
-            } else if let Some(json_err) = inner.downcast_ref::<serde_json::Error>() {
-                format_syntax_error(json_err)
-            } else {
-                "invalid JSON syntax".to_string()
-            }
-        }
-        JsonRejection::MissingJsonContentType(_) => "Expected request with `Content-Type: application/json`".to_string(),
-        JsonRejection::BytesRejection(err) => {
-            if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                "request body too large".to_string()
-            } else {
-                "failed to read request body".to_string()
-            }
-        }
-        _ => "invalid JSON body".to_string(),
-    }
-}
-
-fn sanitize_path_error(err: &serde_path_to_error::Error<serde_json::Error>) -> String {
-    match err.inner().classify() {
-        serde_json::error::Category::Data => sanitize_data_error(Some(err.path()), err.inner()),
-        serde_json::error::Category::Syntax | serde_json::error::Category::Eof | serde_json::error::Category::Io => format_syntax_error(err.inner()),
-    }
-}
-
-fn sanitize_json_error(err: &serde_json::Error) -> String {
-    match err.classify() {
-        serde_json::error::Category::Data => sanitize_data_error(None, err),
-        serde_json::error::Category::Syntax | serde_json::error::Category::Eof | serde_json::error::Category::Io => format_syntax_error(err),
-    }
-}
-
-fn format_syntax_error(err: &serde_json::Error) -> String {
-    if err.line() > 0 {
-        format!("invalid JSON syntax (at line {} column {})", err.line(), err.column())
-    } else {
-        "invalid JSON syntax".to_string()
-    }
-}
-
-enum DataErrorKind<'a> {
-    Simple(&'static str),
-    MissingField(Option<&'a str>),
-    DuplicateField(Option<&'a str>),
-    UnknownField,
-    UnknownVariant(Option<&'a str>),
-}
-
-impl DataErrorKind<'_> {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Simple(label) => label,
-            Self::MissingField(_) => "missing field",
-            Self::DuplicateField(_) => "duplicate field",
-            Self::UnknownField => "unknown field",
-            Self::UnknownVariant(_) => "unknown variant",
-        }
-    }
-}
-
-fn sanitize_data_error(path: Option<&serde_path_to_error::Path>, err: &serde_json::Error) -> String {
-    let raw = err.to_string();
-    let core = strip_line_col_suffix(&raw);
-    let kind = classify_data_error(core);
-    match format_safe_path(path, &kind) {
-        Some(safe_path) => format!("{safe_path}: {}", kind.label()),
-        None => format!("invalid JSON body: {}", kind.label()),
-    }
-}
-
-fn strip_line_col_suffix(message: &str) -> &str {
-    let Some((prefix, rest)) = message.rsplit_once(" at line ") else {
-        return message;
-    };
-    let Some((line, col)) = rest.split_once(" column ") else {
-        return message;
-    };
-    if !line.is_empty() && !col.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) && col.bytes().all(|b| b.is_ascii_digit()) {
-        prefix
-    } else {
-        message
-    }
-}
-
-fn classify_data_error(core: &str) -> DataErrorKind<'_> {
-    if core.starts_with("invalid type:") {
-        DataErrorKind::Simple("invalid type")
-    } else if core.starts_with("invalid value:") {
-        DataErrorKind::Simple("invalid value")
-    } else if core.starts_with("invalid length ") {
-        DataErrorKind::Simple("invalid length")
-    } else if core.starts_with("unknown variant ") {
-        DataErrorKind::UnknownVariant(extract_unknown_variant(core))
-    } else if core.starts_with("unknown field ") {
-        DataErrorKind::UnknownField
-    } else if core.starts_with("missing field `") {
-        DataErrorKind::MissingField(extract_static_field(core, "missing field `"))
-    } else if core.starts_with("duplicate field `") {
-        DataErrorKind::DuplicateField(extract_static_field(core, "duplicate field `"))
-    } else if core.starts_with("number out of range") {
-        DataErrorKind::Simple("number out of range")
-    } else {
-        DataErrorKind::Simple("invalid value")
-    }
-}
-
-fn extract_static_field<'a>(core: &'a str, prefix: &str) -> Option<&'a str> {
-    let rest = core.strip_prefix(prefix)?;
-    let name = rest.strip_suffix('`')?;
-    is_safe_identifier(name).then_some(name)
-}
-
-fn extract_unknown_variant(core: &str) -> Option<&str> {
-    let rest = core.strip_prefix("unknown variant `")?;
-    if let Some(name) = rest.strip_suffix("`, there are no variants") {
-        return Some(name);
-    }
-    let idx = rest.rfind("`, expected ")?;
-    Some(&rest[..idx])
-}
-
-fn is_safe_identifier(segment: &str) -> bool {
-    let Some((&first, rest)) = segment.as_bytes().split_first() else {
-        return false;
-    };
-    rest.len() < 48 && (first.is_ascii_alphabetic() || first == b'_') && rest.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-}
-
-fn format_safe_path(path: Option<&serde_path_to_error::Path>, kind: &DataErrorKind<'_>) -> Option<String> {
-    let mut segments: Vec<&Segment> = path.into_iter().flat_map(serde_path_to_error::Path::iter).collect();
-
-    if matches!(kind, DataErrorKind::UnknownField) && matches!(segments.last(), Some(Segment::Map { .. })) {
-        segments.pop();
-    }
-
-    let redact_last_map = match (kind, segments.last()) {
-        (DataErrorKind::UnknownVariant(Some(variant)), Some(Segment::Map { key })) => key == variant,
-        _ => false,
-    };
-
-    let mut out = String::new();
-    let last_index = segments.len().saturating_sub(1);
-    for (idx, segment) in segments.iter().enumerate() {
-        match segment {
-            Segment::Seq { index } => {
-                let _ = write!(out, "[{index}]");
-            }
-            Segment::Map { key } | Segment::Enum { variant: key } => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                if (redact_last_map && idx == last_index) || !is_safe_identifier(key) {
-                    out.push_str("<key>");
-                } else {
-                    out.push_str(key);
-                }
-            }
-            Segment::Unknown => {}
-        }
-    }
-
-    if let DataErrorKind::MissingField(Some(field)) | DataErrorKind::DuplicateField(Some(field)) = kind {
-        let already_tail = matches!(segments.last(), Some(Segment::Map { key }) if key == field);
-        if !already_tail {
-            if !out.is_empty() {
-                out.push('.');
-            }
-            out.push_str(field);
-        }
-    }
-
-    (!out.is_empty()).then_some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use gotcha::axum::body::{to_bytes, Body};
     use gotcha::axum::extract::DefaultBodyLimit;
-    use gotcha::axum::http::{header, StatusCode};
     use gotcha::axum::response::IntoResponse;
     use serde::Deserialize;
 
@@ -357,6 +180,30 @@ mod tests {
     enum Mode {
         Fast,
         Slow,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    enum AnswerValue {
+        Text(String),
+        Flag(bool),
+    }
+
+    #[derive(Debug, PartialEq, Eq, Hash)]
+    struct CustomKey(String);
+
+    impl<'de> Deserialize<'de> for CustomKey {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            let value = String::deserialize(deserializer)?;
+            if value == "ok" {
+                Ok(Self(value))
+            } else {
+                Err(serde::de::Error::custom(format!("invalid key: {value}")))
+            }
+        }
     }
 
     #[derive(Debug)]
@@ -388,6 +235,12 @@ mod tests {
     }
 
     #[derive(Debug, Deserialize)]
+    struct Flattened {
+        #[serde(flatten)]
+        extra: HashMap<String, u32>,
+    }
+
+    #[derive(Debug, Deserialize)]
     struct Payload {
         count: u32,
         #[serde(default)]
@@ -401,9 +254,17 @@ mod tests {
         #[serde(default)]
         headers: HashMap<String, u32>,
         #[serde(default)]
+        answers: HashMap<String, AnswerValue>,
+        #[serde(default)]
+        mode_values: HashMap<String, Mode>,
+        #[serde(default)]
+        custom_map: HashMap<CustomKey, u32>,
+        #[serde(default)]
         modes: HashMap<Mode, String>,
         #[serde(default)]
         strict: Option<StrictPayload>,
+        #[serde(default)]
+        flattened: Option<Flattened>,
         #[serde(default)]
         custom: Option<CustomToken>,
     }
@@ -436,11 +297,11 @@ mod tests {
 
     #[tokio::test]
     async fn api_json_accepts_valid_payload() {
-        let body = r#"{"count":3,"flag":"a","kind":"fast","nested":{"port":8080},"items":[{"port":80}],"headers":{"ok":1},"modes":{"slow":"v"},"strict":{"count":2},"custom":"ok"}"#;
+        let body = r#"{"count":3,"flag":"a","kind":"fast","nested":{"port":8080},"items":[{"port":80}],"headers":{"ok":1},"answers":{"q1":"yes","q2":true},"mode_values":{"m1":"fast"},"custom_map":{"ok":7},"modes":{"slow":"v"},"strict":{"count":2},"flattened":{"k":9},"custom":"ok"}"#;
         let request = Request::builder()
             .method("POST")
             .uri("/test")
-            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
             .body(Body::from(body))
             .expect("valid request");
         let ApiJson(payload) = ApiJson::<Payload>::from_request(request, &()).await.expect("valid payload");
@@ -450,8 +311,13 @@ mod tests {
         assert_eq!(payload.nested.map(|n| n.port), Some(8080));
         assert_eq!(payload.items.len(), 1);
         assert_eq!(payload.headers.get("ok"), Some(&1));
+        assert!(matches!(payload.answers.get("q1"), Some(AnswerValue::Text(s)) if s == "yes"));
+        assert!(matches!(payload.answers.get("q2"), Some(AnswerValue::Flag(true))));
+        assert_eq!(payload.mode_values.get("m1"), Some(&Mode::Fast));
+        assert_eq!(payload.custom_map.get(&CustomKey("ok".to_string())), Some(&7));
         assert_eq!(payload.modes.get(&Mode::Slow).map(String::as_str), Some("v"));
         assert_eq!(payload.strict.map(|s| s.count), Some(2));
+        assert_eq!(payload.flattened.and_then(|f| f.extra.get("k").copied()), Some(9));
         assert_eq!(payload.custom.map(|c| c.0).as_deref(), Some("ok"));
     }
 
@@ -495,7 +361,7 @@ mod tests {
 
         let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"modes":{{"{ALPHA_SECRET}":"x"}}}}"#), true, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(msg, "modes: unknown variant");
+        assert_eq!(msg, "modes.<key>: unknown variant");
         assert!(!raw.contains(ALPHA_SECRET), "leaked alpha secret: {raw}");
 
         let (status, raw, msg) = reject_json::<StrictPayload>(&format!(r#"{{"{SECRET}":1}}"#), true, None).await;
@@ -515,21 +381,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_json_redacts_unsafe_map_keys_and_keeps_safe_identifiers() {
-        let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"headers":{{"{SECRET}":"bad"}}}}"#), true, None).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(msg, "headers.<key>: invalid type");
-        assert!(!raw.contains(SECRET), "leaked secret: {raw}");
+    async fn api_json_redacts_all_map_keys_including_identifier_shaped_secrets() {
+        let pat_secret = ["ghp", "_", "0123456789abcdef0123456789abcdef0123"].concat();
+        let aws_secret = ["AKIA", "TESTKEY000000000"].concat();
+        let camel_secret = "skSecretToken123";
 
-        let long_key = "a".repeat(49);
-        let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"headers":{{"{long_key}":"bad"}}}}"#), true, None).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(msg, "headers.<key>: invalid type");
-        assert!(!raw.contains(&long_key), "leaked long key: {raw}");
+        for key in [SECRET, pat_secret.as_str(), aws_secret.as_str(), camel_secret, "safe_key"] {
+            let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"headers":{{"{key}":"bad"}}}}"#), true, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(msg, "headers.<key>: invalid type");
+            assert!(!raw.contains(key), "leaked map key {key}: {raw}");
+        }
 
-        let (status, _, msg) = reject_json::<Payload>(r#"{"count":1,"headers":{"safe_key":"bad"}}"#, true, None).await;
+        let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"answers":{{"{pat_secret}":5}}}}"#), true, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(msg, "headers.safe_key: invalid type");
+        assert_eq!(msg, "answers.<key>: invalid value");
+        assert!(!raw.contains(&pat_secret), "leaked pat secret: {raw}");
+
+        let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"mode_values":{{"{pat_secret}":"bogus"}}}}"#), true, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(msg, "mode_values.<key>: unknown variant");
+        assert!(!raw.contains(&pat_secret), "leaked pat secret: {raw}");
+
+        let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"custom_map":{{"{camel_secret}":1}}}}"#), true, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(msg, "custom_map.<key>: invalid value");
+        assert!(!raw.contains(camel_secret), "leaked custom key secret: {raw}");
+
+        let (status, raw, msg) = reject_json::<Payload>(&format!(r#"{{"count":1,"flattened":{{"{pat_secret}":"bad"}}}}"#), true, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(msg, "flattened: invalid type");
+        assert!(!raw.contains(&pat_secret), "leaked flattened key secret: {raw}");
     }
 
     #[tokio::test]
