@@ -24,6 +24,8 @@ const { AccountsSection } = await import("../src/features/settings/accounts-sect
 const { AddAccountModal } = await import("../src/features/settings/add-account-modal.js");
 const { AccountRows } = await import("../src/features/accounts/account-picker.js");
 const { ClaudeQuotaOverview } = await import("../src/features/accounts/quota-bits.js");
+const { ComposerQuota } = await import("../src/features/sessions/composer-controls.js");
+const { StatsView } = await import("../src/features/stats/stats-view.js");
 const { writeAccountOrder } = await import("../src/features/accounts/account-order.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 
@@ -133,7 +135,7 @@ test("an instant chat does not start on a signed-out local login: it shows, and 
 
 test("with no accounts for a provider, an instant chat warns and links to Settings", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, list([], "signed_out"));
+  reset(sent, list([], "signed_out"), { accountId: null, reason: "no_account", model: null, placed: false });
   const { root } = await mount(<ChatHome />);
   t.after(() => root.unmount());
   await until("the no-accounts warning", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
@@ -220,7 +222,12 @@ async function startChat(sent: Sent[]): Promise<Record<string, unknown>> {
 test("an account out of the auto-rotation pool never wins automatic rotation while a pool account exists", async (t) => {
   const sent: Sent[] = [];
   // First in the list, an env block behind a gateway; the one pool account is resting.
-  reset(sent, list([gateway(GATEWAY, "gateway"), account(WORK, "work", [RESTING])], "signed_out"));
+  reset(sent, list([gateway(GATEWAY, "gateway"), account(WORK, "work", [RESTING])], "signed_out"), {
+    accountId: WORK,
+    reason: "auto",
+    model: null,
+    placed: true,
+  });
   const { root, errors } = await mount(<ChatHome />);
   t.after(() => root.unmount());
   await until("the account chip", () => /work/.test(accountChip()?.textContent ?? ""));
@@ -801,17 +808,23 @@ test("settings: account rows vertically center every grid column without top-rai
   assert.deepEqual(errors, []);
 });
 
-test("AddAccountModal shows a friendly error when POST /api/accounts returns 409 duplicate_account for local login", async (t) => {
+test("AddAccountModal invalidates accounts on 409 duplicate_account and shows the duplicate message once", async (t) => {
   const sent: Sent[] = [];
+  const LOCAL_ACC = "00000000-0000-4000-8000-000000000000";
+  let addedInAnotherTab = false;
   openLocalMachine({
     fetch: async (request: Request) => {
       const url = new URL(request.url);
       const body = request.method === "GET" ? null : await request.json().catch(() => null);
       sent.push({ method: request.method, path: url.pathname, query: url.search, body });
       if (url.pathname === "/api/accounts" && request.method === "GET") {
-        return Response.json(list([], "signed_in"));
+        const rows = addedInAnotherTab
+          ? [{ ...account(LOCAL_ACC, "My Local Claude"), kind: "local", usageEnabled: true }]
+          : [];
+        return Response.json(list(rows, "signed_in"));
       }
       if (url.pathname === "/api/accounts" && request.method === "POST") {
+        addedInAnotherTab = true;
         return Response.json({ error: "duplicate_account", existingLabel: "My Local Claude" }, { status: 409 });
       }
       return Response.json({ error: "not here" }, { status: 404 });
@@ -827,7 +840,173 @@ test("AddAccountModal shows a friendly error when POST /api/accounts returns 409
   assert.ok(submitBtn, "submit button visible");
   propsOf(submitBtn as never).onClick!();
   await until("duplicate error shown", () => /Local login is already added as My Local Claude/.test(stepEl.textContent ?? ""));
+  await until("accounts cache invalidated and refetched", () => sent.filter((s) => s.method === "GET" && s.path === "/api/accounts").length >= 2);
+  await flush(30);
+  const matches = (stepEl.textContent ?? "").match(/Local login is already added as My Local Claude/g) ?? [];
+  assert.equal(matches.length, 1, "duplicate message appears once (not duplicated between warn and error banners)");
   assert.deepEqual(errors, []);
+});
+
+test("H1 legacy <= v0.2.155 server: local-only mode shows no 0-account banner, preserves local default selection, and disables local add cards with update prompt", async (t) => {
+  const sent: Sent[] = [];
+  const legacyList = {
+    accounts: [],
+    defaultAccountId: null,
+    defaultCodexAccountId: null,
+    local: {
+      claude: { state: "signed_in", rest: [], isDefault: true },
+      codex: { state: "signed_in", rest: [], isDefault: false },
+      agy: { state: "unknown", rest: [], isDefault: false },
+    },
+  };
+  reset(
+    sent,
+    legacyList,
+    { accountId: null, reason: "local_chosen", model: null, placed: true },
+    { "/api/settings": { hostname: "old-mac", serverVersion: "0.2.155+gd3235408" } },
+  );
+
+  // 1. Settings: no 0-account banner, default select shows local login (__local__), and AddAccountModal disables local cards
+  const settingsMount = await mount(<AccountsSection />);
+  t.after(() => settingsMount.root.unmount());
+  await until("legacy default select", () => !!defaultSelect("claude"));
+  assert.equal(first((n) => n.hasAttribute("data-no-accounts")), undefined, "legacy server never shows 0-account warning");
+  assert.equal(defaultSelectProps("claude").value, "__local__", "legacy local.isDefault=true renders local login, not automatic rotation");
+  assert.equal(defaultSelectProps("codex").value, "__local__", "legacy codex with 0 accounts renders local login");
+
+  const addBtn = first((n) => n.hasAttribute("data-add-entry"));
+  assert.ok(addBtn);
+  propsOf(addBtn).onClick!();
+  await until("add modal pick step", () => !!document.querySelector('[data-add-modal-step="pick"]'));
+  for (const id of ["claude-local", "agy-local", "codex-local"]) {
+    const btn = document.querySelector<HTMLButtonElement>(`[data-add-type="${id}"]`);
+    assert.ok(btn, `${id} card exists`);
+    assert.equal(btn.disabled, true, `${id} card is disabled on <= v0.2.155`);
+    assert.equal(btn.getAttribute("data-requires-update"), "true", `${id} card marked requires-update`);
+    assert.match(btn.textContent ?? "", /Update Droppen on this device first/);
+  }
+  const oauthBtn = document.querySelector<HTMLButtonElement>('[data-add-type="claude-oauth"]');
+  assert.equal(oauthBtn?.disabled, false, "non-local cards remain enabled on legacy servers");
+  settingsMount.root.unmount();
+
+  // 2. ChatHome on legacy server with 0 accounts: no 0-account warning
+  const chatMount = await mount(<ChatHome />);
+  t.after(() => chatMount.root.unmount());
+  await until("chat start settled", () => sent.some((s) => s.path === "/api/accounts/start"));
+  await flush(30);
+  assert.equal(first((n) => n.hasAttribute("data-no-accounts")), undefined, "legacy ChatHome shows no 0-account warning");
+  chatMount.root.unmount();
+
+  // 3. Legacy server with stored accounts + local chosen as default: Settings shows __local__ (not __automatic__)
+  const sent2: Sent[] = [];
+  reset(
+    sent2,
+    { ...legacyList, accounts: [account(WORK, "work")] },
+    { accountId: null, reason: "local_chosen", model: null, placed: true },
+    { "/api/settings": { hostname: "old-mac", serverVersion: "0.2.155+gd3235408" } },
+  );
+  const settingsWithAccounts = await mount(<AccountsSection />);
+  t.after(() => settingsWithAccounts.root.unmount());
+  await until("legacy default select with accounts", () => !!defaultSelect("claude"));
+  assert.equal(defaultSelectProps("claude").value, "__local__");
+  assert.deepEqual(
+    defaultSelectProps("claude").options.map((o) => o.value),
+    ["__automatic__", "__local__", WORK],
+  );
+  assert.deepEqual(settingsMount.errors, []);
+});
+
+test("M1: ChatHome labels configured default as 'default · work' and rotated default as 'default (rotated) · spare' (never 'auto ·')", async (t) => {
+  const sent: Sent[] = [];
+  reset(
+    sent,
+    list([account(WORK, "work"), account(SPARE, "spare")], "signed_in", WORK),
+    { accountId: WORK, reason: "default", model: null, placed: true },
+  );
+  const m1 = await mount(<ChatHome />);
+  t.after(() => m1.root.unmount());
+  await until("default chip", () => /default · work/.test(accountChip()?.textContent ?? ""));
+  assert.match(accountChip()!.textContent, /^default · work$/);
+  assert.doesNotMatch(accountChip()!.textContent, /automatic rotation|auto ·/i);
+  m1.root.unmount();
+
+  const sent2: Sent[] = [];
+  reset(
+    sent2,
+    list([account(WORK, "work", [RESTING]), account(SPARE, "spare")], "signed_in", WORK),
+    { accountId: SPARE, reason: "rotated", model: null, placed: true },
+  );
+  const m2 = await mount(<ChatHome />);
+  t.after(() => m2.root.unmount());
+  await until("rotated default chip", () => /default \(rotated\) · spare/.test(accountChip()?.textContent ?? ""));
+  assert.match(accountChip()!.textContent, /^default \(rotated\) · spare$/);
+  assert.doesNotMatch(accountChip()!.textContent, /automatic rotation|auto ·/i);
+});
+
+test("M2: new server never falls back to transitional Quota.codex in StatsView or ComposerQuota when no Codex local account exists", async (t) => {
+  const now = new Date().toISOString();
+  const staleMirrorQuota = {
+    accounts: [],
+    claude: null,
+    codex: {
+      plan: "pro",
+      blocked: false,
+      updatedAt: now,
+      source: "app_server",
+      windows: [{ label: "5h", windowMinutes: 300, usedPercent: 25, remainingPercent: 75, resetsAt: null }],
+    },
+  };
+  const emptyUsage = {
+    since: "2026-10-01",
+    generatedAt: now,
+    totals: { sessions: 0, total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUSD: 0 },
+    daily: [],
+    byModel: [],
+    bySource: [],
+    pricing: { unpricedModels: [], overridePath: "" },
+  };
+
+  // New server (>= v0.2.156): transitional data.codex MUST be ignored
+  const sentNew: Sent[] = [];
+  reset(sentNew, list([], "signed_in"), undefined, {
+    "/api/stats/usage": emptyUsage,
+    "/api/stats/quota": staleMirrorQuota,
+    "/api/settings": { hostname: "new-mac", serverVersion: "0.2.156+gabcdef0" },
+  });
+  const statsNew = await mount(<StatsView />);
+  t.after(() => statsNew.root.unmount());
+  await until("stats loaded", () => sentNew.some((s) => s.path === "/api/stats/quota") && sentNew.some((s) => s.path === "/api/stats/usage"));
+  await flush(30);
+  assert.doesNotMatch(text(), /subscription quota/i, "new server with no Codex local account must not render legacy Quota.codex card in StatsView");
+  statsNew.root.unmount();
+
+  const composerNew = await mount(<ComposerQuota source="codex" />);
+  t.after(() => composerNew.root.unmount());
+  await flush(30);
+  assert.equal(text().trim(), "", "new server with no Codex local account must not render legacy Quota.codex gauge in ComposerQuota");
+  composerNew.root.unmount();
+
+  // Legacy server (<= v0.2.155): transitional data.codex IS rendered
+  const sentLegacy: Sent[] = [];
+  reset(
+    sentLegacy,
+    {
+      accounts: [],
+      defaultAccountId: null,
+      defaultCodexAccountId: null,
+      local: { claude: { state: "signed_in", rest: [], isDefault: true }, codex: { state: "signed_in", rest: [], isDefault: false } },
+    },
+    undefined,
+    {
+      "/api/stats/usage": emptyUsage,
+      "/api/stats/quota": staleMirrorQuota,
+      "/api/settings": { hostname: "old-mac", serverVersion: "0.2.155+gd3235408" },
+    },
+  );
+  const statsLegacy = await mount(<StatsView />);
+  t.after(() => statsLegacy.root.unmount());
+  await until("legacy codex quota card", () => /subscription quota/i.test(text()) && /codex/i.test(text()));
+  assert.match(text(), /pro/);
 });
 
 test("ClaudeQuotaOverview renders a stored local account once without duplicating a legacy local card", async (t) => {

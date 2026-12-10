@@ -282,10 +282,15 @@ function createAuditQuota(clock: Clock): Quota {
   };
 }
 
-function AccountPickerAudit() {
+function AccountPickerAudit({ defaultMode }: { defaultMode: string }) {
   const { data } = useAccounts();
   const claudeAccounts = accountsForProvider(data?.accounts ?? [], "claude");
   const [selected, setSelected] = useState<string | null>(null);
+  const autoReason = defaultMode === "account" || defaultMode === "local" ? "default" : "auto";
+  const autoAccount =
+    defaultMode === "account"
+      ? (claudeAccounts[1] ?? claudeAccounts[0] ?? null)
+      : (claudeAccounts[0] ?? null);
   return (
     <div
       data-fixture-root=""
@@ -298,7 +303,8 @@ function AccountPickerAudit() {
         <AccountPicker
           accounts={claudeAccounts}
           value={selected}
-          autoAccount={claudeAccounts[0] ?? null}
+          autoAccount={autoAccount}
+          autoReason={autoReason}
           onSelect={setSelected}
           allowAuto
           provider="claude"
@@ -312,13 +318,15 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
   await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
   const view = query.get("view") ?? "settings";
   const defaultMode = query.get("default") ?? "auto";
+  const localState = query.get("local");
   const serverMode = query.get("server");
   const acpMode = query.get("acp");
 
   const server = mountMockMachine((state, clock) => {
     const acp = createAuditAcpData(clock, "/home/studio", false);
     state.accounts = initialAccounts(defaultMode);
-    if (view === "session-header") {
+    const quota = createAuditQuota(clock);
+    if (view === "session-header" || localState === "signed-out") {
       state.accounts = {
         ...state.accounts,
         local: {
@@ -329,9 +337,16 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
           a.id === "a0000000-0000-4000-8000-000000000000" ? { ...a, rest: [AUTH_REST] } : a,
         ),
       };
+      if (localState === "signed-out") {
+        quota.accounts = quota.accounts.map((a) =>
+          a.id === "a0000000-0000-4000-8000-000000000000"
+            ? { ...a, error: "not_logged_in" as const, updatedAt: null, windows: [] }
+            : a,
+        );
+      }
     }
     state.accountLimitEvents = LIMIT_EVENTS;
-    state.quota = createAuditQuota(clock);
+    state.quota = quota;
     state.acpAgents = { agents: acpMode === "empty" ? [] : acp.agents, presets: acp.presets };
     state.acpCheckDetails = acp.checkDetails;
     state.chatProvider = { baseUrl: "https://openrouter.ai/api/v1", hasKey: true, model: "openai/gpt-5.4" };
@@ -409,7 +424,7 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
           </div>
         </div>
       ) : view === "account-picker" ? (
-        <AccountPickerAudit />
+        <AccountPickerAudit defaultMode={defaultMode} />
       ) : (
         <div data-fixture-root="" className="@container/settings flex h-full w-full flex-col bg-bg">
           <AgentsSection />

@@ -38,9 +38,12 @@ import { AccountPicker, localLoginHint } from "@/features/accounts/account-picke
 import {
   accountsForProvider,
   isLocalAccountSignedOut,
+  localLoginOf,
+  localLoginSignedOut,
   useAccounts,
   useQuota,
   useStartRecheck,
+  useSupportsLocalAccounts,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import { PROVIDER_NAME } from "@/lib/provider-name";
@@ -235,25 +238,36 @@ export function NewSessionView({
   const failing = acp ? acpAgents.find((agent) => agent.id === acpAgent && checkFailed(agent.lastCheck)) : undefined;
   const manage = useMachineNavigate();
   const accounts = acp ? [] : accountsForProvider(accountList?.accounts ?? [], source);
-  const noAccounts = !acp && accountList !== undefined && accounts.length === 0;
-  // Untouched, the picker shows automatic rotation (with the server's resolved
-  // next account from `GET /api/accounts/start`) and sends no `accountId` so
-  // the server's start rule decides. Picking any stored account (including a
-  // `local` account) sends its UUID explicitly.
+  // Untouched, the picker shows automatic rotation (or configured default,
+  // using `GET /api/accounts/start`) and sends no `accountId` so the server's
+  // start rule decides. Picking any stored account (including a `local`
+  // account) sends its UUID explicitly. On legacy `<= v0.2.155` servers, local
+  // login stays a first-class picker option and 0 stored accounts is valid.
   const startQuery = useComposerStart(source);
   const { start: startAccount } = startQuery;
+  const localAccountsSupported = useSupportsLocalAccounts({
+    start: acp ? null : startAccount,
+    startNotFound: acp ? false : startQuery.notFound,
+  });
+  const noAccounts = !acp && localAccountsSupported && accountList !== undefined && accounts.length === 0;
   // A start left to the server is sent on an answer asked again at the press.
   const startCheck = useStartRecheck(startQuery);
+  const pickedLegacyLocal = !localAccountsSupported && accountChoice === "__legacy_local__";
   const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
   const resolvedAccount =
     !acp && startAccount?.accountId ? (accounts.find((a) => a.id === startAccount.accountId) ?? null) : null;
-  const effectiveAccountId = picked ?? startAccount?.accountId ?? null;
+  const effectiveAccountId = pickedLegacyLocal ? null : (picked ?? startAccount?.accountId ?? null);
   const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
   const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
-  const localSignedOut = !acp && isLocalAccountSignedOut(effectiveAccount, effectiveQuota);
+  const legacyLocal = !acp && !localAccountsSupported ? localLoginOf(accountList, source) : null;
+  const localSignedOut = !acp && (
+    localAccountsSupported
+      ? isLocalAccountSignedOut(effectiveAccount, effectiveQuota)
+      : effectiveAccountId === null && localLoginSignedOut(legacyLocal)
+  );
   // The models on offer follow the account picked here: this is the one
   // surface where the credentials are chosen before the session exists.
-  const choice = useComposerChoice(source, undefined, null, effectiveAccountId, picked === null ? (startAccount?.model ?? null) : null, acpAgent);
+  const choice = useComposerChoice(source, undefined, null, effectiveAccountId, picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null, acpAgent);
 
   // The draft, kept as it changes — except while a start is in flight, when
   // the composer is empty only because the message is on its way: a reload
@@ -300,11 +314,13 @@ export function NewSessionView({
     permission: choice.activePermission, images, files,
     // Only a pick is sent; untouched, the server's start rule decides — unless
     // the pair shown is one no model-less start reaches, which has to be named.
-    ...(acp ? {} : picked !== null
-      ? { accountId: picked }
-      : startAccount?.placed === false && startAccount.accountId
-        ? { accountId: startAccount.accountId, accountFrom: "start" as const }
-        : {}),
+    ...(acp ? {} : pickedLegacyLocal
+      ? { accountId: null }
+      : picked !== null
+        ? { accountId: picked }
+        : startAccount?.placed === false && startAccount.accountId
+          ? { accountId: startAccount.accountId, accountFrom: "start" as const }
+          : {}),
   });
 
   const onAccepted = ({ submitted, id, clientMessageId }: AcceptedConversation) => {
@@ -350,7 +366,7 @@ export function NewSessionView({
     text,
     attachments,
     recheck: startCheck,
-    needsRecheck: picked === null,
+    needsRecheck: picked === null && !pickedLegacyLocal,
     canPress: !busy && !empty && !!cwd.trim() && canStart,
     canProceed: !empty && !!cwd.trim() && canStart,
     paused: busy,
@@ -510,7 +526,7 @@ export function NewSessionView({
             </Notice>
           )}
           <AttachmentNotices noRoom={noRoom} attachments={attachments} />
-          {sendQueued && picked === null && !attachments.anyUploading && (
+          {sendQueued && picked === null && !pickedLegacyLocal && !attachments.anyUploading && (
             <div data-choosing-account="" className="mb-1.5 px-2.5 py-1 font-mono text-2xs text-faint">
               {t("choosing account…")}
             </div>
@@ -580,10 +596,12 @@ export function NewSessionView({
                   <AccountPicker
                     ghost
                     accounts={accounts}
-                    value={picked}
-                    autoAccount={resolvedAccount}
-                    onSelect={(id) => setAccountChoice(id)}
-                    allowAuto
+                    value={localAccountsSupported ? picked : effectiveAccountId}
+                    autoAccount={localAccountsSupported ? resolvedAccount : null}
+                    autoReason={localAccountsSupported ? (startAccount?.reason ?? null) : null}
+                    legacyLocal={localAccountsSupported ? undefined : legacyLocal}
+                    onSelect={(id) => setAccountChoice(!localAccountsSupported && id === null ? "__legacy_local__" : id)}
+                    allowAuto={localAccountsSupported}
                     provider={source}
                     disabled={busy}
                   />

@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { PlusIcon } from "@phosphor-icons/react";
+import { PlusIcon, WarningIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { localLoginHint } from "@/features/accounts/account-picker";
 import { useAccountOrder } from "@/features/accounts/account-order";
 import { CLI_PROVIDERS, PROVIDER_SPEC } from "@/features/accounts/providers";
 import {
@@ -15,7 +16,10 @@ import {
   accountUsageState,
   activeWindows,
   compactWindowShown,
+  localLoginOf,
+  localLoginSignedOut,
   useAccounts,
+  useSupportsLocalAccounts,
   usageNotice,
   useQuota,
   type Account,
@@ -23,6 +27,7 @@ import {
   type AccountProvider,
   type AccountQuota,
   type AccountUsageState,
+  type LocalLogin,
   type UsageNotice,
 } from "@/features/accounts/use-accounts";
 import { AccountAdvancedDialog } from "@/features/settings/account-advanced-dialog";
@@ -40,18 +45,24 @@ import { PROVIDER_NAME } from "@/lib/provider-name";
 export { AccountRow } from "@/features/settings/account-row";
 
 const DEFAULT_AUTOMATIC = "__automatic__";
+const DEFAULT_LOCAL = "__local__";
 
 /**
  * One CLI's row inside the streamlined "Default for new sessions" bar.
  *
- * Options are strictly: "automatic rotation" (`PUT /api/accounts/default` with
- * `{ accountId: null, automatic: true }`) plus each stored account for this
- * provider (including any `kind === "local"` account, `{ accountId: id }`).
+ * On flattened servers (`>= v0.2.156` / `#873`), options are strictly:
+ * "automatic rotation" (`{ accountId: null, automatic: true }`) plus each
+ * stored account (including `kind === "local"`). On legacy servers
+ * (`<= v0.2.155`), falls back to the pre-flattening local-login selector so
+ * cloud pages talking to older devices never show a false 0-account warning or
+ * mislabel a chosen local login as automatic rotation.
  */
 function DefaultProviderRow({
   provider,
   accounts,
   defaultId,
+  local,
+  legacy,
   highlighted,
   onMakeDefault,
   onAddAccount,
@@ -59,20 +70,42 @@ function DefaultProviderRow({
   provider: AccountProvider;
   accounts: Account[];
   defaultId: string | null;
+  local: LocalLogin | null;
+  legacy: boolean;
   highlighted: boolean;
   onMakeDefault: (accountId: string | null, automatic?: boolean) => void;
   onAddAccount: () => void;
 }) {
   const { t } = useTranslation();
+  const legacySignedOut = legacy && localLoginSignedOut(local);
+  const legacyAutoOffered = legacy && typeof local?.isDefault === "boolean" && accounts.length > 0;
+  const legacyAutomatic = legacyAutoOffered && defaultId === null && !local?.isDefault;
+  const legacyLocalChosen = legacy && defaultId === null && !legacyAutomatic;
 
-  const selectedValue = defaultId ?? DEFAULT_AUTOMATIC;
-  const options = [
-    { value: DEFAULT_AUTOMATIC, label: t("automatic rotation") },
-    ...accounts.map((a) => ({ value: a.id, label: a.label })),
-  ];
+  const selectedValue = legacy
+    ? legacyAutomatic
+      ? DEFAULT_AUTOMATIC
+      : legacyLocalChosen
+        ? DEFAULT_LOCAL
+        : (defaultId ?? DEFAULT_LOCAL)
+    : (defaultId ?? DEFAULT_AUTOMATIC);
+  const options = legacy
+    ? [
+        ...(legacyAutoOffered ? [{ value: DEFAULT_AUTOMATIC, label: t("automatic rotation") }] : []),
+        {
+          value: DEFAULT_LOCAL,
+          label: legacySignedOut ? `${t("local login")} (${t("signed out")})` : t("local login"),
+        },
+        ...accounts.map((a) => ({ value: a.id, label: a.label })),
+      ]
+    : [
+        { value: DEFAULT_AUTOMATIC, label: t("automatic rotation") },
+        ...accounts.map((a) => ({ value: a.id, label: a.label })),
+      ];
 
   const handleSelect = (value: string) => {
     if (value === DEFAULT_AUTOMATIC) onMakeDefault(null, true);
+    else if (value === DEFAULT_LOCAL) onMakeDefault(null);
     else onMakeDefault(value);
   };
 
@@ -92,9 +125,15 @@ function DefaultProviderRow({
           <div className="flex flex-wrap items-center gap-2">
             <SourceIcon source={provider} className="size-3.5 shrink-0 text-fg" />
             <span data-default-label="" className={SETTING_LABEL_CLASS}>{PROVIDER_NAME[provider]}</span>
+            {legacySignedOut && (
+              <span data-signal="warn" className="inline-flex items-center gap-1 text-xs font-medium leading-4 text-warn-fg">
+                <WarningIcon className="size-3 shrink-0" />
+                {t("signed out")}
+              </span>
+            )}
           </div>
         </div>
-        {accounts.length > 0 ? (
+        {legacy || accounts.length > 0 ? (
           <div data-default-select={provider} className="w-full shrink-0 @min-[36rem]/settings:w-64">
             <SelectField
               id={`default-select-${provider}`}
@@ -117,6 +156,16 @@ function DefaultProviderRow({
           </div>
         )}
       </div>
+      {legacySignedOut && (legacyAutomatic || legacyLocalChosen) && (
+        <div
+          data-signal="warn"
+          data-local-signed-out={provider}
+          className="flex items-start gap-2 border-t border-border border-l-2 border-l-warn px-3 py-2 text-xs leading-5 text-warn-fg"
+        >
+          <WarningIcon className="mt-0.5 size-3.5 shrink-0" />
+          <p className="min-w-0 flex-1">{localLoginHint(provider, t)}</p>
+        </div>
+      )}
     </div>
   );
 }
@@ -153,6 +202,7 @@ export function AccountsSection({
   const queryClient = useQueryClient();
   const { data, isPending, isFetching, isError, error } = useAccounts();
   const { data: settings } = useMachineSettings();
+  const localAccountsSupported = useSupportsLocalAccounts({ serverVersion: settings?.serverVersion });
   // Shares the composer's cache; it is the only place that knows whether an
   // account's /usage login actually works.
   const { data: quota } = useQuota();
@@ -250,6 +300,8 @@ export function AccountsSection({
                 provider={provider}
                 accounts={accountsForProvider(orderedAccounts, provider)}
                 defaultId={defaultIdFor(provider)}
+                local={localLoginOf(data, provider)}
+                legacy={!localAccountsSupported}
                 highlighted={highlightedProvider === provider}
                 onMakeDefault={(accountId, automatic) => setDefault.mutate({ accountId, provider, automatic })}
                 onAddAccount={() => setAddOpen(true)}
@@ -359,6 +411,7 @@ export function AccountsSection({
         open={addOpen}
         onOpenChange={setAddOpen}
         onSelectAcp={onSelectAcp}
+        supportsLocalAccounts={localAccountsSupported}
         onAdded={(id) => {
           if (id) setRecentAddedId(id);
         }}

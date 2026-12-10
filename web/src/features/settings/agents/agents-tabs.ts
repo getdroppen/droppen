@@ -9,6 +9,9 @@ import {
   accountsForProvider,
   accountUsageState,
   activeWindows,
+  hasLocalAccount,
+  localLoginOf,
+  localLoginSignedOut,
   usageNotice,
   type AccountList,
   type AccountProvider,
@@ -82,10 +85,19 @@ export function combineSignals(...signals: readonly TabSignal[]): TabSignal {
  * that was never enabled, an expiry that only affects the idle-time fallback,
  * and numbers that are only old.
  */
-export function accountsSignal(list: AccountList | undefined, quota: Quota | undefined, provider: AccountProvider, now = Date.now()): TabSignal {
+export function accountsSignal(
+  list: AccountList | undefined,
+  quota: Quota | undefined,
+  provider: AccountProvider,
+  now = Date.now(),
+  legacy = false,
+): TabSignal {
   if (!list) return NO_SIGNAL;
   let warn = 0;
   let danger = 0;
+  if (legacy && !hasLocalAccount(list.accounts, provider) && localLoginSignedOut(localLoginOf(list, provider))) {
+    warn++;
+  }
   for (const account of accountsForProvider(list.accounts, provider)) {
     if (activeRests(account, now).some((rest) => rest.class === "auth")) {
       danger++;

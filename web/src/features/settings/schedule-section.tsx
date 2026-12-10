@@ -18,9 +18,12 @@ import { localLoginHint } from "@/features/accounts/account-picker";
 import {
   accountsForProvider,
   isLocalAccountSignedOut,
+  localLoginOf,
+  localLoginSignedOut,
   useAccounts,
   useQuota,
   useStartAccount,
+  useSupportsLocalAccounts,
 } from "@/features/accounts/use-accounts";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { PROVIDER_NAME } from "@/lib/provider-name";
@@ -237,14 +240,17 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   const { data: accountList } = useAccounts();
   const { data: quota } = useQuota();
   const providerAccounts = accountsForProvider(accountList?.accounts ?? [], source);
-  const noAccounts = accountList !== undefined && providerAccounts.length === 0;
   // The task sends its model, or none (the CLI's default): placed as it is.
-  const { start } = useStartAccount(source, model || null);
+  const { start, notFound } = useStartAccount(source, model || null);
+  const localAccountsSupported = useSupportsLocalAccounts({ start, startNotFound: notFound });
+  const noAccounts = localAccountsSupported && accountList !== undefined && providerAccounts.length === 0;
   const startAccountId = start?.accountId ?? null;
   const modelAccount = source === "claude" || source === "agy" ? startAccountId : null;
   const startAccount = startAccountId ? (providerAccounts.find((a) => a.id === startAccountId) ?? null) : null;
   const startQuota = startAccount ? quota?.accounts.find((a) => a.id === startAccount.id) : undefined;
-  const runsSignedOut = isLocalAccountSignedOut(startAccount, startQuota);
+  const runsSignedOut = localAccountsSupported
+    ? isLocalAccountSignedOut(startAccount, startQuota)
+    : startAccountId === null && localLoginSignedOut(localLoginOf(accountList, source));
   const { data: modelData } = useQuery({
     // The composer's own cache: same route, same source, same account, so
     // opening this form costs nothing on a page that has already asked.

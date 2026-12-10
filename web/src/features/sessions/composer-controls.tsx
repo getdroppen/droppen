@@ -17,6 +17,7 @@ import {
   useAccounts,
   useQuota,
   useStartAccount,
+  useSupportsLocalAccounts,
   type AccountQuota,
 } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
@@ -1087,14 +1088,15 @@ export function ComposerQuota({
 }) {
   const { t } = useTranslation();
   const { data } = useQuota();
+  const allowLegacy = !useSupportsLocalAccounts();
   // This server reads no quota for an ACP agent: its provider is the agent's to configure.
   if (source === "acp") return null;
 
   const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === source);
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : (accounts.find((a) => a.kind === "local") ?? null);
   const hasLocalInAccounts = accounts.some((a) => a.kind === "local");
-  const legacyCodex = source === "codex" && !hasLocalInAccounts ? data?.codex : null;
-  const legacyLocal = source === "codex" || hasLocalInAccounts ? null : PROVIDER_SPEC[source].localQuota(data);
+  const legacyCodex = allowLegacy && source === "codex" && !hasLocalInAccounts ? data?.codex : null;
+  const legacyLocal = !allowLegacy || source === "codex" || hasLocalInAccounts ? null : PROVIDER_SPEC[source].localQuota(data);
   const gaugeWindows = activeWindows(active ? active.windows : legacyCodex ? legacyCodex.windows : legacyLocal?.windows);
   const isBlocked = active?.blocked === true || legacyCodex?.blocked === true;
 

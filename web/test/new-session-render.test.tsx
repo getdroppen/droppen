@@ -697,7 +697,7 @@ test("a local login picked by an earlier start is not carried into a session onc
 
 test("with no accounts for a provider, the new-session view warns and links to Settings", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, "start", NO_ACCOUNTS);
+  reset(sent, "start", NO_ACCOUNTS, { accountId: null, reason: "no_account", model: null, placed: false });
   const { root, errors } = await mount("/sessions/new");
   t.after(() => root.unmount());
   await until("the no-accounts warning", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));
@@ -710,6 +710,60 @@ test("with no accounts for a provider, the new-session view warns and links to S
   assert.deepEqual(errors, []);
 });
 
+test("on a legacy <= v0.2.155 server with 0 stored accounts, new-session does not show a false 0-account warning", async (t) => {
+  const sent: Sent[] = [];
+  let startAsked = false;
+  reset(
+    sent,
+    "start",
+    {
+      accounts: [],
+      defaultAccountId: null,
+      defaultCodexAccountId: null,
+      local: { claude: { state: "signed_in", rest: [], isDefault: false }, codex: { state: "signed_in", rest: [], isDefault: false } },
+    },
+    () => {
+      startAsked = true;
+      return { accountId: null, reason: "local", model: null, placed: true };
+    },
+  );
+  const { root, errors } = await mount("/sessions/new");
+  t.after(() => root.unmount());
+  await until("start query settled", () => startAsked);
+  await flush(40);
+  assert.equal(first((n) => n.hasAttribute("data-no-accounts")), undefined, "legacy local-only server must not show 0-account warning");
+  assert.deepEqual(errors, []);
+});
+
+test("configured default and rotated default show default labels instead of automatic rotation", async (t) => {
+  const sent: Sent[] = [];
+  reset(
+    sent,
+    "start",
+    { accounts: [account(ACCOUNT_A, "work"), account(ACCOUNT_B, "spare")], defaultAccountId: ACCOUNT_A, defaultCodexAccountId: null, local: SIGNED_OUT },
+    { accountId: ACCOUNT_A, reason: "default", model: null, placed: true },
+  );
+  const firstMount = await mount("/sessions/new");
+  t.after(() => firstMount.root.unmount());
+  await until("default account chip", () => /default · work/.test(accountChip()?.textContent ?? ""));
+  assert.match(accountChip()!.textContent, /^default · work$/);
+  assert.doesNotMatch(accountChip()!.textContent, /automatic rotation|auto ·/i);
+  firstMount.root.unmount();
+
+  const sent2: Sent[] = [];
+  reset(
+    sent2,
+    "start",
+    { accounts: [account(ACCOUNT_A, "work"), account(ACCOUNT_B, "spare")], defaultAccountId: ACCOUNT_A, defaultCodexAccountId: null, local: SIGNED_OUT },
+    { accountId: ACCOUNT_B, reason: "rotated", model: null, placed: true },
+  );
+  const secondMount = await mount("/sessions/new");
+  t.after(() => secondMount.root.unmount());
+  await until("rotated default chip", () => /default \(rotated\) · spare/.test(accountChip()?.textContent ?? ""));
+  assert.match(accountChip()!.textContent, /^default \(rotated\) · spare$/);
+  assert.doesNotMatch(accountChip()!.textContent, /automatic rotation|auto ·/i);
+});
+
 test("new-session account picker defaults to automatic rotation showing the resolved next account, including local accounts", async (t) => {
   const sent: Sent[] = [];
   const LOCAL_ID = "00000000-0000-4000-8000-000000000000";
@@ -717,7 +771,7 @@ test("new-session account picker defaults to automatic rotation showing the reso
     accounts: [{ ...account(LOCAL_ID, "Local login"), kind: "local" }, account(ACCOUNT_A, "work")],
     defaultAccountId: null,
     defaultCodexAccountId: null,
-  });
+  }, { accountId: LOCAL_ID, reason: "auto", model: null, placed: true });
   const { root } = await mount("/sessions/new");
   t.after(() => root.unmount());
   await until("the account chip", () => !!accountChip());
@@ -728,7 +782,7 @@ test("new-session account picker defaults to automatic rotation showing the reso
 
 test("a 400 refusal when no accounts exist guides the user to add an account in Settings", async (t) => {
   const sent: Sent[] = [];
-  reset(sent, "refuse", NO_ACCOUNTS);
+  reset(sent, "refuse", NO_ACCOUNTS, { accountId: null, reason: "no_account", model: null, placed: false });
   const { root } = await mount("/sessions/new");
   t.after(() => root.unmount());
   await until("no accounts warning", () => !!first((n) => n.getAttribute("data-no-accounts") === "claude"));

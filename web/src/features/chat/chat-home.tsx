@@ -10,9 +10,13 @@ import { AccountPicker, localLoginHint } from "@/features/accounts/account-picke
 import {
   accountsForProvider,
   isLocalAccountSignedOut,
+  knowsStartRule,
+  localLoginOf,
+  localLoginSignedOut,
   useAccounts,
   useQuota,
   useStartRecheck,
+  useSupportsLocalAccounts,
   withoutAccount,
 } from "@/features/accounts/use-accounts";
 import { errorText } from "@/api/errors";
@@ -57,26 +61,36 @@ export function ChatHome() {
   const { data: accountList } = useAccounts();
   const { data: quota } = useQuota();
   const accounts = accountsForProvider(accountList?.accounts ?? [], cliSource);
-  const noAccounts = backend !== "api" && accountList !== undefined && accounts.length === 0;
   const startQuery = useComposerStart(cliSource);
   const { start: startAccount, ready: startReady } = startQuery;
+  const localAccountsSupported = useSupportsLocalAccounts({
+    start: backend === "api" ? null : startAccount,
+    startNotFound: backend === "api" ? false : startQuery.notFound,
+  });
+  const noAccounts = backend !== "api" && localAccountsSupported && accountList !== undefined && accounts.length === 0;
   const [accountChoice, setAccountChoice] = useState<string | null>(null);
+  const pickedLegacyLocal = !localAccountsSupported && accountChoice === "__legacy_local__";
   const picked = accountChoice && accounts.some((a) => a.id === accountChoice) ? accountChoice : null;
   const resolvedAccount =
     startAccount?.accountId ? (accounts.find((a) => a.id === startAccount.accountId) ?? null) : null;
-  const effectiveAccountId = picked ?? startAccount?.accountId ?? null;
+  const effectiveAccountId = pickedLegacyLocal ? null : (picked ?? startAccount?.accountId ?? null);
   const effectiveAccount = effectiveAccountId ? (accounts.find((a) => a.id === effectiveAccountId) ?? null) : null;
   const effectiveQuota = effectiveAccount ? quota?.accounts.find((a) => a.id === effectiveAccount.id) : undefined;
+  const legacyLocal = !localAccountsSupported ? localLoginOf(accountList, cliSource) : null;
   const choice = useComposerChoice(
     cliSource,
     undefined,
     null,
     effectiveAccountId,
-    picked === null ? (startAccount?.model ?? null) : null,
+    picked === null && !pickedLegacyLocal ? (startAccount?.model ?? null) : null,
   );
-  // Running on a stored `local` account known to be signed out: allowed, and
-  // explained with how to sign in again.
-  const localSignedOut = backend !== "api" && isLocalAccountSignedOut(effectiveAccount, effectiveQuota);
+  // Running on a stored `local` account (or legacy local login) known to be
+  // signed out: allowed, and explained with how to sign in again.
+  const localSignedOut = backend !== "api" && (
+    localAccountsSupported
+      ? isLocalAccountSignedOut(effectiveAccount, effectiveQuota)
+      : effectiveAccountId === null && localLoginSignedOut(legacyLocal)
+  );
 
   const { data: provider } = useQuery({
     queryKey: mq(machine, "chat-provider"),
@@ -108,12 +122,14 @@ export function ChatHome() {
       model: backend === "api" ? effectiveApiModel : choice.activeModel.id, effort: choice.activeEffort,
       ...(backend === "api"
         ? {}
-        : picked !== null
-          ? { accountId: picked }
-          // A pair no model-less start would reach: the login has to be named.
-          : startAccount?.placed === false && startAccount.accountId
-            ? { accountId: startAccount.accountId, accountFrom: "start" as const }
-            : {}) });
+        : pickedLegacyLocal
+          ? { accountId: null }
+          : picked !== null
+            ? { accountId: picked }
+            // A pair no model-less start would reach: the login has to be named.
+            : startAccount?.placed === false && startAccount.accountId
+              ? { accountId: startAccount.accountId, accountFrom: "start" as const }
+              : {}) });
   // What went out leaves the box; what was typed after the press stays.
   const start = useCreateConversation(chatInput, ({ submitted }) => setText((now) => (now === submitted.text ? "" : now)));
   // What a refused start put back, kept until it is no longer needed.
@@ -121,7 +137,7 @@ export function ChatHome() {
   const recheck = useStartRecheck(startQuery);
   // Left to the server, a chat waits for its answer to what is asked now: the
   // login and model shown are that answer's.
-  const leftToServer = backend !== "api" && picked === null;
+  const leftToServer = backend !== "api" && picked === null && !pickedLegacyLocal;
   const canStart = start.canStart && (!leftToServer || startReady);
   const { sendQueued, noRoom, press: send, drop: dropPressed, putBack } = usePressedStart({
     text,
@@ -330,14 +346,16 @@ export function ChatHome() {
                   choice={choice}
                   permission={false}
                   account={
-                    accounts.length > 0 ? (
+                    accounts.length > 0 && (localAccountsSupported || knowsStartRule(accountList, cliSource)) ? (
                       <AccountPicker
                         ghost
                         accounts={accounts}
-                        value={picked}
-                        autoAccount={resolvedAccount}
-                        onSelect={(id) => setAccountChoice(id)}
-                        allowAuto
+                        value={localAccountsSupported ? picked : effectiveAccountId}
+                        autoAccount={localAccountsSupported ? resolvedAccount : null}
+                        autoReason={localAccountsSupported ? (startAccount?.reason ?? null) : null}
+                        legacyLocal={localAccountsSupported ? undefined : legacyLocal}
+                        onSelect={(id) => setAccountChoice(!localAccountsSupported && id === null ? "__legacy_local__" : id)}
+                        allowAuto={localAccountsSupported}
                         provider={cliSource}
                         disabled={start.isPending}
                       />

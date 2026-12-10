@@ -402,7 +402,7 @@ export function ClaudeQuotaOverview({
       ? (accounts.find((a) => a.kind === "local") ?? null)
       : null;
   const others = active ? accounts.filter((a) => a.id !== active.id) : accounts;
-  const showLegacyLocal = !hasLocalAccount && (!active || local != null);
+  const showLegacyLocal = !hasLocalAccount && local != null;
   const localPlan = local && "plan" in local ? local.plan : null;
   const localBlock = showLegacyLocal && local ? (
     <QuotaBlock

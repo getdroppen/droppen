@@ -895,6 +895,19 @@ async function auditAccounts(theme, view, context) {
   }
   results.push({ mode: "accounts-typed", theme, viewport: view.name, ...typedStates });
 
+  // Signed-out local account row check: verify a stored `kind === "local"` row
+  // surfaces its warn notice (`data-local-signed-out`) cleanly inside the unified list.
+  await page.goto(`${base}ui-audit/index.html?fixture=accounts&local=signed-out&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector('[data-account-row="a0000000-0000-4000-8000-000000000000"] [data-local-signed-out="claude"][data-signal="warn"]');
+  await fitHeight();
+  const signedOutLocalVisual = await measureVisuals();
+  await snap(page.locator('[data-account-row="a0000000-0000-4000-8000-000000000000"]'), {
+    path: `${out}/accounts-local-signed-out-${theme}-${view.name}.png`,
+    animations: "disabled",
+  });
+  results.push({ mode: "accounts-local-signed-out", theme, viewport: view.name, ...signedOutLocalVisual });
+
   // Session header check: shared RestChip keeps its compact 18px height aligned
   // with the adjacent SessionAccountBadge trigger (bound account + local login).
   await page.goto(`${base}ui-audit/index.html?fixture=accounts&view=session-header&theme=${theme}`);
@@ -926,6 +939,7 @@ async function auditAccounts(theme, view, context) {
 
   for (const [label, snapData] of [
     ["initial", initial],
+    ["local-signed-out", signedOutLocalVisual],
     ...(limitLogVisual ? [["limit-log", limitLogVisual]] : []),
   ]) {
     if (snapData.overflow.doc > snapData.overflow.win + 1) fail(`accounts.${label}.overflow`, snapData.overflow, "no horizontal overflow");
@@ -933,6 +947,9 @@ async function auditAccounts(theme, view, context) {
     if (snapData.invalidBorderW.length) fail(`accounts.${label}.border-width`, snapData.invalidBorderW.slice(0, 5), "V3: 1px borders (2px only for signals)");
     if (snapData.invalidColor.length) fail(`accounts.${label}.color`, snapData.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
     if (snapData.primaries > 1) fail(`accounts.${label}.primary-count`, snapData.primaries, "V10: at most 1 visible primary button");
+  }
+  if (!signedOutLocalVisual.localSignedOut) {
+    fail("accounts.local-signed-out", signedOutLocalVisual.localSignedOut, "signed-out local account row shows data-local-signed-out with data-signal=warn");
   }
   if (
     initial.sections.join(",") !== "accounts,acp,chat" ||

@@ -14,8 +14,11 @@ import {
   accountsForProvider,
   accountUsageState,
   defaultAccountIdFor,
+  isLegacyServerVersion,
+  legacyStartAccountFor,
   modelFamily,
   startAccountFor,
+  supportsLocalAccounts,
   type Account,
   type AccountList,
 } from "../src/features/accounts/use-accounts.js";
@@ -351,4 +354,130 @@ test("startAccountFor picks uniformly across stored accounts (including local) w
   assert.equal(modelFamily("Fable"), "fable");
   assert.equal(modelFamily("gpt-5"), null);
   assert.equal(modelFamily(null), null);
+});
+
+test("isLegacyServerVersion and supportsLocalAccounts distinguish <= v0.2.155 from flattened servers", () => {
+  assert.equal(isLegacyServerVersion("0.2.155"), true);
+  assert.equal(isLegacyServerVersion("0.2.155+gd3235408"), true);
+  assert.equal(isLegacyServerVersion("v0.2.154"), true);
+  assert.equal(isLegacyServerVersion("0.2.120+gabc"), true);
+  assert.equal(isLegacyServerVersion("0.2.156"), false);
+  assert.equal(isLegacyServerVersion("0.2.156+g1234567"), false);
+  assert.equal(isLegacyServerVersion("0.3.0"), false);
+  assert.equal(isLegacyServerVersion("0.2.153+preview"), null);
+  assert.equal(isLegacyServerVersion(undefined), null);
+
+  const localAcc = account({ id: "local-1", kind: "local", rotation: true });
+  const oauthAcc = account({ id: "oauth-1", kind: "oauth_token", rotation: true });
+  const emptyList: AccountList = {
+    accounts: [],
+    defaultAccountId: null,
+    defaultCodexAccountId: null,
+    local: {
+      claude: { state: "signed_in", rest: [], isDefault: false },
+      codex: { state: "signed_in", rest: [], isDefault: false },
+      agy: { state: "unknown", rest: [], isDefault: false },
+    },
+  };
+
+  // Definite new server signals beat dev/preview server versions
+  assert.equal(
+    supportsLocalAccounts({ list: { ...emptyList, accounts: [localAcc] }, serverVersion: "0.2.155+gdev" }),
+    true,
+  );
+  assert.equal(
+    supportsLocalAccounts({
+      list: emptyList,
+      start: { accountId: null, reason: "no_account", model: null, placed: false },
+      serverVersion: "0.2.155+gdev",
+    }),
+    true,
+    "a fresh flattened server with 0 accounts returns reason=no_account and is recognized as flattened",
+  );
+  assert.equal(
+    supportsLocalAccounts({
+      list: { ...emptyList, accounts: [oauthAcc] },
+      start: { accountId: "oauth-1", reason: "auto", model: null, placed: true },
+    }),
+    true,
+  );
+
+  // Definite legacy server protocol signals
+  for (const reason of ["local", "local_chosen", "fallback", "local_signed_out"] as const) {
+    assert.equal(
+      supportsLocalAccounts({
+        list: emptyList,
+        start: { accountId: null, reason, model: null, placed: true },
+      }),
+      false,
+      `legacy start reason ${reason} identifies a <= v0.2.155 server`,
+    );
+  }
+  assert.equal(supportsLocalAccounts({ list: emptyList, startNotFound: true }), false);
+  assert.equal(
+    supportsLocalAccounts({
+      list: {
+        ...emptyList,
+        local: {
+          ...emptyList.local!,
+          claude: { state: "signed_in", rest: [], isDefault: true },
+        },
+      },
+    }),
+    false,
+    "isDefault=true with defaultAccountId=null is only possible on a legacy server",
+  );
+  assert.equal(
+    supportsLocalAccounts({
+      list: {
+        ...emptyList,
+        local: {
+          claude: { state: "signed_in", rest: [] },
+          codex: { state: "unknown", rest: [] },
+        },
+      },
+    }),
+    false,
+    "missing boolean isDefault marks a pre-start-rule legacy server",
+  );
+
+  // Version check catches cloud-connected v0.2.155 even when start returned "default" or was not queried
+  assert.equal(
+    supportsLocalAccounts({
+      list: { ...emptyList, accounts: [oauthAcc], defaultAccountId: "oauth-1" },
+      start: { accountId: "oauth-1", reason: "default", model: null, placed: true },
+      serverVersion: "0.2.155+gd3235408",
+    }),
+    false,
+  );
+  assert.equal(
+    supportsLocalAccounts({
+      list: { ...emptyList, accounts: [oauthAcc], defaultAccountId: "oauth-1" },
+      start: { accountId: "oauth-1", reason: "default", model: null, placed: true },
+      serverVersion: "0.2.156+gabcdef0",
+    }),
+    true,
+  );
+
+  // Legacy client-side start fallback matches v0.2.155 behavior
+  assert.deepEqual(legacyStartAccountFor(emptyList, "claude"), {
+    accountId: null,
+    reason: "local",
+    model: null,
+    placed: true,
+  });
+  assert.deepEqual(
+    legacyStartAccountFor(
+      {
+        ...emptyList,
+        accounts: [oauthAcc],
+        local: {
+          ...emptyList.local!,
+          claude: { state: "signed_out", rest: [], isDefault: false },
+        },
+      },
+      "claude",
+    ),
+    { accountId: "oauth-1", reason: "fallback", model: null, placed: true },
+  );
 });

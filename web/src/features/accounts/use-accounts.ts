@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
-import { PROVIDER_SPEC } from "@/features/accounts/providers";
+import { useFeedSettings } from "@/app/global-feed";
+import { CLI_PROVIDERS, PROVIDER_SPEC } from "@/features/accounts/providers";
 import { agyModelFamily, CLAUDE_FAMILIES } from "./account-rest";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey, SessionRef } from "@/lib/machines/key";
@@ -90,29 +91,38 @@ export function useStartAccount(
   chooseModel = false,
   /** False for a start that runs on no account at all (an ACP agent): nothing is asked, and there is no start. */
   enabled = true,
-): { start: AccountStart | null; ready: boolean; confirm: () => Promise<boolean> } {
+): { start: AccountStart | null; ready: boolean; notFound: boolean; confirm: () => Promise<boolean> } {
   const machine = useMachine();
   const api = useApi();
   const { data: list } = useAccounts();
+  const serverVersion = useMachineServerVersion();
   const family = chooseModel || (provider !== "claude" && provider !== "agy") ? null : modelFamily(model, provider);
   const query = useQuery({
     enabled,
     queryKey: mq(machine, "accounts", "start", provider, chooseModel ? "choose" : family, startInputs(list, provider)),
-    queryFn: async () => {
+    queryFn: async (): Promise<{ start: AccountStart } | { notFound: true }> => {
       const res = await api.GET("/api/accounts/start", {
         params: { query: { provider, ...(chooseModel ? { chooseModel: true } : family ? { model: family } : {}) } },
       });
       // A server too old to have the route: no answer, and the list's rule
       // is its rule. Anything else that fails is worth the query's retry.
-      if (res.response.status === 404) return null;
+      if (res.response.status === 404) return { notFound: true };
       if (!res.data) throw new ApiError(res.error);
-      return res.data;
+      return { start: res.data };
     },
     // The previous answer while the next is asked — for the same CLI only: the
     // other CLI's account is never where this one starts.
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[4] === provider ? previous : undefined),
   });
-  const start = !enabled ? null : (query.data ?? (list ? startAccountFor(list, provider, family) : null));
+  const notFound = query.data !== undefined && "notFound" in query.data;
+  const serverStart = query.data && "start" in query.data ? query.data.start : null;
+  const localSupported = supportsLocalAccounts({ list, start: serverStart, startNotFound: notFound, serverVersion });
+  const fallback = list
+    ? localSupported
+      ? startAccountFor(list, provider, family)
+      : legacyStartAccountFor(list, provider, family)
+    : null;
+  const start = !enabled ? null : (serverStart ?? fallback);
   // The answer at the moment of sending, not as it was asked: the list is cached
   // and readings are not in the key, so the rule may have moved on. `confirm`
   // asks again and says whether the answer shown still stands; when it does not,
@@ -125,13 +135,14 @@ export function useStartAccount(
   const confirm = useCallback(async () => {
     // Nothing was asked, so nothing can have moved.
     if (!asking.current) return true;
-    const shown = JSON.stringify(latest.current.data ?? null);
+    const unwrap = (d: { start: AccountStart } | { notFound: true } | undefined) => (d && "start" in d ? d.start : null);
+    const shown = JSON.stringify(unwrap(latest.current.data));
     const fresh = await latest.current.refetch();
     // Nothing to check against: the spawn places it by the same rule anyway.
     if (fresh.isError) return true;
-    return JSON.stringify(fresh.data ?? null) === shown;
+    return JSON.stringify(unwrap(fresh.data)) === shown;
   }, []);
-  return { start, ready: query.isFetched && !query.isPlaceholderData, confirm };
+  return { start, ready: query.isFetched && !query.isPlaceholderData, notFound, confirm };
 }
 
 /** At most this many re-asks of the start answer for one send… */
@@ -390,6 +401,129 @@ export function startAccountFor(
   if (anyPool) return on(anyPool.id, "auto");
   const freeAny = pool.find((account) => !restingFor(account, family, now));
   return on((freeAny ?? pool[0]!).id, "auto");
+}
+
+/**
+ * Legacy (`<= v0.2.155`) start-account rule used before local logins were
+ * flattened into regular `kind === "local"` accounts: configured default ->
+ * chosen local login -> healthy local login -> rotation pool fallback ->
+ * signed-out local login.
+ */
+export function legacyStartAccountFor(
+  list: AccountList,
+  provider: AccountProvider,
+  model?: string | null,
+  now: number = Date.now(),
+): AccountStart {
+  const on = (accountId: string | null, reason: StartReason): AccountStart => ({ accountId, reason, model: null, placed: true });
+  const configured = defaultAccountIdFor(list, provider);
+  if (configured) return on(configured, "default");
+  const local = localLoginOf(list, provider);
+  if (!local || !knowsStartRule(list, provider)) return on(null, "local");
+  if (local.isDefault) return on(null, "local_chosen");
+  if (!localLoginSignedOut(local)) return on(null, "local");
+  const family = provider === "claude" || provider === "agy" ? modelFamily(model, provider) : null;
+  const standIn = accountsForProvider(list.accounts, provider).find(
+    (account) => account.rotation && !restingFor(account, family, now),
+  );
+  return standIn ? on(standIn.id, "fallback") : on(null, "local_signed_out");
+}
+
+/** Legacy `GET /api/accounts/start` reasons only emitted by servers `<= v0.2.155`. */
+const LEGACY_START_REASONS = new Set<StartReason>(["local", "local_chosen", "fallback", "local_signed_out"]);
+/** Flattened `GET /api/accounts/start` reasons only emitted by servers with `kind: "local"` support. */
+const FLATTENED_START_REASONS = new Set<StartReason>(["auto", "no_account"]);
+/** First release version that ships flattened `kind: "local"` accounts (`0.2.156`). */
+const FIRST_LOCAL_ACCOUNTS_VERSION: readonly [number, number, number] = [0, 2, 156];
+
+/**
+ * Whether `serverVersion` is known to predate flattened `kind: "local"`
+ * accounts (`<= v0.2.155`), or `null` when the version is absent, unparseable,
+ * or a web preview mock (`+preview`).
+ */
+export function isLegacyServerVersion(serverVersion: string | null | undefined): boolean | null {
+  const trimmed = serverVersion?.trim();
+  if (!trimmed || /\+preview\b/i.test(trimmed)) return null;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(trimmed);
+  if (!match) return null;
+  const parsed: readonly [number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  for (let i = 0; i < 3; i++) {
+    if (parsed[i]! !== FIRST_LOCAL_ACCOUNTS_VERSION[i]!) {
+      return parsed[i]! < FIRST_LOCAL_ACCOUNTS_VERSION[i]!;
+    }
+  }
+  return false;
+}
+
+export interface LocalAccountSupportInput {
+  list?: AccountList;
+  start?: AccountStart | null;
+  startNotFound?: boolean;
+  serverVersion?: string | null;
+}
+
+/**
+ * Whether the connected device's server supports flattened `kind: "local"`
+ * accounts.
+ *
+ * Protocol signals take precedence over semver so developer builds and preview
+ * mocks are never misclassified, and a brand-new flattened server with 0
+ * accounts (`reason === "no_account"`) is always recognized as flattened while
+ * `<= v0.2.155` cloud-connected devices stay on legacy rendering.
+ */
+export function supportsLocalAccounts({
+  list,
+  start,
+  startNotFound,
+  serverVersion,
+}: LocalAccountSupportInput): boolean {
+  // 1. Definite flattened-server protocol signals.
+  if (list?.accounts.some((account) => account.kind === "local")) return true;
+  if (start && FLATTENED_START_REASONS.has(start.reason)) return true;
+
+  // 2. Definite legacy-server protocol signals.
+  if (startNotFound) return false;
+  if (start && LEGACY_START_REASONS.has(start.reason)) return false;
+  if (list?.local) {
+    for (const provider of CLI_PROVIDERS) {
+      const login = localLoginOf(list, provider);
+      if (login?.isDefault === true && defaultAccountIdFor(list, provider) === null) return false;
+    }
+    if (list.local.claude && typeof list.local.claude.isDefault !== "boolean") return false;
+  }
+
+  // 3. Version check for cloud-connected `<= v0.2.155` devices whose list has
+  //    no `local` row and whose start rule returned `"default"` / `"rotated"`
+  //    (or was not queried on this screen).
+  const legacyVersion = isLegacyServerVersion(serverVersion);
+  if (legacyVersion !== null) return !legacyVersion;
+
+  return true;
+}
+
+/** Latest known `serverVersion` for the active machine from the feed or cached `/api/settings`. */
+function useMachineServerVersion(explicit?: string | null): string | null {
+  const feedSettings = useFeedSettings();
+  const queryClient = useQueryClient();
+  const machine = useMachine();
+  const cachedSettings = queryClient.getQueryData<{ serverVersion?: string }>(mq(machine, "settings"));
+  return explicit ?? feedSettings?.serverVersion ?? cachedSettings?.serverVersion ?? null;
+}
+
+/** Reactive wrapper around [`supportsLocalAccounts`] for the active machine. */
+export function useSupportsLocalAccounts(options?: {
+  start?: AccountStart | null;
+  startNotFound?: boolean;
+  serverVersion?: string | null;
+}): boolean {
+  const { data: list } = useAccounts();
+  const serverVersion = useMachineServerVersion(options?.serverVersion);
+  return supportsLocalAccounts({
+    list,
+    start: options?.start,
+    startNotFound: options?.startNotFound,
+    serverVersion,
+  });
 }
 
 /**

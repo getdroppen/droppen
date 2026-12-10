@@ -10,6 +10,8 @@ import {
   accountKindLabel,
   accountUsageState,
   isLocalAccountSignedOut,
+  localLoginLabel,
+  localLoginSignedOut,
   quotaAge,
   quotaDoubt,
   tightestWindow,
@@ -17,7 +19,9 @@ import {
   type Account,
   type AccountProvider,
   type AccountUsageState,
+  type LocalLogin,
   type QuotaWindow,
+  type StartReason,
 } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
 import { formatRelative, formatResetAt } from "@/lib/format";
@@ -186,14 +190,18 @@ function AccountRow({
 export type AccountRowsProps = {
   /** The stored accounts (including any `kind === "local"` account), in the order the server lists them. */
   accounts: Account[];
-  /** The account in force; `null` means automatic rotation (when `allowAuto` is set). */
+  /** The account in force; `null` means automatic rotation (when `allowAuto` is set), or legacy local login when `legacyLocal` is set. */
   value: string | null;
-  /** A row was picked. `null` means automatic rotation. */
+  /** A row was picked. `null` means automatic rotation (or legacy local login when `legacyLocal` is set). */
   onSelect: (id: string | null) => void;
-  /** Offer "automatic rotation" as the first row (new sessions & chats). */
+  /** Offer "automatic rotation" / "default account" as the first row (new sessions & chats). */
   allowAuto?: boolean;
-  /** The account automatic rotation would currently pick, when known from `GET /api/accounts/start`. */
+  /** The account the server's start rule would currently pick, when known from `GET /api/accounts/start`. */
   autoAccount?: Account | null;
+  /** Why `autoAccount` was chosen (`"default"`, `"rotated"`, `"auto"`, etc.), so a configured default is not labelled automatic rotation. */
+  autoReason?: StartReason | null;
+  /** Legacy (`<= v0.2.155`) local login option when talking to a server without `kind === "local"` accounts. */
+  legacyLocal?: LocalLogin | null;
   /** Which CLI these accounts belong to. */
   provider?: AccountProvider;
   disabled?: boolean;
@@ -223,6 +231,8 @@ export function AccountRows({
   onSelect,
   allowAuto = false,
   autoAccount = null,
+  autoReason = null,
+  legacyLocal,
   provider = "claude",
   disabled = false,
 }: AccountRowsProps) {
@@ -232,14 +242,43 @@ export function AccountRows({
   const quotaById = new Map((quota?.accounts ?? []).map((a) => [a.id, a]));
   const orderedAccounts = useOrderedAccounts(accounts);
   const autoQuota = autoAccount ? quotaById.get(autoAccount.id) : undefined;
+  const legacyMode = legacyLocal !== undefined;
+  const legacySignedOut = localLoginSignedOut(legacyLocal);
+  const autoRowLabel =
+    autoReason === "default"
+      ? t("default account")
+      : autoReason === "rotated"
+        ? t("default (rotated)")
+        : t("automatic rotation");
+  const autoRowSub = !autoAccount
+    ? undefined
+    : autoReason === "default"
+      ? autoAccount.label
+      : autoReason === "rotated"
+        ? t("using {{label}}", { label: autoAccount.label })
+        : t("next: {{label}}", { label: autoAccount.label });
 
   return (
     <div className="flex flex-col gap-0.5">
-      {allowAuto && orderedAccounts.length > 0 && (
+      {legacyMode && (
+        <AccountRow
+          label={localLoginLabel(legacyLocal, t)}
+          chip="local"
+          local={legacyLocal?.state ?? "unknown"}
+          note={legacySignedOut ? localLoginHint(provider, t) : undefined}
+          selected={value === null}
+          disabled={disabled}
+          onSelect={() => onSelect(null)}
+          usage="ready"
+          windows={provider === "codex" ? (quota?.codex?.windows ?? []) : provider === "agy" ? (quota?.agy?.windows ?? []) : (quota?.claude?.windows ?? [])}
+          updatedAt={provider === "codex" ? (quota?.codex?.updatedAt ?? null) : provider === "agy" ? (quota?.agy?.updatedAt ?? null) : (quota?.claude?.updatedAt ?? null)}
+        />
+      )}
+      {!legacyMode && allowAuto && orderedAccounts.length > 0 && (
         <AccountRow
           autoRow
-          label={t("automatic rotation")}
-          email={autoAccount ? t("next: {{label}}", { label: autoAccount.label }) : undefined}
+          label={autoRowLabel}
+          email={autoRowSub}
           selected={value === null}
           disabled={disabled}
           onSelect={() => onSelect(null)}
@@ -273,7 +312,7 @@ export function AccountRows({
           />
         );
       })}
-      {accounts.length === 0 && (
+      {!legacyMode && accounts.length === 0 && (
         <div className="px-1 py-1 text-2xs text-faint">
           {t("no accounts yet")}
           {" · "}
@@ -296,6 +335,8 @@ export function AccountPicker({
   onSelect,
   allowAuto = false,
   autoAccount = null,
+  autoReason = null,
+  legacyLocal,
   provider = "claude",
   disabled = false,
   ghost = false,
@@ -303,31 +344,56 @@ export function AccountPicker({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const { data: quota } = useQuota();
+  const legacyMode = legacyLocal !== undefined;
 
   const selected = value === null ? null : (accounts.find((a) => a.id === value) ?? null);
-  const shown = selected ?? (allowAuto ? autoAccount : null);
+  const shown = selected ?? (!legacyMode && allowAuto ? autoAccount : null);
   const activeQuota = shown ? quota?.accounts.find((a) => a.id === shown.id) : undefined;
-  const signedOutPick = isLocalAccountSignedOut(shown, activeQuota);
-  const label =
-    accounts.length === 0
+  const signedOutPick = legacyMode
+    ? value === null && localLoginSignedOut(legacyLocal)
+    : isLocalAccountSignedOut(shown, activeQuota);
+  const autoTriggerLabel =
+    autoReason === "default"
+      ? autoAccount
+        ? `${t("default")} · ${autoAccount.label}`
+        : t("default account")
+      : autoReason === "rotated"
+        ? autoAccount
+          ? `${t("default (rotated)")} · ${autoAccount.label}`
+          : t("default (rotated)")
+        : autoAccount
+          ? `${t("auto")} · ${autoAccount.label}`
+          : t("automatic rotation");
+  const label = legacyMode
+    ? selected
+      ? selected.label
+      : localLoginLabel(legacyLocal, t)
+    : accounts.length === 0
       ? t("no accounts")
       : value === null && allowAuto
-        ? autoAccount
-          ? `${t("auto")} · ${autoAccount.label}`
-          : t("automatic rotation")
+        ? autoTriggerLabel
         : selected
           ? signedOutPick
             ? `${selected.label} (${t("signed out")})`
             : selected.label
           : t("no account");
-  const windows = activeQuota?.windows ?? [];
+  const legacyQuota = legacyMode && value === null
+    ? provider === "codex"
+      ? quota?.codex
+      : provider === "agy"
+        ? quota?.agy
+        : quota?.claude
+    : null;
+  const windows = legacyQuota ? legacyQuota.windows : (activeQuota?.windows ?? []);
   // The trigger repeats the tightest window whenever there is one, whatever
   // the usage state (sessions report windows for any account), and marks it
   // with the composer gauges' `~` once it has aged; the rows inside say why.
   const summary = tightestWindow(windows);
-  const doubt = shown
-    ? quotaDoubt(accountUsageState(shown.kind, shown.usageEnabled, activeQuota?.error), activeQuota?.updatedAt ?? null)
-    : null;
+  const doubt = legacyQuota
+    ? quotaDoubt("ready", legacyQuota.updatedAt ?? null)
+    : shown
+      ? quotaDoubt(accountUsageState(shown.kind, shown.usageEnabled, activeQuota?.error), activeQuota?.updatedAt ?? null)
+      : null;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -364,6 +430,8 @@ export function AccountPicker({
           value={value}
           allowAuto={allowAuto}
           autoAccount={autoAccount}
+          autoReason={autoReason}
+          legacyLocal={legacyLocal}
           provider={provider}
           disabled={disabled}
           onSelect={(id) => {

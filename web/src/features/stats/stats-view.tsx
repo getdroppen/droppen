@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { QuotaReadingNote, QuotaWindowRow } from "@/features/accounts/quota-bits";
-import { accountKindLabel, activeWindows, useQuota, type AccountQuota } from "@/features/accounts/use-accounts";
+import { accountKindLabel, activeWindows, useQuota, useSupportsLocalAccounts, type AccountQuota } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
 import { formatCompact, formatDay, formatInt, formatUSD } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
@@ -191,13 +191,14 @@ function QuotaWindows({ windows }: { windows: QuotaWindow[] }) {
 function QuotaSection() {
   const { t } = useTranslation();
   const { data } = useQuota();
+  const localAccountsSupported = useSupportsLocalAccounts();
   if (!data) return null;
   const accountsWithQuota: AccountQuota[] = (data.accounts ?? []).filter(
     (a) => activeWindows(a.windows).length > 0 || a.blocked === true || a.plan != null,
   );
   const hasProvider = (p: "claude" | "codex") => accountsWithQuota.some((a) => (a.provider ?? "claude") === p);
-  const legacyCodex = !hasProvider("codex") ? data.codex : null;
-  const legacyClaude = !hasProvider("claude") ? data.claude : null;
+  const legacyCodex = !localAccountsSupported && !hasProvider("codex") ? data.codex : null;
+  const legacyClaude = !localAccountsSupported && !hasProvider("claude") ? data.claude : null;
   if (accountsWithQuota.length === 0 && !legacyClaude && !legacyCodex) return null;
   return (
     <Section title={t("subscription quota")}>

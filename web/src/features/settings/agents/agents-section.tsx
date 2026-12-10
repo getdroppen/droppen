@@ -24,7 +24,7 @@ import { Sheet } from "@/components/sheet";
 import { SourceIcon } from "@/components/source-icon";
 import { Button } from "@/components/ui/button";
 import { CLI_PROVIDERS, isCliProvider } from "@/features/accounts/providers";
-import { useAccounts, useQuota, type AccountProvider } from "@/features/accounts/use-accounts";
+import { useAccounts, useQuota, useSupportsLocalAccounts, type AccountProvider } from "@/features/accounts/use-accounts";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
 import { ACP_GLYPH } from "@/features/sessions/acp-agent-icons";
 import { AccountsSection } from "@/features/settings/accounts-section";
@@ -238,7 +238,8 @@ export function AgentsSection() {
   const { data: acp } = acpQuery;
 
   const acpSig = acpSignal(acp?.agents);
-  const totalSignal = combineSignals(...CLI_PROVIDERS.map((p) => accountsSignal(accounts, quota, p)), acpSig);
+  const legacyAccounts = !useSupportsLocalAccounts({ serverVersion: settingsQuery.data?.serverVersion });
+  const totalSignal = combineSignals(...CLI_PROVIDERS.map((p) => accountsSignal(accounts, quota, p, undefined, legacyAccounts)), acpSig);
 
   const accountsReady = Boolean(accounts);
   const settingsReady = Boolean(settingsQuery.data);

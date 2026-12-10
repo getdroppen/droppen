@@ -31,6 +31,7 @@ import {
   localAccountFor,
   quotaKey,
   useAccounts,
+  useSupportsLocalAccounts,
   type AccountKind,
   type AccountProvider,
 } from "@/features/accounts/use-accounts";
@@ -95,6 +96,7 @@ export function AddAccountModal({
   onSelectAcp,
   onAdded,
   onStartAgyLogin,
+  supportsLocalAccounts: supportsLocalProp,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -106,12 +108,16 @@ export function AddAccountModal({
   onAdded?: (accountId: string | null) => void;
   /** Hand off directly to the Antigravity PTY login dialog once the native-login account is created. */
   onStartAgyLogin?: (account: components["schemas"]["Account"]) => void;
+  /** Override whether the connected server supports `kind: "local"` accounts (defaults to `useSupportsLocalAccounts()`). */
+  supportsLocalAccounts?: boolean;
 }) {
   const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
   const { data: accountList } = useAccounts();
+  const detectedLocalSupport = useSupportsLocalAccounts();
+  const localAccountsSupported = supportsLocalProp ?? detectedLocalSupport;
 
   const [step, setStep] = useState<Step>(initialStep);
   const [oauthMethod, setOauthMethod] = useState<OAuthMethod>("wizard");
@@ -187,6 +193,11 @@ export function AddAccountModal({
       }
       onOpenChange(false);
     },
+    onError: (err) => {
+      if (err instanceof DuplicateAccountError) {
+        void queryClient.invalidateQueries({ queryKey: accountsKey(machine) });
+      }
+    },
   });
 
   const resetFormState = (defaultLabel = "") => {
@@ -225,7 +236,7 @@ export function AddAccountModal({
       return;
     }
     const nextKind = kindOfStep(choice);
-    if (nextKind === "local" && localAccountFor(accounts, providerOfStep(choice))) {
+    if (nextKind === "local" && (!localAccountsSupported || localAccountFor(accounts, providerOfStep(choice)))) {
       return;
     }
     resetFormState(nextKind === "local" ? t("Local login") : "");
@@ -256,9 +267,10 @@ export function AddAccountModal({
                   : t("add Codex · env");
 
   const existingLocalForStep = kind === "local" ? localAccountFor(accounts, provider) : null;
+  const localRequiresUpdate = kind === "local" && !localAccountsSupported;
   const credentialReady =
     kind === "local"
-      ? !existingLocalForStep
+      ? !existingLocalForStep && !localRequiresUpdate
       : kind === "native_login"
         ? true
         : kind === "env"
@@ -348,9 +360,10 @@ export function AddAccountModal({
     },
   ];
 
+  const isLocalCard = (id: AccountStep) => kindOfStep(id) === "local";
   const firstEnabledId = providerGroups
     .flatMap((group) => group.choices)
-    .find((choice) => !choice.existingLocalLabel)?.id;
+    .find((choice) => !choice.existingLocalLabel && !(isLocalCard(choice.id) && !localAccountsSupported))?.id;
 
   const localHintText =
     provider === "codex"
@@ -379,18 +392,21 @@ export function AddAccountModal({
                 <div className={cn("grid grid-cols-1 gap-px border border-border bg-border", group.cols)}>
                   {group.choices.map((choice) => {
                     const alreadyAdded = Boolean(choice.existingLocalLabel);
+                    const requiresUpdate = isLocalCard(choice.id) && !localAccountsSupported;
+                    const cardDisabled = alreadyAdded || requiresUpdate;
                     return (
                       <button
                         key={choice.id}
                         type="button"
                         autoFocus={choice.id === firstEnabledId}
-                        disabled={alreadyAdded}
+                        disabled={cardDisabled}
                         data-add-type={choice.id}
                         data-already-added={alreadyAdded ? "true" : undefined}
+                        data-requires-update={requiresUpdate ? "true" : undefined}
                         onClick={() => pickType(choice.id)}
                         className={cn(
                           "group flex min-h-24 w-full min-w-0 flex-col justify-between bg-bg p-2.5 text-left transition-colors",
-                          alreadyAdded ? "cursor-not-allowed opacity-55" : "hover:bg-hover",
+                          cardDisabled ? "cursor-not-allowed opacity-55" : "hover:bg-hover",
                         )}
                       >
                         <div className="flex flex-col gap-1.5">
@@ -399,6 +415,10 @@ export function AddAccountModal({
                             {alreadyAdded ? (
                               <Badge variant="outline" className="shrink-0">
                                 {t("added")}
+                              </Badge>
+                            ) : requiresUpdate ? (
+                              <Badge variant="outline" className="shrink-0">
+                                {t("update required")}
                               </Badge>
                             ) : choice.badge ? (
                               <Badge variant="outline" className="shrink-0">
@@ -412,9 +432,11 @@ export function AddAccountModal({
                           <span className="truncate">
                             {alreadyAdded
                               ? t("Already added as {{label}}", { label: choice.existingLocalLabel })
-                              : choice.capabilities}
+                              : requiresUpdate
+                                ? t("Update Droppen on this device first")
+                                : choice.capabilities}
                           </span>
-                          {!alreadyAdded && (
+                          {!cardDisabled && (
                             <ArrowRightIcon
                               aria-hidden="true"
                               className="size-3.5 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
@@ -589,7 +611,12 @@ export function AddAccountModal({
                     />
                   </SettingField>
                 )}
-                {existingLocalForStep && (
+                {localRequiresUpdate && (
+                  <SettingsNote mono={false} tone="warn" className="text-xs">
+                    {t("Update Droppen on this device first to add local login as an account")}
+                  </SettingsNote>
+                )}
+                {existingLocalForStep && !(kind === "local" && addAccount.isError && addAccount.error instanceof DuplicateAccountError) && (
                   <SettingsNote mono={false} tone="warn" className="text-xs">
                     {t("Local login is already added as {{label}}", { label: existingLocalForStep.label })}
                   </SettingsNote>
