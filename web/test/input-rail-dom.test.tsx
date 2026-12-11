@@ -1,0 +1,527 @@
+// The rail of a session's inputs and its list, driven in a real DOM (jsdom)
+// through the hook a session view uses (`use-input-rail.ts`), against a
+// machine whose every request is recorded:
+// - nothing is asked, and no dot can be taken, while the view shows the
+//   device's copy; one request once it is live, and none for a scroll;
+// - never a `/seen`, never anything but a GET;
+// - the rail draws the whole transcript's inputs, numbered, the reader's one
+//   current, a hover card with what one says, and a click jumps there;
+// - fewer than two inputs draw nothing; a session other sessions drive draws
+//   theirs as rings; both kinds can be switched in the list;
+// - too many for the rail's height: a window of them with ▲/▼ to page it;
+// - a touch screen gets the header's button and a bottom sheet instead;
+// - a server without the route (404), an agent that does not offer it (403
+//   `not_offered`) or an offline copy (503): what the window holds, no error,
+//   and no request again for the first two;
+// - what a live session adds after the answer is drawn without asking.
+//
+// jsdom lays nothing out, so the boxes the rail reads are given sizes here:
+// the view's width (`data-pane`) and the rail's height.
+//
+// `import * as React` because `web/test` sits outside tsconfig's `include`.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test, { afterEach } from "node:test";
+import { bootLiveTest, flush } from "./live-harness.js";
+
+const { container, createRoot, QueryClient, QueryClientProvider, MachineProvider, LOCAL, openLocalMachine, noopSocket } = await bootLiveTest({
+  act: true,
+  visible: true,
+  resizeObserver: true,
+});
+
+const { answerInputs } = await import("../src/features/sessions/input-index.js");
+const { InputListButton, InputRail, useInputRail } = await import("../src/features/sessions/input-rail.js");
+const { FAILED_MS, forgetAbsentInputs, REASK_MS } = await import("../src/features/sessions/use-input-rail.js");
+type TranscriptItem = import("../src/api/schema.js").components["schemas"]["TranscriptItem"];
+type TranscriptWindow = import("../src/features/sessions/session-feed-state.js").TranscriptWindow;
+type JumpOutcome = import("../src/features/sessions/session-search-view.js").JumpOutcome;
+
+/* ── a machine that records every request ───────────────────────────────── */
+
+interface Asked {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+}
+const asked: Asked[] = [];
+/** How the machine answers `GET …/inputs`; set by each test. */
+let answer: (url: URL) => Response = () => Response.json({ error: "not found" }, { status: 404 });
+
+openLocalMachine({
+  fetch: async (request: Request) => {
+    const url = new URL(request.url);
+    asked.push({ method: request.method.toUpperCase(), path: url.pathname, query: url.searchParams });
+    if (url.pathname.endsWith("/inputs")) return answer(url);
+    return Response.json({ error: "not found" }, { status: 404 });
+  },
+  socketUrl: async (path: string) => path,
+  openSocket: () => noopSocket(),
+} as never);
+
+const inputRequests = () => asked.filter((a) => a.path.endsWith("/inputs"));
+
+/* ── the boxes jsdom does not lay out ───────────────────────────────────── */
+
+let paneWidth = 1000;
+let railHeight = 600;
+const proto = window.HTMLElement.prototype;
+Object.defineProperty(proto, "clientWidth", {
+  configurable: true,
+  get(this: HTMLElement) {
+    return this.hasAttribute("data-pane") ? paneWidth : 0;
+  },
+});
+Object.defineProperty(proto, "clientHeight", {
+  configurable: true,
+  get(this: HTMLElement) {
+    return this.parentElement?.hasAttribute("data-input-rail") && !this.hasAttribute("data-input-rail-list") ? railHeight : 0;
+  },
+});
+
+const realMatchMedia = window.matchMedia;
+function pointer(coarse: boolean) {
+  window.matchMedia = ((query: string) => ({
+    ...realMatchMedia(query),
+    matches: coarse && query.includes("pointer: coarse"),
+  })) as typeof window.matchMedia;
+}
+
+/* ── transcripts ────────────────────────────────────────────────────────── */
+
+const at = (i: number) => new Date(Date.UTC(2026, 2, 1, 9, 0, i)).toISOString();
+const item = (role: "user" | "assistant", text: string, i: number, extra: Partial<TranscriptItem> = {}): TranscriptItem =>
+  ({ role, kind: "text", text, detail: null, meta: null, isError: false, question: null, timestamp: at(i), ...extra }) as TranscriptItem;
+const prompt = (i: number) => item("user", `Prompt number ${i}\nwith a second line\nand a third`, i);
+const reply = (i: number) => item("assistant", `Answer ${i}`, i);
+const peerMessage = (i: number) =>
+  item("user", `<cross-session-message from="acp/planner" from-name="Planner">\n\nTask ${i} for you\n</cross-session-message>`, i);
+
+/** `n` turns: each a prompt (or another session's message) and an answer. */
+function turns(n: number, make: (i: number) => TranscriptItem = prompt): TranscriptItem[] {
+  return Array.from({ length: n }, (_, i) => [make(2 * i), reply(2 * i + 1)]).flat();
+}
+
+/** The window a feed holds of `all`: its last `size` items. */
+function windowOf(all: TranscriptItem[], size = all.length): TranscriptWindow {
+  const startIndex = Math.max(0, all.length - size);
+  return {
+    sig: `sig-${all.length}`,
+    items: all.slice(startIndex),
+    startIndex,
+    endIndex: all.length,
+    totalItems: all.length,
+    hasMoreBefore: startIndex > 0,
+    prefixFp: null,
+    startFp: null,
+  };
+}
+
+/** The machine answers over `all`, as `GET …/inputs` does. */
+function serve(all: TranscriptItem[]) {
+  answer = (url) =>
+    Response.json(
+      answerInputs(all, 0, `sig-${all.length}`, all.length, {
+        origin: (url.searchParams.get("origin") as "person" | "peer" | null) ?? null,
+        before: url.searchParams.has("before") ? Number(url.searchParams.get("before")) : null,
+      }),
+    );
+}
+
+/* ── the view ───────────────────────────────────────────────────────────── */
+
+interface HostState {
+  ready: boolean;
+  window: TranscriptWindow | null;
+}
+let setHost: (next: Partial<HostState>) => void = () => undefined;
+const jumps: number[] = [];
+let settleJump: ((outcome: JumpOutcome) => void) | undefined;
+let cancels = 0;
+
+function View({ id, initial }: { id: string; initial: HostState }) {
+  const [state, setState] = React.useState(initial);
+  setHost = (next) => setState((prev) => ({ ...prev, ...next }));
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const rowsRef = React.useRef<HTMLDivElement>(null);
+  const search = React.useMemo(
+    () => ({
+      jumpToItem: (index: number, onSettled?: (outcome: JumpOutcome) => void) => {
+        jumps.push(index);
+        settleJump = onSettled;
+      },
+      cancelJump: () => void (cancels += 1),
+      itemPaging: null,
+    }),
+    [],
+  );
+  const rail = useInputRail({ source: "claude", id, window: state.window, ready: state.ready, scrollRef, rowsRef, search });
+  return (
+    <div>
+      <header data-header="">
+        <InputListButton rail={rail} />
+      </header>
+      <div data-pane="">
+        <InputRail rail={rail} />
+        <div ref={scrollRef} className="transcript-scroll">
+          <div ref={rowsRef} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+let mounted: { unmount: () => void } | null = null;
+async function mount(id: string, initial: HostState) {
+  const root = createRoot(container as never);
+  await React.act(async () =>
+    root.render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MachineProvider machine={LOCAL}>
+          <View id={id} initial={initial} />
+        </MachineProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  mounted = root;
+  await settle();
+}
+const settle = (ms = 40) => React.act(async () => void (await flush(ms)));
+const update = async (next: Partial<HostState>) => {
+  await React.act(async () => setHost(next));
+  await settle();
+};
+
+afterEach(async () => {
+  // Whatever happened, nothing was ever reported seen, and nothing but read.
+  assert.deepEqual(
+    asked.filter((a) => a.method !== "GET" || a.path.endsWith("/seen")).map((a) => `${a.method} ${a.path}`),
+    [],
+    "the rail and its list only ever read",
+  );
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  asked.length = 0;
+  jumps.length = 0;
+  settleJump = undefined;
+  cancels = 0;
+  paneWidth = 1000;
+  railHeight = 600;
+  window.matchMedia = realMatchMedia;
+  forgetAbsentInputs();
+  document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
+});
+
+const rail = () => document.querySelector<HTMLElement>("nav[data-input-rail]");
+const dots = () => [...document.querySelectorAll<HTMLButtonElement>("[data-input-dot]")];
+const dotFor = (index: number) => document.querySelector<HTMLButtonElement>(`[data-input-dot="${index}"]`)!;
+const click = (el: Element) => React.act(async () => void el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
+
+/* ── tests ──────────────────────────────────────────────────────────────── */
+
+test("while the view shows the device's copy nothing is asked and no dot can be taken; live, one request", async () => {
+  const all = turns(5);
+  serve(all);
+  await mount("cached-then-live", { ready: false, window: windowOf(all) });
+  assert.equal(inputRequests().length, 0, "no request while cached");
+  assert.ok(rail(), "the rail is drawn from what the copy holds");
+  assert.equal(dots().length, 5);
+  assert.ok(dots().every((d) => d.getAttribute("aria-disabled") === "true"));
+  await click(dots()[0]!);
+  assert.deepEqual(jumps, [], "a dot cannot be taken yet");
+
+  await update({ ready: true });
+  assert.equal(inputRequests().length, 1, "asked once, when live");
+  assert.equal(inputRequests()[0]!.query.get("origin"), null, "the server picks the origin");
+  assert.ok(dots().every((d) => d.getAttribute("aria-disabled") === null));
+});
+
+test("the whole transcript's inputs, numbered; the newest is current; a click jumps there and a scroll asks nothing", async () => {
+  const all = turns(650); // 650 prompts, the window only the last 100 items
+  serve(all);
+  railHeight = 10_000;
+  await mount("whole", { ready: true, window: windowOf(all, 100) });
+  assert.equal(inputRequests().length, 1);
+  // The server's first page: its newest 300, the 350 before it not loaded yet.
+  assert.equal(dots().length, 300);
+  const last = dots().at(-1)!;
+  assert.equal(last.getAttribute("aria-current"), "true");
+  assert.equal(last.getAttribute("aria-label"), "input 650 of 650: Prompt number 1298");
+  assert.equal(dots()[0]!.getAttribute("aria-label"), "input 351 of 650: Prompt number 700");
+  assert.equal(document.querySelector('[data-input-cap="up"]')?.getAttribute("aria-label"), "350 earlier inputs");
+
+  await click(dotFor(700));
+  assert.deepEqual(jumps, [700], "the search's jump, to the input's index");
+  await React.act(async () => settleJump?.("landed"));
+  const scroller = document.querySelector(".transcript-scroll")!;
+  for (let i = 0; i < 20; i++) scroller.dispatchEvent(new window.Event("scroll"));
+  await settle();
+  assert.equal(inputRequests().length, 1, "neither the jump nor a scroll asked again");
+});
+
+test("the hover card says the input itself: its first line in bold, the next lines, its number and time", async () => {
+  const all = turns(3);
+  serve(all);
+  await mount("card", { ready: true, window: windowOf(all) });
+  const dot = dotFor(2);
+  await React.act(async () => {
+    dot.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: false }));
+    dot.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    dot.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true }));
+  });
+  await settle(500);
+  const card = document.querySelector('[data-input-card="2"]');
+  assert.ok(card, "the card opens");
+  assert.equal(card.querySelector("p.font-semibold")?.textContent, "Prompt number 2");
+  assert.match(card.textContent ?? "", /with a second line\s*and a third/);
+  assert.match(card.textContent ?? "", /2 of 3/);
+});
+
+test("fewer than two inputs draw neither the rail nor the button", async () => {
+  const all = turns(1);
+  serve(all);
+  await mount("one", { ready: true, window: windowOf(all) });
+  assert.ok(!rail());
+  assert.ok(!document.querySelector("[data-input-list-button]"));
+});
+
+test("a session other sessions drive draws their messages as rings, with who sent each", async () => {
+  // The person wrote once: one input goes nowhere, so the rail is the other sessions'.
+  const all = [prompt(0), reply(1), ...turns(4, peerMessage).map((it, i) => ({ ...it, timestamp: at(10 + i) }))];
+  serve(all);
+  await mount("peer", { ready: true, window: windowOf(all) });
+  await settle();
+  assert.equal(rail()?.getAttribute("data-input-rail"), "peer");
+  assert.equal(dots().length, 4);
+  assert.match(dots()[0]!.querySelector("[data-shape]")!.className, /shadow-\[inset/, "a ring, not a dot");
+  assert.equal(inputRequests().at(-1)!.query.get("origin"), "peer", "the other sessions' list asked for");
+  const dot = dots()[0]!;
+  await React.act(async () => {
+    dot.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: false }));
+    dot.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    dot.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true }));
+  });
+  await settle(500);
+  const card = document.querySelector("[data-input-card]");
+  assert.match(card?.textContent ?? "", /Planner/);
+  assert.match(card?.textContent ?? "", /Task \d+ for you/);
+});
+
+test("with enough of both, the list switches between the person's inputs and the other sessions'", async () => {
+  const all = [...turns(3), ...turns(5, peerMessage).map((it, i) => ({ ...it, timestamp: at(100 + i) }))];
+  serve(all);
+  await mount("both", { ready: true, window: windowOf(all) });
+  assert.equal(rail()?.getAttribute("data-input-rail"), "person");
+  assert.equal(dots().length, 3);
+  await click(document.querySelector("[data-input-rail-list]")!);
+  await settle();
+  const other = document.querySelector<HTMLButtonElement>('[data-input-origin="peer"]');
+  assert.ok(other, "the switch is in the list");
+  assert.match(other.textContent ?? "", /from other sessions\s*5/);
+  await click(other);
+  await settle();
+  assert.equal(inputRequests().at(-1)!.query.get("origin"), "peer");
+  assert.equal(rail()?.getAttribute("data-input-rail"), "peer");
+  assert.equal(dots().length, 5);
+});
+
+test("more than the rail has room for: a window around the current one, paged with ▲ and ▼", async () => {
+  const all = turns(200);
+  serve(all);
+  railHeight = 400;
+  await mount("windowed", { ready: true, window: windowOf(all) });
+  const drawn = dots();
+  assert.ok(drawn.length < 200 && drawn.length > 10, `a window of dots (${drawn.length})`);
+  assert.equal(drawn.at(-1)!.getAttribute("data-input-dot"), "398", "around the newest, the current one");
+  assert.ok(!document.querySelector('[data-input-cap="down"]'), "nothing below the newest");
+  const up = document.querySelector<HTMLButtonElement>('[data-input-cap="up"]')!;
+  assert.equal(up.getAttribute("aria-label"), `${200 - drawn.length} earlier inputs`);
+  await click(up);
+  const paged = dots();
+  assert.ok(Number(paged[0]!.dataset.inputDot) < Number(drawn[0]!.dataset.inputDot), "the window moved up");
+  assert.ok(document.querySelector('[data-input-cap="down"]'), "and there is a way back down");
+  assert.equal(inputRequests().length, 1, "paging the rail asks nothing");
+});
+
+test("past the loaded inputs, ▲ asks for the earlier ones, and only then", async () => {
+  const all = turns(320);
+  serve(all);
+  railHeight = 10_000;
+  await mount("earlier", { ready: true, window: windowOf(all, 50) });
+  assert.equal(dots().length, 300);
+  await click(document.querySelector('[data-input-cap="up"]')!);
+  await settle();
+  assert.equal(inputRequests().length, 2);
+  assert.equal(inputRequests()[1]!.query.get("before"), "40", "before the first input loaded");
+  assert.equal(dots().length, 320);
+  assert.ok(!document.querySelector('[data-input-cap="up"]'));
+});
+
+test("on a touch screen there is no rail: the header's button opens a bottom sheet, and a row jumps and closes it", async () => {
+  pointer(true);
+  const all = turns(6);
+  serve(all);
+  await mount("touch", { ready: true, window: windowOf(all) });
+  assert.ok(!rail(), "nothing at the left edge, where the back gesture is");
+  const button = document.querySelector<HTMLButtonElement>("[data-input-list-button]");
+  assert.ok(button);
+  assert.equal(button.getAttribute("aria-label"), "jump to an input");
+  await click(button);
+  await settle();
+  const sheet = document.querySelector("[data-bottom-sheet]");
+  assert.ok(sheet, "a bottom sheet");
+  const rows = [...sheet.querySelectorAll<HTMLButtonElement>("[data-input-row]")];
+  assert.equal(rows.length, 6);
+  assert.ok(rows.every((r) => /\bmin-h-11\b/.test(r.className)), "rows a finger can hit (44px)");
+  assert.equal(rows.at(-1)!.getAttribute("aria-current"), "true");
+  assert.match(rows[0]!.textContent ?? "", /#1/);
+  await click(rows[2]!);
+  await settle(300);
+  assert.deepEqual(jumps, [4]);
+  assert.ok(!document.querySelector("[data-bottom-sheet]"), "the sheet closed");
+});
+
+test("a narrow view with a mouse: the header's button opens the list as a popover", async () => {
+  paneWidth = 400;
+  const all = turns(4);
+  serve(all);
+  await mount("narrow", { ready: true, window: windowOf(all) });
+  assert.ok(!rail());
+  await click(document.querySelector("[data-input-list-button]")!);
+  await settle();
+  assert.ok(!document.querySelector("[data-bottom-sheet]"));
+  assert.equal(document.querySelectorAll("[data-input-list] [data-input-row]").length, 4);
+});
+
+test("the rail's list opens on the input the reader is in, focused there, not on its first row", async () => {
+  const all = turns(30);
+  serve(all);
+  await mount("focus", { ready: true, window: windowOf(all) });
+  await click(document.querySelector("[data-input-rail-list]")!);
+  await settle();
+  const current = document.querySelector("[data-input-list] [data-input-row][aria-current]");
+  assert.equal(current?.getAttribute("data-input-row"), "58", "the newest is current");
+  assert.ok(document.activeElement === current, "the current row has the focus");
+});
+
+for (const [name, status, body] of [
+  ["an older server (404)", 404, { error: "not found" }],
+  ["an agent that does not offer the route (403 not_offered)", 403, { error: "not_offered", message: "the device you reach does not offer that to other devices" }],
+] as const) {
+  test(`${name}: the window's inputs, no error, and never asked again`, async () => {
+    const all = turns(500);
+    answer = () => Response.json(body, { status });
+    railHeight = 10_000;
+    await mount(`absent-${status}`, { ready: true, window: windowOf(all, 100) });
+    assert.equal(inputRequests().length, 1);
+    assert.equal(dots().length, 50, "the 50 prompts the window holds");
+    assert.ok(!document.querySelector('[data-signal="failed"]'), "no error shown");
+    await click(document.querySelector("[data-input-rail-list]")!);
+    await settle();
+    assert.ok(document.querySelector("[data-input-window-only]"), "the list says it is the loaded part only");
+    await click(document.querySelector("[data-input-rail-list]")!);
+    await settle();
+    await click(dots()[0]!);
+    assert.deepEqual(jumps, [900], "still a way to the window's inputs");
+    // Back from away, and opened again past the wait: still not asked.
+    const now = Date.now;
+    Date.now = () => now() + REASK_MS + 1;
+    try {
+      await update({ ready: false });
+      await update({ ready: true });
+      await click(document.querySelector("[data-input-rail-list]")!);
+      await settle();
+    } finally {
+      Date.now = now;
+    }
+    await React.act(async () => mounted?.unmount());
+    mounted = null;
+    await mount(`absent-${status}`, { ready: true, window: windowOf(all, 100) });
+    assert.equal(inputRequests().length, 1, "the session is not asked again while the page is open");
+  });
+}
+
+test("an offline copy that cannot answer (503): the window's inputs, then the whole list once the device is back", async () => {
+  const all = turns(300);
+  answer = () => Response.json({ error: "machine_offline", message: "offline", hint: "offline" }, { status: 503 });
+  railHeight = 10_000;
+  await mount("offline", { ready: true, window: windowOf(all, 40) });
+  assert.equal(inputRequests().length, 1);
+  assert.equal(dots().length, 20);
+  serve(all);
+  const now = Date.now;
+  Date.now = () => now() + REASK_MS + 1;
+  try {
+    await update({ ready: false });
+    assert.equal(inputRequests().length, 1, "nothing asked while away");
+    await update({ ready: true });
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(inputRequests().length, 2, "asked again when back");
+  assert.equal(dots().length, 300);
+});
+
+test("what a live session adds after the answer is drawn without asking", async () => {
+  const all = turns(4);
+  serve(all);
+  await mount("live-tail", { ready: true, window: windowOf(all) });
+  assert.equal(dots().length, 4);
+  const grown = [...all, prompt(8), reply(9)];
+  await update({ window: windowOf(grown) });
+  assert.equal(dots().length, 5);
+  assert.equal(dots().at(-1)!.getAttribute("aria-label"), "input 5 of 5: Prompt number 8");
+  assert.equal(inputRequests().length, 1);
+});
+
+test("a jump that lands on a row that is no input asks again, once", async () => {
+  const all = turns(4);
+  serve(all);
+  await mount("rewritten", { ready: true, window: windowOf(all) });
+  // The transcript was rewritten under the answer: item 2 is an answer now.
+  const rewritten = [...all];
+  rewritten[2] = reply(2);
+  await update({ window: { ...windowOf(rewritten), totalItems: rewritten.length } });
+  await click(dotFor(2));
+  await React.act(async () => settleJump?.("landed"));
+  await settle();
+  assert.equal(inputRequests().length, 2, "asked again");
+  await click(dots()[0]!);
+  rewritten[0] = reply(0);
+  await update({ window: windowOf(rewritten) });
+  await React.act(async () => settleJump?.("landed"));
+  await settle();
+  assert.equal(inputRequests().length, 2, "but only once");
+});
+
+test("a jump that could not get there says so on its dot for a moment; a second click while it runs stops it", async () => {
+  const all = turns(3);
+  serve(all);
+  await mount("failed", { ready: true, window: windowOf(all) });
+  await click(dotFor(0));
+  assert.match(dotFor(0).getAttribute("aria-label") ?? "", /going to this input/);
+  await React.act(async () => settleJump?.("failed"));
+  assert.equal(dotFor(0).getAttribute("data-signal"), "failed");
+  await settle(FAILED_MS + 100);
+  assert.equal(dotFor(0).getAttribute("data-signal"), null, "gone after a moment");
+  await click(dotFor(2));
+  await click(dotFor(2));
+  assert.equal(cancels, 1, "the running jump was stopped");
+});
+
+test("every word the rail and its list say is translated in each language the app speaks", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { zhCN } = await import("../src/i18n/zh-CN.js");
+  const { zhTW } = await import("../src/i18n/zh-TW.js");
+  const { ja } = await import("../src/i18n/ja.js");
+  const keys = new Set<string>();
+  for (const file of ["input-rail.tsx", "input-list.tsx", "use-input-rail.ts", "input-index.ts"]) {
+    const source = readFileSync(new URL(`../src/features/sessions/${file}`, import.meta.url), "utf8");
+    for (const match of source.matchAll(/\bt\("((?:[^"\\]|\\.)+)"/g)) keys.add(match[1]!);
+  }
+  assert.ok(keys.size >= 15, `the rail's words were found (${keys.size})`);
+  const missing = [...keys].flatMap((key) =>
+    Object.entries({ "zh-CN": zhCN, "zh-TW": zhTW, ja }).flatMap(([lang, table]) => (key in table ? [] : [`${lang}: ${key}`])),
+  );
+  assert.deepEqual(missing, []);
+});
