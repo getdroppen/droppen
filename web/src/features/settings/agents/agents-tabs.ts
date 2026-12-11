@@ -21,8 +21,8 @@ import type { AcpAgentInfo } from "@/features/sessions/acp-agent";
 
 export type AcpCheck = components["schemas"]["AcpCheck"];
 
-/** The page's provider sections, in order: the three CLIs, ACP agents, and instant-chat API. */
-export const AGENTS_PROVIDERS = ["claude", "codex", "agy", "acp", "chat"] as const;
+/** The page's provider sections, in order: the three CLIs, ACP agents, MCP servers, and instant-chat API. */
+export const AGENTS_PROVIDERS = ["claude", "codex", "agy", "acp", "mcp", "chat"] as const;
 export type AgentsProvider = (typeof AGENTS_PROVIDERS)[number];
 
 export function isAgentsProvider(value: unknown): value is AgentsProvider {
@@ -30,7 +30,7 @@ export function isAgentsProvider(value: unknown): value is AgentsProvider {
 }
 
 /** What each session provider is called: the provider's own name, never translated. */
-export const TAB_NAME: Record<Exclude<AgentsProvider, "chat">, string> = {
+export const TAB_NAME: Record<Exclude<AgentsProvider, "chat" | "mcp">, string> = {
   claude: "Claude Code",
   codex: "Codex",
   agy: "Antigravity",
@@ -39,8 +39,8 @@ export const TAB_NAME: Record<Exclude<AgentsProvider, "chat">, string> = {
 
 /**
  * Which provider section the address asks to scroll and focus, if any.
- * Accepts the current `provider` param (`claude`, `codex`, `acp`, `chat`), the
- * legacy `tab` param (`claude`, `codex`, `acp`), or an `agent` id (which always
+ * Accepts the current `provider` param (`claude`, `codex`, `agy`, `acp`, `mcp`, `chat`),
+ * the legacy `tab` param (`claude`, `codex`, `agy`, `acp`), or an `agent` id (which always
  * lives under ACP). Returns `null` when the address names none so opening the
  * page naturally stays at the top.
  */

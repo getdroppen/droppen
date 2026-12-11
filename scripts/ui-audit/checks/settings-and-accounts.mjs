@@ -952,7 +952,7 @@ async function auditAccounts(theme, view, context) {
     fail("accounts.local-signed-out", signedOutLocalVisual.localSignedOut, "signed-out local account row shows data-local-signed-out with data-signal=warn");
   }
   if (
-    initial.sections.join(",") !== "accounts,acp,chat" ||
+    initial.sections.join(",") !== "accounts,acp,mcp,chat" ||
     initial.defaultRows.map((d) => d.provider).join(",") !== "claude,codex,agy" ||
     initial.defaultRows.some((d) => !d.hasSelect) ||
     initial.legacyTabs !== 0
@@ -960,7 +960,7 @@ async function auditAccounts(theme, view, context) {
     fail(
       "accounts.unified-page",
       { sections: initial.sections, defaultRows: initial.defaultRows, legacyTabs: initial.legacyTabs },
-      "unified accounts section (with claude, codex & agy default selects), acp, chat on one page with 0 legacy tabs",
+      "unified accounts section (with claude, codex & agy default selects), acp, mcp, chat on one page with 0 legacy tabs",
     );
   }
   if (
@@ -1023,15 +1023,17 @@ async function auditAccounts(theme, view, context) {
       "picking ACP agent focuses the first preset inside AgentDialog, and closing returns focus to the + add button",
     );
   }
-  const [acpSecH, chatSecH] = initial.sectionHeaders;
+  const [acpSecH, mcpSecH, chatSecH] = initial.sectionHeaders;
   if (
     !acpSecH?.failed ||
     acpSecH?.warn ||
+    !mcpSecH?.failed ||
+    mcpSecH?.warn ||
     chatSecH?.warn ||
     chatSecH?.failed ||
     initial.sectionHeaders.some((h) => h.headingSize !== "14px")
   ) {
-    fail("accounts.section-headers", initial.sectionHeaders, "14px ACP (red signal) and Instant chat (clean) headers below the unified list");
+    fail("accounts.section-headers", initial.sectionHeaders, "14px ACP (red signal), MCP (red signal) and Instant chat (clean) headers below the unified list");
   }
   if (
     initial.allAccountRows.some((r) => r.nameFontSize !== "13px") ||

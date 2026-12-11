@@ -151,6 +151,8 @@ export interface MockServerState {
   accountLimitEvents: components["schemas"]["AccountLimitEventList"];
   acpAgents: components["schemas"]["AcpAgentList"];
   acpCheckDetails: Map<string, components["schemas"]["AcpCheck"]>;
+  mcpServers: components["schemas"]["McpServerList"];
+  mcpCheckDetails: Map<string, components["schemas"]["McpServerCheck"]>;
   cloudStatus: components["schemas"]["CloudStatus"];
   plugins: components["schemas"]["PluginList"];
   scheduledTasks: components["schemas"]["ScheduledTaskList"];
@@ -219,6 +221,8 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
     accountLimitEvents: createAccountLimitEvents(),
     acpAgents: createAcpAgents(clock),
     acpCheckDetails: new Map<string, components["schemas"]["AcpCheck"]>(),
+    mcpServers: { servers: [] },
+    mcpCheckDetails: new Map<string, components["schemas"]["McpServerCheck"]>(),
     cloudStatus: createCloudStatus(),
     plugins: createPlugins(),
     scheduledTasks: createScheduledTasks(),
@@ -1780,6 +1784,113 @@ export function createMockServer(
     state.acpAgents = {
       ...state.acpAgents,
       agents: state.acpAgents.agents.map((a) => (a.id === params.id ? { ...a, lastCheck: check } : a)),
+    };
+    return check;
+  });
+
+  router.on("get", "/api/mcp-servers", () => ({
+    servers: state.mcpServers.servers.map((server) =>
+      server.lastCheck
+        ? {
+            ...server,
+            lastCheck: {
+              checkedAt: server.lastCheck.checkedAt,
+              state: server.lastCheck.state,
+              ...(server.lastCheck.protocolVersion ? { protocolVersion: server.lastCheck.protocolVersion } : {}),
+              ...(server.lastCheck.serverName ? { serverName: server.lastCheck.serverName } : {}),
+              ...(server.lastCheck.serverVersion ? { serverVersion: server.lastCheck.serverVersion } : {}),
+              ...(server.lastCheck.toolCount != null ? { toolCount: server.lastCheck.toolCount } : {}),
+              ...(server.lastCheck.toolNames ? { toolNames: server.lastCheck.toolNames } : {}),
+            },
+          }
+        : server,
+    ),
+  }));
+
+  router.on("put", "/api/mcp-servers/{id}", ({ params, body, reply }) => {
+    const existing = state.mcpServers.servers.find((s) => s.id === params.id);
+    const transport = body.transport ?? existing?.transport;
+    if (!transport) return reply(400, { error: "invalid_mcp_server" });
+    const now = new Date().toISOString();
+    const headerNames =
+      body.headers !== undefined ? body.headers.map((h) => h.name) : (existing?.headerNames ?? []);
+    const envNames =
+      body.env === ""
+        ? []
+        : body.env !== undefined
+          ? parseEnvKeys(body.env)
+          : (existing?.envNames ?? []);
+    const timeoutSecs =
+      body.timeoutSecs === null
+        ? undefined
+        : body.timeoutSecs !== undefined
+          ? body.timeoutSecs
+          : existing?.timeoutSecs;
+    const updated: components["schemas"]["McpServerInfo"] = {
+      id: params.id,
+      name: body.name !== undefined ? body.name || params.id : (existing?.name ?? params.id),
+      enabled: body.enabled ?? existing?.enabled ?? true,
+      transport,
+      agents: body.agents ?? existing?.agents ?? [],
+      headerNames,
+      envNames,
+      ...(transport === "http" ? { url: body.url ?? existing?.url ?? "" } : {}),
+      ...(transport === "stdio"
+        ? {
+            command: body.command ?? existing?.command ?? "",
+            args: body.args ?? existing?.args ?? [],
+            argsCount: (body.args ?? existing?.args ?? []).length,
+          }
+        : {}),
+      ...(timeoutSecs !== undefined ? { timeoutSecs } : {}),
+      ...(existing?.lastCheck ? { lastCheck: existing.lastCheck } : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    const exists = state.mcpServers.servers.some((s) => s.id === params.id);
+    state.mcpServers = {
+      servers: (exists
+        ? state.mcpServers.servers.map((s) => (s.id === params.id ? updated : s))
+        : [...state.mcpServers.servers, updated]
+      ).sort((a, b) => a.id.localeCompare(b.id)),
+    };
+    return updated;
+  });
+
+  router.on("delete", "/api/mcp-servers/{id}", ({ params, reply }) => {
+    if (!state.mcpServers.servers.some((s) => s.id === params.id)) {
+      return reply(404, { error: "mcp_server_not_found" });
+    }
+    state.mcpCheckDetails.delete(params.id);
+    state.mcpServers = {
+      servers: state.mcpServers.servers.filter((s) => s.id !== params.id),
+    };
+    return { accepted: true };
+  });
+
+  router.on("get", "/api/mcp-servers/{id}/check", ({ params, reply }) => {
+    const server = state.mcpServers.servers.find((s) => s.id === params.id);
+    if (!server) return reply(404, { error: "mcp_server_not_found" });
+    const detail = state.mcpCheckDetails.get(params.id) ?? server.lastCheck;
+    if (!detail) return reply(404, { error: "no_check_recorded" });
+    return detail;
+  });
+
+  router.on("post", "/api/mcp-servers/{id}/check", ({ params, reply }) => {
+    const server = state.mcpServers.servers.find((s) => s.id === params.id);
+    if (!server) return reply(404, { error: "mcp_server_not_found" });
+    const check: components["schemas"]["McpServerCheck"] = {
+      state: "ready",
+      checkedAt: new Date().toISOString(),
+      protocolVersion: "2025-03-26",
+      serverName: server.name,
+      serverVersion: "1.0.0",
+      toolCount: 3,
+      toolNames: ["search", "read_item", "list_items"],
+    };
+    state.mcpCheckDetails.set(params.id, check);
+    state.mcpServers = {
+      servers: state.mcpServers.servers.map((s) => (s.id === params.id ? { ...s, lastCheck: check } : s)),
     };
     return check;
   });
