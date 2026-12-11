@@ -740,6 +740,78 @@ async fn a_history_request_without_from_is_one_page() {
     assert_eq!((unchecked.start_index, unchecked.end_index, unchecked.has_more_before), (0, 150, false));
 }
 
+/// An unanchored history request (`fp = None`, as `loadLater` and
+/// `jumpToWindow` send) reuses the cached parse when the file signature is
+/// unchanged, and refreshes from disk after an append so later lines that
+/// update earlier items (answered questions, late subagent tags) are never
+/// served stale.
+#[tokio::test]
+async fn an_unanchored_history_page_reuses_same_sig_and_refreshes_after_an_append() {
+    let _guard = droppen_sessions::index::exclusive().await;
+    let (_dir, state) = state();
+    let id = "history-unanchored-append";
+    let file = fake::session(&state.paths, id, &lines(0..300));
+    let (held_sig, held) = parse_now(&state.drive, &file).await;
+
+    // Unchanged signature hits the loader's exact-sig cache fast path.
+    let same_sig = history_from(&state, id, 250, None, None, Some(50)).await.expect("a range");
+    assert_eq!(same_sig.sig, held_sig, "reused the exact-sig cached parse");
+    assert_eq!(cached_sig(&state.drive, &file), Some(held_sig.clone()));
+    assert_eq!((same_sig.start_index, same_sig.end_index, same_sig.total_items), (50, 250, 300));
+    assert_eq!(texts(&same_sig.items), texts(&held.items[50..250]));
+
+    // Once the file grows, an unanchored request must not serve the older parse.
+    append(&file, &lines(300..315));
+    let now = file_signature(&file).await.expect("sig");
+    assert_ne!(now, held_sig, "the file moved on");
+
+    let refreshed = history_from(&state, id, 250, None, None, Some(50)).await.expect("refreshed range");
+    assert_eq!(refreshed.sig, now, "appended file refreshed instead of returning stale cache");
+    assert!(read_again(&state.drive, &file).await, "loader parsed the new signature");
+    assert_eq!((refreshed.start_index, refreshed.end_index, refreshed.total_items), (50, 250, 315));
+    assert_eq!(texts(&refreshed.items), texts(&held.items[50..250]));
+}
+
+/// An unanchored history request must never return stale cached items when the
+/// underlying transcript was truncated, rewritten longer with a modified
+/// header, or rewritten in place at the same length.
+#[tokio::test]
+async fn an_unanchored_history_page_invalidates_cache_on_truncation_or_rewrite() {
+    let _guard = droppen_sessions::index::exclusive().await;
+    let (_dir, state) = state();
+    let id = "history-unanchored-rewrite";
+    let file = fake::session(&state.paths, id, &lines(0..300));
+
+    // 1. Truncated shorter -> must re-parse and return new lines.
+    parse_now(&state.drive, &file).await;
+    std::fs::write(&file, (0..200).map(|i| format!("short {i}\n")).collect::<String>()).expect("truncate");
+    let after_truncate = history_from(&state, id, 100, None, None, Some(0)).await.expect("truncated");
+    assert!(read_again(&state.drive, &file).await, "truncation forced fresh parse");
+    assert_eq!(after_truncate.items[0].text, "short 0");
+    assert_eq!(after_truncate.total_items, 200);
+
+    // 2. Rewritten longer with modified header -> exact signature changes, so loader must re-parse.
+    let (held_sig, _) = parse_now(&state.drive, &file).await;
+    std::fs::write(&file, (0..320).map(|i| format!("rewritten {i}\n")).collect::<String>()).expect("rewrite longer");
+    let after_longer = history_from(&state, id, 100, None, None, Some(0)).await.expect("rewritten longer");
+    assert_ne!(after_longer.sig, held_sig, "header rewrite invalidated cache");
+    assert!(read_again(&state.drive, &file).await, "longer rewrite forced fresh parse");
+    assert_eq!(after_longer.items[0].text, "rewritten 0");
+    assert_eq!(after_longer.total_items, 320);
+
+    // 3. Rewritten in place with identical byte length and newer mtime -> exact signature changes, so loader must re-parse.
+    let (held_sig, _) = parse_now(&state.drive, &file).await;
+    let body = std::fs::read_to_string(&file).expect("read");
+    let mutated = body.replacen("rewritten 0\n", "REWRITTEN 0\n", 1);
+    assert_eq!(mutated.len(), body.len(), "same byte length");
+    std::fs::write(&file, mutated).expect("rewrite in place");
+    written_later(&file, 1);
+    let after_inplace = history_from(&state, id, 100, None, None, Some(0)).await.expect("in-place rewrite");
+    assert_ne!(after_inplace.sig, held_sig, "in-place header rewrite invalidated cache");
+    assert!(read_again(&state.drive, &file).await, "in-place rewrite forced fresh parse");
+    assert_eq!(after_inplace.items[0].text, "REWRITTEN 0");
+}
+
 /// `n` user lines, then `count` agent messages stamped in minute `minute`,
 /// then `tail` more user lines.
 fn with_answers(n: usize, minute: usize, count: usize, tail: usize) -> String {

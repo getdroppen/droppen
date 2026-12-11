@@ -35,6 +35,8 @@ use droppen_sessions::util::{
 };
 use droppen_http::openapi_ext::Nullable;
 
+pub(super) mod subagent_cache;
+
 type Json = Map<String, Value>;
 
 /// Content blocks of a `message`, normalizing the string shorthand.
@@ -756,67 +758,15 @@ pub async fn find_subagent_file(session_file: &Path, agent_id: &str) -> Option<P
     tokio::fs::metadata(&file.path).await.ok().map(|_| file.path)
 }
 
-/// Claude Code's `agent-<id>.meta.json` beside a subagent's transcript, read
-/// into the [`SubagentMeta`] the sessions core keeps.
-trait SubagentMetaExt: Sized {
-    /// The meta at `path`, or `None` when it is missing or half-written.
-    ///
-    /// A *subagent's* children are metas in the same directory as the subagent
-    /// itself — they name it in `parentAgentId` rather than living under a
-    /// directory of their own — so tagging a subagent's transcript reads the same
-    /// folder from a different file.
-    async fn read(path: &Path, agent_id: String) -> Option<Self>;
-}
-
-impl SubagentMetaExt for SubagentMeta {
-    async fn read(path: &Path, agent_id: String) -> Option<Self> {
-        let raw = tokio::fs::read_to_string(path).await.ok()?;
-        let Value::Object(meta) = serde_json::from_str::<Value>(&raw).ok()? else {
-            return None;
-        };
-        let string = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
-        Some(Self {
-            agent_id,
-            tool_use_id: string("toolUseId"),
-            description: string("description"),
-            agent_type: string("agentType"),
-            spawn_depth: meta.get("spawnDepth").and_then(Value::as_u64).map(|depth| depth as u32),
-            parent_agent_id: string("parentAgentId"),
-            model: string("model"),
-        })
-    }
-}
-
 /// Read the agent metas in one directory.
 pub async fn list_agent_metas(dir: &Path) -> Vec<SubagentMeta> {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return vec![];
-    };
-    let mut metas = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some((agent_id, SubagentFileKind::Meta)) = parse_agent_file_name(&name) else {
-            continue;
-        };
-        if let Some(meta) = SubagentMeta::read(&entry.path(), agent_id).await {
-            metas.push(meta);
-        }
-    }
-    metas
+    subagent_cache::list_dir_metas(dir).await
 }
 
 /// Read the subagent metas that sit beside a session file.
 pub async fn list_subagents(session_file: &Path) -> Vec<SubagentMeta> {
-    let mut metas = Vec::new();
-    for SubagentFile { agent_id, kind, path } in session_file.subagent_files().await {
-        if kind != SubagentFileKind::Meta {
-            continue;
-        }
-        if let Some(meta) = SubagentMeta::read(&path, agent_id).await {
-            metas.push(meta);
-        }
-    }
-    metas
+    let files = session_file.subagent_files().await;
+    subagent_cache::list_session_metas(&files, &subagent_dir(session_file)).await
 }
 
 /// Every agent that ever wrote under a session, however deep and however filed.
@@ -841,7 +791,7 @@ pub async fn list_session_agents(session_file: &Path) -> Vec<AgentEntry> {
     for SubagentFile { agent_id, kind, path } in session_file.subagent_files().await {
         match kind {
             SubagentFileKind::Meta => {
-                let Some(meta) = SubagentMeta::read(&path, agent_id).await else { continue };
+                let Some(meta) = subagent_cache::read_meta(&path, agent_id).await else { continue };
                 let entry = found.entry(meta.agent_id.clone()).or_insert_with(|| AgentEntry::new(&meta.agent_id));
                 entry.absorb(meta);
             }

@@ -28,15 +28,16 @@
 //! ([`LANES`]): one that comes while another goes on waits for it, and goes
 //! on from what it read.
 
+mod fingerprint;
+
 use std::any::Any;
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use base64::Engine;
-use sha2::{Digest, Sha256};
+use fingerprint::fp_link;
+pub use fingerprint::{encode_fp, fingerprint_chain, Fp};
 
 use super::resume::{ReadPoint, ResumableLines, Resumed, READ_ON_MAX};
 use super::util::TranscriptItem;
@@ -47,55 +48,6 @@ use droppen_instance::paths::Paths;
 /// `feed`'s module docs. Those are the items the parser may still
 /// rewrite in place, so they are neither trusted nor fingerprinted.
 pub const RESUME_OVERLAP: usize = 3;
-
-/// One link of a transcript's fingerprint chain: 128 bits of SHA-256.
-pub type Fp = [u8; 16];
-
-fn truncate_digest(digest: &[u8]) -> Fp {
-    let mut fp = [0u8; 16];
-    fp.copy_from_slice(&digest[..16]);
-    fp
-}
-
-/// The chain's first link, which is what makes a fingerprint name a *file* and
-/// not just a run of items: a transcript copied elsewhere (an adoption) is
-/// another file, and a client resuming against it gets a fresh window.
-fn fp_seed(file_path: &Path) -> Fp {
-    let mut hasher = Sha256::new();
-    hasher.update(b"remote-hand transcript fingerprint v1\0");
-    hasher.update(file_path.as_os_str().as_encoded_bytes());
-    truncate_digest(&hasher.finalize())
-}
-
-/// The link after `previous` for `item` as its transcript wrote it: without
-/// the mentioned-file chips, which say what the filesystem held at parse time
-/// ([`TranscriptItem::as_transcribed`]). Two parses of an unchanged file chain
-/// the same, whatever was created or deleted in between.
-fn fp_link(previous: &Fp, item: &TranscriptItem) -> Fp {
-    let mut hasher = Sha256::new();
-    hasher.update(previous);
-    hasher.update(serde_json::to_vec(item.as_transcribed()).unwrap_or_default());
-    truncate_digest(&hasher.finalize())
-}
-
-/// How a fingerprint is spelled on the wire and in a query string.
-pub fn encode_fp(fp: &Fp) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(fp)
-}
-
-/// The fingerprint chain of `items` read from `file_path`: entry `i` covers
-/// items `[0, i)`, so there are `items.len() + 1` of them. `items` are a
-/// [`Transcript`]'s, each behind its `Arc`, or a reader's own.
-pub fn fingerprint_chain(file_path: &Path, items: &[impl Borrow<TranscriptItem>]) -> Vec<Fp> {
-    let mut chain = Vec::with_capacity(items.len() + 1);
-    let mut link = fp_seed(file_path);
-    chain.push(link);
-    for item in items {
-        link = fp_link(&link, item.borrow());
-        chain.push(link);
-    }
-    chain
-}
 
 /// One parse of a transcript, plus the fingerprint of every prefix of it.
 ///
@@ -275,23 +227,23 @@ static PARSES_STARTED: AtomicU64 = AtomicU64::new(0);
 /// LRU leans on.
 static TRANSCRIPTS: std::sync::LazyLock<Mutex<Vec<CachedTranscript>>> = std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// Remember a parse of `file_path` at `sig` that started at `started`, unless
-/// the one remembered for it started later ([`PARSES_STARTED`]); with it, what
-/// the next parse goes on from. A parse left out drops its checkpoint, and so
+fn lock_transcripts() -> std::sync::MutexGuard<'static, Vec<CachedTranscript>> {
+    TRANSCRIPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Remember a parsed entry unless the one remembered for its path started
+/// later ([`PARSES_STARTED`]). A parse left out drops its checkpoint, and so
 /// does one pushed out of the cache.
-fn remember_transcript(file_path: &Path, sig: &str, started: u64, transcript: Arc<Transcript>, checkpoint: Option<Checkpoint>) {
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
-    if cache.iter().any(|entry| entry.path == file_path && entry.started > started) {
+fn remember_transcript(entry: CachedTranscript) {
+    let mut cache = lock_transcripts();
+    if cache
+        .iter()
+        .any(|existing| existing.path == entry.path && existing.started > entry.started)
+    {
         return;
     }
-    cache.retain(|entry| entry.path != file_path);
-    cache.push(CachedTranscript {
-        path: file_path.to_path_buf(),
-        sig: sig.to_string(),
-        started,
-        transcript,
-        checkpoint,
-    });
+    cache.retain(|existing| existing.path != entry.path);
+    cache.push(entry);
     if cache.len() > TRANSCRIPT_CACHE_MAX {
         cache.remove(0);
     }
@@ -323,7 +275,7 @@ fn take_base(file_path: &Path, sig: &str) -> Base {
         drop_checkpoint(file_path);
         return Base::Whole(Mode::Full);
     }
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let mut cache = lock_transcripts();
     let Some(entry) = cache.iter_mut().find(|entry| entry.path == file_path) else {
         return Base::Whole(Mode::Full);
     };
@@ -376,7 +328,7 @@ impl Drop for Taken {
 /// not read the file, or went away, and the next one can still go on from it.
 /// On any other parse it would be read on from the wrong place.
 fn put_back(file_path: &Path, base: &Arc<Transcript>, checkpoint: Checkpoint) {
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let mut cache = lock_transcripts();
     if let Some(entry) = cache
         .iter_mut()
         .find(|entry| entry.path == file_path && Arc::ptr_eq(&entry.transcript, base) && entry.checkpoint.is_none())
@@ -388,7 +340,7 @@ fn put_back(file_path: &Path, base: &Arc<Transcript>, checkpoint: Checkpoint) {
 /// Drop the checkpoint of the parse of `file_path` remembered now, so the
 /// next parse reads the file whole.
 fn drop_checkpoint(file_path: &Path) {
-    let mut cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let mut cache = lock_transcripts();
     if let Some(entry) = cache.iter_mut().find(|entry| entry.path == file_path) {
         entry.checkpoint = None;
     }
@@ -438,12 +390,12 @@ impl Drop for Lane {
 /// test of what a reader gets with nothing cached.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_transcript(file_path: &Path) {
-    TRANSCRIPTS.lock().expect("cache").retain(|entry| entry.path != file_path);
+    lock_transcripts().retain(|entry| entry.path != file_path);
 }
 
 /// The remembered parse for `file_path`, at `sig` when one is demanded.
 fn cached_transcript(file_path: &Path, sig: Option<&str>) -> Option<Arc<Transcript>> {
-    let cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+    let cache = lock_transcripts();
     cache
         .iter()
         .find(|entry| entry.path == file_path && sig.is_none_or(|sig| entry.sig == sig))
@@ -619,7 +571,13 @@ impl TranscriptSources {
                             Mode::Fallback => reads.fallback += 1,
                         });
                         let transcript = Arc::new(read.transcript);
-                        remember_transcript(file_path, sig, flight.started, transcript.clone(), read.checkpoint);
+                        remember_transcript(CachedTranscript {
+                            path: file_path.to_path_buf(),
+                            sig: sig.to_string(),
+                            started: flight.started,
+                            transcript: transcript.clone(),
+                            checkpoint: read.checkpoint,
+                        });
                         FAILED_READS.lock().expect("failed reads poisoned").remove(file_path);
                         if let Some(check) = read.check {
                             self.check_against_whole(paths, source, file_path, sig, &transcript, check);
@@ -685,7 +643,7 @@ impl TranscriptSources {
     /// that a transcript appended to every few seconds does not cost it a parse
     /// of the whole file on every request.
     pub fn newest_cached(&self, file_path: &Path) -> Option<(String, Arc<Transcript>)> {
-        let cache = TRANSCRIPTS.lock().expect("transcript cache poisoned");
+        let cache = lock_transcripts();
         cache
             .iter()
             .find(|entry| entry.path == file_path)
