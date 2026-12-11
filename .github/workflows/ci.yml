@@ -11,6 +11,15 @@ on:
 permissions:
   contents: read
 
+# A pull request's new commit cancels the run still going for its older one,
+# which would only hold runners. Every other run (a push to main, a manual
+# run) has a group of its own and is never cancelled: in a shared group a
+# third run cancels a second one still waiting, whatever `cancel-in-progress`
+# says, and that commit on main would get no checks.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # What the change set touches: one output per job below, from
   # `.github/scripts/ci-changes.sh`. A job whose area is false is skipped, and
@@ -35,6 +44,9 @@ jobs:
         with:
           # A pull request's base commit is not in a shallow checkout.
           fetch-depth: 0
+      # The detector's own tests (bash and git, a few seconds). A failure
+      # stops this job before `detect`, and then every job runs.
+      - run: bash .github/scripts/ci-changes.test.sh
       - id: detect
         env:
           DROPPEN_CI_EVENT_NAME: ${{ github.event_name }}
@@ -204,38 +216,12 @@ jobs:
         run: |
           node first/scripts/web-manifest.mjs first/web/dist --commit "$GITHUB_SHA" --out web-manifest.json
           node first/scripts/web-manifest.mjs second-checkout/web/dist --check web-manifest.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web-manifest-linux
-          path: web-manifest.json
 
-  # The same build on macOS (APFS with its own directory order, other native
-  # binaries for esbuild, rollup and Tailwind) must give the Linux bytes: the
-  # release's macOS job requires it, and this finds out before a tag does.
-  web-reproducible-macos:
-    needs: [changes, web-reproducible]
-    # As before, only after the Linux run succeeded; `!cancelled()` keeps the
-    # detector's own failure from hiding this job (then the first disjunct is
-    # true and the Linux job is the gate).
-    if: ${{ !cancelled() && needs.web-reproducible.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.web_reproducible == 'true') }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-      - name: Build
-        run: |
-          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
-          pnpm install --frozen-lockfile --filter "@droppen/web..."
-          pnpm --filter @droppen/web build
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-manifest-linux
-          path: linux
-      - name: The macOS build is the Linux build
-        run: node scripts/web-manifest.mjs web/dist --check linux/web-manifest.json
+  # The same build on macOS (`web-reproducible-macos`) is not here but in
+  # macos-nightly.yml: at busy hours a macOS runner can stay unassigned until
+  # GitHub cancels the job, so it runs once a day on main, and on demand on
+  # any branch. A release still checks its macOS build against the Linux
+  # bytes (release.yml's `notices`).
 
   server:
     needs: changes
@@ -348,56 +334,15 @@ jobs:
           df -h .
           if [ -d target ]; then du -sh target; fi
 
-
-  # The ACP file guard on macOS itself. A state directory has a second name
-  # there (its firmlink under /System/Volumes/Data) and /dev/fd/N is a regular
-  # file dup'ing this process's descriptor; the server job, on Linux, can show
-  # neither. Only the guard's tests run, the macOS-only one among them, and
-  # the step fails unless that one ran and passed. The hosted MCP servers'
-  # process handling has calls of macOS's own too (a process group's members,
-  # their environment through KERN_PROCARGS2, the boot time): its tests run
-  # here as well, the one that reclaims what a crash left among them.
+  # The ACP file guard and the hosted MCP servers' process handling on macOS
+  # (fs-guard-macos.yml says why), for a pull request that touches what those
+  # tests read, and for a manual run. Not for a push to main: macos-nightly.yml
+  # runs it there once a day, whatever changed, which also covers what a pull
+  # request no longer runs it for (the root Cargo.toml and Cargo.lock).
   fs-guard-macos:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.fs_guard_macos == 'true') }}
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "fs-guard-macos-v1"
-          workspaces: . -> target
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: The ACP file guard's tests
-        run: |
-          set -o pipefail
-          cargo test --locked -p droppen-acp --lib -- \
-            client::tests::the_file_tools_never_reach_droppens_own_state \
-            client::tests::another_name_for_a_state_directory_or_a_descriptor_is_refused \
-            client::tests::a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos \
-            client::tests::an_open_file_says_where_it_really_is \
-            client::tests::a_fifo_is_refused_without_waiting_for_its_other_end \
-            client::tests::a_swap_between_judging_and_opening_is_caught_once_open \
-            client::tests::only_the_uploads_are_reached_even_from_a_state_directory_itself \
-            client::tests::a_state_file_made_after_the_look_is_refused_through_a_new_link_at_once \
-            2>&1 | tee "$RUNNER_TEMP/fs-guard.log"
-          grep -q "a_firmlink_or_a_descriptor_of_a_state_file_is_refused_on_macos ... ok" "$RUNNER_TEMP/fs-guard.log"
-      - name: The hosted MCP servers' process tests
-        run: |
-          set -o pipefail
-          cargo test --locked -p droppen-base --lib -- procs:: 2>&1 | tee "$RUNNER_TEMP/procs.log"
-          cargo test --locked -p droppen-drive --lib -- mcp::host::tests:: 2>&1 | tee "$RUNNER_TEMP/hosted.log"
-          grep -q "the_next_start_stops_what_a_crash_left_and_nothing_else ... ok" "$RUNNER_TEMP/hosted.log"
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.fs_guard_macos == 'true') }}
+    uses: ./.github/workflows/fs-guard-macos.yml
 
   # The release tooling's own checks that no other job runs: the personal-name
   # rule of scripts/release-public.sh's text checks (scripts/release-text-
