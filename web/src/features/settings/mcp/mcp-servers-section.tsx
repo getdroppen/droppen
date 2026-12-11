@@ -5,7 +5,7 @@
  * ACP and Antigravity sessions. Exports both the pure presentational view
  * (`McpServersView`) and the connected container (`McpServersSection`).
  */
-import { PlusIcon } from "@phosphor-icons/react";
+import { DownloadSimpleIcon, PlusIcon } from "@phosphor-icons/react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
@@ -14,6 +14,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
 import { SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { useApi } from "@/lib/machines/context";
+import { McpImportModal } from "./mcp-import-modal";
 import { MAX_MCP_SERVERS, type McpServerCheck, type McpServerInfo, type McpServerUpdate } from "./mcp-model";
 import { McpServerModal, type McpAgentOption } from "./mcp-server-modal";
 import { McpServerRow } from "./mcp-server-row";
@@ -42,6 +43,7 @@ export interface McpServersViewProps {
   rowErrors?: Readonly<Record<string, string>>;
   onRetry?: () => void;
   onAdd: () => void;
+  onImport?: () => void;
   onEdit: (server: McpServerInfo) => void;
   onDelete: (server: McpServerInfo) => void;
   onToggle: (server: McpServerInfo, enabled: boolean) => void;
@@ -60,6 +62,7 @@ export function McpServersView({
   rowErrors = {},
   onRetry,
   onAdd,
+  onImport,
   onEdit,
   onDelete,
   onToggle,
@@ -119,15 +122,23 @@ export function McpServersView({
             {state.servers.length > 0 ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Button
-                    variant="secondary"
-                    data-mcp-add=""
-                    disabled={state.servers.length >= MAX_MCP_SERVERS}
-                    onClick={onAdd}
-                  >
-                    <PlusIcon className="size-3.5" />
-                    {t("add MCP server")}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      data-mcp-add=""
+                      disabled={state.servers.length >= MAX_MCP_SERVERS}
+                      onClick={onAdd}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      {t("add MCP server")}
+                    </Button>
+                    {onImport && (
+                      <Button data-mcp-import="" onClick={onImport}>
+                        <DownloadSimpleIcon className="size-3.5" />
+                        {t("import from Claude Code")}
+                      </Button>
+                    )}
+                  </div>
                   {state.servers.length >= MAX_MCP_SERVERS && (
                     <span className="font-mono text-2xs text-faint">
                       {t("limit reached ({{n}} servers)", { n: MAX_MCP_SERVERS })}
@@ -160,10 +171,18 @@ export function McpServersView({
                 <p className="text-xs leading-[18px] text-muted">
                   {t("No extra MCP servers configured yet. Add an HTTP endpoint or a local stdio command to make its tools available to ACP and Antigravity sessions.")}
                 </p>
-                <Button variant="secondary" data-mcp-add="" onClick={onAdd}>
-                  <PlusIcon className="size-3.5" />
-                  {t("add MCP server")}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="secondary" data-mcp-add="" onClick={onAdd}>
+                    <PlusIcon className="size-3.5" />
+                    {t("add MCP server")}
+                  </Button>
+                  {onImport && (
+                    <Button data-mcp-import="" onClick={onImport}>
+                      <DownloadSimpleIcon className="size-3.5" />
+                      {t("import from Claude Code")}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
           </>
@@ -250,6 +269,7 @@ export function McpServersSection() {
     existing: null,
   });
   const [modalError, setModalError] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [deletingTarget, setDeletingTarget] = useState<McpServerInfo | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [checkDetails, setCheckDetails] = useState<Record<string, McpServerCheck>>({});
@@ -401,6 +421,7 @@ export function McpServersSection() {
           setModalError(null);
           setModal({ open: true, existing: null });
         }}
+        onImport={() => setImportOpen(true)}
         onEdit={(server) => {
           setModalError(null);
           setModal({ open: true, existing: server });
@@ -426,6 +447,12 @@ export function McpServersSection() {
           setModal({ open: false, existing: null });
         }}
         onSubmit={handleSave}
+      />
+
+      <McpImportModal
+        open={importOpen}
+        takenIds={takenIds}
+        onClose={() => setImportOpen(false)}
       />
 
       <McpDeleteDialog

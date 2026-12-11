@@ -153,6 +153,7 @@ export interface MockServerState {
   acpCheckDetails: Map<string, components["schemas"]["AcpCheck"]>;
   mcpServers: components["schemas"]["McpServerList"];
   mcpCheckDetails: Map<string, components["schemas"]["McpServerCheck"]>;
+  mcpImportCandidates: components["schemas"]["McpImportCandidatesResponse"];
   cloudStatus: components["schemas"]["CloudStatus"];
   plugins: components["schemas"]["PluginList"];
   scheduledTasks: components["schemas"]["ScheduledTaskList"];
@@ -223,6 +224,13 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
     acpCheckDetails: new Map<string, components["schemas"]["AcpCheck"]>(),
     mcpServers: { servers: [] },
     mcpCheckDetails: new Map<string, components["schemas"]["McpServerCheck"]>(),
+    mcpImportCandidates: {
+      sources: [
+        { source: "local", status: "ok", serverCount: 0 },
+        { source: "managed", status: "missing", serverCount: 0 },
+      ],
+      candidates: [],
+    },
     cloudStatus: createCloudStatus(),
     plugins: createPlugins(),
     scheduledTasks: createScheduledTasks(),
@@ -1893,6 +1901,118 @@ export function createMockServer(
       servers: state.mcpServers.servers.map((s) => (s.id === params.id ? { ...s, lastCheck: check } : s)),
     };
     return check;
+  });
+
+  router.on("get", "/api/mcp-servers/import/candidates", () => {
+    const existingIds = new Set(state.mcpServers.servers.map((s) => s.id));
+    return {
+      sources: state.mcpImportCandidates.sources,
+      candidates: state.mcpImportCandidates.candidates.map((candidate) => ({
+        ...candidate,
+        alreadyExists: candidate.alreadyExists || existingIds.has(candidate.suggestedId),
+      })),
+    };
+  });
+
+  router.on("post", "/api/mcp-servers/import/run", ({ body, reply }) => {
+    if (!body.items.length || body.items.length > 32) {
+      return reply(400, { error: "invalid_import_batch" });
+    }
+    const seenIds = new Set<string>();
+    const results: components["schemas"]["McpImportItemResult"][] = [];
+    const runCheck = body.runCheck ?? true;
+    const now = new Date().toISOString();
+
+    for (const item of body.items) {
+      const candidate = state.mcpImportCandidates.candidates.find(
+        (c) => c.source === item.source && c.rawName === item.rawName,
+      );
+      const targetId = (item.id ?? candidate?.suggestedId ?? item.rawName).trim();
+      if (!targetId || seenIds.has(targetId)) {
+        return reply(400, { error: "duplicate_target_id" });
+      }
+      seenIds.add(targetId);
+
+      if (!candidate) {
+        results.push({
+          source: item.source,
+          rawName: item.rawName,
+          id: targetId,
+          status: "failed",
+          reason: "not_found",
+        });
+        continue;
+      }
+      if (candidate.unsupportedReason || !candidate.transport) {
+        results.push({
+          source: item.source,
+          rawName: item.rawName,
+          id: targetId,
+          status: "failed",
+          reason: candidate.unsupportedReason ?? "invalid_config",
+        });
+        continue;
+      }
+      const existing = state.mcpServers.servers.find((s) => s.id === targetId);
+      if (existing && !item.overwrite) {
+        results.push({
+          source: item.source,
+          rawName: item.rawName,
+          id: targetId,
+          status: "skipped",
+          reason: "already_exists",
+        });
+        continue;
+      }
+      const enabled = item.enabled ?? candidate.suggestedEnabled;
+      const check: components["schemas"]["McpServerCheck"] | undefined =
+        runCheck && enabled
+          ? {
+              state: "ready",
+              checkedAt: now,
+              protocolVersion: "2025-03-26",
+              serverName: item.name ?? candidate.rawName,
+              serverVersion: "1.0.0",
+              toolCount: 3,
+              toolNames: ["search_items", "read_entry", "list_entries"],
+            }
+          : undefined;
+      const saved: components["schemas"]["McpServerInfo"] = {
+        id: targetId,
+        name: item.name ?? candidate.rawName,
+        enabled,
+        transport: candidate.transport,
+        agents: item.agents ?? [],
+        headerNames: candidate.headerNames,
+        envNames: candidate.envNames,
+        ...(candidate.transport === "http" ? { url: candidate.url ?? "" } : {}),
+        ...(candidate.transport === "stdio"
+          ? {
+              command: candidate.command ?? "",
+              argsCount: candidate.argsCount ?? 0,
+            }
+          : {}),
+        ...(check ? { lastCheck: check } : {}),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      if (check) state.mcpCheckDetails.set(targetId, check);
+      state.mcpServers = {
+        servers: (existing
+          ? state.mcpServers.servers.map((s) => (s.id === targetId ? saved : s))
+          : [...state.mcpServers.servers, saved]
+        ).sort((a, b) => a.id.localeCompare(b.id)),
+      };
+      results.push({
+        source: item.source,
+        rawName: item.rawName,
+        id: targetId,
+        status: "imported",
+        server: saved,
+        ...(check ? { check } : {}),
+      });
+    }
+    return { results };
   });
 
   // --- Auth sessions, cloud, plugins, auxiliary tabs & setup ---
