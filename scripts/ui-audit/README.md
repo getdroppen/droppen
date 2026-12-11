@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -181,6 +181,16 @@ both transcript styles. It checks that each is a warn signal naming its
 servers, square, with nothing overflowing, and writes
 `mcp-notice-<theme>-<viewport>.png`, plus `mcp-notice-<lang>-light-desktop.png`
 for each language the app ships.
+
+The `voice` fixture (`web/ui-audit/voice.tsx`) draws Settings › Voice input's
+real provider list with four synthetic providers (a default, one without a
+key, a custom OpenAI-compatible address, one more), alone and with the form
+open to add and to edit, in each language the app ships. It checks V1–V5 over
+the list and the open dialog, 28px actions, 32px fields (40px on a phone),
+one default, the provider without a key flagged as a warn signal, a key field
+that is a password field and opens empty, no untranslated add button and no
+horizontal overflow, and writes `voice-<form>[-<lang>]-<theme>-<viewport>.png`
+(`<form>` is `list`, `add` or `edit`).
 
 The fixture deliberately exercises the target state, so on a revision that
 still has the old controls these checks fail. That is the point: run it before

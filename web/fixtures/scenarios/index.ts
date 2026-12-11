@@ -37,6 +37,7 @@ import {
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
+import { createVoiceProviders } from "../voice";
 import {
   DEFAULT_SCENARIO_ID,
   getScenarioMeta,
@@ -93,6 +94,7 @@ function populateRichSettings(state: MockServerState, clock: Clock): MockServerS
   state.chats = chat.chats;
   state.apiChats = chat.apiChats;
   state.fs = createRichSyntheticFs(clock);
+  state.voiceProviders = createVoiceProviders(clock);
   return state;
 }
 
@@ -179,6 +181,10 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.acpAgents = { agents: [], presets: [] };
     return state;
   },
+
+  "settings-voice": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "settings-voice-edit": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
   "settings-access": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);

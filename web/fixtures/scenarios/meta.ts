@@ -18,6 +18,8 @@ export type PreviewScenarioId =
   | "settings-accounts"
   | "accounts-quota-alerts"
   | "accounts-empty"
+  | "settings-voice"
+  | "settings-voice-edit"
   | "settings-access"
   | "settings-schedules"
   | "desktop-updates"
@@ -54,6 +56,12 @@ export interface PreviewScenarioMeta {
   readonly desktopUpdatePreset?: PreviewDesktopUpdatePreset;
   readonly cloud?: true;
   readonly crashMessage?: string;
+  /**
+   * A selector the preview clicks once, when it appears after the scenario
+   * mounts: a dialog the screenshot should show open, without a production
+   * deep link for it.
+   */
+  readonly openOnLoad?: string;
 }
 
 export const DEFAULT_SCENARIO_ID: PreviewScenarioId = "workspace-default";
@@ -161,6 +169,21 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "settings",
     description: "Zero configured Claude/Codex accounts and empty ACP presets",
     defaultRoute: "/settings?section=accounts",
+  },
+  {
+    id: "settings-voice",
+    label: "Settings · Voice input providers",
+    group: "settings",
+    description: "Four speech-to-text providers: OpenAI default, Gemini missing its key, a custom OpenAI-compatible address, and Fish Audio",
+    defaultRoute: "/settings?section=voice",
+  },
+  {
+    id: "settings-voice-edit",
+    label: "Settings · Voice provider form",
+    group: "settings",
+    description: "The add/edit form open on the custom OpenAI-compatible provider: base URL, write-only key shown as saved, model, and language hint",
+    defaultRoute: "/settings?section=voice",
+    openOnLoad: '[data-voice-edit="custom"]',
   },
   {
     id: "settings-access",

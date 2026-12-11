@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 29);
+  assert.equal(PREVIEW_SCENARIOS.length, 31);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -82,6 +82,16 @@ test("every registered preview scenario builds a working mock server", async () 
   );
   assert.equal(accountsFull.acpAgents.agents.length, 3);
   assert.ok(accountsFull.accountLimitEvents.events.length >= 3);
+
+  const voice = getScenario("settings-voice").createState(clock);
+  assert.equal(voice.voiceProviders.providers.length, 4);
+  assert.equal(voice.voiceProviders.defaultId, "openai");
+  assert.ok(voice.voiceProviders.providers.some((p) => !p.hasKey), "one provider is missing its key");
+  assert.ok(
+    voice.voiceProviders.providers.some((p) => p.baseUrl === "https://stt.example.com/v1"),
+    "one provider has a custom base URL",
+  );
+  assert.ok(getScenario("settings-voice-edit").openOnLoad?.includes("data-voice-edit"));
 
   const quotaAlerts = getScenario("accounts-quota-alerts").createState(clock);
   assert.equal(quotaAlerts.accounts.local?.claude.state, "signed_out");
@@ -367,7 +377,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 21);
+  assert.equal(localScenarios.length, 23);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 
