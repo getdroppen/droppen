@@ -46,16 +46,16 @@ fn the_client_view_says_has_key_and_never_the_key() {
 #[test]
 fn a_new_provider_takes_its_kinds_defaults() {
     let (_dir, _paths, store) = store();
-    for (id, kind, base, model, label) in [
-        ("openai", "openai", "https://api.openai.com/v1", "gpt-transcribe", "OpenAI"),
+    for (id, kind, model, label, base) in [
+        ("openai", "openai", "gpt-transcribe", "OpenAI", "https://api.openai.com/v1"),
         (
             "gemini",
             "gemini",
-            "https://generativelanguage.googleapis.com/v1beta",
             "gemini-transcribe-1",
             "Gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
         ),
-        ("fish", "fish", "https://api.fish.audio", "transcribe-2-pro", "Fish Audio"),
+        ("fish", "fish", "transcribe-2-pro", "Fish Audio", "https://api.fish.audio"),
     ] {
         let (saved, _) = store.upsert(id, &update(serde_json::json!({ "kind": kind }))).expect("save");
         assert_eq!(
