@@ -1,9 +1,9 @@
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFeedSettings } from "@/app/global-feed";
 import { updateVersion, useDesktopUpdate, type UpdateStatus } from "@/app/desktop-update";
+import { gfm } from "@/components/markdown-gfm";
 import { Content } from "@/components/panel";
 import { DefinitionRow, DefinitionTable } from "@/components/ui/definition-table";
 import { SectionTitle } from "@/components/ui/section-title";
@@ -290,7 +290,7 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
           </div>
           {notes ? (
             <div className="max-w-[48em]" data-testid="updates-notes-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={notesComponents} urlTransform={releaseUrl}>
+              <ReactMarkdown remarkPlugins={[gfm]} components={notesComponents} urlTransform={releaseUrl}>
                 {notes.text}
               </ReactMarkdown>
             </div>
