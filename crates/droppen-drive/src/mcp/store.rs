@@ -61,7 +61,7 @@ const MIN_QUERY_SECRET_LEN: usize = 8;
 
 /// HTTP headers controlled by transport/protocol framing or Droppen's bridge,
 /// refused in user-configured `headers` (matched case-insensitively).
-const DENIED_HEADERS: &[&str] = &[
+pub(super) const DENIED_HEADERS: &[&str] = &[
     "host",
     "content-length",
     "transfer-encoding",
@@ -83,7 +83,7 @@ const DENIED_HEADERS: &[&str] = &[
 ];
 
 /// Droppen server-only environment variable names refused in stdio MCP `env`.
-const DENIED_MCP_ENV_KEYS: &[&str] = &[
+pub(super) const DENIED_MCP_ENV_KEYS: &[&str] = &[
     DESKTOP_APP_ENV,
     SHELL_READ_ENV,
     NOTIFY_URL_ENV,
@@ -933,7 +933,7 @@ pub fn validate_headers(inputs: &[McpHeaderInput]) -> Result<Vec<HttpHeader>, St
 }
 
 /// Validate a stdio executable command (absolute path or bare command name).
-fn validate_command(raw: &str) -> Result<String, String> {
+pub(super) fn validate_command(raw: &str) -> Result<String, String> {
     let command = raw.trim();
     if command.is_empty() {
         return Err("a stdio MCP server requires an executable command".into());
@@ -948,7 +948,7 @@ fn validate_command(raw: &str) -> Result<String, String> {
 }
 
 /// Validate stdio command arguments.
-fn validate_args(args: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn validate_args(args: &[String]) -> Result<Vec<String>, String> {
     if args.len() > MAX_ARGS || args.iter().any(|arg| arg.len() > MAX_ARG || arg.contains(['\n', '\r', '\0'])) {
         return Err(format!("MCP server arguments must be at most {MAX_ARGS} single-line words"));
     }
@@ -957,7 +957,7 @@ fn validate_args(args: &[String]) -> Result<Vec<String>, String> {
 
 /// Parse a `KEY=VALUE` environment block for a stdio MCP server; an empty or
 /// comment-only block clears the variables.
-fn parse_env(block: &str) -> Result<Vec<EnvVar>, String> {
+pub(super) fn parse_env(block: &str) -> Result<Vec<EnvVar>, String> {
     let empty = block
         .trim_start_matches('\u{feff}')
         .lines()
@@ -976,7 +976,7 @@ fn parse_env(block: &str) -> Result<Vec<EnvVar>, String> {
 }
 
 /// Validate and deduplicate an `agents` filter list.
-fn validate_agents(agents: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn validate_agents(agents: &[String]) -> Result<Vec<String>, String> {
     if agents.len() > MAX_AGENTS_FILTER {
         return Err(format!("at most {MAX_AGENTS_FILTER} ACP agent ids can be listed"));
     }

@@ -46,6 +46,9 @@ use droppen_instance::db::NewAgentAudit;
 use crate::Drive;
 
 use super::check::check_server;
+use super::import::{
+    discover_candidates, McpImportCandidatesResponse, McpImportRequest, McpImportResponse, McpImporter,
+};
 use super::redact::Redactor;
 use super::store::{
     sanitize_url_for_log, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
@@ -148,7 +151,7 @@ impl McpCaller {
 
     /// Whether the caller arrived over the cloud bridge (`cloud:<device>`),
     /// which accesses `GET /api/mcp-servers` under the `Use` route class.
-    fn is_cloud(&self) -> bool {
+    pub(super) fn is_cloud(&self) -> bool {
         self.identity
             .as_ref()
             .is_some_and(|id| id.username.starts_with("cloud:"))
@@ -166,7 +169,7 @@ impl McpCaller {
 
 /// Write a secret-free audit record for an MCP server create, update, or delete
 /// into `instance_db`'s `agent_audit_log`.
-fn record_mcp_audit(drive: &Drive, caller: &McpCaller, action: &str, server: &McpServer) {
+pub(super) fn record_mcp_audit(drive: &Drive, caller: &McpCaller, action: &str, server: &McpServer) {
     let caller_ref = caller.audit_ref();
     let target_ref = format!("mcp/{}", server.id);
     let header_names: Vec<&str> = server.headers.iter().map(|h| h.name.as_str()).collect();
@@ -242,7 +245,7 @@ fn record_mcp_audit(drive: &Drive, caller: &McpCaller, action: &str, server: &Mc
 /// Write a secret-free audit record for an active connectivity check
 /// (`mcp_server_check`), recording only `id`, `transport`, and outcome `state`
 /// (shared `agent_audit_log` retention: 10,000 rows / 30 days).
-fn record_mcp_check_audit(drive: &Drive, caller: &McpCaller, server: &McpServer, check: &McpServerCheck) {
+pub(super) fn record_mcp_check_audit(drive: &Drive, caller: &McpCaller, server: &McpServer, check: &McpServerCheck) {
     let caller_ref = caller.audit_ref();
     let target_ref = format!("mcp/{}", server.id);
     let state = check_state_str(check.state);
@@ -390,7 +393,7 @@ pub async fn put_mcp_server(
 /// Give `agents`' sessions their extra MCP servers anew, on a task of its
 /// own: it waits for the spawn gate, which a session starting holds, and the
 /// change it follows is saved already.
-fn renew_in_background(state: &McpState, agents: Vec<String>) {
+pub(super) fn renew_in_background(state: &McpState, agents: Vec<String>) {
     let providers = state.drive.providers.clone();
     tokio::spawn(async move { providers.renew_extra_mcp(&agents).await });
 }
@@ -399,7 +402,7 @@ fn renew_in_background(state: &McpState, agents: Vec<String>) {
 /// once `before` has become `after` (`None`: no server), every agent when the
 /// list is empty; `None` when no session's set changes. A changed URL, header
 /// or timeout is not a change of set: the proxy reads them on every request.
-fn attachment_change(before: Option<&McpServer>, after: Option<&McpServer>) -> Option<Vec<String>> {
+pub(super) fn attachment_change(before: Option<&McpServer>, after: Option<&McpServer>) -> Option<Vec<String>> {
     let attached = |server: &&McpServer| super::attach::attached(server);
     match (before.filter(attached), after.filter(attached)) {
         (None, None) => None,
@@ -518,6 +521,52 @@ pub async fn last_mcp_server_check(
         .ok_or_else(|| ApiError::not_found("this MCP server has not been checked"))
 }
 
+/// Scan trusted Claude Code configuration files (`~/.claude.json` and this
+/// instance's managed `.claude.json`) for extra MCP servers that can be
+/// imported into Droppen. Returns metadata only (`headerNames`, `envNames`,
+/// query-masked URLs, and `argsCount`) — never credential values, raw stdio
+/// arguments, or local filesystem paths.
+#[api(
+    id = "mcp_import_candidates",
+    group = "mcp",
+    summary = "List MCP servers importable from Claude Code",
+    responses(200 = "Secret-free MCP server import candidates discovered from Claude Code"),
+    errors(403 = "Primary user credential required (session and agent tokens are refused)")
+)]
+pub async fn list_mcp_import_candidates(
+    State(state): State<McpState>,
+    #[api(skip)] caller: McpCaller,
+) -> Result<Json<McpImportCandidatesResponse>, ApiError> {
+    caller.require_primary(&state.drive.auth)?;
+    Ok(Json(discover_candidates(state.drive.paths.clone()).await))
+}
+
+/// Import selected extra MCP servers directly from trusted Claude Code
+/// configuration files on the server. Accepts only `(source, rawName)`
+/// selectors and optional overrides (never filesystem paths or credentials),
+/// persists each server under per-id serialization with secret-free audit
+/// logging, refreshes redaction secrets, and optionally runs connectivity
+/// checks on enabled servers without rolling back saved servers on check
+/// failure (disabled servers are never executed during import).
+#[api(
+    id = "import_mcp_servers",
+    group = "mcp",
+    summary = "Import extra MCP servers from Claude Code",
+    responses(200 = "Per-item import outcomes and optional redacted connectivity checks"),
+    errors(
+        400 = "Empty or oversized batch, invalid id/name/agents, duplicate target id, or reserved/loopback server",
+        403 = "Primary user credential required (session and agent tokens are refused)"
+    )
+)]
+pub async fn import_mcp_servers(
+    State(state): State<McpState>,
+    #[api(skip)] caller: McpCaller,
+    ApiJson(body): ApiJson<McpImportRequest>,
+) -> Result<Json<McpImportResponse>, ApiError> {
+    caller.require_primary(&state.drive.auth)?;
+    Ok(Json(McpImporter::new(&state, &caller).execute(body).await?))
+}
+
 impl McpState {
     /// Register `/api/mcp-servers*` management routes and the
     /// `/api/mcp-proxy/{id}` loopback proxy routes on `router`. The proxy's
@@ -530,6 +579,8 @@ impl McpState {
     {
         router
             .get("/api/mcp-servers", list_mcp_servers)
+            .get("/api/mcp-servers/import/candidates", list_mcp_import_candidates)
+            .post("/api/mcp-servers/import/run", import_mcp_servers)
             .put("/api/mcp-servers/{id}", put_mcp_server)
             .delete("/api/mcp-servers/{id}", delete_mcp_server)
             .post("/api/mcp-servers/{id}/check", check_mcp_server)

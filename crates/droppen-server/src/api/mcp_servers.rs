@@ -2,7 +2,7 @@
 //! bridge route classifications, `PluginCaller` refusal, and `RunHost::redact`
 //! exact-value scrubbing of configured MCP secrets.
 
-use droppen_agent::bridge::{refusal, Standing, View};
+use droppen_agent::bridge::{classify, refusal, RouteClass, Standing, View};
 use serde_json::json;
 use tower_service::Service;
 
@@ -63,11 +63,14 @@ async fn mcp_routes_enforce_bridge_posture_plugin_refusal_and_host_redaction() {
 
     assert_eq!(refusal("GET", "/api/mcp-servers", limited), None);
     for (method, path) in [
+        ("GET", "/api/mcp-servers/import/candidates"),
+        ("POST", "/api/mcp-servers/import/run"),
         ("PUT", "/api/mcp-servers/example-memory"),
         ("DELETE", "/api/mcp-servers/example-memory"),
         ("POST", "/api/mcp-servers/example-memory/check"),
         ("GET", "/api/mcp-servers/example-memory/check"),
     ] {
+        assert_eq!(classify(method, path), Some(RouteClass::Posture), "{method} {path}");
         assert_eq!(refusal(method, path, limited).map(|r| r.answer().0), Some(403), "{method} {path}");
         assert_eq!(refusal(method, path, stale_admin).map(|r| r.answer().0), Some(412), "{method} {path}");
         assert_eq!(refusal(method, path, admin), None, "{method} {path}");
@@ -90,6 +93,17 @@ async fn mcp_routes_enforce_bridge_posture_plugin_refusal_and_host_redaction() {
     )
     .await;
     assert!(matches!(status, 403 | 404), "plugin frame must be refused: {status}");
+    let (status, _) = send(&mut router, "GET", "/api/mcp-servers/import/candidates", &plugin_headers, None).await;
+    assert!(matches!(status, 403 | 404), "plugin frame must be refused on import/candidates: {status}");
+    let (status, _) = send(
+        &mut router,
+        "POST",
+        "/api/mcp-servers/import/run",
+        &plugin_headers,
+        Some(json!({ "items": [{ "source": "local", "rawName": "example" }] })),
+    )
+    .await;
+    assert!(matches!(status, 403 | 404), "plugin frame must be refused on import/run: {status}");
 
     // Saving HTTP and stdio MCP secrets wires them straight into `RunHost::redact`
     // (which backs ACP, Claude Code, and Codex stderr/error redaction).

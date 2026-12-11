@@ -43,6 +43,7 @@ pub mod attach;
 pub mod bridge;
 pub mod check;
 pub(crate) mod host;
+pub mod import;
 pub mod lease;
 pub mod proxy;
 pub(crate) mod redact;
@@ -62,6 +63,11 @@ use droppen_provider::ExtraSecrets;
 use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
+pub use import::{
+    McpImportCandidate, McpImportCandidatesResponse, McpImportItemRequest, McpImportItemResult,
+    McpImportItemStatus, McpImportRequest, McpImportResponse, McpImportSourceInfo, McpImportSourceStatus,
+    McpImportUnsupportedReason, McpImportWarning, MAX_IMPORT_FILE_BYTES, MAX_IMPORT_RAW_NAME,
+};
 pub use proxy::{
     MAX_PROXY_ERROR_BYTES, MAX_PROXY_REQUEST_BYTES, MAX_PROXY_RESPONSE_BYTES, PROXY_CONNECT_TIMEOUT,
     PROXY_DELETE_TIMEOUT_SECS, PROXY_SSE_MAX_DURATION, PROXY_SSE_MIN_IDLE_TIMEOUT,
