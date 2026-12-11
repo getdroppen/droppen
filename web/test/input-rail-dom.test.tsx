@@ -12,8 +12,9 @@
 // - a touch screen gets the header's button and a bottom sheet instead;
 // - a server without the route (404), an agent that does not offer it (403
 //   `not_offered`) or an offline copy (503): what the window holds, no error;
-//   the first two mark the server, so none of its sessions is asked again
-//   until a view's feed there comes back after it was away;
+//   the first two mark the server's run, so none of its sessions is asked
+//   again until the machine's feed names a new run (it restarted, an upgrade
+//   among the reasons, with or without a `closed` frame), and then once;
 // - a failure that may pass is asked again once, `REASK_MS` after the last
 //   request, deferred rather than dropped, never in a loop; the route's own
 //   404 for a transcript not there yet is not remembered;
@@ -38,7 +39,9 @@ const { container, createRoot, QueryClient, QueryClientProvider, MachineProvider
 
 const { answerInputs } = await import("../src/features/sessions/input-index.js");
 const { InputListButton, InputRail, useInputRail } = await import("../src/features/sessions/input-rail.js");
-const { FAILED_MS, forgetAbsentInputs, REASK_MS } = await import("../src/features/sessions/use-input-rail.js");
+const { FAILED_MS, REASK_MS } = await import("../src/features/sessions/use-input-rail.js");
+const { forgetAbsentInputs } = await import("../src/features/sessions/inputs-failure.js");
+const { machineFeedFor } = await import("../src/app/global-feed.js");
 type TranscriptItem = import("../src/api/schema.js").components["schemas"]["TranscriptItem"];
 type TranscriptWindow = import("../src/features/sessions/session-feed-state.js").TranscriptWindow;
 type JumpOutcome = import("../src/features/sessions/session-search-view.js").JumpOutcome;
@@ -179,22 +182,22 @@ function View({ id, initial, source }: { id: string; initial: HostState; source:
 }
 
 let mounted: { unmount: () => void } | null = null;
-/** The mounted view, now showing session `id`. */
-let rerender: (id: string) => Promise<void> = async () => undefined;
+/** The mounted view, now showing session `id` (of `source`, the mounted one's by default). */
+let rerender: (id: string, source?: string) => Promise<void> = async () => undefined;
 async function mount(id: string, initial: HostState, source = "claude") {
   const root = createRoot(container as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (of: string) => (
+  const tree = (of: string, from = source) => (
     <QueryClientProvider client={client}>
       <MachineProvider machine={LOCAL}>
-        <View id={of} initial={initial} source={source} />
+        <View id={of} initial={initial} source={from} />
       </MachineProvider>
     </QueryClientProvider>
   );
   await React.act(async () => root.render(tree(id)));
   mounted = root;
-  rerender = async (of) => {
-    await React.act(async () => root.render(tree(of)));
+  rerender = async (of, from) => {
+    await React.act(async () => root.render(tree(of, from)));
     await settle();
   };
   await settle();
@@ -221,6 +224,11 @@ function heldAnswer() {
 }
 const offline = () => Response.json({ error: "machine_offline", message: "offline", hint: "offline" }, { status: 503 });
 const failing = () => Response.json({ error: "listing inputs failed" }, { status: 500 });
+/** The machine's feed names the run of the server it reached, as its `settings` frame does on every connect. */
+async function runIs(serverStartedAt: string, fromCopy = false) {
+  await React.act(async () => machineFeedFor(LOCAL).store.publish({ settings: { serverStartedAt, ...(fromCopy ? { fromCopy } : {}) } as never }));
+  await settle();
+}
 
 afterEach(async () => {
   // Whatever happened, nothing was ever reported seen, and nothing but read.
@@ -240,6 +248,7 @@ afterEach(async () => {
   window.matchMedia = realMatchMedia;
   Date.now = realNow;
   forgetAbsentInputs();
+  machineFeedFor(LOCAL).store.publish({ settings: null });
   document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
 });
 
@@ -600,45 +609,106 @@ test("a view of something that is no agent session asks nothing, and marks nothi
   assert.equal(inputRequests().length, 1, "a session on the same server is asked");
 });
 
-test("a server without the list is asked again once a view's feed comes back after it was away: it may have been upgraded", async () => {
+test("a view that moves on from something that is no agent session to one asks once, and calls nothing off", async () => {
+  serve(turns(5));
+  await mount("not-a-session-first", { ready: true, window: windowOf(turns(5)) }, "plugin");
+  assert.equal(inputRequests().length, 0);
+  await rerender("a-session-next", "claude");
+  assert.equal(inputRequests().length, 1, "one request");
+  assert.ok(!inputRequests()[0]!.signal.aborted, "and not one made and dropped");
+});
+
+test("a server restarted under a view that stayed live, its socket gone without a `closed` frame: asked again once the feed names a new run", async () => {
   holdClock();
   const all = turns(300);
+  await runIs("2026-03-01T09:00:00Z");
   answer = () => Response.json({ error: "not found" }, { status: 404 });
   railHeight = 10_000;
-  await mount("upgraded", { ready: true, window: windowOf(all, 40) });
+  await mount("restarted", { ready: true, window: windowOf(all, 40) });
   assert.equal(inputRequests().length, 1);
   assert.equal(dots().length, 20);
+  // Upgraded in place: the socket closed without a word, the view never left
+  // live, and the feed's reconnect says the server started again.
   serve(all);
   clock = REASK_MS + 1;
-  await update({ ready: false });
-  assert.equal(inputRequests().length, 1, "nothing asked while away");
-  await update({ ready: true });
-  assert.equal(inputRequests().length, 2, "asked once the feed is back");
-  assert.equal(dots().length, 300);
+  await runIs("2026-03-01T09:05:00Z");
+  assert.equal(inputRequests().length, 2, "asked once the feed names a new run");
+  assert.equal(dots().length, 300, "the whole list");
+  await click(document.querySelector("[data-input-rail-list]")!);
+  await settle();
+  assert.ok(!document.querySelector("[data-input-window-only]"), "no longer the loaded part only");
   await React.act(async () => mounted?.unmount());
   mounted = null;
-  await mount("upgraded-other", { ready: true, window: windowOf(turns(6)) });
+  await mount("restarted-other", { ready: true, window: windowOf(turns(6)) });
   assert.equal(inputRequests().length, 3, "and the server's other sessions with it");
 });
 
-test("still without the list after the feed came back: marked again, and asked no more", async () => {
+test("a restart soon after the last request: asked when REASK_MS is up, once", async () => {
   holdClock();
+  const all = turns(300);
+  await runIs("run-1");
+  answer = () => Response.json({ error: "not found" }, { status: 404 });
+  railHeight = 10_000;
+  await mount("restarted-soon", { ready: true, window: windowOf(all, 40) });
+  serve(all);
+  clock = REASK_MS - 500;
+  await runIs("run-2");
+  assert.equal(inputRequests().length, 1, "not yet");
+  await settle(700);
+  assert.equal(inputRequests().length, 2, "asked once REASK_MS was up");
+  assert.equal(dots().length, 300);
+  clock = 5 * REASK_MS;
+  await settle(150);
+  assert.equal(inputRequests().length, 2, "and only once");
+});
+
+test("a reconnect to the same run asks nothing; a new run still without the list is asked once, then none of its sessions", async () => {
+  holdClock();
+  await runIs("run-1");
   answer = () => Response.json({ error: "not_offered", message: "the device you reach does not offer that to other devices" }, { status: 403 });
   railHeight = 10_000;
   await mount("still-old", { ready: true, window: windowOf(turns(300), 40) });
+  assert.equal(inputRequests().length, 1);
   clock = REASK_MS + 1;
+  // A blip: the view away and back, the feed again on the run it was on.
   await update({ ready: false });
+  await runIs("run-1");
   await update({ ready: true });
-  assert.equal(inputRequests().length, 2, "asked once when back");
+  assert.equal(inputRequests().length, 1, "the same run: nothing asked");
+  // Restarted, still without the route; this time a `closed` frame came first.
+  await update({ ready: false });
+  await runIs("run-2");
+  assert.equal(inputRequests().length, 1, "nothing asked while away");
+  await update({ ready: true });
+  assert.equal(inputRequests().length, 2, "asked once for the new run");
   clock = 10 * REASK_MS;
   await settle(200);
   await click(document.querySelector("[data-input-rail-list]")!);
   await settle();
+  assert.ok(document.querySelector("[data-input-window-only]"), "still the loaded part only");
   assert.equal(inputRequests().length, 2, "no more");
   await React.act(async () => mounted?.unmount());
   mounted = null;
   await mount("still-old-other", { ready: true, window: windowOf(turns(6)) });
   assert.equal(inputRequests().length, 2, "nor another session there");
+});
+
+test("the feed's first word after the mark is no restart, nor is the device's copy speaking; the next run is", async () => {
+  holdClock();
+  answer = () => Response.json({ error: "not found" }, { status: 404 });
+  await mount("first-word", { ready: true, window: windowOf(turns(30), 10) });
+  assert.equal(inputRequests().length, 1, "asked before the feed said which run it reached");
+  clock = REASK_MS + 1;
+  await runIs("run-1");
+  assert.equal(inputRequests().length, 1, "the run that answered");
+  await runIs("run-0", true);
+  assert.equal(inputRequests().length, 1, "the copy's word is about no run");
+  await runIs("run-1");
+  assert.equal(inputRequests().length, 1);
+  serve(turns(30));
+  await runIs("run-2");
+  assert.equal(inputRequests().length, 2, "a new run is asked");
+  assert.equal(dots().length, 30);
 });
 
 test("opening the list after a failure, REASK_MS on, asks again, and the later try it stands for does not fire", async () => {

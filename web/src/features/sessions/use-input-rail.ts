@@ -20,9 +20,10 @@
  *   does not offer it (403 `not_offered`), an offline copy that cannot answer
  *   (503) or any other failure, the route's own 404 for a transcript not
  *   there yet included, leaves the list to what the window holds: no error
- *   shown. The first two mark the server: no session there is asked while
- *   the page is open, until a view's feed comes back after it was away (the
- *   server may have been upgraded meanwhile).
+ *   shown. The first two mark the server's run (`inputs-failure.ts`): none of
+ *   its sessions is asked again until the machine's feed names another run,
+ *   which every reconnect to a restarted server does — an upgrade, a crash,
+ *   with or without a `closed` frame — and then once.
  *
  * The current input — the one the reader is in — is worked out from the row
  * at the top of the view (`captureViewportAnchor`), at most once a frame and
@@ -30,8 +31,9 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useMediaQuery } from "usehooks-ts";
+import { useMachineFeedSelector } from "@/app/global-feed";
 import { useApi, useMachine } from "@/lib/machines/context";
-import { sessionKey, type MachineKey } from "@/lib/machines/key";
+import { sessionKey } from "@/lib/machines/key";
 import { usePaneVisible } from "@/lib/pane-visibility";
 import {
   autoOrigin,
@@ -51,6 +53,7 @@ import {
   type SessionInput,
   type SessionInputs,
 } from "./input-index";
+import { hasNoList, inputsFailureOf, markNoList, selectServerRun, type InputsFailure } from "./inputs-failure";
 import { isSessionSource } from "./new-session-flow";
 import { windowHasMoreAfter, type TranscriptWindow } from "./session-feed-state";
 import type { JumpOutcome } from "./session-search-view";
@@ -62,32 +65,6 @@ export const RAIL_MIN_WIDTH = 480;
 export const REASK_MS = 10_000;
 /** How long a jump that could not get there says so. */
 export const FAILED_MS = 3000;
-
-/**
- * Why the server's list is not to be had: it does not exist there (`absent`,
- * remembered for the server), the device is offline (`offline`), or anything
- * else (`error`). Both of the last two are asked again later.
- */
-export type InputsFailure = "absent" | "offline" | "error";
-
-/** What a failed `GET …/inputs` means for the list, from its status and body. */
-export function inputsFailureOf(status: number | null, body: unknown): InputsFailure {
-  const error = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
-  // The route's own 404: the session's transcript is not there (yet), which
-  // says nothing of the server. An older server's is `not found`.
-  if (status === 404 && error === "session not found") return "error";
-  if (status === 404 || status === 400 || (status === 403 && error === "not_offered")) return "absent";
-  if (status === 503) return "offline";
-  return "error";
-}
-
-/** Servers with no list to give, for as long as the page is open or until a feed there comes back. */
-const absent = new Set<MachineKey>();
-
-/** Forget which servers had no list: for tests. */
-export function forgetAbsentInputs(): void {
-  absent.clear();
-}
 
 /** What a view hands the rail. */
 export interface InputRailHost {
@@ -180,6 +157,9 @@ export function useInputRail(host: InputRailHost): InputRailView {
   readyRef.current = ready;
   const chosenRef = useRef(chosen);
   chosenRef.current = chosen;
+  const run = useMachineFeedSelector(machine, selectServerRun);
+  const runRef = useRef(run);
+  runRef.current = run;
   const asking = useRef<AbortController | null>(null);
   const askedAt = useRef(0);
   const verified = useRef(false);
@@ -203,6 +183,8 @@ export function useInputRail(host: InputRailHost): InputRailView {
     verified.current = false;
     cancelLater();
     retried.current = false;
+    // Now, not at the next render: this commit's effects must not read the last session's.
+    knownRef.current = NOTHING;
     setKnown(NOTHING);
     setChosen(null);
     setLoadingEarlier(false);
@@ -238,7 +220,7 @@ export function useInputRail(host: InputRailHost): InputRailView {
   const fetchIndex = useCallback(
     (origin: InputOrigin | null) => {
       if (!readyRef.current) return;
-      if (absent.has(machine) || !isSessionSource(source)) {
+      if (hasNoList(machine, runRef.current) || !isSessionSource(source)) {
         setKnown((prev) => (prev.failure === "absent" ? prev : { ...prev, failure: "absent" }));
         return;
       }
@@ -251,7 +233,7 @@ export function useInputRail(host: InputRailHost): InputRailView {
         if (answer === null || controller.signal.aborted) return;
         asking.current = null;
         if (typeof answer === "string") {
-          if (answer === "absent") absent.add(machine);
+          if (answer === "absent") markNoList(machine, runRef.current);
           setKnown((prev) => ({ ...prev, failure: answer }));
           return;
         }
@@ -285,7 +267,8 @@ export function useInputRail(host: InputRailHost): InputRailView {
     if (ready && !hasAnswer && known.failure === null) fetchIndex(null);
   }, [ready, hasAnswer, known.failure, fetchIndex]);
 
-  // The feed back after it was away: ask again, unless the server has no list at all.
+  // The feed back after it was away: ask again. A server without the list is
+  // the next effect's, whose run alone says whether it may have it now.
   const wasReady = useRef(ready);
   useEffect(() => {
     const back = ready && !wasReady.current;
@@ -296,11 +279,15 @@ export function useInputRail(host: InputRailHost): InputRailView {
       return;
     }
     const at = knownRef.current;
-    if (!back || (at.counts === null && at.failure === null)) return;
-    // The feed back after it was away: a server without the list may have been upgraded meanwhile.
-    if (at.failure === "absent") absent.delete(machine);
+    if (!back || at.failure === "absent" || (at.counts === null && at.failure === null)) return;
     reask();
-  }, [ready, reask, cancelLater, machine]);
+  }, [ready, reask, cancelLater]);
+
+  // The server started again, whether the view left live or not: one that had
+  // no list may have been upgraded.
+  useEffect(() => {
+    if (ready && knownRef.current.failure === "absent" && !hasNoList(machine, run)) reask();
+  }, [ready, run, machine, reask]);
 
   // A failure that may pass (an offline copy, a refused or lost request) while
   // the view stays live: asked again once, never in a loop. An answer, or the
@@ -468,7 +455,7 @@ export function useInputRail(host: InputRailHost): InputRailView {
     measure();
     const at = knownRef.current;
     const win = heldRef.current;
-    if (!readyRef.current || at.failure === "absent" || Date.now() - askedAt.current < REASK_MS) return;
+    if (!readyRef.current || Date.now() - askedAt.current < REASK_MS) return;
     // Items the window does not hold arrived since the answer: their inputs are not known.
     const stale = at.counts !== null && win !== null && win.totalItems > at.upTo && (win.startIndex > at.upTo || windowHasMoreAfter(win));
     if (stale || at.failure !== null) fetchIndex(chosenRef.current);

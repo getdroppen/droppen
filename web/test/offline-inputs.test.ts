@@ -7,13 +7,13 @@
 // paged with `before`, refused where the machine refuses, nothing for a
 // session with no copy, and never a write. The second half is how a failed
 // request is read (`inputsFailureOf`): the rail falls back to the window for
-// all of them, and never asks again for the first two; the route's own 404
-// for a session not there (yet) is not one of them.
+// all of them, and asks the first two again only of the server's next run;
+// the route's own 404 for a session not there (yet) is not one of them.
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { components } from "../src/api/schema.js";
 import { answerInputs } from "../src/features/sessions/input-index.js";
-import { inputsFailureOf } from "../src/features/sessions/use-input-rail.js";
+import { inputsFailureOf } from "../src/features/sessions/inputs-failure.js";
 import type { MirrorChange, SessionCopy } from "../src/lib/hub/mirror.js";
 import type { FeedCopy } from "../src/lib/hub/streams.js";
 import { inputsQueryOf } from "../src/lib/transport/offline-inputs.js";
