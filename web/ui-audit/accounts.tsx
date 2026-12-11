@@ -407,6 +407,66 @@ export async function mountAccounts(query: URLSearchParams): Promise<void> {
         ["local-repo-tools", authErrorCheck],
       ]);
     }
+    state.mcpImportCandidates = {
+      sources: [
+        { source: "local", status: "ok", serverCount: 3 },
+        { source: "managed", status: "ok", serverCount: 1 },
+      ],
+      candidates: [
+        {
+          source: "local",
+          rawName: "acme-knowledge",
+          suggestedId: "acme-knowledge",
+          suggestedEnabled: true,
+          transport: "http",
+          url: "https://mcp.acme.example/v1/mcp?workspace=[redacted]",
+          headerNames: ["Authorization", "X-Org-Id"],
+          envNames: [],
+          alreadyExists: false,
+          duplicateInOtherSource: false,
+          warnings: [],
+        },
+        {
+          source: "local",
+          rawName: "synthetic-sqlite",
+          suggestedId: "synthetic-sqlite",
+          suggestedEnabled: true,
+          transport: "stdio",
+          command: "npx",
+          argsCount: 2,
+          headerNames: [],
+          envNames: ["SQLITE_MODE"],
+          alreadyExists: false,
+          duplicateInOtherSource: false,
+          warnings: ["stdio_exec"],
+        },
+        {
+          source: "local",
+          rawName: "example-docs",
+          suggestedId: "example-docs",
+          suggestedEnabled: true,
+          transport: "http",
+          url: "https://mcp.example.com/v1/mcp?tenant=[redacted]",
+          headerNames: ["Authorization"],
+          envNames: [],
+          alreadyExists: mcpMode !== "empty",
+          duplicateInOtherSource: false,
+          warnings: [],
+        },
+        {
+          source: "managed",
+          rawName: "legacy-sse-bridge",
+          suggestedId: "legacy-sse-bridge",
+          suggestedEnabled: true,
+          headerNames: [],
+          envNames: [],
+          alreadyExists: false,
+          duplicateInOtherSource: false,
+          warnings: [],
+          unsupportedReason: "unsupported_transport",
+        },
+      ],
+    };
     state.chatProvider = { baseUrl: "https://openrouter.ai/api/v1", hasKey: true, model: "openai/gpt-5.4" };
     state.settings = {
       ...state.settings,

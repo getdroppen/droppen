@@ -10,11 +10,22 @@ import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
 import type { McpServerCheck, McpServerInfo, McpServerUpdate } from "./mcp-model";
+import type {
+  McpImportCandidatesResponse,
+  McpImportRequest,
+  McpImportResponse,
+} from "./mcp-import-model";
 
 export const mcpServersKey = (machine: MachineKey) => mq(machine, "mcp-servers");
+export const mcpImportCandidatesKey = (machine: MachineKey) => mq(machine, "mcp-import-candidates");
 
 export type McpServersQueryResult =
   | { status: "ok"; servers: McpServerInfo[] }
+  | { status: "unsupported" }
+  | { status: "forbidden"; message: string };
+
+export type McpImportCandidatesQueryResult =
+  | { status: "ok"; data: McpImportCandidatesResponse }
   | { status: "unsupported" }
   | { status: "forbidden"; message: string };
 
@@ -133,6 +144,61 @@ export function useCheckMcpServer() {
           servers: prev.servers.map((item) => (item.id === id ? { ...item, lastCheck: check } : item)),
         };
       });
+      void queryClient.invalidateQueries({ queryKey: mcpServersKey(machine) });
+    },
+  });
+}
+
+/**
+ * Discover secret-free MCP server import candidates from trusted Claude Code
+ * configuration files (`GET /api/mcp-servers/import/candidates`).
+ */
+export function useMcpImportCandidates(enabled: boolean) {
+  const api = useApi();
+  const machine = useMachine();
+  return useQuery<McpImportCandidatesQueryResult>({
+    queryKey: mcpImportCandidatesKey(machine),
+    queryFn: async () => {
+      const res = await api.GET("/api/mcp-servers/import/candidates");
+      if (res.response.status === 404) {
+        return { status: "unsupported" };
+      }
+      if (res.response.status === 403) {
+        return { status: "forbidden", message: errorText(new ApiError(res.error)) };
+      }
+      if (!res.data) {
+        throw new ApiError(res.error);
+      }
+      return { status: "ok", data: res.data };
+    },
+    staleTime: 0,
+    enabled,
+  });
+}
+
+/**
+ * Import selected MCP servers directly on the device from trusted Claude Code
+ * configuration files (`POST /api/mcp-servers/import/run`).
+ */
+export function useImportMcpServers() {
+  const api = useApi();
+  const machine = useMachine();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: McpImportRequest): Promise<McpImportResponse> => {
+      const res = await api.POST("/api/mcp-servers/import/run", { body });
+      if (!res.data) throw new ApiError(res.error);
+      return res.data;
+    },
+    onSuccess: (response) => {
+      const imported = response.results
+        .filter((item) => item.status === "imported" && item.server != null)
+        .map((item) => item.server!);
+      if (imported.length > 0) {
+        queryClient.setQueryData<McpServersQueryResult>(mcpServersKey(machine), (prev) =>
+          imported.reduce((acc, server) => upsertInList(acc, server), prev),
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: mcpServersKey(machine) });
     },
   });
