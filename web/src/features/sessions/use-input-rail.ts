@@ -20,8 +20,9 @@
  *   does not offer it (403 `not_offered`), an offline copy that cannot answer
  *   (503) or any other failure, the route's own 404 for a transcript not
  *   there yet included, leaves the list to what the window holds: no error
- *   shown, and the first two are never asked again for that session while
- *   the page is open.
+ *   shown. The first two mark the server: no session there is asked while
+ *   the page is open, until a view's feed comes back after it was away (the
+ *   server may have been upgraded meanwhile).
  *
  * The current input — the one the reader is in — is worked out from the row
  * at the top of the view (`captureViewportAnchor`), at most once a frame and
@@ -30,7 +31,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { useApi, useMachine } from "@/lib/machines/context";
-import { sessionKey } from "@/lib/machines/key";
+import { sessionKey, type MachineKey } from "@/lib/machines/key";
 import { usePaneVisible } from "@/lib/pane-visibility";
 import {
   autoOrigin,
@@ -64,8 +65,8 @@ export const FAILED_MS = 3000;
 
 /**
  * Why the server's list is not to be had: it does not exist there (`absent`,
- * never asked again for the session), the device is offline (`offline`), or
- * anything else (`error`). Both of the last two are asked again later.
+ * remembered for the server), the device is offline (`offline`), or anything
+ * else (`error`). Both of the last two are asked again later.
  */
 export type InputsFailure = "absent" | "offline" | "error";
 
@@ -80,10 +81,10 @@ export function inputsFailureOf(status: number | null, body: unknown): InputsFai
   return "error";
 }
 
-/** Sessions whose server has no list to give, for as long as the page is open. */
-const absent = new Set<string>();
+/** Servers with no list to give, for as long as the page is open or until a feed there comes back. */
+const absent = new Set<MachineKey>();
 
-/** Forget which sessions had no list: for tests. */
+/** Forget which servers had no list: for tests. */
 export function forgetAbsentInputs(): void {
   absent.clear();
 }
@@ -237,7 +238,7 @@ export function useInputRail(host: InputRailHost): InputRailView {
   const fetchIndex = useCallback(
     (origin: InputOrigin | null) => {
       if (!readyRef.current) return;
-      if (absent.has(key)) {
+      if (absent.has(machine) || !isSessionSource(source)) {
         setKnown((prev) => (prev.failure === "absent" ? prev : { ...prev, failure: "absent" }));
         return;
       }
@@ -250,7 +251,7 @@ export function useInputRail(host: InputRailHost): InputRailView {
         if (answer === null || controller.signal.aborted) return;
         asking.current = null;
         if (typeof answer === "string") {
-          if (answer === "absent") absent.add(key);
+          if (answer === "absent") absent.add(machine);
           setKnown((prev) => ({ ...prev, failure: answer }));
           return;
         }
@@ -263,7 +264,7 @@ export function useInputRail(host: InputRailHost): InputRailView {
         });
       });
     },
-    [ask, key, cancelLater],
+    [ask, machine, source, cancelLater],
   );
 
   /** Ask again once `REASK_MS` has passed since the last request: now, or with one timer. */
@@ -295,9 +296,11 @@ export function useInputRail(host: InputRailHost): InputRailView {
       return;
     }
     const at = knownRef.current;
-    if (!back || at.failure === "absent" || (at.counts === null && at.failure === null)) return;
+    if (!back || (at.counts === null && at.failure === null)) return;
+    // The feed back after it was away: a server without the list may have been upgraded meanwhile.
+    if (at.failure === "absent") absent.delete(machine);
     reask();
-  }, [ready, reask, cancelLater]);
+  }, [ready, reask, cancelLater, machine]);
 
   // A failure that may pass (an offline copy, a refused or lost request) while
   // the view stays live: asked again once, never in a loop. An answer, or the

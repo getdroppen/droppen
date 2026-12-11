@@ -11,8 +11,9 @@
 // - too many for the rail's height: a window of them with ▲/▼ to page it;
 // - a touch screen gets the header's button and a bottom sheet instead;
 // - a server without the route (404), an agent that does not offer it (403
-//   `not_offered`) or an offline copy (503): what the window holds, no error,
-//   and no request again for the first two;
+//   `not_offered`) or an offline copy (503): what the window holds, no error;
+//   the first two mark the server, so none of its sessions is asked again
+//   until a view's feed there comes back after it was away;
 // - a failure that may pass is asked again once, `REASK_MS` after the last
 //   request, deferred rather than dropped, never in a loop; the route's own
 //   404 for a transcript not there yet is not remembered;
@@ -145,7 +146,7 @@ const jumps: number[] = [];
 let settleJump: ((outcome: JumpOutcome) => void) | undefined;
 let cancels = 0;
 
-function View({ id, initial }: { id: string; initial: HostState }) {
+function View({ id, initial, source }: { id: string; initial: HostState; source: string }) {
   const [state, setState] = React.useState(initial);
   setHost = (next) => setState((prev) => ({ ...prev, ...next }));
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -161,7 +162,7 @@ function View({ id, initial }: { id: string; initial: HostState }) {
     }),
     [],
   );
-  const rail = useInputRail({ source: "claude", id, window: state.window, ready: state.ready, scrollRef, rowsRef, search });
+  const rail = useInputRail({ source, id, window: state.window, ready: state.ready, scrollRef, rowsRef, search });
   return (
     <div>
       <header data-header="">
@@ -180,13 +181,13 @@ function View({ id, initial }: { id: string; initial: HostState }) {
 let mounted: { unmount: () => void } | null = null;
 /** The mounted view, now showing session `id`. */
 let rerender: (id: string) => Promise<void> = async () => undefined;
-async function mount(id: string, initial: HostState) {
+async function mount(id: string, initial: HostState, source = "claude") {
   const root = createRoot(container as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (of: string) => (
     <QueryClientProvider client={client}>
       <MachineProvider machine={LOCAL}>
-        <View id={of} initial={initial} />
+        <View id={of} initial={initial} source={source} />
       </MachineProvider>
     </QueryClientProvider>
   );
@@ -438,7 +439,8 @@ for (const [name, status, body] of [
   ["an older server (404)", 404, { error: "not found" }],
   ["an agent that does not offer the route (403 not_offered)", 403, { error: "not_offered", message: "the device you reach does not offer that to other devices" }],
 ] as const) {
-  test(`${name}: the window's inputs, no error, and never asked again`, async () => {
+  test(`${name}: the window's inputs, no error, and no session on that server asked again`, async () => {
+    holdClock();
     const all = turns(500);
     answer = () => Response.json(body, { status });
     railHeight = 10_000;
@@ -453,21 +455,21 @@ for (const [name, status, body] of [
     await settle();
     await click(dots()[0]!);
     assert.deepEqual(jumps, [900], "still a way to the window's inputs");
-    // Back from away, and opened again past the wait: still not asked.
-    const now = Date.now;
-    Date.now = () => now() + REASK_MS + 1;
-    try {
-      await update({ ready: false });
-      await update({ ready: true });
-      await click(document.querySelector("[data-input-rail-list]")!);
-      await settle();
-    } finally {
-      Date.now = now;
-    }
+    // Opened again past the wait: still not asked.
+    clock = REASK_MS + 1;
+    await click(document.querySelector("[data-input-rail-list]")!);
+    await settle();
+    assert.equal(inputRequests().length, 1);
     await React.act(async () => mounted?.unmount());
     mounted = null;
     await mount(`absent-${status}`, { ready: true, window: windowOf(all, 100) });
     assert.equal(inputRequests().length, 1, "the session is not asked again while the page is open");
+    await React.act(async () => mounted?.unmount());
+    mounted = null;
+    const other = turns(8);
+    await mount(`absent-${status}-other`, { ready: true, window: windowOf(other) });
+    assert.equal(inputRequests().length, 1, "nor another session on the same server");
+    assert.equal(dots().length, 8, "which shows what its window holds");
   });
 }
 
@@ -573,6 +575,70 @@ test("the route's own 404, no transcript there yet, is not the server's: asked a
   await mount("not-yet", { ready: true, window: windowOf(all, 10) });
   assert.equal(inputRequests().length, 3, "not remembered as a server without the route");
   assert.equal(dots().length, 30);
+});
+
+test("the route's own 404 marks nothing for the server: another session there is still asked", async () => {
+  answer = () => Response.json({ error: "session not found" }, { status: 404 });
+  await mount("gone-session", { ready: true, window: windowOf(turns(5)) });
+  assert.equal(inputRequests().length, 1);
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  const other = turns(30);
+  serve(other);
+  await mount("other-session", { ready: true, window: windowOf(other, 10) });
+  assert.equal(inputRequests().length, 2, "asked");
+  assert.equal(dots().length, 30);
+});
+
+test("a view of something that is no agent session asks nothing, and marks nothing for the server", async () => {
+  serve(turns(5));
+  await mount("not-a-session", { ready: true, window: windowOf(turns(5)) }, "plugin");
+  assert.equal(inputRequests().length, 0, "nothing to ask");
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  await mount("a-session", { ready: true, window: windowOf(turns(5)) });
+  assert.equal(inputRequests().length, 1, "a session on the same server is asked");
+});
+
+test("a server without the list is asked again once a view's feed comes back after it was away: it may have been upgraded", async () => {
+  holdClock();
+  const all = turns(300);
+  answer = () => Response.json({ error: "not found" }, { status: 404 });
+  railHeight = 10_000;
+  await mount("upgraded", { ready: true, window: windowOf(all, 40) });
+  assert.equal(inputRequests().length, 1);
+  assert.equal(dots().length, 20);
+  serve(all);
+  clock = REASK_MS + 1;
+  await update({ ready: false });
+  assert.equal(inputRequests().length, 1, "nothing asked while away");
+  await update({ ready: true });
+  assert.equal(inputRequests().length, 2, "asked once the feed is back");
+  assert.equal(dots().length, 300);
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  await mount("upgraded-other", { ready: true, window: windowOf(turns(6)) });
+  assert.equal(inputRequests().length, 3, "and the server's other sessions with it");
+});
+
+test("still without the list after the feed came back: marked again, and asked no more", async () => {
+  holdClock();
+  answer = () => Response.json({ error: "not_offered", message: "the device you reach does not offer that to other devices" }, { status: 403 });
+  railHeight = 10_000;
+  await mount("still-old", { ready: true, window: windowOf(turns(300), 40) });
+  clock = REASK_MS + 1;
+  await update({ ready: false });
+  await update({ ready: true });
+  assert.equal(inputRequests().length, 2, "asked once when back");
+  clock = 10 * REASK_MS;
+  await settle(200);
+  await click(document.querySelector("[data-input-rail-list]")!);
+  await settle();
+  assert.equal(inputRequests().length, 2, "no more");
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  await mount("still-old-other", { ready: true, window: windowOf(turns(6)) });
+  assert.equal(inputRequests().length, 2, "nor another session there");
 });
 
 test("opening the list after a failure, REASK_MS on, asks again, and the later try it stands for does not fire", async () => {
