@@ -135,6 +135,19 @@ test("validateImportRows blocks conflicting existing entries until overwrite is 
   const v3 = validateImportRows(renamed, taken);
   assert.equal(v3.canSubmit, true);
   assert.equal(v3.rowErrors[rows[0]!.key]?.conflictsExisting, false);
+
+  // Renaming a non-conflicting candidate onto an existing server id in takenIds triggers overwrite gating
+  const fresh = makeCandidate({ rawName: "fresh-tool", suggestedId: "fresh-tool", alreadyExists: false });
+  const freshRows = buildInitialImportRows([fresh], taken);
+  assert.equal(freshRows[0]!.selected, true);
+  const renamedIntoTaken = [{ ...freshRows[0]!, targetId: "docs", overwrite: false }];
+  assert.equal(targetConflictsExisting(renamedIntoTaken[0]!, taken), true);
+  const v4 = validateImportRows(renamedIntoTaken, taken);
+  assert.equal(v4.canSubmit, false);
+  assert.equal(v4.rowErrors[freshRows[0]!.key]?.conflictsExisting, true);
+  assert.equal(v4.rowErrors[freshRows[0]!.key]?.needsOverwriteConfirm, true);
+  const v5 = validateImportRows([{ ...renamedIntoTaken[0]!, overwrite: true }], taken);
+  assert.equal(v5.canSubmit, true);
 });
 
 test("validateImportRows enforces slug rules, reserved id, batch duplicate ids, and 32-server cap", () => {

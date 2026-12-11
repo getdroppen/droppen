@@ -172,6 +172,9 @@ export function useMcpImportCandidates(enabled: boolean) {
       return { status: "ok", data: res.data };
     },
     staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     enabled,
   });
 }

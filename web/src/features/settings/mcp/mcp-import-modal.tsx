@@ -26,6 +26,7 @@ import {
   sourceLabelKey,
   sourceStatusMessageKey,
   validateImportRows,
+  type McpImportCandidatesResponse,
   type McpImportDraftRow,
   type McpImportResponse,
 } from "./mcp-import-model";
@@ -77,13 +78,12 @@ function McpImportModalBody({
   const importMutation = useImportMcpServers();
 
   const [rows, setRows] = useState<McpImportDraftRow[]>([]);
-  const [syncVersion, setSyncVersion] = useState(0);
   const [runCheck, setRunCheck] = useState(true);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<McpImportResponse | null>(null);
   const takenIdsRef = useRef(takenIds);
   takenIdsRef.current = takenIds;
-  const lastAppliedKey = useRef("");
+  const initializedRef = useRef(false);
 
   useEffect(() => {
     onBusyChange(importMutation.isPending);
@@ -92,14 +92,19 @@ function McpImportModalBody({
 
   const candidatesData =
     candidatesQuery.data?.status === "ok" ? candidatesQuery.data.data : null;
-  const currentKey = candidatesData ? `${candidatesQuery.dataUpdatedAt}:${syncVersion}` : "";
 
   useEffect(() => {
-    if (!candidatesData || !currentKey || lastAppliedKey.current === currentKey) return;
-    lastAppliedKey.current = currentKey;
+    if (!candidatesData || initializedRef.current) return;
+    initializedRef.current = true;
     setRows(buildInitialImportRows(candidatesData.candidates, takenIdsRef.current));
     setSubmitError(null);
-  }, [candidatesData, currentKey]);
+  }, [candidatesData]);
+
+  const applyFreshCandidates = (data: McpImportCandidatesResponse) => {
+    initializedRef.current = true;
+    setRows(buildInitialImportRows(data.candidates, takenIdsRef.current));
+    setSubmitError(null);
+  };
 
   const validation = useMemo(
     () => validateImportRows(rows, takenIds),
@@ -114,13 +119,21 @@ function McpImportModalBody({
   const handleRefresh = () => {
     if (importMutation.isPending) return;
     setSubmitError(null);
-    void candidatesQuery.refetch().finally(() => setSyncVersion((v) => v + 1));
+    void candidatesQuery.refetch().then((res) => {
+      if (res.data?.status === "ok") {
+        applyFreshCandidates(res.data.data);
+      }
+    });
   };
 
   const handleImportMore = () => {
     setResult(null);
     setSubmitError(null);
-    void candidatesQuery.refetch().finally(() => setSyncVersion((v) => v + 1));
+    void candidatesQuery.refetch().then((res) => {
+      if (res.data?.status === "ok") {
+        applyFreshCandidates(res.data.data);
+      }
+    });
   };
 
   const handleSubmit = (event: React.FormEvent) => {

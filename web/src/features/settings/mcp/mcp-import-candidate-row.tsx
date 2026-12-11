@@ -104,8 +104,8 @@ export function McpImportCandidateRow({
                 {!candidate.suggestedEnabled && (
                   <Badge>{t("disabled in Claude Code")}</Badge>
                 )}
-                {importable && candidate.alreadyExists && (
-                  <Badge>{t("already exists")}</Badge>
+                {importable && conflictsExisting && (
+                  <Badge data-mcp-import-conflict-badge="">{t("already exists")}</Badge>
                 )}
                 {!importable && <Badge>{t("cannot import")}</Badge>}
               </span>

@@ -47,13 +47,14 @@ await i18next.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 const { createRoot } = await import("react-dom/client");
-const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { focusManager, onlineManager, QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const router = await import("@tanstack/react-router");
 const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
+const { mcpImportCandidatesKey } = await import("../src/features/settings/mcp/use-mcp-servers.js");
 
 interface Sent {
   method: string;
@@ -699,4 +700,150 @@ test("explicit overwrite toggle, runCheck=false toggle, and failed check error d
   assert.match(resultsEl.textContent ?? "", /authentication error/i);
   assert.match(resultsEl.textContent ?? "", /HTTP 401 Unauthorized: token redacted/);
 });
+
+test("window refocus, reconnect, and background refetch never reset user selections, custom ids, or submit errors", async () => {
+  const { sent, queryClient } = await mountMcp({
+    servers: [EXISTING_SERVER],
+    onImportRun: () => ({ status: 500, body: { error: "disk_full", hint: "temporary write failure" } }),
+  });
+
+  await click(document.querySelector("[data-mcp-import]"));
+  const initialCandidateGets = sent.filter((r) => r.path === "/api/mcp-servers/import/candidates").length;
+  assert.equal(initialCandidateGets, 1);
+
+  // User unticks synthetic-tools, customizes acme-knowledge id, and triggers a submit error
+  await click(document.querySelector('[data-mcp-import-check="synthetic-tools"]'));
+  assert.equal(
+    document.querySelector('[data-mcp-import-check="synthetic-tools"]')?.getAttribute("aria-checked"),
+    "false",
+  );
+  const idInput = document.querySelector('[data-mcp-import-id="acme-knowledge"]') as HTMLInputElement;
+  await act(async () => {
+    setInputValue(idInput, "kept-after-refocus");
+  });
+  await flush(20);
+  await click(document.querySelector("[data-mcp-import-submit]"));
+  assert.ok(document.querySelector("[data-mcp-import-submit-error]"));
+
+  try {
+    // Switching windows/tabs and reconnecting must NOT refetch or wipe edits
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await flush(60);
+
+    assert.equal(
+      sent.filter((r) => r.path === "/api/mcp-servers/import/candidates").length,
+      1,
+      "focus/reconnect must not trigger background candidate refetch",
+    );
+
+    // Even an explicit background query invalidation must NOT reset draft rows or submit error
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: mcpImportCandidatesKey(LOCAL) });
+    });
+    await flush(60);
+    assert.ok(
+      sent.filter((r) => r.path === "/api/mcp-servers/import/candidates").length >= 2,
+      "invalidation triggered background refetch",
+    );
+
+    assert.equal(
+      document.querySelector('[data-mcp-import-check="synthetic-tools"]')?.getAttribute("aria-checked"),
+      "false",
+      "unticked server must remain unticked after background refetch",
+    );
+    assert.equal(
+      (document.querySelector('[data-mcp-import-id="acme-knowledge"]') as HTMLInputElement).value,
+      "kept-after-refocus",
+      "custom id must remain intact after background refetch",
+    );
+    assert.ok(
+      document.querySelector("[data-mcp-import-submit-error]"),
+      "submit error must remain visible after background refetch",
+    );
+
+    // Explicit Refresh button DOES reset rows cleanly
+    await click(document.querySelector("[data-mcp-import-refresh]"));
+    assert.equal(
+      document.querySelector('[data-mcp-import-check="synthetic-tools"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+    assert.equal(
+      (document.querySelector('[data-mcp-import-id="acme-knowledge"]') as HTMLInputElement).value,
+      "acme-knowledge",
+    );
+    assert.equal(document.querySelector("[data-mcp-import-submit-error]"), null);
+  } finally {
+    focusManager.setFocused(undefined);
+    onlineManager.setOnline(true);
+  }
+});
+
+test("already-exists badge tracks live target id conflicts and renaming resets overwrite confirmation", async () => {
+  const secondExisting: McpServerInfo = {
+    ...EXISTING_SERVER,
+    id: "second-existing",
+    name: "Second Existing",
+  };
+  await mountMcp({ servers: [EXISTING_SERVER, secondExisting] });
+
+  await click(document.querySelector("[data-mcp-import]"));
+  const docsRow = document.querySelector('[data-mcp-import-candidate="example-docs"]')!;
+  const kbRow = document.querySelector('[data-mcp-import-candidate="acme-knowledge"]')!;
+  const submitBtn = document.querySelector("[data-mcp-import-submit]") as HTMLButtonElement;
+
+  // Initially example-docs shows "already exists", acme-knowledge does not
+  assert.match(docsRow.textContent ?? "", /already exists/i);
+  assert.doesNotMatch(kbRow.textContent ?? "", /already exists/i);
+
+  // Check example-docs, confirm overwrite, then rename to another existing server id -> overwrite must reset!
+  await click(document.querySelector('[data-mcp-import-check="example-docs"]'));
+  assert.equal(submitBtn.disabled, true);
+  await click(document.querySelector('[data-mcp-import-overwrite="example-docs"]'));
+  assert.equal(
+    document.querySelector('[data-mcp-import-overwrite="example-docs"]')?.getAttribute("aria-checked"),
+    "true",
+  );
+  assert.equal(submitBtn.disabled, false);
+
+  const docsIdInput = document.querySelector('[data-mcp-import-id="example-docs"]') as HTMLInputElement;
+  await act(async () => {
+    setInputValue(docsIdInput, "second-existing");
+  });
+  await flush(20);
+  assert.equal(
+    document.querySelector('[data-mcp-import-overwrite="example-docs"]')?.getAttribute("aria-checked"),
+    "false",
+    "renaming target id must reset overwrite checkbox",
+  );
+  assert.equal(submitBtn.disabled, true, "must require fresh overwrite confirmation for the new target id");
+  assert.match(docsRow.textContent ?? "", /already exists/i);
+
+  // Renaming example-docs to a free slug clears the "already exists" badge and re-enables submit
+  await act(async () => {
+    setInputValue(docsIdInput, "example-docs-copy");
+  });
+  await flush(20);
+  assert.doesNotMatch(docsRow.textContent ?? "", /already exists/i);
+  assert.equal(document.querySelector('[data-mcp-import-overwrite="example-docs"]'), null);
+  assert.equal(submitBtn.disabled, false);
+
+  // Renaming a new candidate (acme-knowledge) onto an existing server id shows badge, requires overwrite, and blocks submit
+  const kbIdInput = document.querySelector('[data-mcp-import-id="acme-knowledge"]') as HTMLInputElement;
+  await act(async () => {
+    setInputValue(kbIdInput, "example-docs");
+  });
+  await flush(20);
+  assert.match(kbRow.textContent ?? "", /already exists/i);
+  assert.ok(document.querySelector('[data-mcp-import-overwrite="acme-knowledge"]'));
+  assert.equal(submitBtn.disabled, true);
+
+  await click(document.querySelector('[data-mcp-import-overwrite="acme-knowledge"]'));
+  assert.equal(submitBtn.disabled, false);
+});
+
 
