@@ -14,14 +14,14 @@ use std::sync::Arc;
 
 use gotcha::axum::extract::{FromRef, FromRequestParts};
 use gotcha::axum::http::request::Parts;
-use gotcha::{api, GotchaRouter, Json, State};
+use gotcha::{GotchaRouter, Json, State, api};
 
+use droppen_http::SendResult;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath};
-use droppen_http::SendResult;
 
-use crate::mcp::routes::{McpCaller, PrimaryWords};
 use crate::Drive;
+use crate::mcp::routes::{McpCaller, PrimaryWords};
 
 use super::store::{VoiceDefault, VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate, VoiceStoreError};
 
@@ -79,10 +79,7 @@ fn store_error(error: VoiceStoreError) -> ApiError {
     responses(200 = "Configured speech-to-text providers, oldest first, and the default (hasKey only, never the key)"),
     errors(403 = "Primary user credential required (session and agent tokens and plugins are refused)")
 )]
-pub async fn list_voice_providers(
-    State(state): State<VoiceState>,
-    #[api(skip)] caller: VoiceCaller,
-) -> Result<Json<VoiceProviderList>, ApiError> {
+pub async fn list_voice_providers(State(state): State<VoiceState>, #[api(skip)] caller: VoiceCaller) -> Result<Json<VoiceProviderList>, ApiError> {
     caller.require_primary(&state)?;
     state.drive.voice.store().list_info().map(Json).map_err(store_error)
 }

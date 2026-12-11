@@ -220,11 +220,7 @@ pub struct VoiceProviderUpdate {
     /// API key, write-only: absent keeps the stored one, a value replaces it,
     /// `""` clears it (`null` returns 400). Changing `kind` or `baseUrl` of a
     /// provider that has a key needs the key again.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Optional::is_none"
-    )]
+    #[serde(default, deserialize_with = "deserialize_non_null_optional", skip_serializing_if = "Optional::is_none")]
     pub api_key: Optional<String>,
     /// Model name; defaults to the kind's own on create.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
@@ -556,11 +552,7 @@ impl VoiceProviderStore {
         let removed = db
             .delete_voice_provider_row(id, successor.as_deref())
             .map_err(|error| VoiceStoreError::Internal(format!("cannot remove the voice provider: {error}")))?;
-        if removed {
-            Ok(())
-        } else {
-            Err(VoiceStoreError::NotFound)
-        }
+        if removed { Ok(()) } else { Err(VoiceStoreError::NotFound) }
     }
 
     /// Make the provider `id` the default.
@@ -572,11 +564,7 @@ impl VoiceProviderStore {
         let found = droppen_instance::db::at(&self.0)
             .set_voice_default(id)
             .map_err(|error| VoiceStoreError::Internal(format!("cannot set the default voice provider: {error}")))?;
-        if found {
-            Ok(())
-        } else {
-            Err(VoiceStoreError::NotFound)
-        }
+        if found { Ok(()) } else { Err(VoiceStoreError::NotFound) }
     }
 
     /// Every stored API key, for exact-value redaction. A row this binary

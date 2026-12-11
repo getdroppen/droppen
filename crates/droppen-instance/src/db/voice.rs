@@ -10,19 +10,17 @@ use std::collections::BTreeMap;
 
 use rusqlite::OptionalExtension;
 
-use super::kv::{kv_remove_in, kv_set_in, scope};
 use super::Db;
+use super::kv::{kv_remove_in, kv_set_in, scope};
 
 /// The `kv` key under [`scope::VOICE`] that holds the default provider's id.
 const DEFAULT_KEY: &str = "default";
 
 /// The default provider's id as `tx` sees it.
 fn default_in(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Option<String>> {
-    tx.query_row(
-        "SELECT value FROM kv WHERE scope = ?1 AND key = ?2",
-        (scope::VOICE, DEFAULT_KEY),
-        |row| row.get::<_, String>(0),
-    )
+    tx.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope::VOICE, DEFAULT_KEY), |row| {
+        row.get::<_, String>(0)
+    })
     .optional()
 }
 
@@ -48,11 +46,9 @@ impl Db {
     /// id exists.
     pub fn try_voice_default(&self) -> rusqlite::Result<Option<String>> {
         self.read(|conn| {
-            conn.query_row(
-                "SELECT value FROM kv WHERE scope = ?1 AND key = ?2",
-                (scope::VOICE, DEFAULT_KEY),
-                |row| row.get::<_, String>(0),
-            )
+            conn.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope::VOICE, DEFAULT_KEY), |row| {
+                row.get::<_, String>(0)
+            })
             .optional()
         })
     }

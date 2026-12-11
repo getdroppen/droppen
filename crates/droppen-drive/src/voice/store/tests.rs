@@ -48,11 +48,20 @@ fn a_new_provider_takes_its_kinds_defaults() {
     let (_dir, _paths, store) = store();
     for (id, kind, base, model, label) in [
         ("openai", "openai", "https://api.openai.com/v1", "gpt-transcribe", "OpenAI"),
-        ("gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-transcribe-1", "Gemini"),
+        (
+            "gemini",
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-transcribe-1",
+            "Gemini",
+        ),
         ("fish", "fish", "https://api.fish.audio", "transcribe-2-pro", "Fish Audio"),
     ] {
         let (saved, _) = store.upsert(id, &update(serde_json::json!({ "kind": kind }))).expect("save");
-        assert_eq!((saved.base_url.as_str(), saved.model.as_str(), saved.label.as_str()), (base, model, label));
+        assert_eq!(
+            (saved.base_url.as_str(), saved.model.as_str(), saved.label.as_str()),
+            (base, model, label)
+        );
         assert!(saved.api_key.is_empty());
         assert_eq!(saved.language, None, "detect the language unless told");
         assert!(!saved.info().has_key);
@@ -66,19 +75,25 @@ fn a_new_provider_takes_its_kinds_defaults() {
 fn an_absent_key_keeps_the_stored_one_and_a_given_key_replaces_it() {
     let (_dir, _paths, store) = store();
     store
-        .upsert("router", &update(serde_json::json!({
-            "kind": "openai",
-            "label": "OpenRouter",
-            "baseUrl": "https://openrouter.ai/api/v1/",
-            "model": "openai/gpt-transcribe",
-            "apiKey": KEY,
-        })))
+        .upsert(
+            "router",
+            &update(serde_json::json!({
+                "kind": "openai",
+                "label": "OpenRouter",
+                "baseUrl": "https://openrouter.ai/api/v1/",
+                "model": "openai/gpt-transcribe",
+                "apiKey": KEY,
+            })),
+        )
         .expect("create");
     assert_eq!(stored_key(&store, "router"), KEY);
 
     // Absent: kept, whatever else changes.
     let (saved, created) = store
-        .upsert("router", &update(serde_json::json!({ "label": "Router", "model": "openai/whisper-1", "language": "zh" })))
+        .upsert(
+            "router",
+            &update(serde_json::json!({ "label": "Router", "model": "openai/whisper-1", "language": "zh" })),
+        )
         .expect("edit without a key");
     assert!(!created);
     assert_eq!((saved.label.as_str(), saved.model.as_str()), ("Router", "openai/whisper-1"));
@@ -117,8 +132,12 @@ fn a_stored_key_is_not_carried_to_another_api_or_address() {
         serde_json::json!({ "baseUrl": "https://stt.example.com/v1" }),
         serde_json::json!({ "kind": "fish" }),
     ] {
-        let refused = store.upsert("main", &update(patch.clone())).expect_err("the key stays where it was saved for");
-        let VoiceStoreError::Invalid(message) = refused else { panic!("{refused:?}") };
+        let refused = store
+            .upsert("main", &update(patch.clone()))
+            .expect_err("the key stays where it was saved for");
+        let VoiceStoreError::Invalid(message) = refused else {
+            panic!("{refused:?}")
+        };
         assert!(message.contains("API key again"), "{message}");
         assert!(!message.contains(KEY), "{message}");
     }
@@ -135,7 +154,9 @@ fn a_stored_key_is_not_carried_to_another_api_or_address() {
     assert_eq!(saved.api_key, KEY_2);
 
     // A provider with no key moves freely.
-    store.upsert("bare", &update(serde_json::json!({ "kind": "openai" }))).expect("create bare");
+    store
+        .upsert("bare", &update(serde_json::json!({ "kind": "openai" })))
+        .expect("create bare");
     store
         .upsert("bare", &update(serde_json::json!({ "baseUrl": "https://stt.example.com/v1" })))
         .expect("no key to protect");
@@ -149,11 +170,14 @@ fn a_stored_key_is_not_carried_to_another_api_or_address() {
 fn a_custom_base_url_must_be_public_https_and_is_never_quoted() {
     let (_dir, _paths, store) = store();
     let accepted = store
-        .upsert("custom", &update(serde_json::json!({
-            "kind": "openai",
-            "baseUrl": "https://stt.example.com/openai/v1",
-            "apiKey": KEY,
-        })))
+        .upsert(
+            "custom",
+            &update(serde_json::json!({
+                "kind": "openai",
+                "baseUrl": "https://stt.example.com/openai/v1",
+                "apiKey": KEY,
+            })),
+        )
         .expect("a public https address");
     assert_eq!(accepted.0.base_url, "https://stt.example.com/openai/v1");
 
@@ -175,9 +199,14 @@ fn a_custom_base_url_must_be_public_https_and_is_never_quoted() {
         "",
     ] {
         let error = store
-            .upsert("custom-2", &update(serde_json::json!({ "kind": "openai", "baseUrl": refused, "apiKey": KEY })))
+            .upsert(
+                "custom-2",
+                &update(serde_json::json!({ "kind": "openai", "baseUrl": refused, "apiKey": KEY })),
+            )
             .expect_err(refused);
-        let VoiceStoreError::Invalid(message) = error else { panic!("{refused}: {error:?}") };
+        let VoiceStoreError::Invalid(message) = error else {
+            panic!("{refused}: {error:?}")
+        };
         assert!(!message.contains(KEY), "{refused}: {message}");
         assert!(!message.contains("secret-in"), "{refused}: {message}");
         if !refused.is_empty() {
@@ -216,7 +245,10 @@ fn invalid_fields_are_refused_without_quoting_the_key() {
     }
     for id in ["", "Upper", "-dash", "has space", &"a".repeat(MAX_PROVIDER_ID + 1)] {
         assert!(
-            matches!(store.upsert(id, &update(serde_json::json!({ "kind": "openai" }))), Err(VoiceStoreError::Invalid(_))),
+            matches!(
+                store.upsert(id, &update(serde_json::json!({ "kind": "openai" }))),
+                Err(VoiceStoreError::Invalid(_))
+            ),
             "{id:?}"
         );
     }
@@ -248,7 +280,11 @@ fn the_first_provider_is_the_default_and_a_removed_default_passes_to_the_oldest(
     assert_eq!(store.list().expect("list").1.as_deref(), Some("a-third"));
     assert_eq!(store.set_default("ghost"), Err(VoiceStoreError::NotFound));
     assert_eq!(store.set_default("Not A Slug"), Err(VoiceStoreError::NotFound));
-    assert_eq!(store.list().expect("list").1.as_deref(), Some("a-third"), "a refused default changes nothing");
+    assert_eq!(
+        store.list().expect("list").1.as_deref(),
+        Some("a-third"),
+        "a refused default changes nothing"
+    );
 
     store.remove("a-third").expect("remove the default");
     assert_eq!(store.list().expect("list").1.as_deref(), Some("first"), "the oldest left takes over");
@@ -267,11 +303,15 @@ fn the_first_provider_is_the_default_and_a_removed_default_passes_to_the_oldest(
 fn at_most_max_providers_can_be_added() {
     let (_dir, _paths, store) = store();
     for n in 0..MAX_PROVIDERS {
-        store.upsert(&format!("p{n}"), &update(serde_json::json!({ "kind": "openai" }))).expect("under the cap");
+        store
+            .upsert(&format!("p{n}"), &update(serde_json::json!({ "kind": "openai" })))
+            .expect("under the cap");
     }
     let refused = store.upsert("one-more", &update(serde_json::json!({ "kind": "openai" })));
     assert!(matches!(refused, Err(VoiceStoreError::Invalid(_))), "{refused:?}");
-    store.upsert("p0", &update(serde_json::json!({ "label": "edit" }))).expect("an edit is not an addition");
+    store
+        .upsert("p0", &update(serde_json::json!({ "label": "edit" })))
+        .expect("an edit is not an addition");
 }
 
 #[test]
@@ -283,8 +323,12 @@ fn keys_feed_redaction_even_from_a_row_this_binary_cannot_parse() {
     store.upsert("bare", &update(serde_json::json!({ "kind": "gemini" }))).expect("save");
     // A row a newer release wrote, with a kind this one has never heard of.
     let db = droppen_instance::db::at(paths.instance_db());
-    db.put_voice_provider_row("future", &format!(r#"{{"kind":"azure","apiKey":"{KEY_2}","baseUrl":"https://x"}}"#), false)
-        .expect("a future row");
+    db.put_voice_provider_row(
+        "future",
+        &format!(r#"{{"kind":"azure","apiKey":"{KEY_2}","baseUrl":"https://x"}}"#),
+        false,
+    )
+    .expect("a future row");
 
     let mut secrets = store.try_all_secrets().expect("secrets");
     secrets.sort();

@@ -1,7 +1,7 @@
 use super::*;
-use gotcha::axum::http::{Request, StatusCode};
 use droppen_http::bridge::PluginCaller;
 use droppen_http::identity::AuthIdentity;
+use gotcha::axum::http::{Request, StatusCode};
 
 /// An obviously fake key, shaped like no pattern the redaction knows, so
 /// only the exact-value layer can take it out.
@@ -67,7 +67,10 @@ async fn every_route_needs_a_primary_credential() {
             .await,
             what,
         );
-        refused_with_403(delete_voice_provider(State(state.clone()), caller(), ApiPath("openai".into())).await, what);
+        refused_with_403(
+            delete_voice_provider(State(state.clone()), caller(), ApiPath("openai".into())).await,
+            what,
+        );
         refused_with_403(
             set_voice_default(State(state.clone()), caller(), ApiJson(VoiceDefault { id: "openai".into() })).await,
             what,
@@ -114,7 +117,10 @@ async fn the_primary_user_manages_providers_and_never_sees_a_key() {
     let encoded = serde_json::to_string(&list).expect("encode");
     assert!(!encoded.contains(KEY), "{encoded}");
     assert_eq!(list.default_id.0.as_deref(), Some("openai"));
-    assert_eq!(list.providers.iter().map(|p| (p.id.as_str(), p.has_key)).collect::<Vec<_>>(), [("openai", true), ("fish", false)]);
+    assert_eq!(
+        list.providers.iter().map(|p| (p.id.as_str(), p.has_key)).collect::<Vec<_>>(),
+        [("openai", true), ("fish", false)]
+    );
 
     // A refusal that had the key in its request does not have it in its body.
     for patch in [

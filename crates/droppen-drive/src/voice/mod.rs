@@ -28,8 +28,7 @@ use droppen_provider::ExtraSecrets;
 
 pub use routes::VoiceState;
 pub use store::{
-    VoiceDefault, VoiceProvider, VoiceProviderInfo, VoiceProviderKind, VoiceProviderList, VoiceProviderStore,
-    VoiceProviderUpdate, VoiceStoreError,
+    VoiceDefault, VoiceProvider, VoiceProviderInfo, VoiceProviderKind, VoiceProviderList, VoiceProviderStore, VoiceProviderUpdate, VoiceStoreError,
 };
 
 /// The instance's speech-to-text providers, and the keys of theirs the
@@ -56,10 +55,7 @@ impl VoiceProviders {
     /// Every stored API key, read afresh; the last set read when the
     /// database cannot be.
     pub fn refresh_secrets(&self) -> Vec<String> {
-        let mut cache = self
-            .last_known_secrets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = self.last_known_secrets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match self.store().try_all_secrets() {
             Ok(secrets) => {
                 cache.clone_from(&secrets);

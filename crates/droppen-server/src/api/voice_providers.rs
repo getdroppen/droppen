@@ -3,7 +3,7 @@
 //! no key in any response or refusal, and `RunHost::redact` exact-value
 //! scrubbing of stored keys.
 
-use droppen_agent::bridge::{classify, refusal, RouteClass, Standing, View};
+use droppen_agent::bridge::{RouteClass, Standing, View, classify, refusal};
 use serde_json::json;
 use tower_service::Service;
 
@@ -138,7 +138,10 @@ async fn voice_routes_refuse_scoped_callers_and_never_return_a_key() {
     }
 
     let raw = format!("transcription failed: invalid api key {KEY}");
-    assert_eq!(state.drive.injections.host.redact(&raw), "transcription failed: invalid api key [redacted]");
+    assert_eq!(
+        state.drive.injections.host.redact(&raw),
+        "transcription failed: invalid api key [redacted]"
+    );
 
     #[cfg(unix)]
     {
