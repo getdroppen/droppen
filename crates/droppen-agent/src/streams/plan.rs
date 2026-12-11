@@ -1,3 +1,17 @@
+//! Sync checkpoint plan builders, CLI version probing, and time/id formatting helpers.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use droppen_base::time::now_ms_u64;
+use droppen_proto::record::{StreamId, FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1};
+
+use super::content::{self, SessionCursor};
+use super::retention;
+use super::source::{Fingerprints, Items, Transcript};
+use super::store::{PageRef, Row};
+use super::writer::{PageSpec, Plan, Step};
+
 /// The pages of a session's copy, standing at `upto`: its items from
 /// `start` on — or from later, past the entries older than `cutoff` (the
 /// retention window), after a window-start page
@@ -9,7 +23,7 @@
 /// `epoch`: the machine key new pages are sealed under (pages of another
 /// are not reused).
 #[allow(clippy::too_many_arguments)]
-fn session_plan(
+pub(super) fn session_plan(
     row: &Row,
     transcript: &dyn Transcript,
     sig: &str,
@@ -92,7 +106,7 @@ fn session_plan(
     (plan, base)
 }
 
-fn session_steps(transcript: &dyn Transcript, start: usize, from: usize, len: usize, chain: &dyn Fingerprints, sig: &str) -> Vec<Step> {
+pub(super) fn session_steps(transcript: &dyn Transcript, start: usize, from: usize, len: usize, chain: &dyn Fingerprints, sig: &str) -> Vec<Step> {
     content::session_bodies(transcript.items(), from, len, chain)
         .into_iter()
         .map(|(end, body)| Step {
@@ -104,7 +118,7 @@ fn session_steps(transcript: &dyn Transcript, start: usize, from: usize, len: us
         .collect()
 }
 
-fn index_plan(rows: &BTreeMap<String, String>, upto: u64, fresh_link: bool) -> Plan {
+pub(super) fn index_plan(rows: &BTreeMap<String, String>, upto: u64, fresh_link: bool) -> Plan {
     let all: Vec<(String, String)> = rows.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let bodies = content::index_bodies(&all, &[], true, now_ms_u64());
     let state_bytes = bodies.iter().map(|(b, ..)| b.len() as i64).sum();
@@ -119,7 +133,7 @@ fn index_plan(rows: &BTreeMap<String, String>, upto: u64, fresh_link: bool) -> P
     }
 }
 
-fn status_plan(body: &[u8], upto: u64, fresh_link: bool) -> Plan {
+pub(super) fn status_plan(body: &[u8], upto: u64, fresh_link: bool) -> Plan {
     Plan {
         fmt: FMT_STATUS_V1,
         pages: if body.is_empty() {
@@ -136,7 +150,7 @@ fn status_plan(body: &[u8], upto: u64, fresh_link: bool) -> Plan {
 }
 
 /// `<cli> --version`, first line, if it answers within a few seconds.
-async fn cli_version(cli: &str) -> Option<String> {
+pub(super) async fn cli_version(cli: &str) -> Option<String> {
     let run = tokio::process::Command::new(cli)
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -152,23 +166,23 @@ async fn cli_version(cli: &str) -> Option<String> {
 /// Where a session's copy starts: past the newest [`content::MAX_ITEMS`],
 /// and past the entries older than `cutoff` (the retention window) — and
 /// whether it is the window that says so.
-fn copy_start(items: &dyn Items, cutoff: Option<u64>) -> (usize, bool) {
+pub(super) fn copy_start(items: &dyn Items, cutoff: Option<u64>) -> (usize, bool) {
     let cap = content::session_start(items.len());
     let k = cutoff.map_or(0, |c| retention::window_start(&content::item_times(items), c));
     (cap.max(k), k > cap)
 }
 
 /// An ISO-8601 time as ms since the epoch.
-fn iso_ms(stamp: &str) -> Option<u64> {
+pub(super) fn iso_ms(stamp: &str) -> Option<u64> {
     droppen_base::time::parse_iso(stamp)
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
 }
 
-fn ms_iso(ms: u64) -> String {
+pub(super) fn ms_iso(ms: u64) -> String {
     droppen_base::time::iso8601(std::time::UNIX_EPOCH + Duration::from_millis(ms))
 }
 
-fn short(stream: &StreamId) -> String {
+pub(super) fn short(stream: &StreamId) -> String {
     droppen_base::text::hex(&stream.0[..4])
 }

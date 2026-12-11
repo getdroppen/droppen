@@ -1,5 +1,22 @@
+//! Event dispatch, hub acknowledgements and conflicts, key/epoch management, and migration scheduling.
+
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use droppen_base::time::now_ms_u64;
+use droppen_proto::frame::Frame;
+use droppen_proto::record::{self, StreamId};
+use serde_json::Value;
+
+use super::naming;
+use super::plan::short;
+use super::retention::{self, HubPlan};
+use super::store::{Kind, Row};
+use super::writer::Answer;
+use super::{committed_only, quota_wait, Event, Sync, PLAN_KEY};
+
 impl Sync {
-    async fn on_event(&mut self, event: Event) {
+    pub(super) async fn on_event(&mut self, event: Event) {
         match event {
             Event::Connected(out, text) => {
                 self.out = Some(out);
@@ -296,7 +313,7 @@ impl Sync {
     }
 
     /// Entries older than this are trimmed from session copies (none without a plan).
-    fn trim_cutoff(&self) -> Option<u64> {
+    pub(super) fn trim_cutoff(&self) -> Option<u64> {
         retention::trim_cutoff(self.plan.as_ref(), now_ms_u64())
     }
 
@@ -304,7 +321,7 @@ impl Sync {
     /// one it does not (a key file left from an earlier enrollment, or one
     /// written ahead of the chain): new records are sealed under the newest
     /// of these, not the newest in the file.
-    fn load_keys(&mut self) {
+    pub(super) fn load_keys(&mut self) {
         match self.files.load_machine_keys() {
             Ok(keys) => {
                 for (epoch, key) in committed_only(keys, &self.committed) {
@@ -315,24 +332,24 @@ impl Sync {
         }
     }
 
-    fn mk(&self) -> Option<(u32, [u8; 32])> {
+    pub(super) fn mk(&self) -> Option<(u32, [u8; 32])> {
         self.writer.current().map(|(e, k)| (e, *k))
     }
 
     /// The machine-key epoch new records and pages are sealed under.
-    fn epoch(&self) -> Option<u32> {
+    pub(super) fn epoch(&self) -> Option<u32> {
         self.writer.current().map(|(e, _)| e)
     }
 
     /// The first epoch held: what every stream was named under before
     /// `streams/2`, and what a stream with no name epoch of its own still is.
-    fn first_epoch(&self) -> u32 {
+    pub(super) fn first_epoch(&self) -> u32 {
         self.writer.first().map_or(0, |(e, _)| e)
     }
 
     /// The epoch new streams (and the index and status) are named under: the
     /// newest once a device reads epoch names, else the first.
-    fn name_target(&self) -> Option<u32> {
+    pub(super) fn name_target(&self) -> Option<u32> {
         if self.streams2 {
             self.epoch()
         } else {
@@ -341,18 +358,18 @@ impl Sync {
     }
 
     /// What a new stream named under `target` records as its name epoch.
-    fn name_for_new(&self, target: u32) -> Option<u32> {
+    pub(super) fn name_for_new(&self, target: u32) -> Option<u32> {
         self.streams2.then_some(target)
     }
 
     /// A stream marked for re-encryption the way it was before epoch names: a
     /// rebuild in place, past its head.
-    fn legacy_reencrypt(&self, stream: &StreamId) -> bool {
+    pub(super) fn legacy_reencrypt(&self, stream: &StreamId) -> bool {
         !self.streams2 && self.reencrypt.contains_key(stream)
     }
 
     /// The stream's row, made on first use in the current epoch.
-    fn row(&mut self, stream: StreamId, kind: Kind, source: &str, id: &str, name_epoch: Option<u32>) -> Row {
+    pub(super) fn row(&mut self, stream: StreamId, kind: Kind, source: &str, id: &str, name_epoch: Option<u32>) -> Row {
         match self.writer.store.get(&stream) {
             Some(row) => row,
             None => {
@@ -366,7 +383,7 @@ impl Sync {
     /// name (a rotation, or the first device that reads epoch names) is marked
     /// to go once the new one is on the hub — and while it has a request in
     /// flight, the new one waits (the index's acknowledged rows are one table).
-    fn named_row(&mut self, kind: Kind, source: &str, target: u32, mk: &[u8; 32]) -> Option<Row> {
+    pub(super) fn named_row(&mut self, kind: Kind, source: &str, target: u32, mk: &[u8; 32]) -> Option<Row> {
         let stream = record::stream_id(mk, source, "").ok()?;
         if let Some(row) = self.writer.store.get(&stream) {
             return Some(row);
@@ -389,7 +406,7 @@ impl Sync {
     /// the index and status at once, the sessions from a random moment within
     /// [`naming::MIGRATE_WITHIN`] (`immediate`: now — the rotation
     /// re-encrypts, a device was removed). Kept in `streams.db`.
-    fn schedule_migration(&mut self, immediate: bool) {
+    pub(super) fn schedule_migration(&mut self, immediate: bool) {
         let Some(current) = self.epoch() else { return };
         let first = self.first_epoch();
         // A migration a newer epoch overtakes goes straight to the newest
@@ -434,7 +451,7 @@ impl Sync {
         );
     }
 
-    fn ready(&self, row: &Row) -> bool {
+    pub(super) fn ready(&self, row: &Row) -> bool {
         !self.writer.busy(&row.stream) && row.pending.is_none() && !self.backing_off(&row.stream)
     }
 }

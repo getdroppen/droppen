@@ -64,23 +64,31 @@ use std::time::{Duration, Instant};
 
 use ed25519_dalek::SigningKey;
 use droppen_proto::frame::Frame;
-use droppen_proto::record::{self, stream_key, StreamId, FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1};
-use droppen_proto::stream::{seal_ephemeral, INDEX_SOURCE, STATUS_SOURCE};
-use droppen_proto::wire::agent::AgentToHub;
+use droppen_proto::record::StreamId;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::AgentFiles;
-use droppen_base::time::now_ms_u64;
-use content::{CliVersions, Delta, Scope, SessionCursor};
+use content::{CliVersions, Scope};
+#[cfg(test)]
+use content::SessionCursor;
+use plan::short;
+#[cfg(test)]
+use plan::{copy_start, ms_iso, session_plan};
 use retention::HubPlan;
-use source::{CompactionTranscript, Fingerprints, Items, ListedSession, SessionRow, StreamSource, Transcript};
-use store::{IndexDiff, Kind, PageRef, Row, Store};
-use writer::{Answer, PageSpec, Plan, Step, Writer};
+use rounds::manifests_to_resign;
+#[cfg(test)]
+use rounds::save_resign;
+use source::StreamSource;
+#[cfg(test)]
+use store::{Kind, PageRef};
+use store::{Row, Store};
+#[cfg(test)]
+use writer::{PageSpec, Plan};
+use writer::Writer;
 
 use super::bridge::Loopback;
-use super::hub::WireText;
 
 /// How often the session list and transcripts are compared with the copy.
 pub const LIST_EVERY: Duration = Duration::from_secs(3);

@@ -1,3 +1,22 @@
+//! Periodic sync rounds, manifest re-signing, session listing, migration, retention window, and space eviction.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use droppen_base::time::now_ms_u64;
+use droppen_proto::frame::Frame;
+use droppen_proto::record::{self, StreamId, FMT_INDEX_V1};
+use droppen_proto::stream::INDEX_SOURCE;
+
+use super::content;
+use super::naming;
+use super::plan::{index_plan, iso_ms, ms_iso, short};
+use super::retention;
+use super::source::{ListedSession, SessionRow};
+use super::store::{IndexDiff, Kind, Row, Store};
+use super::writer::Step;
+use super::{Sync, LIST_EVERY, MAX_IN_FLIGHT, STATUS_EVERY};
+
 /// Where `streams.db` keeps the identity key (hex) the writer last signed with.
 const SIGNER_KEY: &str = "signer";
 /// Where it keeps [`Sync::resign`] (a JSON list of hex stream ids).
@@ -10,7 +29,7 @@ const RESIGN_PER_ROUND: usize = 4;
 /// with a manifest — readers take one from the hub only under the
 /// machine's current key — plus whatever an earlier run left unsigned.
 /// Remembers `signer` as the key in use.
-fn manifests_to_resign(store: &Store, signer: &[u8; 32]) -> HashSet<StreamId> {
+pub(super) fn manifests_to_resign(store: &Store, signer: &[u8; 32]) -> HashSet<StreamId> {
     let mut resign: HashSet<StreamId> = store
         .get_kv(RESIGN_KEY)
         .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
@@ -35,13 +54,13 @@ fn manifests_to_resign(store: &Store, signer: &[u8; 32]) -> HashSet<StreamId> {
     resign
 }
 
-fn save_resign(store: &Store, resign: &HashSet<StreamId>) {
+pub(super) fn save_resign(store: &Store, resign: &HashSet<StreamId>) {
     let list: Vec<String> = resign.iter().map(|s| droppen_base::text::hex(&s.0)).collect();
     store.set_kv(RESIGN_KEY, &serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()));
 }
 
 impl Sync {
-    async fn round(&mut self) {
+    pub(super) async fn round(&mut self) {
         if self.out.is_none() {
             return;
         }
@@ -115,7 +134,7 @@ impl Sync {
     }
 
     /// `stream`'s manifest needs no signing again.
-    fn resigned(&mut self, stream: &StreamId) {
+    pub(super) fn resigned(&mut self, stream: &StreamId) {
         if self.resign.remove(stream) {
             save_resign(&self.writer.store, &self.resign);
             if self.resign.is_empty() {
@@ -128,7 +147,7 @@ impl Sync {
     /// Redis restarting; `quota`), or did not answer before the link went, go
     /// again, byte for byte, once their back-off is over — within the
     /// requests in flight and the byte budget, like any write.
-    fn resend_refused(&mut self) {
+    pub(super) fn resend_refused(&mut self) {
         for row in self.writer.store.all() {
             if self.writer.in_flight() >= MAX_IN_FLIGHT || !self.budget.available() {
                 break;
@@ -147,17 +166,17 @@ impl Sync {
     // ------------------------------------------------------------ index and sessions
 
     /// The CLI a session stream's row is for, when this server lists it.
-    fn source_of<'r>(&self, row: &'r Row) -> Option<&'r str> {
+    pub(super) fn source_of<'r>(&self, row: &'r Row) -> Option<&'r str> {
         self.source.knows(&row.source).then_some(row.source.as_str())
     }
 
-    async fn list(&self) -> Vec<Box<dyn ListedSession>> {
+    pub(super) async fn list(&self) -> Vec<Box<dyn ListedSession>> {
         self.source.sessions(self.scope.external).await
     }
 
     /// Compare the session list with the copy; the sessions it listed
     /// (`source/id`; none when it could not run).
-    async fn list_round(&mut self) -> HashSet<String> {
+    pub(super) async fn list_round(&mut self) -> HashSet<String> {
         let Some(target) = self.name_target() else { return HashSet::new() };
         let Some(mk) = self.writer.key(target).copied() else {
             return HashSet::new();
@@ -268,7 +287,7 @@ impl Sync {
     /// The index's entries: the sessions in scope (less those held out for
     /// space), each — once a device reads epoch names — with the epoch its
     /// stream is named under (`se`).
-    fn index_entries(&self, rows: &[Box<dyn ListedSession>], held_out: &HashSet<String>, target: u32, now: u64) -> BTreeMap<String, String> {
+    pub(super) fn index_entries(&self, rows: &[Box<dyn ListedSession>], held_out: &HashSet<String>, target: u32, now: u64) -> BTreeMap<String, String> {
         let mut wanted = content::index_rows(rows, &self.scope, now);
         wanted.retain(|key, _| !held_out.contains(key));
         if self.streams2 {

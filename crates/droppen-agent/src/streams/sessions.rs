@@ -1,6 +1,32 @@
+//! Per-session append/checkpoint/rebuild/re-encryption, status and heartbeats, compaction, and live draft watch.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use droppen_base::time::now_ms_u64;
+use droppen_proto::frame::Frame;
+use droppen_proto::record::{stream_key, StreamId, FMT_STATUS_V1};
+use droppen_proto::stream::{seal_ephemeral, STATUS_SOURCE};
+use droppen_proto::wire::agent::AgentToHub;
+use serde_json::Value;
+
+use super::super::hub::WireText;
+use super::content::{self, CliVersions, Delta, SessionCursor};
+use super::naming;
+use super::plan::{cli_version, copy_start, index_plan, session_plan, session_steps, short, status_plan};
+use super::retention;
+use super::source::{CompactionTranscript, ListedSession, Transcript};
+use super::store::{Kind, Row};
+use super::writer::{Plan, Step};
+use super::{
+    compaction, CompactFailure, Sync, DRAFT_EVERY, GONE_RETRY, HEARTBEAT_EVERY, MAX_COMPACT_FAILURES_PER_ROUND, MAX_IN_FLIGHT, PAGES_OVER,
+    REBUILD_OVER, REENCRYPT_RETRY,
+};
+
 impl Sync {
     /// Bring a session's copy up to its transcript; `as_pages`: a first upload goes up as pages whatever its size.
-    async fn session_round(&mut self, row: &Row, summary: &dyn ListedSession, sig: &str, as_pages: bool) -> Result<(), String> {
+    pub(super) async fn session_round(&mut self, row: &Row, summary: &dyn ListedSession, sig: &str, as_pages: bool) -> Result<(), String> {
         let fresh = row.next_seq == 0 && row.manifest_upto.is_none() && row.cursor.is_empty();
         let transcript: Arc<dyn Transcript> = if fresh {
             summary.read_transcript().await.ok_or("unreadable")?
@@ -60,10 +86,10 @@ impl Sync {
         Ok(())
     }
 
-    /// Send what of `steps` fits one `APPEND` ([`Writer::append`]):
+    /// Send what of `steps` fits one `APPEND` ([`super::writer::Writer::append`]):
     /// `false` when some are left for a later round. Nothing sent (a
     /// request in flight, an error) is `true`: that waits for a change.
-    fn append(&mut self, row: &Row, steps: &[Step]) -> bool {
+    pub(super) fn append(&mut self, row: &Row, steps: &[Step]) -> bool {
         match self.writer.append(row, steps) {
             Ok(Some(frame)) => {
                 let mut all = true;
@@ -82,7 +108,7 @@ impl Sync {
         }
     }
 
-    fn checkpoint(&mut self, row: &Row, plan: Plan) -> Result<(), String> {
+    pub(super) fn checkpoint(&mut self, row: &Row, plan: Plan) -> Result<(), String> {
         let frames = self.writer.checkpoint(row, plan, now_ms_u64())?;
         for frame in frames {
             if let Frame::Page { data, .. } = &frame {
@@ -94,7 +120,7 @@ impl Sync {
         Ok(())
     }
 
-    fn rebuild_session(&mut self, row: &Row, transcript: &dyn Transcript, sig: &str, upto: u64, fresh_link: bool) -> Result<(), String> {
+    pub(super) fn rebuild_session(&mut self, row: &Row, transcript: &dyn Transcript, sig: &str, upto: u64, fresh_link: bool) -> Result<(), String> {
         let start = content::session_start(transcript.len());
         let (plan, _) = session_plan(row, transcript, sig, start, upto, fresh_link, false, self.trim_cutoff(), self.epoch());
         self.checkpoint(row, plan)?;
@@ -103,7 +129,7 @@ impl Sync {
     }
 
     /// Rebuild `stream` from this machine's truth, past the hub's `head`.
-    async fn rebuild(&mut self, stream: &StreamId, head: u64) -> Result<(), String> {
+    pub(super) async fn rebuild(&mut self, stream: &StreamId, head: u64) -> Result<(), String> {
         let row = self.writer.store.get(stream).ok_or("no such stream")?;
         let upto = head.max(row.next_seq);
         match row.kind {
@@ -138,7 +164,7 @@ impl Sync {
     /// deletes its copy once that has not been written for the whole window.
     /// Any other failure is tried again after [`REENCRYPT_RETRY`]: a session
     /// whose transcript stays unreadable is not parsed again every round.
-    async fn reencrypt_stream(&mut self, row: &Row) -> Result<(), String> {
+    pub(super) async fn reencrypt_stream(&mut self, row: &Row) -> Result<(), String> {
         let result = self.rebuild(&row.stream, row.next_seq + 1).await;
         if let Err(error) = &result {
             if error.contains("the session is gone") {
@@ -155,7 +181,7 @@ impl Sync {
     /// Re-encrypt whatever is still marked, in scope or not (the list round
     /// only visits recent sessions): a session `listed` (`source/id`) this
     /// round names; one it does not name is kept ([`naming::reencrypt_fate`]).
-    async fn reencrypt_round(&mut self, listed: &HashSet<String>) {
+    pub(super) async fn reencrypt_round(&mut self, listed: &HashSet<String>) {
         let all = match self.writer.store.try_all() {
             Ok(all) => all,
             Err(error) => {
@@ -179,7 +205,7 @@ impl Sync {
         }
     }
 
-    fn ask_stream_list(&self) {
+    pub(super) fn ask_stream_list(&self) {
         if let Some(text) = &self.text {
             let _ = text.send(AgentToHub::StreamList.text());
         }
@@ -187,7 +213,7 @@ impl Sync {
 
     /// Ask the hub to delete `stream` (this machine's own), and forget it —
     /// so a session back in scope later is copied again from nothing.
-    fn delete_on_hub(&mut self, stream: &StreamId) {
+    pub(super) fn delete_on_hub(&mut self, stream: &StreamId) {
         if let Some(text) = &self.text {
             let delete = AgentToHub::StreamDelete {
                 stream: droppen_base::text::hex(&stream.0),
@@ -198,7 +224,7 @@ impl Sync {
     }
 
     /// Forget `stream` here (what [`Sync::delete_on_hub`] does after telling the hub).
-    fn forget(&mut self, stream: &StreamId) {
+    pub(super) fn forget(&mut self, stream: &StreamId) {
         self.reencrypt.remove(stream);
         self.resigned(stream);
         self.seen_sig.remove(stream);
@@ -254,7 +280,7 @@ impl Sync {
         v
     }
 
-    async fn status_round(&mut self) {
+    pub(super) async fn status_round(&mut self) {
         let Some(target) = self.name_target() else { return };
         let Some(mk) = self.writer.key(target).copied() else { return };
         // Under the newest name it may have; an old one goes once this is on the hub.
@@ -293,7 +319,7 @@ impl Sync {
 
     // ------------------------------------------------------------ upkeep
 
-    fn heartbeats(&mut self) {
+    pub(super) fn heartbeats(&mut self) {
         let now = Instant::now();
         let mut sent = 0;
         for row in self.writer.store.all() {
@@ -314,7 +340,7 @@ impl Sync {
         }
     }
 
-    async fn compactions(&mut self) {
+    pub(super) async fn compactions(&mut self) {
         // Once the account's storage quota is no longer full, immediately
         // unblock routine archived rebases that were deferred for storage
         // without touching real missing-file or transient back-offs.
@@ -472,7 +498,7 @@ impl Sync {
 
     // ------------------------------------------------------------ drafts
 
-    fn watch(&mut self, streams: HashSet<StreamId>) {
+    pub(super) fn watch(&mut self, streams: HashSet<StreamId>) {
         for gone in self.watched.difference(&streams).copied().collect::<Vec<_>>() {
             if let Some(task) = self.drafts.remove(&gone) {
                 task.abort();
