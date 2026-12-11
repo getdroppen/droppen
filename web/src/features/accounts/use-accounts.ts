@@ -830,13 +830,19 @@ export function activeWindows(windows: readonly QuotaWindow[] | null | undefined
 /**
  * The active window closest to running out, which is the one a one-line summary
  * must show: an account with 80% of its week left but 4% of its five hours is
- * out of fuel right now. Past-reset windows are ignored; ties keep the first
- * window, so the server's order decides.
+ * out of fuel right now. Past-reset windows are ignored; ties prefer a window
+ * that carries a reset timestamp and otherwise keep the server's order.
  */
 export function tightestWindow(windows: readonly QuotaWindow[], now = Date.now()): QuotaWindow | null {
   let tightest: QuotaWindow | null = null;
   for (const w of activeWindows(windows, now)) {
-    if (!tightest || w.remainingPercent < tightest.remainingPercent) tightest = w;
+    if (
+      !tightest ||
+      w.remainingPercent < tightest.remainingPercent ||
+      (w.remainingPercent === tightest.remainingPercent && !tightest.resetsAt && Boolean(w.resetsAt))
+    ) {
+      tightest = w;
+    }
   }
   return tightest;
 }

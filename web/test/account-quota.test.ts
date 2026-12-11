@@ -39,6 +39,24 @@ test("tightestWindow keeps the server's order on a tie", () => {
   assert.equal(tightestWindow([b, a]), b);
 });
 
+test("tightestWindow prefers a window with resetsAt when remainingPercent ties", () => {
+  const now = Date.parse("2026-10-29T12:00:00.000Z");
+  const claudeGpt = win({ label: "5h (Claude & GPT)", remainingPercent: 100, resetsAt: null });
+  const gemini = win({ label: "5h (Gemini)", remainingPercent: 100, resetsAt: "2026-10-29T17:00:00.000Z" });
+  const geminiWeekly = win({
+    label: "weekly (Gemini)",
+    remainingPercent: 100,
+    windowMinutes: 10080,
+    resetsAt: "2026-11-04T09:00:00.000Z",
+  });
+  const tighterUndated = win({ label: "5h (Claude & GPT)", remainingPercent: 40, resetsAt: null });
+
+  assert.equal(tightestWindow([claudeGpt, gemini], now), gemini);
+  assert.equal(tightestWindow([gemini, claudeGpt], now), gemini);
+  assert.equal(tightestWindow([gemini, geminiWeekly], now), gemini, "server order still breaks ties when both have resetsAt");
+  assert.equal(tightestWindow([tighterUndated, gemini], now), tighterUndated, "strictly lower remainingPercent still wins");
+});
+
 test("tightestWindow reads an exhausted window as tightest, not as missing", () => {
   const empty = win({ label: "5h", remainingPercent: 0 });
   const some = win({ label: "weekly", remainingPercent: 30 });

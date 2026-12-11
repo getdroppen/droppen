@@ -176,8 +176,8 @@ export function QuotaGauges({
 
 /**
  * Compact inline quota meters for Settings › Agents & accounts rows: each
- * active window renders on a single tight line (`label  [40px×3px bar]  XX%`)
- * with reset timestamps in the hover tooltip.
+ * active window renders its label, 40px×3px bar, remaining %, and visible reset
+ * timestamp when reported, while keeping the fuller breakdown in hover tooltips.
  */
 export function AccountQuotaBars({
   windows,
@@ -207,7 +207,7 @@ export function AccountQuotaBars({
       title={staleTitle}
       className={cn(
         multiRow
-          ? "grid w-fit max-w-full grid-cols-1 gap-x-5 gap-y-1 sm:grid-cols-2"
+          ? "grid w-fit max-w-full grid-cols-1 items-start gap-x-5 gap-y-1.5 sm:grid-cols-2"
           : "flex flex-wrap items-center gap-x-4 gap-y-1",
         (dimmed || stale) && "opacity-60",
         className,
@@ -218,6 +218,7 @@ export function AccountQuotaBars({
         const rounded = Math.round(remaining);
         const resetRel = w.resetsAt ? formatUntil(w.resetsAt) : "";
         const resetAbs = formatResetAt(w.resetsAt);
+        const resetLabel = resetRel && resetAbs ? `${resetRel} · ${resetAbs}` : resetAbs || resetRel;
         const signal = remaining <= 10 ? "failed" : remaining <= 30 ? "warn" : undefined;
         const pctColor = remaining <= 10 ? "text-danger" : remaining <= 30 ? "text-warn-fg" : "text-fg";
         const rowTitle = w.resetsAt
@@ -244,6 +245,17 @@ export function AccountQuotaBars({
             <span data-signal={signal} className={cn("shrink-0 text-right tabular-nums", pctColor)}>
               {rounded}%
             </span>
+            {resetLabel && (
+              <span
+                data-quota-reset=""
+                className={cn(
+                  "whitespace-nowrap tabular-nums text-[10px] text-faint",
+                  multiRow ? "col-span-full leading-3.5" : "shrink-0 leading-4",
+                )}
+              >
+                ↻ {resetLabel}
+              </span>
+            )}
           </div>
         );
       })}

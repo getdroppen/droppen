@@ -14,8 +14,16 @@ import test from "node:test";
 import { I18nextProvider } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
-import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, QuotaReadingNote, QuotaWindowRow } from "../src/features/accounts/quota-bits.js";
+import {
+  AccountQuotaBars,
+  ClaudeQuotaOverview,
+  QuotaBlock,
+  QuotaGauges,
+  QuotaReadingNote,
+  QuotaWindowRow,
+} from "../src/features/accounts/quota-bits.js";
 import type { AccountQuota, ClaudeQuota, QuotaWindow } from "../src/features/accounts/use-accounts.js";
+import { formatResetAt, formatUntil } from "../src/lib/format.js";
 import { ja } from "../src/i18n/ja.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
 import { zhTW } from "../src/i18n/zh-TW.js";
@@ -224,4 +232,75 @@ test("stale wording in CJK locales describes aged data rather than token expiry"
   assert.equal(zhCN.stale, "数据较旧");
   assert.equal(zhTW.stale, "資料較舊");
   assert.equal(ja.stale, "古い値");
+});
+
+function windowChunks(html: string): Map<string, string> {
+  const chunks = new Map<string, string>();
+  const re = /<div data-quota-window="([^"]+)"[\s\S]*?(?=<div data-quota-window="|<\/div><\/div>$)/g;
+  for (const m of html.matchAll(re)) {
+    chunks.set(m[1].replaceAll("&amp;", "&"), m[0]);
+  }
+  return chunks;
+}
+
+function visibleText(fragment: string): string {
+  return fragment.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+test("AccountQuotaBars shows visible reset times only for windows with resetsAt", () => {
+  const fiveReset = new Date(Date.now() + 3 * 3_600_000 + 10 * 60_000).toISOString();
+  const weeklyReset = new Date(Date.now() + 4 * 86_400_000 + 5 * 3_600_000).toISOString();
+  const agyWindows: QuotaWindow[] = [
+    win({ label: "5h (Claude & GPT)", usedPercent: 0, remainingPercent: 100, windowMinutes: 300, resetsAt: null }),
+    win({ label: "5h (Gemini)", usedPercent: 48, remainingPercent: 52, windowMinutes: 300, resetsAt: fiveReset }),
+    win({ label: "weekly (Claude & GPT)", usedPercent: 0, remainingPercent: 100, windowMinutes: 10080, resetsAt: null }),
+    win({ label: "weekly (Gemini)", usedPercent: 51, remainingPercent: 49, windowMinutes: 10080, resetsAt: weeklyReset }),
+  ];
+
+  const html = draw(<AccountQuotaBars windows={agyWindows} updatedAt={ago(1)} />);
+  const byLabel = windowChunks(html);
+  assert.equal(byLabel.size, 4);
+
+  const expectedFive = `↻ ${formatUntil(fiveReset)} · ${formatResetAt(fiveReset)}`;
+  const expectedWeekly = `↻ ${formatUntil(weeklyReset)} · ${formatResetAt(weeklyReset)}`;
+
+  const gem5 = byLabel.get("5h (Gemini)")!;
+  assert.match(gem5, /data-quota-reset=""/, "Gemini 5h renders visible reset element");
+  assert.ok(visibleText(gem5).includes(expectedFive), `expected visible text "${expectedFive}" in "${visibleText(gem5)}"`);
+  assert.match(gem5, /title="5h \(Gemini\): 52% left · /, "hover tooltip is preserved");
+
+  const gemW = byLabel.get("weekly (Gemini)")!;
+  assert.match(gemW, /data-quota-reset=""/, "Gemini weekly renders visible reset element");
+  assert.ok(visibleText(gemW).includes(expectedWeekly), `expected visible text "${expectedWeekly}" in "${visibleText(gemW)}"`);
+  assert.match(gemW, /title="weekly \(Gemini\): 49% left · /, "hover tooltip is preserved");
+
+  for (const untouched of ["5h (Claude & GPT)", "weekly (Claude & GPT)"]) {
+    const chunk = byLabel.get(untouched)!;
+    assert.doesNotMatch(chunk, /data-quota-reset/, `${untouched} must not render a reset element`);
+    assert.doesNotMatch(visibleText(chunk), /↻|—|--/, `${untouched} must not invent a reset time or placeholder`);
+    assert.match(chunk, /title="[^"]+: 100% left"/, `${untouched} tooltip stays clean without reset time`);
+  }
+});
+
+test("AccountQuotaBars renders inline reset times for 2-window rows and skips past-reset windows", () => {
+  const past = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  const fiveReset = new Date(Date.now() + 2 * 3_600_000 + 20 * 60_000).toISOString();
+  const weeklyReset = new Date(Date.now() + 4 * 86_400_000 + 5 * 3_600_000).toISOString();
+  const html = draw(
+    <AccountQuotaBars
+      windows={[
+        win({ label: "expired", usedPercent: 90, remainingPercent: 10, resetsAt: past }),
+        win({ label: "5h", usedPercent: 18, remainingPercent: 82, windowMinutes: 300, resetsAt: fiveReset }),
+        win({ label: "weekly", usedPercent: 29, remainingPercent: 71, windowMinutes: 10080, resetsAt: weeklyReset }),
+      ]}
+      updatedAt={ago(1)}
+    />,
+  );
+  assert.doesNotMatch(html, /expired/);
+  assert.match(html, /inline-flex/, "2-window rows keep compact inline layout");
+  const expectedFive = `↻ ${formatUntil(fiveReset)} · ${formatResetAt(fiveReset)}`;
+  const expectedWeekly = `↻ ${formatUntil(weeklyReset)} · ${formatResetAt(weeklyReset)}`;
+  const text = visibleText(html);
+  assert.ok(text.includes(expectedFive), `expected "${expectedFive}" in "${text}"`);
+  assert.ok(text.includes(expectedWeekly), `expected "${expectedWeekly}" in "${text}"`);
 });

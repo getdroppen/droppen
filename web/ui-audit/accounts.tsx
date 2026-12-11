@@ -203,6 +203,8 @@ const LIMIT_EVENTS = {
 
 function createAuditQuota(clock: Clock): Quota {
   const updatedAt = clock.isoOffset(0);
+  const resetFive = clock.minutesFromNow(190);
+  const resetWeekly = clock.hoursFromNow(4 * 24 + 5);
   return {
     accounts: [
       {
@@ -214,8 +216,8 @@ function createAuditQuota(clock: Clock): Quota {
         usageEnabled: true,
         updatedAt,
         windows: [
-          createQuotaWindow("5h", 300, 18, RESUMES_SESSION),
-          createQuotaWindow("weekly", 10080, 29, RESUMES_WEEKLY),
+          createQuotaWindow("5h", 300, 18, resetFive),
+          createQuotaWindow("weekly", 10080, 29, resetWeekly),
         ],
       },
       {
@@ -226,8 +228,8 @@ function createAuditQuota(clock: Clock): Quota {
         usageEnabled: true,
         updatedAt,
         windows: [
-          createQuotaWindow("5h", 300, 24, RESUMES_SESSION),
-          createQuotaWindow("weekly", 10080, 38, RESUMES_WEEKLY),
+          createQuotaWindow("5h", 300, 24, resetFive),
+          createQuotaWindow("weekly", 10080, 38, resetWeekly),
         ],
       },
       {
@@ -237,7 +239,7 @@ function createAuditQuota(clock: Clock): Quota {
         email: "team-ops@example.com",
         usageEnabled: true,
         updatedAt,
-        windows: [createQuotaWindow("weekly", 10080, 100, RESUMES_WEEKLY)],
+        windows: [createQuotaWindow("weekly", 10080, 100, resetWeekly)],
       },
       {
         id: "a0000000-0000-4000-8000-000000000006",
@@ -258,8 +260,8 @@ function createAuditQuota(clock: Clock): Quota {
         usageEnabled: true,
         updatedAt,
         windows: [
-          createQuotaWindow("5h", 300, 15, RESUMES_SESSION),
-          createQuotaWindow("weekly", 10080, 42, RESUMES_WEEKLY),
+          createQuotaWindow("5h", 300, 15, resetFive),
+          createQuotaWindow("weekly", 10080, 42, resetWeekly),
         ],
       },
       {
@@ -270,10 +272,10 @@ function createAuditQuota(clock: Clock): Quota {
         usageEnabled: true,
         updatedAt,
         windows: [
-          createQuotaWindow("5h (Claude & GPT)", 300, 0, RESUMES_SESSION),
-          createQuotaWindow("5h (Gemini)", 300, 48, RESUMES_SESSION),
-          createQuotaWindow("weekly (Claude & GPT)", 10080, 0, RESUMES_WEEKLY),
-          createQuotaWindow("weekly (Gemini)", 10080, 51, RESUMES_WEEKLY),
+          createQuotaWindow("5h (Claude & GPT)", 300, 0, null),
+          createQuotaWindow("5h (Gemini)", 300, 48, resetFive),
+          createQuotaWindow("weekly (Claude & GPT)", 10080, 0, null),
+          createQuotaWindow("weekly (Gemini)", 10080, 51, resetWeekly),
         ],
       },
     ],
