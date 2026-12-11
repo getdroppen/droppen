@@ -309,4 +309,3 @@ pub(super) async fn prune_rows(drive: &Drive) {
         drive.agent_status.invalidate();
     }
 }
-

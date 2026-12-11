@@ -580,11 +580,7 @@ impl Notice {
         }
         if matches!(self.event, StatusEvent::TurnEnd | StatusEvent::Exit) {
             if let Some(last) = self.last.as_deref().filter(|last| !last.is_empty()) {
-                body.push_str(&format!(
-                    "<last-line truncated=\"{}\">{}</last-line>\n",
-                    self.last_truncated,
-                    xml(last)
-                ));
+                body.push_str(&format!("<last-line truncated=\"{}\">{}</last-line>\n", self.last_truncated, xml(last)));
             }
         }
         body.push_str("</status-receipt>");
@@ -639,4 +635,3 @@ pub(super) fn one_line(text: &str, max: usize) -> String {
         head
     }
 }
-

@@ -8,7 +8,6 @@
     "crates/droppen-agent/src/streams/mod.rs": 2310,
     "crates/droppen-auth/src/users.rs": 1015,
     "crates/droppen-devkit/src/keys.rs": 1134,
-    "crates/droppen-drive/src/agents/status.rs": 2582,
     "crates/droppen-drive/src/feed/mod.rs": 1544,
     "crates/droppen-drive/src/mcp/store.rs": 1294,
     "crates/droppen-plugins/src/lib.rs": 1079,

@@ -156,15 +156,7 @@ async fn report_retire_timeout(drive: &Arc<Drive>, source: Source, id: &str, mes
     }
     let at_ms = now_ms();
     let facts = Facts::read(drive, source, id).await;
-    let notice = turn_notice(
-        &subject,
-        StatusEvent::Error,
-        Some(ErrorKind::Failed),
-        at_ms,
-        Some(message),
-        facts,
-        0,
-    );
+    let notice = turn_notice(&subject, StatusEvent::Error, Some(ErrorKind::Failed), at_ms, Some(message), facts, 0);
     send_receipts(drive, Slot::Sent(at_ms), notice, receivers, &Drove::default()).await;
 }
 
@@ -294,8 +286,7 @@ pub async fn subscribe_agent_status(
     let drive = &state.drive;
     let events = parse_events(&body.events)?;
     // `read_session`'s reach, exactly: owned and external non-chat sessions.
-    let AgentRequestCtx { sessions, .. } =
-        AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
+    let AgentRequestCtx { sessions, .. } = AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
     let eligible: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
@@ -360,4 +351,3 @@ pub async fn set_agent_status_receipts(
     );
     Ok(Json(StatusReceiptsResponse { enabled: body.enabled }))
 }
-

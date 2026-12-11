@@ -516,7 +516,11 @@ pub async fn tick(drive: &Arc<Drive>, now: i64) {
                     // same poll tick before the next tick observes it, its exit
                     // receipt would be skipped (its synchronous turn-failure
                     // receipt still fires via `Alerts::turn`).
-                    let stale_busy = busy && tracker.last_settled.get(&subject).is_some_and(|&seq| seq != seq_before && seq.wrapping_sub(seq_before) < u64::MAX / 2);
+                    let stale_busy = busy
+                        && tracker
+                            .last_settled
+                            .get(&subject)
+                            .is_some_and(|&seq| seq != seq_before && seq.wrapping_sub(seq_before) < u64::MAX / 2);
                     if !stale_busy {
                         tracker.alive.insert(subject, busy);
                     }
@@ -670,4 +674,3 @@ async fn report_waits(drive: &Arc<Drive>, watched: &Watching, prompts: &Prompts,
         send_receipts(drive, slot, notice, receivers_of(found, StatusEvent::Waiting), &drove).await;
     }
 }
-
