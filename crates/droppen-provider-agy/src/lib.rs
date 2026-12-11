@@ -14,6 +14,8 @@ pub mod login;
 mod mcp;
 pub mod models;
 pub mod quota;
+#[cfg(test)]
+mod quota_tests;
 pub mod sessions;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
