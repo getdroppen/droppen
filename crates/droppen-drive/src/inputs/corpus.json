@@ -1,0 +1,884 @@
+{
+  "about": [
+    "Which user texts of a transcript are inputs: the person's, another session's, or nobody's (null),",
+    "and how each is previewed. Shared by crates/droppen-drive/src/inputs/tests.rs and the web client's",
+    "tests, so the two never disagree. An item is {role, kind, text, at?, images?, files?}, images and files",
+    "being counts, its text as the wire carries it: trimmed, as every transcript parser trims.",
+    "Every text here is made up."
+  ],
+  "items": [
+    {
+      "case": "a typed prompt",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "Please fix the flaky parser test."
+      },
+      "input": {
+        "origin": "person",
+        "preview": "Please fix the flaky parser test.",
+        "more": false
+      }
+    },
+    {
+      "case": "more than four lines: the first four that say anything",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "Step one: read the log.\n\nStep two: find the panic.\nStep three: write a test.\n\n\nStep four: fix it.\nStep five: open a pull request."
+      },
+      "input": {
+        "origin": "person",
+        "preview": "Step one: read the log.\nStep two: find the panic.\nStep three: write a test.\nStep four: fix it.",
+        "more": true
+      }
+    },
+    {
+      "case": "whitespace runs inside a line collapse, lines are trimmed, CRLF included",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "look   at\tthis \r\n   and\u00a0\u00a0this"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "look at this\nand this",
+        "more": false
+      }
+    },
+    {
+      "case": "a long line is cut at 140 characters, the ellipsis included",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog."
+      },
+      "input": {
+        "origin": "person",
+        "preview": "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The…",
+        "more": true
+      }
+    },
+    {
+      "case": "CJK text is cut by characters, not bytes",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好，请把登录页面的样式问题修好…",
+        "more": true
+      }
+    },
+    {
+      "case": "a character outside the BMP is one character",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀…",
+        "more": true
+      }
+    },
+    {
+      "case": "exactly 140 characters is not cut",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "more": false
+      }
+    },
+    {
+      "case": "a cut never leaves a space before the ellipsis",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbb"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…",
+        "more": true
+      }
+    },
+    {
+      "case": "attachments alone",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "",
+        "images": 2,
+        "files": 1
+      },
+      "input": {
+        "origin": "person",
+        "preview": "",
+        "more": false,
+        "images": 2,
+        "files": 1
+      }
+    },
+    {
+      "case": "a message from another session, out of its envelope",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/3f2a9c1e\" from-name=\"Planner\" hop=\"1\">\n\nPlease review the parser change before noon.\n</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "Please review the parser change before noon.",
+        "more": false,
+        "fromName": "Planner",
+        "fromRef": "acp/3f2a9c1e"
+      }
+    },
+    {
+      "case": "a new session's first message, with every attribute it carries",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"claude/0b7c\" from-name=\"Lead: release prep\" created-by=\"claude/0b7c\" report-to=\"claude/0b7c\" account=\"work\" account-id=\"a-1\" permission=\"auto\" permission-source=\"explicit\" hop=\"1\">\n\nYou are a worker.\nRead the notes first.\n</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "You are a worker.\nRead the notes first.",
+        "more": false,
+        "fromName": "Lead: release prep",
+        "fromRef": "claude/0b7c"
+      }
+    },
+    {
+      "case": "attributes in any order, entities unescaped, the name trimmed",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message hop=\"2\" from-name=\"  R&amp;D &quot;bot&quot; \" from=\"codex/r-9\">Ship it?</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "Ship it?",
+        "more": false,
+        "fromName": "R&D \"bot\"",
+        "fromRef": "codex/r-9"
+      }
+    },
+    {
+      "case": "an entity is unescaped once",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/e&amp;1\" from-name=\"a &amp;lt; b\">hi</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "hi",
+        "more": false,
+        "fromName": "a &lt; b",
+        "fromRef": "acp/e&1"
+      }
+    },
+    {
+      "case": "a name of whitespace alone is no name",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/n\" from-name=\"   \">ping</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "ping",
+        "more": false,
+        "fromRef": "acp/n"
+      }
+    },
+    {
+      "case": "an attribute is found by its whole name: data-from is not from",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message data-from=\"droppen\" kind=\"status\" from=\"acp/q\">hi</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "hi",
+        "more": false,
+        "fromRef": "acp/q"
+      }
+    },
+    {
+      "case": "from-name after a word character is not the name, after a hyphen it is",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/z\" xfrom-name=\"Hidden\" data-from-name=\"Shown\">hi</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "hi",
+        "more": false,
+        "fromName": "Shown",
+        "fromRef": "acp/z"
+      }
+    },
+    {
+      "case": "an envelope with no attributes",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message>ping</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "ping",
+        "more": false
+      }
+    },
+    {
+      "case": "a longer name is one line, cut at 80 characters",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/l\" from-name=\"Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer \">ok</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "ok",
+        "more": false,
+        "fromName": "Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewer Reviewe…",
+        "fromRef": "acp/l"
+      }
+    },
+    {
+      "case": "an envelope never closed runs to the end",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/o\" from-name=\"Open\">\n\nthe rest of the text\nand more"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "the rest of the text\nand more",
+        "more": false,
+        "fromName": "Open",
+        "fromRef": "acp/o"
+      }
+    },
+    {
+      "case": "a status receipt is nobody's input",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"droppen\" from-name=\"Droppen\" kind=\"status\" event=\"turn_end\" subject=\"acp/w-1\" subject-name=\"Worker\" status=\"idle\" depth=\"1\">\n\n<status-receipt>\n<session ref=\"acp/w-1\" name=\"Worker\"/>\n<state event=\"turn_end\" status=\"idle\" for=\"5m\"/>\n</status-receipt>\n</cross-session-message>"
+      },
+      "input": null
+    },
+    {
+      "case": "a receipt whatever the order of its attributes",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message kind=\"status\" event=\"exit\" from=\"droppen\">\n\n<status-receipt></status-receipt>\n</cross-session-message>"
+      },
+      "input": null
+    },
+    {
+      "case": "a receipt an older server wrote in prose",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"droppen\" kind=\"status\">\n\nThe session you started has stopped.\n</cross-session-message>"
+      },
+      "input": null
+    },
+    {
+      "case": "from droppen but not a status: a message like any other",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"droppen\" kind=\"note\">hello</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "hello",
+        "more": false,
+        "fromRef": "droppen"
+      }
+    },
+    {
+      "case": "a status from another sender: a message",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/x\" kind=\"status\">done</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "done",
+        "more": false,
+        "fromRef": "acp/x"
+      }
+    },
+    {
+      "case": "attributes apart by a tab and a line break",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message\tfrom=\"droppen\"\nkind=\"status\">x</cross-session-message>"
+      },
+      "input": null
+    },
+    {
+      "case": "U+FEFF is whitespace, as JavaScript has it",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message\ufefffrom=\"droppen\"\ufeffkind=\"status\">x</cross-session-message>"
+      },
+      "input": null
+    },
+    {
+      "case": "U+0085 is not, as JavaScript has it",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message\u0085from=\"droppen\"\u0085kind=\"status\">x</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "x",
+        "more": false
+      }
+    },
+    {
+      "case": "the envelope has to open the text",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "Quoted: <cross-session-message from=\"acp/x\">hi</cross-session-message>"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "Quoted: <cross-session-message from=\"acp/x\">hi</cross-session-message>",
+        "more": false
+      }
+    },
+    {
+      "case": "a byte order mark before the envelope: no envelope, and whitespace to a preview",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "\ufeff<cross-session-message from=\"acp/x\">hi</cross-session-message>"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "<cross-session-message from=\"acp/x\">hi</cross-session-message>",
+        "more": false
+      }
+    },
+    {
+      "case": "a longer tag name is no envelope",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-messages from=\"acp/x\">hi</cross-session-messages>"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "<cross-session-messages from=\"acp/x\">hi</cross-session-messages>",
+        "more": false
+      }
+    },
+    {
+      "case": "a hyphen after the tag name is a word boundary",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message-v2 from=\"acp/x\">hi</cross-session-message>"
+      },
+      "input": {
+        "origin": "peer",
+        "preview": "hi",
+        "more": false,
+        "fromRef": "acp/x"
+      }
+    },
+    {
+      "case": "an opening tag never finished is no envelope",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<cross-session-message from=\"acp/x\" and no closing bracket"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "<cross-session-message from=\"acp/x\" and no closing bracket",
+        "more": false
+      }
+    },
+    {
+      "case": "a notice of Droppen's own",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "[Droppen] This session moved from account a to account b."
+      },
+      "input": null
+    },
+    {
+      "case": "a notice with a line break after the marker",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "[Droppen]\nThe quota is back."
+      },
+      "input": null
+    },
+    {
+      "case": "the marker needs whitespace after it",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "[Droppen]: not a notice"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "[Droppen]: not a notice",
+        "more": false
+      }
+    },
+    {
+      "case": "the marker alone",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "[Droppen]"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "[Droppen]",
+        "more": false
+      }
+    },
+    {
+      "case": "a notice has to open the text",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "Re: [Droppen] a notice"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "Re: [Droppen] a notice",
+        "more": false
+      }
+    },
+    {
+      "case": "another tool's envelope is the person's, as the transcript shows it",
+      "item": {
+        "role": "user",
+        "kind": "text",
+        "text": "<decision answered_by=\"owner\">Go with option B.</decision>"
+      },
+      "input": {
+        "origin": "person",
+        "preview": "<decision answered_by=\"owner\">Go with option B.</decision>",
+        "more": false
+      }
+    },
+    {
+      "case": "an agent's message",
+      "item": {
+        "role": "assistant",
+        "kind": "text",
+        "text": "Done."
+      },
+      "input": null
+    },
+    {
+      "case": "an agent's thinking",
+      "item": {
+        "role": "assistant",
+        "kind": "thinking",
+        "text": "Maybe the index is off."
+      },
+      "input": null
+    },
+    {
+      "case": "a tool call",
+      "item": {
+        "role": "assistant",
+        "kind": "tool_use",
+        "text": "$ cargo test"
+      },
+      "input": null
+    },
+    {
+      "case": "a tool's result, user role and all",
+      "item": {
+        "role": "user",
+        "kind": "tool_result",
+        "text": "test result: ok"
+      },
+      "input": null
+    },
+    {
+      "case": "an interrupt",
+      "item": {
+        "role": "system",
+        "kind": "text",
+        "text": "Request interrupted by user"
+      },
+      "input": null
+    },
+    {
+      "case": "a slash command",
+      "item": {
+        "role": "system",
+        "kind": "command",
+        "text": "compact"
+      },
+      "input": null
+    },
+    {
+      "case": "a compact summary",
+      "item": {
+        "role": "system",
+        "kind": "compact",
+        "text": "Conversation compacted"
+      },
+      "input": null
+    }
+  ],
+  "transcripts": [
+    {
+      "case": "the blocks of one message are one input, previewed from the block not opening with <",
+      "items": [
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "<ide_opened_file>The user opened src/parser.rs in the editor.</ide_opened_file>",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "Why does this panic?",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "kind": "text",
+          "text": "Because the index is off by one.",
+          "at": "2026-03-01T09:00:05.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "Fix it, please.",
+          "at": "2026-03-01T09:01:00.000Z"
+        }
+      ],
+      "counts": {
+        "person": 2,
+        "peer": 0
+      },
+      "inputs": {
+        "person": [
+          {
+            "index": 0,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "Why does this panic?",
+            "more": true
+          },
+          {
+            "index": 3,
+            "at": "2026-03-01T09:01:00.000Z",
+            "preview": "Fix it, please.",
+            "more": false
+          }
+        ],
+        "peer": []
+      }
+    },
+    {
+      "case": "a block of text and a block of images are one input",
+      "items": [
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "Here is the screenshot.",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "",
+          "at": "2026-03-01T09:00:00.000Z",
+          "images": 2
+        }
+      ],
+      "counts": {
+        "person": 1,
+        "peer": 0
+      },
+      "inputs": {
+        "person": [
+          {
+            "index": 0,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "Here is the screenshot.",
+            "more": false,
+            "images": 2
+          }
+        ],
+        "peer": []
+      }
+    },
+    {
+      "case": "items apart, at different times or without a time are inputs of their own",
+      "items": [
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "first",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "kind": "text",
+          "text": "ok",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "second",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "third",
+          "at": "2026-03-01T09:00:05.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "fourth"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "fifth"
+        }
+      ],
+      "counts": {
+        "person": 5,
+        "peer": 0
+      },
+      "inputs": {
+        "person": [
+          {
+            "index": 0,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "first",
+            "more": false
+          },
+          {
+            "index": 2,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "second",
+            "more": false
+          },
+          {
+            "index": 3,
+            "at": "2026-03-01T09:00:05.000Z",
+            "preview": "third",
+            "more": false
+          },
+          {
+            "index": 4,
+            "at": null,
+            "preview": "fourth",
+            "more": false
+          },
+          {
+            "index": 5,
+            "at": null,
+            "preview": "fifth",
+            "more": false
+          }
+        ],
+        "peer": []
+      }
+    },
+    {
+      "case": "a receipt or a notice between two blocks keeps them apart",
+      "items": [
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "one",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "<cross-session-message from=\"droppen\" kind=\"status\" event=\"turn_end\">\n\n<status-receipt></status-receipt>\n</cross-session-message>",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "two",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "[Droppen] The quota is back.",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "three",
+          "at": "2026-03-01T09:00:00.000Z"
+        }
+      ],
+      "counts": {
+        "person": 3,
+        "peer": 0
+      },
+      "inputs": {
+        "person": [
+          {
+            "index": 0,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "one",
+            "more": false
+          },
+          {
+            "index": 2,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "two",
+            "more": false
+          },
+          {
+            "index": 4,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "three",
+            "more": false
+          }
+        ],
+        "peer": []
+      }
+    },
+    {
+      "case": "messages from other sessions are never merged, nor with the person's",
+      "items": [
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "<cross-session-message from=\"acp/a\" from-name=\"A\">first note</cross-session-message>",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "<cross-session-message from=\"acp/b\" from-name=\"B\">second note</cross-session-message>",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "and mine",
+          "at": "2026-03-01T09:00:00.000Z"
+        }
+      ],
+      "counts": {
+        "person": 1,
+        "peer": 2
+      },
+      "inputs": {
+        "person": [
+          {
+            "index": 2,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "and mine",
+            "more": false
+          }
+        ],
+        "peer": [
+          {
+            "index": 0,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "first note",
+            "more": false,
+            "fromName": "A",
+            "fromRef": "acp/a"
+          },
+          {
+            "index": 1,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "second note",
+            "more": false,
+            "fromName": "B",
+            "fromRef": "acp/b"
+          }
+        ]
+      }
+    },
+    {
+      "case": "a session only other sessions wrote to",
+      "items": [
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "<cross-session-message from=\"acp/a\" from-name=\"A\">\n\nDo the task.\n</cross-session-message>",
+          "at": "2026-03-01T09:00:00.000Z"
+        },
+        {
+          "role": "assistant",
+          "kind": "text",
+          "text": "On it.",
+          "at": "2026-03-01T09:00:05.000Z"
+        },
+        {
+          "role": "user",
+          "kind": "text",
+          "text": "<cross-session-message from=\"droppen\" kind=\"status\" event=\"turn_end\">\n\n<status-receipt></status-receipt>\n</cross-session-message>",
+          "at": "2026-03-01T09:01:00.000Z"
+        }
+      ],
+      "counts": {
+        "person": 0,
+        "peer": 1
+      },
+      "inputs": {
+        "person": [],
+        "peer": [
+          {
+            "index": 0,
+            "at": "2026-03-01T09:00:00.000Z",
+            "preview": "Do the task.",
+            "more": false,
+            "fromName": "A",
+            "fromRef": "acp/a"
+          }
+        ]
+      }
+    }
+  ]
+}

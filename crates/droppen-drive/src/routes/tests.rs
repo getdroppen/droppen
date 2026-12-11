@@ -7,6 +7,9 @@ use droppen_instance::paths::Paths;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// `GET …/inputs`.
+mod inputs;
+
 /// The routes' own refusals, byte for byte: clients act on `error`, show
 /// `hint`, and the settled question's screen reads `question`.
 #[test]
