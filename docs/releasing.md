@@ -116,7 +116,19 @@ is re-run ([An RC from a pull request](#an-rc-from-a-pull-request)).
    with the AppImages, and `publish-release.sh --dry-run --desktop-linux`.
    A maintainer that is not a contact is a warning there, not a stop. The box is
    refused on a run that publishes: a release's notes decide.
-3. **Tag** the merged commit and push the tag:
+3. **Tag** the merged commit and push the tag. First, **the macOS checks
+   must be green**. `web-reproducible-macos` and the full `fs-guard-macos`
+   run in `.github/workflows/macos-nightly.yml`, once a day on main, and not
+   on every pull request or push. The latest run on main must have passed:
+
+   ```sh
+   gh run list --workflow macos-nightly.yml --branch main --limit 1
+   ```
+
+   If it failed, or if it ran before a change this release carries to the
+   ACP file guard, the hosted MCP servers' process handling, the web build's
+   toolchain or the dependencies, run it on main and wait for it to pass:
+   `gh workflow run macos-nightly.yml --ref main`. Then tag:
 
    ```sh
    git tag -a vX.Y.Z <commit> -m "Droppen vX.Y.Z"
