@@ -3,22 +3,13 @@
 //! Both residents use the protocol-agnostic session shim. Legacy codex exec
 //! runs are still adopted by PID until they finish, but no new exec is spawned.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
+use std::time::Duration;
 
-use futures_util::future::BoxFuture;
-
-use droppen_accounts::store::{AccountError, AccountLaunch, AccountProvider};
-use droppen_base::process_env::redact_values_and_secrets;
-use droppen_base::procs;
-use droppen_base::time::iso8601;
-use droppen_instance::identity::ServerId;
-use droppen_instance::instance::InstanceDirs;
-use droppen_instance::paths::Paths;
-use droppen_sessions::{Injection, InjectionRunState, SessionRef, Source};
-use gotcha::Schematic;
+#[cfg(test)]
+use droppen_sessions::{InjectionRunState, Source};
 
 mod adoption;
 pub mod chat_attachments;
@@ -44,12 +35,27 @@ pub mod shim;
 pub mod testing;
 mod traits;
 
+pub use adoption::{signal_name, Adopted};
 pub use common::{AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
+pub use host::{env_ms, DriverStatesBuilder, InjectionRegistry, ProviderRuns, RunEntry, RunHost, RunState};
+pub use operations::{first_ahead_push, Sent};
+pub use options::{
+    attachment_suffix, claude_prompt, require_provider, AccountChoice, AccountFrom, InjectError, Picks, Placement, QueueAt, SendOptions,
+};
 pub use registry::{
     has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt,
 };
+pub use traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, WrittenAt};
+
+// Crate items that `testing` and the tests below reach through the crate root.
+#[cfg(any(test, feature = "test-support"))]
+use adoption::signal;
+#[cfg(any(test, feature = "test-support"))]
+use host::Timings;
+#[cfg(test)]
+use operations::AHEAD_PUSH_WINDOW;
 
 #[cfg(test)]
 mod tests {

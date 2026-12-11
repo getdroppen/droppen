@@ -1,3 +1,17 @@
+//! The ports the host is handed by the layers above the drivers: the session
+//! feeds, the stored picks, the phone's alerts and the extra secrets to
+//! redact. And [`WrittenAt`], when a file was last written.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use droppen_instance::paths::Paths;
+use droppen_sessions::{InjectionRunState, Source};
+
+#[cfg(doc)]
+use crate::host::RunHost;
+
 /// Additional stored secret values (outside [`droppen_accounts::store::AccountsStore`])
 /// to strip from child output, errors, and stderr via exact-value redaction
 /// ([`RunHost::redact`]). The store sits above the provider base, so the drive

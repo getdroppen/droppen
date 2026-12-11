@@ -1,3 +1,13 @@
+//! What a spawn or a send is asked to do: the login it runs under, the
+//! composer's options, where a message goes in a session's queue, and the
+//! errors that stop a run before it starts.
+
+use droppen_accounts::store::{AccountError, AccountLaunch, AccountProvider};
+use gotcha::Schematic;
+
+#[cfg(doc)]
+use crate::{host::RunHost, operations::Sent};
+
 /// Everything that can stop a run before it starts.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum InjectError {

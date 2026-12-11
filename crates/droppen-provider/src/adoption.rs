@@ -1,3 +1,22 @@
+//! What becomes of the runs the previous server left behind: re-attached
+//! through their shim, watched by pid, or buried; how such a run is stopped
+//! and how its end is written, without signalling a stranger's process; and
+//! how a signal is named to the user.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use droppen_base::procs;
+use droppen_base::time::iso8601;
+use droppen_sessions::{InjectionRunState, Source};
+
+use crate::host::{InjectionRegistry, ProviderRuns, RunEntry, RunHost, RunState};
+use crate::{gate, permissions, questions, runs, shim};
+
+#[cfg(doc)]
+use crate::registry::ProviderRegistry;
+
 /// How often an adopted run's pid is probed.
 ///
 /// An adopted run has no `Child` handle to `wait()` on — the process that
@@ -190,7 +209,7 @@ impl InjectionRegistry {
 
     /// Snapshot managed `.json` and crash-left `.tmp` filenames currently in
     /// `<instance>/mcp-configs/` before adoption starts.
-    fn snapshot_mcp_config_candidates(&self) -> Vec<String> {
+    pub(crate) fn snapshot_mcp_config_candidates(&self) -> Vec<String> {
         let dir = self.instance.mcp_configs();
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Vec::new();
@@ -214,7 +233,7 @@ impl InjectionRegistry {
 
     /// Delete any leftover `.json` or crash-left `.tmp` files from the
     /// pre-adoption snapshot that do not belong to a live/adopted run.
-    fn sweep_orphan_mcp_configs(&self, candidates: &[String], live: &std::collections::HashSet<String>) -> usize {
+    pub(crate) fn sweep_orphan_mcp_configs(&self, candidates: &[String], live: &std::collections::HashSet<String>) -> usize {
         let dir = self.instance.mcp_configs();
         let mut removed = 0;
         for name in candidates {
@@ -315,7 +334,7 @@ impl InjectionRegistry {
     }
 
     /// Put an inherited run back in the map and start watching its pid.
-    fn resume(self: Arc<Self>, runs: Arc<dyn ProviderRuns>, record: runs::RunRecord, claim: gate::SessionLease) {
+    pub(crate) fn resume(self: Arc<Self>, runs: Arc<dyn ProviderRuns>, record: runs::RunRecord, claim: gate::SessionLease) {
         let (finished_tx, _) = tokio::sync::watch::channel(false);
         let run = Arc::new(RunEntry {
             state: Mutex::new(RunState {
@@ -515,7 +534,7 @@ async fn watch_adopted(run: Arc<RunEntry>, record: runs::RunRecord, registry: Ar
 /// Reaching here without one of those is how a Stop button ends a stranger's
 /// build, so the check belongs at the call site where the provenance is known,
 /// not behind a flag passed down to here.
-fn signal(pid: u32, sig: libc::c_int) {
+pub(crate) fn signal(pid: u32, sig: libc::c_int) {
     // SAFETY: a signal to a single pid whose identity the caller has just
     // established; the worst outcome is an `ESRCH`, which is ignored.
     unsafe { libc::kill(pid as libc::pid_t, sig) };

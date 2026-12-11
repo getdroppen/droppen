@@ -1,3 +1,20 @@
+//! What a send did with its message ([`Sent`]), and the host's operations
+//! around a send: the login a start runs on, redacting what a CLI printed, the
+//! limit log, the notices a session shows, and how often a move ahead between
+//! two accounts is pushed.
+
+use std::collections::HashMap;
+
+use droppen_accounts::store::AccountProvider;
+use droppen_base::process_env::redact_values_and_secrets;
+use droppen_sessions::Source;
+
+use crate::host::RunHost;
+use crate::options::{AccountChoice, InjectError, SendOptions};
+
+#[cfg(doc)]
+use crate::{common::ResidentState, traits::ExtraSecrets};
+
 /// What a send did with the message.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Sent {
@@ -302,7 +319,7 @@ impl RunHost {
 
 /// How long one push stands for every other move ahead between the same two
 /// accounts.
-const AHEAD_PUSH_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+pub(crate) const AHEAD_PUSH_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Whether this move ahead from `from` to `to` is the first one in the current
 /// [`AHEAD_PUSH_WINDOW`], and so the one that gets a push.

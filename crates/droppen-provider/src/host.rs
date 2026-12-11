@@ -1,3 +1,32 @@
+//! The host every provider's runs share ([`RunHost`]) and the registry over
+//! it ([`InjectionRegistry`]): a run's entry and state, the runs map and its
+//! journal, the watchdog's timings, whom a change is told to, and what a
+//! provider's runs implement over the host ([`ProviderRuns`]).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use futures_util::future::BoxFuture;
+
+use droppen_base::time::iso8601;
+use droppen_instance::identity::ServerId;
+use droppen_instance::instance::InstanceDirs;
+use droppen_instance::paths::Paths;
+use droppen_sessions::{Injection, InjectionRunState, SessionRef, Source};
+
+use crate::decoration::SpawnDecoration;
+#[cfg(any(test, feature = "test-support"))]
+use crate::testing;
+use crate::traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds};
+use crate::{drafts, gate, idle_exit, permissions, questions, receipts, runs, shim};
+
+#[cfg(doc)]
+use crate::registry::ProviderRegistry;
+#[cfg(doc)]
+use droppen_base::procs;
+
 /// One run's mutable state.
 pub struct RunState {
     /// Running, or how it ended.
@@ -6,11 +35,11 @@ pub struct RunState {
     pub error: Option<String>,
     /// Whether it ended because it was stopped.
     pub interrupted: bool,
-    started_at: String,
+    pub(crate) started_at: String,
     /// When it ended, once it has.
     pub finished_at: Option<String>,
     /// `None` once the child has exited.
-    pid: Option<u32>,
+    pub(crate) pid: Option<u32>,
     /// What [`procs::start_token`] said about [`RunState::pid`] when the run was
     /// last known to be that process, so a signal can prove it still is.
     ///
@@ -18,18 +47,18 @@ pub struct RunState {
     /// still an unreaped child of this process, and the kernel cannot hand a pid
     /// out again before its parent has reaped it. Only an inherited pid — a
     /// number the previous server wrote in a file — needs the proof.
-    pid_token: Option<String>,
-    last_progress: Instant,
-    idle_killed: bool,
+    pub(crate) pid_token: Option<String>,
+    pub(crate) last_progress: Instant,
+    pub(crate) idle_killed: bool,
     /// The session id the watchdog checks the transcript mtime of; a codex run
     /// re-points it once the real thread id is known.
-    current_id: String,
+    pub(crate) current_id: String,
     /// Identifies this run in `runs.json`, so completion removes its own entry.
-    run_id: String,
+    pub(crate) run_id: String,
     /// This run's cross-instance claim on the session, held for exactly as long
     /// as the CLI is running. `None` once it has finished, and on a run that
     /// never launched.
-    lock: Option<gate::SessionLease>,
+    pub(crate) lock: Option<gate::SessionLease>,
 }
 
 impl RunState {
@@ -118,11 +147,11 @@ pub struct RunHost {
     /// Only ever this process' own: everything keyed by it is in memory and
     /// dies with the registry. See [`RunHost::key_of`].
     server: ServerId,
-    runs: Mutex<HashMap<String, Arc<RunEntry>>>,
+    pub(crate) runs: Mutex<HashMap<String, Arc<RunEntry>>>,
     /// Where a resident's shim leaves its socket, stderr tail and tombstone.
     pub shim_dir: PathBuf,
     /// How long a codex run may make no progress before it is ended.
-    idle_timeout: Duration,
+    pub(crate) idle_timeout: Duration,
     /// How long each rung of a resident's interrupt ladder waits for the turn to
     /// end before the next signal.
     ///
@@ -152,7 +181,7 @@ pub struct RunHost {
     /// server headers and env vars) to strip via exact-value redaction in
     /// [`RunHost::redact`]. Set once, at startup; empty in tests that build no
     /// drive.
-    extra_secrets: std::sync::OnceLock<Arc<dyn ExtraSecrets>>,
+    pub(crate) extra_secrets: std::sync::OnceLock<Arc<dyn ExtraSecrets>>,
     /// The idempotency claims and receipts of messages a client named, in
     /// this instance's database. The drivers report into it by queue id; see
     /// [`receipts`].
@@ -160,17 +189,17 @@ pub struct RunHost {
     /// The questions claude stopped to ask, in this instance's database. The
     /// drivers open and close them; the answer routes compare-and-set them.
     /// See [`questions`].
-    questions: Arc<questions::Questions>,
+    pub(crate) questions: Arc<questions::Questions>,
     /// The tool permission prompts agents stopped to ask, in this instance's
     /// database. See [`permissions`].
-    permissions: Arc<permissions::Permissions>,
+    pub(crate) permissions: Arc<permissions::Permissions>,
     /// What each resident claude is thinking right now, as a running count;
     /// written by the drivers, read by the session feeds. See [`drafts`].
     pub drafts: drafts::Drafts,
     /// Per-session user-visible notices recorded by providers (e.g. when a
     /// stored cold-resume setting was skipped on Codex because it is no longer
     /// supported). Keyed by `"<source>/<id>"`.
-    notices: Mutex<HashMap<String, Vec<String>>>,
+    pub(crate) notices: Mutex<HashMap<String, Vec<String>>>,
     /// Shared concurrency limit for graceful idle retirements across all
     /// providers (L12: prevents CPU/I/O spikes when switching from `0` to `N`
     /// seconds wakes many idle drivers simultaneously).
@@ -178,12 +207,12 @@ pub struct RunHost {
     /// What the spawn gate and the session's claim were at each traced point
     /// of a spawn; see [`testing::Step`].
     #[cfg(any(test, feature = "test-support"))]
-    steps: Mutex<Vec<testing::Step>>,
+    pub(crate) steps: Mutex<Vec<testing::Step>>,
     /// The spawn gate of the provider registry over this host, while that
     /// registry lasts: one registry per host, as two would each run a part
     /// of one source's sessions ([`Self::hold_gate`]). The steps are read off
     /// it.
-    gate: Mutex<Weak<gate::SpawnGate>>,
+    pub(crate) gate: Mutex<Weak<gate::SpawnGate>>,
 }
 
 /// The host whose runs every provider shares ([`RunHost`]), what a provider
@@ -208,13 +237,13 @@ pub struct InjectionRegistry {
 }
 
 /// How a host's watchdog and interrupt ladder are timed.
-struct Timings {
+pub(crate) struct Timings {
     /// [`RunHost::idle_timeout`].
-    idle_timeout: Duration,
+    pub(crate) idle_timeout: Duration,
     /// [`RunHost::interrupt_step`].
-    interrupt_step: Duration,
+    pub(crate) interrupt_step: Duration,
     /// [`RunHost::watchdog_interval`].
-    watchdog_interval: Duration,
+    pub(crate) watchdog_interval: Duration,
 }
 
 /// Whoever follows a session from outside the driver: the per-session feed and
@@ -288,7 +317,7 @@ impl RunHost {
     }
 
     /// The host of a registry's runs, the watchdog timed by `timings`.
-    fn timed(
+    pub(crate) fn timed(
         paths: Arc<Paths>,
         instance: &InstanceDirs,
         accounts: Arc<droppen_accounts::store::AccountsStore>,
@@ -482,7 +511,7 @@ impl RunHost {
     /// on. Both registries are bounded by sessions this server process has
     /// driven, rather than by transcript or list rows, so the snapshot is cheap
     /// to make and cheap to carry.
-    fn snapshot<'a>(&self, parts: impl IntoIterator<Item = &'a dyn ProviderRuns>) -> droppen_sessions::DriverStates {
+    pub(crate) fn snapshot<'a>(&self, parts: impl IntoIterator<Item = &'a dyn ProviderRuns>) -> droppen_sessions::DriverStates {
         let mut states = DriverStatesBuilder::default();
         for runs in parts {
             runs.add_to(&mut states);
@@ -511,7 +540,7 @@ impl RunHost {
     /// its runs': a registry dropped while a driver still holds its runs lets
     /// a new one in. Nothing in production drops one: the entry builds one and
     /// keeps it for the life of the server.
-    fn hold_gate(&self, gate: &Arc<gate::SpawnGate>) {
+    pub(crate) fn hold_gate(&self, gate: &Arc<gate::SpawnGate>) {
         let mut held = self.gate.lock().expect("held gate");
         if held.strong_count() > 0 {
             drop(held);
