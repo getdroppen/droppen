@@ -10,9 +10,11 @@
 #   late    2s after the login, as the app on a slow start (a SIGTERM before
 #           then kills it, 143)
 #   never   not at all
+#   exit    not at all: it stops its server and exits 2s after the login
 # On SIGTERM it stops its server, says so as the app does when $STUB_GRACEFUL is
 # 1, and exits $STUB_EXIT. Xvfb and the D-Bus session are left out: xvfb-run
-# and dbus-run-session here only run the command.
+# and dbus-run-session here only run the command. Each start has 30s, so a
+# smoke that waits too long fails here instead of hanging.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SMOKE=$HERE/smoke-desktop-linux.sh
@@ -64,8 +66,12 @@ def quit(*_):
     sys.exit(int(os.environ["STUB_EXIT"]))
 
 mode = os.environ["STUB_SIGTERM"]
-if mode == "late":
+if mode in ("late", "exit"):
     time.sleep(2)
+if mode == "exit":
+    server.terminate()
+    server.wait()
+    sys.exit(1)
 if mode != "never":
     signal.signal(signal.SIGTERM, quit)
 while True:
@@ -74,10 +80,11 @@ PY
 
 # expect: pass|fail, description, what its output must have, stand-in settings
 expect() {
-  local want=$1 what=$2 needle=$3 got=pass
+  local want=$1 what=$2 needle=$3 got=pass status=0
   shift 3
-  env "$@" PATH="$TMP/bin:$PATH" LOG="$TMP/app.log" DROPPEN_SMOKE_UP_SECONDS=5 \
-    bash "$SMOKE" --start python3 "$TMP/stub.py" >"$TMP/out" 2>&1 || got=fail
+  timeout -k 5 30 env "$@" PATH="$TMP/bin:$PATH" LOG="$TMP/app.log" DROPPEN_SMOKE_UP_SECONDS=5 \
+    bash "$SMOKE" --start python3 "$TMP/stub.py" >"$TMP/out" 2>&1 || status=$?
+  case $status in 0) ;; 124 | 137) got=fail; echo "timed out after 30s" >>"$TMP/out" ;; *) got=fail ;; esac
   pkill -KILL -f "$TMP/stub.py" 2>/dev/null || true
   if [ "$got" != "$want" ]; then
     fail "$what: want $want, got $got: $(tail -n 1 "$TMP/out")"
@@ -92,6 +99,7 @@ expect pass "catches SIGTERM at once" "ok: down on SIGTERM" STUB_SIGTERM=now STU
 # A SIGTERM as soon as the app has logged in would kill this one (143).
 expect pass "catches SIGTERM only 2s after the login" "ok: down on SIGTERM" STUB_SIGTERM=late STUB_GRACEFUL=1 STUB_EXIT=0
 expect fail "never catches SIGTERM" "the app does not catch SIGTERM 5s after it logged in" STUB_SIGTERM=never STUB_GRACEFUL=1 STUB_EXIT=0
+expect fail "exits before it catches SIGTERM" "the app exited before it caught SIGTERM" STUB_SIGTERM=exit STUB_GRACEFUL=1 STUB_EXIT=0
 expect fail "exits 3 on SIGTERM" "the app exited with 3 on SIGTERM" STUB_SIGTERM=now STUB_GRACEFUL=1 STUB_EXIT=3
 expect fail "quits without stopping its server gracefully" "the app did not stop its server gracefully" STUB_SIGTERM=now STUB_GRACEFUL=0 STUB_EXIT=0
 
