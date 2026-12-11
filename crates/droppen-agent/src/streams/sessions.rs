@@ -431,11 +431,7 @@ impl Sync {
             .source_of(row)
             .ok_or_else(|| CompactFailure::Missing("an unknown session stream".into()))?;
         let (transcript, sig, archived) = match self.source.transcript_for_compaction(source, &row.id).await {
-            CompactionTranscript::Ready {
-                transcript,
-                sig,
-                archived,
-            } => (transcript, sig, archived),
+            CompactionTranscript::Ready { transcript, sig, archived } => (transcript, sig, archived),
             CompactionTranscript::Missing => return Err(CompactFailure::Missing("the session is gone".into())),
             CompactionTranscript::Unreadable => return Err(CompactFailure::Transient("unreadable".into())),
         };
@@ -443,11 +439,9 @@ impl Sync {
         // The pages must be exactly what the records fold to: the transcript
         // still agrees with the copy through its end, and the pages stop there.
         let chain = transcript.chain();
-        let matched = cursor.as_ref().is_some_and(|cursor| {
-            cursor
-                .end_fp()
-                .is_some_and(|fp| chain.at(cursor.end).is_some_and(|ours| ours == fp))
-        });
+        let matched = cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.end_fp().is_some_and(|fp| chain.at(cursor.end).is_some_and(|ours| ours == fp)));
         if !matched {
             if archived && (row.pending.is_none() || self.held.contains_key(&row.stream)) {
                 // Archived rebases re-upload all pages from scratch (`reuse = false`).

@@ -41,38 +41,38 @@
 //! Once a device reads them, streams are named per key epoch ([`naming`]): a
 //! rotation moves them to new names, and re-encryption is that move.
 
-pub(crate) mod content;
-pub(crate) mod naming;
-pub(crate) mod retention;
-pub mod source;
-pub(crate) mod store;
-pub(crate) mod writer;
-mod events;
-mod plan;
-mod rounds;
-mod sessions;
 #[cfg(test)]
 mod compaction_tests;
+pub(crate) mod content;
+mod events;
+pub(crate) mod naming;
+mod plan;
 #[cfg(test)]
 mod quota_tests;
+pub(crate) mod retention;
+mod rounds;
+mod sessions;
+pub mod source;
+pub(crate) mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_transcripts;
+pub(crate) mod writer;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ed25519_dalek::SigningKey;
 use droppen_proto::frame::Frame;
 use droppen_proto::record::StreamId;
+use ed25519_dalek::SigningKey;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::AgentFiles;
-use content::{CliVersions, Scope};
 #[cfg(test)]
 use content::SessionCursor;
+use content::{CliVersions, Scope};
 use plan::short;
 #[cfg(test)]
 use plan::{copy_start, ms_iso, session_plan};
@@ -84,9 +84,9 @@ use source::StreamSource;
 #[cfg(test)]
 use store::{Kind, PageRef};
 use store::{Row, Store};
+use writer::Writer;
 #[cfg(test)]
 use writer::{PageSpec, Plan};
-use writer::Writer;
 
 use super::bridge::Loopback;
 
@@ -203,9 +203,7 @@ struct Held {
 /// [`COMPACT_RETRY_INITIAL`], doubling up to [`COMPACT_RETRY_MAX`].
 fn compact_retry_wait(failures: u32) -> Duration {
     let shift = failures.saturating_sub(1).min(16);
-    COMPACT_RETRY_INITIAL
-        .saturating_mul(1u32 << shift)
-        .min(COMPACT_RETRY_MAX)
+    COMPACT_RETRY_INITIAL.saturating_mul(1u32 << shift).min(COMPACT_RETRY_MAX)
 }
 
 /// A stream whose local compaction failed or was deferred for storage, waiting
@@ -599,9 +597,7 @@ impl Sync {
         }
         let capped = wait >= COMPACT_RETRY_MAX;
         let newly_capped = capped && !prev.is_some_and(|r| r.warned_capped);
-        let due_warn = failures == 1
-            || newly_capped
-            || prev.is_some_and(|r| now.duration_since(r.warned_at) >= COMPACT_WARN_EVERY);
+        let due_warn = failures == 1 || newly_capped || prev.is_some_and(|r| now.duration_since(r.warned_at) >= COMPACT_WARN_EVERY);
         let warned_at = if due_warn {
             tracing::warn!(
                 stream = %short(&stream),
@@ -701,8 +697,8 @@ impl Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::test_transcripts::{encode_fp, TestItems, TestTranscript};
+    use super::*;
 
     /// Host identity renewal (§5.4): the writer remembers which key it signs
     /// with; started with another — a renewed key — every stream with a

@@ -238,10 +238,7 @@ impl Sync {
         let all = self.writer.store.all();
         let first = self.first_epoch();
         let sessions = naming::by_session(&all);
-        let in_scope: Vec<&Box<dyn ListedSession>> = rows
-            .iter()
-            .filter(|r| scope.admits(r, now) && !held_out.contains(&r.row_key()))
-            .collect();
+        let in_scope: Vec<&Box<dyn ListedSession>> = rows.iter().filter(|r| scope.admits(r, now) && !held_out.contains(&r.row_key())).collect();
         for summary in in_scope {
             if self.writer.in_flight() >= MAX_IN_FLIGHT || !self.budget.available() {
                 break;
@@ -287,7 +284,13 @@ impl Sync {
     /// The index's entries: the sessions in scope (less those held out for
     /// space), each — once a device reads epoch names — with the epoch its
     /// stream is named under (`se`).
-    pub(super) fn index_entries(&self, rows: &[Box<dyn ListedSession>], held_out: &HashSet<String>, target: u32, now: u64) -> BTreeMap<String, String> {
+    pub(super) fn index_entries(
+        &self,
+        rows: &[Box<dyn ListedSession>],
+        held_out: &HashSet<String>,
+        target: u32,
+        now: u64,
+    ) -> BTreeMap<String, String> {
         let mut wanted = content::index_rows(rows, &self.scope, now);
         wanted.retain(|key, _| !held_out.contains(key));
         if self.streams2 {
