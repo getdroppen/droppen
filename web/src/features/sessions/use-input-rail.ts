@@ -8,18 +8,20 @@
  *   live feed (`ready` false): no request, and no dot can be taken.
  * - It asks nothing because of a scroll. The index is asked for when the view
  *   goes live, when the reader switches origin or pages back in the list, and
- *   again (at most every `REASK_MS`) when the feed comes back, when the list
- *   opens over a transcript that grew past the window, when the window shrank
- *   (the transcript was rewritten), or once when a jump landed on a row that
- *   is no input.
+ *   again when the window shrank (the transcript was rewritten), once when a
+ *   jump landed on a row that is no input, and, no sooner than `REASK_MS`
+ *   after the last request, when the list opens over a transcript that grew
+ *   past the window, when the feed comes back, and once after a request that
+ *   failed in a way that may pass while the view stays live.
  * - It never reports anything seen and never touches a read mark. A jump is
  *   the in-session search's (`jumpToItem`), which pages the target in and
  *   lands on it without re-pinning, so nothing below it is marked read.
- * - A server that does not have the route (404: an older one, or the session
- *   is not there), an agent that does not offer it (403 `not_offered`), an
- *   offline copy that cannot answer (503) or any other failure leaves the
- *   list to what the window holds: no error shown, and the first two are
- *   never asked again for that session while the page is open.
+ * - A server that does not have the route (an older one's 404), an agent that
+ *   does not offer it (403 `not_offered`), an offline copy that cannot answer
+ *   (503) or any other failure, the route's own 404 for a transcript not
+ *   there yet included, leaves the list to what the window holds: no error
+ *   shown, and the first two are never asked again for that session while
+ *   the page is open.
  *
  * The current input — the one the reader is in — is worked out from the row
  * at the top of the view (`captureViewportAnchor`), at most once a frame and
@@ -70,6 +72,9 @@ export type InputsFailure = "absent" | "offline" | "error";
 /** What a failed `GET …/inputs` means for the list, from its status and body. */
 export function inputsFailureOf(status: number | null, body: unknown): InputsFailure {
   const error = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
+  // The route's own 404: the session's transcript is not there (yet), which
+  // says nothing of the server. An older server's is `not found`.
+  if (status === 404 && error === "session not found") return "error";
   if (status === 404 || status === 400 || (status === 403 && error === "not_offered")) return "absent";
   if (status === 503) return "offline";
   return "error";
@@ -177,6 +182,14 @@ export function useInputRail(host: InputRailHost): InputRailView {
   const asking = useRef<AbortController | null>(null);
   const askedAt = useRef(0);
   const verified = useRef(false);
+  // The one request waiting for `REASK_MS` to pass, and whether a failure has
+  // had its one more try since the last answer or the feed's last return.
+  const later = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const retried = useRef(false);
+  const cancelLater = useCallback(() => {
+    clearTimeout(later.current);
+    later.current = undefined;
+  }, []);
 
   // Another session in the same view: nothing known is about it.
   const lastKey = useRef(key);
@@ -187,14 +200,22 @@ export function useInputRail(host: InputRailHost): InputRailView {
     asking.current = null;
     askedAt.current = 0;
     verified.current = false;
+    cancelLater();
+    retried.current = false;
     setKnown(NOTHING);
     setChosen(null);
     setLoadingEarlier(false);
     setJumping(null);
     setFailed(null);
     setTop(Number.POSITIVE_INFINITY);
-  }, [key]);
-  useEffect(() => () => asking.current?.abort(), []);
+  }, [key, cancelLater]);
+  useEffect(
+    () => () => {
+      asking.current?.abort();
+      cancelLater();
+    },
+    [cancelLater],
+  );
 
   /** One request: its answer, why there is none, or `null` when it was called off. */
   const ask = useCallback(
@@ -220,6 +241,7 @@ export function useInputRail(host: InputRailHost): InputRailView {
         setKnown((prev) => (prev.failure === "absent" ? prev : { ...prev, failure: "absent" }));
         return;
       }
+      cancelLater();
       asking.current?.abort();
       const controller = new AbortController();
       asking.current = controller;
@@ -241,8 +263,20 @@ export function useInputRail(host: InputRailHost): InputRailView {
         });
       });
     },
-    [ask, key],
+    [ask, key, cancelLater],
   );
+
+  /** Ask again once `REASK_MS` has passed since the last request: now, or with one timer. */
+  const reask = useCallback(() => {
+    if (later.current !== undefined) return;
+    const wait = askedAt.current + REASK_MS - Date.now();
+    if (wait <= 0) fetchIndex(chosenRef.current);
+    else
+      later.current = setTimeout(() => {
+        later.current = undefined;
+        fetchIndex(chosenRef.current);
+      }, wait);
+  }, [fetchIndex]);
 
   // Once the view is live, the first answer.
   const hasAnswer = known.counts !== null;
@@ -255,10 +289,26 @@ export function useInputRail(host: InputRailHost): InputRailView {
   useEffect(() => {
     const back = ready && !wasReady.current;
     wasReady.current = ready;
+    if (!ready) {
+      cancelLater();
+      retried.current = false;
+      return;
+    }
     const at = knownRef.current;
     if (!back || at.failure === "absent" || (at.counts === null && at.failure === null)) return;
-    if (Date.now() - askedAt.current >= REASK_MS) fetchIndex(chosenRef.current);
-  }, [ready, fetchIndex]);
+    reask();
+  }, [ready, reask, cancelLater]);
+
+  // A failure that may pass (an offline copy, a refused or lost request) while
+  // the view stays live: asked again once, never in a loop. An answer, or the
+  // feed's next return, allows one more.
+  useEffect(() => {
+    if (known.failure === null) retried.current = false;
+    if (!ready || retried.current || asking.current || later.current !== undefined) return;
+    if (known.failure !== "offline" && known.failure !== "error") return;
+    retried.current = true;
+    reask();
+  }, [ready, known.failure, reask]);
 
   // The window shrank: the transcript was rewritten, and what the answer says
   // is about other items. Its own earlier length, never the answer's — the

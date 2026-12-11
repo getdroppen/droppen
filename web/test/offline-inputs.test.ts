@@ -7,7 +7,8 @@
 // paged with `before`, refused where the machine refuses, nothing for a
 // session with no copy, and never a write. The second half is how a failed
 // request is read (`inputsFailureOf`): the rail falls back to the window for
-// all of them, and never asks again for the first two.
+// all of them, and never asks again for the first two; the route's own 404
+// for a session not there (yet) is not one of them.
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { components } from "../src/api/schema.js";
@@ -161,10 +162,17 @@ test("a page with no offline copy to answer from says 503, which the rail reads 
 });
 
 test("an older server (404), an agent that does not offer the route (403 not_offered) and a refused query (400) are never asked again", () => {
-  assert.equal(inputsFailureOf(404, { error: "not found" }), "absent");
-  assert.equal(inputsFailureOf(404, { error: "session not found" }), "absent");
+  assert.equal(inputsFailureOf(404, { error: "not found" }), "absent", "an older server's unknown /api route");
+  assert.equal(inputsFailureOf(404, undefined), "absent", "whatever else an older server answers");
   assert.equal(inputsFailureOf(403, { error: "not_offered", message: "the device you reach does not offer that to other devices" }), "absent");
   assert.equal(inputsFailureOf(400, { error: "origin must be person or peer" }), "absent");
+});
+
+test("the route's own 404, a session whose transcript is not there (yet), says nothing of the server: asked again later", async () => {
+  assert.equal(inputsFailureOf(404, { error: "session not found" }), "error");
+  // The offline transport answers a session it has no row for the same way.
+  const got = await call(new Source(), "/api/sessions/claude/nope/inputs");
+  assert.equal(inputsFailureOf(got.status, got.body), "error");
 });
 
 test("anything else is a failure to try again later: another 403, a 5xx, no answer at all", () => {

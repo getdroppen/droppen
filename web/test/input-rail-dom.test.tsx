@@ -13,6 +13,11 @@
 // - a server without the route (404), an agent that does not offer it (403
 //   `not_offered`) or an offline copy (503): what the window holds, no error,
 //   and no request again for the first two;
+// - a failure that may pass is asked again once, `REASK_MS` after the last
+//   request, deferred rather than dropped, never in a loop; the route's own
+//   404 for a transcript not there yet is not remembered;
+// - a request is called off when the view moves to another session or goes
+//   away, and late earlier inputs are not stitched onto a fresher page;
 // - what a live session adds after the answer is drawn without asking.
 //
 // jsdom lays nothing out, so the boxes the rail reads are given sizes here:
@@ -43,15 +48,16 @@ interface Asked {
   method: string;
   path: string;
   query: URLSearchParams;
+  signal: AbortSignal;
 }
 const asked: Asked[] = [];
 /** How the machine answers `GET …/inputs`; set by each test. */
-let answer: (url: URL) => Response = () => Response.json({ error: "not found" }, { status: 404 });
+let answer: (url: URL) => Response | Promise<Response> = () => Response.json({ error: "not found" }, { status: 404 });
 
 openLocalMachine({
   fetch: async (request: Request) => {
     const url = new URL(request.url);
-    asked.push({ method: request.method.toUpperCase(), path: url.pathname, query: url.searchParams });
+    asked.push({ method: request.method.toUpperCase(), path: url.pathname, query: url.searchParams, signal: request.signal });
     if (url.pathname.endsWith("/inputs")) return answer(url);
     return Response.json({ error: "not found" }, { status: 404 });
   },
@@ -172,18 +178,24 @@ function View({ id, initial }: { id: string; initial: HostState }) {
 }
 
 let mounted: { unmount: () => void } | null = null;
+/** The mounted view, now showing session `id`. */
+let rerender: (id: string) => Promise<void> = async () => undefined;
 async function mount(id: string, initial: HostState) {
   const root = createRoot(container as never);
-  await React.act(async () =>
-    root.render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <MachineProvider machine={LOCAL}>
-          <View id={id} initial={initial} />
-        </MachineProvider>
-      </QueryClientProvider>,
-    ),
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = (of: string) => (
+    <QueryClientProvider client={client}>
+      <MachineProvider machine={LOCAL}>
+        <View id={of} initial={initial} />
+      </MachineProvider>
+    </QueryClientProvider>
   );
+  await React.act(async () => root.render(tree(id)));
   mounted = root;
+  rerender = async (of) => {
+    await React.act(async () => root.render(tree(of)));
+    await settle();
+  };
   await settle();
 }
 const settle = (ms = 40) => React.act(async () => void (await flush(ms)));
@@ -191,6 +203,23 @@ const update = async (next: Partial<HostState>) => {
   await React.act(async () => setHost(next));
   await settle();
 };
+
+/** `Date.now` held still from here on, moved by setting `clock` (ms); put back after each test. */
+const realNow = Date.now;
+let clock = 0;
+function holdClock() {
+  const base = realNow();
+  clock = 0;
+  Date.now = () => base + clock;
+}
+/** An answer kept back until the test lets it through. */
+function heldAnswer() {
+  const held = { release: (_: Response) => undefined as void };
+  answer = () => new Promise<Response>((resolve) => (held.release = resolve));
+  return held;
+}
+const offline = () => Response.json({ error: "machine_offline", message: "offline", hint: "offline" }, { status: 503 });
+const failing = () => Response.json({ error: "listing inputs failed" }, { status: 500 });
 
 afterEach(async () => {
   // Whatever happened, nothing was ever reported seen, and nothing but read.
@@ -208,6 +237,7 @@ afterEach(async () => {
   paneWidth = 1000;
   railHeight = 600;
   window.matchMedia = realMatchMedia;
+  Date.now = realNow;
   forgetAbsentInputs();
   document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
 });
@@ -459,6 +489,183 @@ test("an offline copy that cannot answer (503): the window's inputs, then the wh
     Date.now = now;
   }
   assert.equal(inputRequests().length, 2, "asked again when back");
+  assert.equal(dots().length, 300);
+});
+
+/* ── asked again, and what is called off ───────────────────────────────── */
+
+test("a 503 the feed is back from within REASK_MS: asked again when REASK_MS is up, not dropped", async () => {
+  holdClock();
+  const all = turns(300);
+  answer = offline;
+  railHeight = 10_000;
+  await mount("offline-soon", { ready: true, window: windowOf(all, 40) });
+  assert.equal(inputRequests().length, 1);
+  serve(all);
+  await update({ ready: false });
+  clock = REASK_MS - 500;
+  await update({ ready: true });
+  const scroller = document.querySelector(".transcript-scroll")!;
+  for (let i = 0; i < 10; i++) scroller.dispatchEvent(new window.Event("scroll"));
+  await settle();
+  assert.equal(inputRequests().length, 1, "not yet, and a scroll asks nothing");
+  await settle(700);
+  assert.equal(inputRequests().length, 2, "asked once REASK_MS was up");
+  assert.equal(dots().length, 300);
+  clock = 5 * REASK_MS;
+  await settle(150);
+  assert.equal(inputRequests().length, 2, "and only once");
+});
+
+test("a request that fails while the view stays live (500): asked again once, REASK_MS after it", async () => {
+  holdClock();
+  const all = turns(300);
+  answer = () => {
+    clock = REASK_MS - 300; // the answer was slow to come
+    serve(all);
+    return failing();
+  };
+  railHeight = 10_000;
+  await mount("error-live", { ready: true, window: windowOf(all, 40) });
+  assert.equal(inputRequests().length, 1);
+  assert.equal(dots().length, 20, "the window's, meanwhile");
+  await settle(450);
+  assert.equal(inputRequests().length, 2);
+  assert.equal(dots().length, 300);
+});
+
+test("one more try only: a second failure waits for the feed's next return, never a loop", async () => {
+  holdClock();
+  answer = () => {
+    clock += REASK_MS - 300;
+    return failing();
+  };
+  railHeight = 10_000;
+  await mount("error-twice", { ready: true, window: windowOf(turns(300), 40) });
+  await settle(450);
+  assert.equal(inputRequests().length, 2, "the one more try");
+  clock += 6 * REASK_MS;
+  await settle(450);
+  assert.equal(inputRequests().length, 2, "no third on its own");
+  await update({ ready: false });
+  await update({ ready: true });
+  assert.equal(inputRequests().length, 3, "the feed back allows one more");
+  clock += 6 * REASK_MS;
+  await settle(450);
+  assert.equal(inputRequests().length, 3);
+});
+
+test("the route's own 404, no transcript there yet, is not the server's: asked again later, and on the next visit", async () => {
+  holdClock();
+  const all = turns(30);
+  answer = () => {
+    clock = REASK_MS - 300;
+    return Response.json({ error: "session not found" }, { status: 404 });
+  };
+  railHeight = 10_000;
+  await mount("not-yet", { ready: true, window: windowOf(all, 10) });
+  assert.equal(inputRequests().length, 1);
+  await settle(450);
+  assert.equal(inputRequests().length, 2, "asked again");
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  serve(all);
+  await mount("not-yet", { ready: true, window: windowOf(all, 10) });
+  assert.equal(inputRequests().length, 3, "not remembered as a server without the route");
+  assert.equal(dots().length, 30);
+});
+
+test("opening the list after a failure, REASK_MS on, asks again, and the later try it stands for does not fire", async () => {
+  holdClock();
+  const all = turns(60);
+  answer = () => {
+    clock = REASK_MS - 600; // the later try is due in 600ms
+    return failing();
+  };
+  railHeight = 10_000;
+  await mount("opened-retry", { ready: true, window: windowOf(all, 40) });
+  assert.equal(inputRequests().length, 1);
+  serve(all);
+  clock = REASK_MS + 1;
+  await click(document.querySelector("[data-input-rail-list]")!);
+  await settle();
+  assert.equal(inputRequests().length, 2, "asked as the list opened");
+  assert.equal(document.querySelectorAll("[data-input-list] [data-input-row]").length, 60);
+  await settle(800);
+  assert.equal(inputRequests().length, 2, "the later try was called off");
+});
+
+test("a transcript rewritten shorter (the window shrank): what was known is dropped and asked again", async () => {
+  const all = turns(40);
+  serve(all);
+  await mount("shrink", { ready: true, window: windowOf(all) });
+  assert.equal(inputRequests().length, 1);
+  assert.equal(dots().length, 40);
+  const rewritten = turns(10);
+  serve(rewritten);
+  await update({ window: windowOf(rewritten) });
+  assert.equal(inputRequests().length, 2, "asked again");
+  assert.equal(dots().length, 10);
+});
+
+test("another session in the same view: the request for the first is called off, and its late answer is not drawn", async () => {
+  const first = turns(30);
+  const held = heldAnswer();
+  await mount("switch-a", { ready: true, window: windowOf(first) });
+  assert.equal(inputRequests().length, 1);
+  const second = turns(3);
+  await React.act(async () => setHost({ ready: false, window: windowOf(second) }));
+  await rerender("switch-b");
+  assert.ok(inputRequests()[0]!.signal.aborted, "called off");
+  held.release(Response.json(answerInputs(first, 0, "sig-a", first.length, {})));
+  await settle();
+  assert.equal(dots().length, 3, "the second session's own");
+  assert.equal(inputRequests().length, 1, "nothing asked for it before it is live");
+});
+
+test("unmounted: the request in flight is called off, and a later try is not left to fire", async () => {
+  holdClock();
+  const held = heldAnswer();
+  await mount("gone", { ready: true, window: windowOf(turns(5)) });
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  assert.ok(inputRequests()[0]!.signal.aborted, "called off");
+  held.release(failing());
+  answer = () => {
+    clock = REASK_MS - 200;
+    return failing();
+  };
+  await mount("gone-later", { ready: true, window: windowOf(turns(5)) });
+  assert.equal(inputRequests().length, 2);
+  await React.act(async () => mounted?.unmount());
+  mounted = null;
+  await settle(400);
+  assert.equal(inputRequests().length, 2, "nothing asked after the view went away");
+});
+
+test("earlier inputs that come back after a fresh answer replaced the page are dropped, not stitched on", async () => {
+  holdClock();
+  const all = turns(650);
+  serve(all);
+  railHeight = 10_000;
+  await mount("stale-earlier", { ready: true, window: windowOf(all, 100) });
+  assert.equal(dots()[0]!.getAttribute("data-input-dot"), "700");
+  const grown = turns(700);
+  const held = { release: (_: Response) => undefined as void };
+  answer = (url) =>
+    url.searchParams.has("before")
+      ? new Promise<Response>((resolve) => (held.release = resolve))
+      : Response.json(answerInputs(grown, 0, `sig-${grown.length}`, grown.length, {}));
+  await click(document.querySelector('[data-input-cap="up"]')!);
+  assert.equal(inputRequests().at(-1)!.query.get("before"), "700");
+  // Meanwhile the transcript grew and the feed came back: a fresh newest page.
+  await update({ ready: false, window: windowOf(grown, 100) });
+  clock = REASK_MS + 1;
+  await update({ ready: true });
+  assert.equal(dots()[0]!.getAttribute("data-input-dot"), "800", "the fresh page");
+  held.release(Response.json(answerInputs(all, 0, `sig-${all.length}`, all.length, { before: 700 })));
+  await settle();
+  assert.equal(dots()[0]!.getAttribute("data-input-dot"), "800", "the late earlier ones are dropped");
   assert.equal(dots().length, 300);
 });
 

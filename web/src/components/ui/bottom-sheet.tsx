@@ -6,9 +6,11 @@ import { cn } from "@/lib/cn";
  * A dialog that rises from the bottom edge of a phone's screen: the shared
  * dialog's surface (`bg`, a 1px `border-strong` top line, square corners, no
  * shadow), as wide as the screen, at most 70% of its height, and clear of the
- * home indicator and the side insets (`pb-safe px-safe`). Its body scrolls
- * inside it. Base UI's dialog, so focus is trapped, Esc and a tap on the
- * backdrop close it, and focus goes back to what opened it.
+ * home indicator and the side insets (`pb-safe px-safe`). Its body is a
+ * column that scrolls inside it, so a child that fills it (`flex-1 min-h-0`)
+ * can keep its own header in sight and scroll only what is under it. Base
+ * UI's dialog, so focus is trapped, Esc and a tap on the backdrop close it,
+ * and focus goes back to what opened it.
  */
 export function BottomSheet({
   open,
@@ -42,7 +44,7 @@ export function BottomSheet({
               <XIcon className="size-4" />
             </BaseDialog.Close>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</div>
         </BaseDialog.Popup>
       </BaseDialog.Portal>
     </BaseDialog.Root>

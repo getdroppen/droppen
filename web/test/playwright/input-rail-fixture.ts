@@ -6,7 +6,8 @@
  *   steps — the window a view opens with holds only the last few of them.
  * - `peer`: a session another session drives: its messages, the receipts
  *   Droppen writes between them (never an input), no prompt of the person's.
- * - `mixed`: enough of both to switch between them.
+ * - `mixed`: enough of both to switch between them, more than a phone's
+ *   sheet shows at once.
  * - `many`: 320 prompts, more than a rail has room for and more than the
  *   server lists at once.
  *
@@ -129,7 +130,7 @@ function peerItems(): TranscriptItem[] {
 
 function mixedItems(): TranscriptItem[] {
   const items: TranscriptItem[] = [];
-  for (let t = 0; t < 14; t++) {
+  for (let t = 0; t < 28; t++) {
     const opener = t % 7 < 3 ? prompt(PROMPTS[(t + 3) % PROMPTS.length]!, t * 8) : peerMessage(t, t * 8);
     items.push(opener, ...work(t, t * 8 + 1, 3));
   }

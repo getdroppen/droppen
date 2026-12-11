@@ -123,7 +123,7 @@ test.describe("desktop: the rail beside the transcript", () => {
     expect(ring.background).toBe("rgba(0, 0, 0, 0)");
 
     await open(page, MIXED);
-    await expect(page.locator('nav[data-input-rail="person"] [data-input-dot]:not([aria-disabled])')).toHaveCount(6);
+    await expect(page.locator('nav[data-input-rail="person"] [data-input-dot]:not([aria-disabled])')).toHaveCount(12);
     const writes = await settledWrites(page);
     await page.locator("[data-input-rail-list]").click();
     const peer = page.locator('[data-input-origin="peer"]');
@@ -131,8 +131,8 @@ test.describe("desktop: the rail beside the transcript", () => {
     await expect(page.locator('[data-input-origin="person"]')).toHaveAttribute("aria-pressed", "true");
     await peer.click();
     await expect(peer).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator('nav[data-input-rail="peer"] [data-input-dot]:not([aria-disabled])')).toHaveCount(8);
-    await expect(page.locator('[data-input-list="peer"] [data-input-row]')).toHaveCount(8);
+    await expect(page.locator('nav[data-input-rail="peer"] [data-input-dot]:not([aria-disabled])')).toHaveCount(16);
+    await expect(page.locator('[data-input-list="peer"] [data-input-row]')).toHaveCount(16);
     expect((await metrics(page)).writes.length).toBe(writes);
   });
 
@@ -189,6 +189,8 @@ test.describe("phone: the header button and its sheet", () => {
     await expect(rows).toHaveCount(60);
     await expect(rows.last()).toHaveAttribute("aria-current", "true");
     await expect(rows.last()).toBeInViewport();
+    // The list scrolls under its header, which stays in sight.
+    await expect(sheet.locator("[data-input-list] [data-label]")).toBeInViewport();
     const heights = await rows.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
     expect(Math.min(...heights)).toBeGreaterThanOrEqual(44);
     await maybeShot(page, `${testInfo.project.name}-sheet`);
@@ -203,13 +205,17 @@ test.describe("phone: the header button and its sheet", () => {
     expect(end.writes.length, `nothing written (${JSON.stringify(end.writes)})`).toBe(writes);
   });
 
-  test("a mixed session switches inside the sheet, to rings", async ({ page }) => {
+  test("a mixed session switches inside the sheet, to rings; the switch stays in sight over a long list", async ({ page }) => {
     await open(page, MIXED);
     await page.locator("[data-input-list-button]").tap();
     const sheet = page.locator("[data-bottom-sheet]");
-    await expect(sheet.locator("[data-input-row]")).toHaveCount(6);
-    await sheet.locator('[data-input-origin="peer"]').tap();
-    await expect(sheet.locator('[data-input-list="peer"] [data-input-row]')).toHaveCount(8);
+    await expect(sheet.locator("[data-input-row]")).toHaveCount(12);
+    await expect(sheet.locator("[data-input-row]").last()).toBeInViewport();
+    const other = sheet.locator('[data-input-origin="peer"]');
+    await expect(other).toBeInViewport();
+    await other.tap();
+    await expect(sheet.locator('[data-input-list="peer"] [data-input-row]')).toHaveCount(16);
+    await expect(other).toBeInViewport();
     const shadow = await sheet.locator('[data-input-row] [data-shape="dot"]').first().evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).toContain("inset");
   });
@@ -217,21 +223,22 @@ test.describe("phone: the header button and its sheet", () => {
 
 test.describe("a server that cannot list the inputs", () => {
   for (const status of ["404", "403", "503"]) {
-    test(`${status}: the window's own prompts, said so, no error and no retry`, async ({ page }, testInfo) => {
+    test(`${status}: the window's own prompts, said so, no error and no loop`, async ({ page }, testInfo) => {
       const phone = testInfo.project.name === "mobile-webkit";
       const dialogs: string[] = [];
       page.on("dialog", (d) => {
         dialogs.push(d.message());
         void d.dismiss();
       });
-      await open(page, PERSON, `&inputs=${status}`);
+      // On a phone the window of the 320 short turns is a list longer than the sheet.
+      await open(page, phone ? MANY : PERSON, `&inputs=${status}`);
       if (phone) {
         await page.locator("[data-input-list-button]").tap();
-        await expect(page.locator("[data-bottom-sheet] [data-input-window-only]")).toBeVisible();
+        await expect(page.locator("[data-bottom-sheet] [data-input-window-only]")).toBeInViewport();
       } else {
         await expect(readyDots(page).first()).toBeVisible();
         await page.locator("[data-input-rail-list]").click();
-        await expect(page.locator("[data-input-window-only]")).toBeVisible();
+        await expect(page.locator("[data-input-window-only]")).toBeInViewport();
       }
       const rows = page.locator("[data-input-list] [data-input-row]");
       const indices = await rows.evaluateAll((els) => els.map((el) => Number(el.getAttribute("data-input-row"))));
