@@ -331,6 +331,13 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("DELETE", "/api/mcp-servers/{id}", Posture),
         ("POST", "/api/mcp-servers/{id}/check", Posture),
         ("GET", "/api/mcp-servers/{id}/check", Posture),
+        // Voice input's speech-to-text providers: reading them (which says
+        // whether each has a key, never the key) is `Use`; adding, changing,
+        // removing one and choosing the default is `Posture`.
+        ("GET", "/api/voice/providers", Use),
+        ("PUT", "/api/voice/providers/{id}", Posture),
+        ("DELETE", "/api/voice/providers/{id}", Posture),
+        ("PUT", "/api/voice/default", Posture),
         ("GET", "/api/fs/list", Use),
         ("GET", "/api/fs/read", Use),
         ("GET", "/api/fs/download", Use),

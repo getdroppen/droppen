@@ -488,7 +488,7 @@ pub struct McpServerList {
 /// Reject an explicit JSON `null` on a credential patch field so callers cannot
 /// accidentally believe `null` clears a stored secret when it would have been
 /// silently kept. Absent keys still hit `#[serde(default)]` -> `Optional(None)`.
-fn deserialize_non_null_optional<'de, D, T>(deserializer: D) -> Result<Optional<T>, D::Error>
+pub(crate) fn deserialize_non_null_optional<'de, D, T>(deserializer: D) -> Result<Optional<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

@@ -2928,6 +2928,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/voice/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the default voice input provider
+         * @description Choose the provider voice input uses.
+         */
+        put: operations["set_voice_default"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List voice input providers
+         * @description List the speech-to-text providers configured on this device and the
+         *     default among them. Each says whether it has an API key (`hasKey`); the
+         *     key itself is never returned.
+         */
+        get: operations["voice_providers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/providers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or update a voice input provider
+         * @description Add or update a speech-to-text provider.
+         *
+         *     Every field is a patch. `kind` is required when adding one; `baseUrl` and
+         *     `model` then default to the kind's own. The base URL must be `https://` to
+         *     a public host. `apiKey` is write-only: absent keeps the stored key, a value
+         *     replaces it, `""` clears it, `null` is refused. Changing `kind` or
+         *     `baseUrl` of a provider that has a key needs the key again. The first
+         *     provider added becomes the default.
+         */
+        put: operations["put_voice_provider"];
+        post?: never;
+        /**
+         * Remove a voice input provider
+         * @description Remove a speech-to-text provider and its stored API key. When it was the
+         *     default, the oldest provider left becomes the default.
+         */
+        delete: operations["delete_voice_provider"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -7415,6 +7489,67 @@ export interface components {
              *     `applicationServerKey` after the client's own base64url-to-bytes step.
              */
             publicKey: string;
+        };
+        /** @description Request body of `PUT /api/voice/default`. */
+        VoiceDefault: {
+            /** @description The provider voice input should use. */
+            id: string;
+        };
+        /** @description What a client is allowed to learn about one speech-to-text provider. */
+        VoiceProviderInfo: {
+            /** @description Endpoint root (`https://` to a public host). */
+            baseUrl: string;
+            /** @description ISO-8601 creation timestamp. */
+            createdAt: string;
+            /** @description Whether an API key is stored. The key itself is never sent. */
+            hasKey: boolean;
+            /** @description Unique slug within this instance. */
+            id: string;
+            /** @description Which API it speaks (`openai` covers OpenRouter and other OpenAI-compatible addresses). */
+            kind: components["schemas"]["VoiceProviderKind"];
+            /** @description Human-readable display label. */
+            label: string;
+            /** @description Language hint (BCP 47); absent when the provider detects the language. */
+            language?: string;
+            /** @description Model name sent to the provider. */
+            model: string;
+            /** @description ISO-8601 last-update timestamp. */
+            updatedAt: string;
+        };
+        /**
+         * @description Which API a provider speaks. OpenRouter and any other OpenAI-compatible
+         *     address are `openai` with a base URL of their own.
+         * @enum {string}
+         */
+        VoiceProviderKind: "openai" | "gemini" | "fish";
+        /** @description Response of `GET /api/voice/providers` and `PUT /api/voice/default`. */
+        VoiceProviderList: {
+            /** @description The provider voice input uses; absent when none is configured. */
+            defaultId?: string;
+            /** @description Configured providers, oldest first. */
+            providers: components["schemas"]["VoiceProviderInfo"][];
+        };
+        /**
+         * @description Request body of `PUT /api/voice/providers/{id}`; every field follows patch
+         *     semantics (absent leaves the stored value untouched).
+         */
+        VoiceProviderUpdate: {
+            /**
+             * @description API key, write-only: absent keeps the stored one, a value replaces it,
+             *     `""` clears it (`null` returns 400). Changing `kind` or `baseUrl` of a
+             *     provider that has a key needs the key again.
+             */
+            apiKey?: string;
+            /** @description Endpoint root, `https://` to a public host; defaults to the kind's own on create. */
+            baseUrl?: string;
+            /** @description Which API it speaks; required when creating a provider. */
+            kind?: components["schemas"]["VoiceProviderKind"];
+            /** @description Display label; `""` resets it to the kind's name. */
+            label?: string;
+            /** @description Language hint (BCP 47, e.g. `zh` or `en-US`); `""` lets the provider detect it. */
+            language?: string;
+            /** @description Model name; defaults to the kind's own on create. */
+            model?: string;
         };
         /**
          * @description Step 02's choice.
@@ -13226,6 +13361,175 @@ export interface operations {
             };
             /** @description Invalid attachment */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    set_voice_default: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Request body of `PUT /api/voice/default`. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoiceDefault"];
+            };
+        };
+        responses: {
+            /** @description Configured speech-to-text providers and the new default (hasKey only, never the key) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceProviderList"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such voice provider */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    voice_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured speech-to-text providers, oldest first, and the default (hasKey only, never the key) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceProviderList"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_voice_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Request body of `PUT /api/voice/providers/{id}`; every field follows patch
+         *     semantics (absent leaves the stored value untouched).
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoiceProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description The provider as now configured (hasKey only, never the key) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceProviderInfo"];
+                };
+            };
+            /** @description Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Stored row uses an unrecognized format and cannot be safely overwritten */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_voice_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider and its key are removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendResult"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such voice provider */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

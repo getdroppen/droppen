@@ -119,32 +119,44 @@ impl<S: Send + Sync> FromRequestParts<S> for McpCaller {
     }
 }
 
+/// What the refusals of [`McpCaller::require_primary_for`] say, for the
+/// settings that need a primary user credential.
+pub(crate) struct PrimaryWords {
+    /// A session or agent token asked.
+    pub scoped: &'static str,
+    /// A bridged plugin frame asked.
+    pub plugin: &'static str,
+    /// Nobody, or `cloud:agent-sync`, asked.
+    pub primary: &'static str,
+}
+
+/// The refusals of the MCP server routes.
+const MCP_WORDS: PrimaryWords = PrimaryWords {
+    scoped: "MCP server configuration requires a primary user credential, not a session or agent token",
+    plugin: "plugins cannot manage MCP servers",
+    primary: "MCP server configuration requires a primary user credential",
+};
+
 impl McpCaller {
     /// Enforce that the caller holds a primary user credential (never a scoped
     /// session/agent token, bridged plugin frame, or `cloud:agent-sync`).
     fn require_primary(&self, auth: &Auth) -> Result<(), ApiError> {
+        self.require_primary_for(auth, &MCP_WORDS)
+    }
+
+    /// [`Self::require_primary`], refusing in `words`: for other settings
+    /// that hold credentials, under the same rule.
+    pub(crate) fn require_primary_for(&self, auth: &Auth, words: &PrimaryWords) -> Result<(), ApiError> {
         if self.has_scoped_grant || self.has_scoped_bearer {
-            return Err(ApiError::hinted(
-                StatusCode::FORBIDDEN,
-                "primary_credential_required",
-                "MCP server configuration requires a primary user credential, not a session or agent token",
-            ));
+            return Err(ApiError::hinted(StatusCode::FORBIDDEN, "primary_credential_required", words.scoped));
         }
         if self.has_plugin_caller {
-            return Err(ApiError::hinted(
-                StatusCode::FORBIDDEN,
-                "plugin_forbidden",
-                "plugins cannot manage MCP servers",
-            ));
+            return Err(ApiError::hinted(StatusCode::FORBIDDEN, "plugin_forbidden", words.plugin));
         }
         if self.identity.as_ref().is_some_and(|id| id.username == "cloud:agent-sync")
             || (!auth.is_off() && self.identity.is_none())
         {
-            return Err(ApiError::hinted(
-                StatusCode::FORBIDDEN,
-                "primary_credential_required",
-                "MCP server configuration requires a primary user credential",
-            ));
+            return Err(ApiError::hinted(StatusCode::FORBIDDEN, "primary_credential_required", words.primary));
         }
         Ok(())
     }
