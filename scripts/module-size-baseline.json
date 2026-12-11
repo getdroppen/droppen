@@ -20,7 +20,6 @@
     "crates/droppen-provider-claude-code/src/setup_token.rs": 1136,
     "crates/droppen-provider-codex/src/app_server/driver.rs": 1194,
     "crates/droppen-provider/src/children.rs": 1002,
-    "crates/droppen-provider/src/lib.rs": 2023,
     "crates/droppen-provider/src/shim.rs": 1280,
     "crates/droppen-pty/src/child.rs": 1200,
     "crates/droppen-sessions/src/lib.rs": 1218,
