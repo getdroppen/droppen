@@ -1,10 +1,10 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { DownloadLink } from "@/components/host-file";
 import { LightboxImage } from "@/components/image-lightbox";
 import { splitMarkdownBlocks } from "@/components/markdown-blocks";
+import { gfm } from "@/components/markdown-gfm";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { ImageFallback } from "@/components/source-image";
 import { cn } from "@/lib/cn";
@@ -294,8 +294,8 @@ function keepLineBreaks(node: MdNode): void {
 }
 const remarkLineBreaks = () => keepLineBreaks;
 
-const PLAIN = [remarkGfm];
-const LINES = [remarkGfm, remarkLineBreaks];
+const PLAIN = [gfm];
+const LINES = [gfm, remarkLineBreaks];
 
 /**
  * Copy the TeX of the formula a click (or Enter or Space on a focused one)
