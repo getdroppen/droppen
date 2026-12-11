@@ -1,5 +1,27 @@
+//! Turn-end reporting, child settling, held receipts, and periodic exit/wait polling.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use droppen_base::time::now_ms;
+use droppen_provider::{has_work_in_flight, Phase};
+use droppen_sessions::account::LimitClass;
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::{InjectionRunState, ResidentInfo, Source};
+
+use crate::Drive;
+
+use super::super::token::AgentsCaller;
+use super::delivery::{one_line, receivers_of, send_receipts, settle, Facts, HeldFor, Notice, Slot};
+use super::store::{forget_held, parent_of, persist_held, prune_rows, read_last, watchers_of, watching, Held, Watcher, Watching};
+use super::{
+    classify_error, Drove, ErrorKind, Rotated, StatusEvent, TurnEnded, ANCESTORS_MAX, DEPTH_FADES_AFTER, DETAIL_CHARS, EXIT_ECHO_WINDOW_MS,
+    INDEX_REFRESH_TICKS, PRUNE_EVERY_TICKS, ROTATION_POLL, STALE_INPUT,
+};
+
 /// The ids still queued at session `subject`'s resident.
-fn queued_of(drive: &Drive, subject: &str) -> HashSet<String> {
+pub(super) fn queued_of(drive: &Drive, subject: &str) -> HashSet<String> {
     AgentsCaller::parse(subject)
         .and_then(|parsed| drive.providers.resident_info(parsed.source(), parsed.id()))
         .map(|info| queued_ids(&info))
@@ -32,7 +54,7 @@ pub async fn turn_ended(
     turn_ended_as(drive, source, id, ended).await;
 }
 
-async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, mut ended: TurnEnded) {
+pub(super) async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, mut ended: TurnEnded) {
     if ended.outcome == InjectionRunState::Running {
         return;
     }
@@ -66,7 +88,7 @@ async fn turn_ended_as(drive: &Arc<Drive>, source: Source, id: &str, mut ended: 
 }
 
 /// Whether a session still has work in hand once its turn closed.
-fn busy_after(ended: &TurnEnded) -> bool {
+pub(super) fn busy_after(ended: &TurnEnded) -> bool {
     ended
         .resident
         .as_ref()
@@ -76,7 +98,7 @@ fn busy_after(ended: &TurnEnded) -> bool {
 /// `start_session` wrote the lineage of `(source, id)`: report a turn of its
 /// that ended before it did. That turn took the opening prompt, recorded
 /// after it ended, which is forgotten with it.
-pub(super) async fn adopt(drive: &Arc<Drive>, source: Source, id: &str) {
+pub(in crate::agents) async fn adopt(drive: &Arc<Drive>, source: Source, id: &str) {
     let subject = key_of(source, id);
     let has_resident = drive.providers.has_resident(source, id);
     let (found, ended) = {
@@ -198,7 +220,7 @@ async fn report_turn(drive: &Arc<Drive>, source: Source, id: &str, subject: &str
     send_receipts(drive, Slot::Turn(key, ended.at_ms), notice, receivers, &ended.drove).await;
 }
 
-fn turn_notice(
+pub(super) fn turn_notice(
     subject: &str,
     event: StatusEvent,
     kind: Option<ErrorKind>,
@@ -325,7 +347,7 @@ async fn flush_ancestors(drive: &Arc<Drive>, subject: &str) {
 
 /// `subject` was archived: it has settled, so a `turn_end` held for it goes
 /// now rather than at the next look.
-pub(super) async fn archived(drive: &Arc<Drive>, subject: &str) {
+pub(in crate::agents) async fn archived(drive: &Arc<Drive>, subject: &str) {
     flush_ancestors(drive, subject).await;
 }
 
@@ -426,8 +448,8 @@ async fn rotation_after(drive: &Drive, subject: &str, since: Instant) -> Option<
 
 /// Look once at every watched session: who lost its process with work in
 /// flight, who has been waiting on a prompt past the threshold, and which held
-/// `turn_end` may go now or has been held to the cap. [`watch`] calls it every
-/// [`POLL_INTERVAL`]; `now` is epoch milliseconds.
+/// `turn_end` may go now or has been held to the cap. [`super::watch`] calls it every
+/// [`super::POLL_INTERVAL`]; `now` is epoch milliseconds.
 pub async fn tick(drive: &Arc<Drive>, now: i64) {
     let (watched, prune) = {
         let mut tracker = drive.agent_status.tracker();

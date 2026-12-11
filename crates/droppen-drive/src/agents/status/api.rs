@@ -1,3 +1,34 @@
+//! Driver alert wiring, background watcher lifecycle, recovery, and HTTP status routes.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
+use std::time::Instant;
+
+use gotcha::{Json, State};
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use droppen_base::time::now_ms;
+use droppen_http::error::ApiError;
+use droppen_http::extract::ApiJson;
+use droppen_instance::db::scope::AGENT_STATUS_PENDING;
+use droppen_instance::paths::Paths;
+use droppen_provider::Alerts;
+use droppen_sessions::account::{RotationOutcome, RotationTrigger};
+use droppen_sessions::attention::seen::key_of;
+use droppen_sessions::{DriverStates, InjectionRunState, ScopeFilter, SessionScope, SessionSummary, Source};
+
+use crate::routes::DriveState;
+use crate::Drive;
+
+use super::super::routes::{is_chat, resolve_target, validate_caller, AgentRequestCtx, ResolvedTarget};
+use super::super::store;
+use super::super::token::AgentsCaller;
+use super::delivery::{dispatch, send_receipts, Facts, Sending, Slot, SEND_PREFIX};
+use super::poll::{busy_after, queued_of, tick, turn_ended_as, turn_notice};
+use super::store::{set_muted, set_subscription, watchers_of, Held, HELD_PREFIX};
+use super::{Drove, ErrorKind, InputKind, StatusEvent, TurnEnded, POLL_INTERVAL};
+
 /// Choose which status events of another session the caller receives.
 pub const AGENTS_STATUS_SUBSCRIBE_PATH: &str = "/api/agents/status/subscribe";
 /// Turn the automatic receipts addressed to the caller as a `reportTo` on or off.
@@ -7,7 +38,7 @@ pub const AGENTS_STATUS_RECEIPTS_PATH: &str = "/api/agents/status/receipts";
 /// it has one), starting it, or answering for it: the input carries the
 /// depth of the turn `caller` is in, so the chain it continues stays counted,
 /// and `caller` now waits for `(source, id)` to settle. Its token back.
-pub(super) fn note_bus_input(drive: &Drive, source: Source, id: &str, qid: Option<&str>, caller: &str) -> u64 {
+pub(in crate::agents) fn note_bus_input(drive: &Drive, source: Source, id: &str, qid: Option<&str>, caller: &str) -> u64 {
     let queued = queued_of(drive, caller);
     let target = key_of(source, id);
     let mut tracker = drive.agent_status.tracker();
@@ -263,8 +294,8 @@ pub async fn subscribe_agent_status(
     let drive = &state.drive;
     let events = parse_events(&body.events)?;
     // `read_session`'s reach, exactly: owned and external non-chat sessions.
-    let super::routes::AgentRequestCtx { sessions, .. } =
-        super::routes::AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
+    let AgentRequestCtx { sessions, .. } =
+        AgentRequestCtx::load(drive, &caller, ScopeFilter::All).await?;
 
     let eligible: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);

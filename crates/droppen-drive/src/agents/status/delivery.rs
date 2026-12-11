@@ -1,5 +1,27 @@
+//! Status receipt formatting, loop-depth limiting, delivery slots, and bounded retries.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use droppen_accounts::rest::iso_ms;
+use droppen_base::time::now_ms;
+use droppen_instance::db::scope::AGENT_STATUS_PENDING;
+use droppen_sessions::{SessionSummary, Source};
+
+use crate::Drive;
+
+use super::super::bus::{escape_attr, neutralize_receipt_text};
+use super::super::routes::{bus_send_options, can_receive};
+use super::super::store::{self, AgentSessionMeta};
+use super::super::token::AgentsCaller;
+use super::store::{update_last, Watcher};
+use super::{Drove, ErrorKind, InputKind, StatusEvent, DEPTH_FADES_AFTER, LAST_LINE_CHARS, STATUS_SENDER};
+
 /// [`AGENT_STATUS_PENDING`]'s key for a receipt being sent, ahead of its flight.
-const SEND_PREFIX: &str = "send/";
+pub(super) const SEND_PREFIX: &str = "send/";
 /// Characters of a session name a receipt carries.
 const NAME_CHARS: usize = 60;
 // ------------------------------------------------------------------ delivery
@@ -7,7 +29,7 @@ const NAME_CHARS: usize = 60;
 /// Which state a receipt reports, for its debounce key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Slot {
+pub(super) enum Slot {
     /// A turn's end, by its key, and when the turn ended.
     Turn(String, i64),
     /// The receipts of a turn whose `reportTo` receipt is held, by when the
@@ -15,7 +37,7 @@ enum Slot {
     Sent(i64),
     /// A pending prompt, by its request id, and when it was opened.
     Waiting(String, i64),
-    /// A process gone, when it was seen gone; [`tick`]'s look keeps these to
+    /// A process gone, when it was seen gone; [`super::tick`]'s look keeps these to
     /// one per process.
     Exit(i64),
     /// A `loop_limit` notice to its receiver.
@@ -36,10 +58,10 @@ impl Slot {
 
 /// A receipt not yet handed over to everyone, as kept on disk until it is.
 #[derive(Debug, Serialize, Deserialize)]
-struct Sending {
-    slot: Slot,
-    notice: Notice,
-    receivers: Vec<String>,
+pub(super) struct Sending {
+    pub(super) slot: Slot,
+    pub(super) notice: Notice,
+    pub(super) receivers: Vec<String>,
 }
 
 fn persist_sending(drive: &Drive, flight: &str, sending: &Sending) {
@@ -61,14 +83,14 @@ enum Failure {
     Permanent(String),
 }
 
-fn receivers_of(found: &[Watcher], event: StatusEvent) -> Vec<String> {
+pub(super) fn receivers_of(found: &[Watcher], event: StatusEvent) -> Vec<String> {
     found.iter().filter(|w| w.events.contains(&event)).map(|w| w.receiver.clone()).collect()
 }
 
 /// Send one state's receipt to `receivers`, as what drove it allows: never back
 /// to a session whose receipt the turn took, and, past the depth limit, a
 /// `loop_limit` notice once per chain instead.
-async fn send_receipts(drive: &Arc<Drive>, slot: Slot, mut notice: Notice, receivers: Vec<String>, drove: &Drove) {
+pub(super) async fn send_receipts(drive: &Arc<Drive>, slot: Slot, mut notice: Notice, receivers: Vec<String>, drove: &Drove) {
     let receivers: Vec<String> = receivers.into_iter().filter(|receiver| !drove.receipts_from.contains(receiver)).collect();
     let depth = drove.depth.saturating_add(1);
     if let Some(max) = drive.agent_status.settings().max_depth.filter(|max| depth > *max) {
@@ -129,13 +151,13 @@ async fn loop_limit(drive: &Arc<Drive>, about: &Notice, receiver: &str, max: u32
 }
 
 /// Hand `notice` to every receiver, retrying the transient failures on
-/// [`RETRY_AFTER`] in a task of its own, and write the state's key once every
+/// [`super::RETRY_AFTER`] in a task of its own, and write the state's key once every
 /// receiver is settled: handed over, refused for good, or out of retries.
 ///
 /// What is still to hand over is kept on disk from the first try
 /// ([`AGENT_STATUS_PENDING`]) until it is settled, so a restart — or a
-/// shutdown that stops the retries — leaves it for [`restore`] to send.
-async fn dispatch(drive: &Arc<Drive>, slot: Slot, notice: Notice, receivers: Vec<String>) {
+/// shutdown that stops the retries — leaves it for [`super::restore`] to send.
+pub(super) async fn dispatch(drive: &Arc<Drive>, slot: Slot, notice: Notice, receivers: Vec<String>) {
     if receivers.is_empty() {
         settle(drive, &slot, &notice.subject);
         return;
@@ -222,7 +244,7 @@ async fn try_deliver(drive: &Drive, receiver: String, notice: &Notice) -> Result
 }
 
 /// Write the state's key, never over a newer one.
-fn settle(drive: &Drive, slot: &Slot, subject: &str) {
+pub(super) fn settle(drive: &Drive, slot: &Slot, subject: &str) {
     match slot {
         Slot::Turn(key, at) => update_last(&drive.paths, subject, |last| {
             if *at >= last.turn_at {
@@ -322,18 +344,18 @@ async fn deliver(drive: &Drive, receiver: &str, notice: &Notice) -> Result<Strin
 // ------------------------------------------------------------------ the receipt
 
 /// What a receipt says about its session.
-struct Facts {
+pub(super) struct Facts {
     /// `@agentName`, else the title, on one line.
-    name: Option<String>,
+    pub(super) name: Option<String>,
     /// The first line of the last thing it said, clipped, and whether that
     /// cut anything ([`first_line`]).
-    last: Option<(String, bool)>,
+    pub(super) last: Option<(String, bool)>,
     /// Its transcript's length, which every turn moves.
-    length: Option<u64>,
+    pub(super) length: Option<u64>,
 }
 
 impl Facts {
-    async fn read(drive: &Drive, source: Source, id: &str) -> Facts {
+    pub(super) async fn read(drive: &Drive, source: Source, id: &str) -> Facts {
         let summary = drive.transcripts.find_summary(&drive.paths, source, id).await;
         let meta = store::get_meta(&drive.paths, source, id);
         let stored_names = droppen_sessions::agent_names::get(&drive.paths, source, id);
@@ -375,13 +397,13 @@ fn display_name(
 /// How long a `turn_end` was held, and how many of the sessions it waited for
 /// were still at work when the hold cap sent it.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct HeldFor {
-    ms: i64,
-    busy: usize,
+pub(super) struct HeldFor {
+    pub(super) ms: i64,
+    pub(super) busy: usize,
     /// Held from before a restart: whether the sessions it waited for have
     /// settled is not known, so it neither says nor counts them.
     #[serde(default)]
-    restored: bool,
+    pub(super) restored: bool,
 }
 
 /// One receipt, before it is addressed; kept on disk while it is being sent.
@@ -389,56 +411,56 @@ struct HeldFor {
 /// A row written by an earlier version reads back with the fields it lacks
 /// at their defaults, and its own extra ones ignored.
 #[derive(Debug, Serialize, Deserialize)]
-struct Notice {
-    event: StatusEvent,
-    subject: String,
-    name: Option<String>,
-    status: String,
-    error_kind: Option<ErrorKind>,
+pub(super) struct Notice {
+    pub(super) event: StatusEvent,
+    pub(super) subject: String,
+    pub(super) name: Option<String>,
+    pub(super) status: String,
+    pub(super) error_kind: Option<ErrorKind>,
     /// An `error`'s text, or what a `waiting` session is asked, on one line.
-    detail: Option<String>,
+    pub(super) detail: Option<String>,
     /// The first line of the last thing the session said, clipped.
-    last: Option<String>,
+    pub(super) last: Option<String>,
     /// Whether [`Notice::last`] was cut: by a line after it, or by the clip.
     #[serde(default)]
-    last_truncated: bool,
+    pub(super) last_truncated: bool,
     /// Background tasks the session was still minding as its turn ended.
     #[serde(default)]
-    background: u32,
+    pub(super) background: u32,
     /// What the account rotation decided about the limit an `error` hit,
     /// when it decided and the session did not carry on elsewhere.
     #[serde(default)]
-    rotation: Option<String>,
+    pub(super) rotation: Option<String>,
     /// The request id of the prompt a `waiting` session is stopped on.
     #[serde(default)]
-    request_id: Option<String>,
+    pub(super) request_id: Option<String>,
     /// A `loop_limit`'s cap and the receipt it held back.
     #[serde(default)]
-    loop_limit: Option<LoopLimited>,
-    since_ms: i64,
+    pub(super) loop_limit: Option<LoopLimited>,
+    pub(super) since_ms: i64,
     /// When the state was seen, epoch milliseconds.
-    now: i64,
+    pub(super) now: i64,
     /// Its automation depth: what drove the state, plus one.
-    depth: u32,
+    pub(super) depth: u32,
     /// What it is to the receiver's input record.
-    input: InputKind,
+    pub(super) input: InputKind,
     /// Set when the hold cap sent a held `turn_end`.
-    held: Option<HeldFor>,
+    pub(super) held: Option<HeldFor>,
 }
 
 /// What a `loop_limit` notice says it stopped.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct LoopLimited {
+pub(super) struct LoopLimited {
     /// `[agents] status_receipt_max_depth`.
-    max_depth: u32,
+    pub(super) max_depth: u32,
     /// The event of the receipt that was not delivered.
-    held_back: StatusEvent,
+    pub(super) held_back: StatusEvent,
 }
 
 impl Notice {
     /// A receipt about `subject`'s `event`, in a state since `since_ms` and
     /// seen at `now`, with what was read of it; nothing else said yet.
-    fn new(event: StatusEvent, subject: &str, facts: Facts, since_ms: i64, now: i64) -> Notice {
+    pub(super) fn new(event: StatusEvent, subject: &str, facts: Facts, since_ms: i64, now: i64) -> Notice {
         let (last, last_truncated) = facts.last.map_or((None, false), |(line, cut)| (Some(line), cut));
         Notice {
             event,
@@ -481,7 +503,7 @@ impl Notice {
     /// here. Everything a session wrote is escaped, its control characters
     /// but a tab are spaces, and lookalikes of the envelope's tag, the
     /// receipt's and its children's are neutralized in it ([`xml`]).
-    fn render(&self, id: &str, sent: i64) -> String {
+    pub(super) fn render(&self, id: &str, sent: i64) -> String {
         let mut attrs = format!(
             "from=\"{STATUS_SENDER}\" from-name=\"Droppen\" kind=\"status\" event=\"{}\" subject=\"{}\"",
             self.event.as_str(),
@@ -583,7 +605,7 @@ fn xml(raw: &str) -> String {
 /// The first line of `text`, its whitespace and control characters collapsed
 /// and clipped to [`LAST_LINE_CHARS`], and whether that cut anything: a line
 /// after it with something on it, or the clip.
-fn first_line(text: &str) -> (String, bool) {
+pub(super) fn first_line(text: &str) -> (String, bool) {
     let text = text.trim();
     let (line, more) = match text.split_once('\n') {
         Some((line, rest)) => (line, !rest.trim().is_empty()),
@@ -597,7 +619,7 @@ fn first_line(text: &str) -> (String, bool) {
 }
 
 /// `ms` as `5m`, `90s`, `1h05m`.
-fn short_duration(ms: i64) -> String {
+pub(super) fn short_duration(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
     match seconds {
         0..=59 => format!("{seconds}s"),
@@ -607,7 +629,7 @@ fn short_duration(ms: i64) -> String {
 }
 
 /// `text` as one line of at most `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(super) fn one_line(text: &str, max: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = flat.chars();
     let head: String = chars.by_ref().take(max).collect();

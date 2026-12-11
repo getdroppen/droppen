@@ -8,7 +8,7 @@
 //! `<cross-session-message from="droppen" kind="status">` when the watched one
 //!
 //! * ends a turn with nothing left to run (`turn_end`) — for a `reportTo`, once
-//!   everything it started has settled too ([`report_up_ready`]);
+//!   everything it started has settled too (`poll::report_up_ready`);
 //! * stops on an error: API error, usage or quota limit, auth, rate limit, a
 //!   dead process (`error`) — unless Droppen moved it to another account and
 //!   it carries on there;
@@ -22,7 +22,7 @@
 //! The receipt travels the ordinary delivery path, so it wakes the receiver
 //! exactly as a cross-session message does.
 //!
-//! Who watches a session ([`watchers`]):
+//! Who watches a session ([`store::watchers`]):
 //!
 //! * its `reportTo`, for every event, when the session was started by this
 //!   version without `statusReceipts: false`, and unless the `reportTo` turned
@@ -37,7 +37,7 @@
 //! A `reportTo` hears that a session's turn ended only when the session is idle
 //! *and* every session it waits for has settled. It waits for the sessions
 //! reporting to it that it started, messaged or heard a receipt from within
-//! [`DEPTH_FADES_AFTER`] ([`children_of`]); one it has not touched since is
+//! [`DEPTH_FADES_AFTER`] (`poll::children_of`); one it has not touched since is
 //! stale and does not count. Settled is: out of a turn, nothing queued, no
 //! input on its way, and no held `turn_end` of its own — or blocked on a
 //! permission prompt or a question, which only a person ends. Background work
@@ -89,52 +89,49 @@
 //!
 //! Nothing is lost to a restart: the keys, the held `turn_end`s (with their
 //! depth and hold start) and the receipts still being handed over are on disk
-//! ([`AGENT_STATUS_LAST`], [`AGENT_STATUS_PENDING`]), and [`restore`] takes them
+//! ([`droppen_instance::db::scope::AGENT_STATUS_LAST`],
+//! [`droppen_instance::db::scope::AGENT_STATUS_PENDING`]), and [`restore`] takes them
 //! up at the next start. Delivery is at least once by design: a receipt cut
 //! off mid-retry, or handed over just before its row was cleared, may go again
 //! then. A restored hold goes at the next look marked `held="restored"`, since
 //! the restart forgot which sessions it waited for. The depth of a chain still
 //! under way is not kept: a restart starts its sessions' chains afresh.
 //!
-//! Turn ends come from the drivers' [`Alerts::turn`] ([`alerts`] wraps the push
+//! Turn ends come from the drivers' [`droppen_provider::Alerts::turn`] ([`alerts`] wraps the push
 //! alerts and hands every call on unchanged); account moves from
-//! [`Alerts::rotation`]. Exits, waits and settling have no alert: [`watch`]
+//! [`droppen_provider::Alerts::rotation`]. Exits, waits and settling have no alert: [`watch`]
 //! looks every [`POLL_INTERVAL`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use gotcha::{Json, State};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use droppen_accounts::rest::iso_ms;
 use droppen_base::time::now_ms;
 use droppen_http::config::AgentsSettings;
-use droppen_http::error::ApiError;
-use droppen_http::extract::ApiJson;
-use droppen_instance::db::scope::{AGENT_STATUS, AGENT_STATUS_LAST, AGENT_STATUS_MUTED, AGENT_STATUS_PENDING};
-use droppen_instance::paths::Paths;
-use droppen_provider::{has_work_in_flight, Alerts, Phase};
 use droppen_sessions::account::{LimitClass, RotationOutcome, RotationTrigger};
 use droppen_sessions::attention::seen::key_of;
-use droppen_sessions::{DriverStates, InjectionRunState, ResidentInfo, ScopeFilter, SessionScope, SessionSummary, Source};
-
-use crate::routes::DriveState;
-use crate::Drive;
-
-use super::bus::{escape_attr, neutralize_receipt_text, read_text_as};
-use super::routes::{bus_send_options, can_receive, is_chat, resolve_target, validate_caller, ResolvedTarget};
-use super::store::{self, AgentSessionMeta};
-use super::token::AgentsCaller;
-
+use droppen_sessions::{InjectionRunState, ResidentInfo, Source};
 
 mod api;
 mod delivery;
 mod poll;
 mod store;
+
+pub use api::{
+    alerts, restore, set_agent_status_receipts, subscribe_agent_status, watch, StatusReceiptsBody, StatusReceiptsResponse, SubscribeStatusBody,
+    SubscribeStatusResponse, AGENTS_STATUS_RECEIPTS_PATH, AGENTS_STATUS_SUBSCRIBE_PATH,
+};
+pub use poll::{tick, turn_ended};
+pub use store::set_receipts;
+
+pub(super) use api::note_bus_input;
+pub(super) use poll::{adopt, archived};
+pub(super) use store::is_reserved_name;
+
+use store::{Held, Watching};
 
 /// How often [`watch`] looks for exits, long waits and settled `turn_end`s.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -150,7 +147,7 @@ pub const RETRY_AFTER: [Duration; 4] = [
     Duration::from_secs(60),
 ];
 /// How long a failed turn's limit waits for the account rotation to say whether
-/// the session moved on ([`Alerts::rotation`] follows the turn's alert).
+/// the session moved on ([`droppen_provider::Alerts::rotation`] follows the turn's alert).
 pub const ROTATION_GRACE: Duration = Duration::from_secs(10);
 /// How long an automation depth lasts with nothing new: the hop streak's own
 /// idle window.
@@ -363,7 +360,7 @@ struct Drove {
 
 // ------------------------------------------------------------------ engine
 
-/// What the receipts remember between events, one per [`Drive`].
+/// What the receipts remember between events, one per [`crate::Drive`].
 pub struct StatusReceipts {
     tracker: Mutex<Tracker>,
     settings: Mutex<Settings>,
@@ -418,7 +415,7 @@ struct Tracker {
     /// Every session's inputs and depth.
     sessions: HashMap<String, Track>,
     /// `turn_end`s held for a `reportTo` until the subject's children settle,
-    /// at most [`StatusReceipts::hold_cap`]; on disk too ([`AGENT_STATUS_PENDING`]).
+    /// at most [`StatusReceipts::hold_cap`]; on disk too ([`droppen_instance::db::scope::AGENT_STATUS_PENDING`]).
     held: HashMap<String, Held>,
     /// Parent -> the sessions it started, messaged, or heard a receipt from,
     /// and when (epoch milliseconds): the children whose settling it waits for.
@@ -538,7 +535,7 @@ struct TurnEnded {
     outcome: InjectionRunState,
     error: Option<String>,
     /// The driver said the turn ended because it was asked to stop, whatever
-    /// `error` says ([`Alerts::turn`]).
+    /// `error` says ([`droppen_provider::Alerts::turn`]).
     interrupted: bool,
     /// The session's resident in the driver's snapshot taken as the turn closed.
     resident: Option<ResidentInfo>,
@@ -549,7 +546,7 @@ struct TurnEnded {
     drove: Drove,
 }
 
-/// A limit-driven account decision ([`Alerts::rotation`]).
+/// A limit-driven account decision ([`droppen_provider::Alerts::rotation`]).
 #[derive(Debug, Clone)]
 struct Rotated {
     at: Instant,
@@ -688,6 +685,13 @@ impl StatusReceipts {
         self.cancel.get().is_some_and(CancellationToken::is_cancelled)
     }
 }
+
+#[cfg(test)]
+use super::store::AgentSessionMeta;
+#[cfg(test)]
+use delivery::{first_line, one_line, short_duration, Facts, HeldFor, LoopLimited, Notice};
+#[cfg(test)]
+use store::{watchers, WatchRow, Watcher};
 
 #[cfg(test)]
 mod tests;

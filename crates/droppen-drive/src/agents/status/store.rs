@@ -1,5 +1,23 @@
+//! Persistent watch rows, debounce markers, held receipts, and watcher resolution.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use droppen_base::time::now_ms;
+use droppen_instance::db::scope::{AGENT_STATUS, AGENT_STATUS_LAST, AGENT_STATUS_MUTED, AGENT_STATUS_PENDING};
+use droppen_instance::paths::Paths;
+
+use crate::Drive;
+
+use super::super::bus::read_text_as;
+use super::super::store::{self, AgentSessionMeta};
+use super::super::token::AgentsCaller;
+use super::{Drove, StatusEvent, STATUS_SENDER};
+
 /// [`AGENT_STATUS_PENDING`]'s key for a held `turn_end`, ahead of its subject.
-const HELD_PREFIX: &str = "held/";
+pub(super) const HELD_PREFIX: &str = "held/";
 /// How many checks in a row must find a session gone before its watch goes.
 const PRUNE_AFTER_MISSES: u32 = 3;
 // ------------------------------------------------------------------ store
@@ -8,32 +26,32 @@ const PRUNE_AFTER_MISSES: u32 = 3;
 /// receipts, and who subscribed to what.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WatchRow {
+pub(super) struct WatchRow {
     /// Set by `start_session` for a session it started without
     /// `statusReceipts: false`. Lineage written before receipts existed has no
     /// row, and its `reportTo` is not watched unless it subscribes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    report_to_receipts: bool,
+    pub(super) report_to_receipts: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    subscribers: BTreeMap<String, BTreeSet<StatusEvent>>,
+    pub(super) subscribers: BTreeMap<String, BTreeSet<StatusEvent>>,
 }
 
 /// The last receipt a session's state produced.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LastReceipt {
+pub(super) struct LastReceipt {
     /// `<event>|<kind>|<transcript length>` of the last turn reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn: Option<String>,
+    pub(super) turn: Option<String>,
     /// When that turn ended, epoch milliseconds: a key only ever moves forward.
     #[serde(default)]
-    turn_at: i64,
+    pub(super) turn_at: i64,
     /// The request id of the last pending prompt reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    waiting: Option<String>,
+    pub(super) waiting: Option<String>,
     /// When that prompt was opened, epoch milliseconds.
     #[serde(default)]
-    waiting_at: i64,
+    pub(super) waiting_at: i64,
 }
 
 /// Serialises the read-modify-writes of a [`WatchRow`] and a [`LastReceipt`]:
@@ -82,7 +100,7 @@ pub fn set_receipts(paths: &Paths, subject: &str, on: bool) {
 /// Set exactly which events `receiver` gets from `subject`. An empty set ends
 /// the subscription, and for the `reportTo` (`keep_empty`) stays on record so
 /// the default does not come back.
-fn set_subscription(paths: &Paths, subject: &str, receiver: &str, events: &BTreeSet<StatusEvent>, keep_empty: bool) {
+pub(super) fn set_subscription(paths: &Paths, subject: &str, receiver: &str, events: &BTreeSet<StatusEvent>, keep_empty: bool) {
     update_row(paths, subject, |row| {
         if events.is_empty() && !keep_empty {
             row.subscribers.remove(receiver);
@@ -92,7 +110,7 @@ fn set_subscription(paths: &Paths, subject: &str, receiver: &str, events: &BTree
     });
 }
 
-fn set_muted(paths: &Paths, receiver: &str, muted: bool) {
+pub(super) fn set_muted(paths: &Paths, receiver: &str, muted: bool) {
     let db = store::db(paths);
     if muted {
         db.kv_set(AGENT_STATUS_MUTED, receiver, &now_ms().to_string());
@@ -105,14 +123,14 @@ fn is_muted(paths: &Paths, receiver: &str) -> bool {
     store::db(paths).kv_get(AGENT_STATUS_MUTED, receiver).is_some()
 }
 
-fn read_last(paths: &Paths, subject: &str) -> LastReceipt {
+pub(super) fn read_last(paths: &Paths, subject: &str) -> LastReceipt {
     store::db(paths)
         .kv_get(AGENT_STATUS_LAST, subject)
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-fn update_last(paths: &Paths, subject: &str, change: impl FnOnce(&mut LastReceipt)) {
+pub(super) fn update_last(paths: &Paths, subject: &str, change: impl FnOnce(&mut LastReceipt)) {
     let _held = ROW_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let mut last = read_last(paths, subject);
     change(&mut last);
@@ -125,12 +143,12 @@ fn update_last(paths: &Paths, subject: &str, change: impl FnOnce(&mut LastReceip
 
 /// One session that hears about another's status, and what about.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Watcher {
-    receiver: String,
-    events: BTreeSet<StatusEvent>,
+pub(super) struct Watcher {
+    pub(super) receiver: String,
+    pub(super) events: BTreeSet<StatusEvent>,
     /// The `reportTo`'s default rather than a subscription: its `turn_end`
     /// waits for the subject's children to settle.
-    report_to: bool,
+    pub(super) report_to: bool,
 }
 
 /// Who watches `subject`, from its lineage and its watch row.
@@ -139,7 +157,7 @@ struct Watcher {
 /// for every event, when the row says its receipts are on, unless the
 /// `reportTo` muted them or subscribed itself (which replaced the default).
 /// Never the session itself: its own turn's end would wake it for ever.
-fn watchers(subject: &str, meta: Option<&AgentSessionMeta>, row: &WatchRow, muted: &dyn Fn(&str) -> bool) -> Vec<Watcher> {
+pub(super) fn watchers(subject: &str, meta: Option<&AgentSessionMeta>, row: &WatchRow, muted: &dyn Fn(&str) -> bool) -> Vec<Watcher> {
     let mut out: Vec<Watcher> = row
         .subscribers
         .iter()
@@ -175,7 +193,7 @@ fn meta_of(paths: &Paths, subject: &str) -> Option<AgentSessionMeta> {
     AgentsCaller::parse(subject).and_then(|parsed| store::get_meta(paths, parsed.source(), parsed.id()))
 }
 
-fn watchers_of(paths: &Paths, subject: &str) -> Vec<Watcher> {
+pub(super) fn watchers_of(paths: &Paths, subject: &str) -> Vec<Watcher> {
     let row = read_row(paths, subject);
     let meta = row.report_to_receipts.then(|| meta_of(paths, subject)).flatten();
     watchers(subject, meta.as_ref(), &row, &|receiver| is_muted(paths, receiver))
@@ -183,17 +201,17 @@ fn watchers_of(paths: &Paths, subject: &str) -> Vec<Watcher> {
 
 /// Every watched session and who watches it: the watch rows alone, with one
 /// lineage read for each row whose `reportTo` is on. Kept in
-/// [`Tracker::index`] between writes.
-type Watching = BTreeMap<String, Vec<Watcher>>;
+/// [`super::Tracker::index`] between writes.
+pub(super) type Watching = BTreeMap<String, Vec<Watcher>>;
 
-fn watching(paths: &Paths) -> Watching {
+pub(super) fn watching(paths: &Paths) -> Watching {
     let muted: HashSet<String> = store::db(paths).kv_scope(AGENT_STATUS_MUTED).into_keys().collect();
     let rows = all_rows(paths);
-    let metas = rows
-        .values()
-        .any(|row| row.report_to_receipts)
-        .then(|| store::all_meta(paths))
-        .unwrap_or_default();
+    let metas = if rows.values().any(|row| row.report_to_receipts) {
+        store::all_meta(paths)
+    } else {
+        Default::default()
+    };
     rows.into_iter()
         .filter_map(|(subject, row)| {
             let meta = row.report_to_receipts.then(|| metas.get(&subject)).flatten();
@@ -204,7 +222,7 @@ fn watching(paths: &Paths) -> Watching {
 }
 
 /// The `reportTo` `subject` reports to by default, when its receipts are on.
-fn parent_of(paths: &Paths, subject: &str) -> Option<String> {
+pub(super) fn parent_of(paths: &Paths, subject: &str) -> Option<String> {
     let row = read_row(paths, subject);
     let meta = row.report_to_receipts.then(|| meta_of(paths, subject)).flatten();
     default_receiver(subject, meta.as_ref(), &row).map(str::to_owned)
@@ -213,7 +231,7 @@ fn parent_of(paths: &Paths, subject: &str) -> Option<String> {
 /// Whether `name` would pass for Droppen's own, which no session may use as
 /// its `from-name`: "Droppen" in any case, spacing, punctuation or lookalike
 /// letters, read as the envelope-tag neutralizer reads text ([`read_text_as`]).
-pub(super) fn is_reserved_name(name: &str) -> bool {
+pub(in crate::agents) fn is_reserved_name(name: &str) -> bool {
     let folded: String = read_text_as(name).chars().filter(char::is_ascii_alphanumeric).collect();
     folded == STATUS_SENDER
 }
@@ -221,37 +239,37 @@ pub(super) fn is_reserved_name(name: &str) -> bool {
 /// A `turn_end` held for the `reportTo`, as it is kept on disk too.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Held {
+pub(super) struct Held {
     /// The turn's state key, written once the held receipt is settled.
-    key: String,
+    pub(super) key: String,
     /// When the turn ended, epoch milliseconds.
-    at_ms: i64,
+    pub(super) at_ms: i64,
     /// When the first of the turn_ends this one replaced was held: the hold
     /// cap runs from there.
-    since_ms: i64,
-    drove: Drove,
+    pub(super) since_ms: i64,
+    pub(super) drove: Drove,
     /// Background tasks still running when the turn ended.
-    background: u32,
+    pub(super) background: u32,
     /// Taken up from disk after a restart, which forgot which sessions it
-    /// waited for: when it goes, it says so ([`HeldFor::restored`]).
+    /// waited for: when it goes, it says so ([`super::delivery::HeldFor::restored`]).
     #[serde(skip)]
-    restored: bool,
+    pub(super) restored: bool,
 }
 
-fn persist_held(drive: &Drive, subject: &str, held: &Held) {
+pub(super) fn persist_held(drive: &Drive, subject: &str, held: &Held) {
     if let Ok(encoded) = serde_json::to_string(held) {
         store::db(&drive.paths).kv_set(AGENT_STATUS_PENDING, &format!("{HELD_PREFIX}{subject}"), &encoded);
     }
 }
 
-fn forget_held(drive: &Drive, subject: &str) {
+pub(super) fn forget_held(drive: &Drive, subject: &str) {
     store::db(&drive.paths).kv_remove(AGENT_STATUS_PENDING, &format!("{HELD_PREFIX}{subject}"));
 }
 
 /// Forget the watch rows of sessions that are gone for good: no summary, no
 /// process, and not archived, on [`PRUNE_AFTER_MISSES`] checks in a row. An
 /// archived session keeps its row, so unarchiving it finds it watched as before.
-async fn prune_rows(drive: &Drive) {
+pub(super) async fn prune_rows(drive: &Drive) {
     let rows = all_rows(&drive.paths);
     let mut forgot = false;
     for subject in rows.keys() {
