@@ -890,6 +890,8 @@ export interface components {
             reason?: string | null;
             /** @description A 429's wait. */
             retry_after_ms?: number | null;
+            /** @description A 401 `clock_skew`: the hub's wall-clock time (ms since Unix epoch). */
+            server_time_ms?: number | null;
             /** @description A 409 `recently_deleted`: when the address may sign up again. */
             until_ms?: number | null;
             /** @description A 409 `limit`: what is used. */
