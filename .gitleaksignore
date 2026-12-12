@@ -10,3 +10,8 @@
 # has an entropy of exactly 4.0, which generic-api-key takes for a key.
 e5a577ca22e5d9a8496eb9eb16d08f024acfcc2e:crates/droppen-session-proxy/src/config.rs:generic-api-key:152
 e5a577ca22e5d9a8496eb9eb16d08f024acfcc2e:crates/droppen-session-proxy/src/lib.rs:generic-api-key:198
+
+# The default-provider table of the voice provider store's tests, as first
+# written: a host with "api" in it followed by a model name read as a key.
+# The tuple order was changed in a later commit; this one introduced it.
+bbe5f35059ce3c425f0ddc882fde3440628e5454:crates/droppen-drive/src/voice/store/tests.rs:generic-api-key:52

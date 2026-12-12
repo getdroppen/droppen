@@ -292,6 +292,30 @@ fn a_database_at_step_thirteen_gains_the_mcp_servers_table() {
     assert_eq!((servers, audits), (0, 1));
 }
 
+/// Step 16 adds `voice_providers` to a database left at step 15 without
+/// disturbing the MCP server rows before it.
+#[test]
+fn a_database_at_step_fifteen_gains_the_voice_providers_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("state.db");
+    {
+        let conn = database_at(&path, 15);
+        conn.execute("INSERT INTO mcp_servers (id, payload) VALUES ('example', '{}')", [])
+            .expect("an MCP server row from step 14");
+    }
+    let db = Db::open(&path);
+    assert_eq!(db.user_version(), SCHEMA.len() as i64);
+    let (providers, servers): (i64, i64) = db
+        .read(|conn| {
+            Ok((
+                conn.query_row("SELECT count(*) FROM voice_providers", [], |row| row.get(0))?,
+                conn.query_row("SELECT count(*) FROM mcp_servers", [], |row| row.get(0))?,
+            ))
+        })
+        .expect("both tables exist");
+    assert_eq!((providers, servers), (0, 1));
+}
+
 /// The release gate: the binary this one replaces must still work against
 /// the database this one migrated.
 ///

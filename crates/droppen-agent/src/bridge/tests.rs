@@ -70,6 +70,8 @@ fn devices_that_are_not_admins_reach_only_what_uses_the_computer() {
         // Which agents there are, by name: no values, nothing to run.
         ("GET", "/api/acp/agents"),
         ("POST", "/api/sessions/acp/abc/message"),
+        // Where a session's inputs are: a read, like search.
+        ("GET", "/api/sessions/claude/abc/inputs?origin=peer&before=10&limit=5"),
     ] {
         assert_eq!(refusal(method, path, PLAIN), None, "{method} {path}");
     }

@@ -22,6 +22,7 @@ use droppen_sessions::attention::routes::AttentionState;
 use droppen_auth::AuthState;
 use droppen_drive::chats::ChatsState;
 use droppen_drive::mcp::McpState;
+use droppen_drive::voice::VoiceState;
 use crate::cloud::CloudState;
 use droppen_drive::DriveState;
 use droppen_drive::feed::global::{ClaudeDirs, EventsState};
@@ -152,6 +153,9 @@ from_app_state! {
         global: state.global.clone(),
     },
     McpState {
+        drive: state.drive.clone(),
+    },
+    VoiceState {
         drive: state.drive.clone(),
     },
     AuthState {
