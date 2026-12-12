@@ -255,7 +255,7 @@ fn transcribe_error(error: TranscribeError) -> ApiError {
         TranscribeError::NoProvider => ApiError::hinted(StatusCode::CONFLICT, "voice_no_provider", &words),
         TranscribeError::NotFound => ApiError::hinted(StatusCode::NOT_FOUND, "voice_provider_not_found", &words),
         TranscribeError::NoKey => ApiError::hinted(StatusCode::CONFLICT, TranscribeCode::InvalidKey.as_str(), &words),
-        TranscribeError::NotPublic => ApiError::hinted(StatusCode::CONFLICT, "voice_base_url_not_public", &words),
+        TranscribeError::NotPublic | TranscribeError::FakeIp => ApiError::hinted(StatusCode::CONFLICT, "voice_base_url_not_public", &words),
         TranscribeError::Provider { code, detail } => ApiError::detailed(code.status(), code.as_str(), &detail),
         TranscribeError::NoClient => ApiError::internal(words),
     }
@@ -332,7 +332,7 @@ async fn take_audio(upload: Upload) -> Result<Vec<u8>, AudioRefusal> {
         400 = "No multipart body, or no 16 kHz mono 16-bit WAV as its `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio",
         403 = "Primary user credential required (session and agent tokens and plugins are refused)",
         404 = "No such voice provider (`voice_provider_not_found`)",
-        409 = "No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read",
+        409 = "No provider configured (`voice_no_provider`), an address that is not public or, behind a proxy in fake-IP (TUN) mode, a custom address (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read",
         413 = "Longer than 120 s or larger than 4 MiB (`too_long`)",
         429 = "The provider asks to slow down (`rate_limited`)",
         502 = "The provider refused the key (`invalid_key`), has no credit (`out_of_credit`), refused the request (`upstream_rejected`), or was not reached (`network`)",

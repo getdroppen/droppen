@@ -159,7 +159,7 @@ fn provider(kind: VoiceProviderKind, base_url: &str, model: &str, language: Opti
 /// The client transcriptions to a stub go out on: the server's own, with
 /// loopback allowed.
 fn stub_client() -> EndpointClient {
-    droppen_base::outbound::endpoint_client(Duration::from_secs(10), "test", true).expect("client")
+    droppen_base::outbound::endpoint_client(Duration::from_secs(10), "test", true, &PROVIDER_HOSTS).expect("client")
 }
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -167,7 +167,7 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// A client on which every name resolves to `answer`, with loopback allowed
 /// or not, through `proxy` or directly: no DNS server is asked.
 fn resolving(answer: &[IpAddr], allow_loopback: bool, proxy: Option<&str>) -> EndpointClient {
-    endpoint_client_for_tests(Duration::from_secs(10), allow_loopback, answer.to_vec(), proxy).expect("client")
+    endpoint_client_for_tests(Duration::from_secs(10), allow_loopback, answer.to_vec(), proxy, &PROVIDER_HOSTS).expect("client")
 }
 
 async fn run_on(client: &EndpointClient, provider: &VoiceProvider, wav: Vec<u8>) -> Result<String, Failure> {
@@ -564,7 +564,7 @@ async fn a_name_that_resolves_inside_the_network_is_not_sent_to() {
     );
     // The production client, whose own resolver asks the system: `localhost`
     // is the name that resolves here without asking a DNS server.
-    let public = droppen_base::outbound::endpoint_client(Duration::from_secs(10), "test", false).expect("client");
+    let public = droppen_base::outbound::endpoint_client(Duration::from_secs(10), "test", false, &PROVIDER_HOSTS).expect("client");
     let sent = provider(VoiceProviderKind::Openai, &format!("http://localhost:{}/v1", stub.port), "m", None, KEY);
     assert_eq!(run_on(&public, &sent, voice_wav(300)).await, Err(Failure::AddressRefused));
     assert!(stub.taken().is_empty());
@@ -852,5 +852,6 @@ async fn a_stored_address_on_this_computer_is_refused_without_the_test_switch() 
 }
 
 mod codes;
+mod fake_ip;
 mod hosts;
 mod leaks;

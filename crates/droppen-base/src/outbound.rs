@@ -15,13 +15,16 @@
 //!   key (a speech-to-text provider), and its host checked again before each
 //!   request and where it is dialled: a name that passes the first-hop check
 //!   by its form (`127.0.0.1.nip.io`) but resolves to loopback, a private
-//!   network or a metadata service is not sent to ([`AddressRefused`]).
+//!   network, a metadata service or (where it is dialled, for a host that is
+//!   no provider's own) a fake-ip proxy's range is not sent to
+//!   ([`AddressRefused`]).
 //!
 //! The opt-in variables stay separate per channel on purpose: turning on
 //! insecure *push* endpoints to run a test must not also turn on insecure
 //! notification endpoints. Each caller reads its own switch and passes the
 //! answer in.
 
+use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 use std::future::Future;
@@ -125,30 +128,45 @@ const ENDPOINT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 ///   resolver of the client's own with the same rule, so an answer that
 ///   changed in between is refused too (the error's chain then holds an
 ///   [`AddressRefused`], [`refused_address`]).
-/// * As for the relays, a name that looks public and resolves only into
-///   `198.18.0.0/15` is a local proxy in fake-ip mode answering for it
-///   ([`netpolicy::proxy_fake`]) and is dialled: TLS verifies the name.
+/// * A name that looks public and resolves only into `198.18.0.0/15` is a
+///   local proxy in fake-ip mode (TUN mode) answering for it
+///   ([`netpolicy::proxy_fake`]). Before sending, that answer passes, as for
+///   the relays: whatever carries the request next is checked again. Where
+///   this client dials, it passes only for `fake_ip_hosts` (the providers'
+///   own hosts): a name of the user's choosing is not dialled into that
+///   range, which is no public network.
 /// * It keeps the environment's proxy (`HTTPS_PROXY`, `ALL_PROXY`, …), which
 ///   a user who reaches these APIs through one needs; the proxy's own name
-///   resolves as it is. Known limit: through a proxy, the proxy resolves the
-///   endpoint's name once more, out of this server's reach, so a name whose
-///   answer changes between the two lookups (DNS rebinding) is caught only by
-///   TLS, which verifies the endpoint's name.
+///   resolves as it is where the proxy is dialled, so an endpoint that has a
+///   proxy's name is not sent to at all ([`EndpointError::ProxyName`]).
+///   Known limit: through a proxy, the proxy resolves the endpoint's name
+///   once more, out of this server's reach, so a name whose answer changes
+///   between the two lookups (DNS rebinding) is caught only by TLS, which
+///   verifies the endpoint's name.
 ///
 /// `allow_loopback` is for tests with a provider stub on this computer: its
 /// client resolves names to loopback too and takes no proxy, which could not
 /// reach it. Only test code passes `true`.
-pub fn endpoint_client(timeout: Duration, version: &str, allow_loopback: bool) -> Option<EndpointClient> {
+pub fn endpoint_client(timeout: Duration, version: &str, allow_loopback: bool, fake_ip_hosts: &'static [&'static str]) -> Option<EndpointClient> {
     let route = if allow_loopback { Route::Direct } else { Route::Environment };
-    client_with(PublicResolver::new(allow_loopback, environment_proxy_hosts()), timeout, version, route)
+    let resolver = PublicResolver::new(allow_loopback, environment_proxy_hosts(), fake_ip_hosts);
+    client_with(resolver, timeout, version, route)
 }
 
 /// [`endpoint_client`] for tests: every name resolves to `answer`, and
-/// requests go through `proxy` when one is given, else directly.
+/// requests go through `proxy` (a proxy the environment names, as far as the
+/// client knows) when one is given, else directly.
 #[cfg(any(test, feature = "test-support"))]
-pub fn endpoint_client_for_tests(timeout: Duration, allow_loopback: bool, answer: Vec<IpAddr>, proxy: Option<&str>) -> Option<EndpointClient> {
-    let mut resolver = PublicResolver::new(allow_loopback, Vec::new());
-    resolver.answer = Some(answer);
+pub fn endpoint_client_for_tests(
+    timeout: Duration,
+    allow_loopback: bool,
+    answer: Vec<IpAddr>,
+    proxy: Option<&str>,
+    fake_ip_hosts: &'static [&'static str],
+) -> Option<EndpointClient> {
+    let proxies = proxy.and_then(proxy_host).into_iter().collect();
+    let mut resolver = PublicResolver::new(allow_loopback, proxies, fake_ip_hosts);
+    resolver.answers = Some(Arc::new(std::sync::Mutex::new(VecDeque::from([answer]))));
     let route = match proxy {
         Some(proxy) => Route::Through(Box::new(reqwest::Proxy::all(proxy).ok()?)),
         None => Route::Direct,
@@ -203,6 +221,9 @@ pub enum EndpointError {
     /// The endpoint's host, or an address its name resolves to here, is not
     /// public: nothing was sent.
     Refused(AddressRefused),
+    /// The endpoint's host has the name of a proxy the environment names,
+    /// which is not checked where it is dialled: nothing was sent.
+    ProxyName(String),
     /// The endpoint's name did not resolve here, or not in time: nothing was
     /// sent.
     Unresolved(String),
@@ -215,6 +236,7 @@ impl fmt::Display for EndpointError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refused) => write!(f, "{refused}"),
+            Self::ProxyName(name) => write!(f, "{name} is the name of a proxy, which is not sent to as an endpoint"),
             Self::Unresolved(why) => f.write_str(why),
             Self::Http(error) => write!(f, "{error}"),
         }
@@ -225,7 +247,7 @@ impl Error for EndpointError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Refused(refused) => Some(refused),
-            Self::Unresolved(_) => None,
+            Self::ProxyName(_) | Self::Unresolved(_) => None,
             Self::Http(error) => Some(error),
         }
     }
@@ -239,7 +261,8 @@ impl EndpointClient {
 
     /// Send `request` once its host is known to be public: an address
     /// literal as it is, a name by resolving it here, whichever way the
-    /// request then goes.
+    /// request then goes. A name a proxy the environment names has is not
+    /// sent to: where it is dialled it resolves as the proxy does, unchecked.
     pub async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, EndpointError> {
         let request = request.build().map_err(EndpointError::Http)?;
         self.check(request.url()).await?;
@@ -263,13 +286,16 @@ impl EndpointClient {
                 }))
             };
         }
+        if self.resolver.is_proxy(bare) {
+            return Err(EndpointError::ProxyName(bare.to_string()));
+        }
         let lookup = tokio::time::timeout(ENDPOINT_CONNECT_TIMEOUT, self.resolver.lookup(bare.to_string()));
         let addrs = match lookup.await {
             Ok(Ok(addrs)) => addrs,
             Ok(Err(error)) => return Err(EndpointError::Unresolved(format!("{bare} does not resolve: {error}"))),
             Err(_) => return Err(EndpointError::Unresolved(format!("{bare} did not resolve in time"))),
         };
-        match vet(bare, addrs, allow_loopback) {
+        match vet(bare, addrs, allow_loopback, FakeIp::PublicNames) {
             Ok(_) => Ok(()),
             Err(error) => match error.downcast::<AddressRefused>() {
                 Ok(refused) => Err(EndpointError::Refused(*refused)),
@@ -322,18 +348,27 @@ impl fmt::Display for AddressRefused {
 
 impl Error for AddressRefused {}
 
-/// Whether `error`, or anything in its chain of sources, is an
-/// [`AddressRefused`]: a request [`endpoint_client`] did not send because
-/// the endpoint's host is, or its name resolves, inside the network.
-pub fn refused_address(error: &(dyn Error + 'static)) -> bool {
+impl AddressRefused {
+    /// Whether the address refused is a fake-ip proxy's (`198.18.0.0/15`,
+    /// [`netpolicy::proxy_fake`]): the name was refused where it is dialled
+    /// for being no host a fake-ip answer is dialled for.
+    pub fn fake_ip(&self) -> bool {
+        netpolicy::proxy_fake(self.address)
+    }
+}
+
+/// The [`AddressRefused`] in `error`'s chain of sources, if there is one: a
+/// request [`endpoint_client`] did not send because the endpoint's host is,
+/// or its name resolves, inside the network.
+pub fn refused_address<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a AddressRefused> {
     let mut next = Some(error);
     while let Some(error) = next {
-        if error.is::<AddressRefused>() {
-            return true;
+        if let Some(refused) = error.downcast_ref::<AddressRefused>() {
+            return Some(refused);
         }
         next = error.source();
     }
-    false
+    None
 }
 
 /// The resolver of [`endpoint_client`]: a name resolves to public addresses,
@@ -341,28 +376,31 @@ pub fn refused_address(error: &(dyn Error + 'static)) -> bool {
 /// network is refused whole.
 ///
 /// Two exceptions. The proxies the environment names are the user's own
-/// choice and resolve as they are (one on `localhost` is common). And, as
-/// for the relays, a name that looks public and resolves only into
-/// `198.18.0.0/15` is a local proxy in fake-ip mode answering for it
-/// ([`netpolicy::proxy_fake`]): it carries the connection itself, and TLS
-/// verifies the name.
+/// choice and resolve as they are (one on `localhost` is common). And a
+/// name of `fake_ip_hosts` that resolves only into `198.18.0.0/15` is a
+/// local proxy in fake-ip mode answering for it ([`netpolicy::proxy_fake`]):
+/// it carries the connection itself, and TLS verifies the name.
 struct PublicResolver {
     /// Loopback addresses pass too (tests with a stub on this computer).
     allow_loopback: bool,
     /// [`environment_proxy_hosts`].
     proxies: Vec<String>,
-    /// In tests, what every name resolves to instead.
+    /// The hosts a fake-ip answer is dialled for ([`FakeIp::Only`]).
+    fake_ip_hosts: &'static [&'static str],
+    /// In tests, what names resolve to instead: each lookup takes the first
+    /// answer, the last one staying.
     #[cfg(any(test, feature = "test-support"))]
-    answer: Option<Vec<IpAddr>>,
+    answers: Option<Arc<std::sync::Mutex<VecDeque<Vec<IpAddr>>>>>,
 }
 
 impl PublicResolver {
-    fn new(allow_loopback: bool, proxies: Vec<String>) -> Self {
+    fn new(allow_loopback: bool, proxies: Vec<String>, fake_ip_hosts: &'static [&'static str]) -> Self {
         Self {
             allow_loopback,
             proxies,
+            fake_ip_hosts,
             #[cfg(any(test, feature = "test-support"))]
-            answer: None,
+            answers: None,
         }
     }
 
@@ -374,7 +412,14 @@ impl PublicResolver {
     /// The addresses `name` has, looked up by the system.
     fn lookup(&self, name: String) -> impl Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'static {
         #[cfg(any(test, feature = "test-support"))]
-        let answer = self.answer.clone();
+        let answer = self.answers.as_ref().map(|answers| {
+            let mut answers = answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if answers.len() > 1 {
+                answers.pop_front().unwrap_or_default()
+            } else {
+                answers.front().cloned().unwrap_or_default()
+            }
+        });
         async move {
             #[cfg(any(test, feature = "test-support"))]
             if let Some(answer) = answer {
@@ -385,12 +430,36 @@ impl PublicResolver {
     }
 }
 
+/// Which names an answer only into `198.18.0.0/15`, a local proxy in fake-ip
+/// mode answering ([`netpolicy::proxy_fake`]), passes for.
+#[derive(Debug, Clone, Copy)]
+enum FakeIp {
+    /// Any name that looks public: before sending, as whatever carries the
+    /// request next (a proxy, or this client's own dial) is checked again.
+    PublicNames,
+    /// Only these hosts, where this client dials: no other name is dialled
+    /// into that range, which is no public network.
+    Only(&'static [&'static str]),
+}
+
+impl FakeIp {
+    fn passes(self, name: &str) -> bool {
+        match self {
+            Self::PublicNames => !netpolicy::internal_name(name),
+            Self::Only(hosts) => {
+                let host = name.trim_end_matches('.').to_ascii_lowercase();
+                hosts.contains(&host.as_str())
+            }
+        }
+    }
+}
+
 /// The addresses `name` resolved to, if every one may be dialled.
-fn vet(name: &str, addrs: Vec<SocketAddr>, allow_loopback: bool) -> Result<Vec<SocketAddr>, Box<dyn Error + Send + Sync>> {
+fn vet(name: &str, addrs: Vec<SocketAddr>, allow_loopback: bool, fake_ip: FakeIp) -> Result<Vec<SocketAddr>, Box<dyn Error + Send + Sync>> {
     if addrs.is_empty() {
         return Err(format!("{name} resolves to no address").into());
     }
-    if !netpolicy::internal_name(name) && addrs.iter().all(|addr| netpolicy::proxy_fake(addr.ip())) {
+    if addrs.iter().all(|addr| netpolicy::proxy_fake(addr.ip())) && fake_ip.passes(name) {
         return Ok(addrs);
     }
     match addrs.iter().find(|addr| !netpolicy::allowed(addr.ip(), allow_loopback)) {
@@ -407,10 +476,11 @@ impl reqwest::dns::Resolve for PublicResolver {
         let name = name.as_str().to_string();
         let proxy = self.is_proxy(&name);
         let allow_loopback = self.allow_loopback;
+        let fake_ip = FakeIp::Only(self.fake_ip_hosts);
         let lookup = self.lookup(name.clone());
         Box::pin(async move {
             let addrs = lookup.await?;
-            let addrs = if proxy { addrs } else { vet(&name, addrs, allow_loopback)? };
+            let addrs = if proxy { addrs } else { vet(&name, addrs, allow_loopback, fake_ip)? };
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }

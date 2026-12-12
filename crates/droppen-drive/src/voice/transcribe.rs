@@ -106,8 +106,13 @@ pub(super) enum Failure {
         /// What the provider said, or what went wrong on the way.
         detail: String,
     },
-    /// The provider's name resolves inside the network; nothing was sent.
+    /// The provider's name resolves inside the network, or its host is a
+    /// proxy's name; nothing was sent.
     AddressRefused,
+    /// The provider's name resolves to a fake-ip proxy's address, and it is
+    /// none of [`PROVIDER_HOSTS`], which alone are dialled there; nothing was
+    /// sent.
+    FakeIp,
 }
 
 /// An answer that is not text: its status and the body read, as JSON when
@@ -239,7 +244,8 @@ impl<'a> Outbound<'a> {
         };
         let response = match self.client.send(request).await {
             Ok(response) => response,
-            Err(EndpointError::Refused(refused)) => return Err(self.address_refused(Some(refused.address))),
+            Err(EndpointError::Refused(refused)) => return Err(self.address_refused(&refused.to_string(), false)),
+            Err(EndpointError::ProxyName(name)) => return Err(self.address_refused(&format!("{name} is a proxy's name"), false)),
             Err(EndpointError::Unresolved(why)) => return Err(self.not_delivered(TranscribeCode::Network, self.redact(&why))),
             Err(EndpointError::Http(error)) => return Err(self.transport_failure(&error)),
         };
@@ -328,11 +334,16 @@ impl<'a> Outbound<'a> {
     }
 
     /// A request not sent: the provider's host is, or its name resolves,
-    /// inside the network (`address`, the first such one, when it is known).
-    fn address_refused(&self, address: Option<std::net::IpAddr>) -> Failure {
+    /// inside the network, or to a fake-ip proxy's address (`fake_ip`), as
+    /// `why` says.
+    fn address_refused(&self, why: &str, fake_ip: bool) -> Failure {
         let origin = endpoint_origin(&self.provider.base_url);
-        tracing::warn!(provider_id = %self.provider.id, %origin, ?address, "voice: the provider's host resolves inside the network; nothing sent");
-        Failure::AddressRefused
+        tracing::warn!(provider_id = %self.provider.id, %origin, why, fake_ip, "voice: the provider's host is not one sent to; nothing sent");
+        if fake_ip {
+            Failure::FakeIp
+        } else {
+            Failure::AddressRefused
+        }
     }
 
     /// A request that got no answer: its name did not resolve here, it could
@@ -347,8 +358,8 @@ impl<'a> Outbound<'a> {
     /// A request that got no answer: refused where it was dialled (the name
     /// resolved inside the network by then), unbuildable, or not delivered.
     fn transport_failure(&self, error: &reqwest::Error) -> Failure {
-        if refused_address(error) {
-            return self.address_refused(None);
+        if let Some(refused) = refused_address(error) {
+            return self.address_refused(&refused.to_string(), refused.fake_ip());
         }
         // A stored model or key that no header can carry (a row this server
         // did not write) is the request's fault, not the network's.
@@ -412,16 +423,18 @@ fn key_of(provider: &VoiceProvider) -> Option<&str> {
     provider.api_key.is_set().then(|| provider.api_key.expose())
 }
 
-/// The hosts of the providers voice input names: each refuses a request
-/// without a key.
-const KEYED_HOSTS: [&str; 4] = ["api.openai.com", "openrouter.ai", "generativelanguage.googleapis.com", "api.fish.audio"];
+/// The hosts of the providers voice input names. Each refuses a request
+/// without a key; and a proxy in fake-ip mode answering for one is dialled
+/// (`droppen_base::outbound::endpoint_client`), where a host of the user's
+/// own is not.
+pub(super) const PROVIDER_HOSTS: [&str; 4] = ["api.openai.com", "openrouter.ai", "generativelanguage.googleapis.com", "api.fish.audio"];
 
-/// Whether `provider` is at one of [`KEYED_HOSTS`], which take nothing
+/// Whether `provider` is at one of [`PROVIDER_HOSTS`], which take nothing
 /// without a key: a recording is not sent there only to be refused. An
 /// address of the user's own (a self-hosted OpenAI-compatible service) may
 /// need none.
 pub(super) fn needs_key(provider: &VoiceProvider) -> bool {
-    host_of(&provider.base_url).is_some_and(|host| KEYED_HOSTS.contains(&host.as_str()))
+    host_of(&provider.base_url).is_some_and(|host| PROVIDER_HOSTS.contains(&host.as_str()))
 }
 
 /// The host of `base_url` as a provider's own is compared with: lower-cased,

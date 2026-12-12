@@ -57,10 +57,20 @@ fn stub(response: &'static str) -> (u16, Arc<AtomicUsize>) {
 
 const OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
 
+/// The hosts a fake-ip answer is dialled for, in these tests.
+const FAKE_IP_HOSTS: &[&str] = &["api.openai.com"];
+
 /// A resolver that answers every name with `answer`.
 fn answering(answer: &[&str], allow_loopback: bool, proxies: &[&str]) -> PublicResolver {
-    let mut resolver = PublicResolver::new(allow_loopback, proxies.iter().map(|p| p.to_string()).collect());
-    resolver.answer = Some(answer.iter().map(|ip| ip.parse().expect("ip")).collect());
+    answering_in_turn(&[answer], allow_loopback, proxies)
+}
+
+/// A resolver that answers each lookup with the next of `answers`, the
+/// last one staying.
+fn answering_in_turn(answers: &[&[&str]], allow_loopback: bool, proxies: &[&str]) -> PublicResolver {
+    let mut resolver = PublicResolver::new(allow_loopback, proxies.iter().map(|p| p.to_string()).collect(), FAKE_IP_HOSTS);
+    let answers = answers.iter().map(|answer| answer.iter().map(|ip| ip.parse().expect("ip")).collect());
+    resolver.answers = Some(Arc::new(std::sync::Mutex::new(answers.collect())));
     resolver
 }
 
@@ -75,7 +85,13 @@ fn refused_by(result: Result<Vec<SocketAddr>, Box<dyn Error + Send + Sync>>) -> 
 
 #[test]
 fn a_name_is_dialled_only_when_every_address_is_public() {
-    assert!(vet("api.example.com", addrs(&["93.184.216.34", "2606:2800:220:1::1"]), false).is_ok());
+    assert!(vet(
+        "api.example.com",
+        addrs(&["93.184.216.34", "2606:2800:220:1::1"]),
+        false,
+        FakeIp::PublicNames
+    )
+    .is_ok());
     for inside in [
         "127.0.0.1",
         "10.0.0.5",
@@ -86,31 +102,34 @@ fn a_name_is_dialled_only_when_every_address_is_public() {
         "fd00:ec2::254",
         "::ffff:127.0.0.1",
     ] {
-        let refused = refused_by(vet("127.0.0.1.nip.io", addrs(&[inside]), false));
+        let refused = refused_by(vet("127.0.0.1.nip.io", addrs(&[inside]), false, FakeIp::PublicNames));
         assert_eq!(refused, Some(inside.parse().expect("ip")), "{inside} must be refused");
     }
     // A name that resolves partly inside the network is refused whole.
-    let mixed = vet("api.example.com", addrs(&["93.184.216.34", "10.0.0.5"]), false);
+    let mixed = vet("api.example.com", addrs(&["93.184.216.34", "10.0.0.5"]), false, FakeIp::PublicNames);
     assert_eq!(refused_by(mixed), Some("10.0.0.5".parse().expect("ip")));
     // No address at all is a failed lookup, not a refusal.
-    let none = vet("api.example.com", Vec::new(), false).expect_err("no address");
+    let none = vet("api.example.com", Vec::new(), false, FakeIp::PublicNames).expect_err("no address");
     assert!(none.downcast_ref::<AddressRefused>().is_none());
 }
 
 #[test]
 fn loopback_passes_only_for_the_stubs_and_nothing_else_inside_does() {
-    assert!(vet("stub.example.com", addrs(&["127.0.0.1", "::1"]), true).is_ok());
+    assert!(vet("stub.example.com", addrs(&["127.0.0.1", "::1"]), true, FakeIp::PublicNames).is_ok());
     for inside in ["10.0.0.5", "169.254.169.254", "fd00:ec2::254"] {
-        assert!(refused_by(vet("stub.example.com", addrs(&[inside]), true)).is_some(), "{inside}");
+        assert!(
+            refused_by(vet("stub.example.com", addrs(&[inside]), true, FakeIp::PublicNames)).is_some(),
+            "{inside}"
+        );
     }
 }
 
 #[test]
 fn a_fake_ip_proxy_answer_passes_for_a_public_looking_name_only() {
-    assert!(vet("api.openai.com", addrs(&["198.18.0.7", "198.19.255.1"]), false).is_ok());
-    assert!(refused_by(vet("redis", addrs(&["198.18.0.7"]), false)).is_some());
-    assert!(refused_by(vet("printer.local", addrs(&["198.18.0.7"]), false)).is_some());
-    assert!(refused_by(vet("api.openai.com", addrs(&["198.18.0.7", "127.0.0.1"]), false)).is_some());
+    assert!(vet("api.openai.com", addrs(&["198.18.0.7", "198.19.255.1"]), false, FakeIp::PublicNames).is_ok());
+    assert!(refused_by(vet("redis", addrs(&["198.18.0.7"]), false, FakeIp::PublicNames)).is_some());
+    assert!(refused_by(vet("printer.local", addrs(&["198.18.0.7"]), false, FakeIp::PublicNames)).is_some());
+    assert!(refused_by(vet("api.openai.com", addrs(&["198.18.0.7", "127.0.0.1"]), false, FakeIp::PublicNames)).is_some());
 }
 
 #[test]
@@ -139,7 +158,7 @@ async fn a_public_looking_name_that_resolves_to_loopback_is_not_sent_to() {
     );
     // Where it is dialled: the client's own resolver refuses it as well.
     let error = client.http().get(&url).send().await.expect_err("refused");
-    assert!(refused_address(&error), "{error:?}");
+    assert!(refused_address(&error).is_some(), "{error:?}");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
 
@@ -165,7 +184,7 @@ async fn through_a_proxy_a_name_inside_the_network_is_refused_before_the_proxy_i
     let (proxy, proxy_hits) = stub("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
     let proxy = format!("http://127.0.0.1:{proxy}");
     for inside in ["10.0.0.5", "169.254.169.254", "127.0.0.1"] {
-        let client = endpoint_client_for_tests(Duration::from_secs(5), false, vec![inside.parse().expect("ip")], Some(&proxy)).expect("client");
+        let client = endpoint_client_for_tests(Duration::from_secs(5), false, vec![inside.parse().expect("ip")], Some(&proxy), &[]).expect("client");
         let refused = client
             .send(client.http().get("https://voice.example.com/v1/audio/transcriptions"))
             .await
@@ -175,7 +194,14 @@ async fn through_a_proxy_a_name_inside_the_network_is_refused_before_the_proxy_i
     assert_eq!(proxy_hits.load(Ordering::SeqCst), 0, "the proxy is never asked");
 
     // A public answer is handed to the proxy (which refuses it here).
-    let client = endpoint_client_for_tests(Duration::from_secs(5), false, vec!["93.184.216.34".parse().expect("ip")], Some(&proxy)).expect("client");
+    let client = endpoint_client_for_tests(
+        Duration::from_secs(5),
+        false,
+        vec!["93.184.216.34".parse().expect("ip")],
+        Some(&proxy),
+        &[],
+    )
+    .expect("client");
     let failed = client
         .send(client.http().get("https://voice.example.com/v1/audio/transcriptions"))
         .await
@@ -186,7 +212,7 @@ async fn through_a_proxy_a_name_inside_the_network_is_refused_before_the_proxy_i
 
 #[tokio::test]
 async fn an_address_literal_is_checked_before_sending() {
-    let client = endpoint_client_for_tests(Duration::from_secs(5), false, Vec::new(), None).expect("client");
+    let client = endpoint_client_for_tests(Duration::from_secs(5), false, Vec::new(), None, &[]).expect("client");
     for url in [
         "http://10.0.0.5:9/",
         "https://[::ffff:169.254.169.254]/",
@@ -200,7 +226,7 @@ async fn an_address_literal_is_checked_before_sending() {
 
 #[tokio::test]
 async fn a_name_that_resolves_to_nothing_is_not_sent() {
-    let client = endpoint_client_for_tests(Duration::from_secs(5), false, Vec::new(), None).expect("client");
+    let client = endpoint_client_for_tests(Duration::from_secs(5), false, Vec::new(), None, &[]).expect("client");
     let failed = client
         .send(client.http().get("https://voice.example.com/"))
         .await
@@ -227,9 +253,11 @@ async fn a_redirect_is_answered_not_followed() {
             .into_boxed_str(),
     );
     let (first, first_hits) = stub(redirect);
-    let client = endpoint_client(Duration::from_secs(5), "test", true).expect("client");
+    let client = endpoint_client(Duration::from_secs(5), "test", true, &[]).expect("client");
     let response = client.send(client.http().get(format!("http://127.0.0.1:{first}/"))).await.expect("sent");
     assert_eq!(response.status(), 307);
     assert_eq!(first_hits.load(Ordering::SeqCst), 1);
     assert_eq!(second_hits.load(Ordering::SeqCst), 0);
 }
+
+mod dial;

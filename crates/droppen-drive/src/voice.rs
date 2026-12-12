@@ -28,7 +28,8 @@
 //!   default, on [`droppen_base::outbound::endpoint_client`]: its address is
 //!   checked again as stored, every address its name resolves to must be
 //!   public (before sending, through a proxy too, and again where a direct
-//!   connection is dialled), and a redirect is answered, never followed, so
+//!   connection is dialled, where a fake-ip proxy's answer passes only for
+//!   the providers' own hosts), and a redirect is answered, never followed, so
 //!   the key goes nowhere else. A provider's own address (OpenAI,
 //!   OpenRouter, Gemini, Fish Audio) is sent nothing without a key. What
 //!   comes back that is not text is one of nine codes ([`TranscribeCode`])
@@ -83,6 +84,14 @@ pub enum TranscribeError {
     /// public one; nothing was sent.
     #[error("the provider's address must be https:// to a public host")]
     NotPublic,
+    /// The provider's name resolves to a fake-ip proxy's address, which only
+    /// the providers' own hosts are dialled at; nothing was sent.
+    #[error(
+        "the provider's name resolves to a proxy's fake address (198.18.0.0/15, a proxy in TUN or fake-IP mode), which only OpenAI's, \
+         OpenRouter's, Gemini's and Fish Audio's own addresses are reached at: set the proxy as HTTPS_PROXY, or leave this host out of \
+         fake-IP"
+    )]
+    FakeIp,
     /// The provider gave no text.
     #[error("the provider gave no text ({})", code.as_str())]
     Provider {
@@ -117,7 +126,7 @@ impl VoiceProviders {
         let providers = Self {
             paths,
             last_known_secrets: Mutex::new(Vec::new()),
-            client: endpoint_client(TRANSCRIBE_TIMEOUT, droppen_http::PACKAGE_VERSION, false),
+            client: endpoint_client(TRANSCRIBE_TIMEOUT, droppen_http::PACKAGE_VERSION, false, &transcribe::PROVIDER_HOSTS),
             #[cfg(any(test, feature = "test-support"))]
             local_stubs: std::sync::OnceLock::new(),
         };
@@ -182,6 +191,7 @@ impl VoiceProviders {
         let text = outbound.send(wav).await.map_err(|failure| match failure {
             transcribe::Failure::Provider { code, detail } => TranscribeError::Provider { code, detail },
             transcribe::Failure::AddressRefused => TranscribeError::NotPublic,
+            transcribe::Failure::FakeIp => TranscribeError::FakeIp,
         })?;
         tracing::info!(
             provider_id = %provider.id,
@@ -216,8 +226,9 @@ impl VoiceProviders {
     /// no proxy is taken. For tests only: production builds have no such
     /// switch, and nothing outside a test reaches this one.
     pub fn allow_local_stubs(&self) {
-        self.local_stubs
-            .get_or_init(|| endpoint_client(TRANSCRIBE_TIMEOUT, droppen_http::PACKAGE_VERSION, true).expect("a client for local stubs"));
+        self.local_stubs.get_or_init(|| {
+            endpoint_client(TRANSCRIBE_TIMEOUT, droppen_http::PACKAGE_VERSION, true, &transcribe::PROVIDER_HOSTS).expect("a client for local stubs")
+        });
     }
 
     /// [`Self::allow_local_stubs`] with `client` (one whose names resolve to
