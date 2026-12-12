@@ -3,7 +3,9 @@ name: macos-nightly
 # The checks that need a macOS runner, daily on main and on demand on any
 # branch (`gh workflow run macos-nightly.yml --ref <branch>`). At busy hours a
 # macOS runner can stay unassigned until GitHub cancels the job after about 15
-# minutes; early in the UTC day one is free.
+# minutes. GitHub starts this repository's scheduled runs many hours after
+# their cron time, so the daily run often lands in those hours: before a
+# release, docs/releasing.md has a run started by hand at a quiet hour.
 #
 # - `web-reproducible-macos` runs only here. A macOS-only change to the web
 #   build's bytes shows here, up to a day after it merged; a release still
@@ -14,12 +16,11 @@ name: macos-nightly
 #   whatever changed, so a dependency bump that breaks either on macOS shows
 #   within a day.
 #
-# Neither is a required check. Before a release is tagged, docs/releasing.md
-# asks for a green run.
+# Neither is a required check.
 on:
   schedule:
-    # 02:37 UTC: a quiet hour for macOS runners, off the top of the hour, and
-    # apart from desktop-linux-nightly's macOS job at 00:00.
+    # 02:37 UTC, off the top of the hour. That is the hour asked for, not the
+    # hour it runs: GitHub starts it many hours later, often at a busy one.
     - cron: "37 2 * * *"
   workflow_dispatch:
 
