@@ -23,27 +23,37 @@
 #                  them
 # Every start is a user's, under Xvfb and a D-Bus session of its own: the app
 # must start its server and log in to it, the server must answer
-# /api/auth/status as the desktop app's, and on SIGTERM the app must stop the
-# server gracefully and exit 0, with no server left running.
+# /api/auth/status as the desktop app's, the app must catch SIGTERM, and on
+# SIGTERM it must stop the server gracefully and exit 0, with no server left
+# running.
 set -euo pipefail
 
 IMAGES="ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c
 debian:12@sha256:268fb24c39bca92d326dd83ea3abebe4a3f7751c804ffef23bb6d857dd343ff8
 ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5"
-# How long the app may take to log in to its server, and to quit.
+# How long the app may take to log in to its server, then to catch SIGTERM, and
+# to quit.
 UP_SECONDS=${DROPPEN_SMOKE_UP_SECONDS:-120}
 DOWN_SECONDS=30
 
 die() { printf 'smoke-desktop-linux: %s\n' "$*" >&2; exit 1; }
 say() { printf '\n== %s\n' "$*"; }
 
+# Whether the process catches SIGTERM: signal 15's bit in the mask of the
+# signals it has handlers for, as the kernel has it.
+catches_sigterm() { # pid
+  local mask
+  mask=$(sed -n 's/^SigCgt:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null) && [ -n "$mask" ] || return 1
+  (( 16#${mask: -4} & 16#4000 ))
+}
+
 # One start of the app (the command), as the user this runs as: up, logged in,
-# answering, then down on SIGTERM. Its output is in $LOG. It runs in a session
-# of its own ($APP_SESSION, for the cleanup), so the processes it looks for are
-# its own, whoever else runs Droppen here.
+# answering, catching SIGTERM, then down on it. Its output is in $LOG. It runs
+# in a session of its own ($APP_SESSION, for the cleanup), so the processes it
+# looks for are its own, whoever else runs Droppen here.
 APP_SESSION=""
 start_app() { # command...
-  local log=${LOG:?} pid port app status i
+  local log=${LOG:?} pid port app status i t
   setsid xvfb-run -a dbus-run-session -- "$@" >"$log" 2>&1 &
   pid=$!
   APP_SESSION=$pid
@@ -65,6 +75,17 @@ start_app() { # command...
   app=$(pgrep -s "$pid" -x Droppen) || die "no Droppen process"
   [ "$(printf '%s\n' "$app" | wc -l | tr -d " ")" = 1 ] || die "more than one Droppen process: $(echo $app)"
   pgrep -s "$pid" -x droppen-server >/dev/null || die "no droppen-server process"
+  # The app starts its server while it sets itself up, and catches SIGTERM
+  # only from the end of that, which can come after the login: a SIGTERM
+  # before then kills it (143) instead of quitting it. So the SIGTERM waits
+  # until the app catches it, and the app must, within UP_SECONDS.
+  for ((t = 0; t < UP_SECONDS * 10; t++)); do
+    catches_sigterm "$app" && break
+    kill -0 "$app" 2>/dev/null || { cat "$log" >&2; die "the app exited before it caught SIGTERM"; }
+    sleep 0.1
+  done
+  catches_sigterm "$app" || { cat "$log" >&2; die "the app does not catch SIGTERM ${UP_SECONDS}s after it logged in"; }
+  echo "ok: it catches SIGTERM, $((t / 10)).$((t % 10))s after its server answered"
   kill -TERM "$app"
   for ((i = 0; i < DOWN_SECONDS; i++)); do
     kill -0 "$pid" 2>/dev/null || break
