@@ -674,7 +674,13 @@ fn decoded_by_segment(route: &str) -> String {
 
 /// The routes a `blob` stream (low priority, for files, pictures and voice
 /// recordings) may reach.
-const BLOB_ROUTES: [&str; 5] = ["/api/fs/download", "/api/fs/upload", "/api/media/github", "/api/uploads", "/api/voice/transcribe"];
+const BLOB_ROUTES: [&str; 5] = [
+    "/api/fs/download",
+    "/api/fs/upload",
+    "/api/media/github",
+    "/api/uploads",
+    "/api/voice/transcribe",
+];
 
 /// Whether `path` may be reached by a stream of `class`.
 pub fn allowed(class: StreamClass, path: &str) -> bool {
