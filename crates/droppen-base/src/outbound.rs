@@ -264,6 +264,14 @@ impl EndpointClient {
         &self.http
     }
 
+    /// Whether a fake-ip proxy's answer for `host` is dialled where this
+    /// client dials ([`FakeIp::Only`]): for a test of the hosts a caller
+    /// passed, which dials nothing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dials_fake_ip_for(&self, host: &str) -> bool {
+        FakeIp::Only(self.resolver.fake_ip_hosts).passes(host)
+    }
+
     /// Send `request` once its host is known to be public: an address
     /// literal as it is, a name by resolving it here, whichever way the
     /// request then goes. A name a proxy the environment names has is not

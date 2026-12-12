@@ -66,3 +66,23 @@ async fn a_provider_at_a_proxys_name_is_not_sent_to() {
     assert_eq!(run_on(&client, &sent, voice_wav(300)).await, Err(Failure::AddressRefused));
     assert!(proxy.taken().is_empty() && target.taken().is_empty(), "nothing was sent");
 }
+
+/// The clients voice input builds, the production one and the one for
+/// stubs, dial a fake-ip answer for the four providers' own hosts and no
+/// other: read off each client's own rule, nothing dialled.
+#[test]
+fn the_clients_voice_input_builds_take_the_providers_own_hosts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let providers = VoiceProviders::new(Arc::new(Paths::for_instance(dir.path().to_path_buf(), "unittest")));
+    providers.allow_local_stubs();
+    let built = [
+        providers.client.as_ref().expect("the production client"),
+        providers.local_stubs.get().expect("the stubs' client"),
+    ];
+    for client in built {
+        for host in PROVIDER_HOSTS {
+            assert!(client.dials_fake_ip_for(host), "{host}");
+        }
+        assert!(!client.dials_fake_ip_for("voice.example.com"));
+    }
+}
