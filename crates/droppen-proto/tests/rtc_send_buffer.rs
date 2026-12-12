@@ -71,7 +71,7 @@ async fn connect(before: impl Fn(&Peer)) -> (Peer, Peer) {
 /// shorter if need be.
 fn run(total: usize, size: usize) -> Vec<usize> {
     let mut sizes = vec![size; total / size];
-    if total % size > 0 {
+    if !total.is_multiple_of(size) {
         sizes.push(total % size);
     }
     sizes
