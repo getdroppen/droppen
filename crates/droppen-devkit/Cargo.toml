@@ -22,7 +22,7 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json"] }
 rustls = { workspace = true }
-ed25519-dalek = { version = "3", features = ["rand_core"] }
+ed25519-dalek = "3"
 # A software passkey for the hub's tests (`passkey`): ES256 and RS256 signing
 # by aws-lc-rs, which rustls already links; the hashes and base64url of WebAuthn.
 aws-lc-rs = "1"

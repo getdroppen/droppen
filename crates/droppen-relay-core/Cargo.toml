@@ -25,7 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 tracing = "0.1"
 # The relay's own key (it signs in on the Hub and proves its origin with it).
-ed25519-dalek = { version = "3", features = ["rand_core"] }
+ed25519-dalek = "3"
 rand = "0.8"
 zeroize = "1"
 # The control link to the Hub: the one connection a relay dials out.

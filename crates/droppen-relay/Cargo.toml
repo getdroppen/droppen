@@ -22,7 +22,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # `keygen` and `rotate-key` make a new relay key.
 droppen-proto = { path = "../droppen-proto" }
-ed25519-dalek = { version = "3", features = ["rand_core"] }
 rand = "0.8"
 
 [dev-dependencies]
@@ -35,6 +34,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
 serde_json = { workspace = true }
+# The Hub's and the relays' keys the tests sign with.
+ed25519-dalek = "3"
 
 [lints]
 workspace = true
