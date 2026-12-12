@@ -342,6 +342,8 @@ fn each_class_reaches_only_its_routes() {
     assert!(allowed(StreamClass::Blob, "/api/media/github?url=x"));
     assert!(allowed(StreamClass::Blob, "/api/fs/upload"));
     assert!(allowed(StreamClass::Blob, "/api/uploads"));
+    assert!(allowed(StreamClass::Blob, "/api/voice/transcribe?provider=openai"));
+    assert!(!allowed(StreamClass::Blob, "/api/voice/providers"));
     assert!(!allowed(StreamClass::Blob, "/api/sessions"));
     assert!(allowed(StreamClass::Rpc, "/rh/machine-key"));
     assert!(!allowed(StreamClass::Blob, "/rh/machine-key"));

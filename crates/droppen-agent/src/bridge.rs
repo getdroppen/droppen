@@ -333,12 +333,14 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = {
         ("POST", "/api/mcp-servers/{id}/check", Posture),
         ("GET", "/api/mcp-servers/{id}/check", Posture),
         // Voice input's speech-to-text providers: reading them (which says
-        // whether each has a key, never the key) is `Use`; adding, changing,
-        // removing one and choosing the default is `Posture`.
+        // whether each has a key, never the key) and transcribing a
+        // recording with one is `Use`; adding, changing, removing one and
+        // choosing the default is `Posture`.
         ("GET", "/api/voice/providers", Use),
         ("PUT", "/api/voice/providers/{id}", Posture),
         ("DELETE", "/api/voice/providers/{id}", Posture),
         ("PUT", "/api/voice/default", Posture),
+        ("POST", "/api/voice/transcribe", Use),
         ("GET", "/api/fs/list", Use),
         ("GET", "/api/fs/read", Use),
         ("GET", "/api/fs/download", Use),
@@ -670,8 +672,9 @@ fn decoded_by_segment(route: &str) -> String {
         .join("/")
 }
 
-/// The routes a `blob` stream (low priority, for files and pictures) may reach.
-const BLOB_ROUTES: [&str; 4] = ["/api/fs/download", "/api/fs/upload", "/api/media/github", "/api/uploads"];
+/// The routes a `blob` stream (low priority, for files, pictures and voice
+/// recordings) may reach.
+const BLOB_ROUTES: [&str; 5] = ["/api/fs/download", "/api/fs/upload", "/api/media/github", "/api/uploads", "/api/voice/transcribe"];
 
 /// Whether `path` may be reached by a stream of `class`.
 pub fn allowed(class: StreamClass, path: &str) -> bool {
