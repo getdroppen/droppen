@@ -72,6 +72,7 @@ export const voiceJa: Record<string, string> = {
   "The voice provider is unavailable: try again later.": "音声プロバイダーは現在利用できません。しばらくしてからもう一度お試しください。",
   "The device could not reach the voice provider.": "デバイスから音声プロバイダーに接続できませんでした。",
   "No voice provider yet: add one first.": "音声プロバイダーがまだありません。先に追加してください。",
+  "The device’s voice providers could not be read: check the connection.": "デバイスの音声プロバイダー一覧を読み込めませんでした。接続を確認してください。",
   "The voice provider’s address is not a public one.": "音声プロバイダーのアドレスが公開アドレスではありません。",
   "The voice provider was saved by a newer Droppen version: update Droppen on the device.":
     "この音声プロバイダーは新しいバージョンの Droppen で保存されています。デバイスの Droppen を更新してください。",

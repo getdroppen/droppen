@@ -8,7 +8,8 @@ import { expect, test, type Page } from "@playwright/test";
 //   transcription still on its way, which is not typed in on return;
 // - a transcript goes only into the composer it was recorded in: moved to
 //   the other one meanwhile, with its text selected, that one keeps its
-//   text, selection and focus.
+//   text, selection and focus;
+// - only the current pane records (below).
 
 const TRANSCRIPT = "check why the login page answers 500 after the session expires";
 const SCREEN = "/screens/scr-voice-split";
@@ -117,4 +118,77 @@ test("a transcript goes into the composer it was recorded in, not the one the re
   await page.keyboard.type("typed");
   await expect(other).toHaveValue("typed");
   await expect(composer(page, "checkout")).toHaveValue(`draft a ${TRANSCRIPT}`);
+});
+
+// Only the current pane records: the reader moving into another pane (a
+// plain split beside the routed view, or a keep-alive screen's panes) stops
+// a recording as Esc does, the microphone let go and nothing sent. The
+// sidebar is no pane: clicking it leaves the recording alone.
+
+/** A point on the sidebar with nothing under it to press (no link, no button). */
+async function clickBlankSidebar(page: Page): Promise<void> {
+  const point = await page.evaluate(() => {
+    const nav = document.querySelector("nav");
+    if (!nav) return null;
+    const box = nav.getBoundingClientRect();
+    for (let y = box.bottom - 4; y > box.top; y -= 6) {
+      for (let x = box.left + 2; x < box.right; x += 6) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && nav.contains(hit) && !hit.closest("a, button, input, [role=button], [tabindex]")) return { x, y };
+      }
+    }
+    return null;
+  });
+  expect(point, "a blank spot on the sidebar").not.toBeNull();
+  await page.mouse.click(point!.x, point!.y);
+}
+
+test("a plain split: moving into the other pane while recording lets the microphone go and sends nothing", async ({ page, isMobile }) => {
+  test.skip(isMobile, "a phone shows the routed view alone: no split");
+  await page.goto("/?scenario=voice-idle&theme=light&lang=en&chrome=0");
+  await expect(page.locator("[data-voice-ready] [data-voice-button]")).toBeVisible();
+  await page.locator("textarea").first().click();
+  await page.keyboard.press("Control+d");
+  const left = page.locator("[data-pane-id]").nth(0);
+  const right = page.locator("[data-pane-id]").nth(1);
+  await right.getByRole("button", { name: /^Session/ }).click();
+  await right.getByRole("button", { name: /Review compound index for order lookup queries/ }).click();
+  await expect(right.locator("[data-voice-ready] [data-voice-button]")).toBeVisible();
+
+  await startRecording(page, left);
+  await page.waitForTimeout(700);
+  await right.locator("textarea").click();
+  await page.keyboard.type("x");
+  await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "closed");
+  await expect(left.locator("[data-voice-state]")).toHaveAttribute("data-voice-state", "idle");
+  await page.waitForTimeout(1_000);
+  expect(await uploads(page)).toBe(0);
+  await expect(right.locator("textarea")).toBeFocused();
+});
+
+test("a keep-alive screen's two panes: moving into the other one while recording lets the microphone go and sends nothing", async ({ page }) => {
+  await open(page);
+  await startRecording(page, pane(page, "checkout"));
+  await page.waitForTimeout(700);
+  await composer(page, "search").click();
+  await page.keyboard.type("x");
+  await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "closed");
+  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "idle");
+  await page.waitForTimeout(1_000);
+  expect(await uploads(page)).toBe(0);
+  await expect(composer(page, "search")).toHaveValue("x");
+});
+
+test("the sidebar is no pane: clicking it keeps the recording, which then goes into its own composer", async ({ page }) => {
+  await open(page);
+  await composer(page, "checkout").fill("draft");
+  await startRecording(page, pane(page, "checkout"));
+  await page.waitForTimeout(500);
+  await clickBlankSidebar(page);
+  await page.waitForTimeout(700);
+  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "recording");
+  await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
+  await pane(page, "checkout").locator('[data-voice-state="recording"] [data-voice-button]').click();
+  await expect(composer(page, "checkout")).toHaveValue(`draft ${TRANSCRIPT}`);
+  expect(await uploads(page)).toBe(1);
 });

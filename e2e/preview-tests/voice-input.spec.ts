@@ -6,7 +6,8 @@ import { captureOnce, readWav } from "./voice-capture";
 // route (`web/fixtures/voice.ts`): press to record, press to stop, and the
 // transcript goes in at the cursor without being sent; a refusal keeps what
 // was typed and says why; Esc throws a recording away; a refused microphone,
-// a page that cannot record and a device with no provider each say so.
+// a page that cannot record, a device with no provider and one whose list
+// cannot be read each say so.
 //
 // Then the real capture path: a tone through `getUserMedia`, the audio
 // worklet and the resampler to the WAV file the composer would send
@@ -127,6 +128,17 @@ test("with no provider the button leads to Settings › Voice input", async ({ p
   await expect(notice(page)).toHaveAttribute("data-voice-notice", "no_provider");
   await notice(page).getByRole("button", { name: /Settings/ }).click();
   await expect(page).toHaveURL(/\/settings\?section=voice/);
+});
+
+test("a device whose provider list cannot be read: the button records nothing and says so, with a retry", async ({ page }) => {
+  // The scenario has pressed the button by itself.
+  await open(page, "voice-unreachable");
+  await expect(state(page)).toHaveAttribute("data-voice-state", "unavailable-unreachable");
+  await expect(page.locator("[data-voice-button]")).toHaveAttribute("aria-disabled", "true");
+  await expect(notice(page)).toHaveAttribute("data-voice-notice", "unreachable");
+  await expect(notice(page)).toHaveAttribute("role", "alert");
+  await expect(notice(page).getByRole("button", { name: "retry" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.dataset.previewMicrophone ?? null)).toBeNull();
 });
 
 test("records through the audio worklet into a 16 kHz mono WAV file at the pitch it heard", async ({ page }) => {

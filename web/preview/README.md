@@ -18,7 +18,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 
 | Parameter | Values | Default | Effect |
 |---|---|---|---|
-| `scenario` | Any scenario ID from the table below (45 built-in scenarios: 37 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
+| `scenario` | Any scenario ID from the table below (46 built-in scenarios: 38 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
 | `route` | Any same-origin relative path (e.g. `/sessions/codex/sess-search-index`, `/files?path=/Users/alex/code/shop-api`) | Scenario default | Overrides the initial app route (protocol-relative `//` and external URLs are rejected) |
 | `theme` | `light` \| `dark` | Stored / system | Applies the color theme before mount |
 | `lang` | `en` \| `zh-CN` \| `zh-TW` \| `ja` | Stored / browser | Applies the UI language before mount |
@@ -72,6 +72,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `voice-insecure` | Sessions | `/sessions/claude/sess-checkout-retry` | A plain http page that cannot record: the button greyed, with the reason |
 | `voice-no-provider` | Sessions | `/sessions/claude/sess-checkout-retry` | No speech-to-text provider yet: the button leads to Settings › Voice input |
 | `voice-split` | Sessions | `/screens/scr-voice-split` | Two sessions side by side on a screen, each composer with its own microphone button; transcription held 2.5 s |
+| `voice-unreachable` | Sessions | `/sessions/claude/sess-checkout-retry` | The provider list answers 503 with nothing cached: the button greyed, and pressing it says the list could not be read, with a retry |
 | `instant-chat` | Chat & Workspace | `/chat/api/chat-api-release` | Multi-turn API chat with live `text/event-stream` SSE replies and new-chat creation |
 | `workspace-split` | Chat & Workspace | `/screens/scr-dev-workspace` | 3-pane split screen (session + interactive `MockTerminalSocket` + files with PNG preview) plus `/terminals`, `/files`, and 7/30/90d `/stats` |
 | `settings-general` | Settings & Accounts | `/settings` | General preferences, archive retention, Bark notifications, server info, plus populated Access, Plugins, and Scheduled tasks tabs |

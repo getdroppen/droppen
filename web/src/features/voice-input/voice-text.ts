@@ -65,8 +65,11 @@ export function voiceFailureText(failure: VoiceFailure, t: TFunction): string {
   }
 }
 
-/** Why the button cannot record: where this page is, or what the device has. */
-export type VoiceUnavailable = "insecure" | "unsupported" | "old_device" | "forbidden" | "no_provider";
+/**
+ * Why the button cannot record: where this page is, or what the device has
+ * (or that its list could not be read, so it is not known).
+ */
+export type VoiceUnavailable = "insecure" | "unsupported" | "old_device" | "forbidden" | "no_provider" | "unreachable";
 
 export function voiceUnavailableText(reason: VoiceUnavailable, t: TFunction): string {
   switch (reason) {
@@ -80,6 +83,8 @@ export function voiceUnavailableText(reason: VoiceUnavailable, t: TFunction): st
       return t("Voice input needs a primary account login on a full device.");
     case "no_provider":
       return t("No voice provider yet: add one first.");
+    case "unreachable":
+      return t("The device’s voice providers could not be read: check the connection.");
   }
 }
 

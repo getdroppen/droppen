@@ -25,6 +25,7 @@ export type PreviewScenarioId =
   | "voice-insecure"
   | "voice-no-provider"
   | "voice-split"
+  | "voice-unreachable"
   | "instant-chat"
   | "workspace-split"
   | "settings-general"
@@ -258,6 +259,14 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     description: "Two sessions side by side on a screen, each composer with its own microphone button: a transcript goes only into the composer it was recorded in",
     defaultRoute: "/screens/scr-voice-split",
     voice: {},
+  },
+  {
+    id: "voice-unreachable",
+    label: "Voice input · Providers not read",
+    group: "sessions",
+    description: "The device's provider list could not be read (503, nothing cached): the button greyed, and pressing it says so, with a retry",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "press" },
   },
 
   // --- Workspace & Chat ---

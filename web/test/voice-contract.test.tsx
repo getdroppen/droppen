@@ -5,7 +5,7 @@
 // real composer sends it as the file's multipart body byte for byte (the
 // part's name, file name and content type, in that order; the boundary is
 // the browser's own, so it is set to the file's before comparing). The
-// server's side (`contract.rs` beside the file) sends the file through the
+// server's side (`contract_tests.rs` beside the file) sends the file through the
 // router as the server builds it to a provider stub, which must get the
 // same WAV. The browser to a real server is run by hand, not here.
 //

@@ -69,6 +69,7 @@ export const voiceZhCN: Record<string, string> = {
   "The voice provider is unavailable: try again later.": "语音服务商暂时不可用：请稍后再试。",
   "The device could not reach the voice provider.": "设备连不上语音服务商。",
   "No voice provider yet: add one first.": "还没有语音服务商：请先添加一个。",
+  "The device’s voice providers could not be read: check the connection.": "读不到设备的语音服务商列表：请检查连接。",
   "The voice provider’s address is not a public one.": "语音服务商的地址不是公网地址。",
   "The voice provider was saved by a newer Droppen version: update Droppen on the device.": "这个语音服务商是由更新版本的 Droppen 保存的：请更新设备上的 Droppen。",
   "Voice input needs a primary account login on a full device.": "语音输入需要在完整设备上用主账号登录。",

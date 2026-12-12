@@ -8,13 +8,19 @@
  * A recording belongs to the composer it was started in, while that one is
  * on screen: a composer hidden (a keep-alive screen switched away from) or
  * turned off lets its microphone go and throws the recording or the
- * transcription away. A transcript that comes back while an input method is
- * still composing waits for the composition to end.
+ * transcription away. Beside other panes, it records only while its pane is
+ * the current one: the reader moving to another pane stops it as Esc does
+ * (the sidebar and the world outside the page are no pane); a transcription
+ * already on its way still comes back to its own composer. A transcript
+ * that comes back while an input method is still composing waits for the
+ * composition to end. Nothing is recorded until the device's provider list
+ * is in: one that could not be read says so, with a retry.
  */
 import { useEffect, useRef, useState } from "react";
 import { useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { useMachineRuntime } from "@/lib/machines/context";
+import { usePaneSeat } from "@/app/pane-seat";
 import { usePaneTreeVisible } from "@/lib/pane-visibility";
 import { voiceMicrophone } from "./microphone";
 import { type Transcribe, type VoiceFailure, VoiceRecorder, VoiceRefusal, type VoiceState } from "./recorder";
@@ -51,8 +57,16 @@ export interface VoiceInput {
   press(): void;
   /** Esc or ×: the recording or transcription thrown away, a failure or a reason put away. */
   cancel(): void;
+  /**
+   * × pressed down: a transcript held back for the input method is thrown
+   * away at once, before the press ends the composition (which would let it
+   * in) and takes × away with it.
+   */
+  dropHeld(): void;
   /** The input method's composition ended: a transcript held back for it goes in now. */
   compositionEnded(): void;
+  /** The device's provider list read again, after it could not be. */
+  retry(): void;
 }
 
 export interface VoiceInputOptions {
@@ -67,6 +81,8 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
   const runtime = useMachineRuntime();
   const providers = useVoiceProviders(enabled);
   const shown = usePaneTreeVisible();
+  // Null outside any pane (a phone, a view not split): nothing else to move to.
+  const current = usePaneSeat()?.attentive ?? true;
   const [state, setState] = useState<VoiceState>({ kind: "idle" });
   const [explaining, setExplaining] = useState(false);
   const insertRef = useRef(insert);
@@ -169,6 +185,14 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
     recorder.cancel();
   }, [shown, enabled, recorder]);
 
+  // Another pane taken up (the focus moved into it): a recording here is
+  // thrown away, the microphone let go and nothing sent. A transcription
+  // already on its way comes back here, without taking the focus.
+  const recording = state.kind === "starting" || state.kind === "recording";
+  useEffect(() => {
+    if (!current && recording) recorder.cancel();
+  }, [current, recording, recorder]);
+
   // What the button shows: a transcript held for the input method is still on its way.
   const shownState: VoiceState = held ? { kind: "transcribing" } : state;
   // Esc throws away a recording or a transcription under way.
@@ -200,7 +224,10 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
             ? "forbidden"
             : list?.status === "ok" && list.list.providers.length === 0
               ? "no_provider"
-              : null;
+              : // Not read, and no copy of it: whether the device can transcribe is not known.
+                list === undefined && providers.isError
+                ? "unreachable"
+                : null;
 
   // Under way when the device turns out to have no provider (or no voice
   // input) after all: thrown away, and the reason shown.
@@ -243,6 +270,9 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
       setExplaining(false);
       recorder.cancel();
     },
+    dropHeld() {
+      if (pendingRef.current !== null) drop();
+    },
     compositionEnded() {
       const said = pendingRef.current;
       if (said === null) return;
@@ -253,6 +283,9 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
       setTimeout(() => {
         if (dropped.current === token) insertRef.current(said);
       }, 0);
+    },
+    retry() {
+      void providers.refetch();
     },
   };
 }

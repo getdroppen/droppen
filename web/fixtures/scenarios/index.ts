@@ -175,6 +175,11 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.screens = createVoiceSplitScreens(clock);
     return state;
   },
+  "voice-unreachable": (clock) => {
+    const state = voiceWorkspace(clock);
+    state.voiceProvidersDown = true;
+    return state;
+  },
 
   "instant-chat": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);

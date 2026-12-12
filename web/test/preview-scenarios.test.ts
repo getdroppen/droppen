@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 45);
+  assert.equal(PREVIEW_SCENARIOS.length, 46);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -109,6 +109,8 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.equal(getScenario("voice-mic-denied").voice?.microphone, "denied");
   assert.equal(getScenario("voice-insecure").voice?.microphone, "insecure");
   assert.equal(getScenario("voice-too-short").voice?.drive, "record-briefly");
+  assert.equal(getScenario("voice-unreachable").createState(clock).voiceProvidersDown, true);
+  assert.equal(getScenario("voice-unreachable").voice?.drive, "press");
   const split = getScenario("voice-split").createState(clock);
   const panes = JSON.stringify(split.screens.screens.find((s) => s.id === "scr-voice-split")?.layout ?? null);
   for (const id of ["sess-checkout-retry", "sess-search-index"]) {
@@ -400,7 +402,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 37);
+  assert.equal(localScenarios.length, 38);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 

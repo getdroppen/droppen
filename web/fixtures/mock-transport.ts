@@ -163,6 +163,8 @@ export interface MockServerState {
   mcpCheckDetails: Map<string, components["schemas"]["McpServerCheck"]>;
   mcpImportCandidates: components["schemas"]["McpImportCandidatesResponse"];
   voiceProviders: VoiceProviderList;
+  /** The provider list answers 503, as a device that cannot be read does (`voice-unreachable`). */
+  voiceProvidersDown?: boolean;
   /** How the mock transcription route answers (`fixtures/voice.ts`). */
   voiceTranscribe: VoiceTranscribeMock;
   cloudStatus: components["schemas"]["CloudStatus"];

@@ -269,9 +269,14 @@ function acceptableModel(model: string): boolean {
  */
 export function registerVoiceRoutes(
   router: TypedRouter<paths>,
-  state: { voiceProviders: VoiceProviderList; voiceTranscribe: VoiceTranscribeMock },
+  state: { voiceProviders: VoiceProviderList; voiceProvidersDown?: boolean; voiceTranscribe: VoiceTranscribeMock },
 ): void {
-  router.on("get", "/api/voice/providers", () => state.voiceProviders);
+  // Raw: a 503 is no answer the route documents, but one a device behind a broken channel gives.
+  router.onRaw("get", "/api/voice/providers", () =>
+    state.voiceProvidersDown
+      ? Response.json({ error: "unavailable", hint: "the device could not be reached" }, { status: 503 })
+      : Response.json(state.voiceProviders satisfies VoiceProviderList),
+  );
 
   router.on("post", "/api/voice/transcribe", async ({ request, reply }) => {
     const list = state.voiceProviders;

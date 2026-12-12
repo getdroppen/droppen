@@ -32,7 +32,17 @@ function RecordingTime({ since }: { since: number }) {
 
 function CancelButton({ voice, label }: { voice: VoiceInput; label: string }) {
   return (
-    <button type="button" data-voice-cancel="" title={label} aria-label={label} onClick={() => voice.cancel()} className={GHOST}>
+    <button
+      type="button"
+      data-voice-cancel=""
+      title={label}
+      aria-label={label}
+      // Mid-composition the press itself ends the composition, which lets a
+      // held transcript in and takes × away before its click: drop it first.
+      onPointerDown={() => voice.dropHeld()}
+      onClick={() => voice.cancel()}
+      className={GHOST}
+    >
       <XIcon className="size-3.5" />
     </button>
   );
@@ -116,7 +126,8 @@ export function VoiceNotice({ voice }: { voice: VoiceInput }) {
   else if (reason) text = voiceUnavailableText(reason, t);
   else return null;
   const toSettings = (failure && SETTINGS_CODES.has(failure.code)) || reason === "no_provider";
-  const problem = !!failure || state.kind === "denied";
+  // A list that could not be read is a connection problem, not a step still to take.
+  const problem = !!failure || state.kind === "denied" || reason === "unreachable";
   return (
     <div
       role={problem ? "alert" : "status"}
@@ -135,6 +146,11 @@ export function VoiceNotice({ voice }: { voice: VoiceInput }) {
             className="ml-1.5 font-mono text-muted underline underline-offset-2 hover:text-fg"
           >
             {t("Settings")} › {t("voice input")}
+          </button>
+        )}
+        {reason === "unreachable" && (
+          <button type="button" onClick={() => voice.retry()} className="ml-1.5 font-mono text-muted underline underline-offset-2 hover:text-fg">
+            {t("retry")}
           </button>
         )}
       </span>

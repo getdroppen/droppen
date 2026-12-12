@@ -144,9 +144,13 @@ export class VoiceRecorder {
     return this.current;
   }
 
-  /** The audio held (16 kHz samples, and input the resampler keeps): none once a recording is sent, refused or thrown away. */
+  /**
+   * The audio held, counted from what is kept rather than the running count
+   * (16 kHz samples, and input the resampler keeps): none once a recording is
+   * sent, refused or thrown away.
+   */
   get held(): number {
-    return this.samples + (this.resampler?.buffered ?? 0);
+    return this.pieces.reduce((n, piece) => n + piece.length, 0) + (this.resampler?.buffered ?? 0);
   }
 
   /**
