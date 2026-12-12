@@ -12,6 +12,16 @@ export type PreviewScenarioId =
   | "session-long-history"
   | "session-errors"
   | "session-new"
+  | "voice-idle"
+  | "voice-recording"
+  | "voice-transcribing"
+  | "voice-error"
+  | "voice-error-credit"
+  | "voice-error-network"
+  | "voice-too-short"
+  | "voice-mic-denied"
+  | "voice-insecure"
+  | "voice-no-provider"
   | "instant-chat"
   | "workspace-split"
   | "settings-general"
@@ -47,6 +57,19 @@ export type PreviewDesktopUpdatePreset =
   | "package"
   | "problem-signature";
 
+/**
+ * How a voice input scenario puts the composer's microphone button in its
+ * state once the scenario mounts (`preview/fake-microphone.ts` is the
+ * microphone): `press` presses it once; `record` presses it, lets the
+ * synthetic microphone speak for about 1.5 s and presses it again, which
+ * sends the recording; `record-briefly` does the same after 0.2 s, too short
+ * to send.
+ */
+export interface PreviewVoicePreset {
+  readonly microphone?: "granted" | "denied" | "missing" | "insecure" | "unsupported";
+  readonly drive?: "press" | "record" | "record-briefly";
+}
+
 export interface PreviewScenarioMeta {
   readonly id: PreviewScenarioId;
   readonly label: string;
@@ -63,9 +86,14 @@ export interface PreviewScenarioMeta {
    * deep link for it.
    */
   readonly openOnLoad?: string;
+  /** A voice input scenario's microphone and button (`PreviewVoicePreset`). */
+  readonly voice?: PreviewVoicePreset;
 }
 
 export const DEFAULT_SCENARIO_ID: PreviewScenarioId = "workspace-default";
+
+/** The session whose composer the voice input scenarios show. */
+const VOICE_ROUTE = "/sessions/claude/sess-checkout-retry";
 
 export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
   // --- Sessions ---
@@ -124,6 +152,86 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "Composer with recent directories, models, efforts, permissions, accounts, and ACP agents",
     defaultRoute: "/sessions/new",
+  },
+  {
+    id: "voice-idle",
+    label: "Voice input · Idle",
+    group: "sessions",
+    description: "The composer's microphone button at rest beside send, with OpenAI as the default speech-to-text provider",
+    defaultRoute: VOICE_ROUTE,
+    voice: {},
+  },
+  {
+    id: "voice-recording",
+    label: "Voice input · Recording",
+    group: "sessions",
+    description: "Recording from the synthetic microphone: live dot, running time, × to cancel and the stop button",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "press" },
+  },
+  {
+    id: "voice-transcribing",
+    label: "Voice input · Transcribing",
+    group: "sessions",
+    description: "A recording sent to the device, whose transcription is held open: spinner and × to throw it away",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "record" },
+  },
+  {
+    id: "voice-error",
+    label: "Voice input · Error: invalid key",
+    group: "sessions",
+    description: "The provider refused its API key: the reason, the provider's redacted words and the way to Settings › Voice input",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "record" },
+  },
+  {
+    id: "voice-error-credit",
+    label: "Voice input · Error: out of credit",
+    group: "sessions",
+    description: "The provider's account has no credit left (out_of_credit)",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "record" },
+  },
+  {
+    id: "voice-error-network",
+    label: "Voice input · Error: provider unreachable",
+    group: "sessions",
+    description: "The device could not reach the provider (network)",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "record" },
+  },
+  {
+    id: "voice-too-short",
+    label: "Voice input · Too short",
+    group: "sessions",
+    description: "A recording under half a second, refused before anything is sent",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "record-briefly" },
+  },
+  {
+    id: "voice-mic-denied",
+    label: "Voice input · Microphone refused",
+    group: "sessions",
+    description: "The browser refused the microphone: the struck-through button and how to allow it",
+    defaultRoute: VOICE_ROUTE,
+    voice: { microphone: "denied", drive: "press" },
+  },
+  {
+    id: "voice-insecure",
+    label: "Voice input · Insecure page",
+    group: "sessions",
+    description: "A plain http page on the local network, where browsers offer no microphone: the button greyed, with the reason",
+    defaultRoute: VOICE_ROUTE,
+    voice: { microphone: "insecure", drive: "press" },
+  },
+  {
+    id: "voice-no-provider",
+    label: "Voice input · No provider",
+    group: "sessions",
+    description: "No speech-to-text provider yet: the button leads to Settings › Voice input",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "press" },
   },
 
   // --- Workspace & Chat ---

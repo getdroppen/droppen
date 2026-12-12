@@ -37,7 +37,7 @@ import {
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
-import { createFullVoiceProviders, createVoiceProviders } from "../voice";
+import { createEmptyVoiceProviders, createFullVoiceProviders, createVoiceProviders, type VoiceTranscribeMock } from "../voice";
 import {
   DEFAULT_SCENARIO_ID,
   getScenarioMeta,
@@ -47,6 +47,7 @@ import {
   type PreviewScenarioGroup,
   type PreviewScenarioId,
   type PreviewScenarioMeta,
+  type PreviewVoicePreset,
 } from "./meta";
 
 export {
@@ -58,6 +59,7 @@ export {
   type PreviewScenarioGroup,
   type PreviewScenarioId,
   type PreviewScenarioMeta,
+  type PreviewVoicePreset,
 };
 
 export interface PreviewScenario extends PreviewScenarioMeta {
@@ -98,6 +100,13 @@ function populateRichSettings(state: MockServerState, clock: Clock): MockServerS
   return state;
 }
 
+/** The default workspace with its composer's transcription route answering as `transcribe` says. */
+function voiceWorkspace(clock: Clock, transcribe: Partial<VoiceTranscribeMock> = {}): MockServerState {
+  const state = replaceSessions(populateRichSettings(createDefaultMockState(clock), clock), createWorkspaceSessions(clock));
+  state.voiceTranscribe = { ...state.voiceTranscribe, ...transcribe };
+  return state;
+}
+
 const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "workspace-default": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
@@ -135,6 +144,21 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   },
 
   "session-new": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
+
+  "voice-idle": (clock) => voiceWorkspace(clock),
+  "voice-recording": (clock) => voiceWorkspace(clock),
+  "voice-transcribing": (clock) => voiceWorkspace(clock, { holdMs: Number.POSITIVE_INFINITY }),
+  "voice-error": (clock) => voiceWorkspace(clock, { answer: "invalid_key", holdMs: 300 }),
+  "voice-error-credit": (clock) => voiceWorkspace(clock, { answer: "out_of_credit", holdMs: 300 }),
+  "voice-error-network": (clock) => voiceWorkspace(clock, { answer: "network", holdMs: 300 }),
+  "voice-too-short": (clock) => voiceWorkspace(clock),
+  "voice-mic-denied": (clock) => voiceWorkspace(clock),
+  "voice-insecure": (clock) => voiceWorkspace(clock),
+  "voice-no-provider": (clock) => {
+    const state = voiceWorkspace(clock);
+    state.voiceProviders = createEmptyVoiceProviders();
+    return state;
+  },
 
   "instant-chat": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);

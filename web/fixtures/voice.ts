@@ -2,7 +2,9 @@
  * Synthetic voice input providers and their mock `/api/voice/*` routes, kept
  * apart from `mock-transport.ts`. Every value is made up: no provider is ever
  * called, and the keys behind `hasKey` do not exist — the mock, like the real
- * server, never returns one.
+ * server, never returns one. A recording sent to the mock transcription route
+ * is checked as the server checks it and answered with synthetic text, or
+ * with the refusal a scenario (or the PreviewBar's "Voice answer") chose.
  */
 import type { components, paths } from "@/api/schema";
 import type { Clock } from "./datasets/common";
@@ -100,6 +102,86 @@ export function createFullVoiceProviders(clock: Clock): VoiceProviderList {
 /** As many providers as the server keeps. */
 const MAX_PROVIDERS = 16;
 
+/** What the mock transcription route answers: the synthetic text, or one of the device's refusals. */
+export type VoiceAnswerPreset =
+  | "text"
+  | "invalid_key"
+  | "out_of_credit"
+  | "rate_limited"
+  | "unsupported_audio"
+  | "too_long"
+  | "upstream_rejected"
+  | "upstream_unavailable"
+  | "network"
+  | "voice_base_url_not_public";
+
+export const VOICE_ANSWER_PRESETS: readonly VoiceAnswerPreset[] = [
+  "text",
+  "invalid_key",
+  "out_of_credit",
+  "rate_limited",
+  "unsupported_audio",
+  "too_long",
+  "upstream_rejected",
+  "upstream_unavailable",
+  "network",
+  "voice_base_url_not_public",
+];
+
+/** How `POST /api/voice/transcribe` answers: after `holdMs` (`Infinity`: it never does), with `answer`. */
+export interface VoiceTranscribeMock {
+  answer: VoiceAnswerPreset;
+  holdMs: number;
+}
+
+export function createVoiceTranscribeMock(): VoiceTranscribeMock {
+  return { answer: "text", holdMs: 900 };
+}
+
+/** The synthetic transcript every recording comes back as. */
+export const VOICE_PREVIEW_TRANSCRIPT = "check why the login page answers 500 after the session expires";
+
+/** Each refusal as the device sends it: status, and a provider's own (synthetic) words where it has some. */
+const REFUSALS: Record<Exclude<VoiceAnswerPreset, "text">, { status: 400 | 409 | 413 | 429 | 502 | 503; detail?: string; hint?: string }> = {
+  invalid_key: { status: 502, detail: "Incorrect API key provided: sk-…[redacted]" },
+  out_of_credit: { status: 502, detail: "You exceeded your current quota, please check your plan and billing details." },
+  rate_limited: { status: 429, detail: "Rate limit reached for requests" },
+  unsupported_audio: { status: 400, detail: "Audio file might be corrupted or unsupported" },
+  too_long: { status: 413, hint: "the recording must be at most 120 seconds long" },
+  upstream_rejected: { status: 502, detail: "Request blocked in this region" },
+  upstream_unavailable: { status: 503, detail: "The server is overloaded" },
+  network: { status: 502 },
+  voice_base_url_not_public: { status: 409, hint: "the provider's address resolves to an address that is not public" },
+};
+
+/** Whether `wav` is what the route takes: 16 kHz mono 16-bit PCM, the RIFF size the file's, one data chunk after fmt. */
+function acceptableWav(wav: Uint8Array): boolean {
+  if (wav.length < 44) return false;
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const word = (at: number) => String.fromCharCode(...wav.subarray(at, at + 4));
+  return (
+    word(0) === "RIFF" &&
+    view.getUint32(4, true) === wav.length - 8 &&
+    word(8) === "WAVE" &&
+    word(12) === "fmt " &&
+    view.getUint16(20, true) === 1 &&
+    view.getUint16(22, true) === 1 &&
+    view.getUint32(24, true) === 16_000 &&
+    view.getUint16(34, true) === 16 &&
+    word(36) === "data" &&
+    view.getUint32(40, true) === wav.length - 44
+  );
+}
+
+/** Wait `ms` (`Infinity`: for ever), or until the request is aborted. */
+function hold(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException("aborted", "AbortError"));
+    if (Number.isFinite(ms)) setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+  });
+}
+
 const KIND_DEFAULTS: Record<VoiceProviderKind, { baseUrl: string; model: string; label: string }> = {
   openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-transcribe", label: "OpenAI" },
   gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-transcribe-1", label: "Gemini" },
@@ -149,9 +231,27 @@ function acceptableModel(model: string): boolean {
  */
 export function registerVoiceRoutes(
   router: TypedRouter<paths>,
-  state: { voiceProviders: VoiceProviderList },
+  state: { voiceProviders: VoiceProviderList; voiceTranscribe: VoiceTranscribeMock },
 ): void {
   router.on("get", "/api/voice/providers", () => state.voiceProviders);
+
+  router.on("post", "/api/voice/transcribe", async ({ request, reply }) => {
+    const list = state.voiceProviders;
+    if (list.providers.length === 0) {
+      return reply(409, { error: "voice_no_provider", hint: "no voice input provider is configured" } as { error: string });
+    }
+    const audio = (await request.formData()).get("audio");
+    const wav = audio instanceof Blob ? new Uint8Array(await audio.arrayBuffer()) : new Uint8Array();
+    if (!acceptableWav(wav)) {
+      return reply(400, { error: "unsupported_audio", hint: "the recording must be a WAV file of 16 kHz mono 16-bit PCM" } as { error: string });
+    }
+    const { answer, holdMs } = state.voiceTranscribe;
+    await hold(holdMs, request.signal);
+    if (answer === "text") return { text: VOICE_PREVIEW_TRANSCRIPT, providerId: list.defaultId ?? list.providers[0]?.id ?? "openai" };
+    const refusal = REFUSALS[answer];
+    const body = { error: answer, ...(refusal.detail ? { detail: refusal.detail } : {}), ...(refusal.hint ? { hint: refusal.hint } : {}) };
+    return reply(refusal.status, body as { error: string });
+  });
 
   router.on("put", "/api/voice/providers/{id}", ({ params, query, body, reply }) => {
     const list = state.voiceProviders;

@@ -485,6 +485,11 @@ async function runCli(argv) {
         { timeout: 15_000 },
       );
       await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve()));
+      // A scenario that drives the page into its state (voice input's
+      // recording, transcribing, failures) marks it busy until it is there.
+      await page.waitForFunction(() => !document.documentElement.hasAttribute("data-preview-busy"), null, {
+        timeout: 15_000,
+      });
       await page.waitForTimeout(350);
 
       const pageDiagnostics = await page.evaluate(() => {

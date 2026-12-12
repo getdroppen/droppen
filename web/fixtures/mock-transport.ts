@@ -86,7 +86,13 @@ import {
   createUsageStatsForDays,
 } from "./datasets/settings-rich";
 import { createTypedRouter, type RequestInterceptor, type TypedRouter } from "./typed-router";
-import { createEmptyVoiceProviders, registerVoiceRoutes, type VoiceProviderList } from "./voice";
+import {
+  createEmptyVoiceProviders,
+  createVoiceTranscribeMock,
+  registerVoiceRoutes,
+  type VoiceProviderList,
+  type VoiceTranscribeMock,
+} from "./voice";
 
 const CONNECTING = 0;
 const OPEN = 1;
@@ -157,6 +163,8 @@ export interface MockServerState {
   mcpCheckDetails: Map<string, components["schemas"]["McpServerCheck"]>;
   mcpImportCandidates: components["schemas"]["McpImportCandidatesResponse"];
   voiceProviders: VoiceProviderList;
+  /** How the mock transcription route answers (`fixtures/voice.ts`). */
+  voiceTranscribe: VoiceTranscribeMock;
   cloudStatus: components["schemas"]["CloudStatus"];
   plugins: components["schemas"]["PluginList"];
   scheduledTasks: components["schemas"]["ScheduledTaskList"];
@@ -235,6 +243,7 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
       candidates: [],
     },
     voiceProviders: createEmptyVoiceProviders(),
+    voiceTranscribe: createVoiceTranscribeMock(),
     cloudStatus: createCloudStatus(),
     plugins: createPlugins(),
     scheduledTasks: createScheduledTasks(),
