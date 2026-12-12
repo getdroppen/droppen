@@ -313,6 +313,11 @@ impl Runner {
                     Err(e) => break 'run format!("rtc: {e}"),
                 };
                 match output {
+                    // str0m ends a connection inside `poll_output` (once a DTLS
+                    // close_notify, the other side's or ours, is through) and
+                    // answers with a timeout that never comes: the run is over,
+                    // not idle.
+                    Output::Timeout(_) if !self.rtc.is_alive() => break 'run "the peer connection ended".to_string(),
                     Output::Timeout(t) => break t,
                     Output::Transmit(t) => {
                         if self.dark() {
