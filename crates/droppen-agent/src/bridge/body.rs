@@ -47,10 +47,11 @@ impl BodyCap {
     }
 }
 
-/// The cap on the body of a `method` request to `path` (its query left off).
+/// The cap on the body of a `method` request (in any case, as the route's
+/// class is judged) to `path` (its query left off).
 pub fn body_cap(method: &str, path: &str) -> BodyCap {
     let route = path.split(['?', '#']).next().unwrap_or_default();
-    match CAPPED.iter().find(|(capped, at, ..)| *capped == method && *at == route) {
+    match CAPPED.iter().find(|(capped, at, ..)| capped.eq_ignore_ascii_case(method) && *at == route) {
         Some(&(_, _, max, code, hint)) => BodyCap {
             max,
             route_answer: Some((code, hint)),
@@ -88,7 +89,8 @@ impl Events for Stream {
 }
 
 /// The body of an rpc request off `events`, up to `End`, never more than
-/// `max` bytes of it held.
+/// `max` bytes of it held: a message whose header says it would take the
+/// body past `max` is refused then, not once it has all arrived.
 pub(super) async fn read_body(events: &mut impl Events, max: usize) -> Body {
     let mut reader = MessageReader::new();
     let mut body = Vec::new();
@@ -97,6 +99,11 @@ pub(super) async fn read_body(events: &mut impl Events, max: usize) -> Body {
             Some(StreamEvent::Data(data)) => {
                 reader.push(&data);
                 loop {
+                    if let Some((Kind::Binary | Kind::Text, len)) = reader.pending() {
+                        if body.len().saturating_add(len) > max {
+                            return Body::TooLarge;
+                        }
+                    }
                     match reader.next_message() {
                         Ok(Some((Kind::End, _))) => return Body::Whole(body),
                         Ok(Some((Kind::Binary | Kind::Text, piece))) => {

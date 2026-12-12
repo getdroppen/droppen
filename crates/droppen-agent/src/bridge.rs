@@ -27,8 +27,8 @@ use super::answers::{AnswerBody, Refused, RefusedWithReason};
 
 mod body;
 
-use body::{read_body, Body};
 pub use body::{body_cap, BodyCap, TRANSCRIBE_BODY_MAX};
+use body::{read_body, Body};
 
 /// Request headers a device may set; everything else is dropped.
 const FORWARDED: [&str; 10] = [
