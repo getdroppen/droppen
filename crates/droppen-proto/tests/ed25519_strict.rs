@@ -6,7 +6,8 @@
 //! edge case. `verify_strict` accepts exactly the vectors whose only edge
 //! cases are low-order *components* of `R` or `A`; a plain `verify` in its
 //! place would also accept the small-order `R`s below (the second test shows
-//! they are otherwise valid), so the first test fails then.
+//! they are otherwise valid), so the first test fails then. CCTV carries no
+//! non-canonical `S`; the last test makes one from the valid vector.
 
 use droppen_proto::keys::ed25519_verify;
 
@@ -168,4 +169,33 @@ fn the_small_order_r_cases_pass_a_plain_verify() {
             case.number
         );
     }
+}
+
+/// `S + L` is the valid vector's `S` spelt a second way: the same scalar, so
+/// the same signature to a verifier that reduces `S` or only checks its top
+/// bits (they stay clear). Strict verification refuses it.
+#[test]
+fn a_non_canonical_s_is_refused() {
+    use curve25519_dalek::Scalar;
+    /// The group order, little-endian.
+    const L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x10,
+    ];
+    let valid = CASES.iter().find(|c| c.flags.is_empty()).expect("a valid vector");
+    let point: [u8; 32] = bytes(valid.point_a);
+    let mut sig: [u8; 64] = bytes(valid.sig);
+    assert!(ed25519_verify(&point, valid.msg.as_bytes(), &sig));
+    let s: [u8; 32] = sig[32..].try_into().unwrap();
+    let mut carry = 0u16;
+    for (byte, l) in sig[32..].iter_mut().zip(L) {
+        let sum = u16::from(*byte) + u16::from(l) + carry;
+        *byte = sum as u8;
+        carry = sum >> 8;
+    }
+    let s_plus_l: [u8; 32] = sig[32..].try_into().unwrap();
+    assert_eq!(carry, 0);
+    assert_eq!(s_plus_l[31] & 0xe0, 0, "the top bits stay clear");
+    assert_eq!(Scalar::from_bytes_mod_order(s_plus_l), Scalar::from_bytes_mod_order(s));
+    assert!(!ed25519_verify(&point, valid.msg.as_bytes(), &sig));
 }
