@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
+import { JSDOM } from "jsdom";
+import * as React from "react";
+import { createResident, createSessionSummary, type SessionSummary } from "../fixtures/datasets/sessions.js";
+import { GroupHeader, SessionRow } from "../src/features/sessions/sessions-layout.js";
+import { ja } from "../src/i18n/ja.js";
+import { zhTW } from "../src/i18n/zh-TW.js";
+import { zhCN } from "../src/i18n/zh-CN.js";
+import { makeI18n, pageDraw } from "./render.js";
+
+const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+const draw = pageDraw(
+  makeI18n({
+    lng: "en",
+    resources: { en: { translation: {} }, "zh-CN": { translation: zhCN }, "zh-TW": { translation: zhTW }, ja: { translation: ja } },
+  }),
+  (node) => <RouterContextProvider router={router}>{node}</RouterContextProvider>,
+);
+const mark = '[data-activity="background"]';
+
+function session(id: string, over: Partial<SessionSummary>) {
+  return createSessionSummary({ id, source: "claude", title: id, ...over });
+}
+
+const background = session("bench", { status: "waiting", activity: "background", resident: createResident({ background: 5 }) });
+const working = session("build", { status: "running", activity: "working", resident: createResident({ background: 2 }) });
+const queued = session("test", { status: "running", activity: "queued", resident: createResident({ queued: 1, background: 3 }) });
+const asking = { ...working, id: "question", asking: true };
+
+function header(list: SessionSummary[], isOpen: boolean, lang = "en") {
+  return JSDOM.fragment(draw(
+    <GroupHeader dir="/demo" collapseKey="owned:/demo" list={list} isOpen={isOpen} onToggle={() => {}} />,
+    lang,
+  ));
+}
+
+function row(summary: SessionSummary) {
+  return JSDOM.fragment(draw(<SessionRow session={summary} dirLabel="/demo" nested />));
+}
+
+test("expanded and folded headings count each background session once, independently of work and unread", () => {
+  const sessions = [{ ...background, unreadCount: 4 }, working, queued, asking, session("done", { status: "waiting" })];
+  for (const open of [true, false]) {
+    const group = header(sessions, open, "zh-CN");
+    assert.equal(group.querySelector('[data-activity="working"]')?.textContent, "2");
+    assert.equal(group.querySelector('[data-activity="asking"]')?.textContent, "1");
+    assert.equal(group.querySelector("[data-unread]")?.textContent, "4");
+    assert.equal(group.querySelector(mark)?.textContent, "4");
+    assert.equal(group.querySelector(mark)?.getAttribute("title"), "4 个会话有后台任务");
+    assert.equal(group.querySelector(mark + " [data-live]"), null);
+    assert.equal(group.querySelector("[data-edge]")?.getAttribute("data-edge"), open ? undefined : "asking");
+  }
+});
+
+test("background alone needs no live dot or edge, even without a resident count", () => {
+  const group = header([{ ...background, resident: null }], false);
+  assert.equal(group.querySelector(mark)?.getAttribute("title"), "1 session has background tasks");
+  assert.equal(group.querySelector("[data-live], [data-edge], [data-activity=working]"), null);
+  const pure = row(background);
+  assert.equal(pure.querySelectorAll(mark).length, 1);
+  assert.equal(pure.querySelector(mark)?.textContent, "background 5");
+  assert.equal(pure.querySelector("[data-live], [data-edge]"), null);
+});
+
+test("the heading explains the session count in each language", () => {
+  for (const [lang, title] of Object.entries({
+    en: "2 sessions have background tasks",
+    "zh-CN": "2 个会话有后台任务",
+    "zh-TW": "2 個工作階段有背景工作",
+    ja: "2 件のセッションでバックグラウンドタスクが実行中",
+  })) {
+    assert.equal(header([working, queued], true, lang).querySelector(mark)?.getAttribute("title"), title);
+  }
+});
+
+test("a question can take the main badge even when only the background activity is known", () => {
+  const view = row({ ...background, resident: null, asking: true });
+  assert.ok(view.querySelector('[data-activity="asking"]'));
+  assert.equal(view.querySelector(mark)?.getAttribute("title"), "background");
+  assert.equal(view.querySelector(mark)?.textContent, "");
+});
+
+for (const [kind, summary] of Object.entries({ working, queued, asking })) {
+  test(`${kind} rows keep the main chip and unread count with a static task count in the metadata`, () => {
+    const view = row({ ...summary, unreadCount: 7 });
+    const primary = view.querySelector(`[data-activity="${kind}"]`);
+    assert.ok(primary?.parentElement?.querySelector("[data-unread='7']"));
+    const secondary = view.querySelector(mark);
+    assert.ok(secondary?.parentElement?.querySelector("[data-source]"));
+    assert.equal(secondary.textContent, String(summary.resident?.background));
+    assert.equal(secondary.querySelector("[data-live]"), null);
+    assert.equal(view.querySelectorAll(mark).length, 1);
+    assert.equal(view.querySelector("[data-edge]")?.getAttribute("data-edge"), kind === "asking" ? "asking" : "working");
+  });
+}
+
+test("the last task finishing clears both marks while the turn keeps working", () => {
+  const updated = { ...working, resident: createResident({ background: 0 }) };
+  for (const view of [header([updated], true), row(updated)]) {
+    assert.equal(view.querySelector(mark), null);
+    assert.ok(view.querySelector('[data-activity="working"]'));
+  }
+});

@@ -459,6 +459,7 @@ export const ja: Record<string, string> = {
   /* live activity: what a session is doing right now */
   queued: "待機中",
   "{{n}} messages queued": "{{n}} 件のメッセージが待機中",
+  "1 background task still running": "バックグラウンドタスクが 1 件実行中",
   "{{n}} background tasks still running": "バックグラウンドタスクが {{n}} 件実行中",
   "no output for a while": "しばらく出力がありません",
   "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
@@ -805,6 +806,8 @@ export const ja: Record<string, string> = {
   "asking you": "質問中",
   "{{n}} unread messages": "未読メッセージ {{n}} 件",
   "{{n}} working": "{{n}} 件のセッションが作業中",
+  "1 session has background tasks": "1 件のセッションでバックグラウンドタスクが実行中",
+  "{{n}} sessions have background tasks": "{{n}} 件のセッションでバックグラウンドタスクが実行中",
   "{{n}} asking you": "{{n}} 件のセッションが質問中",
   "a session on this screen is working": "このスクリーンに作業中のセッションがあります",
   "the agent is asking you a question": "エージェントがあなたに質問しています",
