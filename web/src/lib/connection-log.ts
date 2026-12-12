@@ -527,7 +527,7 @@ export const NUMERIC_QUERY = new Set(["before", "from", "since", "after", "limit
 /** The query keys the API names (`openapi/openapi.json`, `openapi/hub.json`, the socket routes): kept as keys; any other is `{key}`. */
 const QUERY_KEYS = new Set([
   ...NUMERIC_QUERY,
-  ..."fp sig q path dir inline url ids source accountId acpAgent provider model chooseModel scope prefix baseListRevision ticket cols rows origin".split(" "),
+  ..."fp sig q path dir inline url ids source accountId acpAgent provider model chooseModel scope prefix baseListRevision ticket cols rows origin create".split(" "),
 ]);
 
 /**
