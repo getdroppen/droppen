@@ -383,3 +383,5 @@ fn each_class_reaches_only_its_routes() {
         assert!(!allowed(StreamClass::Rpc, path), "{path}");
     }
 }
+
+mod body;

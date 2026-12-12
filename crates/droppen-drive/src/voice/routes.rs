@@ -53,6 +53,11 @@ use super::{TranscribeCode, TranscribeError};
 /// handler's own code.
 const MULTIPART_OVERHEAD: usize = 64 * 1024;
 
+/// The transcription route's body cap: a recording at [`MAX_AUDIO_BYTES`]
+/// and the multipart framing around it. The bridge holds a recording sent
+/// through it to the same cap (`droppen_agent::bridge::TRANSCRIBE_BODY_MAX`).
+pub const TRANSCRIBE_BODY_MAX: usize = MAX_AUDIO_BYTES + MULTIPART_OVERHEAD;
+
 /// State slice used by `/api/voice/*` routes.
 #[derive(Clone)]
 pub struct VoiceState {
@@ -371,7 +376,7 @@ impl VoiceState {
             .put("/api/voice/default", set_voice_default)
             .route(
                 "/api/voice/transcribe",
-                gotcha::post(transcribe_voice).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES + MULTIPART_OVERHEAD)),
+                gotcha::post(transcribe_voice).layer(DefaultBodyLimit::max(TRANSCRIBE_BODY_MAX)),
             )
     }
 }

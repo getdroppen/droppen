@@ -25,8 +25,10 @@ use droppen_http::bridge::{CREDENTIAL_HEADER, DEVICE_HEADER};
 
 use super::answers::{AnswerBody, Refused, RefusedWithReason};
 
-/// The largest rpc request body the bridge buffers.
-const MAX_BODY: usize = 64 * 1024 * 1024;
+mod body;
+
+use body::{read_body, Body};
+pub use body::{body_cap, BodyCap, TRANSCRIBE_BODY_MAX};
 
 /// Request headers a device may set; everything else is dropped.
 const FORWARDED: [&str; 10] = [
@@ -725,7 +727,7 @@ pub async fn serve(incoming: Incoming, device: String, loopback: Arc<Loopback>, 
         return stream.close(CLOSE_FORBIDDEN);
     }
     // Classify the route ONCE and check standing (skipping Ed25519 freshness
-    // verification for non-Posture routes) before buffering up to `MAX_BODY`.
+    // verification for non-Posture routes) before buffering its body.
     let route_class = match classify_request(&head.method, &head.path) {
         Ok(route_class) => route_class,
         Err(refused) => {
@@ -775,37 +777,6 @@ async fn send_head(writer: &StreamWriter, head: &ResponseHead) -> bool {
     }
 }
 
-/// The request body of an rpc stream, up to `End` (`None`: the stream is done).
-async fn request_body(stream: &mut Stream, max: usize) -> Option<Vec<u8>> {
-    let mut reader = MessageReader::new();
-    let mut body = Vec::new();
-    loop {
-        match stream.recv().await {
-            Some(StreamEvent::Data(data)) => {
-                reader.push(&data);
-                loop {
-                    match reader.next_message() {
-                        Ok(Some((Kind::End, _))) => return Some(body),
-                        Ok(Some((Kind::Binary | Kind::Text, chunk))) => {
-                            body.extend_from_slice(&chunk);
-                            if body.len() > max {
-                                stream.close(CLOSE_BAD_REQUEST);
-                                return None;
-                            }
-                        }
-                        Ok(Some((Kind::Head, _))) | Err(_) => {
-                            stream.close(CLOSE_BAD_REQUEST);
-                            return None;
-                        }
-                        Ok(None) => break,
-                    }
-                }
-            }
-            Some(StreamEvent::Closed(_)) | None => return None,
-        }
-    }
-}
-
 /// Whether a request whose body has just arrived is still to be served: judged
 /// again on where its device stands now, since a device can open a stream and
 /// hold back its `End` for as long as it likes. `None`: it was answered.
@@ -823,8 +794,10 @@ async fn still_served(stream: Stream, head: &RequestHead, route_class: RouteClas
 
 /// One of the agent's own routes.
 async fn local_rpc(mut stream: Stream, head: RequestHead, route_class: RouteClass, device: &str, local: &dyn Local) {
-    let Some(body) = request_body(&mut stream, 64 * 1024).await else {
-        return;
+    let body = match read_body(&mut stream, 64 * 1024).await {
+        Body::Whole(body) => body,
+        Body::TooLarge | Body::Malformed => return stream.close(CLOSE_BAD_REQUEST),
+        Body::Gone => return,
     };
     let Some(stream) = still_served(stream, &head, route_class, device, local).await else {
         return;
@@ -835,8 +808,20 @@ async fn local_rpc(mut stream: Stream, head: RequestHead, route_class: RouteClas
 }
 
 async fn rpc(mut stream: Stream, head: RequestHead, route_class: RouteClass, device: &str, loopback: &Loopback, local: &dyn Local) {
-    let Some(body) = request_body(&mut stream, MAX_BODY).await else {
-        return;
+    // A route with a cap of its own (a recording) is held to it and
+    // answered as the route would be; any other is closed past the bridge's.
+    let cap = body_cap(&head.method, &head.path);
+    let body = match read_body(&mut stream, cap.max).await {
+        Body::Whole(body) => body,
+        Body::TooLarge => match cap.too_large() {
+            Some(refusal) => {
+                tracing::info!(%device, method = %head.method, max = cap.max, "a bridged request's body is past its route's cap");
+                return answer(stream, refusal).await;
+            }
+            None => return stream.close(CLOSE_BAD_REQUEST),
+        },
+        Body::Malformed => return stream.close(CLOSE_BAD_REQUEST),
+        Body::Gone => return,
     };
     let Some(stream) = still_served(stream, &head, route_class, device, local).await else {
         return;

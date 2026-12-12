@@ -50,7 +50,7 @@ use droppen_instance::paths::Paths;
 use droppen_provider::ExtraSecrets;
 
 pub use audio::{check_wav, AudioRefusal, MAX_AUDIO_BYTES, MAX_SECONDS, MIN_MILLIS};
-pub use routes::{VoiceRecording, VoiceSaveQuery, VoiceState, VoiceTranscribeQuery, VoiceTranscript};
+pub use routes::{VoiceRecording, VoiceSaveQuery, VoiceState, VoiceTranscribeQuery, VoiceTranscript, TRANSCRIBE_BODY_MAX};
 pub use store::{
     ApiKey, Providers, Refusal, SaveMode, Saved, VoiceDefault, VoiceProvider, VoiceProviderInfo, VoiceProviderKind, VoiceProviderList,
     VoiceProviderStore, VoiceProviderUpdate, VoiceStoreError,

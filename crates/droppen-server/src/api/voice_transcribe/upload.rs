@@ -113,3 +113,23 @@ async fn a_part_of_another_name_past_the_body_cap_is_too_long() {
     let (status, text) = post(&mut router, "/api/voice/transcribe", &[], body).await;
     assert_eq!((status, code_of(&text)), (413, "too_long".to_string()), "{text}");
 }
+
+/// The bridge holds a recording to the route's own cap, and past it answers
+/// what the route answers on this computer.
+#[tokio::test]
+async fn the_bridge_caps_a_recording_as_the_route_does() {
+    let cap = droppen_agent::bridge::body_cap("POST", "/api/voice/transcribe");
+    assert_eq!(cap.max, droppen_drive::voice::TRANSCRIBE_BODY_MAX);
+    assert_eq!(droppen_agent::bridge::TRANSCRIBE_BODY_MAX, droppen_drive::voice::TRANSCRIBE_BODY_MAX);
+    let home = tempfile::tempdir().expect("tempdir");
+    let (_state, mut router) = crate::api::test_support::guarded_router(home.path(), Some(false)).await;
+    let body = multipart("audio", &vec![0; MAX_AUDIO_BYTES + 128 * 1024]);
+    let (status, text) = post(&mut router, "/api/voice/transcribe", &[], body).await;
+    let routes: Value = serde_json::from_str(&text).expect("json");
+    let (bridge_status, bridges) = cap.too_large().expect("the route's own answer");
+    assert_eq!(
+        (bridge_status, &bridges["error"], &bridges["hint"]),
+        (status, &routes["error"], &routes["hint"]),
+        "{text}"
+    );
+}
