@@ -3047,7 +3047,8 @@ export interface paths {
          *     at most 120 s (4 MiB). It goes to the provider as it is, on a client that
          *     checks every address the provider's name resolves to and follows no
          *     redirect. A refusal carries a code: the recording's or the setting's
-         *     (`unsupported_audio`, `too_long`, `too_short`, `voice_*`) with a `hint`,
+         *     (`unsupported_audio`, `too_long`, `too_short`, `voice_*`, and
+         *     `invalid_key` when a provider that needs a key has none) with a `hint`,
          *     or the provider's (`invalid_key`, `out_of_credit`, `rate_limited`,
          *     `unsupported_audio`, `too_long`, `too_short`, `upstream_rejected`,
          *     `upstream_unavailable`, `network`) with its own words, redacted, as
@@ -13816,7 +13817,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), or a stored row this version cannot read */
+            /** @description No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read */
             409: {
                 headers: {
                     [name: string]: unknown;

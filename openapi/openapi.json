@@ -17072,7 +17072,7 @@
     "/api/voice/transcribe": {
       "post": {
         "deprecated": false,
-        "description": "Transcribe a recording with the provider `?provider=`, or the default.\n\nThe recording is the `audio` part: a WAV file of 16 kHz mono 16-bit PCM,\nat most 120 s (4 MiB). It goes to the provider as it is, on a client that\nchecks every address the provider's name resolves to and follows no\nredirect. A refusal carries a code: the recording's or the setting's\n(`unsupported_audio`, `too_long`, `too_short`, `voice_*`) with a `hint`,\nor the provider's (`invalid_key`, `out_of_credit`, `rate_limited`,\n`unsupported_audio`, `too_long`, `too_short`, `upstream_rejected`,\n`upstream_unavailable`, `network`) with its own words, redacted, as\n`detail`.",
+        "description": "Transcribe a recording with the provider `?provider=`, or the default.\n\nThe recording is the `audio` part: a WAV file of 16 kHz mono 16-bit PCM,\nat most 120 s (4 MiB). It goes to the provider as it is, on a client that\nchecks every address the provider's name resolves to and follows no\nredirect. A refusal carries a code: the recording's or the setting's\n(`unsupported_audio`, `too_long`, `too_short`, `voice_*`, and\n`invalid_key` when a provider that needs a key has none) with a `hint`,\nor the provider's (`invalid_key`, `out_of_credit`, `rate_limited`,\n`unsupported_audio`, `too_long`, `too_short`, `upstream_rejected`,\n`upstream_unavailable`, `network`) with its own words, redacted, as\n`detail`.",
         "operationId": "transcribe_voice",
         "parameters": [
           {
@@ -17153,7 +17153,7 @@
                 }
               }
             },
-            "description": "No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), or a stored row this version cannot read"
+            "description": "No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read"
           },
           "413": {
             "content": {
