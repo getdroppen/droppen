@@ -8,11 +8,11 @@
  *   accounts and quota come from the copy. A session's state says it cannot
  *   send, and why (`sendBlockReason`), which the composer already shows, and
  *   is marked as the copy's (`fromCopy`, {@link offlineState}).
- * - A session's search and its first unread message are worked out over the
- *   copy's items as the machine works them out over the transcript
- *   (`offline-search.ts`); a seen report records nothing but answers with the
- *   read mark the copy's unread ledger implies, so the jump to the first
- *   unread message is offered offline too.
+ * - A session's search, its first unread message and its inputs are worked
+ *   out over the copy's items as the machine works them out over the
+ *   transcript (`offline-search.ts`, `offline-inputs.ts`); a seen report
+ *   records nothing but answers with the read mark the copy's unread ledger
+ *   implies, so the jump to the first unread message is offered offline too.
  * - Everything else — sending, terminals, files, writes of any kind — is a
  *   `503 {error: "machine_offline", message, hint}`; `hint` is what the app's
  *   `errorText` shows.
@@ -38,6 +38,7 @@ import { MAX_HISTORY_ITEMS } from "@/features/sessions/session-feed-state";
 import type { SessionCopy, MirrorChange } from "@/lib/hub/mirror";
 import type { FeedCopy, StatusState, SubscriptionProgress } from "@/lib/hub/streams";
 import { DEFAULT_LIMIT, firstUnreadIn, MAX_LIMIT, readMarkOf, searchCopy, validateQuery } from "./offline-search";
+import { inputsIn, inputsQueryOf } from "./offline-inputs";
 import type { SocketLike, Transport } from "@/lib/transport";
 
 type SessionSummary = components["schemas"]["SessionSummary"];
@@ -250,6 +251,15 @@ export async function offlineFetch(source: OfflineSource | null, opts: OfflineOp
     const limit = Number.isInteger(asked) && asked >= 0 ? Math.min(asked, MAX_LIMIT) : DEFAULT_LIMIT;
     // Only what the copy holds is searched; with none, no item matches.
     return json(200, searchCopy(copy ?? EMPTY_COPY, q.get("q") ?? "", checked.terms, limit));
+  }
+  if (parts?.length === 3 && parts[2] === "inputs") {
+    const [s, id] = parts as [string, string];
+    if (!rowOf(source, opts, s, id)) return json(404, { error: "session not found" });
+    const request = inputsQueryOf(q);
+    if ("error" in request) return json(400, { error: request.error });
+    // With no copy here there is nothing to list, as for an empty transcript.
+    const copy = (await source.session(s, id)) ?? null;
+    return json(200, inputsIn(copy?.state ?? EMPTY_COPY, offlineSig(copy?.seq ?? 0), request));
   }
   if (parts && (parts.length === 2 || (parts.length === 3 && parts[2] === "history"))) {
     const [s, id] = parts as [string, string];

@@ -82,6 +82,7 @@ import { SessionPinButton } from "@/features/sessions/session-pin";
 import { emitSessionNotice, formatArchiveCleanup } from "@/features/sessions/sessions-layout";
 import { useReportSeen } from "@/features/sessions/use-seen";
 import { FirstUnreadButton, useFirstUnread } from "@/features/sessions/first-unread-view";
+import { InputListButton, InputRail, useInputRail } from "@/features/sessions/input-rail";
 import { PaneUnreadPill, usePaneSeat } from "@/app/pane-seat";
 import { usePaneVisible } from "@/lib/pane-visibility";
 import {
@@ -945,6 +946,8 @@ export function SessionDetailInner({
     itemPaging: search.itemPaging,
     window: data,
   });
+  // The way back to any input of the session's (`input-rail.tsx`): asked for only once live, never marks anything seen.
+  const inputs = useInputRail({ source, id, window: data, ready: connection === "live" && !awaitingLive, scrollRef, rowsRef, search });
   useReportSeen(session, {
     attentive: paneVisible && (seat?.attentive ?? true),
     atBottom: !windowHasMoreAfter && atBottom,
@@ -1449,6 +1452,7 @@ export function SessionDetailInner({
           )}
           {!chat && !readOnly && summary.scope === "owned" && <SessionPinButton session={summary} onError={setActionError} />}
           <SearchButton onClick={search.openBar} />
+          <InputListButton rail={inputs} />
           {!chat && !readOnly && (
             <SessionActionsMenu
               onRename={() => setRenameOpen(true)}
@@ -1601,6 +1605,8 @@ export function SessionDetailInner({
           the transcript and must stay clear of the composer, so it hangs off
           the scroller's box rather than scrolling with the rows inside it. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1">
+      <InputRail rail={inputs} />
       <div
         ref={scrollRef}
         onScroll={() => {
@@ -1678,7 +1684,7 @@ export function SessionDetailInner({
         // its own box), so nothing should reach this clip. It is here so the
         // next row that forgets loses its own right edge rather than the
         // transcript's vertical scroll.
-        className="transcript-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+        className="transcript-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
       >
         {/* First child of the scroll container, so `sticky top-0` pins it to
             the top of the transcript wherever the history is scrolled to —
@@ -1824,6 +1830,7 @@ export function SessionDetailInner({
         </RunningTasksContext.Provider>
         </PairingContext.Provider>
         </OpenSessionContext.Provider>
+      </div>
       </div>
       {/* A strip between the transcript and the composer, not a layer over the
           transcript: both controls used to sit on top of the newest rows and

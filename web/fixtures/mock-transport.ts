@@ -11,6 +11,7 @@ import type {
   ServerInfo,
 } from "@/app/global-feed";
 import { startAccountFor } from "@/features/accounts/use-accounts";
+import { answerInputs } from "@/features/sessions/input-index";
 import {
   MAX_HISTORY_ITEMS,
   RESUME_OVERLAP,
@@ -1154,6 +1155,20 @@ export function createMockServer(
     }
     const truncated = matches.length > limit;
     return { matches: matches.slice(0, limit), query: q, total: matches.length, truncated };
+  });
+
+  // The machine's answer over the record's items (`input-index.ts` ports `inputs.rs`).
+  router.on("get", "/api/sessions/{source}/{id}/inputs", ({ params, query, reply }) => {
+    const record = resolveSession(params.source, params.id);
+    if (!record) return reply(404, { error: "session not found" });
+    const origin = query.origin;
+    if (origin !== undefined && origin !== "person" && origin !== "peer") return reply(400, { error: "origin must be person or peer" });
+    const number = (raw: string | undefined) => (raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : null);
+    return answerInputs(record.items, 0, sessionSig(record), record.items.length, {
+      origin: origin ?? null,
+      before: number(query.before),
+      limit: number(query.limit),
+    });
   });
 
   router.on("get", "/api/sessions/{source}/{id}/first-unread", ({ params, reply }) => {
