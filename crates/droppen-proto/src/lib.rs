@@ -85,6 +85,8 @@ pub mod wrap;
 
 #[cfg(test)]
 mod attack_regressions;
+#[cfg(test)]
+mod keys_tests;
 #[cfg(all(test, feature = "runtime"))]
 mod link_sim;
 #[cfg(test)]
