@@ -41,7 +41,7 @@
 //!   machine only while the hub still relays; after the cut-over, not at all).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff};
 use droppen_proto::frame::Frame;
-use droppen_proto::netpolicy;
+use droppen_proto::netpolicy::{self, proxy_fake};
 use droppen_proto::sig::{HubLogin, LoginRole};
 use droppen_proto::wire::agent::AgentToHub;
 use droppen_proto::wire::connect::PeerToRelay;
@@ -288,21 +288,6 @@ fn relay_list<'a>(lists: impl IntoIterator<Item = &'a Value>, cap: usize, insecu
         );
     }
     out
-}
-
-/// Whether `ip` is in `198.18.0.0/15` (or that range mapped into IPv6): the
-/// benchmarking range, where a local proxy in fake-ip mode (Clash, mihomo,
-/// Stash, Surge's enhanced mode) answers every name it then carries itself.
-fn proxy_fake(ip: IpAddr) -> bool {
-    let v4 = match ip {
-        IpAddr::V4(v4) => v4,
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4,
-            None => return false,
-        },
-    };
-    let [a, b, _, _] = v4.octets();
-    a == 198 && (b == 18 || b == 19)
 }
 
 /// Whether `name` may resolve to a local proxy's fake addresses: a name that
