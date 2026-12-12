@@ -13,8 +13,8 @@ aes-gcm = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
-x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
-ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
+ed25519-dalek = { version = "3", features = ["rand_core", "zeroize"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = "1"
 # Per-record raw deflate, which a browser inflates natively with
@@ -29,7 +29,7 @@ num-bigint = "0.4"
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"], optional = true }
 # Only for `rtc` and `direct` (feature `rtc`): the direct path's WebRTC peer —
 # sans-IO ICE, DTLS and SCTP on pure-Rust crypto, driven over tokio's UDP.
-str0m = { version = "0.24", default-features = false, features = ["rust-crypto"], optional = true }
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"], optional = true }
 tracing = { version = "0.1", optional = true }
 # The JSON control messages (`wire`): plain data with derived encodings, so
 # every end of a channel builds and reads the same shapes.
@@ -46,7 +46,7 @@ rtc = ["runtime", "dep:str0m", "dep:tracing", "tokio/net"]
 tokio = { version = "1", features = ["sync", "rt", "macros", "rt-multi-thread", "time", "test-util"] }
 # The canonical encodings of the eight small-order Edwards points, exported to
 # the TypeScript half so both sides refuse the same weak keys.
-curve25519-dalek = "4"
+curve25519-dalek = "5.1"
 hex = "0.4"
 
 [lints]

@@ -4,12 +4,13 @@
 //! what a *valid* key is, rather than each accepting whatever its library does:
 //!
 //! - an X25519 public key of low order is refused everywhere (WebCrypto throws
-//!   when such a key yields the all-zero secret; `snow` would silently use it);
+//!   when such a key yields the all-zero secret; x25519-dalek hands that secret
+//!   back, so [`DhKeypair::agree`] checks for it);
 //! - Ed25519 verification is `verify_strict` — canonical `S`, no small-order `A`
 //!   or `R` — and the TypeScript half adds the same checks in front of
 //!   WebCrypto's `verify`.
 
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use rand_core::{CryptoRng, RngCore};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
@@ -42,7 +43,8 @@ impl DhKeypair {
         self.public
     }
 
-    /// The private scalar, for handing to `snow`. Keep the borrow short.
+    /// The private scalar, for the Noise handshake (`crate::noise`) and the
+    /// test vectors. Keep the borrow short.
     pub fn secret(&self) -> &[u8; 32] {
         &self.secret
     }
@@ -96,6 +98,15 @@ pub fn x25519_valid(key: &[u8; 32]) -> bool {
     key[31] & 0x80 == 0 && canonical_field(key) && !x25519_is_low_order(key)
 }
 
+/// A new Ed25519 signing key: 32 bytes from `rng` as its seed, as
+/// ed25519-dalek's `SigningKey::generate` makes one. That one takes the RNG
+/// traits of the `rand_core` ed25519-dalek pins; this takes this crate's.
+pub fn ed25519_generate<R: RngCore + CryptoRng>(rng: &mut R) -> SigningKey {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rng.fill_bytes(&mut *seed);
+    SigningKey::from_bytes(&seed)
+}
+
 /// A public key that is canonically encoded, decodes, and is not of small order.
 pub fn ed25519_key(key: &[u8; 32]) -> Option<VerifyingKey> {
     if !canonical_field(key) {
@@ -145,7 +156,7 @@ pub fn ed25519_seed_from_pkcs8(der: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+    use ed25519_dalek::Signer;
 
     #[test]
     fn low_order_x25519_keys_are_recognised() {

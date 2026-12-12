@@ -18,7 +18,8 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::elliptic_curve::Generate;
 use droppen_instance::db::scope;
 use droppen_notify::push::ece;
 use serde_json::{json, Value};
@@ -165,7 +166,7 @@ struct Browser {
 impl Browser {
     fn new() -> Browser {
         Browser {
-            private: p256::SecretKey::random(&mut rand::rngs::OsRng),
+            private: p256::SecretKey::generate(),
             auth: [0x5a; ece::AUTH_SECRET_LEN],
         }
     }
@@ -174,7 +175,7 @@ impl Browser {
         json!({
             "endpoint": endpoint,
             "keys": {
-                "p256dh": ece::b64url(self.private.public_key().to_encoded_point(false).as_bytes()),
+                "p256dh": ece::b64url(self.private.public_key().to_sec1_point(false).as_bytes()),
                 "auth": ece::b64url(&self.auth),
             },
         })
