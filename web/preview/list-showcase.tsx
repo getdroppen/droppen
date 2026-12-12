@@ -64,7 +64,11 @@ function ExampleRow({ t, server }: { t: Copy; server: (typeof examples)[number] 
       leading={<Badge variant="outline">{server.type}</Badge>}
       badges={<Badge>30 s</Badge>}
       secondary={server.target}
-      status={!enabled ? t.disabled : failed ? null : result === "clear" ? t.unchecked : t.ready}
+      status={
+        <span role="status">
+          {!enabled ? t.disabled : failed ? null : result === "clear" ? t.unchecked : t.ready}
+        </span>
+      }
       error={enabled && failed && t.failed}
       meta={enabled && result !== "clear" && (result === "tested" ? t.now : t.ago)}
       toggle={<Switch labelHidden label={`${t.enable} · ${name}`} on={enabled} blocked={disabled} onChange={setEnabled} />}

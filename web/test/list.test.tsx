@@ -55,8 +55,9 @@ test("only the title occupies a cell when optional slots are absent", async () =
     assert.equal(row.tabIndex, -1);
     assert.equal(row.children.length, 1);
     const summary = get("[data-list-summary]", row);
-    assert.deepEqual([...summary.children], [get("[data-list-main]", row)]);
-    assert.equal(row.querySelector("button"), null);
+    assert.equal(summary.childElementCount, 1);
+    assert.ok(summary.firstElementChild?.hasAttribute("data-list-main"));
+    assert.equal(row.querySelectorAll("button").length, 0);
   }
 });
 
@@ -80,6 +81,36 @@ test("pending, empty and failed states replace the list and each other", async (
   assert.equal(retries, 1);
 });
 
+test("saved row errors stay silent on load and only a caller's local status reports a retry", async () => {
+  function Servers() {
+    const [retried, setRetried] = React.useState(false);
+    return (
+      <List label="Servers">
+        <ListRow
+          title="A"
+          error={!retried && "Timed out"}
+          status={<span role="status">{retried ? "Ready" : null}</span>}
+          actions={<Button onClick={() => setRetried(true)}>Retry</Button>}
+        />
+        <ListRow title="B" error="Unavailable" />
+      </List>
+    );
+  }
+  await render(<List label="Servers" state={<ListState kind="loading">Loading</ListState>} />);
+  await render(<Servers />);
+  const errors = () => [...container.querySelectorAll('[data-signal="failed"]')].map((el) => el.textContent);
+  const live = () => [...container.querySelectorAll('[role="alert"], [role="status"], [aria-live]')];
+  assert.deepEqual(errors(), ["Timed out", "Unavailable"]);
+  assert.equal(live().length, 1);
+  const result = get('[role="status"]');
+  assert.equal(result.textContent, "");
+  await act(async () => get("button").click());
+  assert.deepEqual(errors(), ["Unavailable"]);
+  assert.equal(live().length, 1);
+  assert.ok(live()[0] === result);
+  assert.equal(result.textContent, "Ready");
+});
+
 test("disclosures independently control stable, unique detail regions", async () => {
   await render(
     <List label="Servers">
@@ -96,18 +127,18 @@ test("disclosures independently control stable, unique detail regions", async ()
   assert.notEqual(first.id, second.id);
   assert.equal(first.textContent, "One");
   assert.equal(second.textContent, "Two");
-  assert.equal(get('[role="alert"]').closest("[hidden]"), null);
+  assert.ok(!get('[data-signal="failed"]').closest("[hidden]"));
   function check(one: boolean, two: boolean) {
     for (const [button, region, expanded] of [[a, first, one], [b, second, two]] as const) {
       assert.equal(button.getAttribute("aria-expanded"), String(expanded));
-      assert.equal(details(button), region);
+      assert.ok(details(button) === region);
       assert.equal(region.hidden, !expanded);
     }
   }
   check(false, true);
   a.focus();
   await act(async () => a.click());
-  assert.equal(document.activeElement, a);
+  assert.ok(document.activeElement === a);
   check(true, true);
   await act(async () => b.click());
   check(true, false);
@@ -172,7 +203,7 @@ test("Tab order follows disclosure, switch, action, menu, then visible details. 
   await press("ArrowDown");
   assert.equal(document.activeElement?.textContent, "Remove");
   await press("Escape");
-  assert.equal(document.activeElement, trigger);
+  assert.ok(document.activeElement === trigger);
   assert.equal(disclosure.getAttribute("aria-expanded"), "false");
   await act(async () => disclosure.click());
   assert.deepEqual(order(), [...controls, "Copy"]);

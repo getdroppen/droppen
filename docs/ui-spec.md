@@ -8,7 +8,7 @@
 - 没有蓝色强调色：`accent` 的值等于 `fg`（墨色），主操作是实心墨块，焦点是墨色。状态色是唯一的色相：工作中/活着 `ok`，在问你 `warn`（实心底）与 `warn-fg`（作文字），失败/离线/破坏操作 `danger`，未读 `unread`（= 墨色实心方块）。CLI 来源 `claude` / `codex` 用中性文字标签区分，不着色。这些语义不能互换，也不能拿状态色做装饰。
 - 字体：sans 为自托管的 IBM Plex Sans / IBM Plex Sans SC（`web/src/index.css` 的 `@font-face` 与 `--font-sans`，不请求第三方字体服务）；CJK 默认用 Regular，12px（`text-xs`）用同族的 Text 字重档，其余字号（含标题）仍用 Regular；mono 为系统栈 `ui-monospace, "SF Mono", …`。内容使用 sans；界面标签、路径、时间、数字和工具栏使用 mono。
 - 字号默认用 Tailwind 的命名阶梯，不自己造尺寸：`text-xs` 12/16、`text-sm` 14/20、`text-base` 16/24、`text-lg` 18/28、`text-xl` 20/28、`text-2xl` 24/32、`text-3xl` 30/36、`text-4xl` 36/40、`text-5xl` 48/48。公共页面（`features/landing`）只用这套；展示型标题配 `leading-display`（1.15），大写标签配 `tracking-label`（0.12em）。
-- 应用界面是紧凑例外：沿用 `text-2xs` 11/16、`text-xs` 12/16，List 行标题用 `text-ui`（`--text-ui` 13/18、500），transcript 正文 13/21 且段落最大宽 48em，表格与代码块不受这个宽度限制（用窗格宽度，超宽时在自身内横向滚动）；10px 只用于表头与消息角色，9px 只用于已有微型 chip。往既有应用界面加内容时匹配该界面的档位，不把默认阶梯带进去。
+- 应用界面是紧凑例外：沿用 `text-2xs` 11/16、`text-xs` 12/16，List 行标题用 `text-ui`（`--text-ui` 13/18、400，使用已加载的 Regular 字重），transcript 正文 13/21 且段落最大宽 48em，表格与代码块不受这个宽度限制（用窗格宽度，超宽时在自身内横向滚动）；10px 只用于表头与消息角色，9px 只用于已有微型 chip。往既有应用界面加内容时匹配该界面的档位，不把默认阶梯带进去。
 - 新代码不写 `text-[13px]` 这类固定 px/rem 的一次性字号；缺档时先在 `@theme` 增加命名 token 并更新本节，再使用。不得覆盖 `--text-sm` 等 Tailwind 默认档，因为公共页面与应用共用同一个 `@theme`。应用页现有的 `text-[13px]` / `text-[10px]` / `text-[9px]` 是历史值，不要求本次迁移，但不得再新增。
 - 标签（分区标题、表头、消息角色、步骤组）统一为 `label`：mono、uppercase、字距 0.12em、muted；11px，消息角色与表头可用 10px。面板标题为 sans 12–13px / semibold。计数、时间、额度、diff 统计使用 `tabular-nums`。
 - 9–10px 仅用于已有微型状态（chip、未读数）、额度、rail 标签、消息角色头与表头，不扩散到正文或表单。
@@ -68,11 +68,11 @@ composer 的附加文件/拍照与 ghost 选项为 24px，主发送按钮为 26p
 
 `components/ui/list.tsx` 的 `List` 用有可访问名的 `ul`，每个 `ListRow` 是一个 `li`。行只要求标题。调用方持有数据、请求、权限、翻译和菜单内容，用稳定的行 key 保持各行独立的展开状态。可在独立预览的 `list-showcase` 试用。
 
-- 摘要依次为展开箭头、前导类型（图标或中性描边 Badge）、标题和徽标、状态与检查时间、Switch、常用操作和 ⋯ 菜单。标题下可放一行目标。标题用 `text-ui`，目标和时间用 mono `text-2xs`，数字用 `tabular-nums`。标题和目标各限一行，截断的信息和被收起的徽标在详情里给全。详情文字能选中复制，长串用 `overflow-wrap:anywhere`，长键名撤掉 Badge 的 `nowrap`。
+- 摘要依次为展开箭头、前导类型（图标或中性描边 Badge）、标题和徽标、状态与检查时间、Switch、常用操作和 ⋯ 菜单。标题下可放一行目标。标题用 `text-ui`（13/18、400），目标和时间用 mono `text-2xs`，数字用 `tabular-nums`。标题和目标各限一行，截断的信息和被收起的徽标在详情里给全。详情文字能选中复制，长串用 `overflow-wrap:anywhere`，长键名撤掉 Badge 的 `nowrap`。
 - 密度按组选择。普通摘要至少 56px，上下各 8px。紧凑单行至少 44px，上下各 6px。左右各 12px，只计一次，槽间距 6–8px。相邻行之间和展开详情上方各一条 1px `border`。两种主题都沿用纸面和墨色，只有摘要悬停用 `hover`，动作始终可见。无新增投影或背景色。
 - 以列表自身为容器。≥44rem 时同组共享前导、主信息、状态、开关和操作列，主列 `minmax(0,1fr)`，整组缺席的槽不留列宽或列间距。<44rem（含 390px 手机）时首层保留箭头、类型、标题、目标和开关，下一层左侧放状态和时间，操作靠右，放不下则另起一行。窄于 21rem 时下层用满行宽。触屏操作行至少 44px，设置操作高 28px，Switch 高 28px（触屏 36px），菜单项至少 32px（触屏 44px）。
 - 行不接收焦点。仅有详情时显示独立的原生按钮，`aria-expanded` 反映状态，`aria-controls` 指向唯一 ID，折叠时用 `hidden`。展开时箭头转向，不依赖动画。Tab 依次访问展开、开关、操作、菜单和可见详情中的控件，Enter 或空格激活。开关、操作和菜单都不触发展开。方向键选择菜单项，Esc 关闭并还焦。焦点用 2px `fg` 外框、外扩 1px，行不裁切。禁用只作用于相应控件，保留可读文字和可用详情。
-- 状态变化局部用 `role=status`，失败用带 `data-signal` 的 `danger` 文字和重试操作，折叠时仍看得见，错误只播报一次。将 `ListState` 传给 `List.state` 可在原列表位置显示一句空提示、带 Spinner 和 `aria-busy` 的加载提示或带重试的失败提示。三者互斥，提示不作为列表项。
+- 行内已有的失败结果用带 `data-signal` 的 `danger` 静态文字表示，折叠时仍可见，列表载入时不逐条播报。重试放在操作列。调用方在操作结果变化时用局部 `role=status` 播报一次。将 `ListState` 传给 `List.state` 可在原列表位置显示一句空提示、带 Spinner 和 `aria-busy` 的加载提示或带重试的失败提示。三者互斥，提示不作为列表项。
 
 ## 4. 响应式与窗格
 

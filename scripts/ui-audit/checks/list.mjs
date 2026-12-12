@@ -72,7 +72,7 @@ export function createListCheck({ base, out, results, failures, snap }) {
       if (m.primary.length > 1 || m.primary.includes(false)) fail("primary", m.primary, "V10: at most one ink primary");
       sizes("normal", 56, 3, true);
       sizes("compact", 44, 2, true);
-      if (m.title.join("/") !== "13px/18px/500") fail("title", m.title, "13px/18px/500");
+      if (m.title.join("/") !== "13px/18px/400") fail("title", m.title, "13px/18px/400");
       if (m.lines.some(([top, bottom], i) => top !== (i === 0 || i === 3 ? 0 : 1) || bottom !== 0)) {
         fail("separators", m.lines, "V14: one 1px line between adjacent rows");
       }

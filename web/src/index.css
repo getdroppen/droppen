@@ -143,7 +143,7 @@
   --text-2xs--line-height: 1rem;
   --text-ui: 0.8125rem;
   --text-ui--line-height: 1.125rem;
-  --text-ui--font-weight: 500;
+  --text-ui--font-weight: 400;
   --tracking-label: 0.12em;
   /* A display heading's own leading: `text-5xl`/`text-6xl` ship a line-height
      of 1, which is right for one line and tight for two (a Chinese heading at

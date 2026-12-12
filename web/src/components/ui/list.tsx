@@ -34,6 +34,7 @@ type ListRowProps = {
   leading?: ReactNode;
   badges?: ReactNode;
   secondary?: ReactNode;
+  /** The caller can supply a local live region for changes after an action. */
   status?: ReactNode;
   meta?: ReactNode;
   toggle?: ReactNode;
@@ -107,8 +108,8 @@ export function ListRow({
           <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-2 @min-[21rem]/list:col-start-3 @min-[44rem]/list:contents pointer-coarse:min-h-11">
             {hasStatus && (
               <div data-list-status="" className="col-start-4 row-start-1 min-w-0 wrap-anywhere text-xs tabular-nums @min-[44rem]/list:ml-2">
-                {present(status) && <div role="status">{status}</div>}
-                {present(error) && <div role="alert" data-signal="failed" className="text-danger">{error}</div>}
+                {present(status) && <div>{status}</div>}
+                {present(error) && <div data-signal="failed" className="text-danger">{error}</div>}
                 {present(meta) && <div className="font-mono text-2xs text-muted">{meta}</div>}
               </div>
             )}
