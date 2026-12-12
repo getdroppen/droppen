@@ -121,15 +121,24 @@ fn a_proxy_setting_names_its_host() {
     assert_eq!(proxy_host("  "), None);
 }
 
+/// A client whose names all resolve to `answer`, going straight to the endpoint.
+fn direct(answer: &[&str], allow_loopback: bool, proxies: &[&str]) -> EndpointClient {
+    client_with(answering(answer, allow_loopback, proxies), Duration::from_secs(5), "test", Route::Direct).expect("client")
+}
+
 #[tokio::test]
-async fn a_public_looking_name_that_resolves_to_loopback_is_not_connected_to() {
+async fn a_public_looking_name_that_resolves_to_loopback_is_not_sent_to() {
     let (port, hits) = stub(OK);
-    let client = client_with(answering(&["127.0.0.1"], false, &[]), Duration::from_secs(5), "test", true).expect("client");
-    let error = client
-        .get(format!("http://127.0.0.1.nip.io:{port}/v1/audio/transcriptions"))
-        .send()
-        .await
-        .expect_err("refused");
+    let client = direct(&["127.0.0.1"], false, &[]);
+    let url = format!("http://127.0.0.1.nip.io:{port}/v1/audio/transcriptions");
+    // Before sending: the host is resolved here first.
+    let refused = client.send(client.http().get(&url)).await.expect_err("refused");
+    assert!(
+        matches!(&refused, EndpointError::Refused(AddressRefused { name, .. }) if name == "127.0.0.1.nip.io"),
+        "{refused:?}"
+    );
+    // Where it is dialled: the client's own resolver refuses it as well.
+    let error = client.http().get(&url).send().await.expect_err("refused");
     assert!(refused_address(&error), "{error:?}");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
@@ -139,19 +148,73 @@ async fn the_name_is_dialled_where_the_resolver_says() {
     // The same name and answer reach the stub once loopback is allowed: the
     // refusal above is the resolver's, not a failed connection.
     let (port, hits) = stub(OK);
-    let client = client_with(answering(&["127.0.0.1"], true, &[]), Duration::from_secs(5), "test", true).expect("client");
-    let response = client.get(format!("http://127.0.0.1.nip.io:{port}/")).send().await.expect("sent");
+    let client = direct(&["127.0.0.1"], true, &[]);
+    let response = client
+        .send(client.http().get(format!("http://127.0.0.1.nip.io:{port}/")))
+        .await
+        .expect("sent");
     assert_eq!(response.status(), 200);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
+/// Through a proxy the endpoint's name is resolved by the proxy, out of the
+/// client's resolver's reach: it is resolved here first, and a name inside
+/// the network is not handed to the proxy at all.
+#[tokio::test]
+async fn through_a_proxy_a_name_inside_the_network_is_refused_before_the_proxy_is_asked() {
+    let (proxy, proxy_hits) = stub("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    let proxy = format!("http://127.0.0.1:{proxy}");
+    for inside in ["10.0.0.5", "169.254.169.254", "127.0.0.1"] {
+        let client = endpoint_client_for_tests(Duration::from_secs(5), false, vec![inside.parse().expect("ip")], Some(&proxy)).expect("client");
+        let refused = client
+            .send(client.http().get("https://voice.example.com/v1/audio/transcriptions"))
+            .await
+            .expect_err("refused");
+        assert!(matches!(refused, EndpointError::Refused(_)), "{inside}: {refused:?}");
+    }
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 0, "the proxy is never asked");
+
+    // A public answer is handed to the proxy (which refuses it here).
+    let client = endpoint_client_for_tests(Duration::from_secs(5), false, vec!["93.184.216.34".parse().expect("ip")], Some(&proxy)).expect("client");
+    let failed = client
+        .send(client.http().get("https://voice.example.com/v1/audio/transcriptions"))
+        .await
+        .expect_err("the proxy refuses");
+    assert!(matches!(failed, EndpointError::Http(_)), "{failed:?}");
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_address_literal_is_checked_before_sending() {
+    let client = endpoint_client_for_tests(Duration::from_secs(5), false, Vec::new(), None).expect("client");
+    for url in [
+        "http://10.0.0.5:9/",
+        "https://[::ffff:169.254.169.254]/",
+        "https://[fd00:ec2::254]/latest",
+        "http://127.0.0.1:9/",
+    ] {
+        let refused = client.send(client.http().get(url)).await.expect_err("refused");
+        assert!(matches!(refused, EndpointError::Refused(_)), "{url}: {refused:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_nothing_is_not_sent() {
+    let client = endpoint_client_for_tests(Duration::from_secs(5), false, Vec::new(), None).expect("client");
+    let failed = client
+        .send(client.http().get("https://voice.example.com/"))
+        .await
+        .expect_err("unresolved");
+    assert!(matches!(failed, EndpointError::Unresolved(_)), "{failed:?}");
+}
+
 #[tokio::test]
 async fn a_proxy_the_environment_names_resolves_as_it_is() {
+    // The resolver's exemption, where the client dials the proxy.
     let (port, hits) = stub(OK);
-    let resolver = answering(&["127.0.0.1"], false, &["proxy.example"]);
-    assert!(resolver.is_proxy("PROXY.example"));
-    let client = client_with(resolver, Duration::from_secs(5), "test", true).expect("client");
-    let response = client.get(format!("http://proxy.example:{port}/")).send().await.expect("sent");
+    let client = direct(&["127.0.0.1"], false, &["proxy.example"]);
+    assert!(client.resolver.is_proxy("PROXY.example"));
+    let response = client.http().get(format!("http://proxy.example:{port}/")).send().await.expect("sent");
     assert_eq!(response.status(), 200);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
@@ -165,7 +228,7 @@ async fn a_redirect_is_answered_not_followed() {
     );
     let (first, first_hits) = stub(redirect);
     let client = endpoint_client(Duration::from_secs(5), "test", true).expect("client");
-    let response = client.get(format!("http://127.0.0.1:{first}/")).send().await.expect("sent");
+    let response = client.send(client.http().get(format!("http://127.0.0.1:{first}/"))).await.expect("sent");
     assert_eq!(response.status(), 307);
     assert_eq!(first_hits.load(Ordering::SeqCst), 1);
     assert_eq!(second_hits.load(Ordering::SeqCst), 0);

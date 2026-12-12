@@ -26,7 +26,7 @@ mod openai;
 use gotcha::axum::http::StatusCode;
 use serde_json::Value;
 
-use droppen_base::outbound::{endpoint_origin, refused_address};
+use droppen_base::outbound::{endpoint_origin, refused_address, EndpointClient, EndpointError};
 use droppen_base::process_env::redact_values_and_secrets;
 
 use super::store::{VoiceProvider, VoiceProviderKind};
@@ -110,7 +110,7 @@ pub(super) enum Failure {
 /// What [`send`] needs besides the provider.
 pub(super) struct Outbound<'a> {
     /// The client to send on (`droppen_base::outbound::endpoint_client`).
-    pub client: &'a reqwest::Client,
+    pub client: &'a EndpointClient,
     /// Every stored key, taken out of whatever the provider says.
     pub secrets: &'a [String],
 }
@@ -203,17 +203,19 @@ fn code_for(kind: VoiceProviderKind, refused: &Refused) -> TranscribeCode {
 /// the provider's address ([`droppen_base::outbound::endpoint_is_acceptable`]).
 pub(super) async fn send(outbound: &Outbound<'_>, provider: &VoiceProvider, wav: Vec<u8>) -> Result<String, Failure> {
     let request = match provider.kind {
-        VoiceProviderKind::Openai => openai::request(outbound.client, provider, wav),
-        VoiceProviderKind::Gemini => gemini::request(outbound.client, provider, &wav),
-        VoiceProviderKind::Fish => fish::request(outbound.client, provider, wav),
+        VoiceProviderKind::Openai => openai::request(outbound.client.http(), provider, wav),
+        VoiceProviderKind::Gemini => gemini::request(outbound.client.http(), provider, &wav),
+        VoiceProviderKind::Fish => fish::request(outbound.client.http(), provider, wav),
     };
     // The key in hand as well as the stored ones: a store read that failed
     // leaves those as they were last read.
     let secrets = outbound.secrets.iter().map(String::as_str).chain(key_of(provider));
     let redact = |text: &str| shorten(&redact_values_and_secrets(text, secrets.clone()));
-    let response = match request.send().await {
+    let response = match outbound.client.send(request).await {
         Ok(response) => response,
-        Err(error) => return Err(transport_failure(provider, &error, redact)),
+        Err(EndpointError::Refused(refused)) => return Err(address_refused(provider, Some(refused.address))),
+        Err(EndpointError::Unresolved(why)) => return Err(unresolved(provider, &redact(&why))),
+        Err(EndpointError::Http(error)) => return Err(transport_failure(provider, &error, redact)),
     };
     let status = response.status();
     let ok = status.is_success();
@@ -261,13 +263,31 @@ fn failed(provider: &VoiceProvider, status: StatusCode, code: TranscribeCode, de
     Failure::Provider { code, detail }
 }
 
-/// A request that got no answer: refused before it left (the name resolves
-/// inside the network), or not delivered.
+/// A request not sent: the provider's host is, or its name resolves,
+/// inside the network (`address`, the first such one, when it is known).
+fn address_refused(provider: &VoiceProvider, address: Option<std::net::IpAddr>) -> Failure {
+    let origin = endpoint_origin(&provider.base_url);
+    tracing::warn!(provider_id = %provider.id, %origin, ?address, "voice: the provider's host resolves inside the network; nothing sent");
+    Failure::AddressRefused
+}
+
+/// A request not sent: the provider's name does not resolve here (`why`,
+/// redacted).
+fn unresolved(provider: &VoiceProvider, why: &str) -> Failure {
+    let origin = endpoint_origin(&provider.base_url);
+    tracing::warn!(provider_id = %provider.id, %origin, detail = %why, "voice: the provider's name does not resolve; nothing sent");
+    Failure::Provider {
+        code: TranscribeCode::Network,
+        detail: why.to_string(),
+    }
+}
+
+/// A request that got no answer: refused where it was dialled (the name
+/// resolved inside the network by then), unbuildable, or not delivered.
 fn transport_failure(provider: &VoiceProvider, error: &reqwest::Error, redact: impl Fn(&str) -> String) -> Failure {
     let origin = endpoint_origin(&provider.base_url);
     if refused_address(error) {
-        tracing::warn!(provider_id = %provider.id, %origin, "voice: the provider's name resolves inside the network; nothing sent");
-        return Failure::AddressRefused;
+        return address_refused(provider, None);
     }
     // A stored model or key that no header can carry (a row this server
     // did not write) is the request's fault, not the network's.
@@ -321,10 +341,26 @@ fn primary_language(tag: &str) -> String {
     tag.split('-').next().unwrap_or(tag).to_ascii_lowercase()
 }
 
-/// The provider's key, if one is stored: a provider without one is sent no
-/// credential and answers for itself.
+/// The provider's key, if one is stored: a provider at an address of its
+/// own ([`needs_key`] false) without one is sent no credential and answers
+/// for itself.
 fn key_of(provider: &VoiceProvider) -> Option<&str> {
     provider.api_key.is_set().then(|| provider.api_key.expose())
+}
+
+/// The hosts of the providers voice input names: each refuses a request
+/// without a key.
+const KEYED_HOSTS: [&str; 4] = ["api.openai.com", "openrouter.ai", "generativelanguage.googleapis.com", "api.fish.audio"];
+
+/// Whether `provider` is at one of [`KEYED_HOSTS`], which take nothing
+/// without a key: a recording is not sent there only to be refused. An
+/// address of the user's own (a self-hosted OpenAI-compatible service) may
+/// need none.
+pub(super) fn needs_key(provider: &VoiceProvider) -> bool {
+    let host = reqwest::Url::parse(&provider.base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
+    host.is_some_and(|host| KEYED_HOSTS.contains(&host.as_str()))
 }
 
 #[cfg(test)]

@@ -45,7 +45,7 @@ use crate::credential_settings::{PrimaryCaller, PrimaryWords};
 use super::audio::{AudioRefusal, MAX_AUDIO_BYTES};
 use super::audit::{VoiceChange, record_voice_audit};
 use super::store::{SaveMode, VoiceDefault, VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate, VoiceStoreError};
-use super::TranscribeError;
+use super::{TranscribeCode, TranscribeError};
 
 /// Headroom over [`MAX_AUDIO_BYTES`] for the multipart framing around the
 /// recording: one at the cap still arrives, one over it is refused with the
@@ -253,6 +253,7 @@ fn transcribe_error(error: TranscribeError) -> ApiError {
         TranscribeError::Store(error) => store_error(error),
         TranscribeError::NoProvider => ApiError::hinted(StatusCode::CONFLICT, "voice_no_provider", &words),
         TranscribeError::NotFound => ApiError::hinted(StatusCode::NOT_FOUND, "voice_provider_not_found", &words),
+        TranscribeError::NoKey => ApiError::hinted(StatusCode::CONFLICT, TranscribeCode::InvalidKey.as_str(), &words),
         TranscribeError::NotPublic => ApiError::hinted(StatusCode::CONFLICT, "voice_base_url_not_public", &words),
         TranscribeError::Provider { code, detail } => ApiError::detailed(code.status(), code.as_str(), &detail),
         TranscribeError::NoClient => ApiError::internal(words),
@@ -282,7 +283,8 @@ async fn take_audio(mut multipart: Multipart) -> Result<Vec<u8>, AudioRefusal> {
 /// at most 120 s (4 MiB). It goes to the provider as it is, on a client that
 /// checks every address the provider's name resolves to and follows no
 /// redirect. A refusal carries a code: the recording's or the setting's
-/// (`unsupported_audio`, `too_long`, `too_short`, `voice_*`) with a `hint`,
+/// (`unsupported_audio`, `too_long`, `too_short`, `voice_*`, and
+/// `invalid_key` when a provider that needs a key has none) with a `hint`,
 /// or the provider's (`invalid_key`, `out_of_credit`, `rate_limited`,
 /// `unsupported_audio`, `too_long`, `too_short`, `upstream_rejected`,
 /// `upstream_unavailable`, `network`) with its own words, redacted, as
@@ -296,7 +298,7 @@ async fn take_audio(mut multipart: Multipart) -> Result<Vec<u8>, AudioRefusal> {
         400 = "Not a 16 kHz mono 16-bit WAV in an `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio",
         403 = "Primary user credential required (session and agent tokens and plugins are refused)",
         404 = "No such voice provider (`voice_provider_not_found`)",
-        409 = "No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), or a stored row this version cannot read",
+        409 = "No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read",
         413 = "Longer than 120 s or larger than 4 MiB (`too_long`)",
         429 = "The provider asks to slow down (`rate_limited`)",
         502 = "The provider refused the key (`invalid_key`), has no credit (`out_of_credit`), refused the request (`upstream_rejected`), or was not reached (`network`)",

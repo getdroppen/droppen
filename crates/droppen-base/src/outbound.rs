@@ -12,10 +12,10 @@
 //!   only way an endpoint that passed the first-hop check could still reach a
 //!   loopback-only service on this host.
 //! * [`endpoint_client`] — the same, for an API the user configured with a
-//!   key (a speech-to-text provider), and its names checked again where they
-//!   are dialled: a name that passes the first-hop check by its form
-//!   (`127.0.0.1.nip.io`) but resolves to loopback, a private network or a
-//!   metadata service is not connected to ([`AddressRefused`]).
+//!   key (a speech-to-text provider), and its host checked again before each
+//!   request and where it is dialled: a name that passes the first-hop check
+//!   by its form (`127.0.0.1.nip.io`) but resolves to loopback, a private
+//!   network or a metadata service is not sent to ([`AddressRefused`]).
 //!
 //! The opt-in variables stay separate per channel on purpose: turning on
 //! insecure *push* endpoints to run a test must not also turn on insecure
@@ -113,46 +113,170 @@ pub fn no_redirect_client(timeout: Duration, version: &str) -> Option<reqwest::C
 const ENDPOINT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A client for an API at an address the user configured, the key it is
-/// sent going nowhere else.
+/// sent going nowhere else ([`EndpointClient`]).
 ///
 /// * It never follows a redirect: a `3xx` is the caller's answer, and the key
 ///   is not sent to where it points.
-/// * Every name it dials is resolved again here: when any of its addresses
-///   is not public ([`netpolicy::allowed`]), it is not connected to and the
-///   error's chain holds an [`AddressRefused`] ([`refused_address`]). A name
-///   that looks public and resolves only into `198.18.0.0/15` is a local
-///   proxy in fake-ip mode answering for it ([`netpolicy::proxy_fake`]) and
-///   is dialled, as the relays are. Address literals never reach a resolver:
-///   the caller checks the endpoint with [`endpoint_is_acceptable`] first.
+/// * [`EndpointClient::send`] resolves the endpoint's host here before every
+///   request, through a proxy or not: when any of its addresses is not public
+///   ([`netpolicy::allowed`]) nothing is sent ([`EndpointError::Refused`]).
+///   An address literal is checked as it is.
+/// * A direct connection resolves the name again where it is dialled, by a
+///   resolver of the client's own with the same rule, so an answer that
+///   changed in between is refused too (the error's chain then holds an
+///   [`AddressRefused`], [`refused_address`]).
+/// * As for the relays, a name that looks public and resolves only into
+///   `198.18.0.0/15` is a local proxy in fake-ip mode answering for it
+///   ([`netpolicy::proxy_fake`]) and is dialled: TLS verifies the name.
 /// * It keeps the environment's proxy (`HTTPS_PROXY`, `ALL_PROXY`, …), which
-///   a user who reaches these APIs through one needs. The proxy's own name is
-///   resolved as it is; the endpoint's is then resolved by the proxy, out of
-///   this check's reach, and only TLS, which verifies the endpoint's name,
-///   stands between it and an address inside the network.
+///   a user who reaches these APIs through one needs; the proxy's own name
+///   resolves as it is. Known limit: through a proxy, the proxy resolves the
+///   endpoint's name once more, out of this server's reach, so a name whose
+///   answer changes between the two lookups (DNS rebinding) is caught only by
+///   TLS, which verifies the endpoint's name.
 ///
 /// `allow_loopback` is for tests with a provider stub on this computer: its
 /// client resolves names to loopback too and takes no proxy, which could not
 /// reach it. Only test code passes `true`.
-pub fn endpoint_client(timeout: Duration, version: &str, allow_loopback: bool) -> Option<reqwest::Client> {
-    client_with(
-        PublicResolver::new(allow_loopback, environment_proxy_hosts()),
-        timeout,
-        version,
-        allow_loopback,
-    )
+pub fn endpoint_client(timeout: Duration, version: &str, allow_loopback: bool) -> Option<EndpointClient> {
+    let route = if allow_loopback { Route::Direct } else { Route::Environment };
+    client_with(PublicResolver::new(allow_loopback, environment_proxy_hosts()), timeout, version, route)
 }
 
-/// [`endpoint_client`] with `resolver`; `direct` takes no proxy.
-fn client_with(resolver: PublicResolver, timeout: Duration, version: &str, direct: bool) -> Option<reqwest::Client> {
+/// [`endpoint_client`] for tests: every name resolves to `answer`, and
+/// requests go through `proxy` when one is given, else directly.
+#[cfg(any(test, feature = "test-support"))]
+pub fn endpoint_client_for_tests(timeout: Duration, allow_loopback: bool, answer: Vec<IpAddr>, proxy: Option<&str>) -> Option<EndpointClient> {
+    let mut resolver = PublicResolver::new(allow_loopback, Vec::new());
+    resolver.answer = Some(answer);
+    let route = match proxy {
+        Some(proxy) => Route::Through(Box::new(reqwest::Proxy::all(proxy).ok()?)),
+        None => Route::Direct,
+    };
+    client_with(resolver, timeout, "test", route)
+}
+
+/// Where [`client_with`]'s requests go.
+enum Route {
+    /// Through the proxy the environment names, if any.
+    Environment,
+    /// Straight to the endpoint.
+    Direct,
+    /// Through this proxy (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    Through(Box<reqwest::Proxy>),
+}
+
+/// [`endpoint_client`] with `resolver`, its requests going by `route`.
+fn client_with(resolver: PublicResolver, timeout: Duration, version: &str, route: Route) -> Option<EndpointClient> {
     ensure_tls_provider();
+    let resolver = Arc::new(resolver);
     let builder = reqwest::Client::builder()
         .user_agent(format!("remote-hand/{version}"))
         .timeout(timeout)
         .connect_timeout(ENDPOINT_CONNECT_TIMEOUT.min(timeout))
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(resolver));
-    let builder = if direct { builder.no_proxy() } else { builder };
-    builder.build().ok()
+        .dns_resolver(Arc::clone(&resolver));
+    let builder = match route {
+        Route::Environment => builder,
+        Route::Direct => builder.no_proxy(),
+        #[cfg(any(test, feature = "test-support"))]
+        Route::Through(proxy) => builder.no_proxy().proxy(*proxy),
+    };
+    Some(EndpointClient {
+        http: builder.build().ok()?,
+        resolver,
+    })
+}
+
+/// The client of [`endpoint_client`]: requests are built on [`Self::http`]
+/// and sent with [`Self::send`], which checks where they go first.
+#[derive(Clone)]
+pub struct EndpointClient {
+    http: reqwest::Client,
+    resolver: Arc<PublicResolver>,
+}
+
+/// Why [`EndpointClient::send`] got no answer.
+#[derive(Debug)]
+pub enum EndpointError {
+    /// The endpoint's host, or an address its name resolves to here, is not
+    /// public: nothing was sent.
+    Refused(AddressRefused),
+    /// The endpoint's name did not resolve here, or not in time: nothing was
+    /// sent.
+    Unresolved(String),
+    /// The request was built or sent and failed: unbuildable, not delivered,
+    /// or refused where it was dialled ([`refused_address`]).
+    Http(reqwest::Error),
+}
+
+impl fmt::Display for EndpointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(refused) => write!(f, "{refused}"),
+            Self::Unresolved(why) => f.write_str(why),
+            Self::Http(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl Error for EndpointError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Refused(refused) => Some(refused),
+            Self::Unresolved(_) => None,
+            Self::Http(error) => Some(error),
+        }
+    }
+}
+
+impl EndpointClient {
+    /// The client requests are built on. Send them with [`Self::send`].
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// Send `request` once its host is known to be public: an address
+    /// literal as it is, a name by resolving it here, whichever way the
+    /// request then goes.
+    pub async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, EndpointError> {
+        let request = request.build().map_err(EndpointError::Http)?;
+        self.check(request.url()).await?;
+        self.http.execute(request).await.map_err(EndpointError::Http)
+    }
+
+    /// Whether `url`'s host is public, all its addresses.
+    async fn check(&self, url: &reqwest::Url) -> Result<(), EndpointError> {
+        let Some(host) = url.host_str() else {
+            return Err(EndpointError::Unresolved(format!("{url} has no host")));
+        };
+        let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+        let allow_loopback = self.resolver.allow_loopback;
+        if let Ok(ip) = bare.parse::<IpAddr>() {
+            return if netpolicy::allowed(ip, allow_loopback) {
+                Ok(())
+            } else {
+                Err(EndpointError::Refused(AddressRefused {
+                    name: bare.to_string(),
+                    address: ip,
+                }))
+            };
+        }
+        let lookup = tokio::time::timeout(ENDPOINT_CONNECT_TIMEOUT, self.resolver.lookup(bare.to_string()));
+        let addrs = match lookup.await {
+            Ok(Ok(addrs)) => addrs,
+            Ok(Err(error)) => return Err(EndpointError::Unresolved(format!("{bare} does not resolve: {error}"))),
+            Err(_) => return Err(EndpointError::Unresolved(format!("{bare} did not resolve in time"))),
+        };
+        match vet(bare, addrs, allow_loopback) {
+            Ok(_) => Ok(()),
+            Err(error) => match error.downcast::<AddressRefused>() {
+                Ok(refused) => Err(EndpointError::Refused(*refused)),
+                Err(error) => Err(EndpointError::Unresolved(error.to_string())),
+            },
+        }
+    }
 }
 
 /// The hosts of the proxies the environment names, lower-cased, as
@@ -180,8 +304,8 @@ fn proxy_host(value: &str) -> Option<String> {
     Some(bare.to_ascii_lowercase())
 }
 
-/// A name [`endpoint_client`] did not resolve: one of its addresses is not
-/// one this server sends a request to.
+/// A host [`endpoint_client`] does not send to: an address, or one of the
+/// addresses its name resolves to, is not one this server sends a request to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressRefused {
     /// The name looked up.
@@ -200,7 +324,7 @@ impl Error for AddressRefused {}
 
 /// Whether `error`, or anything in its chain of sources, is an
 /// [`AddressRefused`]: a request [`endpoint_client`] did not send because
-/// the endpoint's name resolves inside the network.
+/// the endpoint's host is, or its name resolves, inside the network.
 pub fn refused_address(error: &(dyn Error + 'static)) -> bool {
     let mut next = Some(error);
     while let Some(error) = next {
@@ -227,8 +351,8 @@ struct PublicResolver {
     allow_loopback: bool,
     /// [`environment_proxy_hosts`].
     proxies: Vec<String>,
-    /// In this crate's tests, what every name resolves to instead.
-    #[cfg(test)]
+    /// In tests, what every name resolves to instead.
+    #[cfg(any(test, feature = "test-support"))]
     answer: Option<Vec<IpAddr>>,
 }
 
@@ -237,7 +361,7 @@ impl PublicResolver {
         Self {
             allow_loopback,
             proxies,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             answer: None,
         }
     }
@@ -249,10 +373,10 @@ impl PublicResolver {
 
     /// The addresses `name` has, looked up by the system.
     fn lookup(&self, name: String) -> impl Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'static {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let answer = self.answer.clone();
         async move {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(answer) = answer {
                 return Ok(answer.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect());
             }

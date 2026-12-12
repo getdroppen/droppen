@@ -66,6 +66,9 @@ uuid = { version = "1", features = ["v4"] }
 test-support = []
 
 [dev-dependencies]
+# `outbound::endpoint_client_for_tests`: a provider's own host name resolved
+# to a stub here, with no DNS server asked.
+droppen-base = { path = "../droppen-base", features = ["test-support"] }
 # An injection registry's host and a spawn decoration that adds nothing
 # (`droppen_provider::testing`), for the fake provider the drive's tests run on.
 droppen-provider = { path = "../droppen-provider", features = ["test-support"] }

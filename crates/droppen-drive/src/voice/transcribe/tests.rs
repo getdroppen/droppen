@@ -3,7 +3,7 @@
 //! into an answer, a refusal or a log line.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use gotcha::axum::body::{to_bytes, Body};
 use gotcha::axum::http::{HeaderMap, Request, Response};
 use serde_json::{json, Value};
 
+use droppen_base::outbound::{endpoint_client_for_tests, EndpointClient};
 use droppen_instance::paths::Paths;
 
 use super::*;
@@ -157,11 +158,19 @@ fn provider(kind: VoiceProviderKind, base_url: &str, model: &str, language: Opti
 
 /// The client transcriptions to a stub go out on: the server's own, with
 /// loopback allowed.
-fn stub_client() -> reqwest::Client {
+fn stub_client() -> EndpointClient {
     droppen_base::outbound::endpoint_client(Duration::from_secs(10), "test", true).expect("client")
 }
 
-async fn run_on(client: &reqwest::Client, provider: &VoiceProvider, wav: Vec<u8>) -> Result<String, Failure> {
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// A client on which every name resolves to `answer`, with loopback allowed
+/// or not, through `proxy` or directly: no DNS server is asked.
+fn resolving(answer: &[IpAddr], allow_loopback: bool, proxy: Option<&str>) -> EndpointClient {
+    endpoint_client_for_tests(Duration::from_secs(10), allow_loopback, answer.to_vec(), proxy).expect("client")
+}
+
+async fn run_on(client: &EndpointClient, provider: &VoiceProvider, wav: Vec<u8>) -> Result<String, Failure> {
     let secrets = [KEY.to_string(), OTHER_KEY.to_string()];
     send(&Outbound { client, secrets: &secrets }, provider, wav).await
 }
@@ -221,15 +230,8 @@ async fn openai_compatible_without_a_language_sends_none() {
 #[tokio::test]
 async fn openai_gpt_transcribe_takes_languages_and_only_on_openai() {
     let stub = Stub::answering(200, r#"{"text":"hi"}"#, &[]).await;
-    // `api.openai.com` resolved to the stub here, by this test's own client:
-    // nothing is looked up.
-    droppen_base::outbound::ensure_tls_provider();
-    let openai = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve("api.openai.com", SocketAddr::from(([127, 0, 0, 1], stub.port)))
-        .build()
-        .expect("client");
+    // `api.openai.com` resolved to the stub here: nothing is looked up.
+    let openai = resolving(&[LOOPBACK], true, None);
     let base = format!("http://api.openai.com:{}/v1", stub.port);
     for (model, field) in [
         ("gpt-transcribe", "languages[]"),
@@ -717,24 +719,60 @@ async fn a_redirect_is_not_followed_and_the_key_stays_with_the_first_hop() {
     assert!(second.taken().is_empty(), "the second hop is never reached");
 }
 
-/// The production client (no loopback): a name that resolves to this
-/// computer is not connected to, and that is told apart from a network
-/// failure. `localhost` stands for any name that does (`127.0.0.1.nip.io`),
-/// as it is the one that resolves here without asking a DNS server.
+/// No loopback allowed, as in production: a name that resolves to this
+/// computer (`127.0.0.1.nip.io`) is not sent to, and that is told apart from
+/// a network failure.
 #[tokio::test]
-async fn a_name_that_resolves_inside_the_network_is_not_connected_to() {
-    if ["ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some())
-    {
-        eprintln!("skipped: a proxy in the environment would be asked instead");
-        return;
-    }
+async fn a_name_that_resolves_inside_the_network_is_not_sent_to() {
     let stub = Stub::answering(200, r#"{"text":"reached"}"#, &[]).await;
+    let sent = provider(
+        VoiceProviderKind::Openai,
+        &format!("http://127.0.0.1.nip.io:{}/v1", stub.port),
+        "m",
+        None,
+        KEY,
+    );
+    assert_eq!(
+        run_on(&resolving(&[LOOPBACK], false, None), &sent, voice_wav(300)).await,
+        Err(Failure::AddressRefused)
+    );
+    // The production client, whose own resolver asks the system: `localhost`
+    // is the name that resolves here without asking a DNS server.
     let public = droppen_base::outbound::endpoint_client(Duration::from_secs(10), "test", false).expect("client");
     let sent = provider(VoiceProviderKind::Openai, &format!("http://localhost:{}/v1", stub.port), "m", None, KEY);
     assert_eq!(run_on(&public, &sent, voice_wav(300)).await, Err(Failure::AddressRefused));
     assert!(stub.taken().is_empty());
+}
+
+/// Through a proxy, which would resolve the name itself: the name is
+/// resolved here first, and one inside the network never reaches the proxy.
+#[tokio::test]
+async fn through_a_proxy_a_name_inside_the_network_is_refused() {
+    let proxy = Stub::answering(200, r#"{"text":"through the proxy"}"#, &[]).await;
+    let proxy_url = proxy.base("");
+    for inside in ["10.0.0.5", "169.254.169.254", "192.168.1.5"] {
+        let client = resolving(&[inside.parse().expect("ip")], false, Some(&proxy_url));
+        let sent = provider(VoiceProviderKind::Openai, "https://voice.example.com/v1", "m", None, KEY);
+        assert_eq!(run_on(&client, &sent, voice_wav(300)).await, Err(Failure::AddressRefused), "{inside}");
+    }
+    assert!(proxy.taken().is_empty(), "the proxy is never asked");
+}
+
+/// A name that does not resolve here is not sent, whichever way it would go.
+#[tokio::test]
+async fn a_name_that_does_not_resolve_is_a_network_failure() {
+    let sent = provider(VoiceProviderKind::Openai, "https://voice.example.com/v1", "m", None, KEY);
+    let failure = run_on(&resolving(&[], false, None), &sent, voice_wav(300)).await;
+    assert!(
+        matches!(
+            failure,
+            Err(Failure::Provider {
+                code: TranscribeCode::Network,
+                ..
+            })
+        ),
+        "{failure:?}"
+    );
 }
 
 /// Every event logged on this thread, as its fields.
@@ -776,6 +814,106 @@ fn providers_with(rows: &[(&str, Value)]) -> (tempfile::TempDir, VoiceProviders)
     let providers = VoiceProviders::new(Arc::new(paths));
     providers.allow_local_stubs();
     (dir, providers)
+}
+
+/// [`providers_with`], sending on `client`.
+fn providers_on(rows: &[(&str, Value)], client: EndpointClient) -> (tempfile::TempDir, VoiceProviders) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::for_instance(dir.path().to_path_buf(), "unittest");
+    let db = droppen_instance::db::at(paths.instance_db());
+    for (at, (id, row)) in rows.iter().enumerate() {
+        db.put_voice_provider_row(id, &row.to_string(), at == 0).expect("row");
+    }
+    let providers = VoiceProviders::new(Arc::new(paths));
+    providers.use_local_client(client);
+    (dir, providers)
+}
+
+/// A connection counter on `127.0.0.1` that answers nothing: whatever
+/// reaches it is counted, TLS or not.
+fn listener() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if stream.is_err() {
+                break;
+            }
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    (port, hits)
+}
+
+/// A stored address is `https://` to a host public by its form before
+/// anything else (`endpoint_is_acceptable`): plain http, which would carry
+/// the key in the clear, and a name like `printer.local` are refused, even
+/// where the name resolves to an address the client would dial (here a
+/// counter on this computer, which nothing reaches).
+#[tokio::test]
+async fn a_stored_address_that_is_not_https_to_a_public_name_is_refused() {
+    let (port, hits) = listener();
+    let rows = [
+        ("clear", row("openai", &format!("http://voice.example.com:{port}/v1"), KEY)),
+        ("local", row("openai", &format!("https://printer.local:{port}/v1"), KEY)),
+        ("single", row("openai", &format!("https://voicebox:{port}/v1"), KEY)),
+    ];
+    let (_dir, providers) = providers_on(&rows, resolving(&[LOOPBACK], true, None));
+    for (id, _) in &rows {
+        let refused = providers.transcribe(Some(id), voice_wav(300)).await;
+        assert!(matches!(refused, Err(TranscribeError::NotPublic)), "{id}: {refused:?}");
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was sent");
+}
+
+/// OpenAI, OpenRouter, Gemini and Fish Audio take nothing without a key: a
+/// provider at one of their hosts with none stored is refused here, and the
+/// recording goes nowhere. Each host resolves to a counter on this
+/// computer, which nothing reaches.
+#[tokio::test]
+async fn a_providers_own_host_without_a_key_is_refused_before_sending() {
+    let (port, hits) = listener();
+    let rows = [
+        ("openai", row("openai", &format!("https://api.openai.com:{port}/v1"), "")),
+        ("openrouter", row("openai", &format!("https://openrouter.ai:{port}/api/v1"), "")),
+        (
+            "gemini",
+            row("gemini", &format!("https://generativelanguage.googleapis.com:{port}/v1beta"), ""),
+        ),
+        ("fish", row("fish", &format!("https://API.fish.audio:{port}"), "")),
+    ];
+    let (_dir, providers) = providers_on(&rows, resolving(&[LOOPBACK], true, None));
+    for (id, _) in &rows {
+        let refused = providers.transcribe(Some(id), voice_wav(300)).await;
+        assert!(matches!(refused, Err(TranscribeError::NoKey)), "{id}: {refused:?}");
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was sent");
+}
+
+/// An address of the user's own may need no key: it is sent the recording
+/// without a credential, and answers for itself.
+#[tokio::test]
+async fn an_address_of_ones_own_without_a_key_is_sent_without_a_credential() {
+    let stub = Stub::answering(200, r#"{"text":"self-hosted"}"#, &[]).await;
+    let (_dir, providers) = providers_with(&[("mine", row("openai", &stub.base("/v1"), ""))]);
+    assert_eq!(providers.transcribe(None, voice_wav(300)).await.expect("text").text, "self-hosted");
+    assert!(stub.only().headers.get("authorization").is_none());
+
+    let refusing = Stub::answering(401, r#"{"error":{"message":"a key is required"}}"#, &[]).await;
+    let (_dir, providers) = providers_with(&[("mine", row("openai", &refusing.base("/v1"), ""))]);
+    let failure = providers.transcribe(None, voice_wav(300)).await;
+    assert!(
+        matches!(
+            failure,
+            Err(TranscribeError::Provider {
+                code: TranscribeCode::InvalidKey,
+                ..
+            })
+        ),
+        "{failure:?}"
+    );
 }
 
 fn row(kind: &str, base_url: &str, key: &str) -> Value {

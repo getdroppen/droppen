@@ -27,8 +27,10 @@
 //!   minutes ([`check_wav`]) and sends it to the provider chosen, or the
 //!   default, on [`droppen_base::outbound::endpoint_client`]: its address is
 //!   checked again as stored, every address its name resolves to must be
-//!   public, and a redirect is answered, never followed, so the key goes
-//!   nowhere else. What comes back that is not text is one of nine codes
+//!   public (before sending, through a proxy too, and again where a direct
+//!   connection is dialled), and a redirect is answered, never followed, so
+//!   the key goes nowhere else. A provider's own address (OpenAI,
+//!   OpenRouter, Gemini, Fish Audio) is sent nothing without a key. What comes back that is not text is one of nine codes
 //!   ([`TranscribeCode`]) and the provider's own words, redacted.
 
 mod audio;
@@ -40,7 +42,7 @@ mod transcribe;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use droppen_base::outbound::{endpoint_client, endpoint_is_acceptable, endpoint_origin};
+use droppen_base::outbound::{endpoint_client, endpoint_is_acceptable, endpoint_origin, EndpointClient};
 use droppen_instance::paths::Paths;
 use droppen_provider::ExtraSecrets;
 
@@ -71,6 +73,10 @@ pub enum TranscribeError {
     /// The provider asked for does not exist.
     #[error("no such voice provider")]
     NotFound,
+    /// The provider is at an address that takes nothing without a key, and
+    /// none is stored; nothing was sent.
+    #[error("no API key is stored for this provider; add one in Settings")]
+    NoKey,
     /// The provider's address, or an address its name resolves to, is not a
     /// public one; nothing was sent.
     #[error("the provider's address must be https:// to a public host")]
@@ -94,12 +100,12 @@ pub struct VoiceProviders {
     paths: Arc<Paths>,
     last_known_secrets: Mutex<Vec<String>>,
     /// [`endpoint_client`], built once: each build makes a TLS configuration.
-    client: Option<reqwest::Client>,
+    client: Option<EndpointClient>,
     /// The client for provider stubs on this computer, once a test turns
     /// it on ([`Self::allow_local_stubs`]). Production builds have no field
     /// and no switch.
     #[cfg(any(test, feature = "test-support"))]
-    local_stubs: std::sync::OnceLock<reqwest::Client>,
+    local_stubs: std::sync::OnceLock<EndpointClient>,
 }
 
 impl VoiceProviders {
@@ -157,6 +163,11 @@ impl VoiceProviders {
                 .and_then(|id| providers.list.iter().find(|provider| provider.id == id))
                 .ok_or(TranscribeError::NoProvider)?,
         };
+        // OpenAI, OpenRouter, Gemini and Fish Audio refuse a request without
+        // a key: the recording is not sent to be refused.
+        if !provider.api_key.is_set() && transcribe::needs_key(provider) {
+            return Err(TranscribeError::NoKey);
+        }
         let (client, loopback) = self.outbound().ok_or(TranscribeError::NoClient)?;
         // The address was checked when it was stored; a row this server did
         // not write is checked here.
@@ -187,7 +198,7 @@ impl VoiceProviders {
 
     /// The client to send with, and whether a provider on this computer may
     /// be reached (only once a test has turned on `allow_local_stubs`).
-    fn outbound(&self) -> Option<(&reqwest::Client, bool)> {
+    fn outbound(&self) -> Option<(&EndpointClient, bool)> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(client) = self.local_stubs.get() {
             return Some((client, true));
@@ -205,6 +216,13 @@ impl VoiceProviders {
     pub fn allow_local_stubs(&self) {
         self.local_stubs
             .get_or_init(|| endpoint_client(TRANSCRIBE_TIMEOUT, droppen_http::PACKAGE_VERSION, true).expect("a client for local stubs"));
+    }
+
+    /// [`Self::allow_local_stubs`] with `client` (one whose names resolve to
+    /// a stub): for this crate's tests.
+    #[cfg(test)]
+    fn use_local_client(&self, client: EndpointClient) {
+        assert!(self.local_stubs.set(client).is_ok(), "a client for local stubs is set already");
     }
 }
 
