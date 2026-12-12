@@ -61,6 +61,8 @@
 //! `crates/droppen-server/README.md` for the deployment shapes that do work.
 
 pub mod ece;
+#[cfg(test)]
+mod ece_tests;
 pub mod store;
 
 use std::collections::HashMap;

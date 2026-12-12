@@ -33,6 +33,7 @@ mod files;
 mod global_feed;
 mod inject;
 mod inject_restart;
+mod key_compat;
 mod loopback_proxy;
 mod mcp_proxy;
 mod mcp_servers;

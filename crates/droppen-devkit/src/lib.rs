@@ -115,7 +115,7 @@ impl Device {
         account: String,
         login_token: &str,
     ) -> Result<Device> {
-        let sign = SigningKey::generate(&mut OsRng);
+        let sign = droppen_proto::keys::ed25519_generate(&mut OsRng);
         let dh = DhKeypair::generate(&mut OsRng);
         let (id, token) = register_device(&http, hub, &account, login_token, &sign, &dh).await?;
         Ok(Self::new(hub, http, account, token, id, sign, dh))

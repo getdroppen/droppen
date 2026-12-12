@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use droppen_proto::chain::{recovery_keys, Action, ChainClock, ChainState, Entry, Signer};
@@ -251,7 +250,7 @@ impl Device {
             OsRng.fill_bytes(&mut rk);
             rk
         });
-        let ak = SigningKey::generate(&mut OsRng);
+        let ak = droppen_proto::keys::ed25519_generate(&mut OsRng);
         let ak_pub = ak.verifying_key().to_bytes();
         let recovery = rk.map(|rk| RecoveryKey::new(&recovery_keys(&rk).signing, &self.account, &ak_pub));
         let genesis = genesis3_draft(&self.account, ak_pub, self.device_v3(false, true), recovery, now_ms()).sign(&ak);

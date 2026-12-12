@@ -181,7 +181,7 @@ impl SoftPasskey {
     pub fn new(alg: Alg, rp_id: &str) -> Self {
         let rng = SystemRandom::new();
         let key = match alg {
-            Alg::Ed25519 => Key::Ed(ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng)),
+            Alg::Ed25519 => Key::Ed(droppen_proto::keys::ed25519_generate(&mut rand::rngs::OsRng)),
             Alg::Es256 => {
                 let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).expect("P-256 key");
                 Key::Ec(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).expect("P-256 key"))

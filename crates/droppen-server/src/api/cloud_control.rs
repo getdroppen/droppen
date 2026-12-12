@@ -249,9 +249,9 @@ async fn a_restart_runs_the_link_with_the_renewed_key_and_leaves_the_server_alon
     // device subscribed against the old VAPID key.
     let old_vapid = droppen_notify::push::store::vapid_public(&paths).await.unwrap();
     let point = {
-        use p256::elliptic_curve::sec1::ToEncodedPoint as _;
-        let device = p256::SecretKey::random(&mut rand::rngs::OsRng);
-        droppen_notify::push::ece::b64url(device.public_key().to_encoded_point(false).as_bytes())
+        use p256::elliptic_curve::{sec1::ToSec1Point as _, Generate as _};
+        let device = p256::SecretKey::generate();
+        droppen_notify::push::ece::b64url(device.public_key().to_sec1_point(false).as_bytes())
     };
     droppen_notify::push::store::upsert(&paths, "https://push.example/a".into(), point, droppen_notify::push::ece::b64url(&[9; 16]), None)
         .await
