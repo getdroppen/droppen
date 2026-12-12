@@ -260,7 +260,7 @@ test("with no provider yet the button points to Settings › Voice input", async
   assert.ok(!greyed(), "not greyed: it leads somewhere");
   await press(button());
   assert.equal(notice()?.getAttribute("data-voice-notice"), "no_provider");
-  assert.match(notice()?.textContent ?? "", /add one in Settings › Voice input/);
+  assert.match(notice()?.textContent ?? "", /No voice provider yet: add one first\./);
   assert.ok(settingsLink());
   assert.equal(mic.state.opened, 0);
 });

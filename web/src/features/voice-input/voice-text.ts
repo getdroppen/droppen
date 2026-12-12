@@ -19,13 +19,13 @@ export const SETTINGS_CODES: ReadonlySet<string> = new Set([
 export function voiceFailureText(failure: VoiceFailure, t: TFunction): string {
   switch (failure.code) {
     case "too_short":
-      return t("Recording too short: hold it for at least half a second.");
+      return t("Recording too short: record for at least half a second.");
     case "too_long":
       return t("Recording too long: voice input takes at most 2 minutes.");
     case "nothing_heard":
       return t("No words were heard in the recording.");
     case "invalid_key":
-      return t("The voice provider refused its API key: check it in Settings › Voice input.");
+      return t("The voice provider refused its API key.");
     case "out_of_credit":
       return t("The voice provider’s account is out of credit.");
     case "rate_limited":
@@ -40,9 +40,9 @@ export function voiceFailureText(failure: VoiceFailure, t: TFunction): string {
       return t("The device could not reach the voice provider.");
     case "voice_no_provider":
     case "voice_provider_not_found":
-      return t("No voice provider yet: add one in Settings › Voice input.");
+      return t("No voice provider yet: add one first.");
     case "voice_base_url_not_public":
-      return t("The voice provider’s address is not a public one: change it in Settings › Voice input.");
+      return t("The voice provider’s address is not a public one.");
     case "voice_provider_unreadable":
       return t("The voice provider was saved by a newer Droppen version: update Droppen on the device.");
     case "primary_credential_required":
@@ -73,7 +73,7 @@ export function voiceUnavailableText(reason: VoiceUnavailable, t: TFunction): st
     case "forbidden":
       return t("Voice input needs a primary account login on a full device.");
     case "no_provider":
-      return t("No voice provider yet: add one in Settings › Voice input.");
+      return t("No voice provider yet: add one first.");
   }
 }
 
