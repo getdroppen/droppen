@@ -459,6 +459,7 @@ export const zhTW: Record<string, string> = {
   /* live activity: what a session is doing right now */
   queued: "排隊中",
   "{{n}} messages queued": "{{n}} 則訊息排隊中",
+  "1 background task still running": "1 個背景工作仍在執行",
   "{{n}} background tasks still running": "{{n}} 個背景工作仍在執行",
   "no output for a while": "已經一段時間沒有新輸出",
   "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
@@ -804,6 +805,8 @@ export const zhTW: Record<string, string> = {
   "asking you": "在問你",
   "{{n}} unread messages": "{{n}} 則未讀訊息",
   "{{n}} working": "{{n}} 個工作階段工作中",
+  "1 session has background tasks": "1 個工作階段有背景工作",
+  "{{n}} sessions have background tasks": "{{n}} 個工作階段有背景工作",
   "{{n}} asking you": "{{n}} 個工作階段在問你",
   "a session on this screen is working": "此螢幕有工作階段正在工作",
   "the agent is asking you a question": "agent 在問你問題，等你回答",
