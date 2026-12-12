@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|list|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -181,6 +181,14 @@ both transcript styles. It checks that each is a warn signal naming its
 servers, square, with nothing overflowing, and writes
 `mcp-notice-<theme>-<viewport>.png`, plus `mcp-notice-<lang>-light-desktop.png`
 for each language the app ships.
+
+The `list` fixture reuses the synthetic `list-showcase` preview. It measures
+V1–V5 on the rows, details, list states and portalled menu, V7 on buttons,
+switches and menu items, and V10 on visible primary actions. V14 covers both
+densities, separators, shared columns and empty slots, focus outlines during
+keyboard navigation and overflow with long details open. Run
+`pnpm ui-audit --fixture list --check` to capture
+`list-{rows,expanded,menu}-<theme>-<viewport>.png`.
 
 The `voice` fixture (`web/ui-audit/voice.tsx`) draws Settings › Voice input's
 real provider list with four synthetic providers (a default, one without a

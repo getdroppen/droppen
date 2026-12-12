@@ -49,6 +49,7 @@ import {
   type PreviewDesktopUpdatePreset,
   type PreviewScenarioId,
 } from "../fixtures/scenarios";
+import { ListShowcase } from "./list-showcase";
 import { PreviewBar } from "./preview-bar";
 import { installNetworkGuard } from "./network-guard";
 import type { PreviewStorageHandle } from "./storage-isolation";
@@ -606,6 +607,8 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
     <AppErrorBoundary key={appMountKey}>
       {activeScenarioMeta.crashMessage ? (
         <PreviewErrorTrigger message={activeScenarioMeta.crashMessage} />
+      ) : scenarioId === "list-showcase" ? (
+        <ListShowcase lang={lang} />
       ) : cloudHandle ? (
         <PreviewCloudApp
           cloud={cloudHandle}

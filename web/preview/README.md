@@ -18,7 +18,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 
 | Parameter | Values | Default | Effect |
 |---|---|---|---|
-| `scenario` | Any scenario ID from the table below (33 built-in scenarios: 25 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
+| `scenario` | Any scenario ID from the table below (34 built-in scenarios: 26 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
 | `route` | Any same-origin relative path (e.g. `/sessions/codex/sess-search-index`, `/files?path=/Users/alex/code/shop-api`) | Scenario default | Overrides the initial app route (protocol-relative `//` and external URLs are rejected) |
 | `theme` | `light` \| `dark` | Stored / system | Applies the color theme before mount |
 | `lang` | `en` \| `zh-CN` \| `zh-TW` \| `ja` | Stored / browser | Applies the UI language before mount |
@@ -59,6 +59,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `session-new` | Sessions | `/sessions/new` | New session composer with synthetic directories, models, efforts, permissions, and accounts |
 | `instant-chat` | Chat & Workspace | `/chat/api/chat-api-release` | Multi-turn API chat with live `text/event-stream` SSE replies and new-chat creation |
 | `workspace-split` | Chat & Workspace | `/screens/scr-dev-workspace` | 3-pane split screen (session + interactive `MockTerminalSocket` + files with PNG preview) plus `/terminals`, `/files`, and 7/30/90d `/stats` |
+| `list-showcase` | Settings & Accounts | `/settings` | Standalone List examples. Expand rows, toggle switches, run a simulated check or use the menu. Reset restores both densities and the empty, loading and error examples. |
 | `settings-general` | Settings & Accounts | `/settings` | General preferences, archive retention, Bark notifications, server info, plus populated Access, Plugins, and Scheduled tasks tabs |
 | `settings-accounts` | Settings & Accounts | `/settings?section=accounts` | All 5 Claude `autoCompactWindow` visual states (default, set, capped, env-override, stale-saved), Codex env, ACP ready/missing/unchecked, and shared limit log |
 | `accounts-quota-alerts` | Settings & Accounts | `/settings?section=accounts` | 5h+weekly, weekly-only, no-data, 3d stale probe, expired `/usage`, 7d stale local login, rest chips (`weekly`/`session`/`auth`), and signed-out local login alert |
