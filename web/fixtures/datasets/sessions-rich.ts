@@ -93,7 +93,7 @@ export function createBackgroundSessions(clock: Clock): SessionRecord[] {
     },
     {
       id: "sess-retries",
-      title: "Test retries",
+      title: "Test retries for checkout webhooks after a gateway timeout",
       status: "running",
       activity: "working",
       unread: true,
