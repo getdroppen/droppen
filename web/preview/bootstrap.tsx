@@ -249,6 +249,21 @@ async function mountScenario(
   return { server, cloud: null };
 }
 
+/**
+ * Click `selector` once it appears, for a scenario that opens a dialog on load
+ * (`PreviewScenarioMeta.openOnLoad`); gives up after ten seconds. Returns the
+ * cancel.
+ */
+function clickWhenShown(selector: string): () => void {
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const target = document.querySelector<HTMLElement>(selector);
+    if (target) target.click();
+    if (target || Date.now() - started > 10_000) clearInterval(timer);
+  }, 50);
+  return () => clearInterval(timer);
+}
+
 function PreviewErrorTrigger({ message }: { message: string }): never {
   throw new Error(message);
 }
@@ -375,6 +390,10 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
       extraDiagnosticListeners.delete(syncDiagnostics);
     };
   }, [mountKey]);
+
+  // A scenario that shows a dialog opens it once per mount (`mountKey`).
+  const openOnLoad = activeScenarioMeta.openOnLoad;
+  useEffect(() => (openOnLoad ? clickWhenShown(openOnLoad) : undefined), [openOnLoad, mountKey]);
 
   useEffect(() => {
     return router.subscribe("onResolved", () => {

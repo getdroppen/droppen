@@ -15,6 +15,7 @@
 pub mod agents;
 mod attachments;
 pub mod composer_prefs;
+mod credential_settings;
 pub mod mcp;
 pub(crate) mod mcp_io;
 /// A provider and a transcript reader of the tests' own, for the tests of the
@@ -28,6 +29,7 @@ pub mod feed;
 pub mod inputs;
 pub mod peek;
 pub mod schedule;
+pub mod voice;
 /// What the server's tests reach of the drive that production code does not.
 /// Only built for tests and with the `test-support` feature.
 #[cfg(any(test, feature = "test-support"))]
@@ -39,7 +41,7 @@ use droppen_accounts::login::Logins;
 use droppen_accounts::quota::QuotaCache;
 use droppen_accounts::store::AccountsStore;
 use droppen_auth::Auth;
-use droppen_provider::{InjectionRegistry, ProviderRegistry, SpawnDecoration};
+use droppen_provider::{ExtraSecrets, InjectionRegistry, ProviderRegistry, SpawnDecoration};
 use droppen_instance::paths::Paths;
 use droppen_sessions::{titles, TranscriptSources};
 
@@ -92,6 +94,24 @@ pub struct Drive {
     pub agent_status: agents::StatusReceipts,
     /// Instance-scoped extra MCP servers for ACP sessions.
     pub mcp: Arc<mcp::McpServers>,
+    /// The speech-to-text providers voice input sends its recordings to.
+    pub voice: Arc<voice::VoiceProviders>,
+}
+
+/// The credentials the drive's own settings hold, as one source for
+/// [`droppen_provider::RunHost::redact`]: the extra MCP servers' and the
+/// voice providers' keys.
+struct StoredSecrets {
+    mcp: Arc<mcp::McpServers>,
+    voice: Arc<voice::VoiceProviders>,
+}
+
+impl ExtraSecrets for StoredSecrets {
+    fn secrets(&self) -> Vec<String> {
+        let mut secrets = self.mcp.secrets();
+        secrets.extend(self.voice.secrets());
+        secrets
+    }
 }
 
 impl Drive {
@@ -122,12 +142,17 @@ impl Drive {
         // has its pick put back by its driver.
         injections.host.attach_picks(Arc::new(composer.clone()));
         let mcp = Arc::new(mcp::McpServers::new(paths.clone()));
-        injections.host.attach_extra_secrets(mcp.clone());
+        let voice = Arc::new(voice::VoiceProviders::new(paths.clone()));
+        injections.host.attach_extra_secrets(Arc::new(StoredSecrets {
+            mcp: mcp.clone(),
+            voice: voice.clone(),
+        }));
         Arc::new(Self {
             auth,
             agents: agents::AgentsBus::default(),
             agent_status: agents::StatusReceipts::default(),
             mcp,
+            voice,
             providers: ProviderRegistry::new(injections.clone(), providers),
             injections,
             accounts,

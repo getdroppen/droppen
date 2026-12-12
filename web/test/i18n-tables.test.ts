@@ -31,6 +31,7 @@ import { onboardingJa, onboardingZhCN, onboardingZhTW } from "../src/i18n/onboar
 import { setupJa, setupZhCN, setupZhTW } from "../src/i18n/setup.js";
 import { signOutJa, signOutZhCN, signOutZhTW } from "../src/i18n/sign-out.js";
 import { updatesJa, updatesZhCN, updatesZhTW } from "../src/i18n/updates.js";
+import { voiceJa, voiceZhCN, voiceZhTW } from "../src/i18n/voice.js";
 import { welcomeJa, welcomeZhCN, welcomeZhTW } from "../src/i18n/welcome.js";
 import { zhCN } from "../src/i18n/zh-CN.js";
 import { zhTW } from "../src/i18n/zh-TW.js";
@@ -46,6 +47,7 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cloud-devices": cloudDevicesZhCN,
     "sign-out": signOutZhCN,
     updates: updatesZhCN,
+    voice: voiceZhCN,
     setup: setupZhCN,
     welcome: welcomeZhCN,
     main: zhCN,
@@ -57,6 +59,7 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cloud-devices": cloudDevicesZhTW,
     "sign-out": signOutZhTW,
     updates: updatesZhTW,
+    voice: voiceZhTW,
     setup: setupZhTW,
     welcome: welcomeZhTW,
     main: zhTW,
@@ -68,6 +71,7 @@ const TABLES: Record<"zh-CN" | "zh-TW" | "ja", Record<string, Table>> = {
     "cloud-devices": cloudDevicesJa,
     "sign-out": signOutJa,
     updates: updatesJa,
+    voice: voiceJa,
     setup: setupJa,
     welcome: welcomeJa,
     main: ja,

@@ -439,6 +439,17 @@ pub const SCHEMA: &[&str] = &[
     "CREATE UNIQUE INDEX IF NOT EXISTS accounts_one_local_per_provider
        ON accounts (COALESCE(json_extract(payload, '$.provider'), 'claude'))
        WHERE json_extract(payload, '$.kind') = 'local'",
+    // 16 — instance-scoped speech-to-text providers for voice input.
+    //
+    // One row per provider, its API key inside the payload: the database is
+    // `0600` and the key has no other copy. Which one is the default is a
+    // `kv` row (`scope::VOICE`), written in the same transaction as the rows
+    // it names. The config database gets an empty table it never writes.
+    "CREATE TABLE IF NOT EXISTS voice_providers (
+         id         TEXT    NOT NULL PRIMARY KEY,
+         payload    TEXT    NOT NULL,
+         updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+     ) STRICT",
 ];
 
 /// Bring `conn` up to the newest step, and say nothing if it is already there.

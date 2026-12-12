@@ -1,10 +1,11 @@
 /**
  * The settings tabs, in the order the panel lists them. "access" is this
  * device's identity — its local login and, on the computer's own page, its
- * Droppen link (`access-section.tsx`). "desktop app" is the app's own window
- * only (`desktop-app-section.tsx`).
+ * Droppen link (`access-section.tsx`). "voice" is voice input's
+ * speech-to-text providers (`voice/voice-section.tsx`). "desktop app" is the
+ * app's own window only (`desktop-app-section.tsx`).
  */
-export const ALL_SECTIONS = ["general", "accounts", "access", "plugins", "scheduled tasks", "desktop app"] as const;
+export const ALL_SECTIONS = ["general", "accounts", "voice", "access", "plugins", "scheduled tasks", "desktop app"] as const;
 export type SectionId = (typeof ALL_SECTIONS)[number];
 
 /**
@@ -15,6 +16,7 @@ export type SectionId = (typeof ALL_SECTIONS)[number];
 export const SECTION_LABEL: Record<SectionId, string> = {
   general: "general",
   accounts: "agents & accounts",
+  voice: "voice input",
   access: "access",
   plugins: "plugins",
   "scheduled tasks": "scheduled tasks",
