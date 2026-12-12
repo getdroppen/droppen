@@ -24,6 +24,7 @@
 //! notification endpoints. Each caller reads its own switch and passes the
 //! answer in.
 
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
