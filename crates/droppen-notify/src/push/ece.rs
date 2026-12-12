@@ -24,6 +24,8 @@
 //! record always fits — but it is part of the header the receiver parses.
 
 use p256::ecdsa::SigningKey;
+use p256::elliptic_curve::common::getrandom::SysRng;
+use p256::elliptic_curve::rand_core::{CryptoRng, UnwrapErr};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::elliptic_curve::Generate;
 
@@ -161,10 +163,18 @@ fn encrypt_with(eph: &p256::SecretKey, salt: &[u8; SALT_LEN], ua_pub: &[u8], aut
 /// notifications with the same text produce different ciphertext.
 pub fn encrypt(ua_pub: &[u8], auth: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EceError> {
     use rand::RngCore;
-    let eph = p256::SecretKey::generate();
+    let eph = ephemeral_key(&mut UnwrapErr(SysRng));
     let mut salt = [0u8; SALT_LEN];
     rand::rngs::OsRng.fill_bytes(&mut salt);
     encrypt_with(&eph, &salt, ua_pub, auth, plaintext)
+}
+
+/// A message's ephemeral key from `rng`: drawn again until the scalar is not
+/// zero, which is no key at all. `SecretKey`'s own generator in
+/// elliptic-curve 0.14 lets zero through; `NonZeroScalar`'s draws again, as
+/// the 0.13 one did.
+pub(super) fn ephemeral_key<R: CryptoRng + ?Sized>(rng: &mut R) -> p256::SecretKey {
+    p256::SecretKey::from(p256::NonZeroScalar::generate_from_rng(rng))
 }
 
 /// Recover a payload from an aes128gcm body, given the subscription's private key.
