@@ -69,6 +69,8 @@ fn chunks_a_writer_adds_are_skipped() {
     listed.extend_from_slice(&5u32.to_le_bytes());
     listed.extend_from_slice(b"INFOx\0"); // five bytes, padded to six
     listed.extend_from_slice(&plain[36..]);
+    let riff = (listed.len() - 8) as u32;
+    listed[4..8].copy_from_slice(&riff.to_le_bytes());
     assert_eq!(check_wav(&listed), Ok(Duration::from_secs(1)));
 }
 
@@ -96,3 +98,5 @@ fn each_refusal_has_its_code() {
     assert_eq!(AudioRefusal::TooLong.code().as_str(), "too_long");
     assert_eq!(AudioRefusal::TooShort.code().as_str(), "too_short");
 }
+
+mod container;

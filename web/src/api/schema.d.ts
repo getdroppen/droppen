@@ -3044,15 +3044,15 @@ export interface paths {
          * @description Transcribe a recording with the provider `?provider=`, or the default.
          *
          *     The recording is the `audio` part: a WAV file of 16 kHz mono 16-bit PCM,
-         *     at most 120 s (4 MiB). It goes to the provider as it is, on a client that
-         *     checks every address the provider's name resolves to and follows no
-         *     redirect. A refusal carries a code: the recording's or the setting's
-         *     (`unsupported_audio`, `too_long`, `too_short`, `voice_*`, and
-         *     `invalid_key` when a provider that needs a key has none) with a `hint`,
-         *     or the provider's (`invalid_key`, `out_of_credit`, `rate_limited`,
-         *     `unsupported_audio`, `too_long`, `too_short`, `upstream_rejected`,
-         *     `upstream_unavailable`, `network`) with its own words, redacted, as
-         *     `detail`.
+         *     at most 120 s (4 MiB), refused as soon as its bytes say it is longer. It
+         *     goes to the provider as it is, on a client that checks every address the
+         *     provider's name resolves to and follows no redirect. A refusal carries a
+         *     code: the recording's or the setting's (`unsupported_audio`, `too_long`,
+         *     `too_short`, `voice_*`, and `invalid_key` when a provider that needs a key
+         *     has none) with a `hint`, or the provider's (`invalid_key`,
+         *     `out_of_credit`, `rate_limited`, `unsupported_audio`, `too_long`,
+         *     `too_short`, `upstream_rejected`, `upstream_unavailable`, `network`) with
+         *     its own words, redacted, as `detail`.
          */
         post: operations["transcribe_voice"];
         delete?: never;
@@ -13790,7 +13790,7 @@ export interface operations {
                     "application/json": components["schemas"]["VoiceTranscript"];
                 };
             };
-            /** @description Not a 16 kHz mono 16-bit WAV in an `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio */
+            /** @description No multipart body, or no 16 kHz mono 16-bit WAV as its `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio */
             400: {
                 headers: {
                     [name: string]: unknown;

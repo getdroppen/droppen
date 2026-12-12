@@ -29,10 +29,11 @@
 
 use std::sync::Arc;
 
-use gotcha::axum::extract::multipart::MultipartError;
-use gotcha::axum::extract::{DefaultBodyLimit, FromRef};
+use gotcha::axum::extract::multipart::{MultipartError, MultipartRejection};
+use gotcha::axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Multipart, Request};
 use gotcha::axum::http::StatusCode;
-use gotcha::{GotchaRouter, Json, Multipart, Schematic, State, api};
+use gotcha::oas::{Parameter, RequestBody};
+use gotcha::{api, Either, GotchaRouter, Json, ParameterProvider, Schematic, State};
 use serde::{Deserialize, Serialize};
 
 use droppen_http::SendResult;
@@ -42,7 +43,7 @@ use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::Drive;
 use crate::credential_settings::{PrimaryCaller, PrimaryWords};
 
-use super::audio::{AudioRefusal, MAX_AUDIO_BYTES};
+use super::audio::{Arriving, AudioRefusal, MAX_AUDIO_BYTES};
 use super::audit::{VoiceChange, record_voice_audit};
 use super::store::{SaveMode, VoiceDefault, VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate, VoiceStoreError};
 use super::{TranscribeCode, TranscribeError};
@@ -260,8 +261,36 @@ fn transcribe_error(error: TranscribeError) -> ApiError {
     }
 }
 
-/// The `audio` part of `multipart`.
-async fn take_audio(mut multipart: Multipart) -> Result<Vec<u8>, AudioRefusal> {
+/// A request's multipart body, or why it has none (no `multipart/form-data`
+/// type, or no boundary). Never refused here: the handler answers a caller it
+/// refuses first, then a body it cannot read with its own code.
+pub(super) struct Upload(Result<Multipart, MultipartRejection>);
+
+impl<S: Send + Sync> FromRequest<S> for Upload {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(Multipart::from_request(request, state).await))
+    }
+}
+
+impl ParameterProvider for Upload {
+    fn generate(url: String) -> Either<Vec<Parameter>, RequestBody> {
+        <Multipart as ParameterProvider>::generate(url)
+    }
+
+    fn is_request_body() -> bool {
+        true
+    }
+}
+
+/// The `audio` part of `upload`, read as it arrives: refused as soon as it
+/// is past [`MAX_AUDIO_BYTES`] or its header says more than two minutes,
+/// not once it has all come.
+async fn take_audio(upload: Upload) -> Result<Vec<u8>, AudioRefusal> {
+    let Upload(Ok(mut multipart)) = upload else {
+        return Err(AudioRefusal::Missing);
+    };
     let unreadable = |error: MultipartError| {
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
             AudioRefusal::TooLong
@@ -269,10 +298,15 @@ async fn take_audio(mut multipart: Multipart) -> Result<Vec<u8>, AudioRefusal> {
             AudioRefusal::Missing
         }
     };
-    while let Some(field) = multipart.next_field().await.map_err(unreadable)? {
-        if field.name() == Some("audio") {
-            return Ok(field.bytes().await.map_err(unreadable)?.to_vec());
+    while let Some(mut field) = multipart.next_field().await.map_err(unreadable)? {
+        if field.name() != Some("audio") {
+            continue;
         }
+        let mut audio = Arriving::default();
+        while let Some(piece) = field.chunk().await.map_err(unreadable)? {
+            audio.push(&piece)?;
+        }
+        return Ok(audio.into_bytes());
     }
     Err(AudioRefusal::Missing)
 }
@@ -280,22 +314,22 @@ async fn take_audio(mut multipart: Multipart) -> Result<Vec<u8>, AudioRefusal> {
 /// Transcribe a recording with the provider `?provider=`, or the default.
 ///
 /// The recording is the `audio` part: a WAV file of 16 kHz mono 16-bit PCM,
-/// at most 120 s (4 MiB). It goes to the provider as it is, on a client that
-/// checks every address the provider's name resolves to and follows no
-/// redirect. A refusal carries a code: the recording's or the setting's
-/// (`unsupported_audio`, `too_long`, `too_short`, `voice_*`, and
-/// `invalid_key` when a provider that needs a key has none) with a `hint`,
-/// or the provider's (`invalid_key`, `out_of_credit`, `rate_limited`,
-/// `unsupported_audio`, `too_long`, `too_short`, `upstream_rejected`,
-/// `upstream_unavailable`, `network`) with its own words, redacted, as
-/// `detail`.
+/// at most 120 s (4 MiB), refused as soon as its bytes say it is longer. It
+/// goes to the provider as it is, on a client that checks every address the
+/// provider's name resolves to and follows no redirect. A refusal carries a
+/// code: the recording's or the setting's (`unsupported_audio`, `too_long`,
+/// `too_short`, `voice_*`, and `invalid_key` when a provider that needs a key
+/// has none) with a `hint`, or the provider's (`invalid_key`,
+/// `out_of_credit`, `rate_limited`, `unsupported_audio`, `too_long`,
+/// `too_short`, `upstream_rejected`, `upstream_unavailable`, `network`) with
+/// its own words, redacted, as `detail`.
 #[api(
     id = "transcribe_voice",
     group = "voice",
     summary = "Transcribe a recording",
     responses(200 = "The provider's text for the recording"),
     errors(
-        400 = "Not a 16 kHz mono 16-bit WAV in an `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio",
+        400 = "No multipart body, or no 16 kHz mono 16-bit WAV as its `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio",
         403 = "Primary user credential required (session and agent tokens and plugins are refused)",
         404 = "No such voice provider (`voice_provider_not_found`)",
         409 = "No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read",
@@ -310,10 +344,10 @@ pub(super) async fn transcribe_voice(
     State(state): State<VoiceState>,
     #[api(skip)] caller: PrimaryCaller,
     ApiQuery(query): ApiQuery<VoiceTranscribeQuery>,
-    multipart: Multipart,
+    upload: Upload,
 ) -> Result<Json<VoiceTranscript>, ApiError> {
     caller.require_primary_for(&state.drive.auth, &TRANSCRIBE_WORDS)?;
-    let wav = take_audio(multipart).await.map_err(|refusal| transcribe_error(refusal.into()))?;
+    let wav = take_audio(upload).await.map_err(|refusal| transcribe_error(refusal.into()))?;
     let transcript = state
         .drive
         .voice

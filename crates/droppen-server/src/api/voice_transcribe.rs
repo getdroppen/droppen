@@ -244,3 +244,5 @@ fn code_of(text: &str) -> String {
         .and_then(|v| v["error"].as_str().map(str::to_string))
         .unwrap_or_default()
 }
+
+mod upload;
