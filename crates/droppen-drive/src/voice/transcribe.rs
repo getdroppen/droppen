@@ -202,9 +202,9 @@ fn code_for(kind: VoiceProviderKind, refused: &Refused) -> TranscribeCode {
 const REDIRECT: &str = "the provider answered with a redirect, which is not followed";
 /// What stands for a provider's words that hold a key no redaction can take
 /// out.
-const WITHHELD: &str = "the provider's message is withheld: it quotes a stored key";
+const WITHHELD: &str = "the provider's message is withheld: it contains a stored key";
 /// What stands for a provider's text that holds a key.
-const QUOTED_KEY: &str = "the provider's answer quotes a stored key, so it is not passed on";
+const QUOTED_KEY: &str = "the provider's answer contains a stored key, so it is not passed on";
 
 /// One transcription on its way out: the client, the provider, and every
 /// key that must not come back, the stored ones and the provider's own.
