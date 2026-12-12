@@ -16,12 +16,14 @@ export type PreviewScenarioId =
   | "voice-recording"
   | "voice-transcribing"
   | "voice-error"
+  | "voice-error-no-key"
   | "voice-error-credit"
   | "voice-error-network"
   | "voice-too-short"
   | "voice-mic-denied"
   | "voice-insecure"
   | "voice-no-provider"
+  | "voice-split"
   | "instant-chat"
   | "workspace-split"
   | "settings-general"
@@ -186,6 +188,14 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     voice: { drive: "record" },
   },
   {
+    id: "voice-error-no-key",
+    label: "Voice input · Error: no key saved",
+    group: "sessions",
+    description: "The device refused before sending anything: no API key is saved for the provider (409 invalid_key), with the way to Settings › Voice input",
+    defaultRoute: VOICE_ROUTE,
+    voice: { drive: "record" },
+  },
+  {
     id: "voice-error-credit",
     label: "Voice input · Error: out of credit",
     group: "sessions",
@@ -232,6 +242,14 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     description: "No speech-to-text provider yet: the button leads to Settings › Voice input",
     defaultRoute: VOICE_ROUTE,
     voice: { drive: "press" },
+  },
+  {
+    id: "voice-split",
+    label: "Voice input · Split screen",
+    group: "sessions",
+    description: "Two sessions side by side on a screen, each composer with its own microphone button: a transcript goes only into the composer it was recorded in",
+    defaultRoute: "/screens/scr-voice-split",
+    voice: {},
   },
 
   // --- Workspace & Chat ---

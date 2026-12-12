@@ -37,7 +37,13 @@ import {
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
-import { createEmptyVoiceProviders, createFullVoiceProviders, createVoiceProviders, type VoiceTranscribeMock } from "../voice";
+import {
+  createEmptyVoiceProviders,
+  createFullVoiceProviders,
+  createVoiceProviders,
+  createVoiceSplitScreens,
+  type VoiceTranscribeMock,
+} from "../voice";
 import {
   DEFAULT_SCENARIO_ID,
   getScenarioMeta,
@@ -149,6 +155,7 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "voice-recording": (clock) => voiceWorkspace(clock),
   "voice-transcribing": (clock) => voiceWorkspace(clock, { holdMs: Number.POSITIVE_INFINITY }),
   "voice-error": (clock) => voiceWorkspace(clock, { answer: "invalid_key", holdMs: 300 }),
+  "voice-error-no-key": (clock) => voiceWorkspace(clock, { answer: "missing_key", holdMs: 300 }),
   "voice-error-credit": (clock) => voiceWorkspace(clock, { answer: "out_of_credit", holdMs: 300 }),
   "voice-error-network": (clock) => voiceWorkspace(clock, { answer: "network", holdMs: 300 }),
   "voice-too-short": (clock) => voiceWorkspace(clock),
@@ -157,6 +164,12 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "voice-no-provider": (clock) => {
     const state = voiceWorkspace(clock);
     state.voiceProviders = createEmptyVoiceProviders();
+    return state;
+  },
+  "voice-split": (clock) => {
+    // Held long enough for a spec to move to the other composer while it transcribes.
+    const state = voiceWorkspace(clock, { holdMs: 2_500 });
+    state.screens = createVoiceSplitScreens(clock);
     return state;
   },
 

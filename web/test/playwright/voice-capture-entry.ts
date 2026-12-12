@@ -1,6 +1,7 @@
 /**
  * Test-only page for voice input's real capture path
- * (`e2e/preview-tests/voice-input.spec.ts`): the browser's own microphone
+ * (`e2e/preview-tests/voice-input.spec.ts`, `voice-capture.spec.ts` and
+ * `voice-capture-lifecycle.spec.ts`): the browser's own microphone
  * (`openBrowserMicrophone`: `getUserMedia`, the audio worklet, its
  * same-origin module) through the recorder to the WAV file it would send.
  * Nothing is sent: the file is kept on `window.__voiceCapture` for the spec
@@ -9,10 +10,13 @@
  *
  * `?microphone=synthetic` hands the page a 440 Hz tone instead (an
  * oscillator's `MediaStream`), for browsers without a fake capture device:
- * everything after `getUserMedia` is still the real path.
+ * everything after `getUserMedia` is still the real path. Its tracks are
+ * kept on `window.__voiceTracks`, so a spec can see they were stopped, and
+ * `?grantDelay=<ms>` grants it that much later, as a permission prompt would.
  *
  * `#record` and `#stop` are pressed by the spec, so the microphone is asked
- * for inside a click, as the composer's button does.
+ * for inside a click, as the composer's button does; `#cancel` is Esc or ×,
+ * and `#dispose` the composer going.
  *
  * Served by `pnpm dev:preview` at `/test/playwright/voice-capture.html`;
  * in neither the production nor the preview build.
@@ -27,7 +31,11 @@ interface VoiceCapture {
   failure: string | null;
 }
 
-if (new URLSearchParams(location.search).get("microphone") === "synthetic") {
+const params = new URLSearchParams(location.search);
+const tracks: MediaStreamTrack[] = [];
+(window as unknown as { __voiceTracks: MediaStreamTrack[] }).__voiceTracks = tracks;
+if (params.get("microphone") === "synthetic") {
+  const grantDelay = Number(params.get("grantDelay") ?? 0);
   const getUserMedia = async (): Promise<MediaStream> => {
     const context = new AudioContext();
     const tone = context.createOscillator();
@@ -38,6 +46,8 @@ if (new URLSearchParams(location.search).get("microphone") === "synthetic") {
     tone.connect(level).connect(out);
     tone.start();
     void context.resume();
+    if (grantDelay > 0) await new Promise((resolve) => setTimeout(resolve, grantDelay));
+    tracks.push(...out.stream.getTracks());
     return out.stream;
   };
   Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
@@ -62,3 +72,5 @@ const recorder = new VoiceRecorder({
 
 document.getElementById("record")?.addEventListener("click", () => recorder.press());
 document.getElementById("stop")?.addEventListener("click", () => recorder.press());
+document.getElementById("cancel")?.addEventListener("click", () => recorder.cancel());
+document.getElementById("dispose")?.addEventListener("click", () => recorder.dispose());

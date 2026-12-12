@@ -7,6 +7,7 @@
  * with the refusal a scenario (or the PreviewBar's "Voice answer") chose.
  */
 import type { components, paths } from "@/api/schema";
+import type { PaneNode } from "@/app/pane-tree";
 import type { Clock } from "./datasets/common";
 import type { TypedRouter } from "./typed-router";
 
@@ -16,6 +17,34 @@ export type VoiceProviderList = components["schemas"]["VoiceProviderList"];
 
 /** The id of the custom (OpenAI-compatible) provider, opened by `settings-voice-edit`. */
 export const VOICE_CUSTOM_PROVIDER_ID = "custom";
+
+/** A screen with two sessions side by side, each composer with its own microphone button. */
+export function createVoiceSplitScreens(clock: Clock): components["schemas"]["ScreenList"] {
+  const layout: PaneNode = {
+    type: "split",
+    id: "split-voice",
+    direction: "row",
+    ratio: 0.5,
+    children: [
+      { type: "leaf", id: "pane-voice-checkout", content: { kind: "session", source: "claude", id: "sess-checkout-retry" } },
+      { type: "leaf", id: "pane-voice-search", content: { kind: "session", source: "codex", id: "sess-search-index" } },
+    ],
+  };
+  return {
+    listRevision: 1,
+    screens: [
+      {
+        id: "scr-voice-split",
+        title: "Checkout and search",
+        emoji: "🎙️",
+        layout,
+        revision: 1,
+        createdAt: clock.hoursAgo(2),
+        updatedAt: clock.minutesAgo(5),
+      },
+    ],
+  };
+}
 
 /** No providers: what a fresh instance shows. */
 export function createEmptyVoiceProviders(): VoiceProviderList {
@@ -106,6 +135,7 @@ const MAX_PROVIDERS = 16;
 export type VoiceAnswerPreset =
   | "text"
   | "invalid_key"
+  | "missing_key"
   | "out_of_credit"
   | "rate_limited"
   | "unsupported_audio"
@@ -118,6 +148,7 @@ export type VoiceAnswerPreset =
 export const VOICE_ANSWER_PRESETS: readonly VoiceAnswerPreset[] = [
   "text",
   "invalid_key",
+  "missing_key",
   "out_of_credit",
   "rate_limited",
   "unsupported_audio",
@@ -132,18 +163,25 @@ export const VOICE_ANSWER_PRESETS: readonly VoiceAnswerPreset[] = [
 export interface VoiceTranscribeMock {
   answer: VoiceAnswerPreset;
   holdMs: number;
+  /** Recordings that reached the route. */
+  received: number;
 }
 
 export function createVoiceTranscribeMock(): VoiceTranscribeMock {
-  return { answer: "text", holdMs: 900 };
+  return { answer: "text", holdMs: 900, received: 0 };
 }
 
 /** The synthetic transcript every recording comes back as. */
 export const VOICE_PREVIEW_TRANSCRIPT = "check why the login page answers 500 after the session expires";
 
 /** Each refusal as the device sends it: status, and a provider's own (synthetic) words where it has some. */
-const REFUSALS: Record<Exclude<VoiceAnswerPreset, "text">, { status: 400 | 409 | 413 | 429 | 502 | 503; detail?: string; hint?: string }> = {
+const REFUSALS: Record<
+  Exclude<VoiceAnswerPreset, "text">,
+  { status: 400 | 409 | 413 | 429 | 502 | 503; code?: string; detail?: string; hint?: string }
+> = {
   invalid_key: { status: 502, detail: "Incorrect API key provided: sk-…[redacted]" },
+  // The device's own refusal: no key saved for the provider, nothing sent.
+  missing_key: { status: 409, code: "invalid_key", hint: "no API key is saved for this provider" },
   out_of_credit: { status: 502, detail: "You exceeded your current quota, please check your plan and billing details." },
   rate_limited: { status: 429, detail: "Rate limit reached for requests" },
   unsupported_audio: { status: 400, detail: "Audio file might be corrupted or unsupported" },
@@ -240,6 +278,7 @@ export function registerVoiceRoutes(
     if (list.providers.length === 0) {
       return reply(409, { error: "voice_no_provider", hint: "no voice input provider is configured" } as { error: string });
     }
+    state.voiceTranscribe.received++;
     const audio = (await request.formData()).get("audio");
     const wav = audio instanceof Blob ? new Uint8Array(await audio.arrayBuffer()) : new Uint8Array();
     if (!acceptableWav(wav)) {
@@ -249,7 +288,7 @@ export function registerVoiceRoutes(
     await hold(holdMs, request.signal);
     if (answer === "text") return { text: VOICE_PREVIEW_TRANSCRIPT, providerId: list.defaultId ?? list.providers[0]?.id ?? "openai" };
     const refusal = REFUSALS[answer];
-    const body = { error: answer, ...(refusal.detail ? { detail: refusal.detail } : {}), ...(refusal.hint ? { hint: refusal.hint } : {}) };
+    const body = { error: refusal.code ?? answer, ...(refusal.detail ? { detail: refusal.detail } : {}), ...(refusal.hint ? { hint: refusal.hint } : {}) };
     return reply(refusal.status, body as { error: string });
   });
 

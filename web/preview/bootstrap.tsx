@@ -81,6 +81,11 @@ let fetchGuardInstalled = false;
 /** The synthetic microphone the mounted scenario asked for (`PreviewVoicePreset.microphone`). */
 let previewMicrophone: PreviewMicrophone = "granted";
 installFakeMicrophone(() => previewMicrophone);
+// For specs: how many recordings the mounted scenario's transcription route received.
+Object.defineProperty(window, "__previewVoiceUploads", {
+  configurable: true,
+  get: () => activeServer?.state.voiceTranscribe.received ?? 0,
+});
 
 const extraDiagnostics: MockDiagnostic[] = [];
 const extraDiagnosticListeners = new Set<() => void>();
