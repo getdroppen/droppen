@@ -2,19 +2,29 @@
 //! `audio`, the key as a bearer token, and the model in a `model` header,
 //! which is required: without it (or misspelled) Fish answers with its
 //! oldest model, and bills it, without saying so. The language hint goes as
-//! `language`, its ISO 639-1 code; a hint with none is not sent.
+//! `language`: to `transcribe-2-pro`, which takes ISO 639-1 and ISO 639-3
+//! codes (and ignores one it does not know), the tag's primary subtag of
+//! two or three letters; to the other models its ISO 639-1 code, the form
+//! `transcribe-1-pro` documents, or none.
 
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
 
-use super::{iso_639_1, key_of, Refused, TranscribeCode};
+use super::{iso_639_1, key_of, primary_subtag, Refused, TranscribeCode};
 use crate::voice::store::VoiceProvider;
+
+/// The model that takes a three-letter (ISO 639-3) language code too.
+const TAKES_ISO_639_3: &str = "transcribe-2-pro";
 
 /// The request for `wav`.
 pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: Vec<u8>) -> reqwest::RequestBuilder {
     let audio = Part::bytes(wav).file_name("audio.wav").mime_str("audio/wav").expect("a valid MIME type");
     let mut form = Form::new().part("audio", audio);
-    if let Some(code) = provider.language.as_deref().and_then(iso_639_1) {
+    let code = match provider.model.as_str() {
+        TAKES_ISO_639_3 => provider.language.as_deref().and_then(primary_subtag),
+        _ => provider.language.as_deref().and_then(iso_639_1),
+    };
+    if let Some(code) = code {
         form = form.text("language", code);
     }
     let request = client

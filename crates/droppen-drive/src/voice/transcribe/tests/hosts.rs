@@ -1,6 +1,7 @@
 //! A provider's own host is known however its address spells it (a
-//! trailing dot, a port, capitals), and a language hint goes as the
-//! ISO 639-1 code the OpenAI-style and Fish APIs take, or not at all.
+//! trailing dot, a port, capitals), and a language hint goes as the code
+//! each API takes: ISO 639-1 for the OpenAI-style ones and most Fish
+//! models, ISO 639-3 too for Fish's `transcribe-2-pro`, or not at all.
 
 use super::*;
 
@@ -65,19 +66,14 @@ fn a_hint_is_its_iso_639_1_code_or_none() {
     }
 }
 
-/// A hint with no ISO 639-1 code goes to OpenAI-style and Fish providers
-/// as no hint (they detect the language); to Gemini as the tag it is.
+/// A hint with no ISO 639-1 code goes to OpenAI-style providers as no hint
+/// (they detect the language); to Gemini as the tag it is.
 #[tokio::test]
 async fn a_hint_without_an_iso_639_1_code_is_left_to_detection() {
     let openai = Stub::answering(200, r#"{"text":"hi"}"#, &[]).await;
     let sent = provider(VoiceProviderKind::Openai, &openai.base("/v1"), "whisper-1", Some("yue-Hant-HK"), KEY);
     run(&sent, voice_wav(300)).await.expect("text");
     assert_eq!(parts_of(&openai.only()), ["file", "model"]);
-
-    let fish = Stub::answering(200, r#"{"text":"hi"}"#, &[]).await;
-    let sent = provider(VoiceProviderKind::Fish, &fish.base(""), "transcribe-2-pro", Some("fil"), KEY);
-    run(&sent, voice_wav(300)).await.expect("text");
-    assert_eq!(parts_of(&fish.only()), ["audio"]);
 
     let answer = json!({ "candidates": [{ "content": { "parts": [{ "text": "hi" }] } }] });
     let gemini = Stub::answering(200, &answer.to_string(), &[]).await;
@@ -94,4 +90,26 @@ async fn a_hint_without_an_iso_639_1_code_is_left_to_detection() {
         body["generationConfig"]["audioTranscriptionConfig"]["languageCodes"],
         json!(["yue-Hant-HK"])
     );
+}
+
+/// Fish's `transcribe-2-pro` takes ISO 639-3 codes too: a three-letter
+/// hint goes as it is. Its other models take ISO 639-1 only.
+#[tokio::test]
+async fn fish_takes_a_three_letter_hint_on_transcribe_2_pro_only() {
+    for (model, tag, sent) in [
+        ("transcribe-2-pro", "fil", Some("fil")),
+        ("transcribe-2-pro", "eng", Some("eng")),
+        ("transcribe-2-pro", "pt-BR", Some("pt")),
+        ("transcribe-1-pro", "fil", None),
+        ("transcribe-1-pro", "en-US", Some("en")),
+        ("transcribe-1", "yue-Hant-HK", None),
+    ] {
+        let fish = Stub::answering(200, r#"{"text":"hi"}"#, &[]).await;
+        run(&provider(VoiceProviderKind::Fish, &fish.base(""), model, Some(tag), KEY), voice_wav(300))
+            .await
+            .expect("text");
+        let parts = parts(&fish.only());
+        let language = parts.get("language").map(|part| String::from_utf8_lossy(&part.2).into_owned());
+        assert_eq!(language.as_deref(), sent, "{model} {tag}");
+    }
 }

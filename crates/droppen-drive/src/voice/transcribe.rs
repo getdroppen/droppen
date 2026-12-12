@@ -406,14 +406,21 @@ async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<(Vec
     Ok((body, true))
 }
 
-/// The ISO 639-1 code of a language hint, the one the OpenAI-style and Fish
-/// APIs take: its primary subtag, lower-cased, when that has two letters
-/// (`zh-Hant-TW` → `zh`). A BCP 47 tag uses a three-letter one (`yue-Hant-HK`,
-/// `fil`) only for a language ISO 639-1 has no code for: then no hint is
-/// sent, and the provider detects the language.
+/// The ISO 639-1 code of a language hint, the one the OpenAI-style APIs and
+/// most Fish models take: its primary subtag, lower-cased, when that has two
+/// letters (`zh-Hant-TW` → `zh`). A BCP 47 tag uses a three-letter one
+/// (`yue-Hant-HK`, `fil`) only for a language ISO 639-1 has no code for:
+/// then no hint is sent, and the provider detects the language.
 fn iso_639_1(tag: &str) -> Option<String> {
+    primary_subtag(tag).filter(|primary| primary.len() == 2)
+}
+
+/// A language hint's primary subtag, lower-cased: the ISO 639-1 code of two
+/// letters, or the ISO 639-3 code of three (`fil-PH` → `fil`).
+fn primary_subtag(tag: &str) -> Option<String> {
     let primary = tag.split('-').next()?;
-    (primary.len() == 2 && primary.bytes().all(|b| b.is_ascii_alphabetic())).then(|| primary.to_ascii_lowercase())
+    let letters = (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic());
+    letters.then(|| primary.to_ascii_lowercase())
 }
 
 /// The provider's key, if one is stored: a provider at an address of its
