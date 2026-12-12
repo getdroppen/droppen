@@ -12,6 +12,7 @@ import {
   type PreviewScenarioGroup,
   type PreviewScenarioId,
 } from "../fixtures/scenarios/meta";
+import { VOICE_ANSWER_PRESETS, type VoiceAnswerPreset } from "../fixtures/voice";
 import type { PreviewLang, PreviewTheme, PreviewViewport } from "./url-state";
 
 const GROUP_LABELS: Record<PreviewScenarioGroup, string> = {
@@ -62,6 +63,12 @@ const WRITE_ERRORS: readonly { id: WriteErrorPreset | ""; label: string }[] = [
   { id: "500-internal", label: "500 internal_error" },
 ];
 
+/** How the next transcription answers: the synthetic transcript, or one of the device's refusals. */
+const VOICE_ANSWERS: readonly { id: VoiceAnswerPreset; label: string }[] = VOICE_ANSWER_PRESETS.map((id) => ({
+  id,
+  label: id === "text" ? "Transcript (normal)" : id,
+}));
+
 const UPDATE_PRESETS: readonly { id: PreviewDesktopUpdatePreset; label: string }[] = [
   { id: "ready", label: "Ready (0.2.154)" },
   { id: "downloading", label: "Downloading (64%)" },
@@ -78,6 +85,7 @@ export interface PreviewBarProps {
   viewport: PreviewViewport;
   connectionMode: MockConnectionMode;
   armedWriteError: WriteErrorPreset | null;
+  voiceAnswer: VoiceAnswerPreset;
   desktopUpdatePreset: PreviewDesktopUpdatePreset | null;
   cloudHubOnline: boolean;
   cloudView: "shell" | "pairing" | null;
@@ -91,6 +99,7 @@ export interface PreviewBarProps {
   onChangeViewport: (viewport: PreviewViewport) => void;
   onChangeConnection: (mode: MockConnectionMode) => void;
   onChangeWriteError: (preset: WriteErrorPreset | null) => void;
+  onChangeVoiceAnswer: (preset: VoiceAnswerPreset) => void;
   onChangeDesktopUpdatePreset: (preset: PreviewDesktopUpdatePreset) => void;
   onChangeCloudHubOnline: (online: boolean) => void;
   onChangeCloudPairingError: (preset: MockPairingErrorPreset) => void;
@@ -123,6 +132,7 @@ export function PreviewBar({
   viewport,
   connectionMode,
   armedWriteError,
+  voiceAnswer,
   desktopUpdatePreset,
   cloudHubOnline,
   cloudView,
@@ -136,6 +146,7 @@ export function PreviewBar({
   onChangeViewport,
   onChangeConnection,
   onChangeWriteError,
+  onChangeVoiceAnswer,
   onChangeDesktopUpdatePreset,
   onChangeCloudHubOnline,
   onChangeCloudPairingError,
@@ -452,6 +463,21 @@ export function PreviewBar({
                 >
                   {WRITE_ERRORS.map((item) => (
                     <option key={item.id || "off"} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="dp-preview-field">
+                <span className="dp-preview-label">Voice answer</span>
+                <select
+                  className="dp-preview-select"
+                  aria-label="Voice transcription answer"
+                  value={voiceAnswer}
+                  onChange={(e) => onChangeVoiceAnswer(e.target.value as VoiceAnswerPreset)}
+                >
+                  {VOICE_ANSWERS.map((item) => (
+                    <option key={item.id} value={item.id}>
                       {item.label}
                     </option>
                   ))}

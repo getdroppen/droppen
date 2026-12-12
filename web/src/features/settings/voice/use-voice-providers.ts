@@ -19,12 +19,16 @@ export type VoiceProvidersQueryResult =
   | { status: "unsupported" }
   | { status: "forbidden"; message: string };
 
-/** The speech-to-text providers configured on this device, and the default. */
-export function useVoiceProviders() {
+/**
+ * The speech-to-text providers configured on this device, and the default;
+ * not asked for while `enabled` is off (a composer with no voice input).
+ */
+export function useVoiceProviders(enabled = true) {
   const api = useApi();
   const machine = useMachine();
   return useQuery<VoiceProvidersQueryResult>({
     queryKey: voiceProvidersKey(machine),
+    enabled,
     queryFn: async () => {
       const res = await api.GET("/api/voice/providers");
       if (res.response.status === 404) return { status: "unsupported" };

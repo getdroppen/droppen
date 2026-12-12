@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 33);
+  assert.equal(PREVIEW_SCENARIOS.length, 46);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -95,6 +95,28 @@ test("every registered preview scenario builds a working mock server", async () 
   const voiceFull = getScenario("settings-voice-full").createState(clock).voiceProviders;
   assert.equal(voiceFull.providers.length, 16, "as many providers as an instance keeps");
   assert.equal(new Set(voiceFull.providers.map((p) => p.id)).size, 16);
+
+  // Voice input in the composer: a provider to transcribe with, and each scenario's answer and microphone.
+  const voiceIdle = getScenario("voice-idle").createState(clock);
+  assert.ok(voiceIdle.voiceProviders.providers.length > 0, "the composer has a provider to transcribe with");
+  assert.equal(voiceIdle.voiceTranscribe.answer, "text");
+  assert.equal(getScenario("voice-transcribing").createState(clock).voiceTranscribe.holdMs, Number.POSITIVE_INFINITY);
+  assert.equal(getScenario("voice-error").createState(clock).voiceTranscribe.answer, "invalid_key");
+  assert.equal(getScenario("voice-error-no-key").createState(clock).voiceTranscribe.answer, "missing_key");
+  assert.equal(getScenario("voice-error-credit").createState(clock).voiceTranscribe.answer, "out_of_credit");
+  assert.equal(getScenario("voice-error-network").createState(clock).voiceTranscribe.answer, "network");
+  assert.equal(getScenario("voice-no-provider").createState(clock).voiceProviders.providers.length, 0);
+  assert.equal(getScenario("voice-mic-denied").voice?.microphone, "denied");
+  assert.equal(getScenario("voice-insecure").voice?.microphone, "insecure");
+  assert.equal(getScenario("voice-too-short").voice?.drive, "record-briefly");
+  assert.equal(getScenario("voice-unreachable").createState(clock).voiceProvidersDown, true);
+  assert.equal(getScenario("voice-unreachable").voice?.drive, "press");
+  const split = getScenario("voice-split").createState(clock);
+  const panes = JSON.stringify(split.screens.screens.find((s) => s.id === "scr-voice-split")?.layout ?? null);
+  for (const id of ["sess-checkout-retry", "sess-search-index"]) {
+    assert.ok(panes.includes(`"id":"${id}"`), `the split screen shows ${id}`);
+    assert.ok([...split.sessions.keys()].some((key) => key.endsWith(`/${id}`)), `and ${id} is a session the mock serves`);
+  }
 
   const quotaAlerts = getScenario("accounts-quota-alerts").createState(clock);
   assert.equal(quotaAlerts.accounts.local?.claude.state, "signed_out");
@@ -380,7 +402,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 25);
+  assert.equal(localScenarios.length, 38);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 
