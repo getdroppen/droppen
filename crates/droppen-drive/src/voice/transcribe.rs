@@ -13,9 +13,12 @@
 //!   mapped by its status.
 //! * **The provider's own words, redacted**: at most [`MAX_DETAIL_CHARS`]
 //!   characters of its message go back beside the code, with every stored
-//!   key taken out first ([`droppen_base::process_env::redact_values_and_secrets`]).
-//!   A provider that quotes the key back does not get it into a response or
-//!   a log line.
+//!   key taken out first ([`droppen_base::process_env::redact_values_and_secrets`]);
+//!   words that would still hold one (a key too short for that to take out)
+//!   are not passed on at all. An answer whose text holds a key is refused.
+//!   A provider that quotes a key back does not get it into a response or a
+//!   log line: sending, reading and every failure's log line go through one
+//!   [`Outbound`].
 //! * **Bounded reads**: an error body is read up to [`MAX_ERROR_BYTES`], an
 //!   answer up to [`MAX_ANSWER_BYTES`].
 
@@ -107,14 +110,6 @@ pub(super) enum Failure {
     AddressRefused,
 }
 
-/// What [`send`] needs besides the provider.
-pub(super) struct Outbound<'a> {
-    /// The client to send on (`droppen_base::outbound::endpoint_client`).
-    pub client: &'a EndpointClient,
-    /// Every stored key, taken out of whatever the provider says.
-    pub secrets: &'a [String],
-}
-
 /// An answer that is not text: its status and the body read, as JSON when
 /// it is JSON.
 struct Refused {
@@ -197,109 +192,174 @@ fn code_for(kind: VoiceProviderKind, refused: &Refused) -> TranscribeCode {
     own.unwrap_or_else(|| shared_code(refused))
 }
 
-/// Send the recording `wav` to `provider` and return its text.
-///
-/// The caller has checked the recording ([`super::audio::check_wav`]) and
-/// the provider's address ([`droppen_base::outbound::endpoint_is_acceptable`]).
-pub(super) async fn send(outbound: &Outbound<'_>, provider: &VoiceProvider, wav: Vec<u8>) -> Result<String, Failure> {
-    let request = match provider.kind {
-        VoiceProviderKind::Openai => openai::request(outbound.client.http(), provider, wav),
-        VoiceProviderKind::Gemini => gemini::request(outbound.client.http(), provider, &wav),
-        VoiceProviderKind::Fish => fish::request(outbound.client.http(), provider, wav),
-    };
-    // The key in hand as well as the stored ones: a store read that failed
-    // leaves those as they were last read.
-    let secrets = outbound.secrets.iter().map(String::as_str).chain(key_of(provider));
-    let redact = |text: &str| shorten(&redact_values_and_secrets(text, secrets.clone()));
-    let response = match outbound.client.send(request).await {
-        Ok(response) => response,
-        Err(EndpointError::Refused(refused)) => return Err(address_refused(provider, Some(refused.address))),
-        Err(EndpointError::Unresolved(why)) => return Err(unresolved(provider, &redact(&why))),
-        Err(EndpointError::Http(error)) => return Err(transport_failure(provider, &error, redact)),
-    };
-    let status = response.status();
-    let ok = status.is_success();
-    let (bytes, complete) = match read_capped(response, if ok { MAX_ANSWER_BYTES } else { MAX_ERROR_BYTES }).await {
-        Ok(read) => read,
-        Err(error) => return Err(transport_failure(provider, &error, redact)),
-    };
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    if ok {
-        let answer = match provider.kind {
-            VoiceProviderKind::Openai => openai::text(&body),
-            VoiceProviderKind::Gemini => gemini::text(&body),
-            VoiceProviderKind::Fish => fish::text(&body),
+/// What a provider answers with a redirect: not followed, so the key goes
+/// nowhere else.
+const REDIRECT: &str = "the provider answered with a redirect, which is not followed";
+/// What stands for a provider's words that hold a key no redaction can take
+/// out.
+const WITHHELD: &str = "the provider's message is withheld: it quotes a stored key";
+/// What stands for a provider's text that holds a key.
+const QUOTED_KEY: &str = "the provider's answer quotes a stored key, so it is not passed on";
+
+/// One transcription on its way out: the client, the provider, and every
+/// key that must not come back, the stored ones and the provider's own.
+/// Sending, reading the answer, redacting and the log line of every failure
+/// go through it, so no way out leaves one of them out.
+pub(super) struct Outbound<'a> {
+    client: &'a EndpointClient,
+    provider: &'a VoiceProvider,
+    secrets: Vec<&'a str>,
+}
+
+impl<'a> Outbound<'a> {
+    /// `provider` on `client` (`droppen_base::outbound::endpoint_client`),
+    /// with `stored`, every stored key: the key in hand is added, as a store
+    /// read that failed leaves those as they were last read.
+    pub(super) fn new(client: &'a EndpointClient, provider: &'a VoiceProvider, stored: &'a [String]) -> Self {
+        let secrets = stored
+            .iter()
+            .map(String::as_str)
+            .chain(key_of(provider))
+            .filter(|secret| !secret.is_empty())
+            .collect();
+        Self { client, provider, secrets }
+    }
+
+    /// Send the recording `wav` and return its text.
+    ///
+    /// The caller has checked the recording ([`super::audio::check_wav`])
+    /// and the provider's address
+    /// ([`droppen_base::outbound::endpoint_is_acceptable`]).
+    pub(super) async fn send(&self, wav: Vec<u8>) -> Result<String, Failure> {
+        let http = self.client.http();
+        let request = match self.provider.kind {
+            VoiceProviderKind::Openai => openai::request(http, self.provider, wav),
+            VoiceProviderKind::Gemini => gemini::request(http, self.provider, &wav),
+            VoiceProviderKind::Fish => fish::request(http, self.provider, wav),
         };
-        return match answer {
+        let response = match self.client.send(request).await {
+            Ok(response) => response,
+            Err(EndpointError::Refused(refused)) => return Err(self.address_refused(Some(refused.address))),
+            Err(EndpointError::Unresolved(why)) => return Err(self.not_delivered(TranscribeCode::Network, self.redact(&why))),
+            Err(EndpointError::Http(error)) => return Err(self.transport_failure(&error)),
+        };
+        let status = response.status();
+        let ok = status.is_success();
+        let (bytes, complete) = match read_capped(response, if ok { MAX_ANSWER_BYTES } else { MAX_ERROR_BYTES }).await {
+            Ok(read) => read,
+            Err(error) => return Err(self.transport_failure(&error)),
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if ok {
+            return self.text_of(status, &body, complete);
+        }
+        let refused = Refused { status, body, text };
+        let code = code_for(self.provider.kind, &refused);
+        let detail = if status.is_redirection() {
+            REDIRECT.to_string()
+        } else {
+            self.redact(&refused.message())
+        };
+        Err(self.refused(status, code, detail))
+    }
+
+    /// The text of a successful answer: all of it is checked for a key
+    /// (Gemini's comes in parts), and one that holds a key is refused
+    /// rather than cut.
+    fn text_of(&self, status: StatusCode, body: &Value, complete: bool) -> Result<String, Failure> {
+        let answer = match self.provider.kind {
+            VoiceProviderKind::Openai => openai::text(body),
+            VoiceProviderKind::Gemini => gemini::text(body),
+            VoiceProviderKind::Fish => fish::text(body),
+        };
+        match answer {
+            Ok(text) if self.holds_secret(&text) => Err(self.refused(status, TranscribeCode::UpstreamRejected, QUOTED_KEY.to_string())),
             Ok(text) => Ok(text.trim().to_string()),
             Err(why) => {
                 let why = if complete { why } else { "the provider's answer is too large" };
-                Err(failed(provider, status, TranscribeCode::UpstreamRejected, why.to_string()))
+                Err(self.refused(status, TranscribeCode::UpstreamRejected, why.to_string()))
             }
-        };
+        }
     }
-    let refused = Refused { status, body, text };
-    let code = code_for(provider.kind, &refused);
-    let detail = if status.is_redirection() {
-        "the provider answered with a redirect, which is not followed".to_string()
-    } else {
-        redact(&refused.message())
-    };
-    Err(failed(provider, status, code, detail))
-}
 
-/// A failure, logged without the key (`detail` is redacted already).
-fn failed(provider: &VoiceProvider, status: StatusCode, code: TranscribeCode, detail: String) -> Failure {
-    tracing::warn!(
-        provider_id = %provider.id,
-        kind = provider.kind.as_str(),
-        origin = %endpoint_origin(&provider.base_url),
-        status = status.as_u16(),
-        code = code.as_str(),
-        %detail,
-        "voice: transcription refused"
-    );
-    Failure::Provider { code, detail }
-}
-
-/// A request not sent: the provider's host is, or its name resolves,
-/// inside the network (`address`, the first such one, when it is known).
-fn address_refused(provider: &VoiceProvider, address: Option<std::net::IpAddr>) -> Failure {
-    let origin = endpoint_origin(&provider.base_url);
-    tracing::warn!(provider_id = %provider.id, %origin, ?address, "voice: the provider's host resolves inside the network; nothing sent");
-    Failure::AddressRefused
-}
-
-/// A request not sent: the provider's name does not resolve here (`why`,
-/// redacted).
-fn unresolved(provider: &VoiceProvider, why: &str) -> Failure {
-    let origin = endpoint_origin(&provider.base_url);
-    tracing::warn!(provider_id = %provider.id, %origin, detail = %why, "voice: the provider's name does not resolve; nothing sent");
-    Failure::Provider {
-        code: TranscribeCode::Network,
-        detail: why.to_string(),
+    /// Whether `text` holds any key.
+    fn holds_secret(&self, text: &str) -> bool {
+        self.secrets.iter().any(|secret| text.contains(secret))
     }
-}
 
-/// A request that got no answer: refused where it was dialled (the name
-/// resolved inside the network by then), unbuildable, or not delivered.
-fn transport_failure(provider: &VoiceProvider, error: &reqwest::Error, redact: impl Fn(&str) -> String) -> Failure {
-    let origin = endpoint_origin(&provider.base_url);
-    if refused_address(error) {
-        return address_refused(provider, None);
+    /// `text` with every key taken out, cut to [`MAX_DETAIL_CHARS`]: taken
+    /// out first, so no half of a key is left at the cut. The exact-value
+    /// redaction leaves a value shorter than 8 bytes where it is rather than
+    /// shred the words around it, so words that still hold a key are not
+    /// passed on at all.
+    fn redact(&self, text: &str) -> String {
+        let redacted = redact_values_and_secrets(text, self.secrets.iter().copied());
+        if self.holds_secret(&redacted) {
+            return WITHHELD.to_string();
+        }
+        shorten(&redacted)
     }
-    // A stored model or key that no header can carry (a row this server
-    // did not write) is the request's fault, not the network's.
-    let (code, detail) = if error.is_builder() {
-        (TranscribeCode::UpstreamRejected, "the stored settings do not make a request".to_string())
-    } else if error.is_timeout() {
-        (TranscribeCode::Network, "the provider did not answer in time".to_string())
-    } else {
-        (TranscribeCode::Network, redact(&root_cause(error)))
-    };
-    tracing::warn!(provider_id = %provider.id, kind = provider.kind.as_str(), %origin, code = code.as_str(), %detail, "voice: transcription not delivered");
-    Failure::Provider { code, detail }
+
+    /// The provider answered with no text: logged with its status and code,
+    /// `detail` redacted already. A `415` is the format this server sends,
+    /// not the user's recording, so it is also logged as this server's
+    /// error, with nothing the provider said.
+    fn refused(&self, status: StatusCode, code: TranscribeCode, detail: String) -> Failure {
+        let provider = self.provider;
+        if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+            tracing::error!(
+                provider_id = %provider.id,
+                kind = provider.kind.as_str(),
+                status = status.as_u16(),
+                "voice: the provider refused the media type of the WAV this server sends"
+            );
+        }
+        tracing::warn!(
+            provider_id = %provider.id,
+            kind = provider.kind.as_str(),
+            origin = %endpoint_origin(&provider.base_url),
+            status = status.as_u16(),
+            code = code.as_str(),
+            %detail,
+            "voice: transcription refused"
+        );
+        Failure::Provider { code, detail }
+    }
+
+    /// A request not sent: the provider's host is, or its name resolves,
+    /// inside the network (`address`, the first such one, when it is known).
+    fn address_refused(&self, address: Option<std::net::IpAddr>) -> Failure {
+        let origin = endpoint_origin(&self.provider.base_url);
+        tracing::warn!(provider_id = %self.provider.id, %origin, ?address, "voice: the provider's host resolves inside the network; nothing sent");
+        Failure::AddressRefused
+    }
+
+    /// A request that got no answer: its name did not resolve here, it could
+    /// not be built, or it was not delivered (`detail`, redacted already).
+    fn not_delivered(&self, code: TranscribeCode, detail: String) -> Failure {
+        let provider = self.provider;
+        let origin = endpoint_origin(&provider.base_url);
+        tracing::warn!(provider_id = %provider.id, kind = provider.kind.as_str(), %origin, code = code.as_str(), %detail, "voice: transcription not delivered");
+        Failure::Provider { code, detail }
+    }
+
+    /// A request that got no answer: refused where it was dialled (the name
+    /// resolved inside the network by then), unbuildable, or not delivered.
+    fn transport_failure(&self, error: &reqwest::Error) -> Failure {
+        if refused_address(error) {
+            return self.address_refused(None);
+        }
+        // A stored model or key that no header can carry (a row this server
+        // did not write) is the request's fault, not the network's.
+        if error.is_builder() {
+            return self.not_delivered(TranscribeCode::UpstreamRejected, "the stored settings do not make a request".to_string());
+        }
+        if error.is_timeout() {
+            return self.not_delivered(TranscribeCode::Network, "the provider did not answer in time".to_string());
+        }
+        self.not_delivered(TranscribeCode::Network, self.redact(&root_cause(error)))
+    }
 }
 
 /// The innermost cause of `error`: "Connection refused", "dns error", a TLS
@@ -335,10 +395,14 @@ async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<(Vec
     Ok((body, true))
 }
 
-/// The primary subtag of a language hint, lower-cased: `zh-Hant-TW` → `zh`,
-/// the ISO 639-1 code the OpenAI-style and Fish APIs take.
-fn primary_language(tag: &str) -> String {
-    tag.split('-').next().unwrap_or(tag).to_ascii_lowercase()
+/// The ISO 639-1 code of a language hint, the one the OpenAI-style and Fish
+/// APIs take: its primary subtag, lower-cased, when that has two letters
+/// (`zh-Hant-TW` → `zh`). A BCP 47 tag uses a three-letter one (`yue-Hant-HK`,
+/// `fil`) only for a language ISO 639-1 has no code for: then no hint is
+/// sent, and the provider detects the language.
+fn iso_639_1(tag: &str) -> Option<String> {
+    let primary = tag.split('-').next()?;
+    (primary.len() == 2 && primary.bytes().all(|b| b.is_ascii_alphabetic())).then(|| primary.to_ascii_lowercase())
 }
 
 /// The provider's key, if one is stored: a provider at an address of its
@@ -357,10 +421,15 @@ const KEYED_HOSTS: [&str; 4] = ["api.openai.com", "openrouter.ai", "generativela
 /// address of the user's own (a self-hosted OpenAI-compatible service) may
 /// need none.
 pub(super) fn needs_key(provider: &VoiceProvider) -> bool {
-    let host = reqwest::Url::parse(&provider.base_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
-    host.is_some_and(|host| KEYED_HOSTS.contains(&host.as_str()))
+    host_of(&provider.base_url).is_some_and(|host| KEYED_HOSTS.contains(&host.as_str()))
+}
+
+/// The host of `base_url` as a provider's own is compared with: lower-cased,
+/// without the port, and without the dot that ends a fully qualified name
+/// (`https://API.OpenAI.com.:443/v1` is `api.openai.com`).
+fn host_of(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    Some(url.host_str()?.trim_end_matches('.').to_ascii_lowercase())
 }
 
 #[cfg(test)]

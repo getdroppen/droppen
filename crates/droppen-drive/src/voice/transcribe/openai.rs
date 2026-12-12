@@ -3,12 +3,13 @@
 //! recording as `file` and the `model`, the key as a bearer token.
 //!
 //! The language hint goes as `language`, its ISO 639-1 code; OpenAI's own
-//! `gpt-transcribe` models take `languages[]` instead and refuse both.
+//! `gpt-transcribe` models take `languages[]` instead and refuse both. A
+//! hint with no ISO 639-1 code is not sent: the language is detected.
 
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
 
-use super::{key_of, primary_language, Refused, TranscribeCode};
+use super::{host_of, iso_639_1, key_of, Refused, TranscribeCode};
 use crate::voice::store::VoiceProvider;
 
 /// OpenAI's own host, where the `gpt-transcribe` models take `languages[]`.
@@ -18,9 +19,9 @@ const OPENAI_HOST: &str = "api.openai.com";
 pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: Vec<u8>) -> reqwest::RequestBuilder {
     let file = Part::bytes(wav).file_name("audio.wav").mime_str("audio/wav").expect("a valid MIME type");
     let mut form = Form::new().part("file", file).text("model", provider.model.clone());
-    if let Some(tag) = provider.language.as_deref() {
+    if let Some(code) = provider.language.as_deref().and_then(iso_639_1) {
         let field = if takes_languages(provider) { "languages[]" } else { "language" };
-        form = form.text(field, primary_language(tag));
+        form = form.text(field, code);
     }
     let request = client.post(format!("{}/audio/transcriptions", provider.base_url)).multipart(form);
     match key_of(provider) {
@@ -31,10 +32,7 @@ pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: V
 
 /// Whether the provider is OpenAI's own and its model a `gpt-transcribe` one.
 fn takes_languages(provider: &VoiceProvider) -> bool {
-    let host = reqwest::Url::parse(&provider.base_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
-    host.as_deref() == Some(OPENAI_HOST) && provider.model.starts_with("gpt-transcribe")
+    host_of(&provider.base_url).as_deref() == Some(OPENAI_HOST) && provider.model.starts_with("gpt-transcribe")
 }
 
 /// The text of a successful answer: `{"text": …}`.

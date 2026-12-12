@@ -30,8 +30,10 @@
 //!   public (before sending, through a proxy too, and again where a direct
 //!   connection is dialled), and a redirect is answered, never followed, so
 //!   the key goes nowhere else. A provider's own address (OpenAI,
-//!   OpenRouter, Gemini, Fish Audio) is sent nothing without a key. What comes back that is not text is one of nine codes
-//!   ([`TranscribeCode`]) and the provider's own words, redacted.
+//!   OpenRouter, Gemini, Fish Audio) is sent nothing without a key. What
+//!   comes back that is not text is one of nine codes ([`TranscribeCode`])
+//!   and the provider's own words, redacted; an answer that quotes a key is
+//!   refused.
 
 mod audio;
 mod audit;
@@ -46,7 +48,7 @@ use droppen_base::outbound::{endpoint_client, endpoint_is_acceptable, endpoint_o
 use droppen_instance::paths::Paths;
 use droppen_provider::ExtraSecrets;
 
-pub use audio::{AudioRefusal, MAX_AUDIO_BYTES, MAX_SECONDS, MIN_MILLIS, check_wav};
+pub use audio::{check_wav, AudioRefusal, MAX_AUDIO_BYTES, MAX_SECONDS, MIN_MILLIS};
 pub use routes::{VoiceRecording, VoiceSaveQuery, VoiceState, VoiceTranscribeQuery, VoiceTranscript};
 pub use store::{
     ApiKey, Providers, Refusal, SaveMode, Saved, VoiceDefault, VoiceProvider, VoiceProviderInfo, VoiceProviderKind, VoiceProviderList,
@@ -175,9 +177,9 @@ impl VoiceProviders {
             return Err(TranscribeError::NotPublic);
         }
         let secrets = self.refresh_secrets();
-        let outbound = transcribe::Outbound { client, secrets: &secrets };
         let started = Instant::now();
-        let text = transcribe::send(&outbound, provider, wav).await.map_err(|failure| match failure {
+        let outbound = transcribe::Outbound::new(client, provider, &secrets);
+        let text = outbound.send(wav).await.map_err(|failure| match failure {
             transcribe::Failure::Provider { code, detail } => TranscribeError::Provider { code, detail },
             transcribe::Failure::AddressRefused => TranscribeError::NotPublic,
         })?;

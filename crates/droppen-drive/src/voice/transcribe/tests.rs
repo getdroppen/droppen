@@ -172,7 +172,7 @@ fn resolving(answer: &[IpAddr], allow_loopback: bool, proxy: Option<&str>) -> En
 
 async fn run_on(client: &EndpointClient, provider: &VoiceProvider, wav: Vec<u8>) -> Result<String, Failure> {
     let secrets = [KEY.to_string(), OTHER_KEY.to_string()];
-    send(&Outbound { client, secrets: &secrets }, provider, wav).await
+    Outbound::new(client, provider, &secrets).send(wav).await
 }
 
 async fn run(provider: &VoiceProvider, wav: Vec<u8>) -> Result<String, Failure> {
@@ -363,180 +363,6 @@ fn refused(status: u16, body: Value) -> Refused {
         status: StatusCode::from_u16(status).expect("status"),
         text: body.to_string(),
         body,
-    }
-}
-
-#[test]
-fn every_documented_answer_maps_to_its_code() {
-    use TranscribeCode::*;
-    use VoiceProviderKind::{Fish, Gemini, Openai};
-    let openai_error = |code: Value, kind: &str| json!({ "error": { "message": "m", "type": kind, "code": code } });
-    let gemini_error = |code: u16, status: &str, reason: Option<&str>| {
-        let details = reason.map_or_else(Vec::new, |reason| {
-            vec![json!({ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason })]
-        });
-        json!({ "error": { "code": code, "message": "m", "status": status, "details": details } })
-    };
-    let fish_error = |status: u16, code: Option<&str>| match code {
-        Some(code) => json!({ "status": status, "message": "m", "code": code, "request_id": "r-1" }),
-        None => json!({ "status": status, "message": "m" }),
-    };
-    let openrouter_error = |code: u16| json!({ "error": { "code": code, "message": "m" } });
-    let rows: Vec<(&str, VoiceProviderKind, u16, Value, TranscribeCode)> = vec![
-        // OpenAI
-        (
-            "openai bad key",
-            Openai,
-            401,
-            openai_error(json!("invalid_api_key"), "invalid_request_error"),
-            InvalidKey,
-        ),
-        (
-            "openai credit by code",
-            Openai,
-            429,
-            openai_error(json!("credit_balance_exhausted"), "insufficient_quota"),
-            OutOfCredit,
-        ),
-        (
-            "openai credit by type",
-            Openai,
-            429,
-            openai_error(Value::Null, "insufficient_quota"),
-            OutOfCredit,
-        ),
-        (
-            "openai rate",
-            Openai,
-            429,
-            openai_error(json!("rate_limit_exceeded"), "requests"),
-            RateLimited,
-        ),
-        ("openai slow down", Openai, 429, openai_error(json!("slow_down"), "requests"), RateLimited),
-        (
-            "openai bad audio",
-            Openai,
-            400,
-            openai_error(json!("invalid_value"), "invalid_request_error"),
-            UnsupportedAudio,
-        ),
-        (
-            "openai short audio",
-            Openai,
-            400,
-            openai_error(json!("audio_too_short"), "invalid_request_error"),
-            TooShort,
-        ),
-        (
-            "openai region",
-            Openai,
-            403,
-            openai_error(json!("unsupported_country_region_territory"), "request_forbidden"),
-            UpstreamRejected,
-        ),
-        (
-            "openai no model",
-            Openai,
-            404,
-            openai_error(json!("model_not_found"), "invalid_request_error"),
-            UpstreamRejected,
-        ),
-        (
-            "openai overloaded",
-            Openai,
-            503,
-            openai_error(json!("server_is_overloaded"), "server_error"),
-            UpstreamUnavailable,
-        ),
-        (
-            "openai failed",
-            Openai,
-            500,
-            openai_error(Value::Null, "server_error"),
-            UpstreamUnavailable,
-        ),
-        // OpenRouter, the same adapter
-        ("openrouter bad key", Openai, 401, openrouter_error(401), InvalidKey),
-        ("openrouter credit", Openai, 402, openrouter_error(402), OutOfCredit),
-        ("openrouter large", Openai, 413, openrouter_error(413), TooLong),
-        ("openrouter rate", Openai, 429, openrouter_error(429), RateLimited),
-        ("openrouter bad request", Openai, 400, openrouter_error(400), UnsupportedAudio),
-        ("openrouter bad gateway", Openai, 502, openrouter_error(502), UpstreamUnavailable),
-        ("openrouter timeout", Openai, 504, openrouter_error(504), UpstreamUnavailable),
-        ("openrouter cloudflare", Openai, 524, openrouter_error(524), UpstreamUnavailable),
-        ("openrouter overloaded", Openai, 529, openrouter_error(529), UpstreamUnavailable),
-        // Gemini
-        (
-            "gemini bad key",
-            Gemini,
-            400,
-            gemini_error(400, "INVALID_ARGUMENT", Some("API_KEY_INVALID")),
-            InvalidKey,
-        ),
-        (
-            "gemini bad body",
-            Gemini,
-            400,
-            gemini_error(400, "INVALID_ARGUMENT", None),
-            UnsupportedAudio,
-        ),
-        (
-            "gemini other reason",
-            Gemini,
-            400,
-            gemini_error(400, "INVALID_ARGUMENT", Some("BAD_AUDIO")),
-            UnsupportedAudio,
-        ),
-        (
-            "gemini region",
-            Gemini,
-            400,
-            gemini_error(400, "FAILED_PRECONDITION", None),
-            UpstreamRejected,
-        ),
-        ("gemini denied", Gemini, 403, gemini_error(403, "PERMISSION_DENIED", None), InvalidKey),
-        ("gemini prepay", Gemini, 402, gemini_error(402, "RESOURCE_EXHAUSTED", None), OutOfCredit),
-        ("gemini rate", Gemini, 429, gemini_error(429, "RESOURCE_EXHAUSTED", None), RateLimited),
-        ("gemini internal", Gemini, 500, gemini_error(500, "INTERNAL", None), UpstreamUnavailable),
-        (
-            "gemini unavailable",
-            Gemini,
-            503,
-            gemini_error(503, "UNAVAILABLE", None),
-            UpstreamUnavailable,
-        ),
-        (
-            "gemini deadline",
-            Gemini,
-            504,
-            gemini_error(504, "DEADLINE_EXCEEDED", None),
-            UpstreamUnavailable,
-        ),
-        ("gemini no model", Gemini, 404, gemini_error(404, "NOT_FOUND", None), UpstreamRejected),
-        // Fish
-        ("fish too long", Fish, 400, fish_error(400, Some("audio_too_long")), TooLong),
-        ("fish too short", Fish, 400, fish_error(400, Some("audio_too_short")), TooShort),
-        ("fish bad audio", Fish, 400, fish_error(400, None), UnsupportedAudio),
-        ("fish bad key", Fish, 401, fish_error(401, None), InvalidKey),
-        ("fish credit", Fish, 402, fish_error(402, None), OutOfCredit),
-        ("fish large", Fish, 413, fish_error(413, Some("request_too_large")), TooLong),
-        (
-            "fish media type",
-            Fish,
-            415,
-            fish_error(415, Some("unsupported_media_type")),
-            UpstreamRejected,
-        ),
-        ("fish busy", Fish, 429, fish_error(429, None), RateLimited),
-        ("fish failed", Fish, 500, fish_error(500, None), UpstreamUnavailable),
-        // Any of them
-        ("a redirect", Openai, 307, Value::Null, UpstreamRejected),
-        ("a redirect to gemini", Gemini, 302, Value::Null, UpstreamRejected),
-        ("a redirect to fish", Fish, 308, Value::Null, UpstreamRejected),
-        ("an unknown 4xx", Fish, 418, Value::Null, UpstreamRejected),
-    ];
-    for (what, kind, status, body, want) in rows {
-        assert_eq!(code_for(kind, &refused(status, body)), want, "{what}");
     }
 }
 
@@ -1024,3 +850,7 @@ async fn a_stored_address_on_this_computer_is_refused_without_the_test_switch() 
     ));
     assert!(stub.taken().is_empty());
 }
+
+mod codes;
+mod hosts;
+mod leaks;
