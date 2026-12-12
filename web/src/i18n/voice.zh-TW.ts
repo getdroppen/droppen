@@ -41,7 +41,13 @@ export const voiceZhTW: Record<string, string> = {
   "detect automatically": "自動偵測",
   "use a language code such as zh or en-US, or leave it empty": "請填 zh、en-US 這樣的語言代碼，或留空",
   "a code such as zh or en-US": "例如 zh 或 en-US",
-  "enter the model name, one word": "請輸入模型名稱（不含空格）",
+  "enter the model name: letters, digits and . _ : / - only": "請輸入模型名稱，只能包含字母、數字和 . _ : / -",
+  "the base URL must reach a public address, not a local or private one": "base URL 必須指向公開網路位址，不能是本地或內部網路位址",
+  "this provider could not be saved: reload the page and try again": "無法儲存這個服務商：請重新整理頁面後再試",
+  "a provider was just added on another device: the list is up to date now, save again": "另一台裝置剛剛新增了服務商，列表已更新，請再儲存一次",
+  "this provider was removed on another device: the list is up to date now": "這個服務商已在另一台裝置上刪除，列表已更新",
+  "this provider was saved by a newer Droppen version: update Droppen on the device to change it":
+    "這個服務商是由較新版本的 Droppen 儲存的：請先更新這台裝置上的 Droppen 再修改",
   "Recordings go from this device to the provider. The key is kept on this device and never shown again.":
     "錄音會從這台裝置傳送給服務商。金鑰保存在這台裝置上，之後不會再顯示。",
 };

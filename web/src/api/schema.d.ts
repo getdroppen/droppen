@@ -2982,12 +2982,14 @@ export interface paths {
          * Add or update a voice input provider
          * @description Add or update a speech-to-text provider.
          *
-         *     Every field is a patch. `kind` is required when adding one; `baseUrl` and
-         *     `model` then default to the kind's own. The base URL must be `https://` to
-         *     a public host. `apiKey` is write-only: absent keeps the stored key, a value
-         *     replaces it, `""` clears it, `null` is refused. Changing `kind` or
-         *     `baseUrl` of a provider that has a key needs the key again. The first
-         *     provider added becomes the default.
+         *     `?create=true` adds one (`409` when the id is taken); without it the
+         *     provider must exist (`404`). Every field is a patch. `kind` is required
+         *     when adding one; `baseUrl` and `model` then default to the kind's own. The
+         *     base URL must be `https://` to a public host and is stored normalized.
+         *     `apiKey` is write-only: absent keeps the stored key, a value replaces it,
+         *     `""` clears it, `null` is refused. Changing `kind` or `baseUrl` of a
+         *     provider that has a key needs the key again. The first provider added
+         *     becomes the default. Refusals carry a `voice_*` code.
          */
         put: operations["put_voice_provider"];
         post?: never;
@@ -7497,7 +7499,7 @@ export interface components {
         };
         /** @description What a client is allowed to learn about one speech-to-text provider. */
         VoiceProviderInfo: {
-            /** @description Endpoint root (`https://` to a public host). */
+            /** @description Endpoint root (`https://` to a public host), normalized. */
             baseUrl: string;
             /** @description ISO-8601 creation timestamp. */
             createdAt: string;
@@ -7540,15 +7542,21 @@ export interface components {
              *     provider that has a key needs the key again.
              */
             apiKey?: string;
-            /** @description Endpoint root, `https://` to a public host; defaults to the kind's own on create. */
+            /**
+             * @description Endpoint root, `https://` to a public host; defaults to the kind's own
+             *     when adding. Stored normalized (as parsed, without a trailing slash).
+             */
             baseUrl?: string;
-            /** @description Which API it speaks; required when creating a provider. */
+            /** @description Which API it speaks; required when adding a provider. */
             kind?: components["schemas"]["VoiceProviderKind"];
             /** @description Display label; `""` resets it to the kind's name. */
             label?: string;
             /** @description Language hint (BCP 47, e.g. `zh` or `en-US`); `""` lets the provider detect it. */
             language?: string;
-            /** @description Model name; defaults to the kind's own on create. */
+            /**
+             * @description Model name (letters, digits and `. _ : / -`); defaults to the kind's
+             *     own when adding.
+             */
             model?: string;
         };
         /**
@@ -13402,7 +13410,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description No such voice provider */
+            /** @description No such voice provider (`voice_provider_not_found`) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -13444,7 +13452,14 @@ export interface operations {
     };
     put_voice_provider: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `true` adds a new provider and answers `409` when the id is taken;
+                 *     absent or `false` changes an existing one and answers `404` when there
+                 *     is none.
+                 */
+                create?: boolean | null;
+            };
             header?: never;
             path: {
                 id: string;
@@ -13470,7 +13485,7 @@ export interface operations {
                     "application/json": components["schemas"]["VoiceProviderInfo"];
                 };
             };
-            /** @description Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit */
+            /** @description Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit (`voice_*` code) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13488,7 +13503,16 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Stored row uses an unrecognized format and cannot be safely overwritten */
+            /** @description No such voice provider to change (`voice_provider_not_found`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Adding under an id that is taken (`voice_provider_exists`), or a stored row this version cannot read (`voice_provider_unreadable`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13528,7 +13552,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description No such voice provider */
+            /** @description No such voice provider (`voice_provider_not_found`) */
             404: {
                 headers: {
                     [name: string]: unknown;

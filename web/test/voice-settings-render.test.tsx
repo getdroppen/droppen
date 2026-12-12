@@ -2,7 +2,8 @@
  * DOM tests for Settings › Voice input: the list (default, missing key, no
  * key ever on the page), adding with the OpenAI preset, editing without
  * resending the key, the key asked again when the address moves, making a
- * provider the default, the delete confirmation, and 404/403 degradation.
+ * provider the default, the delete confirmation, adding from a stale list,
+ * refusals worded by their code, and 404/403 degradation.
  */
 import * as React from "react";
 import assert from "node:assert/strict";
@@ -41,6 +42,7 @@ const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { VoiceSection } = await import("../src/features/settings/voice/voice-section.js");
+const { voiceZhCN } = await import("../src/i18n/voice.zh-CN.js");
 
 /** A key the test types; it must never come back onto the page. */
 const TYPED_KEY = "sk-test-voice-typed-placeholder";
@@ -48,12 +50,16 @@ const TYPED_KEY = "sk-test-voice-typed-placeholder";
 interface Sent {
   method: string;
   path: string;
+  /** The query string, `""` when none. */
+  search: string;
   body: unknown;
 }
 
 interface MockState {
   list: VoiceProviderList;
   listStatus?: 200 | 403 | 404;
+  /** A refusal every save answers with, as the server words it. */
+  refuseSave?: { status: number; error: string; hint: string };
 }
 
 const OPENAI: VoiceProviderInfo = {
@@ -93,7 +99,7 @@ function makeTransport(sent: Sent[], state: MockState): Transport {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
       const body = request.method === "GET" || request.method === "DELETE" ? null : await request.json().catch(() => null);
-      sent.push({ method: request.method, path: url.pathname, body });
+      sent.push({ method: request.method, path: url.pathname, search: url.search, body });
       if (url.pathname === "/api/voice/providers" && request.method === "GET") {
         if (state.listStatus === 404) return Response.json({ error: "not_found" }, { status: 404 });
         if (state.listStatus === 403) {
@@ -114,6 +120,19 @@ function makeTransport(sent: Sent[], state: MockState): Transport {
         const id = decodeURIComponent(match[1]!);
         const existing = state.list.providers.find((p) => p.id === id);
         if (request.method === "PUT") {
+          if (state.refuseSave) {
+            const { status, ...refusal } = state.refuseSave;
+            return Response.json(refusal, { status });
+          }
+          // As the server: `?create=true` adds and never overwrites; without
+          // it the provider must be there.
+          const create = url.searchParams.get("create") === "true";
+          if (create && existing) {
+            return Response.json({ error: "voice_provider_exists", hint: "a voice provider with this id already exists" }, { status: 409 });
+          }
+          if (!create && !existing) {
+            return Response.json({ error: "voice_provider_not_found", hint: "no such voice provider" }, { status: 404 });
+          }
           const patch = (body ?? {}) as Record<string, string | undefined>;
           const saved: VoiceProviderInfo = {
             ...(existing ?? {
@@ -274,6 +293,7 @@ test("adding opens on OpenAI gpt-transcribe and sends the key once, write-only",
   assert.deepEqual(puts(sent).at(-1), {
     method: "PUT",
     path: "/api/voice/providers/openai",
+    search: "?create=true",
     body: { kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-transcribe", apiKey: TYPED_KEY },
   });
   await until("row", () => Boolean($('[data-voice-provider="openai"]')));
@@ -298,6 +318,7 @@ test("editing shows a saved key as saved and leaves it out of the patch", async 
   await submit();
   await until("saved", () => !$("[data-voice-modal]"));
   assert.deepEqual(puts(sent).at(-1)?.body, { model: "whisper-1" });
+  assert.equal(puts(sent).at(-1)?.search, "", "a change is not an add");
 });
 
 test("moving a provider with a key to another address asks for the key first", async () => {
@@ -326,7 +347,7 @@ test("make default and delete go through their own routes and confirmation", asy
 
   await click($('[data-voice-set-default="gemini"]'));
   await until("new default", () => $('[data-voice-provider="gemini"]')?.dataset.voiceDefault === "true");
-  assert.deepEqual(puts(sent).at(-1), { method: "PUT", path: "/api/voice/default", body: { id: "gemini" } });
+  assert.deepEqual(puts(sent).at(-1), { method: "PUT", path: "/api/voice/default", search: "", body: { id: "gemini" } });
 
   await click($('[data-voice-delete="gemini"]'));
   await until("confirm", () => Boolean($('[data-voice-delete-confirm="gemini"]')));
@@ -345,5 +366,65 @@ test("an older device and a refused caller degrade to a note", async () => {
 
   await mount([], { list: { providers: [] }, listStatus: 403 });
   await until("forbidden", () => Boolean($("[data-voice-forbidden]")));
-  assert.match($("[data-voice-forbidden]")!.textContent!, /plugins cannot manage voice input settings/);
+  assert.match($("[data-voice-forbidden]")!.textContent!, /need a primary account login on a full device/);
+  assert.doesNotMatch($("[data-voice-forbidden]")!.textContent!, /plugins cannot/, "worded by the code, not the server's English");
+});
+
+test("adding from a list another device changed is refused, the list is read again, and the next save takes a free id", async () => {
+  const sent: Sent[] = [];
+  const state: MockState = { list: { providers: [] } };
+  await mount(sent, state);
+  await until("empty state", () => Boolean($("[data-voice-empty]")));
+  // Another device adds OpenAI after this one read the list.
+  state.list = { providers: [OPENAI], defaultId: "openai" };
+
+  await click($("[data-voice-add]"));
+  await until("form", () => Boolean($('[data-voice-modal="add"]')));
+  await setInputValue($<HTMLInputElement>("[data-voice-key-input]"), TYPED_KEY);
+  await submit();
+  await until("refused", () => Boolean($("[data-voice-save-error]")));
+  assert.equal(
+    $("[data-voice-save-error]")!.textContent,
+    "a provider was just added on another device: the list is up to date now, save again",
+  );
+  assert.equal(state.list.providers.length, 1, "the other device's provider is not overwritten");
+  await until("list read again", () => Boolean($('[data-voice-provider="openai"]')));
+
+  await submit();
+  await until("saved", () => !$("[data-voice-modal]"));
+  assert.deepEqual(
+    puts(sent).map((s) => `${s.path}${s.search}`),
+    ["/api/voice/providers/openai?create=true", "/api/voice/providers/openai-2?create=true"],
+  );
+  await until("both rows", () => document.querySelectorAll("[data-voice-provider]").length === 2);
+});
+
+test("a refusal is shown in the reader's language by its code, never as the server's English", async () => {
+  i18next.addResourceBundle("zh-CN", "translation", voiceZhCN, true, true);
+  await act(async () => {
+    await i18next.changeLanguage("zh-CN");
+  });
+  try {
+    const sent: Sent[] = [];
+    const state: MockState = {
+      list: { providers: [CUSTOM], defaultId: "custom" },
+      refuseSave: { status: 400, error: "voice_base_url_not_public", hint: "the base URL must use https:// and a public host name" },
+    };
+    await mount(sent, state);
+    await until("row", () => Boolean($('[data-voice-provider="custom"]')));
+    await click($('[data-voice-edit="custom"]'));
+    await until("form", () => Boolean($('[data-voice-modal="edit"]')));
+    await setInputValue($<HTMLInputElement>("[data-voice-base-url-input]"), "https://stt.internal.example/v1");
+    await setInputValue($<HTMLInputElement>("[data-voice-key-input]"), TYPED_KEY);
+    await submit();
+    await until("refused", () => Boolean($("[data-voice-save-error]")));
+    assert.equal(
+      $("[data-voice-save-error]")!.textContent,
+      voiceZhCN["the base URL must reach a public address, not a local or private one"],
+    );
+  } finally {
+    await act(async () => {
+      await i18next.changeLanguage("en");
+    });
+  }
 });

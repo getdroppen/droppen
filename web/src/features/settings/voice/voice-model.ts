@@ -83,9 +83,21 @@ export function voicePreset(id: VoicePresetId): VoicePreset {
   return VOICE_PRESETS.find((preset) => preset.id === id) ?? VOICE_PRESETS[0]!;
 }
 
-/** Strip whitespace and trailing slashes, as the server stores a base URL. */
+/**
+ * The base URL as the server stores it: parsed (host lower-cased, a default
+ * port dropped, a backslash read as `/`) and without trailing slashes, so
+ * the form shows the address a request really goes to. Text that does not
+ * parse is only trimmed; validation says what is wrong with it.
+ */
 export function normalizeBaseUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+  const trimmed = raw.trim();
+  let url = trimmed;
+  try {
+    url = new URL(trimmed).href;
+  } catch {
+    // Not a URL yet: keep what was typed.
+  }
+  return url.replace(/\/+$/, "");
 }
 
 /** Which preset a saved provider is: by its API, and for OpenAI's by its address. */
@@ -190,10 +202,20 @@ export function validVoiceLanguage(raw: string): boolean {
   return tag === "" || (tag.length <= 35 && LANGUAGE_RE.test(tag));
 }
 
-/** A model name: one word. */
+const MODEL_RE = /^[A-Za-z0-9._:/-]+$/;
+
+/**
+ * A model name as the server takes it: letters, digits and `. _ : / -`, at
+ * most 128 characters, and no empty, `.` or `..` part between slashes (it
+ * goes into a request path or header).
+ */
 export function validVoiceModel(raw: string): boolean {
   const model = raw.trim();
-  return model !== "" && model.length <= MAX_VOICE_MODEL && !/\s/.test(model);
+  return (
+    model.length <= MAX_VOICE_MODEL &&
+    MODEL_RE.test(model) &&
+    model.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+  );
 }
 
 /** An API key as typed: empty (keep) or one word of printable ASCII. */

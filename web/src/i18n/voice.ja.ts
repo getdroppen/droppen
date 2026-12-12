@@ -43,7 +43,14 @@ export const voiceJa: Record<string, string> = {
   "detect automatically": "自動検出",
   "use a language code such as zh or en-US, or leave it empty": "zh や en-US のような言語コードを入力するか、空欄にしてください",
   "a code such as zh or en-US": "例：zh、en-US",
-  "enter the model name, one word": "モデル名を入力してください（空白なし）",
+  "enter the model name: letters, digits and . _ : / - only": "モデル名を入力してください（英数字と . _ : / - のみ）",
+  "the base URL must reach a public address, not a local or private one": "base URL はローカルやプライベートではなく、公開されたアドレスを指定してください",
+  "this provider could not be saved: reload the page and try again": "このプロバイダーを保存できませんでした。ページを再読み込みしてからもう一度お試しください",
+  "a provider was just added on another device: the list is up to date now, save again":
+    "別のデバイスでプロバイダーが追加されました。一覧を更新したので、もう一度保存してください",
+  "this provider was removed on another device: the list is up to date now": "このプロバイダーは別のデバイスで削除されました。一覧を更新しました",
+  "this provider was saved by a newer Droppen version: update Droppen on the device to change it":
+    "このプロバイダーは新しいバージョンの Droppen で保存されています。変更するにはデバイスの Droppen を更新してください",
   "Recordings go from this device to the provider. The key is kept on this device and never shown again.":
     "録音はこのデバイスからプロバイダーに送られます。キーはこのデバイスに保存され、二度と表示されません。",
 };

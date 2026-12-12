@@ -197,7 +197,7 @@ function VoiceProviderForm({ existing, takenIds, saving, error, onClose, onSubmi
           />
           {errors.model && show("model") && (
             <SettingsNote as="p" tone="danger" mono={false} className="text-2xs">
-              {t("enter the model name, one word")}
+              {t("enter the model name: letters, digits and . _ : / - only")}
             </SettingsNote>
           )}
         </SettingField>

@@ -5,10 +5,11 @@
  * caller 403; both become states of the list rather than thrown errors.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, errorText } from "@/api/errors";
+import { ApiError } from "@/api/errors";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
+import { isStaleVoiceList, voiceErrorText } from "./voice-errors";
 import type { VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate } from "./voice-model";
 
 export const voiceProvidersKey = (machine: MachineKey) => mq(machine, "voice-providers");
@@ -27,7 +28,7 @@ export function useVoiceProviders() {
     queryFn: async () => {
       const res = await api.GET("/api/voice/providers");
       if (res.response.status === 404) return { status: "unsupported" };
-      if (res.response.status === 403) return { status: "forbidden", message: errorText(new ApiError(res.error)) };
+      if (res.response.status === 403) return { status: "forbidden", message: voiceErrorText(new ApiError(res.error)) };
       if (!res.data) throw new ApiError(res.error);
       return { status: "ok", list: res.data };
     },
@@ -35,19 +36,30 @@ export function useVoiceProviders() {
   });
 }
 
-/** Add or update a provider (`PUT /api/voice/providers/{id}`). */
+/**
+ * Add (`create`) or update a provider (`PUT /api/voice/providers/{id}`).
+ * Adding sends `?create=true`, so an id another device took meanwhile is
+ * refused rather than overwritten; either way a refusal that says the list
+ * is out of date reads it again.
+ */
 export function useSaveVoiceProvider() {
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, body }: { id: string; body: VoiceProviderUpdate }): Promise<VoiceProviderInfo> => {
-      const res = await api.PUT("/api/voice/providers/{id}", { params: { path: { id } }, body });
+    mutationFn: async ({ id, body, create }: { id: string; body: VoiceProviderUpdate; create: boolean }): Promise<VoiceProviderInfo> => {
+      const res = await api.PUT("/api/voice/providers/{id}", {
+        params: { path: { id }, ...(create ? { query: { create: true } } : {}) },
+        body,
+      });
       if (!res.data) throw new ApiError(res.error);
       return res.data;
     },
     // Adding the first one changes the default too: read the list again.
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: voiceProvidersKey(machine) }),
+    onError: (error) => {
+      if (isStaleVoiceList(error)) void queryClient.invalidateQueries({ queryKey: voiceProvidersKey(machine) });
+    },
   });
 }
 
@@ -63,6 +75,9 @@ export function useDeleteVoiceProvider() {
       return id;
     },
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: voiceProvidersKey(machine) }),
+    onError: (error) => {
+      if (isStaleVoiceList(error)) void queryClient.invalidateQueries({ queryKey: voiceProvidersKey(machine) });
+    },
   });
 }
 
@@ -80,6 +95,9 @@ export function useSetDefaultVoiceProvider() {
     onSuccess: (list) => {
       const next: VoiceProvidersQueryResult = { status: "ok", list };
       queryClient.setQueryData(voiceProvidersKey(machine), next);
+    },
+    onError: (error) => {
+      if (isStaleVoiceList(error)) void queryClient.invalidateQueries({ queryKey: voiceProvidersKey(machine) });
     },
   });
 }

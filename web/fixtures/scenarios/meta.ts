@@ -20,6 +20,7 @@ export type PreviewScenarioId =
   | "accounts-empty"
   | "settings-voice"
   | "settings-voice-edit"
+  | "settings-voice-full"
   | "settings-access"
   | "settings-schedules"
   | "desktop-updates"
@@ -184,6 +185,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     description: "The add/edit form open on the custom OpenAI-compatible provider: base URL, write-only key shown as saved, model, and language hint",
     defaultRoute: "/settings?section=voice",
     openOnLoad: '[data-voice-edit="custom"]',
+  },
+  {
+    id: "settings-voice-full",
+    label: "Settings · Voice providers at the limit",
+    group: "settings",
+    description: "Sixteen speech-to-text providers, the most an instance keeps: the add button is off and says the limit is reached",
+    defaultRoute: "/settings?section=voice",
   },
   {
     id: "settings-access",

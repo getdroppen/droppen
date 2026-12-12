@@ -6,12 +6,12 @@
 import { PlusIcon } from "@phosphor-icons/react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { errorText } from "@/api/errors";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { SETTING_LABEL_CLASS, SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import { cn } from "@/lib/cn";
+import { voiceErrorText } from "./voice-errors";
 import {
   MAX_VOICE_PROVIDERS,
   presetOf,
@@ -260,7 +260,7 @@ export function VoiceDeleteDialog({
 
 function viewState(isPending: boolean, error: unknown, data: VoiceProvidersQueryResult | undefined): VoiceProvidersViewProps["state"] {
   if (isPending && !data) return { kind: "loading" };
-  if (error) return { kind: "error", message: errorText(error) };
+  if (error) return { kind: "error", message: voiceErrorText(error) };
   if (!data) return { kind: "loading" };
   if (data.status === "unsupported") return { kind: "unsupported" };
   if (data.status === "forbidden") return { kind: "forbidden", message: data.message };
@@ -288,10 +288,10 @@ export function VoiceSection() {
   const handleSave = (id: string, body: VoiceProviderUpdate) => {
     setModalError(null);
     save.mutate(
-      { id, body },
+      { id, body, create: modal.existing === null },
       {
         onSuccess: () => setModal({ open: false, existing: null }),
-        onError: (err) => setModalError(errorText(err)),
+        onError: (err) => setModalError(voiceErrorText(err)),
       },
     );
   };
@@ -305,7 +305,7 @@ export function VoiceSection() {
     });
     setBusyIds((prev) => new Set(prev).add(provider.id));
     setDefault.mutate(provider.id, {
-      onError: (err) => setRowErrors((prev) => ({ ...prev, [provider.id]: errorText(err) })),
+      onError: (err) => setRowErrors((prev) => ({ ...prev, [provider.id]: voiceErrorText(err) })),
       onSettled: () =>
         setBusyIds((prev) => {
           const next = new Set(prev);
@@ -320,7 +320,7 @@ export function VoiceSection() {
     setDeleteError(null);
     remove.mutate(deleting.id, {
       onSuccess: () => setDeleting(null),
-      onError: (err) => setDeleteError(errorText(err)),
+      onError: (err) => setDeleteError(voiceErrorText(err)),
     });
   };
 

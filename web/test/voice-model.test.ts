@@ -8,12 +8,14 @@ import {
   hasVoiceDraftErrors,
   initialVoiceDraft,
   needsKeyAgain,
+  normalizeBaseUrl,
   presetOf,
   switchVoicePreset,
   validateVoiceBaseUrl,
   validVoiceKey,
   validVoiceLabel,
   validVoiceLanguage,
+  validVoiceModel,
   voiceDraftErrors,
   voiceHost,
   voiceIdFor,
@@ -124,4 +126,27 @@ test("field rules match the server's", () => {
   assert.ok(!validVoiceLabel("长".repeat(22)), "64 bytes, not 64 characters");
 
   assert.equal(voiceHost("https://stt.example.com/v1"), "stt.example.com");
+});
+
+test("a base URL is kept as the request will read it, as the server stores it", () => {
+  assert.equal(normalizeBaseUrl("  https://STT.Example.com:443/v1/  "), "https://stt.example.com/v1");
+  assert.equal(normalizeBaseUrl("https://stt.example.com/"), "https://stt.example.com");
+  // A backslash is a slash to a URL parser: the host is the part before it,
+  // and that is what the form shows and sends.
+  assert.equal(normalizeBaseUrl("https://evil.example\\@stt.example.com/v1"), "https://evil.example/@stt.example.com/v1");
+  assert.equal(voiceHost(normalizeBaseUrl("https://evil.example\\@stt.example.com/v1")), "evil.example");
+  assert.equal(normalizeBaseUrl("stt.example.com/"), "stt.example.com", "text that does not parse is only trimmed");
+
+  const draft = { ...initialVoiceDraft(null, "custom"), label: "Speech", model: "whisper-1", baseUrl: "https://STT.example.com/v1/" };
+  assert.equal(buildVoicePatch(draft, null).baseUrl, "https://stt.example.com/v1");
+  assert.equal(buildVoicePatch(draft, CUSTOM).baseUrl, undefined, "the same address in another spelling is no change");
+});
+
+test("a model name is safe in a request path or header", () => {
+  for (const ok of ["whisper-1", "openai/gpt-transcribe", "models/gemini-transcribe-1", "org:model_v1.5", "a".repeat(128)]) {
+    assert.ok(validVoiceModel(ok), ok);
+  }
+  for (const bad of ["", "whisper 1", "a".repeat(129), "x/../../files", "./x", "a//b", "/a", "a/", "a?b", "a#b", "a%2Fb", "模型", "a\nb"]) {
+    assert.ok(!validVoiceModel(bad), JSON.stringify(bad));
+  }
 });
