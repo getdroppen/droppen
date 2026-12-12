@@ -8427,6 +8427,131 @@
         ],
         "type": "object"
       },
+      "VoiceDefault": {
+        "description": "Request body of `PUT /api/voice/default`.",
+        "properties": {
+          "id": {
+            "description": "The provider voice input should use.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "VoiceProviderInfo": {
+        "description": "What a client is allowed to learn about one speech-to-text provider.",
+        "properties": {
+          "baseUrl": {
+            "description": "Endpoint root (`https://` to a public host), normalized.",
+            "type": "string"
+          },
+          "createdAt": {
+            "description": "ISO-8601 creation timestamp.",
+            "type": "string"
+          },
+          "hasKey": {
+            "description": "Whether an API key is stored. The key itself is never sent.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Unique slug within this instance.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/VoiceProviderKind",
+            "description": "Which API it speaks (`openai` covers OpenRouter and other OpenAI-compatible addresses)."
+          },
+          "label": {
+            "description": "Human-readable display label.",
+            "type": "string"
+          },
+          "language": {
+            "description": "Language hint (BCP 47); absent when the provider detects the language.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Model name sent to the provider.",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "ISO-8601 last-update timestamp.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "baseUrl",
+          "model",
+          "hasKey",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "VoiceProviderKind": {
+        "description": "Which API a provider speaks. OpenRouter and any other OpenAI-compatible\naddress are `openai` with a base URL of their own.",
+        "enum": [
+          "openai",
+          "gemini",
+          "fish"
+        ],
+        "type": "string"
+      },
+      "VoiceProviderList": {
+        "description": "Response of `GET /api/voice/providers` and `PUT /api/voice/default`.",
+        "properties": {
+          "defaultId": {
+            "description": "The provider voice input uses; absent when none is configured.",
+            "type": "string"
+          },
+          "providers": {
+            "description": "Configured providers, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/VoiceProviderInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "type": "object"
+      },
+      "VoiceProviderUpdate": {
+        "description": "Request body of `PUT /api/voice/providers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched).",
+        "properties": {
+          "apiKey": {
+            "description": "API key, write-only: absent keeps the stored one, a value replaces it,\n`\"\"` clears it (`null` returns 400). Changing `kind` or `baseUrl` of a\nprovider that has a key needs the key again.",
+            "type": "string"
+          },
+          "baseUrl": {
+            "description": "Endpoint root, `https://` to a public host; defaults to the kind's own\nwhen adding. Stored normalized (as parsed, without a trailing slash).",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/VoiceProviderKind",
+            "description": "Which API it speaks; required when adding a provider."
+          },
+          "label": {
+            "description": "Display label; `\"\"` resets it to the kind's name.",
+            "type": "string"
+          },
+          "language": {
+            "description": "Language hint (BCP 47, e.g. `zh` or `en-US`); `\"\"` lets the provider detect it.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Model name (letters, digits and `. _ : / -`); defaults to the kind's\nown when adding.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
       "WhereChoice": {
         "description": "Step 02's choice.",
         "enum": [
@@ -16672,6 +16797,247 @@
           "files"
         ]
       }
+    },
+    "/api/voice/default": {
+      "put": {
+        "deprecated": false,
+        "description": "Choose the provider voice input uses.",
+        "operationId": "set_voice_default",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceDefault"
+              }
+            }
+          },
+          "description": "Request body of `PUT /api/voice/default`.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceProviderList"
+                }
+              }
+            },
+            "description": "Configured speech-to-text providers and the new default (hasKey only, never the key)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens and plugins are refused)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such voice provider (`voice_provider_not_found`)"
+          }
+        },
+        "summary": "Set the default voice input provider",
+        "tags": [
+          "voice"
+        ]
+      }
+    },
+    "/api/voice/providers": {
+      "get": {
+        "deprecated": false,
+        "description": "List the speech-to-text providers configured on this device and the\ndefault among them. Each says whether it has an API key (`hasKey`); the\nkey itself is never returned.",
+        "operationId": "voice_providers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceProviderList"
+                }
+              }
+            },
+            "description": "Configured speech-to-text providers, oldest first, and the default (hasKey only, never the key)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens and plugins are refused)"
+          }
+        },
+        "summary": "List voice input providers",
+        "tags": [
+          "voice"
+        ]
+      }
+    },
+    "/api/voice/providers/{id}": {
+      "delete": {
+        "deprecated": false,
+        "description": "Remove a speech-to-text provider and its stored API key. When it was the\ndefault, the oldest provider left becomes the default.",
+        "operationId": "delete_voice_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendResult"
+                }
+              }
+            },
+            "description": "The provider and its key are removed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens and plugins are refused)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such voice provider (`voice_provider_not_found`)"
+          }
+        },
+        "summary": "Remove a voice input provider",
+        "tags": [
+          "voice"
+        ]
+      },
+      "put": {
+        "deprecated": false,
+        "description": "Add or update a speech-to-text provider.\n\n`?create=true` adds one (`409` when the id is taken); without it the\nprovider must exist (`404`). Every field is a patch. `kind` is required\nwhen adding one; `baseUrl` and `model` then default to the kind's own. The\nbase URL must be `https://` to a public host and is stored normalized.\n`apiKey` is write-only: absent keeps the stored key, a value replaces it,\n`\"\"` clears it, `null` is refused. Changing `kind` or `baseUrl` of a\nprovider that has a key needs the key again. The first provider added\nbecomes the default. Refusals carry a `voice_*` code.",
+        "operationId": "put_voice_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`true` adds a new provider and answers `409` when the id is taken;\nabsent or `false` changes an existing one and answers `404` when there\nis none.",
+            "in": "query",
+            "name": "create",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`true` adds a new provider and answers `409` when the id is taken;\nabsent or `false` changes an existing one and answers `404` when there\nis none."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceProviderUpdate"
+              }
+            }
+          },
+          "description": "Request body of `PUT /api/voice/providers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched).",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceProviderInfo"
+                }
+              }
+            },
+            "description": "The provider as now configured (hasKey only, never the key)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit (`voice_*` code)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens and plugins are refused)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such voice provider to change (`voice_provider_not_found`)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Adding under an id that is taken (`voice_provider_exists`), or a stored row this version cannot read (`voice_provider_unreadable`)"
+          }
+        },
+        "summary": "Add or update a voice input provider",
+        "tags": [
+          "voice"
+        ]
+      }
     }
   },
   "tags": [
@@ -16737,6 +17103,9 @@
     },
     {
       "name": "terminals"
+    },
+    {
+      "name": "voice"
     }
   ]
 }

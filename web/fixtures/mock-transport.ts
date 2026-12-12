@@ -85,6 +85,7 @@ import {
   createUsageStatsForDays,
 } from "./datasets/settings-rich";
 import { createTypedRouter, type RequestInterceptor, type TypedRouter } from "./typed-router";
+import { createEmptyVoiceProviders, registerVoiceRoutes, type VoiceProviderList } from "./voice";
 
 const CONNECTING = 0;
 const OPEN = 1;
@@ -154,6 +155,7 @@ export interface MockServerState {
   mcpServers: components["schemas"]["McpServerList"];
   mcpCheckDetails: Map<string, components["schemas"]["McpServerCheck"]>;
   mcpImportCandidates: components["schemas"]["McpImportCandidatesResponse"];
+  voiceProviders: VoiceProviderList;
   cloudStatus: components["schemas"]["CloudStatus"];
   plugins: components["schemas"]["PluginList"];
   scheduledTasks: components["schemas"]["ScheduledTaskList"];
@@ -231,6 +233,7 @@ export function createDefaultMockState(clock: Clock = createClock()): MockServer
       ],
       candidates: [],
     },
+    voiceProviders: createEmptyVoiceProviders(),
     cloudStatus: createCloudStatus(),
     plugins: createPlugins(),
     scheduledTasks: createScheduledTasks(),
@@ -1795,6 +1798,8 @@ export function createMockServer(
     };
     return check;
   });
+
+  registerVoiceRoutes(router, state);
 
   router.on("get", "/api/mcp-servers", () => ({
     servers: state.mcpServers.servers.map((server) =>

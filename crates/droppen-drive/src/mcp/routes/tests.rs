@@ -1,6 +1,7 @@
 use super::*;
 use droppen_auth::{Auth, LoopbackCredentials};
 use droppen_http::config::AuthSettings;
+use droppen_http::identity::AuthIdentity;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
 

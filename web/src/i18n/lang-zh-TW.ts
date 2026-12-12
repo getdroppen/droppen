@@ -9,6 +9,7 @@ import { linkZhTW } from "./link.zh-TW";
 import { onboardingZhTW } from "./onboarding.zh-TW";
 import { setupZhTW } from "./setup.zh-TW";
 import { updatesZhTW } from "./updates.zh-TW";
+import { voiceZhTW } from "./voice.zh-TW";
 import { zhTW } from "./zh-TW";
 
 const translations: Record<string, string> = {
@@ -16,6 +17,7 @@ const translations: Record<string, string> = {
   ...crossDeviceZhTW,
   ...linkZhTW,
   ...updatesZhTW,
+  ...voiceZhTW,
   ...setupZhTW,
   ...zhTW,
 };

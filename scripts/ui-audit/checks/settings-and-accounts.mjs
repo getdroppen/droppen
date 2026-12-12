@@ -1,5 +1,5 @@
 // Settings, devices, agents, quota, and unified accounts UI audit checks.
-import { inspectVisualInvariants, measure } from "../lib/invariants.mjs";
+import { AUDIT_LANGS, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
 
 export function createSettingsAndAccountsChecks(ctx) {
   const { base, out, results, failures, snap } = ctx;
@@ -534,6 +534,73 @@ async function auditQuota(theme, view, context) {
  * warn/saved/cleared/old-device), hover states, expanded limit log, and 18px
  * session-header RestChip height.
  */
+/** The voice provider list and its form, open to add and to edit (`?fixture=voice`). */
+const VOICE_FORMS = [null, "add", "edit"];
+
+/**
+ * Settings › Voice input (`?fixture=voice`): the list and the form, in each
+ * language the app ships. V1–V5 over the list and the open dialog; the
+ * spec's sizes (§2: 28px actions, 32px fields, 40px on a phone); one
+ * default, one missing key flagged as a warn signal, the key field a
+ * password field that opens empty; no English left on a translated page;
+ * nothing wider than the page.
+ */
+async function auditVoice(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "voice", id, actual, expected });
+  const fieldHeight = view.name === "mobile" ? 40 : 32;
+  for (const lang of AUDIT_LANGS) {
+    for (const form of VOICE_FORMS) {
+      await page.goto(`${base}ui-audit/index.html?fixture=voice&lang=${lang}&theme=${theme}${form ? `&form=${form}` : ""}`);
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForSelector("[data-fixture-root] [data-voice-list] [data-voice-provider]");
+      if (form) await page.waitForSelector(`[data-voice-modal="${form}"]`);
+      await page.waitForTimeout(150);
+      const visuals = await inspectVisualInvariants(page, { extraSelectors: ['[role="dialog"]'], skipFormControls: true });
+      const seen = await page.evaluate(() => {
+        const height = (el) => Math.round(el.getBoundingClientRect().height);
+        const visible = (el) => el.getBoundingClientRect().width > 0;
+        const modal = document.querySelector("[data-voice-modal]");
+        const key = modal?.querySelector("[data-voice-key-input]");
+        return {
+          rows: document.querySelectorAll("[data-voice-provider]").length,
+          defaults: document.querySelectorAll("[data-voice-default-badge]").length,
+          missing: [...document.querySelectorAll('[data-voice-key="missing"]')].map((el) => el.querySelector('[data-signal="warn"]') !== null),
+          actions: [...document.querySelectorAll("[data-voice-section] button, [data-voice-modal] button[data-variant]")]
+            .filter(visible)
+            .map((el) => ({ text: el.textContent?.trim() ?? "", h: height(el) })),
+          fields: modal
+            ? [...modal.querySelectorAll("input, button[role='combobox']")]
+                .filter((el) => visible(el) && el.type !== "hidden" && el.getAttribute("aria-hidden") !== "true")
+                .map((el) => height(el))
+            : [],
+          keyType: key?.getAttribute("type") ?? null,
+          keyValue: key ? key.value : null,
+          addText: document.querySelector("[data-voice-add]")?.textContent?.trim() ?? null,
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+      });
+      const tag = `${form ?? "list"}${lang === "en" ? "" : `-${lang}`}`;
+      await snap(page, { path: `${out}/voice-${tag}-${theme}-${view.name}.png`, animations: "disabled" });
+      results.push({ mode: "voice", form, lang, theme, viewport: view.name, ...seen, visuals });
+      const where = { form, lang };
+      if (visuals.invalidRadiusShadow.length) fail("voice.V1-V2", { ...where, found: visuals.invalidRadiusShadow.slice(0, 3) }, "square corners and no shadow");
+      if (visuals.invalidBorderW.length) fail("voice.V3", { ...where, found: visuals.invalidBorderW.slice(0, 3) }, "1px rules");
+      if (visuals.invalidColor.length) fail("voice.V4", { ...where, found: visuals.invalidColor.slice(0, 3) }, "colour only on signals");
+      if (seen.rows !== 4 || seen.defaults !== 1) fail("voice.list", { ...where, rows: seen.rows, defaults: seen.defaults }, "four providers, one default");
+      if (seen.missing.length !== 1 || !seen.missing[0]) fail("voice.missing-key", { ...where, missing: seen.missing }, "the provider without a key flagged as a warn signal");
+      const badActions = seen.actions.filter((a) => a.h !== 28);
+      if (badActions.length) fail("voice.actions", { ...where, found: badActions }, "28px settings and dialog actions");
+      const badFields = seen.fields.filter((h) => h !== fieldHeight);
+      if (badFields.length) fail("voice.fields", { ...where, found: seen.fields }, `${fieldHeight}px fields`);
+      if (form && (seen.keyType !== "password" || seen.keyValue !== "")) fail("voice.key-field", { ...where, type: seen.keyType }, "a password field that opens empty");
+      if (lang !== "en" && seen.addText === "add provider") fail("voice.translated", where, "the add button in the page's language");
+      if (seen.overflow) fail("voice.overflow", where, "nothing wider than the page");
+    }
+  }
+  await page.close();
+}
+
 async function auditAccounts(theme, view, context) {
   const page = await context.newPage();
   const fail = (id, actual, expected) => failures.push({ id, theme, viewport: view.name, actual, expected });
@@ -1123,5 +1190,5 @@ async function auditAccounts(theme, view, context) {
   await page.close();
 }
 
-  return { auditSettings, auditDevices, auditAgents, auditQuota, auditAccounts };
+  return { auditSettings, auditDevices, auditAgents, auditQuota, auditAccounts, auditVoice };
 }
