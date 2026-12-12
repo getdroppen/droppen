@@ -31,6 +31,7 @@ import { IS_MAC } from "@/features/sessions/new-session-open";
 import { SetupSection } from "@/features/setup/settings-section";
 import { AgentsSection } from "@/features/settings/agents/agents-section";
 import { DesktopAppSection } from "@/features/settings/desktop-app-section";
+import { VoiceSection } from "@/features/settings/voice/voice-section";
 import { cn } from "@/lib/cn";
 import { isDesktopWindow } from "@/lib/desktop-app";
 import { isCloud } from "@/lib/hub/config";
@@ -699,6 +700,7 @@ function GeneralSettings() {
 const SECTION_VIEW: Record<SectionId, () => ReactNode> = {
   general: GeneralSettings,
   accounts: AgentsSection,
+  voice: VoiceSection,
   access: AccessSection,
   plugins: PluginsSection,
   "scheduled tasks": ScheduleSection,

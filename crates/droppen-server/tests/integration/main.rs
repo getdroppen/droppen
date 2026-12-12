@@ -42,6 +42,7 @@ mod probe;
 mod pty_shim;
 mod quota;
 mod self_update;
+mod session_inputs;
 mod session_shim;
 mod spawn_env;
 mod stats;

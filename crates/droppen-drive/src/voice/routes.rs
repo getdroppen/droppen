@@ -1,0 +1,214 @@
+//! HTTP routes for the speech-to-text providers (`/api/voice/*`).
+//!
+//! * **No key echo**: every response is a [`VoiceProviderInfo`] or a list of
+//!   them, which say `hasKey` and nothing more.
+//! * **Primary credentials only** ([`PrimaryCaller`]): session notify tokens
+//!   (`rhn1`), agent-bus tokens (`rha1`), MCP proxy tokens (`rhm1`), bridged
+//!   plugin frames (`X-Rh-Plugin`), and `cloud:agent-sync` are refused with
+//!   `403`, the rule of the extra MCP servers' routes. In
+//!   `droppen-agent::bridge::ROUTES` the list is `Use` and every change
+//!   `Posture` (admin device + 12 h fresh view). In open mode
+//!   (`auth.enabled = false`) any unauthenticated loopback caller passes, as
+//!   on `/api/chat-provider`.
+//! * **Adding is not changing**: `PUT /api/voice/providers/{id}?create=true`
+//!   adds and answers `409` when the id is taken; without it the provider must
+//!   exist (`404`). A client working from a stale list cannot overwrite a
+//!   provider someone else just added, nor bring back one just removed.
+//! * **Refusals carry a code** (`voice_*`, [`Refusal::code`](super::Refusal::code)) beside the
+//!   English sentence, for the client to say in the user's language.
+//! * **Audit logging without secrets**: every add, change, removal and choice
+//!   of default writes an `agent_audit_log` row (`voice_provider_create`,
+//!   `voice_provider_update`, `voice_provider_delete`,
+//!   `voice_provider_default`) with the id, kind, address origin and whether
+//!   a key is stored.
+
+use std::sync::Arc;
+
+use gotcha::axum::extract::FromRef;
+use gotcha::axum::http::StatusCode;
+use gotcha::{GotchaRouter, Json, Schematic, State, api};
+use serde::{Deserialize, Serialize};
+
+use droppen_http::SendResult;
+use droppen_http::error::ApiError;
+use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+
+use crate::Drive;
+use crate::credential_settings::{PrimaryCaller, PrimaryWords};
+
+use super::audit::{VoiceChange, record_voice_audit};
+use super::store::{SaveMode, VoiceDefault, VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate, VoiceStoreError};
+
+/// State slice used by `/api/voice/*` routes.
+#[derive(Clone)]
+pub struct VoiceState {
+    /// Application drive owning paths, auth, and the provider store.
+    pub drive: Arc<Drive>,
+}
+droppen_http::substate!(VoiceState);
+
+/// Query of `PUT /api/voice/providers/{id}`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, Schematic)]
+pub struct VoiceSaveQuery {
+    /// `true` adds a new provider and answers `409` when the id is taken;
+    /// absent or `false` changes an existing one and answers `404` when there
+    /// is none.
+    pub create: Option<bool>,
+}
+
+/// What the refusals of the voice routes say.
+const VOICE_WORDS: PrimaryWords = PrimaryWords {
+    scoped: "voice input settings require a primary user credential, not a session or agent token",
+    plugin: "plugins cannot manage voice input settings",
+    primary: "voice input settings require a primary user credential",
+};
+
+/// A store failure as the status and code it answers with. The words never
+/// carry a key.
+fn store_error(error: VoiceStoreError) -> ApiError {
+    let words = error.to_string();
+    let (status, code) = match &error {
+        VoiceStoreError::Invalid(refusal) => (StatusCode::BAD_REQUEST, refusal.code()),
+        VoiceStoreError::NotFound => (StatusCode::NOT_FOUND, "voice_provider_not_found"),
+        VoiceStoreError::Exists => (StatusCode::CONFLICT, "voice_provider_exists"),
+        VoiceStoreError::Unreadable => (StatusCode::CONFLICT, "voice_provider_unreadable"),
+        VoiceStoreError::Internal { source, .. } => {
+            tracing::warn!(error = %words, %source, "voice: store failure");
+            return ApiError::internal(words);
+        }
+    };
+    ApiError::hinted(status, code, &words)
+}
+
+/// List the speech-to-text providers configured on this device and the
+/// default among them. Each says whether it has an API key (`hasKey`); the
+/// key itself is never returned.
+#[api(
+    id = "voice_providers",
+    group = "voice",
+    summary = "List voice input providers",
+    responses(200 = "Configured speech-to-text providers, oldest first, and the default (hasKey only, never the key)"),
+    errors(403 = "Primary user credential required (session and agent tokens and plugins are refused)")
+)]
+pub(super) async fn list_voice_providers(
+    State(state): State<VoiceState>,
+    #[api(skip)] caller: PrimaryCaller,
+) -> Result<Json<VoiceProviderList>, ApiError> {
+    caller.require_primary_for(&state.drive.auth, &VOICE_WORDS)?;
+    let providers = state.drive.voice.store().list().map_err(store_error)?;
+    Ok(Json(providers.info()))
+}
+
+/// Add or update a speech-to-text provider.
+///
+/// `?create=true` adds one (`409` when the id is taken); without it the
+/// provider must exist (`404`). Every field is a patch. `kind` is required
+/// when adding one; `baseUrl` and `model` then default to the kind's own. The
+/// base URL must be `https://` to a public host and is stored normalized.
+/// `apiKey` is write-only: absent keeps the stored key, a value replaces it,
+/// `""` clears it, `null` is refused. Changing `kind` or `baseUrl` of a
+/// provider that has a key needs the key again. The first provider added
+/// becomes the default. Refusals carry a `voice_*` code.
+#[api(
+    id = "put_voice_provider",
+    group = "voice",
+    summary = "Add or update a voice input provider",
+    responses(200 = "The provider as now configured (hasKey only, never the key)"),
+    errors(
+        400 = "Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit (`voice_*` code)",
+        403 = "Primary user credential required (session and agent tokens and plugins are refused)",
+        404 = "No such voice provider to change (`voice_provider_not_found`)",
+        409 = "Adding under an id that is taken (`voice_provider_exists`), or a stored row this version cannot read (`voice_provider_unreadable`)"
+    )
+)]
+pub(super) async fn put_voice_provider(
+    State(state): State<VoiceState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiPath(id): ApiPath<String>,
+    ApiQuery(query): ApiQuery<VoiceSaveQuery>,
+    ApiJson(body): ApiJson<VoiceProviderUpdate>,
+) -> Result<Json<VoiceProviderInfo>, ApiError> {
+    caller.require_primary_for(&state.drive.auth, &VOICE_WORDS)?;
+    let mode = if query.create == Some(true) {
+        SaveMode::Create
+    } else {
+        SaveMode::Update
+    };
+    let saved = state.drive.voice.store().save(&id, &body, mode).map_err(store_error)?;
+    state.drive.voice.refresh_secrets();
+    let change = if saved.created { VoiceChange::Create } else { VoiceChange::Update };
+    record_voice_audit(&state.drive, &caller, change, &saved.provider.id, Some(&saved.provider));
+    Ok(Json(saved.provider.info()))
+}
+
+/// Remove a speech-to-text provider and its stored API key. When it was the
+/// default, the oldest provider left becomes the default.
+#[api(
+    id = "delete_voice_provider",
+    group = "voice",
+    summary = "Remove a voice input provider",
+    responses(200 = "The provider and its key are removed"),
+    errors(
+        403 = "Primary user credential required (session and agent tokens and plugins are refused)",
+        404 = "No such voice provider (`voice_provider_not_found`)"
+    )
+)]
+pub(super) async fn delete_voice_provider(
+    State(state): State<VoiceState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiPath(id): ApiPath<String>,
+) -> Result<Json<SendResult>, ApiError> {
+    caller.require_primary_for(&state.drive.auth, &VOICE_WORDS)?;
+    let removed = state.drive.voice.store().remove(&id).map_err(store_error)?;
+    state.drive.voice.refresh_secrets();
+    record_voice_audit(&state.drive, &caller, VoiceChange::Delete, &id, removed.as_ref());
+    Ok(Json(SendResult { accepted: true }))
+}
+
+/// Choose the provider voice input uses.
+#[api(
+    id = "set_voice_default",
+    group = "voice",
+    summary = "Set the default voice input provider",
+    responses(200 = "Configured speech-to-text providers and the new default (hasKey only, never the key)"),
+    errors(
+        403 = "Primary user credential required (session and agent tokens and plugins are refused)",
+        404 = "No such voice provider (`voice_provider_not_found`)"
+    )
+)]
+pub(super) async fn set_voice_default(
+    State(state): State<VoiceState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiJson(body): ApiJson<VoiceDefault>,
+) -> Result<Json<VoiceProviderList>, ApiError> {
+    caller.require_primary_for(&state.drive.auth, &VOICE_WORDS)?;
+    let store = state.drive.voice.store();
+    store.set_default(&body.id).map_err(store_error)?;
+    // The default has changed: its row is written even when reading the list
+    // back fails, then by id alone.
+    let providers = store.list();
+    let chosen = providers
+        .as_ref()
+        .ok()
+        .and_then(|providers| providers.list.iter().find(|provider| provider.id == body.id));
+    record_voice_audit(&state.drive, &caller, VoiceChange::Default, &body.id, chosen);
+    Ok(Json(providers.map_err(store_error)?.info()))
+}
+
+impl VoiceState {
+    /// Register the `/api/voice/*` routes on `router`.
+    pub fn routes<S>(router: GotchaRouter<S>) -> GotchaRouter<S>
+    where
+        S: Clone + Send + Sync + 'static,
+        VoiceState: FromRef<S>,
+    {
+        router
+            .get("/api/voice/providers", list_voice_providers)
+            .put("/api/voice/providers/{id}", put_voice_provider)
+            .delete("/api/voice/providers/{id}", delete_voice_provider)
+            .put("/api/voice/default", set_voice_default)
+    }
+}
+
+#[cfg(test)]
+mod tests;
