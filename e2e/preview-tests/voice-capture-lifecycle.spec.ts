@@ -14,7 +14,9 @@ import { expect, test, type Page } from "@playwright/test";
 //   address) is a failed recording: the stream is let go and nothing is
 //   made to send.
 
-const WORKLET_ADDRESS = /capture\.worklet\.ts\?worker&url/;
+/** The import of the worklet's address, whatever else its query holds (a dev server's reload stamp). */
+const WORKLET_ADDRESS = (url: URL) =>
+  url.pathname.endsWith("/capture.worklet.ts") && url.searchParams.has("worker") && url.searchParams.has("url");
 
 interface Capture {
   states: string[];
@@ -81,8 +83,9 @@ test("the audio thread fails: the recording fails, the stream is let go, nothing
   await expect.poll(async () => (await capture(page)).failure, { timeout: 5_000 }).toBe("microphone_failed");
   expect((await capture(page)).states.at(-1)).toBe("error");
   await expect.poll(() => tracks(page)).toEqual(["ended"]);
-  // Stop pressed afterwards does nothing: there is no recording to send.
-  await page.locator("#stop").click();
+  // No file was made: there is nothing to send. (Pressing again would start a
+  // new recording, through the same broken processor.)
   await page.waitForTimeout(300);
   expect((await capture(page)).wav).toBeNull();
+  expect((await capture(page)).states.at(-1)).toBe("error");
 });
