@@ -107,11 +107,12 @@ export function ActivityChipView({ row, className }: { row: AttentionRow; classN
   const chip = activityChip(row, now);
   if (!chip) return null;
   const badge = activityBadge(row);
+  const background = badge.kind === "background" ? badge.background : 0;
   const title =
     chip.kind === "asking"
       ? t("the agent is asking you a question")
       : chip.kind === "background"
-        ? t("{{n}} background tasks still running", { n: badge.kind === "background" ? badge.background : 0 })
+        ? t(background === 1 ? "1 background task still running" : "{{n}} background tasks still running", { n: background })
         : chip.kind === "queued"
           ? t("{{n}} messages queued", { n: badge.kind === "queued" ? badge.queued : 0 })
           : t("agent is working");

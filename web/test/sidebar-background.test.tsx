@@ -64,6 +64,13 @@ test("background alone needs no live dot or edge, even without a resident count"
   assert.equal(pure.querySelector("[data-live], [data-edge]"), null);
 });
 
+test("a background-only row uses the English singular title for one task", () => {
+  const title = (count: number) =>
+    row({ ...background, resident: createResident({ background: count }) }).querySelector(mark)?.getAttribute("title");
+  assert.equal(title(1), "1 background task still running");
+  assert.equal(title(2), "2 background tasks still running");
+});
+
 test("the heading explains the session count in each language", () => {
   for (const [lang, title] of Object.entries({
     en: "2 sessions have background tasks",
