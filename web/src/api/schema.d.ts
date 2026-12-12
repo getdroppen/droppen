@@ -3030,6 +3030,37 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/voice/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Transcribe a recording
+         * @description Transcribe a recording with the provider `?provider=`, or the default.
+         *
+         *     The recording is the `audio` part: a WAV file of 16 kHz mono 16-bit PCM,
+         *     at most 120 s (4 MiB), refused as soon as its bytes say it is longer. It
+         *     goes to the provider as it is, on a client that checks every address the
+         *     provider's name resolves to and follows no redirect. A refusal carries a
+         *     code: the recording's or the setting's (`unsupported_audio`, `too_long`,
+         *     `too_short`, `voice_*`, and `invalid_key` when a provider that needs a key
+         *     has none) with a `hint`, or the provider's (`invalid_key`,
+         *     `out_of_credit`, `rate_limited`, `unsupported_audio`, `too_long`,
+         *     `too_short`, `upstream_rejected`, `upstream_unavailable`, `network`) with
+         *     its own words, redacted, as `detail`.
+         */
+        post: operations["transcribe_voice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -7654,6 +7685,21 @@ export interface components {
              *     own when adding.
              */
             model?: string;
+        };
+        /**
+         * @description The body of `POST /api/voice/transcribe`, for the API description: the
+         *     handler reads the one part.
+         */
+        VoiceRecording: {
+            /** @description The recording: a WAV file of 16 kHz mono 16-bit PCM, at most 120 s. */
+            audio: unknown;
+        };
+        /** @description What a provider made of a recording. */
+        VoiceTranscript: {
+            /** @description The provider that transcribed it. */
+            providerId: string;
+            /** @description The text, trimmed; empty when the provider heard no words. */
+            text: string;
         };
         /**
          * @description Step 02's choice.
@@ -13709,6 +13755,106 @@ export interface operations {
             };
             /** @description No such voice provider (`voice_provider_not_found`) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    transcribe_voice: {
+        parameters: {
+            query?: {
+                /** @description The provider to transcribe with; absent for the default one. */
+                provider?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The recording, as the `audio` part */
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["VoiceRecording"];
+            };
+        };
+        responses: {
+            /** @description The provider's text for the recording */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceTranscript"];
+                };
+            };
+            /** @description No multipart body, or no 16 kHz mono 16-bit WAV as its `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such voice provider (`voice_provider_not_found`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No provider configured (`voice_no_provider`), an address that is not public or, behind a proxy in fake-IP (TUN) mode, a custom address (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Longer than 120 s or larger than 4 MiB (`too_long`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The provider asks to slow down (`rate_limited`) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The provider refused the key (`invalid_key`), has no credit (`out_of_credit`), refused the request (`upstream_rejected`), or was not reached (`network`) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The provider failed or is overloaded (`upstream_unavailable`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

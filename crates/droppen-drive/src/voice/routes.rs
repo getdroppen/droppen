@@ -21,12 +21,19 @@
 //!   `voice_provider_update`, `voice_provider_delete`,
 //!   `voice_provider_default`) with the id, kind, address origin and whether
 //!   a key is stored.
+//! * **Transcription** (`POST /api/voice/transcribe`) is for the same
+//!   callers, `Use` in `ROUTES` and listed in `BLOB_ROUTES`, so a phone sends
+//!   its recording through the bridge. Its body cap is the recording's
+//!   ([`MAX_AUDIO_BYTES`]) and the multipart framing; every other route
+//!   keeps axum's 2 MiB.
 
 use std::sync::Arc;
 
-use gotcha::axum::extract::FromRef;
+use gotcha::axum::extract::multipart::{MultipartError, MultipartRejection};
+use gotcha::axum::extract::{DefaultBodyLimit, FromRef, FromRequest, Multipart, Request};
 use gotcha::axum::http::StatusCode;
-use gotcha::{GotchaRouter, Json, Schematic, State, api};
+use gotcha::oas::{Parameter, RequestBody};
+use gotcha::{api, Either, GotchaRouter, Json, ParameterProvider, Schematic, State};
 use serde::{Deserialize, Serialize};
 
 use droppen_http::SendResult;
@@ -36,8 +43,20 @@ use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::Drive;
 use crate::credential_settings::{PrimaryCaller, PrimaryWords};
 
+use super::audio::{Arriving, AudioRefusal, MAX_AUDIO_BYTES};
 use super::audit::{VoiceChange, record_voice_audit};
 use super::store::{SaveMode, VoiceDefault, VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate, VoiceStoreError};
+use super::{TranscribeCode, TranscribeError};
+
+/// Headroom over [`MAX_AUDIO_BYTES`] for the multipart framing around the
+/// recording: one at the cap still arrives, one over it is refused with the
+/// handler's own code.
+const MULTIPART_OVERHEAD: usize = 64 * 1024;
+
+/// The transcription route's body cap: a recording at [`MAX_AUDIO_BYTES`]
+/// and the multipart framing around it. The bridge holds a recording sent
+/// through it to the same cap (`droppen_agent::bridge::TRANSCRIBE_BODY_MAX`).
+pub const TRANSCRIBE_BODY_MAX: usize = MAX_AUDIO_BYTES + MULTIPART_OVERHEAD;
 
 /// State slice used by `/api/voice/*` routes.
 #[derive(Clone)]
@@ -56,11 +75,43 @@ pub struct VoiceSaveQuery {
     pub create: Option<bool>,
 }
 
+/// Query of `POST /api/voice/transcribe`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, Schematic)]
+pub struct VoiceTranscribeQuery {
+    /// The provider to transcribe with; absent for the default one.
+    pub provider: Option<String>,
+}
+
+/// The body of `POST /api/voice/transcribe`, for the API description: the
+/// handler reads the one part.
+#[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
+pub struct VoiceRecording {
+    /// The recording: a WAV file of 16 kHz mono 16-bit PCM, at most 120 s.
+    pub audio: serde_json::Value,
+}
+
+/// What a provider made of a recording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTranscript {
+    /// The text, trimmed; empty when the provider heard no words.
+    pub text: String,
+    /// The provider that transcribed it.
+    pub provider_id: String,
+}
+
 /// What the refusals of the voice routes say.
 const VOICE_WORDS: PrimaryWords = PrimaryWords {
     scoped: "voice input settings require a primary user credential, not a session or agent token",
     plugin: "plugins cannot manage voice input settings",
     primary: "voice input settings require a primary user credential",
+};
+
+/// What the refusals of the transcription say.
+const TRANSCRIBE_WORDS: PrimaryWords = PrimaryWords {
+    scoped: "voice input requires a primary user credential, not a session or agent token",
+    plugin: "plugins cannot use voice input",
+    primary: "voice input requires a primary user credential",
 };
 
 /// A store failure as the status and code it answers with. The words never
@@ -195,6 +246,122 @@ pub(super) async fn set_voice_default(
     Ok(Json(providers.map_err(store_error)?.info()))
 }
 
+/// A transcription that gave no text as the status and code it answers
+/// with: a refused recording or setting with its sentence (`hint`), a
+/// provider's answer with its own words, redacted (`detail`).
+fn transcribe_error(error: TranscribeError) -> ApiError {
+    let words = error.to_string();
+    match error {
+        TranscribeError::Audio(refusal) => {
+            let code = refusal.code();
+            ApiError::hinted(code.status(), code.as_str(), &words)
+        }
+        TranscribeError::Store(error) => store_error(error),
+        TranscribeError::NoProvider => ApiError::hinted(StatusCode::CONFLICT, "voice_no_provider", &words),
+        TranscribeError::NotFound => ApiError::hinted(StatusCode::NOT_FOUND, "voice_provider_not_found", &words),
+        TranscribeError::NoKey => ApiError::hinted(StatusCode::CONFLICT, TranscribeCode::InvalidKey.as_str(), &words),
+        TranscribeError::NotPublic | TranscribeError::FakeIp => ApiError::hinted(StatusCode::CONFLICT, "voice_base_url_not_public", &words),
+        TranscribeError::Provider { code, detail } => ApiError::detailed(code.status(), code.as_str(), &detail),
+        TranscribeError::NoClient => ApiError::internal(words),
+    }
+}
+
+/// A request's multipart body, or why it has none (no `multipart/form-data`
+/// type, or no boundary). Never refused here: the handler answers a caller it
+/// refuses first, then a body it cannot read with its own code.
+pub(super) struct Upload(Result<Multipart, MultipartRejection>);
+
+impl<S: Send + Sync> FromRequest<S> for Upload {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(Multipart::from_request(request, state).await))
+    }
+}
+
+impl ParameterProvider for Upload {
+    fn generate(url: String) -> Either<Vec<Parameter>, RequestBody> {
+        <Multipart as ParameterProvider>::generate(url)
+    }
+
+    fn is_request_body() -> bool {
+        true
+    }
+}
+
+/// The `audio` part of `upload`, read as it arrives: refused as soon as it
+/// is past [`MAX_AUDIO_BYTES`] or its header says more than two minutes,
+/// not once it has all come.
+async fn take_audio(upload: Upload) -> Result<Vec<u8>, AudioRefusal> {
+    let Upload(Ok(mut multipart)) = upload else {
+        return Err(AudioRefusal::Missing);
+    };
+    let unreadable = |error: MultipartError| {
+        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            AudioRefusal::TooLong
+        } else {
+            AudioRefusal::Missing
+        }
+    };
+    while let Some(mut field) = multipart.next_field().await.map_err(unreadable)? {
+        if field.name() != Some("audio") {
+            continue;
+        }
+        let mut audio = Arriving::default();
+        while let Some(piece) = field.chunk().await.map_err(unreadable)? {
+            audio.push(&piece)?;
+        }
+        return Ok(audio.into_bytes());
+    }
+    Err(AudioRefusal::Missing)
+}
+
+/// Transcribe a recording with the provider `?provider=`, or the default.
+///
+/// The recording is the `audio` part: a WAV file of 16 kHz mono 16-bit PCM,
+/// at most 120 s (4 MiB), refused as soon as its bytes say it is longer. It
+/// goes to the provider as it is, on a client that checks every address the
+/// provider's name resolves to and follows no redirect. A refusal carries a
+/// code: the recording's or the setting's (`unsupported_audio`, `too_long`,
+/// `too_short`, `voice_*`, and `invalid_key` when a provider that needs a key
+/// has none) with a `hint`, or the provider's (`invalid_key`,
+/// `out_of_credit`, `rate_limited`, `unsupported_audio`, `too_long`,
+/// `too_short`, `upstream_rejected`, `upstream_unavailable`, `network`) with
+/// its own words, redacted, as `detail`.
+#[api(
+    id = "transcribe_voice",
+    group = "voice",
+    summary = "Transcribe a recording",
+    responses(200 = "The provider's text for the recording"),
+    errors(
+        400 = "No multipart body, or no 16 kHz mono 16-bit WAV as its `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio",
+        403 = "Primary user credential required (session and agent tokens and plugins are refused)",
+        404 = "No such voice provider (`voice_provider_not_found`)",
+        409 = "No provider configured (`voice_no_provider`), an address that is not public or, behind a proxy in fake-IP (TUN) mode, a custom address (`voice_base_url_not_public`), no key stored for OpenAI, OpenRouter, Gemini or Fish Audio (`invalid_key`, nothing sent), or a stored row this version cannot read",
+        413 = "Longer than 120 s or larger than 4 MiB (`too_long`)",
+        429 = "The provider asks to slow down (`rate_limited`)",
+        502 = "The provider refused the key (`invalid_key`), has no credit (`out_of_credit`), refused the request (`upstream_rejected`), or was not reached (`network`)",
+        503 = "The provider failed or is overloaded (`upstream_unavailable`)"
+    ),
+    request_body(content_type = "multipart/form-data", body = "VoiceRecording", description = "The recording, as the `audio` part")
+)]
+pub(super) async fn transcribe_voice(
+    State(state): State<VoiceState>,
+    #[api(skip)] caller: PrimaryCaller,
+    ApiQuery(query): ApiQuery<VoiceTranscribeQuery>,
+    upload: Upload,
+) -> Result<Json<VoiceTranscript>, ApiError> {
+    caller.require_primary_for(&state.drive.auth, &TRANSCRIBE_WORDS)?;
+    let wav = take_audio(upload).await.map_err(|refusal| transcribe_error(refusal.into()))?;
+    let transcript = state
+        .drive
+        .voice
+        .transcribe(query.provider.as_deref(), wav)
+        .await
+        .map_err(transcribe_error)?;
+    Ok(Json(transcript))
+}
+
 impl VoiceState {
     /// Register the `/api/voice/*` routes on `router`.
     pub fn routes<S>(router: GotchaRouter<S>) -> GotchaRouter<S>
@@ -207,6 +374,10 @@ impl VoiceState {
             .put("/api/voice/providers/{id}", put_voice_provider)
             .delete("/api/voice/providers/{id}", delete_voice_provider)
             .put("/api/voice/default", set_voice_default)
+            .route(
+                "/api/voice/transcribe",
+                gotcha::post(transcribe_voice).layer(DefaultBodyLimit::max(TRANSCRIBE_BODY_MAX)),
+            )
     }
 }
 

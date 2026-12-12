@@ -324,3 +324,43 @@ async fn a_new_default_is_audited_when_the_list_cannot_be_read_back() {
     assert_eq!(row.summary, "voice_provider_default voice provider openai");
     assert!(!format!("{row:?}").contains(KEY));
 }
+
+/// Each way a transcription gives no text answers with its status and code:
+/// a refusal here with a `hint`, a provider's with its words as `detail`.
+#[test]
+fn a_transcription_refusal_answers_with_its_status_and_code() {
+    use crate::voice::{AudioRefusal, TranscribeCode};
+    let cases = [
+        (TranscribeError::NoKey, 409, "invalid_key", "hint"),
+        (TranscribeError::NoProvider, 409, "voice_no_provider", "hint"),
+        (TranscribeError::NotFound, 404, "voice_provider_not_found", "hint"),
+        (TranscribeError::NotPublic, 409, "voice_base_url_not_public", "hint"),
+        (TranscribeError::Audio(AudioRefusal::TooLong), 413, "too_long", "hint"),
+        (TranscribeError::Audio(AudioRefusal::Format), 400, "unsupported_audio", "hint"),
+        (
+            TranscribeError::Provider {
+                code: TranscribeCode::RateLimited,
+                detail: "slow down".into(),
+            },
+            429,
+            "rate_limited",
+            "detail",
+        ),
+        (
+            TranscribeError::Provider {
+                code: TranscribeCode::InvalidKey,
+                detail: "bad key".into(),
+            },
+            502,
+            "invalid_key",
+            "detail",
+        ),
+    ];
+    for (error, status, code, field) in cases {
+        let what = format!("{error:?}");
+        let answer = transcribe_error(error);
+        assert_eq!(answer.status().as_u16(), status, "{what}");
+        assert_eq!(answer.body()["error"], code, "{what}");
+        assert!(answer.body()[field].is_string(), "{what}: {}", answer.body());
+    }
+}
