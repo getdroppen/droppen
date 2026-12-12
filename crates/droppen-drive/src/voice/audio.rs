@@ -94,7 +94,7 @@ fn pcm_16k_mono(fmt: &[u8]) -> bool {
 
 /// The length of `bytes` of samples, if it is one sent.
 fn duration_of(bytes: u64) -> Result<Duration, AudioRefusal> {
-    if bytes % u64::from(BLOCK_ALIGN) != 0 {
+    if !bytes.is_multiple_of(u64::from(BLOCK_ALIGN)) {
         return Err(AudioRefusal::Format);
     }
     if bytes > MAX_DATA_BYTES {
