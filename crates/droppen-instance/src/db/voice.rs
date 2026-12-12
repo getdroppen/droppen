@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::Db;
 use super::kv::{kv_remove_in, kv_set_in, scope};
@@ -16,17 +16,34 @@ use super::kv::{kv_remove_in, kv_set_in, scope};
 /// The `kv` key under [`scope::VOICE`] that holds the default provider's id.
 const DEFAULT_KEY: &str = "default";
 
-/// The default provider's id as `tx` sees it.
-fn default_in(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Option<String>> {
-    tx.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope::VOICE, DEFAULT_KEY), |row| {
+/// Every provider row and the default, read in one snapshot
+/// ([`Db::try_voice_provider_rows`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VoiceProviderRows {
+    /// Provider rows in `id` order (`id -> raw JSON payload`).
+    pub rows: BTreeMap<String, String>,
+    /// The id the default row stores, whether or not a row by that id exists.
+    pub default: Option<String>,
+}
+
+/// Every provider row as `conn` sees it, in `id` order.
+fn rows_of(conn: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut stmt = conn.prepare_cached("SELECT id, payload FROM voice_providers ORDER BY id")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    rows.collect()
+}
+
+/// The default provider's id as `conn` sees it.
+fn default_of(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope::VOICE, DEFAULT_KEY), |row| {
         row.get::<_, String>(0)
     })
     .optional()
 }
 
-/// Whether a provider row `id` exists as `tx` sees it.
-fn exists_in(tx: &rusqlite::Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
-    tx.query_row("SELECT 1 FROM voice_providers WHERE id = ?1", [id], |_| Ok(()))
+/// Whether a provider row `id` exists as `conn` sees it.
+fn exists_in(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT 1 FROM voice_providers WHERE id = ?1", [id], |_| Ok(()))
         .optional()
         .map(|found| found.is_some())
 }
@@ -35,21 +52,20 @@ impl Db {
     /// Every stored provider row in `id` order (`id -> raw JSON payload`),
     /// returning database errors instead of degrading to an empty map.
     pub fn try_list_voice_provider_rows(&self) -> rusqlite::Result<BTreeMap<String, String>> {
-        self.read(|conn| {
-            let mut stmt = conn.prepare_cached("SELECT id, payload FROM voice_providers ORDER BY id")?;
-            let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
-            rows.collect()
-        })
+        self.read(rows_of)
     }
 
-    /// The id the default row stores, whether or not a provider row by that
-    /// id exists.
-    pub fn try_voice_default(&self) -> rusqlite::Result<Option<String>> {
+    /// Every stored provider row and the default, in one read transaction so
+    /// the two agree even while another connection writes.
+    pub fn try_voice_provider_rows(&self) -> rusqlite::Result<VoiceProviderRows> {
         self.read(|conn| {
-            conn.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope::VOICE, DEFAULT_KEY), |row| {
-                row.get::<_, String>(0)
-            })
-            .optional()
+            let tx = conn.unchecked_transaction()?;
+            let snapshot = VoiceProviderRows {
+                rows: rows_of(&tx)?,
+                default: default_of(&tx)?,
+            };
+            tx.commit()?;
+            Ok(snapshot)
         })
     }
 
@@ -80,7 +96,7 @@ impl Db {
             if tx.execute("DELETE FROM voice_providers WHERE id = ?1", [id])? == 0 {
                 return Ok(false);
             }
-            if default_in(tx)?.as_deref() == Some(id) {
+            if default_of(tx)?.as_deref() == Some(id) {
                 match successor.filter(|next| *next != id) {
                     Some(next) if exists_in(tx, next)? => kv_set_in(tx, scope::VOICE, DEFAULT_KEY, next)?,
                     _ => kv_remove_in(tx, scope::VOICE, DEFAULT_KEY)?,

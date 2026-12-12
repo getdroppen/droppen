@@ -8330,7 +8330,7 @@
         "description": "What a client is allowed to learn about one speech-to-text provider.",
         "properties": {
           "baseUrl": {
-            "description": "Endpoint root (`https://` to a public host).",
+            "description": "Endpoint root (`https://` to a public host), normalized.",
             "type": "string"
           },
           "createdAt": {
@@ -8415,12 +8415,12 @@
             "type": "string"
           },
           "baseUrl": {
-            "description": "Endpoint root, `https://` to a public host; defaults to the kind's own on create.",
+            "description": "Endpoint root, `https://` to a public host; defaults to the kind's own\nwhen adding. Stored normalized (as parsed, without a trailing slash).",
             "type": "string"
           },
           "kind": {
             "$ref": "#/components/schemas/VoiceProviderKind",
-            "description": "Which API it speaks; required when creating a provider."
+            "description": "Which API it speaks; required when adding a provider."
           },
           "label": {
             "description": "Display label; `\"\"` resets it to the kind's name.",
@@ -8431,7 +8431,7 @@
             "type": "string"
           },
           "model": {
-            "description": "Model name; defaults to the kind's own on create.",
+            "description": "Model name (letters, digits and `. _ : / -`); defaults to the kind's\nown when adding.",
             "type": "string"
           }
         },
@@ -16617,7 +16617,7 @@
                 }
               }
             },
-            "description": "No such voice provider"
+            "description": "No such voice provider (`voice_provider_not_found`)"
           }
         },
         "summary": "Set the default voice input provider",
@@ -16704,7 +16704,7 @@
                 }
               }
             },
-            "description": "No such voice provider"
+            "description": "No such voice provider (`voice_provider_not_found`)"
           }
         },
         "summary": "Remove a voice input provider",
@@ -16714,7 +16714,7 @@
       },
       "put": {
         "deprecated": false,
-        "description": "Add or update a speech-to-text provider.\n\nEvery field is a patch. `kind` is required when adding one; `baseUrl` and\n`model` then default to the kind's own. The base URL must be `https://` to\na public host. `apiKey` is write-only: absent keeps the stored key, a value\nreplaces it, `\"\"` clears it, `null` is refused. Changing `kind` or\n`baseUrl` of a provider that has a key needs the key again. The first\nprovider added becomes the default.",
+        "description": "Add or update a speech-to-text provider.\n\n`?create=true` adds one (`409` when the id is taken); without it the\nprovider must exist (`404`). Every field is a patch. `kind` is required\nwhen adding one; `baseUrl` and `model` then default to the kind's own. The\nbase URL must be `https://` to a public host and is stored normalized.\n`apiKey` is write-only: absent keeps the stored key, a value replaces it,\n`\"\"` clears it, `null` is refused. Changing `kind` or `baseUrl` of a\nprovider that has a key needs the key again. The first provider added\nbecomes the default. Refusals carry a `voice_*` code.",
         "operationId": "put_voice_provider",
         "parameters": [
           {
@@ -16723,6 +16723,23 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "`true` adds a new provider and answers `409` when the id is taken;\nabsent or `false` changes an existing one and answers `404` when there\nis none.",
+            "in": "query",
+            "name": "create",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`true` adds a new provider and answers `409` when the id is taken;\nabsent or `false` changes an existing one and answers `404` when there\nis none."
             }
           }
         ],
@@ -16756,7 +16773,7 @@
                 }
               }
             },
-            "description": "Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit"
+            "description": "Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit (`voice_*` code)"
           },
           "403": {
             "content": {
@@ -16768,6 +16785,16 @@
             },
             "description": "Primary user credential required (session and agent tokens and plugins are refused)"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such voice provider to change (`voice_provider_not_found`)"
+          },
           "409": {
             "content": {
               "application/json": {
@@ -16776,7 +16803,7 @@
                 }
               }
             },
-            "description": "Stored row uses an unrecognized format and cannot be safely overwritten"
+            "description": "Adding under an id that is taken (`voice_provider_exists`), or a stored row this version cannot read (`voice_provider_unreadable`)"
           }
         },
         "summary": "Add or update a voice input provider",

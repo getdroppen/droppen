@@ -28,21 +28,19 @@
 
 use std::sync::Arc;
 
-use gotcha::axum::extract::{FromRef, FromRequestParts};
-use gotcha::axum::http::request::Parts;
-use gotcha::axum::http::{header, StatusCode};
+use gotcha::axum::extract::FromRef;
+use gotcha::axum::http::StatusCode;
 use gotcha::{api, GotchaRouter, Json, State};
 
-use droppen_auth::{is_scoped_capability_token, Auth};
+use droppen_auth::Auth;
 use droppen_base::text::sha256_hex;
 use droppen_base::time::now_ms;
-use droppen_http::bridge::PluginCaller;
 use droppen_http::error::{ApiError, Hinted};
 use droppen_http::extract::{ApiJson, ApiPath};
-use droppen_http::identity::{AgentsGrant, AuthIdentity, McpProxyGrant, NotifyGrant};
 use droppen_http::SendResult;
 use droppen_instance::db::NewAgentAudit;
 
+use crate::credential_settings::{PrimaryCaller, PrimaryWords};
 use crate::Drive;
 
 use super::check::check_server;
@@ -63,72 +61,9 @@ pub struct McpState {
 }
 droppen_http::substate!(McpState);
 
-/// Request caller metadata extracted for MCP server permission checks and audit
-/// attribution. Annotated `#[api(skip)]` so it adds nothing to OpenAPI.
-#[derive(Debug, Clone)]
-pub struct McpCaller {
-    identity: Option<AuthIdentity>,
-    has_scoped_grant: bool,
-    has_plugin_caller: bool,
-    has_scoped_bearer: bool,
-}
-
-impl McpCaller {
-    /// The primary user, for the tests.
-    #[cfg(test)]
-    pub(crate) fn primary() -> Self {
-        Self {
-            identity: Some(AuthIdentity {
-                username: "ada".into(),
-                token_sha256: Some("tok".into()),
-            }),
-            has_scoped_grant: false,
-            has_plugin_caller: false,
-            has_scoped_bearer: false,
-        }
-    }
-}
-
-impl<S: Send + Sync> FromRequestParts<S> for McpCaller {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let identity = parts.extensions.get::<AuthIdentity>().cloned();
-        let has_scoped_grant = parts.extensions.get::<AgentsGrant>().is_some()
-            || parts.extensions.get::<NotifyGrant>().is_some()
-            || parts.extensions.get::<McpProxyGrant>().is_some();
-        let has_plugin_caller = parts.extensions.get::<PluginCaller>().is_some();
-        let has_scoped_bearer = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| {
-                let (scheme, token) = value.split_once(' ')?;
-                scheme
-                    .eq_ignore_ascii_case("bearer")
-                    .then_some(token.trim())
-                    .filter(|token| !token.is_empty())
-            })
-            .is_some_and(is_scoped_capability_token);
-        Ok(Self {
-            identity,
-            has_scoped_grant,
-            has_plugin_caller,
-            has_scoped_bearer,
-        })
-    }
-}
-
-/// What the refusals of [`McpCaller::require_primary_for`] say, for the
-/// settings that need a primary user credential.
-pub(crate) struct PrimaryWords {
-    /// A session or agent token asked.
-    pub scoped: &'static str,
-    /// A bridged plugin frame asked.
-    pub plugin: &'static str,
-    /// Nobody, or `cloud:agent-sync`, asked.
-    pub primary: &'static str,
-}
+/// The caller of an MCP server route: the primary-only rule and audit
+/// attribution shared with the other credential settings.
+pub type McpCaller = PrimaryCaller;
 
 /// The refusals of the MCP server routes.
 const MCP_WORDS: PrimaryWords = PrimaryWords {
@@ -142,40 +77,6 @@ impl McpCaller {
     /// session/agent token, bridged plugin frame, or `cloud:agent-sync`).
     fn require_primary(&self, auth: &Auth) -> Result<(), ApiError> {
         self.require_primary_for(auth, &MCP_WORDS)
-    }
-
-    /// [`Self::require_primary`], refusing in `words`: for other settings
-    /// that hold credentials, under the same rule.
-    pub(crate) fn require_primary_for(&self, auth: &Auth, words: &PrimaryWords) -> Result<(), ApiError> {
-        if self.has_scoped_grant || self.has_scoped_bearer {
-            return Err(ApiError::hinted(StatusCode::FORBIDDEN, "primary_credential_required", words.scoped));
-        }
-        if self.has_plugin_caller {
-            return Err(ApiError::hinted(StatusCode::FORBIDDEN, "plugin_forbidden", words.plugin));
-        }
-        if self.identity.as_ref().is_some_and(|id| id.username == "cloud:agent-sync")
-            || (!auth.is_off() && self.identity.is_none())
-        {
-            return Err(ApiError::hinted(StatusCode::FORBIDDEN, "primary_credential_required", words.primary));
-        }
-        Ok(())
-    }
-
-    /// Whether the caller arrived over the cloud bridge (`cloud:<device>`),
-    /// which accesses `GET /api/mcp-servers` under the `Use` route class.
-    pub(super) fn is_cloud(&self) -> bool {
-        self.identity
-            .as_ref()
-            .is_some_and(|id| id.username.starts_with("cloud:"))
-    }
-
-    /// Audit attribution string for `agent_audit_log.caller_ref`.
-    fn audit_ref(&self) -> String {
-        match &self.identity {
-            Some(id) if id.username.contains(':') => id.username.clone(),
-            Some(id) => format!("user:{}", id.username),
-            None => "local:unauthenticated".to_string(),
-        }
     }
 }
 

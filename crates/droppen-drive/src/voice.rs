@@ -6,29 +6,36 @@
 //! The properties the tests pin down:
 //!
 //! * **The key never leaves the server.** Every response goes through
-//!   [`VoiceProviderInfo`], which carries `hasKey` and no key. A key is
-//!   write-only on `PUT /api/voice/providers/{id}`: absent keeps it, a value
-//!   replaces it, and none of the refusals quotes it.
+//!   [`VoiceProviderInfo`], which carries `hasKey` and no key; the key itself
+//!   is an [`ApiKey`], which formats as `[redacted]` and does not serialize. A
+//!   key is write-only on `PUT /api/voice/providers/{id}`: absent keeps it, a
+//!   value replaces it, and none of the refusals quotes it.
 //! * **The key goes only where it was saved for.** A base URL is `https://`
 //!   to a public host ([`droppen_base::outbound::endpoint_is_acceptable`]),
-//!   and a provider whose API or address changes takes its key again.
+//!   stored as parsed, and a provider whose API or address changes takes its
+//!   key again.
 //! * **The key is redacted like every other stored credential.** Every stored
 //!   key is fed into [`droppen_provider::RunHost::redact`] through the
 //!   [`droppen_provider::ExtraSecrets`] port, beside the extra MCP servers'.
-//!   If reading `instance_db` fails, [`VoiceProviders`] keeps the last keys
-//!   it read.
+//!   The keys are read when [`VoiceProviders`] is made; if reading
+//!   `instance_db` later fails, it keeps the last keys it read.
+//! * **Every change is audited, without the key.** Adding, changing, removing
+//!   and choosing a provider each write an `agent_audit_log` row, as the extra
+//!   MCP servers' changes do.
 
-pub mod routes;
-pub mod store;
+mod audit;
+mod routes;
+mod store;
 
 use std::sync::{Arc, Mutex};
 
 use droppen_instance::paths::Paths;
 use droppen_provider::ExtraSecrets;
 
-pub use routes::VoiceState;
+pub use routes::{VoiceSaveQuery, VoiceState};
 pub use store::{
-    VoiceDefault, VoiceProvider, VoiceProviderInfo, VoiceProviderKind, VoiceProviderList, VoiceProviderStore, VoiceProviderUpdate, VoiceStoreError,
+    ApiKey, Providers, Refusal, SaveMode, Saved, VoiceDefault, VoiceProvider, VoiceProviderInfo, VoiceProviderKind, VoiceProviderList,
+    VoiceProviderStore, VoiceProviderUpdate, VoiceStoreError,
 };
 
 /// The instance's speech-to-text providers, and the keys of theirs the
@@ -39,12 +46,15 @@ pub struct VoiceProviders {
 }
 
 impl VoiceProviders {
-    /// The providers of the instance `paths` names.
+    /// The providers of the instance `paths` names, with their keys read
+    /// once already, so a read that fails later still has them to redact.
     pub fn new(paths: Arc<Paths>) -> Self {
-        Self {
+        let providers = Self {
             paths,
             last_known_secrets: Mutex::new(Vec::new()),
-        }
+        };
+        providers.refresh_secrets();
+        providers
     }
 
     /// Backing store over `paths.instance_db()`.
@@ -74,3 +84,6 @@ impl ExtraSecrets for VoiceProviders {
         self.refresh_secrets()
     }
 }
+
+#[cfg(test)]
+mod tests;

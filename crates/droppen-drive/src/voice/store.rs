@@ -2,64 +2,192 @@
 //!
 //! Rows live in `Paths::instance_db()` (`voice_providers` table, the default
 //! in `kv`). Writes are serialized through a process-wide mutex around the
-//! read-modify-write cycle and land in one transaction each
-//! (`droppen_instance::db`).
+//! read-modify-write cycle and land in one transaction each; the rows and the
+//! default are always read together, in one snapshot (`droppen_instance::db`).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
 use gotcha::Schematic;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use droppen_base::outbound::endpoint_is_acceptable;
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::Optional;
+use droppen_instance::db::VoiceProviderRows;
 use droppen_instance::paths::Paths;
 
-use crate::mcp::store::{deserialize_non_null_optional, valid_slug};
+use crate::credential_settings::{deserialize_non_null_optional, valid_slug};
 
 /// Maximum length of a provider id.
-pub const MAX_PROVIDER_ID: usize = 64;
+const MAX_PROVIDER_ID: usize = 64;
 /// Maximum number of providers configured per instance.
-pub const MAX_PROVIDERS: usize = 16;
+const MAX_PROVIDERS: usize = 16;
 /// Maximum byte length of a provider's display label.
-pub const MAX_LABEL: usize = 64;
+const MAX_LABEL: usize = 64;
 /// Maximum byte length of a base URL.
-pub const MAX_BASE_URL: usize = 2048;
+const MAX_BASE_URL: usize = 2048;
 /// Maximum byte length of an API key.
-pub const MAX_API_KEY: usize = 4096;
+const MAX_API_KEY: usize = 4096;
 /// Maximum byte length of a model name.
-pub const MAX_MODEL: usize = 128;
+const MAX_MODEL: usize = 128;
 /// Maximum byte length of a language hint (a BCP 47 tag).
-pub const MAX_LANGUAGE: usize = 35;
+const MAX_LANGUAGE: usize = 35;
 
 /// Serialize read-modify-write updates to `voice_providers` within this process.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Typed error returned by [`VoiceProviderStore`] writes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VoiceStoreError {
-    /// Client supplied invalid input or exceeded instance limits (`400`).
-    Invalid(String),
-    /// No provider with this id (`404`).
-    NotFound,
-    /// Existing stored row cannot be parsed by this binary version and is
-    /// refused rather than silently overwritten (`409`).
-    Conflict(String),
-    /// Database I/O or serialization failure (`500`).
-    Internal(String),
+/// Why the store refuses a request (`400`): a code a client shows in its own
+/// language ([`Self::code`]) and an English sentence. None of them quotes
+/// what was sent, so a key pasted into the wrong field stays unsaid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// The id is not a slug.
+    #[error(
+        "a voice provider id must be 1-{} lowercase letters, digits and dashes, starting with a letter or digit",
+        MAX_PROVIDER_ID
+    )]
+    Id,
+    /// A new provider names no kind.
+    #[error("kind (\"openai\", \"gemini\" or \"fish\") is required when adding a voice provider")]
+    KindRequired,
+    /// The label is not one short line.
+    #[error("the label must be a single line of at most {} bytes", MAX_LABEL)]
+    Label,
+    /// The base URL is empty, too long, or not a URL.
+    #[error("the base URL must be a valid https:// URL of at most {} bytes", MAX_BASE_URL)]
+    BaseUrl,
+    /// The base URL carries a user name or password.
+    #[error("the base URL must not contain credentials; put the key in the API key field")]
+    BaseUrlCredentials,
+    /// The base URL has a query string or fragment.
+    #[error("the base URL must not have a query string or fragment")]
+    BaseUrlQuery,
+    /// The base URL is not `https://` to a public host.
+    #[error("the base URL must use https:// and a public host name")]
+    BaseUrlNotPublic,
+    /// The API key is not one word of printable ASCII.
+    #[error("the API key must be a single word of printable characters, at most {} bytes", MAX_API_KEY)]
+    ApiKey,
+    /// The model name has characters a request path or header cannot carry.
+    #[error("the model must be 1-{} letters, digits and . _ : / -, with no empty, . or .. part", MAX_MODEL)]
+    Model,
+    /// The language hint is not a language code.
+    #[error("the language must be a language code such as zh or en-US, or empty to detect it")]
+    Language,
+    /// The API or the address of a provider with a key changed, without the key.
+    #[error("enter the API key again: a stored key is only sent to the provider and address it was saved for")]
+    KeyRequired,
+    /// The instance already has the most providers it may.
+    #[error("at most {} voice providers can be configured per instance", MAX_PROVIDERS)]
+    TooMany,
 }
 
-impl fmt::Display for VoiceStoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Refusal {
+    /// The code a client acts on.
+    pub const fn code(self) -> &'static str {
         match self {
-            Self::Invalid(msg) | Self::Conflict(msg) | Self::Internal(msg) => f.write_str(msg),
-            Self::NotFound => f.write_str("no such voice provider"),
+            Self::Id => "voice_invalid_id",
+            Self::KindRequired => "voice_kind_required",
+            Self::Label => "voice_invalid_label",
+            Self::BaseUrl => "voice_invalid_base_url",
+            Self::BaseUrlCredentials => "voice_base_url_credentials",
+            Self::BaseUrlQuery => "voice_base_url_query",
+            Self::BaseUrlNotPublic => "voice_base_url_not_public",
+            Self::ApiKey => "voice_invalid_api_key",
+            Self::Model => "voice_invalid_model",
+            Self::Language => "voice_invalid_language",
+            Self::KeyRequired => "voice_key_required",
+            Self::TooMany => "voice_too_many_providers",
         }
     }
 }
 
-impl std::error::Error for VoiceStoreError {}
+/// Why a [`VoiceProviderStore`] call failed.
+#[derive(Debug, thiserror::Error)]
+pub enum VoiceStoreError {
+    /// The request is refused (`400`).
+    #[error(transparent)]
+    Invalid(#[from] Refusal),
+    /// No provider with this id (`404`).
+    #[error("no such voice provider")]
+    NotFound,
+    /// Adding a provider under an id that is taken (`409`).
+    #[error("a voice provider with this id already exists")]
+    Exists,
+    /// The stored row cannot be parsed by this binary version and is refused
+    /// rather than silently overwritten (`409`).
+    #[error("the stored voice provider uses an unrecognized format; refusing to overwrite it")]
+    Unreadable,
+    /// The database or the row encoding failed (`500`).
+    #[error("{what}")]
+    Internal {
+        /// What the store was doing.
+        what: &'static str,
+        /// The failure underneath.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+}
+
+/// A closure turning a failure underneath into [`VoiceStoreError::Internal`].
+fn internal<E: std::error::Error + Send + Sync + 'static>(what: &'static str) -> impl FnOnce(E) -> VoiceStoreError {
+    move |source| VoiceStoreError::Internal {
+        what,
+        source: Box::new(source),
+    }
+}
+
+/// An API key. It formats as `[redacted]` and has no `Serialize`: only the
+/// stored row writes it out; a response says `hasKey`.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    /// The key, for the request that sends it to its provider.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether a key is stored.
+    pub fn is_set(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.is_set() { "ApiKey([redacted])" } else { "ApiKey(none)" })
+    }
+}
+
+impl fmt::Display for ApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.is_set() { "[redacted]" } else { "" })
+    }
+}
+
+/// Documented as the string it is.
+impl Schematic for ApiKey {
+    fn name() -> &'static str {
+        "string"
+    }
+
+    fn required() -> bool {
+        true
+    }
+
+    fn type_() -> &'static str {
+        "string"
+    }
+}
+
+/// How the stored row writes its key.
+fn serialize_api_key<S: Serializer>(key: &ApiKey, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(key.expose())
+}
 
 /// Which API a provider speaks. OpenRouter and any other OpenAI-compatible
 /// address are `openai` with a base URL of their own.
@@ -114,7 +242,7 @@ impl VoiceProviderKind {
 
 /// One configured provider, API key included. Never serialized to a client
 /// response; always project through [`VoiceProvider::info`].
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceProvider {
     /// Unique slug within this instance.
     pub id: String,
@@ -122,10 +250,11 @@ pub struct VoiceProvider {
     pub kind: VoiceProviderKind,
     /// Human-readable display label.
     pub label: String,
-    /// Endpoint root, `https://` to a public host, without a trailing slash.
+    /// Endpoint root, `https://` to a public host, normalized, without a
+    /// trailing slash.
     pub base_url: String,
     /// The API key; empty when none is stored.
-    pub api_key: String,
+    pub api_key: ApiKey,
     /// Model name sent to the provider.
     pub model: String,
     /// Language hint (BCP 47); `None` lets the provider detect it.
@@ -134,20 +263,6 @@ pub struct VoiceProvider {
     pub created_at: String,
     /// ISO-8601 last-update timestamp.
     pub updated_at: String,
-}
-
-impl fmt::Debug for VoiceProvider {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VoiceProvider")
-            .field("id", &self.id)
-            .field("kind", &self.kind)
-            .field("label", &self.label)
-            .field("base_url", &self.base_url)
-            .field("has_key", &!self.api_key.is_empty())
-            .field("model", &self.model)
-            .field("language", &self.language)
-            .finish_non_exhaustive()
-    }
 }
 
 impl VoiceProvider {
@@ -160,11 +275,48 @@ impl VoiceProvider {
             base_url: self.base_url.clone(),
             model: self.model.clone(),
             language: self.language.clone().into(),
-            has_key: !self.api_key.is_empty(),
+            has_key: self.api_key.is_set(),
             created_at: self.created_at.clone(),
             updated_at: self.updated_at.clone(),
         }
     }
+}
+
+/// Every configured provider, oldest first, and the default among them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Providers {
+    /// The providers, oldest first.
+    pub list: Vec<VoiceProvider>,
+    /// The id of the one voice input uses; `None` when there is none.
+    pub default: Option<String>,
+}
+
+impl Providers {
+    /// The client-visible list.
+    pub fn info(&self) -> VoiceProviderList {
+        VoiceProviderList {
+            providers: self.list.iter().map(VoiceProvider::info).collect(),
+            default_id: self.default.clone().into(),
+        }
+    }
+}
+
+/// What [`VoiceProviderStore::save`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The provider as now stored.
+    pub provider: VoiceProvider,
+    /// Whether it was added rather than changed.
+    pub created: bool,
+}
+
+/// Whether [`VoiceProviderStore::save`] adds a provider or changes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    /// Add a provider; [`VoiceStoreError::Exists`] when the id is taken.
+    Create,
+    /// Change a provider; [`VoiceStoreError::NotFound`] when there is none.
+    Update,
 }
 
 /// What a client is allowed to learn about one speech-to-text provider.
@@ -177,7 +329,7 @@ pub struct VoiceProviderInfo {
     pub kind: VoiceProviderKind,
     /// Human-readable display label.
     pub label: String,
-    /// Endpoint root (`https://` to a public host).
+    /// Endpoint root (`https://` to a public host), normalized.
     pub base_url: String,
     /// Model name sent to the provider.
     pub model: String,
@@ -205,43 +357,31 @@ pub struct VoiceProviderList {
 
 /// Request body of `PUT /api/voice/providers/{id}`; every field follows patch
 /// semantics (absent leaves the stored value untouched).
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Schematic)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceProviderUpdate {
-    /// Which API it speaks; required when creating a provider.
+    /// Which API it speaks; required when adding a provider.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub kind: Optional<VoiceProviderKind>,
     /// Display label; `""` resets it to the kind's name.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub label: Optional<String>,
-    /// Endpoint root, `https://` to a public host; defaults to the kind's own on create.
+    /// Endpoint root, `https://` to a public host; defaults to the kind's own
+    /// when adding. Stored normalized (as parsed, without a trailing slash).
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub base_url: Optional<String>,
     /// API key, write-only: absent keeps the stored one, a value replaces it,
     /// `""` clears it (`null` returns 400). Changing `kind` or `baseUrl` of a
     /// provider that has a key needs the key again.
     #[serde(default, deserialize_with = "deserialize_non_null_optional", skip_serializing_if = "Optional::is_none")]
-    pub api_key: Optional<String>,
-    /// Model name; defaults to the kind's own on create.
+    pub api_key: Optional<ApiKey>,
+    /// Model name (letters, digits and `. _ : / -`); defaults to the kind's
+    /// own when adding.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub model: Optional<String>,
     /// Language hint (BCP 47, e.g. `zh` or `en-US`); `""` lets the provider detect it.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub language: Optional<String>,
-}
-
-/// Written out so the API key is never formatted into logs or panic messages.
-impl fmt::Debug for VoiceProviderUpdate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VoiceProviderUpdate")
-            .field("kind", &self.kind.0)
-            .field("label", &self.label.0)
-            .field("base_url", &self.base_url.0)
-            .field("api_key", &self.api_key.0.as_ref().map(|_| "[redacted]"))
-            .field("model", &self.model.0)
-            .field("language", &self.language.0)
-            .finish()
-    }
 }
 
 /// Request body of `PUT /api/voice/default`.
@@ -253,15 +393,15 @@ pub struct VoiceDefault {
 }
 
 /// Serialized row stored in `instance_db`'s `voice_providers` table.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
     kind: VoiceProviderKind,
     #[serde(default)]
     label: String,
     base_url: String,
-    #[serde(default)]
-    api_key: String,
+    #[serde(default, serialize_with = "serialize_api_key")]
+    api_key: ApiKey,
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
@@ -271,20 +411,66 @@ struct Stored {
     updated_at: String,
 }
 
-impl fmt::Debug for Stored {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Stored")
-            .field("kind", &self.kind)
-            .field("label", &self.label)
-            .field("base_url", &self.base_url)
-            .field("has_key", &!self.api_key.is_empty())
-            .field("model", &self.model)
-            .field("language", &self.language)
-            .finish_non_exhaustive()
-    }
-}
-
 impl Stored {
+    /// A provider of `kind` with the kind's own address and model, made `now`.
+    fn new(kind: VoiceProviderKind, now: &str) -> Self {
+        Self {
+            kind,
+            label: String::new(),
+            base_url: kind.default_base_url().to_string(),
+            api_key: ApiKey::default(),
+            model: kind.default_model().to_string(),
+            language: None,
+            created_at: now.to_string(),
+            updated_at: now.to_string(),
+        }
+    }
+
+    /// The row `id` stores, refused when this binary cannot read it.
+    fn decode(id: &str, raw: &str) -> Result<Self, VoiceStoreError> {
+        serde_json::from_str(raw).map_err(|_| {
+            tracing::warn!(provider_id = %id, "voice: refusing to overwrite unparseable voice_providers row");
+            VoiceStoreError::Unreadable
+        })
+    }
+
+    /// Every field `patch` gives, validated. Another kind first resets the
+    /// address and the model: those of the one before mean nothing to it.
+    fn apply(mut self, patch: &VoiceProviderUpdate) -> Result<Self, Refusal> {
+        if let Some(kind) = patch.kind.0.filter(|kind| *kind != self.kind) {
+            self.kind = kind;
+            self.base_url = kind.default_base_url().to_string();
+            self.model = kind.default_model().to_string();
+        }
+        if let Some(label) = patch.label.as_deref() {
+            self.label = validate_label(label)?;
+        }
+        if let Some(base_url) = patch.base_url.as_deref() {
+            self.base_url = normalize_base_url(base_url)?;
+        }
+        if let Some(model) = patch.model.as_deref() {
+            self.model = validate_model(model)?;
+        }
+        if let Some(language) = patch.language.as_deref() {
+            self.language = validate_language(language)?;
+        }
+        if let Some(key) = patch.api_key.0.as_ref() {
+            self.api_key = validate_api_key(key)?;
+        }
+        Ok(self)
+    }
+
+    /// A stored key goes only where it was saved for: a provider whose API
+    /// or address moved from `before` takes its key again, so a typo or a
+    /// mistaken edit cannot send it to somebody else.
+    fn guard_key_move(&self, before: &Self, patch: &VoiceProviderUpdate) -> Result<(), Refusal> {
+        let moved = self.kind != before.kind || !same_address(&self.base_url, &before.base_url);
+        if moved && before.api_key.is_set() && patch.api_key.is_none() {
+            return Err(Refusal::KeyRequired);
+        }
+        Ok(())
+    }
+
     fn into_provider(self, id: &str) -> VoiceProvider {
         let label = match self.label.trim() {
             "" => self.kind.default_label().to_string(),
@@ -305,75 +491,78 @@ impl Stored {
 }
 
 /// Validate a provider id (`[a-z0-9][a-z0-9-]{0,63}`).
-pub fn validate_provider_id(id: &str) -> Result<(), String> {
-    if valid_slug(id) && id.len() <= MAX_PROVIDER_ID {
-        Ok(())
-    } else {
-        Err(format!(
-            "a voice provider id must be 1-{MAX_PROVIDER_ID} lowercase letters, digits and dashes, starting with a letter or digit"
-        ))
-    }
+fn validate_provider_id(id: &str) -> Result<(), Refusal> {
+    if valid_slug(id, MAX_PROVIDER_ID) { Ok(()) } else { Err(Refusal::Id) }
 }
 
-/// Validate a base URL: `https://` to a public host
-/// ([`endpoint_is_acceptable`]), no credentials, query or fragment. Returns it
-/// without trailing slashes. The refusals never quote the URL.
-pub fn validate_base_url(raw: &str) -> Result<String, String> {
-    let url = raw.trim().trim_end_matches('/');
-    if url.is_empty() {
-        return Err("the base URL must not be empty".into());
+/// A base URL as it is stored: parsed, normalized (the scheme and host
+/// lower-cased, the default port and an empty user name dropped, as the
+/// request will see them), without trailing slashes. It must be `https://` to
+/// a public host ([`endpoint_is_acceptable`]), with no credentials, query or
+/// fragment.
+fn normalize_base_url(raw: &str) -> Result<String, Refusal> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > MAX_BASE_URL || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(Refusal::BaseUrl);
     }
-    if url.len() > MAX_BASE_URL {
-        return Err(format!("the base URL must be at most {MAX_BASE_URL} bytes"));
-    }
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("the base URL must not contain whitespace or control characters".into());
-    }
-    let parsed = reqwest::Url::parse(url).map_err(|_| "the base URL is not a valid https:// URL".to_string())?;
+    let parsed = reqwest::Url::parse(raw).map_err(|_| Refusal::BaseUrl)?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("the base URL must not contain credentials; put the key in the API key field".into());
+        return Err(Refusal::BaseUrlCredentials);
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err("the base URL must not have a query string or fragment".into());
+        return Err(Refusal::BaseUrlQuery);
+    }
+    let url = parsed.as_str().trim_end_matches('/');
+    if url.len() > MAX_BASE_URL {
+        return Err(Refusal::BaseUrl);
     }
     if !endpoint_is_acceptable(url, false) {
-        return Err("the base URL must use https:// and a public host name".into());
+        return Err(Refusal::BaseUrlNotPublic);
     }
     Ok(url.to_string())
 }
 
-/// Validate an API key: one word of printable ASCII. The refusal never quotes it.
-fn validate_api_key(raw: &str) -> Result<String, String> {
-    let key = raw.trim();
-    if key.len() > MAX_API_KEY || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(format!(
-            "the API key must be a single word of printable characters, at most {MAX_API_KEY} bytes"
-        ));
-    }
-    Ok(key.to_string())
+/// Whether two stored base URLs name the same address, comparing normalized
+/// forms where they parse.
+fn same_address(a: &str, b: &str) -> bool {
+    let canonical = |url: &str| normalize_base_url(url).unwrap_or_else(|_| url.to_string());
+    canonical(a) == canonical(b)
 }
 
-/// Validate a model name: one word of at most [`MAX_MODEL`] bytes.
-fn validate_model(raw: &str) -> Result<String, String> {
+/// Validate an API key: one word of printable ASCII. The refusal never quotes it.
+fn validate_api_key(raw: &ApiKey) -> Result<ApiKey, Refusal> {
+    let key = raw.expose().trim();
+    if key.len() > MAX_API_KEY || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Refusal::ApiKey);
+    }
+    Ok(ApiKey(key.to_string()))
+}
+
+/// Validate a model name: 1–[`MAX_MODEL`] bytes of `[A-Za-z0-9._:/-]`, no
+/// empty, `.` or `..` part between slashes. A request puts it in a URL path
+/// or a header as it is.
+fn validate_model(raw: &str) -> Result<String, Refusal> {
     let model = raw.trim();
-    if model.is_empty() || model.len() > MAX_MODEL || model.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(format!("the model must be a single word of at most {MAX_MODEL} bytes"));
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-');
+    let parts_ok = model.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+    if model.is_empty() || model.len() > MAX_MODEL || !model.bytes().all(allowed) || !parts_ok {
+        return Err(Refusal::Model);
     }
     Ok(model.to_string())
 }
 
 /// Validate a display label: one line of at most [`MAX_LABEL`] bytes.
-fn validate_label(raw: &str) -> Result<String, String> {
+fn validate_label(raw: &str) -> Result<String, Refusal> {
     let label = raw.trim();
     if label.len() > MAX_LABEL || label.chars().any(char::is_control) {
-        return Err(format!("the label must be a single line of at most {MAX_LABEL} bytes"));
+        return Err(Refusal::Label);
     }
     Ok(label.to_string())
 }
 
 /// Validate a language hint: `""` for none, else a BCP 47 shaped tag
 /// (`zh`, `en-US`, `zh-Hant-TW`).
-fn validate_language(raw: &str) -> Result<Option<String>, String> {
+fn validate_language(raw: &str) -> Result<Option<String>, Refusal> {
     let tag = raw.trim();
     if tag.is_empty() {
         return Ok(None);
@@ -384,13 +573,13 @@ fn validate_language(raw: &str) -> Result<Option<String>, String> {
         .is_some_and(|primary| (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic()));
     let rest_ok = parts.all(|part| (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric()));
     if tag.len() > MAX_LANGUAGE || !primary_ok || !rest_ok {
-        return Err("the language must be a language code such as zh or en-US, or empty to detect it".into());
+        return Err(Refusal::Language);
     }
     Ok(Some(tag.to_string()))
 }
 
 /// Decode stored rows, oldest first; rows this binary cannot parse are left out.
-fn decode(rows: std::collections::BTreeMap<String, String>) -> Vec<VoiceProvider> {
+fn decode(rows: BTreeMap<String, String>) -> Vec<VoiceProvider> {
     let mut providers: Vec<VoiceProvider> = rows
         .into_iter()
         .filter(|(id, _)| validate_provider_id(id).is_ok())
@@ -410,149 +599,82 @@ impl VoiceProviderStore {
         Self(paths.instance_db())
     }
 
+    /// The stored rows and the default, in one snapshot.
+    fn snapshot(&self) -> Result<VoiceProviderRows, VoiceStoreError> {
+        droppen_instance::db::at(&self.0)
+            .try_voice_provider_rows()
+            .map_err(internal("cannot read voice providers"))
+    }
+
     /// Every configured provider, oldest first, and the default among them.
     /// A stored default that names no provider reads as none.
-    pub fn list(&self) -> Result<(Vec<VoiceProvider>, Option<String>), VoiceStoreError> {
-        let db = droppen_instance::db::at(&self.0);
-        let rows = db
-            .try_list_voice_provider_rows()
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot read voice providers: {error}")))?;
-        let default = db
-            .try_voice_default()
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot read the default voice provider: {error}")))?;
-        let providers = decode(rows);
-        let default = default.filter(|id| providers.iter().any(|provider| &provider.id == id));
-        Ok((providers, default))
+    pub fn list(&self) -> Result<Providers, VoiceStoreError> {
+        let snapshot = self.snapshot()?;
+        let list = decode(snapshot.rows);
+        let default = snapshot.default.filter(|id| list.iter().any(|provider| &provider.id == id));
+        Ok(Providers { list, default })
     }
 
-    /// The client-visible list.
-    pub fn list_info(&self) -> Result<VoiceProviderList, VoiceStoreError> {
-        let (providers, default) = self.list()?;
-        Ok(VoiceProviderList {
-            providers: providers.iter().map(VoiceProvider::info).collect(),
-            default_id: default.into(),
-        })
-    }
-
-    /// Create or patch the provider `id`. Returns `(saved, created)`. A new
-    /// provider becomes the default when no provider is.
+    /// Add (`mode` [`SaveMode::Create`]) or change ([`SaveMode::Update`]) the
+    /// provider `id`, applying `patch`. A new provider becomes the default
+    /// when no provider is.
     ///
-    /// Refuses with [`VoiceStoreError::Conflict`] (`409`) if an existing row
-    /// for `id` cannot be parsed by this binary version.
-    pub fn upsert(&self, id: &str, patch: &VoiceProviderUpdate) -> Result<(VoiceProvider, bool), VoiceStoreError> {
-        validate_provider_id(id).map_err(VoiceStoreError::Invalid)?;
+    /// Refuses with [`VoiceStoreError::Unreadable`] (`409`) if an existing
+    /// row for `id` cannot be parsed by this binary version.
+    pub fn save(&self, id: &str, patch: &VoiceProviderUpdate, mode: SaveMode) -> Result<Saved, VoiceStoreError> {
+        validate_provider_id(id)?;
         let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let db = droppen_instance::db::at(&self.0);
-        let rows = db
-            .try_list_voice_provider_rows()
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot read voice providers: {error}")))?;
-        let existing = match rows.get(id) {
-            Some(raw) => match serde_json::from_str::<Stored>(raw) {
-                Ok(stored) => Some(stored),
-                Err(_) => {
-                    tracing::warn!(provider_id = %id, "voice: refusing to overwrite unparseable voice_providers row");
-                    return Err(VoiceStoreError::Conflict(format!(
-                        "stored voice provider \"{id}\" uses an unrecognized format; refusing to overwrite"
-                    )));
-                }
-            },
-            None => None,
-        };
-        let created = existing.is_none();
-        if created && rows.len() >= MAX_PROVIDERS {
-            return Err(VoiceStoreError::Invalid(format!(
-                "at most {MAX_PROVIDERS} voice providers can be configured per instance"
-            )));
-        }
-
+        let snapshot = self.snapshot()?;
+        let existing = snapshot.rows.get(id).map(|raw| Stored::decode(id, raw)).transpose()?;
         let now = iso8601(std::time::SystemTime::now());
-        let mut next = match existing.clone() {
-            Some(stored) => stored,
-            None => {
-                let Some(kind) = patch.kind.0 else {
-                    return Err(VoiceStoreError::Invalid(
-                        "kind (\"openai\", \"gemini\" or \"fish\") is required when adding a voice provider".into(),
-                    ));
-                };
-                Stored {
-                    kind,
-                    label: String::new(),
-                    base_url: kind.default_base_url().to_string(),
-                    api_key: String::new(),
-                    model: kind.default_model().to_string(),
-                    language: None,
-                    created_at: now.clone(),
-                    updated_at: now.clone(),
+        let mut next = match (&existing, mode) {
+            (Some(_), SaveMode::Create) => return Err(VoiceStoreError::Exists),
+            (None, SaveMode::Update) => return Err(VoiceStoreError::NotFound),
+            (Some(before), SaveMode::Update) => {
+                let next = before.clone().apply(patch)?;
+                next.guard_key_move(before, patch)?;
+                next
+            }
+            (None, SaveMode::Create) => {
+                if snapshot.rows.len() >= MAX_PROVIDERS {
+                    return Err(Refusal::TooMany.into());
                 }
+                let kind = patch.kind.0.ok_or(Refusal::KindRequired)?;
+                Stored::new(kind, &now).apply(patch)?
             }
         };
-
-        if let Some(kind) = patch.kind.0.filter(|kind| *kind != next.kind) {
-            // Another API: the address and the model of the one before mean
-            // nothing to it, so they start from its own unless given.
-            next.kind = kind;
-            next.base_url = kind.default_base_url().to_string();
-            next.model = kind.default_model().to_string();
-        }
-        if let Some(label) = patch.label.as_deref() {
-            next.label = validate_label(label).map_err(VoiceStoreError::Invalid)?;
-        }
-        if let Some(base_url) = patch.base_url.as_deref() {
-            next.base_url = validate_base_url(base_url).map_err(VoiceStoreError::Invalid)?;
-        }
-        if let Some(model) = patch.model.as_deref() {
-            next.model = validate_model(model).map_err(VoiceStoreError::Invalid)?;
-        }
-        if let Some(language) = patch.language.as_deref() {
-            next.language = validate_language(language).map_err(VoiceStoreError::Invalid)?;
-        }
-        match patch.api_key.as_deref() {
-            Some(key) => next.api_key = validate_api_key(key).map_err(VoiceStoreError::Invalid)?,
-            // A stored key goes only where it was saved for: a provider whose
-            // API or address changes takes its key again, so a typo or a
-            // mistaken edit cannot send it to somebody else.
-            None => {
-                if let Some(before) = &existing {
-                    let moved = before.kind != next.kind || before.base_url != next.base_url;
-                    if moved && !before.api_key.is_empty() {
-                        return Err(VoiceStoreError::Invalid(
-                            "enter the API key again: a stored key is only sent to the provider and address it was saved for".into(),
-                        ));
-                    }
-                }
-            }
-        }
         if next.created_at.is_empty() {
             next.created_at = now.clone();
         }
         next.updated_at = now;
 
-        let default = db
-            .try_voice_default()
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot read the default voice provider: {error}")))?;
-        let make_default = created && default.is_none_or(|default| !rows.contains_key(&default));
-        let encoded = serde_json::to_string(&next).map_err(|error| VoiceStoreError::Internal(error.to_string()))?;
-        db.put_voice_provider_row(id, &encoded, make_default)
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot save the voice provider: {error}")))?;
-        Ok((next.into_provider(id), created))
+        let created = existing.is_none();
+        let make_default = created && snapshot.default.is_none_or(|default| !snapshot.rows.contains_key(&default));
+        let encoded = serde_json::to_string(&next).map_err(internal("cannot encode the voice provider"))?;
+        droppen_instance::db::at(&self.0)
+            .put_voice_provider_row(id, &encoded, make_default)
+            .map_err(internal("cannot save the voice provider"))?;
+        Ok(Saved {
+            provider: next.into_provider(id),
+            created,
+        })
     }
 
-    /// Delete the provider `id`. When it was the default, the oldest
+    /// Delete the provider `id`, giving back what it was (`None` for a row
+    /// this binary could not read). When it was the default, the oldest
     /// provider left becomes the default.
-    pub fn remove(&self, id: &str) -> Result<(), VoiceStoreError> {
+    pub fn remove(&self, id: &str) -> Result<Option<VoiceProvider>, VoiceStoreError> {
         if validate_provider_id(id).is_err() {
             return Err(VoiceStoreError::NotFound);
         }
         let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let db = droppen_instance::db::at(&self.0);
-        let rows = db
-            .try_list_voice_provider_rows()
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot read voice providers: {error}")))?;
-        let successor = decode(rows).into_iter().map(|provider| provider.id).find(|other| other != id);
-        let removed = db
+        let providers = decode(self.snapshot()?.rows);
+        let removed = providers.iter().find(|provider| provider.id == id).cloned();
+        let successor = providers.into_iter().map(|provider| provider.id).find(|other| other != id);
+        let found = droppen_instance::db::at(&self.0)
             .delete_voice_provider_row(id, successor.as_deref())
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot remove the voice provider: {error}")))?;
-        if removed { Ok(()) } else { Err(VoiceStoreError::NotFound) }
+            .map_err(internal("cannot remove the voice provider"))?;
+        if found { Ok(removed) } else { Err(VoiceStoreError::NotFound) }
     }
 
     /// Make the provider `id` the default.
@@ -563,17 +685,17 @@ impl VoiceProviderStore {
         let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let found = droppen_instance::db::at(&self.0)
             .set_voice_default(id)
-            .map_err(|error| VoiceStoreError::Internal(format!("cannot set the default voice provider: {error}")))?;
+            .map_err(internal("cannot set the default voice provider"))?;
         if found { Ok(()) } else { Err(VoiceStoreError::NotFound) }
     }
 
     /// Every stored API key, for exact-value redaction. A row this binary
     /// cannot parse still gives up its `apiKey` string, read from the JSON as
     /// it is.
-    pub fn try_all_secrets(&self) -> Result<Vec<String>, String> {
+    pub fn try_all_secrets(&self) -> Result<Vec<String>, VoiceStoreError> {
         let rows = droppen_instance::db::at(&self.0)
             .try_list_voice_provider_rows()
-            .map_err(|error| error.to_string())?;
+            .map_err(internal("cannot read voice providers"))?;
         Ok(rows
             .values()
             .filter_map(|raw| {

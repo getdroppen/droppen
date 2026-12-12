@@ -21,6 +21,8 @@ use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::{double_option, Optional};
 use droppen_instance::paths::Paths;
 
+use crate::credential_settings::{deserialize_non_null_optional, valid_slug};
+
 /// Built-in MCP server name reserved for Droppen's local agent bus.
 pub const RESERVED_SERVER_ID: &str = "droppen-agents";
 /// Maximum length of an MCP server slug id.
@@ -485,22 +487,6 @@ pub struct McpServerList {
     pub servers: Vec<McpServerInfo>,
 }
 
-/// Reject an explicit JSON `null` on a credential patch field so callers cannot
-/// accidentally believe `null` clears a stored secret when it would have been
-/// silently kept. Absent keys still hit `#[serde(default)]` -> `Optional(None)`.
-pub(crate) fn deserialize_non_null_optional<'de, D, T>(deserializer: D) -> Result<Optional<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    match Option::<T>::deserialize(deserializer)? {
-        Some(value) => Ok(Optional(Some(value))),
-        None => Err(serde::de::Error::custom(
-            "must not be null; omit the field to keep the stored value or pass an empty value to clear it",
-        )),
-    }
-}
-
 /// Request body of `PUT /api/mcp-servers/{id}`; every field follows patch
 /// semantics (absent leaves the stored value untouched). Explicit `null` on
 /// credential fields (`url`, `headers`, `env`) is rejected with `400`.
@@ -682,17 +668,9 @@ fn new_generation() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Whether `id` is a valid slug (`[a-z0-9][a-z0-9-]{0,63}`).
-pub fn valid_slug(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_SERVER_ID
-        && id.bytes().next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
 /// Validate an MCP server id (valid slug and not [`RESERVED_SERVER_ID`]).
 pub fn validate_server_id(id: &str) -> Result<(), String> {
-    if !valid_slug(id) {
+    if !valid_slug(id, MAX_SERVER_ID) {
         return Err(format!(
             "an MCP server id must be 1-{MAX_SERVER_ID} lowercase letters, digits and dashes, starting with a letter or digit"
         ));
@@ -984,7 +962,7 @@ pub(super) fn validate_agents(agents: &[String]) -> Result<Vec<String>, String> 
     let mut out = Vec::with_capacity(agents.len());
     for raw in agents {
         let id = raw.trim();
-        if !valid_slug(id) {
+        if !valid_slug(id, MAX_SERVER_ID) {
             return Err(format!(
                 "every agent id must be 1-{MAX_SERVER_ID} lowercase letters, digits and dashes, starting with a letter or digit"
             ));

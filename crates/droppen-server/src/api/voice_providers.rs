@@ -63,6 +63,7 @@ fn voice_routes_are_classified_use_to_read_and_posture_to_change() {
     assert_eq!(refusal("GET", "/api/voice/providers", limited), None);
     for (method, path) in [
         ("PUT", "/api/voice/providers/openai"),
+        ("PUT", "/api/voice/providers/openai?create=true"),
         ("DELETE", "/api/voice/providers/openai"),
         ("PUT", "/api/voice/default"),
     ] {
@@ -88,7 +89,7 @@ async fn voice_routes_refuse_scoped_callers_and_never_return_a_key() {
         let headers = [("authorization", bearer.as_str())];
         for (method, path, body) in [
             ("GET", "/api/voice/providers", None),
-            ("PUT", "/api/voice/providers/openai", Some(put.clone())),
+            ("PUT", "/api/voice/providers/openai?create=true", Some(put.clone())),
             ("DELETE", "/api/voice/providers/openai", None),
             ("PUT", "/api/voice/default", Some(json!({ "id": "openai" }))),
         ] {
@@ -105,13 +106,13 @@ async fn voice_routes_refuse_scoped_callers_and_never_return_a_key() {
     ];
     for (method, path, body) in [
         ("GET", "/api/voice/providers", None),
-        ("PUT", "/api/voice/providers/openai", Some(put.clone())),
+        ("PUT", "/api/voice/providers/openai?create=true", Some(put.clone())),
     ] {
         let (status, text) = send(&mut router, method, path, &plugin_headers, body).await;
         assert!(matches!(status, 403 | 404), "a plugin frame must be refused: {status} {text}");
     }
 
-    let (status, text) = send(&mut router, "PUT", "/api/voice/providers/openai", &[], Some(put)).await;
+    let (status, text) = send(&mut router, "PUT", "/api/voice/providers/openai?create=true", &[], Some(put.clone())).await;
     assert_eq!(status, 200, "{text}");
     assert!(!text.contains(KEY), "{text}");
     assert!(text.contains(r#""hasKey":true"#), "{text}");
@@ -126,15 +127,26 @@ async fn voice_routes_refuse_scoped_callers_and_never_return_a_key() {
     assert!(!text.contains(KEY), "{text}");
     assert!(text.contains(r#""defaultId":"openai""#), "{text}");
 
-    // Refusals do not quote the key they were sent.
-    for body in [
-        json!({ "kind": "openai", "baseUrl": "https://192.168.1.5/v1", "apiKey": KEY }),
-        json!({ "apiKey": format!("{KEY} and more") }),
-        json!({ "apiKey": null }),
+    // Adding it again is a conflict, not an overwrite.
+    let (status, text) = send(&mut router, "PUT", "/api/voice/providers/openai?create=true", &[], Some(put)).await;
+    assert_eq!(status, 409, "{text}");
+    assert!(text.contains(r#""error":"voice_provider_exists""#), "{text}");
+
+    // Refusals do not quote the key they were sent, and carry a code.
+    for (body, code) in [
+        (
+            json!({ "kind": "openai", "baseUrl": "https://192.168.1.5/v1", "apiKey": KEY }),
+            Some("voice_base_url_not_public"),
+        ),
+        (json!({ "apiKey": format!("{KEY} and more") }), Some("voice_invalid_api_key")),
+        (json!({ "apiKey": null }), None),
     ] {
         let (status, text) = send(&mut router, "PUT", "/api/voice/providers/openai", &[], Some(body.clone())).await;
         assert_eq!(status, 400, "{body}: {text}");
         assert!(!text.contains(KEY), "{body}: {text}");
+        if let Some(code) = code {
+            assert!(text.contains(&format!(r#""error":"{code}""#)), "{body}: {text}");
+        }
     }
 
     let raw = format!("transcription failed: invalid api key {KEY}");
