@@ -64,7 +64,7 @@ expect "the ACP crate elsewhere" "crates/droppen-acp/src/launch.rs" server
 expect "the ACP provider" "crates/droppen-provider-acp/src/spawn.rs" server
 expect "the web app" "web/src/main.tsx" web web_tests ui_audit web_reproducible
 expect "the voice upload both sides pin" "crates/droppen-server/src/api/voice_transcribe/contract-request.multipart" web_tests server
-expect "the server's side of it" "crates/droppen-server/src/api/voice_transcribe/contract.rs" server
+expect "the server's side of it" "crates/droppen-server/src/api/voice_transcribe/contract_tests.rs" server
 expect "prose the jobs never read" "README.md" ""
 expect "a doc the security page cites" "docs/ci-security.md" web_tests
 expect "prose and the lock file" "README.md

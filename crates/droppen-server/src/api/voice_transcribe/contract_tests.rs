@@ -138,12 +138,32 @@ async fn the_file_cut_or_changed_is_refused_with_the_clients_codes_and_nothing_i
     resampled[24..28].copy_from_slice(&44_100u32.to_le_bytes());
     resampled[28..32].copy_from_slice(&88_200u32.to_le_bytes());
     let cases: Vec<(&str, Vec<u8>, u16, &str)> = vec![
-        ("the recording a byte short", with_recording(&wav[..wav.len() - 1]), 400, "unsupported_audio"),
+        (
+            "the recording a byte short",
+            with_recording(&wav[..wav.len() - 1]),
+            400,
+            "unsupported_audio",
+        ),
         ("the recording's header only", with_recording(&wav[..44]), 400, "unsupported_audio"),
         ("the recording at another rate", with_recording(&resampled), 400, "unsupported_audio"),
-        ("the body cut in the recording", REQUEST[..REQUEST.len() / 2].to_vec(), 400, "unsupported_audio"),
-        ("the body without its closing boundary", REQUEST[..REQUEST.len() - tail().len()].to_vec(), 400, "unsupported_audio"),
-        ("the recording under another name", [head().replace("name=\"audio\"", "name=\"file\"").as_bytes(), wav, tail().as_bytes()].concat(), 400, "unsupported_audio"),
+        (
+            "the body cut in the recording",
+            REQUEST[..REQUEST.len() / 2].to_vec(),
+            400,
+            "unsupported_audio",
+        ),
+        (
+            "the body without its closing boundary",
+            REQUEST[..REQUEST.len() - tail().len()].to_vec(),
+            400,
+            "unsupported_audio",
+        ),
+        (
+            "the recording under another name",
+            [head().replace("name=\"audio\"", "name=\"file\"").as_bytes(), wav, tail().as_bytes()].concat(),
+            400,
+            "unsupported_audio",
+        ),
     ];
     for (what, body, want_status, want_code) in cases {
         let (status, text) = post(&mut router, "/api/voice/transcribe", &[], body).await;
