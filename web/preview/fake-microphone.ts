@@ -10,6 +10,9 @@
  * A scenario can have the browser refuse it (`denied`), have none at all
  * (`missing`), or be a page that cannot record (`insecure`, a plain http
  * address; `unsupported`, no microphone API).
+ *
+ * `<html data-preview-microphone="open|closed">` says whether it is live, so
+ * a spec can see that a recording let it go.
  */
 import { replaceVoiceMicrophone } from "@/features/voice-input/microphone";
 
@@ -25,10 +28,13 @@ export function installFakeMicrophone(mode: () => PreviewMicrophone): void {
       const now = mode();
       return now === "insecure" ? "insecure" : now === "unsupported" ? "unsupported" : "ok";
     },
-    open: async (take) => {
+    open: async (sink, signal) => {
       const now = mode();
       if (now === "denied") throw new DOMException("Permission denied", "NotAllowedError");
       if (now === "missing") throw new DOMException("Requested device not found", "NotFoundError");
+      if (signal.aborted) throw new DOMException("The recording was cancelled", "AbortError");
+      const root = document.documentElement;
+      root.dataset.previewMicrophone = "open";
       let sample = 0;
       const timer = setInterval(() => {
         const piece = new Float32Array((RATE * PIECE_MS) / 1000);
@@ -39,11 +45,14 @@ export function installFakeMicrophone(mode: () => PreviewMicrophone): void {
           const syllable = 0.5 + 0.5 * Math.sin(2 * Math.PI * 4.5 * t);
           piece[i] = 0.25 * syllable * Math.sin(2 * Math.PI * pitch * t);
         }
-        take(piece, RATE);
+        sink.take(piece, RATE);
       }, PIECE_MS);
       return {
+        // Every piece is handed over as it is made: nothing is left to send.
+        finish: async () => undefined,
         stop() {
           clearInterval(timer);
+          root.dataset.previewMicrophone = "closed";
         },
       };
     },

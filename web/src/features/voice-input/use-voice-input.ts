@@ -4,11 +4,18 @@
  * to `POST /api/voice/transcribe` through the view's device transport on the
  * `blob` stream class, as attachments do: the same way from the device's own
  * page and from a phone over the channel.
+ *
+ * A recording belongs to the composer it was started in, while that one is
+ * on screen: a composer hidden (a keep-alive screen switched away from) or
+ * turned off lets its microphone go and throws the recording or the
+ * transcription away. A transcript that comes back while an input method is
+ * still composing waits for the composition to end.
  */
 import { useEffect, useRef, useState } from "react";
 import { useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { useMachineRuntime } from "@/lib/machines/context";
+import { usePaneTreeVisible } from "@/lib/pane-visibility";
 import { voiceMicrophone } from "./microphone";
 import { type Transcribe, type VoiceFailure, VoiceRecorder, VoiceRefusal, type VoiceState } from "./recorder";
 import type { VoiceUnavailable } from "./voice-text";
@@ -18,7 +25,10 @@ const TRANSCRIBE = "/api/voice/transcribe";
 /** A refusal's body as the device writes it: its code, sentence and the provider's words. */
 function refusal(status: number, body: unknown): VoiceFailure {
   const record = body !== null && typeof body === "object" ? (body as Record<string, unknown>) : {};
-  const code = typeof record.error === "string" ? record.error : status === 413 ? "too_long" : "unreachable";
+  let code = typeof record.error === "string" ? record.error : status === 413 ? "too_long" : "unreachable";
+  // The device's own refusal, before anything is sent: no key is saved for
+  // the provider. The provider refusing a key it was sent is a 502.
+  if (status === 409 && code === "invalid_key") code = "missing_key";
   return {
     code,
     ...(typeof record.hint === "string" && record.hint ? { hint: record.hint } : {}),
@@ -37,21 +47,48 @@ export interface VoiceInput {
   readonly explaining: boolean;
   /** The device's provider list has been read (or there is nothing to read): `unavailable` is settled. */
   readonly ready: boolean;
+  /** Start (once the provider list is in and the page can record), or stop: stopping always works. */
   press(): void;
   /** Esc or ×: the recording or transcription thrown away, a failure or a reason put away. */
   cancel(): void;
+  /** The input method's composition ended: a transcript held back for it goes in now. */
+  compositionEnded(): void;
+}
+
+export interface VoiceInputOptions {
+  /** Off: no button, nothing asked of the device. */
+  enabled?: boolean;
+  /** Whether an input method is composing in the field: a transcript waits until it is not. */
+  composing?: () => boolean;
 }
 
 /** Voice input for a composer; `insert` puts the text where the cursor is. */
-export function useVoiceInput(insert: (text: string) => void, enabled = true): VoiceInput {
+export function useVoiceInput(insert: (text: string) => void, { enabled = true, composing }: VoiceInputOptions = {}): VoiceInput {
   const runtime = useMachineRuntime();
   const providers = useVoiceProviders(enabled);
+  const shown = usePaneTreeVisible();
   const [state, setState] = useState<VoiceState>({ kind: "idle" });
   const [explaining, setExplaining] = useState(false);
   const insertRef = useRef(insert);
   insertRef.current = insert;
+  const composingRef = useRef(composing);
+  composingRef.current = composing;
   const runtimeRef = useRef(runtime);
   runtimeRef.current = runtime;
+  /**
+   * A transcript held back while an input method composes; dropped by a
+   * cancel, a hide or the composer going. Meanwhile the button still shows
+   * it transcribing, so Esc and × can throw it away.
+   */
+  const pendingRef = useRef<string | null>(null);
+  const [held, setHeld] = useState(false);
+  /** Bumped whenever a held-back transcript is dropped, so one already on its way in is dropped too. */
+  const dropped = useRef(0);
+  const drop = () => {
+    pendingRef.current = null;
+    dropped.current++;
+    setHeld(false);
+  };
 
   const recorderRef = useRef<VoiceRecorder | null>(null);
   if (!recorderRef.current) {
@@ -71,15 +108,36 @@ export function useVoiceInput(insert: (text: string) => void, enabled = true): V
         throw new VoiceRefusal({ code: "unreachable" });
       }
       if (res.status === 401) noteUnauthorized(TRANSCRIBE);
-      const body: unknown = await res.json().catch(() => null);
+      // The body read to the end: a channel that drops after the headers is
+      // the device not answering, not a recording with no words in it.
+      let raw: string;
+      try {
+        raw = await res.text();
+      } catch (error) {
+        if (signal.aborted) throw error;
+        throw new VoiceRefusal({ code: "unreachable" });
+      }
+      let body: unknown = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = null;
+      }
       if (!res.ok) throw new VoiceRefusal(refusal(res.status, body));
+      // Only a well-formed answer's empty text means nothing was heard.
       const text = body !== null && typeof body === "object" ? (body as { text?: unknown }).text : undefined;
-      return typeof text === "string" ? text : "";
+      if (typeof text !== "string") throw new VoiceRefusal({ code: "bad_response" });
+      return text;
     };
     const recorder = new VoiceRecorder({
-      open: (take, ended) => voiceMicrophone().open(take, ended),
+      open: (sink, signal) => voiceMicrophone().open(sink, signal),
       transcribe,
-      insert: (text) => insertRef.current(text),
+      insert: (text) => {
+        if (composingRef.current?.()) {
+          pendingRef.current = text;
+          setHeld(true);
+        } else insertRef.current(text);
+      },
       onChange: (next) => {
         if (next.kind === "idle" || next.kind === "error" || next.kind === "denied") live.delete(recorder);
         else live.add(recorder);
@@ -92,19 +150,37 @@ export function useVoiceInput(insert: (text: string) => void, enabled = true): V
 
   useEffect(
     () => () => {
+      pendingRef.current = null;
+      dropped.current++;
       live.delete(recorder);
       recorder.dispose();
     },
     [recorder],
   );
 
+  // Off screen (a keep-alive screen switched away from) or turned off: the
+  // microphone is let go and the recording or transcription thrown away.
+  useEffect(() => {
+    if (shown && enabled) return;
+    pendingRef.current = null;
+    dropped.current++;
+    setHeld(false);
+    setExplaining(false);
+    recorder.cancel();
+  }, [shown, enabled, recorder]);
+
+  // What the button shows: a transcript held for the input method is still on its way.
+  const shownState: VoiceState = held ? { kind: "transcribing" } : state;
   // Esc throws away a recording or a transcription under way.
-  const active = state.kind === "starting" || state.kind === "recording" || state.kind === "transcribing";
+  const active = shownState.kind === "starting" || shownState.kind === "recording" || shownState.kind === "transcribing";
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
+      pendingRef.current = null;
+      dropped.current++;
+      setHeld(false);
       recorder.cancel();
     };
     window.addEventListener("keydown", onKey);
@@ -126,26 +202,57 @@ export function useVoiceInput(insert: (text: string) => void, enabled = true): V
               ? "no_provider"
               : null;
 
+  // Under way when the device turns out to have no provider (or no voice
+  // input) after all: thrown away, and the reason shown.
+  useEffect(() => {
+    if (!active || unavailable === null) return;
+    pendingRef.current = null;
+    dropped.current++;
+    setHeld(false);
+    recorder.cancel();
+    setExplaining(true);
+  }, [active, unavailable, recorder]);
+
+  const ready = !enabled || support !== "ok" || !providers.isPending;
   return {
-    state,
+    state: shownState,
     unavailable,
     explaining: explaining && unavailable !== null,
-    ready: !enabled || support !== "ok" || !providers.isPending,
+    ready,
     press() {
       if (!enabled) return;
+      const kind = recorder.state.kind;
+      // Stopping never depends on what the device's list says.
+      if (kind === "recording") {
+        recorder.press();
+        return;
+      }
+      if (kind !== "idle" && kind !== "error" && kind !== "denied") return;
       if (unavailable) {
         setExplaining((was) => !was);
         return;
       }
+      // Not before the list is in: whether the device can transcribe is not known yet.
+      if (!ready) return;
       setExplaining(false);
-      if (recorder.state.kind === "idle" || recorder.state.kind === "error" || recorder.state.kind === "denied") {
-        for (const other of live) if (other !== recorder) other.cancel();
-      }
+      for (const other of live) if (other !== recorder) other.cancel();
       recorder.press();
     },
     cancel() {
+      drop();
       setExplaining(false);
       recorder.cancel();
+    },
+    compositionEnded() {
+      const said = pendingRef.current;
+      if (said === null) return;
+      pendingRef.current = null;
+      setHeld(false);
+      const token = dropped.current;
+      // After the composition's own commit has reached the field and the draft.
+      setTimeout(() => {
+        if (dropped.current === token) insertRef.current(said);
+      }, 0);
     },
   };
 }

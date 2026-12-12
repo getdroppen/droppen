@@ -47,6 +47,11 @@ export class Resampler {
     for (let i = 0; i < points; i++) this.table[i] = this.kernel(i / TABLE_STEPS);
   }
 
+  /** Input samples held for outputs still to come. */
+  get buffered(): number {
+    return this.pending.length;
+  }
+
   /** Take `input`; the output samples it completes. */
   push(input: Float32Array): Float32Array {
     if (this.from === this.to) return input.slice();

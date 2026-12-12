@@ -90,7 +90,8 @@ export function VoiceControls({ voice, disabled = false }: { voice: VoiceInput; 
         type="button"
         data-voice-button=""
         disabled={disabled}
-        aria-disabled={unavailable || undefined}
+        // Until the device's list is in, pressing does nothing: it is not yet known whether it can transcribe.
+        aria-disabled={unavailable || !voice.ready || undefined}
         title={label}
         aria-label={label}
         onClick={() => voice.press()}

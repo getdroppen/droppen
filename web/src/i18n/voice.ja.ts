@@ -64,6 +64,7 @@ export const voiceJa: Record<string, string> = {
   "Recording too long: voice input takes at most 2 minutes.": "録音が長すぎます。音声入力は最長 2 分です。",
   "No words were heard in the recording.": "録音から言葉を聞き取れませんでした。",
   "The voice provider refused its API key.": "音声プロバイダーが API キーを拒否しました。",
+  "No API key is saved for the voice provider.": "音声プロバイダーの API キーが保存されていません。",
   "The voice provider’s account is out of credit.": "音声プロバイダーのアカウントのクレジットが残っていません。",
   "The voice provider is limiting requests: try again in a moment.": "音声プロバイダーがリクエストを制限しています。少し待ってからもう一度お試しください。",
   "The voice provider could not read the recording.": "音声プロバイダーが録音を読み取れませんでした。",
@@ -78,6 +79,7 @@ export const voiceJa: Record<string, string> = {
   "No microphone was found.": "マイクが見つかりません。",
   "The microphone could not be started.": "マイクを起動できませんでした。",
   "The device did not answer: check the connection and try again.": "デバイスが応答しませんでした。接続を確認してもう一度お試しください。",
+  "The device’s answer could not be read: try again.": "デバイスの応答を読み取れませんでした。もう一度お試しください。",
   "Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.":
     "音声入力には安全なページが必要です。Droppen を https で開くか、デバイス上で 127.0.0.1 から開いてください。",
   "This browser cannot record audio.": "このブラウザでは録音できません。",

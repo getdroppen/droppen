@@ -19,7 +19,7 @@ import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
 import { isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
-import { insertAt } from "@/features/voice-input/insert";
+import { editableHere, insertAt } from "@/features/voice-input/insert";
 import { useVoiceInput } from "@/features/voice-input/use-voice-input";
 import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
@@ -331,22 +331,31 @@ export function ComposerBox({
   const canAttach = allowAttach && !disabled;
   const textNow = useRef(text);
   textNow.current = text;
-  // A transcript goes in at the cursor (over what is selected), never sent.
-  const voice = useVoiceInput((said) => {
-    const field = textareaRef.current;
-    const current = field ? field.value : textNow.current;
-    const at = insertAt(current, field?.selectionStart ?? current.length, field?.selectionEnd ?? current.length, said);
-    // On a phone the field is left alone: focusing it would raise the keyboard.
-    const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-    if (field && !touch && typeof document.execCommand === "function") {
-      field.focus();
-      field.setSelectionRange(at.start, at.end);
-      // Typed in as the browser's own edit, so that undo takes it back out.
-      if (document.execCommand("insertText", false, at.piece) && field.value === at.text) return;
-    }
-    onText(at.text);
-    requestAnimationFrame(() => textareaRef.current?.setSelectionRange(at.caret, at.caret));
-  }, allowVoice);
+  // A transcript goes in at the cursor (over what is selected), never sent,
+  // and only into this composer's own text.
+  const voice = useVoiceInput(
+    (said) => {
+      const field = textareaRef.current;
+      const current = field ? field.value : textNow.current;
+      const at = insertAt(current, field?.selectionStart ?? current.length, field?.selectionEnd ?? current.length, said);
+      // On a phone the field is left alone: focusing it would raise the keyboard.
+      const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+      if (field && !touch && typeof document.execCommand === "function" && editableHere(field)) {
+        if (document.activeElement !== field) field.focus({ preventScroll: true });
+        // The browser's own edit lands wherever the focus is: only ever this field.
+        if (document.activeElement === field) {
+          field.setSelectionRange(at.start, at.end);
+          // Typed in as the browser's own edit, so that undo takes it back out.
+          if (document.execCommand("insertText", false, at.piece) && field.value === at.text) return;
+        }
+      }
+      onText(at.text);
+      requestAnimationFrame(() => {
+        if (textareaRef.current === field && field?.isConnected && document.activeElement === field) field.setSelectionRange(at.caret, at.caret);
+      });
+    },
+    { enabled: allowVoice, composing: () => ime.isComposing.current },
+  );
 
   return (
     <div
@@ -384,6 +393,11 @@ export function ComposerBox({
         disabled={disabled}
         autoFocus={autoFocus}
         {...ime.props}
+        onCompositionEnd={(e) => {
+          ime.props.onCompositionEnd(e);
+          // A transcript that came back mid-composition goes in now.
+          voice.compositionEnded();
+        }}
         onChange={(e) =>
           // Mid-composition, only mirror the DOM into state; the draft
           // write (and its fan-out to other mounted composers) waits for

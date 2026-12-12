@@ -1,9 +1,10 @@
 /*
  * The audio thread's part of a recording: the microphone's input, mixed to
  * one channel, handed to the page in pieces of about 43 ms (2048 frames at
- * 48 kHz): at a stop, what is left of the last piece is all that is lost.
- * Nothing is played: the output stays silent. Built as a file of its own
- * (`?worker&url`), so it loads from the page's origin under its script
+ * 48 kHz). At a stop the page asks for the rest (`{ flush: true }`): the
+ * last, partial piece is sent, then `{ flushed: true }`, so nothing said is
+ * cut off. Nothing is played: the output stays silent. Built as a file of its
+ * own (`?worker&url`), so it loads from the page's origin under its script
  * policy.
  */
 
@@ -25,6 +26,19 @@ const PIECE = 2048;
 class CaptureProcessor extends AudioWorkletProcessor {
   private piece = new Float32Array(PIECE);
   private filled = 0;
+
+  constructor() {
+    super();
+    this.port.onmessage = (event: MessageEvent<{ flush?: boolean }>) => {
+      if (!event.data?.flush) return;
+      if (this.filled > 0) {
+        const rest = this.piece.slice(0, this.filled);
+        this.port.postMessage({ samples: rest, rate: sampleRate }, [rest.buffer]);
+        this.filled = 0;
+      }
+      this.port.postMessage({ flushed: true });
+    };
+  }
 
   override process(inputs: Float32Array[][]): boolean {
     const channels = inputs[0] ?? [];

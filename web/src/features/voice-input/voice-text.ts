@@ -11,6 +11,7 @@ import type { VoiceFailure } from "./recorder";
 /** Codes whose fix is in Settings › Voice input: the notice links there. */
 export const SETTINGS_CODES: ReadonlySet<string> = new Set([
   "invalid_key",
+  "missing_key",
   "voice_no_provider",
   "voice_provider_not_found",
   "voice_base_url_not_public",
@@ -26,6 +27,9 @@ export function voiceFailureText(failure: VoiceFailure, t: TFunction): string {
       return t("No words were heard in the recording.");
     case "invalid_key":
       return t("The voice provider refused its API key.");
+    case "missing_key":
+      // The device refused before sending anything: no key is saved.
+      return t("No API key is saved for the voice provider.");
     case "out_of_credit":
       return t("The voice provider’s account is out of credit.");
     case "rate_limited":
@@ -54,6 +58,8 @@ export function voiceFailureText(failure: VoiceFailure, t: TFunction): string {
       return t("The microphone could not be started.");
     case "unreachable":
       return t("The device did not answer: check the connection and try again.");
+    case "bad_response":
+      return t("The device’s answer could not be read: try again.");
     default:
       return failure.hint ?? failure.code;
   }

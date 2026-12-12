@@ -9,6 +9,7 @@ import {
   MAX_RECORDING_MS,
   MAX_RECORDING_SAMPLES,
   type Microphone,
+  type MicrophoneSink,
   type OpenMicrophone,
   type VoiceClock,
   VoiceRecorder,
@@ -46,15 +47,16 @@ function fakeClock() {
 
 /** A microphone that opens (or fails) when told, and records what it was asked. */
 function fakeMicrophone() {
-  const opened: { take: (s: Float32Array, rate: number) => void; ended: () => void; stopped: boolean }[] = [];
+  const opened: (MicrophoneSink & { stopped: boolean; signal: AbortSignal })[] = [];
   let settle: { grant: () => void; reject: (e: unknown) => void } | null = null;
-  const open: OpenMicrophone = (take, ended) =>
+  const open: OpenMicrophone = (sink, signal) =>
     new Promise<Microphone>((resolve, reject) => {
-      const entry = { take, ended, stopped: false };
+      const entry = { take: sink.take, ended: sink.ended, failed: sink.failed, stopped: false, signal };
       opened.push(entry);
       settle = {
         grant: () =>
           resolve({
+            finish: async () => undefined,
             stop() {
               entry.stopped = true;
             },
@@ -115,9 +117,9 @@ test("press starts (asking for the microphone), press again stops, and the text 
   assert.equal(recorder.state.kind, "recording");
   mic.speak(2);
   recorder.press();
-  assert.equal(recorder.state.kind, "transcribing");
-  assert.equal(mic.opened[0]?.stopped, true, "stopping releases the microphone");
+  assert.equal(recorder.state.kind, "recording", "until the microphone's last piece is in");
   await tick();
+  assert.equal(mic.opened[0]?.stopped, true, "stopping releases the microphone");
   assert.deepEqual(states, ["starting", "recording", "transcribing", "idle"]);
   assert.deepEqual(inserted, ["hello there"]);
   assert.equal(sent.length, 1);
@@ -147,6 +149,7 @@ test("cancel while transcribing drops the answer and aborts the request", async 
   await tick();
   mic.speak(1);
   recorder.press();
+  await tick();
   assert.equal(recorder.state.kind, "transcribing");
   recorder.cancel();
   assert.equal(signals[0]?.aborted, true);
@@ -175,7 +178,8 @@ test("at 120 s the recording stops by itself and is transcribed", async () => {
   time.advance(MAX_RECORDING_MS - 1);
   assert.equal(recorder.state.kind, "recording");
   time.advance(1);
-  assert.equal(recorder.state.kind, "transcribing");
+  await tick();
+  assert.notEqual(recorder.state.kind, "recording", "stopped by itself");
   assert.equal(mic.opened[0]?.stopped, true);
   await tick();
   assert.deepEqual(inserted, ["hello there"]);
@@ -189,7 +193,8 @@ test("120 s of audio stops it too, and no more than 120 s is ever sent", async (
   mic.grant();
   await tick();
   mic.speak(121);
-  assert.equal(recorder.state.kind, "transcribing");
+  await tick();
+  assert.notEqual(recorder.state.kind, "recording", "stopped by itself");
   await tick();
   const view = new DataView(sent[0]!.buffer);
   assert.equal(view.getUint32(40, true), MAX_RECORDING_SAMPLES * 2, "exactly two minutes of samples");
@@ -224,7 +229,8 @@ test("a microphone that stops on its own ends the recording: what was said is se
   await tick();
   mic.speak(1.5);
   mic.opened[0]?.ended();
-  assert.equal(recorder.state.kind, "transcribing");
+  await tick();
+  assert.notEqual(recorder.state.kind, "recording");
   await tick();
   assert.deepEqual(inserted, ["hello there"]);
 });
@@ -291,6 +297,8 @@ test("pressing while the microphone is asked for or while transcribing does noth
   await tick();
   mic.speak(1);
   recorder.press();
+  recorder.press();
+  await tick();
   recorder.press();
   assert.equal(recorder.state.kind, "transcribing");
   assert.equal(mic.opened.length, 1);

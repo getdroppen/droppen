@@ -61,6 +61,7 @@ export const voiceZhTW: Record<string, string> = {
   "Recording too long: voice input takes at most 2 minutes.": "錄音太長：語音輸入最長 2 分鐘。",
   "No words were heard in the recording.": "錄音裡沒有聽到說話。",
   "The voice provider refused its API key.": "語音服務商拒絕了 API 金鑰。",
+  "No API key is saved for the voice provider.": "語音服務商還沒有儲存 API 金鑰。",
   "The voice provider’s account is out of credit.": "語音服務商帳號的額度已用完。",
   "The voice provider is limiting requests: try again in a moment.": "語音服務商正在限流：請稍後再試。",
   "The voice provider could not read the recording.": "語音服務商無法讀取這段錄音。",
@@ -74,6 +75,7 @@ export const voiceZhTW: Record<string, string> = {
   "No microphone was found.": "找不到麥克風。",
   "The microphone could not be started.": "麥克風無法啟動。",
   "The device did not answer: check the connection and try again.": "裝置沒有回應：請檢查連線後再試。",
+  "The device’s answer could not be read: try again.": "無法讀取裝置的回應：請再試一次。",
   "Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.":
     "語音輸入需要安全的頁面：請用 https 開啟 Droppen，或在裝置本身上用 127.0.0.1 開啟。",
   "This browser cannot record audio.": "這個瀏覽器無法錄音。",

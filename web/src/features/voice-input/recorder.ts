@@ -22,8 +22,10 @@ export const MAX_RECORDING_SAMPLES = (MAX_RECORDING_MS / 1000) * VOICE_SAMPLE_RA
  * Why a voice input failed: the transcription route's code (`invalid_key`,
  * `out_of_credit`, … `voice_no_provider`), or one of this side's —
  * `too_short`, `nothing_heard` (the provider heard no words),
- * `no_microphone`, `microphone_failed` and `unreachable` (the device did not
- * answer). `detail` is the provider's own words, redacted by the device.
+ * `no_microphone`, `microphone_failed`, `unreachable` (the device did not
+ * answer, or stopped answering mid-way), `bad_response` (its answer could not
+ * be read) and `missing_key` (the device's 409 `invalid_key`: no key saved,
+ * nothing sent). `detail` is the provider's own words, redacted by the device.
  */
 export interface VoiceFailure {
   readonly code: string;
@@ -43,17 +45,35 @@ export type VoiceState =
   /** The microphone was refused: by the reader, or by the browser's settings. */
   | { readonly kind: "denied" };
 
-/** A live microphone: stop it, and every track it holds is released. */
+/** Where a live microphone hands what it hears. */
+export interface MicrophoneSink {
+  /** Samples (mono, at `rate`) as they come. */
+  take(samples: Float32Array, rate: number): void;
+  /** It stopped on its own (unplugged, or the system took it): what it gave is kept and sent. */
+  ended(): void;
+  /** It broke while recording (the audio thread failed): nothing it gave is kept. */
+  failed(): void;
+}
+
+/** A live microphone. */
 export interface Microphone {
+  /**
+   * Hand over what is still on its way (the audio thread's last, partial
+   * piece), then resolve; bounded, so a thread that never answers does not
+   * hold the stop. The tracks stay open until `stop`.
+   */
+  finish(): Promise<void>;
+  /** Stop at once: every track released, nothing more handed over. */
   stop(): void;
 }
 
 /**
- * Open the microphone: `take` is handed its samples (mono, at `rate`) as they
- * come; `ended` is called if it stops on its own (unplugged, or the system
- * took it). Rejects with the browser's `DOMException` when it cannot open.
+ * Open the microphone, handing what it hears to `sink`. Rejects with the
+ * browser's `DOMException` when it cannot open. `signal` is the recording
+ * thrown away while it opens: whatever was already taken (a granted stream,
+ * the audio context) is released at once, and the promise rejects.
  */
-export type OpenMicrophone = (take: (samples: Float32Array, rate: number) => void, ended: () => void) => Promise<Microphone>;
+export type OpenMicrophone = (sink: MicrophoneSink, signal: AbortSignal) => Promise<Microphone>;
 
 /** Send a WAV file for transcription: the text, or a thrown `VoiceRefusal`. */
 export type Transcribe = (wav: Uint8Array<ArrayBuffer>, signal: AbortSignal) => Promise<string>;
@@ -93,12 +113,16 @@ export function transcriptionFailure(error: unknown): VoiceFailure {
 
 export class VoiceRecorder {
   private current: VoiceState = { kind: "idle" };
-  /** Bumped by every start and cancel: work begun under an older one is dropped. */
+  /** Bumped by every start, cancel and failure: work begun under an older one is dropped. */
   private generation = 0;
+  /** The microphone being opened, to be thrown away by a cancel. */
+  private opening: AbortController | null = null;
   private microphone: Microphone | null = null;
   private resampler: Resampler | null = null;
   private pieces: Int16Array[] = [];
   private samples = 0;
+  /** Stopped, and waiting for the microphone's last piece. */
+  private stopping = false;
   private timer: unknown = null;
   private abort: AbortController | null = null;
   private readonly clock: VoiceClock;
@@ -120,6 +144,11 @@ export class VoiceRecorder {
     return this.current;
   }
 
+  /** The audio held (16 kHz samples, and input the resampler keeps): none once a recording is sent, refused or thrown away. */
+  get held(): number {
+    return this.samples + (this.resampler?.buffered ?? 0);
+  }
+
   /**
    * The button: from rest (or after a failure) start recording; while
    * recording stop and transcribe. Asking for the microphone and
@@ -135,18 +164,14 @@ export class VoiceRecorder {
   cancel(): void {
     if (this.current.kind === "idle") return;
     this.generation++;
-    this.release();
-    this.abort?.abort();
-    this.abort = null;
+    this.discard();
     this.set({ kind: "idle" });
   }
 
   /** The composer is going: nothing is kept, nothing more is reported. */
   dispose(): void {
     this.generation++;
-    this.release();
-    this.abort?.abort();
-    this.abort = null;
+    this.discard();
   }
 
   private set(state: VoiceState): void {
@@ -154,41 +179,68 @@ export class VoiceRecorder {
     this.deps.onChange(state);
   }
 
-  private start(): void {
-    const generation = ++this.generation;
+  /** Everything let go: the microphone (open or opening), the upload, and the audio. */
+  private discard(): void {
+    this.opening?.abort();
+    this.opening = null;
+    this.release();
+    this.abort?.abort();
+    this.abort = null;
+    this.forget();
+  }
+
+  /** The audio dropped. */
+  private forget(): void {
     this.pieces = [];
     this.samples = 0;
     this.resampler = null;
+    this.stopping = false;
+  }
+
+  private start(): void {
+    const generation = ++this.generation;
+    this.forget();
+    const opening = new AbortController();
+    this.opening = opening;
     this.set({ kind: "starting" });
+    const live = () => generation === this.generation;
     // Called at once, inside the press: a browser lets audio start only
     // from the reader's own gesture.
-    let opening: Promise<Microphone>;
+    let opened: Promise<Microphone>;
     try {
-      opening = this.deps.open(
-        (samples, rate) => {
-          if (generation === this.generation) this.take(samples, rate);
+      opened = this.deps.open(
+        {
+          take: (samples, rate) => {
+            if (live()) this.take(samples, rate);
+          },
+          ended: () => {
+            if (live() && this.current.kind === "recording") this.finish();
+          },
+          failed: () => {
+            if (live() && (this.current.kind === "recording" || this.current.kind === "starting")) this.fail({ code: "microphone_failed" });
+          },
         },
-        () => {
-          if (generation === this.generation && this.current.kind === "recording") this.finish();
-        },
+        opening.signal,
       );
     } catch (error) {
-      opening = Promise.reject(error);
+      opened = Promise.reject(error);
     }
-    opening.then(
+    opened.then(
       (microphone) => {
-        if (generation !== this.generation) {
+        if (!live()) {
           microphone.stop();
           return;
         }
+        this.opening = null;
         this.microphone = microphone;
         this.timer = this.clock.setTimeout(() => {
-          if (generation === this.generation && this.current.kind === "recording") this.finish();
+          if (live() && this.current.kind === "recording") this.finish();
         }, MAX_RECORDING_MS);
         this.set({ kind: "recording", since: this.clock.now() });
       },
       (error: unknown) => {
-        if (generation !== this.generation) return;
+        if (!live()) return;
+        this.opening = null;
         const failure = microphoneFailure(error);
         this.set(failure === "denied" ? { kind: "denied" } : { kind: "error", failure });
       },
@@ -214,7 +266,7 @@ export class VoiceRecorder {
     this.samples += kept.length;
   }
 
-  /** Stop the microphone and its timer; what was recorded stays. */
+  /** Stop the microphone and its timer. */
   private release(): void {
     this.microphone?.stop();
     this.microphone = null;
@@ -222,19 +274,40 @@ export class VoiceRecorder {
     this.timer = null;
   }
 
-  /** Stop recording; too short a recording is refused, anything else is transcribed. */
+  /** The microphone broke: nothing it gave is kept or sent. */
+  private fail(failure: VoiceFailure): void {
+    this.generation++;
+    this.discard();
+    this.set({ kind: "error", failure });
+  }
+
+  /**
+   * Stop recording: the microphone's last piece is waited for (briefly),
+   * then too short a recording is refused and anything else transcribed.
+   */
   private finish(): void {
+    if (this.stopping) return;
+    this.stopping = true;
     const generation = this.generation;
-    this.release();
+    if (this.timer !== null) this.clock.clearTimeout(this.timer);
+    this.timer = null;
+    const rest = this.microphone ? this.microphone.finish().catch(() => undefined) : Promise.resolve();
+    void rest.then(() => {
+      if (generation !== this.generation) return;
+      this.release();
+      this.send(generation);
+    });
+  }
+
+  private send(generation: number): void {
     if (this.resampler) this.keep(this.resampler.flush());
-    this.resampler = null;
-    if ((this.samples / VOICE_SAMPLE_RATE) * 1000 < MIN_RECORDING_MS) {
-      this.pieces = [];
+    const long = (this.samples / VOICE_SAMPLE_RATE) * 1000 >= MIN_RECORDING_MS;
+    const wav = long ? encodeWav(this.pieces) : null;
+    this.forget();
+    if (!wav) {
       this.set({ kind: "error", failure: { code: "too_short" } });
       return;
     }
-    const wav = encodeWav(this.pieces);
-    this.pieces = [];
     this.set({ kind: "transcribing" });
     const abort = new AbortController();
     this.abort = abort;

@@ -71,11 +71,12 @@ function microphone(support: VoiceSupport = "ok", refuse?: string) {
   const state = { opened: 0, stopped: 0, take: null as null | ((samples: Float32Array, rate: number) => void) };
   replaceVoiceMicrophone({
     support: () => support,
-    open: async (take) => {
+    open: async (sink) => {
       state.opened++;
       if (refuse) throw Object.assign(new Error(refuse), { name: refuse });
-      state.take = take;
+      state.take = sink.take;
       return {
+        finish: async () => undefined,
         stop() {
           state.stopped++;
           state.take = null;
@@ -133,7 +134,7 @@ async function mount(transport: Transport, initial: string) {
   submitted.length = 0;
   const page = await mountTree(<Harness initial={initial} />);
   // The provider list has been read.
-  await until("the voice button", () => !!button() && controls()?.getAttribute("data-voice-state") !== undefined);
+  await until("the voice button", () => !!first((n) => n.hasAttribute("data-voice-ready")));
   await React.act(async () => new Promise((resolve) => setTimeout(resolve, 30)));
   return page;
 }
@@ -188,7 +189,7 @@ test("a failure leaves the message as it was and says why, with the way to Setti
 
   // Dismissed, the button is back at rest.
   await press(all().find((n) => n.getAttribute("aria-label") === "dismiss"));
-  assert.equal(notice(), undefined);
+  assert.ok(!notice(), "no notice");
   assert.equal(controls()?.getAttribute("data-voice-state"), "idle");
 });
 
@@ -242,13 +243,13 @@ test("on an insecure page the button is greyed, records nothing, and says why wh
   assert.equal(controls()?.getAttribute("data-voice-state"), "unavailable-insecure");
   assert.equal(button()?.getAttribute("aria-disabled"), "true");
   assert.ok(greyed(), "greyed");
-  assert.equal(notice(), undefined, "nothing said until asked");
+  assert.ok(!notice(), "nothing said until asked");
   await press(button());
   assert.equal(notice()?.getAttribute("data-voice-notice"), "insecure");
   assert.match(notice()?.textContent ?? "", /needs a secure page/);
   assert.equal(mic.state.opened, 0, "the microphone is never asked for");
   await press(button());
-  assert.equal(notice(), undefined, "pressed again, the reason goes away");
+  assert.ok(!notice(), "pressed again, the reason goes away");
   assert.equal(textarea()?.value, "typed");
 });
 
