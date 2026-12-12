@@ -245,4 +245,5 @@ fn code_of(text: &str) -> String {
         .unwrap_or_default()
 }
 
+mod contract;
 mod upload;
