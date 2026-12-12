@@ -462,6 +462,8 @@ export const zhCN: Record<string, string> = {
   "1 background task still running": "1 个后台任务仍在运行",
   "{{n}} background tasks still running": "{{n}} 个后台任务仍在运行",
   "no output for a while": "已经一段时间没有新输出",
+  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
+    "这条消息换了设置，需要重启会话进程，正在等 1 个后台任务结束——结束后会自动发出去，超时也会自动继续",
   "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
     "这条消息换了设置，需要重启会话进程，正在等 {{n}} 个后台任务结束——结束后会自动发出去，超时也会自动继续",
   /* the panel floating over the transcript, and the sidebar roll-up */

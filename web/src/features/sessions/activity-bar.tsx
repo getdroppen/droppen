@@ -135,7 +135,9 @@ export function AwaitingBackgroundNotice({ resident }: { resident: ResidentInfo 
   return (
     <div data-signal="waiting" className="border-t border-border px-4 py-1 font-mono text-2xs leading-4 text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]">
       {t(
-        "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless",
+        resident.background === 1
+          ? "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless"
+          : "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless",
         { n: resident.background },
       )}
     </div>

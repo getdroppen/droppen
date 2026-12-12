@@ -4,6 +4,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvid
 import { JSDOM } from "jsdom";
 import * as React from "react";
 import { createResident, createSessionSummary, type SessionSummary } from "../fixtures/datasets/sessions.js";
+import { AwaitingBackgroundNotice } from "../src/features/sessions/activity-bar.js";
 import { GroupHeader, SessionRow } from "../src/features/sessions/sessions-layout.js";
 import { ja } from "../src/i18n/ja.js";
 import { zhTW } from "../src/i18n/zh-TW.js";
@@ -62,6 +63,25 @@ test("background alone needs no live dot or edge, even without a resident count"
   assert.equal(pure.querySelectorAll(mark).length, 1);
   assert.equal(pure.querySelector(mark)?.textContent, "background 5");
   assert.equal(pure.querySelector("[data-live], [data-edge]"), null);
+});
+
+test("a background-only row uses the English singular title for one task", () => {
+  const title = (count: number) =>
+    row({ ...background, resident: createResident({ background: count }) }).querySelector(mark)?.getAttribute("title");
+  assert.equal(title(1), "1 background task still running");
+  assert.equal(title(2), "2 background tasks still running");
+});
+
+test("the waiting notice uses the singular for one background task and the plural for two", () => {
+  const notice = (count: number, lang = "en") => {
+    const resident = createResident({ queued: 1, awaitingBackground: true, background: count });
+    return JSDOM.fragment(draw(<AwaitingBackgroundNotice resident={resident} />, lang)).textContent ?? "";
+  };
+  assert.match(notice(1), /waiting for 1 background task to finish/);
+  assert.match(notice(2), /waiting for 2 background tasks to finish/);
+  for (const lang of ["zh-CN", "zh-TW", "ja"]) {
+    assert.equal(notice(1, lang), notice(2, lang).replace("2", "1"));
+  }
 });
 
 test("the heading explains the session count in each language", () => {

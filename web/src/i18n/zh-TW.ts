@@ -462,6 +462,8 @@ export const zhTW: Record<string, string> = {
   "1 background task still running": "1 個背景工作仍在執行",
   "{{n}} background tasks still running": "{{n}} 個背景工作仍在執行",
   "no output for a while": "已經一段時間沒有新輸出",
+  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
+    "這則訊息換了設定，需要重啟工作階段行程，正在等 1 個背景工作結束——結束後會自動送出，逾時也會自動繼續",
   "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
     "這則訊息換了設定，需要重啟工作階段行程，正在等 {{n}} 個背景工作結束——結束後會自動送出，逾時也會自動繼續",
   /* the panel floating over the transcript, and the sidebar roll-up */
