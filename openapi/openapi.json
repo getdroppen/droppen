@@ -2902,6 +2902,32 @@
         ],
         "type": "string"
       },
+      "InputCounts": {
+        "description": "How many inputs of each origin the whole transcript holds.",
+        "properties": {
+          "peer": {
+            "description": "Messages other sessions sent.",
+            "type": "integer"
+          },
+          "person": {
+            "description": "Inputs the person typed.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person",
+          "peer"
+        ],
+        "type": "object"
+      },
+      "InputOrigin": {
+        "description": "Whose an input is.",
+        "enum": [
+          "person",
+          "peer"
+        ],
+        "type": "string"
+      },
       "InstallMethod": {
         "description": "How a CLI was installed, read off where its binary really lives.",
         "enum": [
@@ -6440,6 +6466,94 @@
           "totalItems",
           "hasMoreBefore",
           "startFp"
+        ],
+        "type": "object"
+      },
+      "SessionInput": {
+        "description": "One input, where it stands and what it begins with.",
+        "properties": {
+          "at": {
+            "description": "Its first item's timestamp, when the transcript has one.",
+            "nullable": true,
+            "type": "string"
+          },
+          "files": {
+            "description": "How many other files came with it.",
+            "type": "integer"
+          },
+          "fromName": {
+            "description": "The sending session's name, on another session's message that names\none: one line, at most 80 characters.",
+            "type": "string"
+          },
+          "fromRef": {
+            "description": "Who sent another session's message, as its envelope's `from` says\n(`<source>/<id>` for a session on this device's agent bus).",
+            "type": "string"
+          },
+          "images": {
+            "description": "How many images came with it.",
+            "type": "integer"
+          },
+          "index": {
+            "description": "Absolute index of its first item, in the numbering of the session\nfeed's `startIndex`/`endIndex` and of `GET …/history`.",
+            "type": "integer"
+          },
+          "more": {
+            "description": "It says more than `preview` shows.",
+            "type": "boolean"
+          },
+          "preview": {
+            "description": "At most 4 lines and 140 characters of what it says, blank lines\ndropped, whitespace runs inside a line collapsed to one space, `…`\nwhere it was cut; another session's message without its envelope.\nEmpty when it is attachments alone.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "at",
+          "preview",
+          "more",
+          "images",
+          "files"
+        ],
+        "type": "object"
+      },
+      "SessionInputs": {
+        "description": "The answer to `GET /api/sessions/{source}/{id}/inputs`.",
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/InputCounts",
+            "description": "How many inputs of each origin the whole transcript holds."
+          },
+          "inputs": {
+            "description": "The newest inputs of that origin before `before`, in ascending\n`index` order: at most `limit` of them, and fewer when more would\nmake the answer larger than 256 KiB.",
+            "items": {
+              "$ref": "#/components/schemas/SessionInput"
+            },
+            "type": "array"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/InputOrigin",
+            "description": "The origin `inputs` are of: the one asked for, or else the person's\nwhen there are any and another session's when not."
+          },
+          "sig": {
+            "description": "The transcript version the answer was read from.",
+            "type": "string"
+          },
+          "totalItems": {
+            "description": "How many items that version holds.",
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "Inputs of that origin come before the first of `inputs`: ask again\nwith `before` set to its `index`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sig",
+          "totalItems",
+          "counts",
+          "origin",
+          "truncated",
+          "inputs"
         ],
         "type": "object"
       },
@@ -14518,6 +14632,119 @@
           }
         },
         "summary": "Older transcript",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{source}/{id}/inputs": {
+      "get": {
+        "deprecated": false,
+        "description": "Every input of a session's whole transcript, not just the window a client\nholds: what the person typed and what other sessions sent, where each is,\nand how each begins. See `crate::inputs`.\n\nRead-only and ungated like search, and answered over the same cached parse\nof the file as it is now, so every index is one the history route can page\nto. Nothing is marked seen, and nothing a message says is logged.",
+        "operationId": "session_inputs",
+        "parameters": [
+          {
+            "description": "Which CLI a session belongs to.",
+            "in": "path",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Source"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Whose inputs to list: `person` (what the person typed) or `peer`\n(what other sessions sent). Omitted, the person's when there are any,\nelse the other sessions'.",
+            "in": "query",
+            "name": "origin",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/InputOrigin"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whose inputs to list: `person` (what the person typed) or `peer`\n(what other sessions sent). Omitted, the person's when there are any,\nelse the other sessions'."
+            }
+          },
+          {
+            "description": "Only inputs whose index is below this one: the `index` of the first\ninput of the previous answer, to page back. Omitted, the newest.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only inputs whose index is below this one: the `index` of the first\ninput of the previous answer, to page back. Omitted, the newest."
+            }
+          },
+          {
+            "description": "How many inputs to list at most, newest first; default 300, at most\n1000. Fewer when more would make the answer larger than 256 KiB.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How many inputs to list at most, newest first; default 300, at most\n1000. Fewer when more would make the answer larger than 256 KiB."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInputs"
+                }
+              }
+            },
+            "description": "How many inputs of each origin the whole transcript holds, and the newest of one origin before `before`, with previews"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An `origin` other than `person` or `peer`"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Session not found"
+          }
+        },
+        "summary": "A session's inputs",
         "tags": [
           "sessions"
         ]

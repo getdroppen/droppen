@@ -2191,6 +2191,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{source}/{id}/inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A session's inputs
+         * @description Every input of a session's whole transcript, not just the window a client
+         *     holds: what the person typed and what other sessions sent, where each is,
+         *     and how each begins. See `crate::inputs`.
+         *
+         *     Read-only and ungated like search, and answered over the same cached parse
+         *     of the file as it is now, so every index is one the history route can page
+         *     to. Nothing is marked seen, and nothing a message says is logged.
+         */
+        get: operations["session_inputs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{source}/{id}/interrupt": {
         parameters: {
             query?: never;
@@ -4524,6 +4550,18 @@ export interface components {
          * @enum {string}
          */
         InjectionRunState: "running" | "ok" | "failed";
+        /** @description How many inputs of each origin the whole transcript holds. */
+        InputCounts: {
+            /** @description Messages other sessions sent. */
+            peer: number;
+            /** @description Inputs the person typed. */
+            person: number;
+        };
+        /**
+         * @description Whose an input is.
+         * @enum {string}
+         */
+        InputOrigin: "person" | "peer";
         /**
          * @description How a CLI was installed, read off where its binary really lives.
          * @enum {string}
@@ -6402,6 +6440,64 @@ export interface components {
             startIndex: number;
             /** @description Total item count of the transcript at `sig`. */
             totalItems: number;
+        };
+        /** @description One input, where it stands and what it begins with. */
+        SessionInput: {
+            /** @description Its first item's timestamp, when the transcript has one. */
+            at: string | null;
+            /** @description How many other files came with it. */
+            files: number;
+            /**
+             * @description The sending session's name, on another session's message that names
+             *     one: one line, at most 80 characters.
+             */
+            fromName?: string;
+            /**
+             * @description Who sent another session's message, as its envelope's `from` says
+             *     (`<source>/<id>` for a session on this device's agent bus).
+             */
+            fromRef?: string;
+            /** @description How many images came with it. */
+            images: number;
+            /**
+             * @description Absolute index of its first item, in the numbering of the session
+             *     feed's `startIndex`/`endIndex` and of `GET …/history`.
+             */
+            index: number;
+            /** @description It says more than `preview` shows. */
+            more: boolean;
+            /**
+             * @description At most 4 lines and 140 characters of what it says, blank lines
+             *     dropped, whitespace runs inside a line collapsed to one space, `…`
+             *     where it was cut; another session's message without its envelope.
+             *     Empty when it is attachments alone.
+             */
+            preview: string;
+        };
+        /** @description The answer to `GET /api/sessions/{source}/{id}/inputs`. */
+        SessionInputs: {
+            /** @description How many inputs of each origin the whole transcript holds. */
+            counts: components["schemas"]["InputCounts"];
+            /**
+             * @description The newest inputs of that origin before `before`, in ascending
+             *     `index` order: at most `limit` of them, and fewer when more would
+             *     make the answer larger than 256 KiB.
+             */
+            inputs: components["schemas"]["SessionInput"][];
+            /**
+             * @description The origin `inputs` are of: the one asked for, or else the person's
+             *     when there are any and another session's when not.
+             */
+            origin: components["schemas"]["InputOrigin"];
+            /** @description The transcript version the answer was read from. */
+            sig: string;
+            /** @description How many items that version holds. */
+            totalItems: number;
+            /**
+             * @description Inputs of that origin come before the first of `inputs`: ask again
+             *     with `before` set to its `index`.
+             */
+            truncated: boolean;
         };
         /** @description The session list response. */
         SessionList: {
@@ -11948,6 +12044,65 @@ export interface operations {
             };
             /** @description `transcript_changed`: the items before `before` are no longer the ones `fp` fingerprinted; the client's window needs replacing */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    session_inputs: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Whose inputs to list: `person` (what the person typed) or `peer`
+                 *     (what other sessions sent). Omitted, the person's when there are any,
+                 *     else the other sessions'.
+                 */
+                origin?: components["schemas"]["InputOrigin"] | null;
+                /**
+                 * @description Only inputs whose index is below this one: the `index` of the first
+                 *     input of the previous answer, to page back. Omitted, the newest.
+                 */
+                before?: number | null;
+                /**
+                 * @description How many inputs to list at most, newest first; default 300, at most
+                 *     1000. Fewer when more would make the answer larger than 256 KiB.
+                 */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                /** @description Which CLI a session belongs to. */
+                source: components["schemas"]["Source"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many inputs of each origin the whole transcript holds, and the newest of one origin before `before`, with previews */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInputs"];
+                };
+            };
+            /** @description An `origin` other than `person` or `peer` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

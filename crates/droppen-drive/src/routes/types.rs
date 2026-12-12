@@ -450,6 +450,21 @@ pub struct SearchQuery {
     pub limit: Option<u32>,
 }
 
+/// Query for `GET /api/sessions/{source}/{id}/inputs`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, Schematic)]
+pub struct InputsQuery {
+    /// Whose inputs to list: `person` (what the person typed) or `peer`
+    /// (what other sessions sent). Omitted, the person's when there are any,
+    /// else the other sessions'.
+    pub origin: Option<crate::inputs::InputOrigin>,
+    /// Only inputs whose index is below this one: the `index` of the first
+    /// input of the previous answer, to page back. Omitted, the newest.
+    pub before: Option<u32>,
+    /// How many inputs to list at most, newest first; default 300, at most
+    /// 1000. Fewer when more would make the answer larger than 256 KiB.
+    pub limit: Option<u32>,
+}
+
 /// Query for `GET /api/sessions/{source}/{id}/first-unread`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, Schematic)]
 pub struct FirstUnreadQuery {

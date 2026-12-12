@@ -1186,6 +1186,7 @@ impl DriveState {
             .get("/api/sessions/{source}/{id}/history", session_history)
             .get("/api/sessions/{source}/{id}/search", session_search)
             .get("/api/sessions/{source}/{id}/first-unread", session_first_unread)
+            .get("/api/sessions/{source}/{id}/inputs", session_inputs)
             .get("/api/sessions/{source}/{id}/agents", session_agents)
             .get("/api/sessions/{source}/{id}/agents/{agentId}", agent_transcript)
             .get("/api/sessions/{source}/{id}/checklist", session_checklist)

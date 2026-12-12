@@ -26,6 +26,7 @@ pub(crate) mod idempotent;
 pub mod routes;
 pub mod chats;
 pub mod feed;
+pub mod inputs;
 pub mod peek;
 pub mod schedule;
 pub mod voice;
