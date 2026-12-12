@@ -7,6 +7,7 @@ export type PreviewScenarioId =
   | "workspace-default"
   | "session-streaming"
   | "session-tools"
+  | "session-background"
   | "session-approvals"
   | "session-cross-agent"
   | "session-long-history"
@@ -119,6 +120,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "Collapsed StepGroup, Claude/MCP/Codex/ACP tools, failed/rejected/running/background, 35-line fold",
     defaultRoute: "/sessions/claude/sess-tool-matrix",
+  },
+  {
+    id: "session-background",
+    label: "Sessions · Background tasks",
+    group: "sessions",
+    description: "Background tasks in a directory with working, queued, asking, and unread sessions",
+    defaultRoute: "/sessions",
   },
   {
     id: "session-approvals",

@@ -459,8 +459,11 @@ export const zhCN: Record<string, string> = {
   /* live activity: what a session is doing right now */
   queued: "排队中",
   "{{n}} messages queued": "{{n}} 条消息排队中",
+  "1 background task still running": "1 个后台任务仍在运行",
   "{{n}} background tasks still running": "{{n}} 个后台任务仍在运行",
   "no output for a while": "已经一段时间没有新输出",
+  "this message needs a fresh session process (the settings changed), so it is waiting for 1 background task to finish — it goes in automatically, and after a timeout regardless":
+    "这条消息换了设置，需要重启会话进程，正在等 1 个后台任务结束——结束后会自动发出去，超时也会自动继续",
   "this message needs a fresh session process (the settings changed), so it is waiting for {{n}} background tasks to finish — it goes in automatically, and after a timeout regardless":
     "这条消息换了设置，需要重启会话进程，正在等 {{n}} 个后台任务结束——结束后会自动发出去，超时也会自动继续",
   /* the panel floating over the transcript, and the sidebar roll-up */
@@ -804,6 +807,8 @@ export const zhCN: Record<string, string> = {
   "asking you": "在问你",
   "{{n}} unread messages": "{{n}} 条未读消息",
   "{{n}} working": "{{n}} 个会话工作中",
+  "1 session has background tasks": "1 个会话有后台任务",
+  "{{n}} sessions have background tasks": "{{n}} 个会话有后台任务",
   "{{n}} asking you": "{{n}} 个会话在问你",
   "a session on this screen is working": "此屏幕有会话正在工作",
   "the agent is asking you a question": "agent 在问你问题，等你回答",

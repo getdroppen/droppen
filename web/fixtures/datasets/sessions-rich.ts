@@ -21,6 +21,7 @@ import {
   type SessionPermission,
   type SessionQuestion,
   type SessionRecord,
+  type SessionSummary,
   type TranscriptItem,
 } from "./sessions";
 
@@ -78,6 +79,49 @@ export function createWorkspaceSessions(clock: Clock = createClock()): SessionRe
       claudeRoot: "local",
     }),
   ];
+}
+
+/** One directory with overlapping activity, unread messages and background tasks. */
+export function createBackgroundSessions(clock: Clock): SessionRecord[] {
+  const rows: (Partial<SessionSummary> & Pick<SessionSummary, "id" | "title">)[] = [
+    {
+      id: "sess-bench",
+      title: "Run benchmarks",
+      status: "waiting",
+      activity: "background",
+      resident: createResident({ background: 3 }),
+    },
+    {
+      id: "sess-retries",
+      title: "Test retries",
+      status: "running",
+      activity: "working",
+      unread: true,
+      unreadCount: 2,
+      resident: createResident({ phase: "working", background: 2, turnStartedAt: clock.minutesAgo(3) }),
+    },
+    {
+      id: "sess-checks",
+      title: "Check webhooks",
+      status: "running",
+      activity: "queued",
+      resident: createResident({
+        background: 1,
+        queued: 1,
+        queuedMessages: [{ id: "q-check", text: "Check the response headers.", steered: false }],
+      }),
+    },
+    {
+      id: "sess-timeout",
+      title: "Choose a timeout",
+      status: "running",
+      activity: "working",
+      asking: true,
+      resident: createResident({ phase: "working", asking: true, background: 4 }),
+    },
+    { id: "sess-docs", title: "Update API docs" },
+  ];
+  return rows.map((row) => createSessionRecord(createSessionSummary({ source: "claude", ...row }, clock), []));
 }
 
 /**

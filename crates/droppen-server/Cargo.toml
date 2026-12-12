@@ -127,7 +127,7 @@ sha2 = "0.10"
 # (`regex`); a device's push key and an enrollment code (`p256`, `rand`); the
 # device's copy of a machine's index in the gateway's tests (`droppen-client`).
 rusqlite = { version = "0.41", features = ["bundled"] }
-p256 = { version = "0.13", features = ["ecdh"] }
+p256 = { version = "0.14", features = ["ecdh"] }
 droppen-client = { path = "../droppen-client" }
 # Reading a compressed answer back (`static_files`' tests).
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

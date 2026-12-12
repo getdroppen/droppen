@@ -31,7 +31,7 @@ hkdf = "0.12"
 hmac = "0.12"
 libc = "0.2"
 # The VAPID key (ES256) and Web Push's key agreement.
-p256 = { version = "0.13", features = ["ecdh"] }
+p256 = { version = "0.14", features = ["ecdh"] }
 rand = "0.8"
 # Bark's and Web Push's requests. `default-features = false` drops
 # `default-tls` (native-tls/OpenSSL) so the binary keeps linking nothing but

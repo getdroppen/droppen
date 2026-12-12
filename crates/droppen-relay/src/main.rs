@@ -103,7 +103,7 @@ struct KeygenArgs {}
 
 impl KeygenArgs {
     fn run(self) -> Result<(), String> {
-        let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key = droppen_proto::keys::ed25519_generate(&mut rand::rngs::OsRng);
         eprintln!(
             "public key {} — keep DROPPEN_RELAY_KEY secret (a secret env var, or DROPPEN_RELAY_STATE_DIR on a volume)",
             droppen_relay_core::config::hex(&key.verifying_key().to_bytes())
@@ -148,7 +148,7 @@ struct RotateKeyArgs {}
 impl RotateKeyArgs {
     async fn run(self) -> Result<(), String> {
         let config = droppen_relay_core::Config::from_env()?;
-        let new = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let new = droppen_proto::keys::ed25519_generate(&mut rand::rngs::OsRng);
         droppen_relay_core::uplink::rotate(&config, &new).await?;
         if droppen_relay_core::config::env("DROPPEN_RELAY_KEY").is_none() {
             if let Some(dir) = &config.state_dir {

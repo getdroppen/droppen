@@ -63,6 +63,32 @@ const CHIP_CLASS = {
   background: "text-muted shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
 } as const;
 
+function BackgroundDot() {
+  return <span aria-hidden="true" data-shape="dot" className="size-1.5 shrink-0 rounded-full shadow-[inset_0_0_0_1.25px_currentColor]" />;
+}
+
+/** Folder headings count sessions. A row's secondary mark counts its tasks. */
+export function BackgroundCount({ count, unit }: { count: number; unit: "sessions" | "tasks" }) {
+  const { t } = useTranslation();
+  const title =
+    unit === "sessions"
+      ? t(count === 1 ? "1 session has background tasks" : "{{n}} sessions have background tasks", { n: count })
+      : count > 0
+        ? t(count === 1 ? "1 background task still running" : "{{n}} background tasks still running", { n: count })
+        : t("background");
+  return (
+    <span
+      title={title}
+      aria-label={title}
+      data-activity="background"
+      className={cn("inline-flex h-4 shrink-0 items-center gap-1 px-1 font-mono text-[10px] leading-none tabular-nums", CHIP_CLASS.background)}
+    >
+      <BackgroundDot />
+      {count > 0 && count}
+    </span>
+  );
+}
+
 /**
  * What a session is doing, as a labelled chip: `工作中 · 3m`, `排队 2`,
  * `后台 3`, `在问你`. Null for a session doing nothing — including one whose
@@ -81,11 +107,12 @@ export function ActivityChipView({ row, className }: { row: AttentionRow; classN
   const chip = activityChip(row, now);
   if (!chip) return null;
   const badge = activityBadge(row);
+  const background = badge.kind === "background" ? badge.background : 0;
   const title =
     chip.kind === "asking"
       ? t("the agent is asking you a question")
       : chip.kind === "background"
-        ? t("{{n}} background tasks still running", { n: badge.kind === "background" ? badge.background : 0 })
+        ? t(background === 1 ? "1 background task still running" : "{{n}} background tasks still running", { n: background })
         : chip.kind === "queued"
           ? t("{{n}} messages queued", { n: badge.kind === "queued" ? badge.queued : 0 })
           : t("agent is working");
@@ -104,7 +131,7 @@ export function ActivityChipView({ row, className }: { row: AttentionRow; classN
       ) : chip.kind === "queued" ? (
         <span aria-hidden="true" data-shape="dot" className="size-1.5 shrink-0 rounded-full bg-current" />
       ) : chip.kind === "background" ? (
-        <span aria-hidden="true" data-shape="dot" className="size-1.5 shrink-0 rounded-full shadow-[inset_0_0_0_1.25px_currentColor]" />
+        <BackgroundDot />
       ) : null}
       <span className="tabular-nums">{chipText(chip, t)}</span>
     </span>

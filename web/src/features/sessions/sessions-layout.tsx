@@ -25,13 +25,9 @@ import { LinkFirstRun } from "@/features/link/first-run";
 import { useNewSessionShortcut, useOpenNewSession } from "@/features/sessions/new-session-open";
 import { RenameSessionDialog, type RenameTarget } from "@/features/sessions/rename-dialog";
 import { useSessionPin } from "@/features/sessions/session-pin";
-import { ActivityChipView, EdgeBar, EDGE_CLASS, UnreadPill } from "@/features/sessions/attention-badges";
-import {
-  attentionState,
-  groupAttention,
-  unreadCountOf,
-  type AttentionRow,
-} from "@/features/sessions/session-attention";
+import { ActivityChipView, BackgroundCount, EdgeBar, EDGE_CLASS, UnreadPill } from "@/features/sessions/attention-badges";
+import { activityBadge, hasBackgroundTasks, residentOf } from "@/features/sessions/session-activity";
+import { attentionState, groupAttention, unreadCountOf, type AttentionRow } from "@/features/sessions/session-attention";
 import {
   buildDeviceList,
   buildSessionList,
@@ -82,10 +78,9 @@ function RelativeTime({ iso }: { iso: string | null }) {
 /**
  * What a session is doing and how much of it you have not read, side by side.
  *
- * Two independent facts, so both can show at once: a working session can be
- * holding three answers you have not seen, and an idle one can be holding
- * some. `unread` is the count to draw; the detail header passes none, because
- * the session it sits on is the one being read.
+ * The main activity and unread count share the title line. The detail header
+ * omits unread because its session is being read. Concurrent background tasks
+ * have their own mark on the sidebar row's metadata line.
  */
 export function StatusBadge({ session, unread = 0 }: { session: AttentionRow; unread?: number }) {
   return (
@@ -177,6 +172,9 @@ export const SessionRow = memo(function SessionRow({
         )}
         <SourceIcon source={session.source} acpAgent={session.acpAgent} machine={machine} className="text-muted" />
         {dirLabel && <span className="truncate font-mono text-2xs text-faint">{dirLabel}</span>}
+        {hasBackgroundTasks(session) && activityBadge(session).kind !== "background" && (
+          <BackgroundCount unit="tasks" count={residentOf(session)?.background ?? 0} />
+        )}
         {children.length > 0 && <SubagentCount list={children} isOpen={isOpen} />}
         <span className="ml-auto shrink-0 font-mono text-2xs text-faint">
           <RelativeTime iso={session.updatedAt} />
@@ -521,6 +519,7 @@ export const GroupHeader = memo(function GroupHeader({
   // Always shown, open or folded: the heading is where a long list is read
   // first, and a folded one is otherwise the only place this survives at all.
   const inside = groupAttention(list);
+  const background = list.reduce((n, row) => hasBackgroundTasks(row) ? n + 1 : n, 0);
   return (
     <button
       type="button"
@@ -565,6 +564,7 @@ export const GroupHeader = memo(function GroupHeader({
             {inside.working}
           </span>
         )}
+        {background > 0 && <BackgroundCount unit="sessions" count={background} />}
         <UnreadPill count={inside.unread} />
         <span className="min-w-4 px-1 text-center font-mono text-2xs tabular-nums text-faint">{list.length}</span>
       </span>

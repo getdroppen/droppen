@@ -22,7 +22,7 @@ droppen-instance = { path = "../droppen-instance" }
 gotcha_core = { workspace = true }
 libc = "0.2"
 # Machine-signed stream heads and manifests.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 futures-util = "0.3"
 rand = "0.8"
 # The hub's HTTP endpoints. `default-features = false` drops `default-tls`

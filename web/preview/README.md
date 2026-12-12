@@ -18,7 +18,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 
 | Parameter | Values | Default | Effect |
 |---|---|---|---|
-| `scenario` | Any scenario ID from the table below (44 built-in scenarios: 36 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
+| `scenario` | Any scenario ID from the table below (45 built-in scenarios: 37 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
 | `route` | Any same-origin relative path (e.g. `/sessions/codex/sess-search-index`, `/files?path=/Users/alex/code/shop-api`) | Scenario default | Overrides the initial app route (protocol-relative `//` and external URLs are rejected) |
 | `theme` | `light` \| `dark` | Stored / system | Applies the color theme before mount |
 | `lang` | `en` \| `zh-CN` \| `zh-TW` \| `ja` | Stored / browser | Applies the UI language before mount |
@@ -54,6 +54,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `workspace-default` | Sessions | `/sessions/claude/sess-checkout-retry` | Multi-project sessions across Claude Code, Codex, ACP, and an external read-only session |
 | `session-streaming` | Sessions | `/sessions/claude/sess-streaming-live` | Live `draft` thinking tokens, KaTeX math, Mermaid diagram, code diff, wide table, inline PNG lightbox, and file chip |
 | `session-tools` | Sessions | `/sessions/claude/sess-tool-matrix` | Collapsed `StepGroup`, Claude/MCP/Codex/ACP tools, succeeded/failed/rejected/running/background states, `structuredPatch`, and 35-line collapsible output |
+| `session-background` | Sessions | `/sessions` | Fold and expand `shop-api` to compare counts for working and background sessions. Rows show background tasks alone and alongside work, a queue, a question, and unread messages. |
 | `session-approvals` | Sessions | `/sessions/claude/sess-approvals-live` | Pending Claude + ACP permission cards, single/multi-select `AskUserQuestion`, server queue (steer/cancel), Turbo, model fallback, rotation, and session notices |
 | `session-cross-agent` | Sessions | `/sessions/claude/sess-coordinator` | Cross-session messages, Droppen `turn_end`/`waiting` status receipts, and navigable Claude `agent` + Codex `thread` subagents |
 | `session-long-history` | Sessions | `/sessions/claude/sess-long-history` | 840 items with bidirectional pagination, `CompactDivider`, `CommandChip`, search jump (`needle-canary-42`), and interrupted turn |

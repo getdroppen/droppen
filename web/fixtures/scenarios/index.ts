@@ -13,6 +13,7 @@ import { createClock, type Clock } from "../datasets/common";
 import { type SessionRecord } from "../datasets/sessions";
 import {
   createApprovalSessions,
+  createBackgroundSessions,
   createCrossAgentSessions,
   createErrorSessions,
   createLongHistorySessions,
@@ -128,6 +129,8 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
     return replaceSessions(state, createToolShowcaseSessions(clock));
   },
+
+  "session-background": (clock) => replaceSessions(createDefaultMockState(clock), createBackgroundSessions(clock)),
 
   "session-approvals": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);

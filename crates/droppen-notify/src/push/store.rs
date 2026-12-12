@@ -43,6 +43,7 @@
 //! the database at all.
 
 use p256::ecdsa::SigningKey;
+use p256::elliptic_curve::Generate;
 use serde::{Deserialize, Serialize};
 
 use super::ece;
@@ -164,7 +165,7 @@ pub async fn vapid_key(paths: &Paths) -> std::io::Result<SigningKey> {
             .and_then(|bytes| SigningKey::from_slice(&bytes).ok())
             .ok_or_else(|| std::io::Error::other(format!("{} holds a vapidPrivate that is not a P-256 scalar", db.path().display())));
     }
-    let key = SigningKey::random(&mut rand::rngs::OsRng);
+    let key = SigningKey::generate();
     // Written through `Db::write` rather than `Db::kv_set`, which logs and
     // carries on: a key that was minted but not stored is a *different* key on
     // the next call, and the subscriptions minted against the first one would
@@ -271,7 +272,7 @@ pub async fn subscriptions(paths: &Paths) -> Vec<Subscription> {
 pub async fn renew_vapid(paths: &Paths) -> std::io::Result<usize> {
     let _guard = WRITE_LOCK.lock().await;
     let db = droppen_instance::db::at(paths.instance_db());
-    let key = SigningKey::random(&mut rand::rngs::OsRng);
+    let key = SigningKey::generate();
     db.write(|tx| {
         let forgotten = tx.execute("DELETE FROM push_subscriptions", [])?;
         tx.execute(
@@ -294,10 +295,10 @@ mod tests {
     }
 
     fn valid_keys() -> (String, String) {
-        let key = p256::SecretKey::random(&mut rand::rngs::OsRng);
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        let key = p256::SecretKey::generate();
+        use p256::elliptic_curve::sec1::ToSec1Point;
         (
-            ece::b64url(key.public_key().to_encoded_point(false).as_bytes()),
+            ece::b64url(key.public_key().to_sec1_point(false).as_bytes()),
             ece::b64url(&[9u8; ece::AUTH_SECRET_LEN]),
         )
     }
@@ -478,9 +479,9 @@ mod tests {
 
     #[test]
     fn a_malformed_or_off_curve_key_is_caught_before_it_is_stored() {
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
-        let real = p256::SecretKey::random(&mut rand::rngs::OsRng);
-        let on_curve = || ece::b64url(real.public_key().to_encoded_point(false).as_bytes());
+        use p256::elliptic_curve::sec1::ToSec1Point;
+        let real = p256::SecretKey::generate();
+        let on_curve = || ece::b64url(real.public_key().to_sec1_point(false).as_bytes());
 
         let mut sub = Subscription {
             endpoint: "https://push.example/a".into(),

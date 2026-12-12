@@ -161,7 +161,7 @@ fn load_key(state_dir: Option<&std::path::Path>) -> Result<SigningKey, String> {
             Ok(SigningKey::from_bytes(&seed))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let key = SigningKey::generate(&mut rand::rngs::OsRng);
+            let key = droppen_proto::keys::ed25519_generate(&mut rand::rngs::OsRng);
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             write_private(&path, &hex(key.as_bytes()))?;
             tracing::info!(path = %path.display(), "made this relay's key");

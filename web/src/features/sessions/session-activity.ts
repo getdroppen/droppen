@@ -44,6 +44,11 @@ export function residentOf(row: ActivityRow): ResidentInfo | null {
   return (row.resident as ResidentInfo | null | undefined) ?? null;
 }
 
+/** A question, active turn or queue can take the main badge while tasks keep running. */
+export function hasBackgroundTasks(row: ActivityRow): boolean {
+  return activityOf(row) === "background" || (residentOf(row)?.background ?? 0) > 0;
+}
+
 /**
  * The queue as a list, for a server old enough to have only sent the count.
  *

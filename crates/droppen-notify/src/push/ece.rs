@@ -24,7 +24,10 @@
 //! record always fits — but it is part of the header the receiver parses.
 
 use p256::ecdsa::SigningKey;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::common::getrandom::SysRng;
+use p256::elliptic_curve::rand_core::{CryptoRng, UnwrapErr};
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::elliptic_curve::Generate;
 
 /// An uncompressed SEC1 P-256 point: the `0x04` tag plus two 32-byte coordinates.
 pub const POINT_LEN: usize = 65;
@@ -133,7 +136,7 @@ fn encrypt_with(eph: &p256::SecretKey, salt: &[u8; SALT_LEN], ua_pub: &[u8], aut
 
     let ua = p256::PublicKey::from_sec1_bytes(ua_pub).map_err(|e| EceError::BadPublicKey(e.to_string()))?;
     let shared = p256::ecdh::diffie_hellman(eph.to_nonzero_scalar(), ua.as_affine());
-    let eph_pub = eph.public_key().to_encoded_point(false);
+    let eph_pub = eph.public_key().to_sec1_point(false);
     let (cek, nonce) = derive_keys(shared.raw_secret_bytes(), auth, salt, ua_pub, eph_pub.as_bytes())?;
 
     // One record: the payload plus the delimiter that says no more follow.
@@ -160,10 +163,18 @@ fn encrypt_with(eph: &p256::SecretKey, salt: &[u8; SALT_LEN], ua_pub: &[u8], aut
 /// notifications with the same text produce different ciphertext.
 pub fn encrypt(ua_pub: &[u8], auth: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, EceError> {
     use rand::RngCore;
-    let eph = p256::SecretKey::random(&mut rand::rngs::OsRng);
+    let eph = ephemeral_key(&mut UnwrapErr(SysRng));
     let mut salt = [0u8; SALT_LEN];
     rand::rngs::OsRng.fill_bytes(&mut salt);
     encrypt_with(&eph, &salt, ua_pub, auth, plaintext)
+}
+
+/// A message's ephemeral key from `rng`: drawn again until the scalar is not
+/// zero, which is no key at all. `SecretKey`'s own generator in
+/// elliptic-curve 0.14 lets zero through; `NonZeroScalar`'s draws again, as
+/// the 0.13 one did.
+pub(super) fn ephemeral_key<R: CryptoRng + ?Sized>(rng: &mut R) -> p256::SecretKey {
+    p256::SecretKey::from(p256::NonZeroScalar::generate_from_rng(rng))
 }
 
 /// Recover a payload from an aes128gcm body, given the subscription's private key.
@@ -190,7 +201,7 @@ pub fn decrypt(ua_private: &p256::SecretKey, auth: &[u8], body: &[u8]) -> Result
 
     let as_key = p256::PublicKey::from_sec1_bytes(as_pub).map_err(|e| EceError::BadPublicKey(e.to_string()))?;
     let shared = p256::ecdh::diffie_hellman(ua_private.to_nonzero_scalar(), as_key.as_affine());
-    let ua_pub = ua_private.public_key().to_encoded_point(false);
+    let ua_pub = ua_private.public_key().to_sec1_point(false);
     let (cek, nonce) = derive_keys(shared.raw_secret_bytes(), auth, salt, ua_pub.as_bytes(), as_pub)?;
 
     let cipher = aes_gcm::Aes128Gcm::new_from_slice(&cek).map_err(|_| EceError::Aead("key length"))?;
@@ -210,7 +221,7 @@ pub fn decrypt(ua_private: &p256::SecretKey, auth: &[u8], body: &[u8]) -> Result
 /// The `applicationServerKey` a browser subscribes with: the uncompressed public
 /// point, base64url.
 pub fn vapid_public_b64(key: &SigningKey) -> String {
-    b64url(key.verifying_key().to_encoded_point(false).as_bytes())
+    b64url(key.verifying_key().to_sec1_point(false).as_bytes())
 }
 
 /// A VAPID JWT's claims (RFC 8292 §2): the push service's origin, when the
@@ -289,7 +300,7 @@ mod tests {
         // Cross-check the key against the vector's own public half first, so a
         // mistyped scalar fails here rather than as an opaque GCM tag mismatch.
         assert_eq!(
-            b64url(key.public_key().to_encoded_point(false).as_bytes()),
+            b64url(key.public_key().to_sec1_point(false).as_bytes()),
             "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
         );
         let plaintext = decrypt(&key, &auth_secret, &body).expect("decrypt");
@@ -300,8 +311,8 @@ mod tests {
     /// the path production actually takes (random ephemeral key, random salt).
     #[test]
     fn a_random_message_round_trips() {
-        let ua = p256::SecretKey::random(&mut rand::rngs::OsRng);
-        let ua_public = ua.public_key().to_encoded_point(false);
+        let ua = p256::SecretKey::generate();
+        let ua_public = ua.public_key().to_sec1_point(false);
         let auth = [7u8; AUTH_SECRET_LEN];
 
         let a = encrypt(ua_public.as_bytes(), &auth, b"hello").expect("encrypt");
@@ -324,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_truncated_body_is_refused_rather_than_panicking() {
-        let ua = p256::SecretKey::random(&mut rand::rngs::OsRng);
+        let ua = p256::SecretKey::generate();
         for len in [0usize, 10, SALT_LEN + 4, SALT_LEN + 5, SALT_LEN + 5 + POINT_LEN] {
             let body = vec![0u8; len];
             assert!(decrypt(&ua, &[7u8; AUTH_SECRET_LEN], &body).is_err(), "len {len}");
