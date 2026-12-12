@@ -9,6 +9,7 @@ import { linkZhCN } from "./link.zh-CN";
 import { onboardingZhCN } from "./onboarding.zh-CN";
 import { setupZhCN } from "./setup.zh-CN";
 import { updatesZhCN } from "./updates.zh-CN";
+import { voiceZhCN } from "./voice.zh-CN";
 import { zhCN } from "./zh-CN";
 
 const translations: Record<string, string> = {
@@ -16,6 +17,7 @@ const translations: Record<string, string> = {
   ...crossDeviceZhCN,
   ...linkZhCN,
   ...updatesZhCN,
+  ...voiceZhCN,
   ...setupZhCN,
   ...zhCN,
 };

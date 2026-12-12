@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | mcp-notice | quota | accounts | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | mcp-notice | quota | accounts | voice | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -345,6 +345,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "mcp-notice", run: sessionChecks.auditMcpNotice },
       { name: "quota", run: settingsChecks.auditQuota },
       { name: "accounts", run: settingsChecks.auditAccounts },
+      { name: "voice", run: settingsChecks.auditVoice },
     ];
 
     const { exitCode } = await runAudit({

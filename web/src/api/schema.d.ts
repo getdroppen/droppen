@@ -2191,6 +2191,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{source}/{id}/inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A session's inputs
+         * @description Every input of a session's whole transcript, not just the window a client
+         *     holds: what the person typed and what other sessions sent, where each is,
+         *     and how each begins. See `crate::inputs`.
+         *
+         *     Read-only and ungated like search, and answered over the same cached parse
+         *     of the file as it is now, so every index is one the history route can page
+         *     to. Nothing is marked seen, and nothing a message says is logged.
+         */
+        get: operations["session_inputs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{source}/{id}/interrupt": {
         parameters: {
             query?: never;
@@ -2923,6 +2949,82 @@ export interface paths {
          */
         post: operations["upload_attachment"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the default voice input provider
+         * @description Choose the provider voice input uses.
+         */
+        put: operations["set_voice_default"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List voice input providers
+         * @description List the speech-to-text providers configured on this device and the
+         *     default among them. Each says whether it has an API key (`hasKey`); the
+         *     key itself is never returned.
+         */
+        get: operations["voice_providers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/providers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or update a voice input provider
+         * @description Add or update a speech-to-text provider.
+         *
+         *     `?create=true` adds one (`409` when the id is taken); without it the
+         *     provider must exist (`404`). Every field is a patch. `kind` is required
+         *     when adding one; `baseUrl` and `model` then default to the kind's own. The
+         *     base URL must be `https://` to a public host and is stored normalized.
+         *     `apiKey` is write-only: absent keeps the stored key, a value replaces it,
+         *     `""` clears it, `null` is refused. Changing `kind` or `baseUrl` of a
+         *     provider that has a key needs the key again. The first provider added
+         *     becomes the default. Refusals carry a `voice_*` code.
+         */
+        put: operations["put_voice_provider"];
+        post?: never;
+        /**
+         * Remove a voice input provider
+         * @description Remove a speech-to-text provider and its stored API key. When it was the
+         *     default, the oldest provider left becomes the default.
+         */
+        delete: operations["delete_voice_provider"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4448,6 +4550,18 @@ export interface components {
          * @enum {string}
          */
         InjectionRunState: "running" | "ok" | "failed";
+        /** @description How many inputs of each origin the whole transcript holds. */
+        InputCounts: {
+            /** @description Messages other sessions sent. */
+            peer: number;
+            /** @description Inputs the person typed. */
+            person: number;
+        };
+        /**
+         * @description Whose an input is.
+         * @enum {string}
+         */
+        InputOrigin: "person" | "peer";
         /**
          * @description How a CLI was installed, read off where its binary really lives.
          * @enum {string}
@@ -6327,6 +6441,64 @@ export interface components {
             /** @description Total item count of the transcript at `sig`. */
             totalItems: number;
         };
+        /** @description One input, where it stands and what it begins with. */
+        SessionInput: {
+            /** @description Its first item's timestamp, when the transcript has one. */
+            at: string | null;
+            /** @description How many other files came with it. */
+            files: number;
+            /**
+             * @description The sending session's name, on another session's message that names
+             *     one: one line, at most 80 characters.
+             */
+            fromName?: string;
+            /**
+             * @description Who sent another session's message, as its envelope's `from` says
+             *     (`<source>/<id>` for a session on this device's agent bus).
+             */
+            fromRef?: string;
+            /** @description How many images came with it. */
+            images: number;
+            /**
+             * @description Absolute index of its first item, in the numbering of the session
+             *     feed's `startIndex`/`endIndex` and of `GET …/history`.
+             */
+            index: number;
+            /** @description It says more than `preview` shows. */
+            more: boolean;
+            /**
+             * @description At most 4 lines and 140 characters of what it says, blank lines
+             *     dropped, whitespace runs inside a line collapsed to one space, `…`
+             *     where it was cut; another session's message without its envelope.
+             *     Empty when it is attachments alone.
+             */
+            preview: string;
+        };
+        /** @description The answer to `GET /api/sessions/{source}/{id}/inputs`. */
+        SessionInputs: {
+            /** @description How many inputs of each origin the whole transcript holds. */
+            counts: components["schemas"]["InputCounts"];
+            /**
+             * @description The newest inputs of that origin before `before`, in ascending
+             *     `index` order: at most `limit` of them, and fewer when more would
+             *     make the answer larger than 256 KiB.
+             */
+            inputs: components["schemas"]["SessionInput"][];
+            /**
+             * @description The origin `inputs` are of: the one asked for, or else the person's
+             *     when there are any and another session's when not.
+             */
+            origin: components["schemas"]["InputOrigin"];
+            /** @description The transcript version the answer was read from. */
+            sig: string;
+            /** @description How many items that version holds. */
+            totalItems: number;
+            /**
+             * @description Inputs of that origin come before the first of `inputs`: ask again
+             *     with `before` set to its `index`.
+             */
+            truncated: boolean;
+        };
         /** @description The session list response. */
         SessionList: {
             /** @description The page of sessions, newest first. */
@@ -7415,6 +7587,73 @@ export interface components {
              *     `applicationServerKey` after the client's own base64url-to-bytes step.
              */
             publicKey: string;
+        };
+        /** @description Request body of `PUT /api/voice/default`. */
+        VoiceDefault: {
+            /** @description The provider voice input should use. */
+            id: string;
+        };
+        /** @description What a client is allowed to learn about one speech-to-text provider. */
+        VoiceProviderInfo: {
+            /** @description Endpoint root (`https://` to a public host), normalized. */
+            baseUrl: string;
+            /** @description ISO-8601 creation timestamp. */
+            createdAt: string;
+            /** @description Whether an API key is stored. The key itself is never sent. */
+            hasKey: boolean;
+            /** @description Unique slug within this instance. */
+            id: string;
+            /** @description Which API it speaks (`openai` covers OpenRouter and other OpenAI-compatible addresses). */
+            kind: components["schemas"]["VoiceProviderKind"];
+            /** @description Human-readable display label. */
+            label: string;
+            /** @description Language hint (BCP 47); absent when the provider detects the language. */
+            language?: string;
+            /** @description Model name sent to the provider. */
+            model: string;
+            /** @description ISO-8601 last-update timestamp. */
+            updatedAt: string;
+        };
+        /**
+         * @description Which API a provider speaks. OpenRouter and any other OpenAI-compatible
+         *     address are `openai` with a base URL of their own.
+         * @enum {string}
+         */
+        VoiceProviderKind: "openai" | "gemini" | "fish";
+        /** @description Response of `GET /api/voice/providers` and `PUT /api/voice/default`. */
+        VoiceProviderList: {
+            /** @description The provider voice input uses; absent when none is configured. */
+            defaultId?: string;
+            /** @description Configured providers, oldest first. */
+            providers: components["schemas"]["VoiceProviderInfo"][];
+        };
+        /**
+         * @description Request body of `PUT /api/voice/providers/{id}`; every field follows patch
+         *     semantics (absent leaves the stored value untouched).
+         */
+        VoiceProviderUpdate: {
+            /**
+             * @description API key, write-only: absent keeps the stored one, a value replaces it,
+             *     `""` clears it (`null` returns 400). Changing `kind` or `baseUrl` of a
+             *     provider that has a key needs the key again.
+             */
+            apiKey?: string;
+            /**
+             * @description Endpoint root, `https://` to a public host; defaults to the kind's own
+             *     when adding. Stored normalized (as parsed, without a trailing slash).
+             */
+            baseUrl?: string;
+            /** @description Which API it speaks; required when adding a provider. */
+            kind?: components["schemas"]["VoiceProviderKind"];
+            /** @description Display label; `""` resets it to the kind's name. */
+            label?: string;
+            /** @description Language hint (BCP 47, e.g. `zh` or `en-US`); `""` lets the provider detect it. */
+            language?: string;
+            /**
+             * @description Model name (letters, digits and `. _ : / -`); defaults to the kind's
+             *     own when adding.
+             */
+            model?: string;
         };
         /**
          * @description Step 02's choice.
@@ -11814,6 +12053,65 @@ export interface operations {
             };
         };
     };
+    session_inputs: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Whose inputs to list: `person` (what the person typed) or `peer`
+                 *     (what other sessions sent). Omitted, the person's when there are any,
+                 *     else the other sessions'.
+                 */
+                origin?: components["schemas"]["InputOrigin"] | null;
+                /**
+                 * @description Only inputs whose index is below this one: the `index` of the first
+                 *     input of the previous answer, to page back. Omitted, the newest.
+                 */
+                before?: number | null;
+                /**
+                 * @description How many inputs to list at most, newest first; default 300, at most
+                 *     1000. Fewer when more would make the answer larger than 256 KiB.
+                 */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                /** @description Which CLI a session belongs to. */
+                source: components["schemas"]["Source"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many inputs of each origin the whole transcript holds, and the newest of one origin before `before`, with previews */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInputs"];
+                };
+            };
+            /** @description An `origin` other than `person` or `peer` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Session not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     interrupt_session: {
         parameters: {
             query?: never;
@@ -13226,6 +13524,191 @@ export interface operations {
             };
             /** @description Invalid attachment */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    set_voice_default: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Request body of `PUT /api/voice/default`. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoiceDefault"];
+            };
+        };
+        responses: {
+            /** @description Configured speech-to-text providers and the new default (hasKey only, never the key) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceProviderList"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such voice provider (`voice_provider_not_found`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    voice_providers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured speech-to-text providers, oldest first, and the default (hasKey only, never the key) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceProviderList"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    put_voice_provider: {
+        parameters: {
+            query?: {
+                /**
+                 * @description `true` adds a new provider and answers `409` when the id is taken;
+                 *     absent or `false` changes an existing one and answers `404` when there
+                 *     is none.
+                 */
+                create?: boolean | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * @description Request body of `PUT /api/voice/providers/{id}`; every field follows patch
+         *     semantics (absent leaves the stored value untouched).
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoiceProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description The provider as now configured (hasKey only, never the key) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceProviderInfo"];
+                };
+            };
+            /** @description Invalid id, kind, label, base URL, API key, model or language; a null API key; a changed kind or base URL without the key; or the provider limit (`voice_*` code) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such voice provider to change (`voice_provider_not_found`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Adding under an id that is taken (`voice_provider_exists`), or a stored row this version cannot read (`voice_provider_unreadable`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    delete_voice_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider and its key are removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendResult"];
+                };
+            };
+            /** @description Primary user credential required (session and agent tokens and plugins are refused) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description No such voice provider (`voice_provider_not_found`) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

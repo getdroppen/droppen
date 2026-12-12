@@ -1,0 +1,215 @@
+/**
+ * Synthetic voice input providers and their mock `/api/voice/*` routes, kept
+ * apart from `mock-transport.ts`. Every value is made up: no provider is ever
+ * called, and the keys behind `hasKey` do not exist — the mock, like the real
+ * server, never returns one.
+ */
+import type { components, paths } from "@/api/schema";
+import type { Clock } from "./datasets/common";
+import type { TypedRouter } from "./typed-router";
+
+type VoiceProviderInfo = components["schemas"]["VoiceProviderInfo"];
+type VoiceProviderKind = components["schemas"]["VoiceProviderKind"];
+export type VoiceProviderList = components["schemas"]["VoiceProviderList"];
+
+/** The id of the custom (OpenAI-compatible) provider, opened by `settings-voice-edit`. */
+export const VOICE_CUSTOM_PROVIDER_ID = "custom";
+
+/** No providers: what a fresh instance shows. */
+export function createEmptyVoiceProviders(): VoiceProviderList {
+  return { providers: [] };
+}
+
+/**
+ * Four providers: OpenAI as the default with a key, Gemini without one, a
+ * custom OpenAI-compatible address with a language hint, and Fish Audio.
+ */
+export function createVoiceProviders(clock: Clock): VoiceProviderList {
+  return {
+    defaultId: "openai",
+    providers: [
+      {
+        id: "openai",
+        kind: "openai",
+        label: "OpenAI",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-transcribe",
+        hasKey: true,
+        createdAt: clock.daysAgo(9),
+        updatedAt: clock.daysAgo(9),
+      },
+      {
+        id: "gemini",
+        kind: "gemini",
+        label: "Gemini",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-transcribe-1",
+        hasKey: false,
+        createdAt: clock.daysAgo(6),
+        updatedAt: clock.daysAgo(6),
+      },
+      {
+        id: VOICE_CUSTOM_PROVIDER_ID,
+        kind: "openai",
+        label: "Team speech server",
+        baseUrl: "https://stt.example.com/v1",
+        model: "whisper-large-v3",
+        language: "zh",
+        hasKey: true,
+        createdAt: clock.daysAgo(3),
+        updatedAt: clock.hoursAgo(5),
+      },
+      {
+        id: "fish",
+        kind: "fish",
+        label: "Fish Audio",
+        baseUrl: "https://api.fish.audio",
+        model: "transcribe-2-pro",
+        language: "en",
+        hasKey: true,
+        createdAt: clock.daysAgo(1),
+        updatedAt: clock.daysAgo(1),
+      },
+    ],
+  };
+}
+
+/**
+ * Sixteen providers, as many as an instance keeps: the four above and twelve
+ * more OpenAI-compatible addresses, so the add button says the limit is
+ * reached.
+ */
+export function createFullVoiceProviders(clock: Clock): VoiceProviderList {
+  const four = createVoiceProviders(clock);
+  const more = Array.from({ length: MAX_PROVIDERS - four.providers.length }, (_, i): VoiceProviderInfo => {
+    const n = i + 2;
+    return {
+      id: `custom-${n}`,
+      kind: "openai",
+      label: `Speech server ${n}`,
+      baseUrl: `https://stt-${n}.example.com/v1`,
+      model: "whisper-large-v3",
+      hasKey: true,
+      createdAt: clock.hoursAgo(20 - i),
+      updatedAt: clock.hoursAgo(20 - i),
+    };
+  });
+  return { ...four, providers: [...four.providers, ...more] };
+}
+
+/** As many providers as the server keeps. */
+const MAX_PROVIDERS = 16;
+
+const KIND_DEFAULTS: Record<VoiceProviderKind, { baseUrl: string; model: string; label: string }> = {
+  openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-transcribe", label: "OpenAI" },
+  gemini: { baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-transcribe-1", label: "Gemini" },
+  fish: { baseUrl: "https://api.fish.audio", model: "transcribe-2-pro", label: "Fish Audio" },
+};
+
+/** The base URL as the server stores it: parsed and without trailing slashes. */
+function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  try {
+    return new URL(trimmed).href.replace(/\/+$/, "");
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
+/** The shape of the server's base URL rule: `https://` to a host that is not local or private. */
+function acceptableBaseUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    const local =
+      host === "localhost" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
+      host.startsWith("[");
+    return url.protocol === "https:" && !local && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+/** The server's model rule: `[A-Za-z0-9._:/-]`, at most 128, no empty, `.` or `..` part. */
+function acceptableModel(model: string): boolean {
+  return (
+    model.length <= 128 &&
+    /^[A-Za-z0-9._:/-]+$/.test(model) &&
+    model.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+  );
+}
+
+/**
+ * Register the voice routes on the mock server's router, over
+ * `state.voiceProviders`. Refusals carry the server's `voice_*` codes, which
+ * the client words in the reader's language.
+ */
+export function registerVoiceRoutes(
+  router: TypedRouter<paths>,
+  state: { voiceProviders: VoiceProviderList },
+): void {
+  router.on("get", "/api/voice/providers", () => state.voiceProviders);
+
+  router.on("put", "/api/voice/providers/{id}", ({ params, query, body, reply }) => {
+    const list = state.voiceProviders;
+    const existing = list.providers.find((provider) => provider.id === params.id);
+    const create = query.create === "true";
+    if (create && existing) return reply(409, { error: "voice_provider_exists" });
+    if (!create && !existing) return reply(404, { error: "voice_provider_not_found" });
+    if (!existing && list.providers.length >= MAX_PROVIDERS) return reply(400, { error: "voice_too_many_providers" });
+    const kind = body.kind ?? existing?.kind;
+    if (!kind) return reply(400, { error: "voice_kind_required" });
+    const defaults = KIND_DEFAULTS[kind];
+    const kindChanged = existing !== undefined && kind !== existing.kind;
+    const baseUrl = normalizeBaseUrl(body.baseUrl ?? (kindChanged || !existing ? defaults.baseUrl : existing.baseUrl));
+    if (!acceptableBaseUrl(baseUrl)) return reply(400, { error: "voice_base_url_not_public" });
+    const model = body.model?.trim() || (kindChanged || !existing ? defaults.model : existing.model);
+    if (!acceptableModel(model)) return reply(400, { error: "voice_invalid_model" });
+    const moved = existing !== undefined && (kindChanged || baseUrl !== existing.baseUrl);
+    if (moved && existing.hasKey && body.apiKey === undefined) return reply(400, { error: "voice_key_required" });
+    const now = new Date().toISOString();
+    const language = body.language !== undefined ? body.language.trim() : (existing?.language ?? "");
+    const saved: VoiceProviderInfo = {
+      id: params.id,
+      kind,
+      label: body.label !== undefined ? body.label.trim() || defaults.label : (existing?.label ?? defaults.label),
+      baseUrl,
+      model,
+      ...(language ? { language } : {}),
+      hasKey: body.apiKey !== undefined ? body.apiKey.trim() !== "" : (existing?.hasKey ?? false),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    const providers = existing
+      ? list.providers.map((provider) => (provider.id === params.id ? saved : provider))
+      : [...list.providers, saved];
+    const defaultValid = list.defaultId !== undefined && list.providers.some((p) => p.id === list.defaultId);
+    state.voiceProviders = {
+      providers,
+      ...(defaultValid ? { defaultId: list.defaultId } : existing ? {} : { defaultId: saved.id }),
+    };
+    return saved;
+  });
+
+  router.on("delete", "/api/voice/providers/{id}", ({ params, reply }) => {
+    const list = state.voiceProviders;
+    if (!list.providers.some((provider) => provider.id === params.id)) {
+      return reply(404, { error: "voice_provider_not_found" });
+    }
+    const providers = list.providers.filter((provider) => provider.id !== params.id);
+    const defaultId = list.defaultId === params.id ? providers[0]?.id : list.defaultId;
+    state.voiceProviders = { providers, ...(defaultId ? { defaultId } : {}) };
+    return { accepted: true };
+  });
+
+  router.on("put", "/api/voice/default", ({ body, reply }) => {
+    if (!state.voiceProviders.providers.some((provider) => provider.id === body.id)) {
+      return reply(404, { error: "voice_provider_not_found" });
+    }
+    state.voiceProviders = { ...state.voiceProviders, defaultId: body.id };
+    return state.voiceProviders;
+  });
+}

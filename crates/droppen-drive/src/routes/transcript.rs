@@ -256,6 +256,48 @@ fn lags_like_a_live_feed(lag: droppen_sessions::Growth) -> bool {
     lag.bytes <= FIRST_UNREAD_MAX_LAG_BYTES && lag.millis <= FIRST_UNREAD_MAX_LAG_MS
 }
 
+/// Every input of a session's whole transcript, not just the window a client
+/// holds: what the person typed and what other sessions sent, where each is,
+/// and how each begins. See `crate::inputs`.
+///
+/// Read-only and ungated like search, and answered over the same cached parse
+/// of the file as it is now, so every index is one the history route can page
+/// to. Nothing is marked seen, and nothing a message says is logged.
+#[api(
+    id = "session_inputs",
+    group = "sessions",
+    summary = "A session's inputs",
+    responses(200 = "How many inputs of each origin the whole transcript holds, and the newest of one origin before `before`, with previews"),
+    errors(400 = "An `origin` other than `person` or `peer`", 404 = "Session not found")
+)]
+pub async fn session_inputs(
+    State(state): State<DriveState>,
+    ApiPath((source, id)): ApiPath<(Source, String)>,
+    ApiQuery(query): ApiQuery<InputsQuery>,
+) -> Result<Json<crate::inputs::SessionInputs>, ApiError> {
+    inputs_of(&state.drive, source, &id, &query).await.map(Json)
+}
+
+/// [`session_inputs`] without the extractors, for the tests.
+pub(crate) async fn inputs_of(drive: &crate::Drive, source: Source, id: &str, query: &InputsQuery) -> Result<crate::inputs::SessionInputs, ApiError> {
+    let request = crate::inputs::InputsRequest {
+        origin: query.origin,
+        before: query.before.map(|before| before as usize),
+        limit: query
+            .limit
+            .map_or(crate::inputs::DEFAULT_LIMIT, |limit| limit as usize)
+            .min(crate::inputs::MAX_LIMIT),
+    };
+    // At the file's signature now, never an older parse: the indices are the
+    // ones a fresh read gives, so a jump to one lands where it says.
+    let file = transcript_file(drive, source, id).await?;
+    let items = drive.transcripts.load(&drive.paths, source, &file.path, &file.sig).await.items.clone();
+    // Plain CPU work over the whole transcript, off the runtime's threads.
+    tokio::task::spawn_blocking(move || crate::inputs::SessionInputs::answer(&items, file.sig, request))
+        .await
+        .map_err(|error| ApiError::internal(format!("listing inputs failed: {error}")))
+}
+
 /// Every subagent that ever wrote under a session.
 ///
 /// The fallback entry point for work the transcript cannot point at. The

@@ -471,6 +471,7 @@ async fn a_page_is_sent_the_count_and_never_the_words() {
         titles: droppen_sessions::titles::TitlesStore::new(paths.clone()),
         gone_dirs: Default::default(),
         mcp: Arc::new(droppen_drive::mcp::McpServers::new(paths.clone())),
+        voice: Arc::new(droppen_drive::voice::VoiceProviders::new(paths.clone())),
         paths,
         transcripts: crate::app::transcript_sources(),
         providers: harness.providers(),

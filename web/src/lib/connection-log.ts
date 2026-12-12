@@ -488,12 +488,12 @@ const ROUTE_WORDS = new Set(
     "access account accounts acp add agents agg aggregator agy-login agy-verify answer api api-chats apps archive auth batch cancel candidates chain challenge " +
     "chat-provider chats check checklist claim client cloud code commands composer-prefs config connect continue default devices " +
     "dismiss disputes docs download email enabled enrollments env events fetch finish first-unread fs git github gone-cwds grant history " +
-    "import install interrupt keys limit-events link list local-open login logout mailbox main-device mcp-servers me media message messages models new " +
-    "notify options order package pages pairings passkey passkeys password peek permissions pin ping plugins practice-folder prefs progress projects push questions " +
+    "import inputs install interrupt keys limit-events link list local-open login logout mailbox main-device mcp-servers me media message messages models new " +
+    "notify options order package pages pairings passkey passkeys password peek permissions pin ping plugins practice-folder prefs progress projects providers push questions " +
     "queue quota re-enroll-fresh read reauth receipts recent recent-cwds relay-id relays rescan resend rest return rotations run " +
     "scheduled-tasks screens search seen self-upgrade server session sessions settings setup setup-token signup start stats status " +
     "steer stop streams subscriptions tasks terminals test ticket tickets title tools unlink update upload uploads usage usage-login " +
-    "usage-verify use v1 vapid verify waitlist ws rh direct rotate"
+    "usage-verify use v1 vapid verify voice waitlist ws rh direct rotate"
   ).split(" "),
 );
 
@@ -527,7 +527,7 @@ export const NUMERIC_QUERY = new Set(["before", "from", "since", "after", "limit
 /** The query keys the API names (`openapi/openapi.json`, `openapi/hub.json`, the socket routes): kept as keys; any other is `{key}`. */
 const QUERY_KEYS = new Set([
   ...NUMERIC_QUERY,
-  ..."fp sig q path dir inline url ids source accountId acpAgent provider model chooseModel scope prefix baseListRevision ticket cols rows".split(" "),
+  ..."fp sig q path dir inline url ids source accountId acpAgent provider model chooseModel scope prefix baseListRevision ticket cols rows origin create".split(" "),
 ]);
 
 /**

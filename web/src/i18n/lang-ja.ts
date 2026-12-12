@@ -10,12 +10,14 @@ import { linkJa } from "./link.ja";
 import { onboardingJa } from "./onboarding.ja";
 import { setupJa } from "./setup.ja";
 import { updatesJa } from "./updates.ja";
+import { voiceJa } from "./voice.ja";
 
 const translations: Record<string, string> = {
   ...onboardingJa,
   ...crossDeviceJa,
   ...linkJa,
   ...updatesJa,
+  ...voiceJa,
   ...setupJa,
   ...ja,
 };

@@ -103,6 +103,9 @@ pub mod scope {
     /// session issued at or before it is refused. Pruned once every token it
     /// could refuse has expired.
     pub const MCP_PROXY_REVOKED: &str = "mcp-proxy-revoked";
+    /// Voice input's own settings — today one row, `default`: the id of the
+    /// speech-to-text provider voice input uses (see `voice_providers`).
+    pub const VOICE: &str = "voice";
     /// Not a store: the record of which JSON files have already been drained.
     pub const IMPORTED: &str = "imported";
 }

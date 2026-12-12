@@ -205,7 +205,7 @@ pub fn transcript_range(items: &[impl Borrow<TranscriptItem>], from: usize, befo
 }
 
 /// How long `value` is as JSON, without writing it anywhere.
-fn json_len(value: &impl Serialize) -> usize {
+pub(crate) fn json_len(value: &impl Serialize) -> usize {
     struct Count(usize);
     impl std::io::Write for Count {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
