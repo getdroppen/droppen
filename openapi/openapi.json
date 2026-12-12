@@ -8552,6 +8552,36 @@
         "required": [],
         "type": "object"
       },
+      "VoiceRecording": {
+        "description": "The body of `POST /api/voice/transcribe`, for the API description: the\nhandler reads the one part.",
+        "properties": {
+          "audio": {
+            "description": "The recording: a WAV file of 16 kHz mono 16-bit PCM, at most 120 s."
+          }
+        },
+        "required": [
+          "audio"
+        ],
+        "type": "object"
+      },
+      "VoiceTranscript": {
+        "description": "What a provider made of a recording.",
+        "properties": {
+          "providerId": {
+            "description": "The provider that transcribed it.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The text, trimmed; empty when the provider heard no words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "providerId"
+        ],
+        "type": "object"
+      },
       "WhereChoice": {
         "description": "Step 02's choice.",
         "enum": [
@@ -17034,6 +17064,139 @@
           }
         },
         "summary": "Add or update a voice input provider",
+        "tags": [
+          "voice"
+        ]
+      }
+    },
+    "/api/voice/transcribe": {
+      "post": {
+        "deprecated": false,
+        "description": "Transcribe a recording with the provider `?provider=`, or the default.\n\nThe recording is the `audio` part: a WAV file of 16 kHz mono 16-bit PCM,\nat most 120 s (4 MiB). It goes to the provider as it is, on a client that\nchecks every address the provider's name resolves to and follows no\nredirect. A refusal carries a code: the recording's or the setting's\n(`unsupported_audio`, `too_long`, `too_short`, `voice_*`) with a `hint`,\nor the provider's (`invalid_key`, `out_of_credit`, `rate_limited`,\n`unsupported_audio`, `too_long`, `too_short`, `upstream_rejected`,\n`upstream_unavailable`, `network`) with its own words, redacted, as\n`detail`.",
+        "operationId": "transcribe_voice",
+        "parameters": [
+          {
+            "description": "The provider to transcribe with; absent for the default one.",
+            "in": "query",
+            "name": "provider",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The provider to transcribe with; absent for the default one."
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceRecording"
+              }
+            }
+          },
+          "description": "The recording, as the `audio` part",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceTranscript"
+                }
+              }
+            },
+            "description": "The provider's text for the recording"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not a 16 kHz mono 16-bit WAV in an `audio` part (`unsupported_audio`), shorter than 100 ms (`too_short`), or the provider refused the audio"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Primary user credential required (session and agent tokens and plugins are refused)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such voice provider (`voice_provider_not_found`)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No provider configured (`voice_no_provider`), an address that is not public (`voice_base_url_not_public`), or a stored row this version cannot read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Longer than 120 s or larger than 4 MiB (`too_long`)"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The provider asks to slow down (`rate_limited`)"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The provider refused the key (`invalid_key`), has no credit (`out_of_credit`), refused the request (`upstream_rejected`), or was not reached (`network`)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The provider failed or is overloaded (`upstream_unavailable`)"
+          }
+        },
+        "summary": "Transcribe a recording",
         "tags": [
           "voice"
         ]
