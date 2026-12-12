@@ -184,10 +184,15 @@ pub(super) async fn set_voice_default(
     caller.require_primary_for(&state.drive.auth, &VOICE_WORDS)?;
     let store = state.drive.voice.store();
     store.set_default(&body.id).map_err(store_error)?;
-    let providers = store.list().map_err(store_error)?;
-    let chosen = providers.list.iter().find(|provider| provider.id == body.id);
+    // The default has changed: its row is written even when reading the list
+    // back fails, then by id alone.
+    let providers = store.list();
+    let chosen = providers
+        .as_ref()
+        .ok()
+        .and_then(|providers| providers.list.iter().find(|provider| provider.id == body.id));
     record_voice_audit(&state.drive, &caller, VoiceChange::Default, &body.id, chosen);
-    Ok(Json(providers.info()))
+    Ok(Json(providers.map_err(store_error)?.info()))
 }
 
 impl VoiceState {

@@ -43,7 +43,8 @@ impl VoiceChange {
 
 /// Write the row for `change` to the provider `id` by `caller`. `provider`
 /// is what it is (or was, for a removal); `None` for a removed row this
-/// binary could not read, recorded by id alone.
+/// binary could not read, or a new default whose list could not be read
+/// back, recorded by id alone.
 pub(super) fn record_voice_audit(drive: &Drive, caller: &PrimaryCaller, change: VoiceChange, id: &str, provider: Option<&VoiceProvider>) {
     let caller_ref = caller.audit_ref();
     let target_ref = format!("voice/{id}");

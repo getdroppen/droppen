@@ -284,3 +284,43 @@ async fn every_change_is_audited_without_the_key() {
         assert!(!everything.contains("whisper-1"), "{everything}");
     }
 }
+
+/// Making a provider the default writes its audit row even when reading the
+/// list back afterwards fails: the default has changed by then.
+#[tokio::test]
+async fn a_new_default_is_audited_when_the_list_cannot_be_read_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = state(dir.path());
+    let primary = || async { caller(Some("ada"), None, false).await };
+    put_voice_provider(
+        State(state.clone()),
+        primary().await,
+        ApiPath("openai".into()),
+        adding(),
+        body(serde_json::json!({ "kind": "openai", "apiKey": KEY })),
+    )
+    .await
+    .expect("add");
+
+    // A row whose payload is not UTF-8 text: setting the default (which looks
+    // only at its own row) still works, reading every row back does not.
+    let db = droppen_instance::db::at(state.drive.paths.instance_db());
+    db.read(|conn| conn.execute("INSERT INTO voice_providers (id, payload) VALUES ('garbled', CAST(X'FF' AS TEXT))", []))
+        .expect("insert a garbled row");
+    assert!(state.drive.voice.store().list().is_err(), "the list cannot be read back");
+
+    let error = set_voice_default(State(state.clone()), primary().await, ApiJson(VoiceDefault { id: "openai".into() }))
+        .await
+        .expect_err("the read after the change fails");
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR, "{:?}", error.body());
+    assert!(!error.body().to_string().contains(KEY), "{}", error.body());
+
+    let rows = db.list_agent_audit(Some("voice/openai"), 100);
+    let row = rows
+        .iter()
+        .find(|row| row.action == "voice_provider_default")
+        .expect("the new default is audited");
+    assert_eq!(row.caller_ref, "user:ada");
+    assert_eq!(row.summary, "voice_provider_default voice provider openai");
+    assert!(!format!("{row:?}").contains(KEY));
+}
