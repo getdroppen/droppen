@@ -149,8 +149,12 @@ const ENDPOINT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// client resolves names to loopback too and takes no proxy, which could not
 /// reach it. Only test code passes `true`.
 pub fn endpoint_client(timeout: Duration, version: &str, allow_loopback: bool, fake_ip_hosts: &'static [&'static str]) -> Option<EndpointClient> {
-    let route = if allow_loopback { Route::Direct } else { Route::Environment };
-    let resolver = PublicResolver::new(allow_loopback, environment_proxy_hosts(), fake_ip_hosts);
+    let (route, proxies) = if allow_loopback {
+        (Route::Direct, Vec::new())
+    } else {
+        (Route::Environment, environment_proxy_hosts())
+    };
+    let resolver = PublicResolver::new(allow_loopback, proxies, fake_ip_hosts);
     client_with(resolver, timeout, version, route)
 }
 
@@ -276,6 +280,12 @@ impl EndpointClient {
             return Err(EndpointError::Unresolved(format!("{url} has no host")));
         };
         let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+        // A proxy's host however it is spelled (a trailing dot, another
+        // port, the same address in another form), before an address is
+        // checked as it is.
+        if self.resolver.is_proxy(bare) {
+            return Err(EndpointError::ProxyName(bare.to_string()));
+        }
         let allow_loopback = self.resolver.allow_loopback;
         if let Ok(ip) = bare.parse::<IpAddr>() {
             return if netpolicy::allowed(ip, allow_loopback) {
@@ -286,9 +296,6 @@ impl EndpointClient {
                     address: ip,
                 }))
             };
-        }
-        if self.resolver.is_proxy(bare) {
-            return Err(EndpointError::ProxyName(bare.to_string()));
         }
         let lookup = tokio::time::timeout(ENDPOINT_CONNECT_TIMEOUT, self.resolver.lookup(bare.to_string()));
         let addrs = match lookup.await {
@@ -306,15 +313,15 @@ impl EndpointClient {
     }
 }
 
-/// The hosts of the proxies the environment names, lower-cased, as
-/// reqwest reads them: `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, either case.
-/// A value without a scheme is an `http://` one.
+/// The hosts of the proxies the environment names ([`host_key`]), as reqwest
+/// reads them: `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, either case. A value
+/// without a scheme is an `http://` one.
 fn environment_proxy_hosts() -> Vec<String> {
     let names = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
     names.iter().filter_map(|name| proxy_host(&std::env::var(name).ok()?)).collect()
 }
 
-/// The host of one proxy setting, lower-cased and without brackets.
+/// The host of one proxy setting ([`host_key`]).
 fn proxy_host(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
@@ -326,9 +333,19 @@ fn proxy_host(value: &str) -> Option<String> {
         reqwest::Url::parse(&format!("http://{value}"))
     };
     let url = url.ok()?;
-    let host = url.host_str()?;
+    Some(host_key(url.host_str()?))
+}
+
+/// A host in the one form a proxy's and an endpoint's are compared in:
+/// without brackets, an address in its canonical form (`[::ffff:10.0.0.1]` is
+/// `10.0.0.1`), a name lower-cased and without the dot that ends a fully
+/// qualified one.
+fn host_key(host: &str) -> String {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-    Some(bare.to_ascii_lowercase())
+    match bare.parse::<IpAddr>() {
+        Ok(ip) => ip.to_canonical().to_string(),
+        Err(_) => bare.trim_end_matches('.').to_ascii_lowercase(),
+    }
 }
 
 /// A host [`endpoint_client`] does not send to: an address, or one of the
@@ -398,16 +415,17 @@ impl PublicResolver {
     fn new(allow_loopback: bool, proxies: Vec<String>, fake_ip_hosts: &'static [&'static str]) -> Self {
         Self {
             allow_loopback,
-            proxies,
+            proxies: proxies.iter().map(|proxy| host_key(proxy)).collect(),
             fake_ip_hosts,
             #[cfg(any(test, feature = "test-support"))]
             answers: None,
         }
     }
 
-    /// Whether `name` is a proxy the environment names.
-    fn is_proxy(&self, name: &str) -> bool {
-        self.proxies.iter().any(|proxy| proxy.eq_ignore_ascii_case(name))
+    /// Whether `host` is a proxy the environment names, however it is
+    /// spelled ([`host_key`]).
+    fn is_proxy(&self, host: &str) -> bool {
+        self.proxies.contains(&host_key(host))
     }
 
     /// The addresses `name` has, looked up by the system.

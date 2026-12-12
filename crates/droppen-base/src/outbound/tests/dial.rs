@@ -79,3 +79,34 @@ async fn an_endpoint_with_a_proxys_name_is_not_sent_to() {
     );
     assert_eq!(hits.load(Ordering::SeqCst), 0, "no connection");
 }
+
+#[test]
+fn a_host_is_compared_with_a_proxys_in_one_form() {
+    assert_eq!(host_key("Proxy.Example."), "proxy.example");
+    assert_eq!(host_key("[::FFFF:10.0.0.1]"), "10.0.0.1");
+    assert_eq!(host_key("[2001:DB8::1]"), "2001:db8::1");
+    assert_eq!(proxy_host("http://[::ffff:127.0.0.1]:7890").as_deref(), Some("127.0.0.1"));
+    assert_eq!(proxy_host("PROXY.example.:3128").as_deref(), Some("proxy.example"));
+}
+
+/// A proxy's host however the endpoint spells it (a trailing dot and
+/// capitals, another port, the same address in another form) is not sent
+/// to; an address is compared before it is checked as it is.
+#[tokio::test]
+async fn an_endpoint_at_a_proxys_host_however_spelled_is_not_sent_to() {
+    let (port, hits) = stub(OK);
+    let resolver = answering_in_turn(&[&["93.184.216.34"], &["127.0.0.1"]], false, &["proxy.example"]);
+    let client = client_with(resolver, Duration::from_secs(5), "test", Route::Direct).expect("client");
+    let refused = client
+        .send(client.http().get(format!("http://Proxy.Example.:{port}/v1")))
+        .await
+        .expect_err("refused");
+    assert!(matches!(&refused, EndpointError::ProxyName(_)), "{refused:?}");
+
+    let client = direct(&[], true, &["127.0.0.1"]);
+    for url in [format!("http://127.0.0.1:{port}/v1"), format!("http://[::ffff:127.0.0.1]:{port}/v1")] {
+        let refused = client.send(client.http().get(&url)).await.expect_err("refused");
+        assert!(matches!(&refused, EndpointError::ProxyName(_)), "{url}: {refused:?}");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "no connection");
+}
