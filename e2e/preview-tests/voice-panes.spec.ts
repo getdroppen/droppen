@@ -8,7 +8,8 @@ import { expect, test, type Page } from "@playwright/test";
 //   transcription still on its way, which is not typed in on return;
 // - a transcript goes only into the composer it was recorded in: moved to
 //   the other one meanwhile, with its text selected, that one keeps its
-//   text, selection and focus;
+//   text, selection and focus; moved to the other pane's text, that pane
+//   stays the current one;
 // - only the current pane records (below).
 
 const TRANSCRIPT = "check why the login page answers 500 after the session expires";
@@ -118,6 +119,30 @@ test("a transcript goes into the composer it was recorded in, not the one the re
   await page.keyboard.type("typed");
   await expect(other).toHaveValue("typed");
   await expect(composer(page, "checkout")).toHaveValue(`draft a ${TRANSCRIPT}`);
+});
+
+test("a transcript on its way when the reader clicks the other pane's message text: it goes into its own composer, the other pane stays current", async ({ page }) => {
+  await open(page);
+  await composer(page, "checkout").fill("draft");
+  await startRecording(page, pane(page, "checkout"));
+  await page.waitForTimeout(900);
+  await pane(page, "checkout").locator('[data-voice-state="recording"] [data-voice-button]').click();
+  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "transcribing");
+
+  // Plain text in the other session's transcript: that pane is the current one, and nothing has the focus.
+  await pane(page, "search").getByText(/keeps the index ~68% smaller/).click();
+  await expect(pane(page, "search").locator("[data-pane-focus]")).toHaveCount(1);
+  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "transcribing");
+
+  await expect(composer(page, "checkout")).toHaveValue(`draft ${TRANSCRIPT}`);
+  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "idle");
+  await expect(pane(page, "search").locator("[data-pane-focus]")).toHaveCount(1);
+  await expect(pane(page, "checkout").locator("[data-pane-focus]")).toHaveCount(0);
+  await expect(composer(page, "checkout")).not.toBeFocused();
+  // Typing on does not go into the composer the transcript went into.
+  await page.keyboard.type("xy");
+  await page.waitForTimeout(200);
+  await expect(composer(page, "checkout")).toHaveValue(`draft ${TRANSCRIPT}`);
 });
 
 // Only the current pane records: the reader moving into another pane (a

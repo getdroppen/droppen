@@ -6,7 +6,8 @@ import { expect, test } from "@playwright/test";
 // words being composed. Over the preview's synthetic microphone and its mock
 // transcription route (`voice-idle`, which answers after 0.9 s); the input
 // method is Chromium's own, driven over the DevTools protocol, so this runs
-// in Chromium only. × clicked mid-composition throws a held transcript away.
+// in Chromium only. × clicked mid-composition throws a held transcript away;
+// a right press on it does not.
 
 const TRANSCRIPT = "check why the login page answers 500 after the session expires";
 
@@ -65,5 +66,30 @@ test("× clicked mid-composition, with the transcript held: the composition stay
   await page.locator("[data-voice-cancel]").click();
   await page.waitForTimeout(500);
   await expect(composer).toHaveValue("draft へんかん");
+  await expect(state).toHaveAttribute("data-voice-state", "idle");
+});
+
+test("× pressed with the right button mid-composition, with the transcript held: nothing is cancelled, the transcript goes in after the composition", async ({ page }) => {
+  await page.goto("/?scenario=voice-idle&theme=light&lang=en&chrome=0");
+  const composer = page.locator("textarea");
+  const state = page.locator("[data-voice-state]");
+  await composer.fill("draft ");
+
+  await page.locator("[data-voice-ready] [data-voice-button]").click();
+  await expect(state).toHaveAttribute("data-voice-state", "recording");
+  await page.waitForTimeout(900);
+  await page.locator('[data-voice-state="recording"] [data-voice-button]').click();
+  await expect(state).toHaveAttribute("data-voice-state", "transcribing");
+
+  const cdp = await page.context().newCDPSession(page);
+  await composer.focus();
+  await composer.evaluate((area) => (area as HTMLTextAreaElement).setSelectionRange(6, 6));
+  await cdp.send("Input.imeSetComposition", { text: "へんかん", selectionStart: 4, selectionEnd: 4 });
+  await page.waitForTimeout(1_800);
+  await expect(state).toHaveAttribute("data-voice-state", "transcribing");
+
+  // A right press ends the composition and opens the menu: no click, no cancel.
+  await page.locator("[data-voice-cancel]").click({ button: "right" });
+  await expect(composer).toHaveValue(`draft へんかん${TRANSCRIPT}`);
   await expect(state).toHaveAttribute("data-voice-state", "idle");
 });

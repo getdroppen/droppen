@@ -39,7 +39,10 @@ function CancelButton({ voice, label }: { voice: VoiceInput; label: string }) {
       aria-label={label}
       // Mid-composition the press itself ends the composition, which lets a
       // held transcript in and takes × away before its click: drop it first.
-      onPointerDown={() => voice.dropHeld()}
+      // The main button only: a right press opens the menu and cancels nothing.
+      onPointerDown={(e) => {
+        if (e.button === 0) voice.dropHeld();
+      }}
       onClick={() => voice.cancel()}
       className={GHOST}
     >

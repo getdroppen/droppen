@@ -76,8 +76,15 @@ export interface VoiceInputOptions {
   composing?: () => boolean;
 }
 
-/** Voice input for a composer; `insert` puts the text where the cursor is. */
-export function useVoiceInput(insert: (text: string) => void, { enabled = true, composing }: VoiceInputOptions = {}): VoiceInput {
+/**
+ * Voice input for a composer; `insert` puts the text where the cursor is.
+ * `mayFocus` says the composer's pane is still the current one: from another
+ * pane's, the text goes in without taking the focus (and with it the pane).
+ */
+export function useVoiceInput(
+  insert: (text: string, mayFocus: boolean) => void,
+  { enabled = true, composing }: VoiceInputOptions = {},
+): VoiceInput {
   const runtime = useMachineRuntime();
   const providers = useVoiceProviders(enabled);
   const shown = usePaneTreeVisible();
@@ -87,6 +94,8 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
   const [explaining, setExplaining] = useState(false);
   const insertRef = useRef(insert);
   insertRef.current = insert;
+  const currentRef = useRef(current);
+  currentRef.current = current;
   const composingRef = useRef(composing);
   composingRef.current = composing;
   const runtimeRef = useRef(runtime);
@@ -152,7 +161,7 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
         if (composingRef.current?.()) {
           pendingRef.current = text;
           setHeld(true);
-        } else insertRef.current(text);
+        } else insertRef.current(text, currentRef.current);
       },
       onChange: (next) => {
         if (next.kind === "idle" || next.kind === "error" || next.kind === "denied") live.delete(recorder);
@@ -281,7 +290,7 @@ export function useVoiceInput(insert: (text: string) => void, { enabled = true, 
       const token = dropped.current;
       // After the composition's own commit has reached the field and the draft.
       setTimeout(() => {
-        if (dropped.current === token) insertRef.current(said);
+        if (dropped.current === token) insertRef.current(said, currentRef.current);
       }, 0);
     },
     retry() {

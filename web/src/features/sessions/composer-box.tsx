@@ -334,13 +334,14 @@ export function ComposerBox({
   // A transcript goes in at the cursor (over what is selected), never sent,
   // and only into this composer's own text.
   const voice = useVoiceInput(
-    (said) => {
+    (said, mayFocus) => {
       const field = textareaRef.current;
       const current = field ? field.value : textNow.current;
       const at = insertAt(current, field?.selectionStart ?? current.length, field?.selectionEnd ?? current.length, said);
       // On a phone the field is left alone: focusing it would raise the keyboard.
+      // So it is from a pane no longer the current one: focusing would take the pane back.
       const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-      if (field && !touch && typeof document.execCommand === "function" && editableHere(field)) {
+      if (field && mayFocus && !touch && typeof document.execCommand === "function" && editableHere(field)) {
         if (document.activeElement !== field) field.focus({ preventScroll: true });
         // The browser's own edit lands wherever the focus is: only ever this field.
         if (document.activeElement === field) {
