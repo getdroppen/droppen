@@ -40,6 +40,10 @@ mod mcp_servers;
 /// router as the server builds it.
 #[cfg(test)]
 mod voice_providers;
+/// The voice input transcription route (`droppen_drive::voice`), through the
+/// router as the server builds it, against provider stubs on this computer.
+#[cfg(test)]
+mod voice_transcribe;
 /// The login guard and the `/api/auth/*` routes (`droppen_auth`), through the
 /// router as the server builds it.
 #[cfg(test)]

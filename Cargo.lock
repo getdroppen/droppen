@@ -1271,6 +1271,7 @@ dependencies = [
 name = "droppen-drive"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "croner",
  "droppen-accounts",
@@ -3360,6 +3361,7 @@ dependencies = [
  "js-sys",
  "log",
  "mime",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "rustls",

@@ -202,6 +202,16 @@ impl MessageReader {
         self.buf.extend_from_slice(data);
     }
 
+    /// The kind and declared length of the message being reassembled, once
+    /// its five-byte header is in: a reader with a budget of its own can
+    /// refuse it before the rest arrives. `None` before then, or for a kind
+    /// [`Self::next_message`] refuses.
+    pub fn pending(&self) -> Option<(Kind, usize)> {
+        let header = self.buf.get(..5)?;
+        let kind = Kind::from_u8(header[0])?;
+        Some((kind, u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize))
+    }
+
     /// The next whole message. An error poisons the stream: close it.
     pub fn next_message(&mut self) -> Result<Option<(Kind, Vec<u8>)>, DecodeError> {
         if self.buf.len() < 5 {

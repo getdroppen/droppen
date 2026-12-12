@@ -43,6 +43,23 @@ pub fn allowed(ip: IpAddr, allow_loopback: bool) -> bool {
     is_public(ip) || (allow_loopback && is_loopback(ip))
 }
 
+/// Whether `ip` is in `198.18.0.0/15` (or that range mapped into IPv6): the
+/// benchmarking range, where a local proxy in fake-ip mode (Clash, mihomo,
+/// Stash, Surge's enhanced mode) answers every name it then carries itself.
+/// [`allowed`] refuses it; a client that dials a name over TLS only may take
+/// a name whose addresses are all in it.
+pub fn proxy_fake(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v4) => v4,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4,
+            None => return false,
+        },
+    };
+    let [a, b, _, _] = v4.octets();
+    a == 198 && (b == 18 || b == 19)
+}
+
 fn public_v4(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
     !(a == 0                                   // "this network"

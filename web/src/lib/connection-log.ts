@@ -492,7 +492,7 @@ const ROUTE_WORDS = new Set(
     "notify options order package pages pairings passkey passkeys password peek permissions pin ping plugins practice-folder prefs progress projects providers push questions " +
     "queue quota re-enroll-fresh read reauth receipts recent recent-cwds relay-id relays rescan resend rest return rotations run " +
     "scheduled-tasks screens search seen self-upgrade server session sessions settings setup setup-token signup start stats status " +
-    "steer stop streams subscriptions tasks terminals test ticket tickets title tools unlink update upload uploads usage usage-login " +
+    "steer stop streams subscriptions tasks terminals test ticket tickets title tools transcribe unlink update upload uploads usage usage-login " +
     "usage-verify use v1 vapid verify voice waitlist ws rh direct rotate"
   ).split(" "),
 );

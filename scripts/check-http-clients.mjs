@@ -93,8 +93,8 @@ export const LIBRARIES = [
 export const OUTBOUND = [
   {
     file: "crates/droppen-base/src/outbound.rs",
-    clients: 1,
-    why: "`no_redirect_client`, for the webhooks only (Bark, Web Push) to the endpoints the user configured; its callers are not counted, so it is never for a loopback address",
+    clients: 2,
+    why: "`no_redirect_client`, for the webhooks only (Bark, Web Push) to the endpoints the user configured, and `endpoint_client`, for the speech-to-text providers the user configured (its loopback variant for test stubs takes no proxy); their callers are not counted, so neither is for a loopback address",
   },
   { file: "crates/droppen-drive/src/chats/mod.rs", clients: 1, why: "the chat provider the user configured" },
   {

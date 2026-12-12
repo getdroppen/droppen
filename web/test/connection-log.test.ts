@@ -143,6 +143,7 @@ test("a request's route is a template: ids masked, query values dropped but for 
     ["/api/sessions/acp/s-1/questions/q-7/answer", "/api/sessions/{source}/{id}/questions/{requestId}/answer"],
     ["/api/sessions/codex/c-9/inputs?origin=peer&before=420&limit=300", "/api/sessions/{source}/{id}/inputs?origin&before=420&limit=300"],
     ["/api/voice/providers/openai-2?create=true", "/api/voice/providers/{id}?create"],
+    ["/api/voice/transcribe?provider=openai-2", "/api/voice/transcribe?provider"],
     ["/api/fs/download?path=%2FUsers%2Fada%2Fsecret.txt&inline=1", "/api/fs/download?path&inline"],
     ["/api/sessions?q=my%20secret%20project&limit=200", "/api/sessions?q&limit=200"],
     ["/api/plugins/todo-list/docs/notes%2Fplan/history?offset=10", "/api/plugins/{id}/docs/{name}/history?offset=10"],
