@@ -29,7 +29,10 @@ async fn a_message_no_request_takes_is_dropped_and_is_nothing_to_do() {
     lock(&one.state).last_used = earlier;
     one.deliver(note()).await;
     assert!(lock(&one.state).last_used > earlier, "something to do");
-    let got = tokio::time::timeout(Duration::from_secs(10), open.recv()).await.expect("in time").expect("a message");
+    let got = tokio::time::timeout(Duration::from_secs(10), open.recv())
+        .await
+        .expect("in time")
+        .expect("a message");
     assert!(got.text.contains("to nobody"), "{}", got.text);
     assert_eq!(lock(&one.state).unheard, 1);
     drop(open);
