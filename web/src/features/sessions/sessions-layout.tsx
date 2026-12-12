@@ -75,17 +75,12 @@ function RelativeTime({ iso }: { iso: string | null }) {
   return <>{formatRelative(iso)}</>;
 }
 
-/**
- * What a session is doing and how much of it you have not read, side by side.
- *
- * The main activity and unread count share the title line. The detail header
- * omits unread because its session is being read. Concurrent background tasks
- * have their own mark on the sidebar row's metadata line.
- */
-export function StatusBadge({ session, unread = 0 }: { session: AttentionRow; unread?: number }) {
+/** Only sidebar rows show a separate task count when another activity takes the main chip. */
+export function StatusBadge({ session, unread = 0, mixed = false }: { session: AttentionRow; unread?: number; mixed?: boolean }) {
   return (
     <>
-      <ActivityChipView row={session} />
+      <ActivityChipView row={session} alongsideBackground={mixed} />
+      {mixed && <BackgroundCount unit="tasks" count={residentOf(session)?.background ?? 0} />}
       <UnreadPill count={unread} />
     </>
   );
@@ -132,6 +127,7 @@ export const SessionRow = memo(function SessionRow({
   const { t } = useTranslation();
   const children = session.children ?? [];
   const foldable = children.length > 0 && !!expandKey && !!onToggleChildren;
+  const mixed = hasBackgroundTasks(session) && activityBadge(session).kind !== "background";
   return (
     <MachineLink
       to="/sessions/$source/$id"
@@ -150,7 +146,7 @@ export const SessionRow = memo(function SessionRow({
       <EdgeBar state={attentionState(session)} />
       {/* The trunk its subagents hang off, from under its chevron down. */}
       {foldable && isOpen && <TreeLine x={treeLineX(nested, 1)} top="title" />}
-      <div className="flex items-center gap-1.5">
+      <div className={cn("flex items-center gap-1.5", mixed && "@container/session-title")}>
         {foldable && (
           <TreeChevron
             isOpen={isOpen}
@@ -159,8 +155,14 @@ export const SessionRow = memo(function SessionRow({
           />
         )}
         {session.pinned && <span title={t("pinned session")} aria-label={t("pinned session")}><PushPinIcon className="size-3 shrink-0 text-fg" /></span>}
-        <span className={cn("min-w-0 flex-1 truncate text-[13px] leading-4.5 text-fg max-md:text-sm max-md:leading-5", unreadCountOf(session) > 0 && "font-semibold")}>{session.title}</span>
-        <StatusBadge session={session} unread={unreadCountOf(session)} />
+        <span className={cn(
+          "flex-1 truncate text-[13px] leading-4.5 text-fg max-md:text-sm max-md:leading-5",
+          mixed ? "min-w-[32px]" : "min-w-0",
+          unreadCountOf(session) > 0 && "font-semibold",
+        )}>
+          {session.title}
+        </span>
+        <StatusBadge session={session} mixed={mixed} unread={unreadCountOf(session)} />
       </div>
       {/* Under a chevron, the meta line starts where the title does, which
           leaves the column below the chevron to the trunk. */}
@@ -172,9 +174,6 @@ export const SessionRow = memo(function SessionRow({
         )}
         <SourceIcon source={session.source} acpAgent={session.acpAgent} machine={machine} className="text-muted" />
         {dirLabel && <span className="truncate font-mono text-2xs text-faint">{dirLabel}</span>}
-        {hasBackgroundTasks(session) && activityBadge(session).kind !== "background" && (
-          <BackgroundCount unit="tasks" count={residentOf(session)?.background ?? 0} />
-        )}
         {children.length > 0 && <SubagentCount list={children} isOpen={isOpen} />}
         <span className="ml-auto shrink-0 font-mono text-2xs text-faint">
           <RelativeTime iso={session.updatedAt} />
