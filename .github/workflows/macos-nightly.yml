@@ -1,0 +1,96 @@
+name: macos-nightly
+
+# The checks that need a macOS runner, daily on main and on demand on any
+# branch (`gh workflow run macos-nightly.yml --ref <branch>`). At busy hours a
+# macOS runner can stay unassigned until GitHub cancels the job after about 15
+# minutes; early in the UTC day one is free.
+#
+# - `web-reproducible-macos` runs only here. A macOS-only change to the web
+#   build's bytes shows here, up to a day after it merged; a release still
+#   builds the web app on macOS and checks it against the Linux bytes
+#   (release.yml's `notices`).
+# - `fs-guard-macos` also runs in ci.yml, on a pull request that touches the
+#   ACP file guard or the hosted MCP servers' process handling. Here it runs
+#   whatever changed, so a dependency bump that breaks either on macOS shows
+#   within a day.
+#
+# Neither is a required check. Before a release is tagged, docs/releasing.md
+# asks for a green run.
+on:
+  schedule:
+    # 02:37 UTC: a quiet hour for macOS runners, off the top of the hour, and
+    # apart from desktop-linux-nightly's macOS job at 00:00.
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The Linux bytes `web-reproducible-macos` must give: the build ci.yml's
+  # `web-reproducible` checks, made the same way (UTC, the commit's time as
+  # SOURCE_DATE_EPOCH), and its manifest.
+  web-manifest-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Build
+        env:
+          TZ: UTC
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
+          pnpm install --frozen-lockfile --filter "@droppen/web..."
+          pnpm --filter @droppen/web build
+          node scripts/web-manifest.mjs web/dist --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/web-manifest.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-manifest-linux
+          path: ${{ runner.temp }}/web-manifest.json
+          if-no-files-found: error
+          retention-days: 3
+
+  # The same build on macOS (APFS with its own directory order, other native
+  # binaries for esbuild, rollup and Tailwind) must give the Linux bytes: the
+  # release's macOS job requires it, and this finds out before a tag does.
+  web-reproducible-macos:
+    needs: web-manifest-linux
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Build
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"; export SOURCE_DATE_EPOCH
+          pnpm install --frozen-lockfile --filter "@droppen/web..."
+          pnpm --filter @droppen/web build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-manifest-linux
+          path: linux
+      - name: The macOS build is the Linux build
+        run: node scripts/web-manifest.mjs web/dist --check linux/web-manifest.json
+
+  # The whole of fs-guard-macos.yml, whatever changed: a pull request runs it
+  # only when it touches what those tests read, and a dependency bump (the
+  # root Cargo.toml or Cargo.lock) never does.
+  fs-guard-macos:
+    uses: ./.github/workflows/fs-guard-macos.yml

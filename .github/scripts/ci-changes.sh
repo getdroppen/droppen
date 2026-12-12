@@ -32,10 +32,13 @@
 #    web/owner-placeholders.txt;
 #  - the macOS file guard job builds droppen-acp and runs only the ACP file
 #    guard's tests, which live in its src/client.rs (or a client/ module
-#    split from it) and read the instance's paths
-#    (crates/droppen-instance/src/paths.rs); and the hosted MCP servers'
-#    process tests, in droppen-drive's src/mcp/host.rs (or its host/
-#    modules) and droppen-base's src/procs.rs;
+#    split from it), drive the file tools' requests (src/protocol.rs) and
+#    read the instance's paths (crates/droppen-instance/src/paths.rs); and
+#    the hosted MCP servers' process tests, in droppen-drive's
+#    src/mcp/host.rs (or its host/ modules) and droppen-base's src/procs.rs.
+#    Not the root Cargo.toml or Cargo.lock: a dependency bump would run it on
+#    nearly every Rust pull request, and macos-nightly.yml runs it every day,
+#    whatever changed;
 #  - the desktop core tests read desktop/build.sh, desktop/e2e-identity.sh,
 #    scripts/install.sh, the root Cargo.toml and
 #    crates/droppen-search-path (the path dependency it compiles,
@@ -161,7 +164,7 @@ while IFS= read -r path; do
   esac
 
   case "$path" in
-    crates/droppen-acp/src/client.rs|crates/droppen-acp/src/client/*|crates/droppen-acp/Cargo.toml|crates/droppen-instance/src/paths.rs|crates/droppen-drive/src/mcp/host.rs|crates/droppen-drive/src/mcp/host/*|crates/droppen-drive/Cargo.toml|crates/droppen-base/src/procs.rs|crates/droppen-base/Cargo.toml|Cargo.toml|Cargo.lock)
+    crates/droppen-acp/src/client.rs|crates/droppen-acp/src/client/*|crates/droppen-acp/src/protocol.rs|crates/droppen-acp/Cargo.toml|crates/droppen-instance/src/paths.rs|crates/droppen-drive/src/mcp/host.rs|crates/droppen-drive/src/mcp/host/*|crates/droppen-drive/Cargo.toml|crates/droppen-base/src/procs.rs|crates/droppen-base/Cargo.toml)
       fs_guard_macos=1; matched=1 ;;
   esac
 
