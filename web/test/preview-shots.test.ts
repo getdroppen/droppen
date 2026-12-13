@@ -15,7 +15,7 @@ import {
 
 test("preview-shots loads full scenario catalog including cloud group", () => {
   const catalog = loadScenarioCatalog();
-  assert.equal(catalog.length, 33);
+  assert.equal(catalog.length, 34);
   const cloud = catalog.filter((entry) => entry.group === "cloud");
   assert.equal(cloud.length, 8);
   assert.ok(cloud.every((entry) => entry.cloud === true));

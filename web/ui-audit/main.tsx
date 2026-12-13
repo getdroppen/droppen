@@ -35,7 +35,7 @@
  * `?fixture=mcp-notice` (a session's lines about the extra MCP servers it
  * runs without, `&lang=`: `mcp-notice.tsx`), `?fixture=voice` (Settings ›
  * Voice input's providers, `&form=add|edit` with the form open, `&lang=`:
- * `voice.tsx`), plus `?theme=dark`.
+ * `voice.tsx`), `?fixture=list` (List rows and states), plus `?theme=dark`.
  * `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
@@ -111,6 +111,7 @@ import { mountCrossSession } from "./cross-session";
 import { mountMcpNotice } from "./mcp-notice";
 import { mountToolUse } from "./tool-use";
 import { mountUpdates } from "./updates";
+import { mountList } from "./list";
 import { mountVoice } from "./voice";
 import { mountWelcome } from "./welcome";
 
@@ -1005,6 +1006,8 @@ if (fixture === "new-chat") {
   await mountDesktopApp(query);
 } else if (fixture === "updates") {
   await mountUpdates(query);
+} else if (fixture === "list") {
+  mountList();
 } else if (fixture === "voice") {
   await mountVoice(query);
 } else {

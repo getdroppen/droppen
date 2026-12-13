@@ -15,6 +15,7 @@ export type PreviewScenarioId =
   | "session-new"
   | "instant-chat"
   | "workspace-split"
+  | "list-showcase"
   | "settings-general"
   | "settings-accounts"
   | "accounts-quota-alerts"
@@ -151,6 +152,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
   },
 
   // --- Settings & Accounts ---
+  {
+    id: "list-showcase",
+    label: "List · Rows & states",
+    group: "settings",
+    description: "Interactive normal and compact lists, long content, disabled controls, errors, empty and loading states",
+    defaultRoute: "/settings",
+  },
   {
     id: "settings-general",
     label: "Settings · General (all 6 tabs)",

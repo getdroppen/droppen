@@ -153,6 +153,8 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     return state;
   },
 
+  "list-showcase": (clock) => createDefaultMockState(clock),
+
   "settings-general": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 
   "settings-accounts": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
