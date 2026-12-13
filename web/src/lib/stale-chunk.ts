@@ -27,6 +27,8 @@ const SW_INTEGRITY_MARKER = "its bytes are not the ones this build lists";
 
 /** Session-storage key preventing repeated auto-navigation on the same build + target. */
 export const STALE_NAV_STORAGE_KEY = "droppen.stale-view-nav";
+/** Upper bound per stale-chunk probe so a hung origin never strands the page on a blank fallback. */
+export const PROBE_TIMEOUT_MS = 5000;
 
 let frontendVersionDrifted = false;
 let lastAutoNavAttempt: { build: string; target: string } | null = null;
@@ -150,7 +152,11 @@ type ShellEntryMatch = "same" | "different" | "unknown" | "unreachable";
 
 async function probeShellEntry(fetchImpl: typeof fetch, doc: Document | undefined): Promise<ShellEntryMatch> {
   try {
-    const res = await fetchImpl("/", { cache: "no-store", headers: { accept: "text/html" } });
+    const res = await fetchImpl("/", {
+      cache: "no-store",
+      headers: { accept: "text/html" },
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
     if (!res.ok) return "unreachable";
     const currentEntry = currentEntryScriptSrc(doc);
     const serverEntry = extractEntryScriptFromHtml(await res.text());
@@ -180,7 +186,10 @@ export async function classifyChunkLoadError(error: unknown, deps: ClassifyChunk
 
   if (assetUrl) {
     try {
-      const res = await fetchImpl(assetUrl, { cache: "no-store" });
+      const res = await fetchImpl(assetUrl, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      });
       const assetLooksStale =
         res.status === 404 || (res.status === 200 && isHtmlContentType(res)) || (await isSwIntegrityRefusal(res));
       if (!assetLooksStale) return "network";

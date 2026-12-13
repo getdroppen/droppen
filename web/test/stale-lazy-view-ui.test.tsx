@@ -574,6 +574,112 @@ test("modulepreload cache:reload refresh runs only on explicit Retry, never auto
   }
 });
 
+test("modulepreload Retry refresh caps a hung fetch at ~1.5s and still recovers", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+
+  let reloadFetchCount = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.cache === "reload") {
+      reloadFetchCount += 1;
+      // Never resolves: simulates a hung connection on modulepreload refresh.
+      return new Promise<Response>(() => undefined);
+    }
+    return new Response("ok", { status: 200 });
+  }) as typeof fetch;
+
+  const addedLinks: HTMLLinkElement[] = [];
+  let fail = true;
+  const View = lazyView(
+    async () => {
+      if (addedLinks.length === 0) {
+        const link = document.createElement("link");
+        link.rel = "modulepreload";
+        link.href = "http://localhost/assets/stuck-dep-XYZ.js";
+        document.head.appendChild(link);
+        addedLinks.push(link);
+      }
+      if (fail) throw new TypeError("Importing a module script failed.");
+      return {
+        SampleView: () => <div data-testid="capped-recovered">ok</div>,
+      };
+    },
+    "SampleView",
+    { classifyError: async () => "network" },
+  );
+
+  try {
+    await render(<View />);
+    await settle();
+    assert.ok(container.querySelector("[data-chunk-error]"));
+
+    fail = false;
+    const t0 = Date.now();
+    await clickButton("retry");
+
+    // Wait up to 4s for the 1.5s cap to let Retry proceed and mount the view.
+    const deadline = Date.now() + 4000;
+    while (!container.querySelector('[data-testid="capped-recovered"]')) {
+      if (Date.now() > deadline) assert.fail("Retry did not recover within 4s (1.5s modulepreload cap broken)");
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+    }
+    const elapsed = Date.now() - t0;
+    assert.equal(reloadFetchCount, 1, "Retry must attempt cache:reload refresh");
+    assert.ok(elapsed >= 1350 && elapsed < 3500, `expected ~1.5s modulepreload refresh cap, observed ${elapsed}ms`);
+  } finally {
+    globalThis.fetch = origFetch;
+    for (const l of addedLinks) l.remove();
+  }
+});
+
+test("LazyChunk routes chunk load errors to ChunkLoadFailureView rather than swallowing them into the render-error card", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+  seedEntryScript("/assets/index-BUILD_A.js");
+
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. Stale chunk failure (404 asset + Build B shell) => StaleViewCard, NOT data-render-error.
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === "/") {
+        return new Response('<script type="module" src="/assets/index-BUILD_B.js"></script>', {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const loadStale = () =>
+      Promise.reject(new TypeError("Failed to fetch dynamically imported module: http://localhost/assets/vendor-xterm-OLD.js"));
+    await render(<LazyChunk load={loadStale} errorLabel="the terminal could not be loaded" props={{}} />);
+    await settle();
+
+    assert.equal(container.querySelector("[data-render-error]"), null, "chunk load failure must not be swallowed into render-error card");
+    assert.ok(container.querySelector("[data-stale-chunk]"), "stale chunk failure in LazyChunk must show StaleViewCard");
+    assert.deepEqual(buttons().map((b) => b.textContent?.trim()), ["Reload to open"]);
+
+    // 2. Network chunk failure (503) => network ChunkErrorCard (NOT data-render-error).
+    await act(async () => root?.unmount());
+    root = null;
+    globalThis.fetch = (async () => new Response("Service Unavailable", { status: 503 })) as typeof fetch;
+
+    const loadNetFail = () =>
+      Promise.reject(new TypeError("Failed to fetch dynamically imported module: http://localhost/assets/vendor-xterm-A.js"));
+    await render(<LazyChunk load={loadNetFail} errorLabel="the terminal could not be loaded" props={{}} />);
+    await settle();
+
+    assert.equal(container.querySelector("[data-render-error]"), null, "network chunk failure must not render data-render-error");
+    assert.ok(container.querySelector("[data-chunk-error]"), "network chunk failure must render ChunkErrorCard");
+    assert.ok(container.textContent?.includes("Check your connection"), "network chunk failure must show network wording");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("voice recording and transcribing block auto-navigation and show the update card on stale lazyView", async () => {
   console.error = () => undefined;
   await i18n.changeLanguage("en");

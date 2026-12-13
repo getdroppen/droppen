@@ -356,6 +356,56 @@ test("classifyChunkLoadError distinguishes stale (404, 200 text/html, SW 502) fr
   resetStaleChunkStateForTests();
 });
 
+test("classifyChunkLoadError aborts hung asset and shell probes after ~5s and classifies as network", async () => {
+  resetStaleChunkStateForTests();
+  const chromeErr = new TypeError("Failed to fetch dynamically imported module: http://localhost/assets/settings-view-OLD.js");
+  const webkitErr = new TypeError("Importing a module script failed.");
+  const fakeDoc = {
+    querySelectorAll: () => [{ getAttribute: () => "/assets/index-AAA.js" }],
+  } as unknown as Document;
+
+  const hangingFetch: typeof fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      const sig = init?.signal;
+      if (!sig) return;
+      if (sig.aborted) {
+        reject(sig.reason ?? new DOMException("aborted", "TimeoutError"));
+        return;
+      }
+      sig.addEventListener("abort", () => reject(sig.reason ?? new DOMException("aborted", "TimeoutError")), { once: true });
+    })) as typeof fetch;
+
+  const asset404ThenHungShell: typeof fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) !== "/") return Promise.resolve(new Response("Not Found", { status: 404 }));
+    return hangingFetch(input, init);
+  }) as typeof fetch;
+
+  const withGuard = <T,>(p: Promise<T>, label: string): Promise<T> =>
+    Promise.race([
+      p,
+      new Promise<T>((_res, rej) => setTimeout(() => rej(new Error(`${label} exceeded 7.5s timeout guard`)), 7500)),
+    ]);
+
+  // Run all three hung probe paths in parallel so the test finishes in ~5s total.
+  markFrontendVersionDrifted();
+  const t0 = Date.now();
+  const [hungAsset, hungShell, hungShellAfter404] = await Promise.all([
+    withGuard(classifyChunkLoadError(chromeErr, { onLine: () => true, doc: fakeDoc, fetchImpl: hangingFetch }), "asset probe"),
+    withGuard(classifyChunkLoadError(webkitErr, { onLine: () => true, doc: fakeDoc, fetchImpl: hangingFetch }), "shell probe"),
+    withGuard(
+      classifyChunkLoadError(chromeErr, { onLine: () => true, doc: fakeDoc, fetchImpl: asset404ThenHungShell }),
+      "shell probe after 404",
+    ),
+  ]);
+  const elapsed = Date.now() - t0;
+  resetStaleChunkStateForTests();
+
+  assert.equal(hungAsset, "network", "hung asset probe must time out to network");
+  assert.equal(hungShell, "network", "hung shell probe must time out to network even when drift flag is set");
+  assert.equal(hungShellAfter404, "network", "hung shell verification after 404 must time out to network");
+  assert.ok(elapsed >= 4500 && elapsed < 7500, `expected ~5s probe timeout, observed ${elapsed}ms`);
+});
+
 test("unsaved-state registry tracks all sources, treats throwing/indeterminate predicates as unsaved, and honors dirty-unmount grace window", () => {
   resetUnsavedStateForTests();
   assert.equal(hasUnsavedState(), false);
