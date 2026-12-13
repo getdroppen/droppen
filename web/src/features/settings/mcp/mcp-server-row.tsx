@@ -1,19 +1,25 @@
 /*
- * One configured extra MCP server card/row in Settings › Agents & accounts › MCP.
+ * One configured extra MCP server row in Settings › MCP servers.
  *
  * Shows transport badge, redacted target (`url` or `command` + `args`/`argsCount`),
  * configured header/env names (never values), agent scope, enable/disable switch,
- * connectivity check status with redacted diagnostics, and inline actions.
+ * connectivity check status with redacted diagnostics, and row actions.
  */
-import { ArrowsClockwiseIcon } from "@phosphor-icons/react";
+import { ArrowsClockwiseIcon, DotsThreeIcon, PencilSimpleIcon, TrashIcon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ListRow } from "@/components/ui/list";
 import { Switch } from "@/components/ui/switch";
 import { agoKey } from "@/features/settings/agents/agents-tabs";
 import { StatusWord } from "@/features/settings/agents/status-word";
 import { SettingsHint, SettingsNote } from "@/features/settings/layout";
-import { cn } from "@/lib/cn";
 import {
   formatStdioTarget,
   mcpCheckFailed,
@@ -121,155 +127,125 @@ export function McpServerRow({
           .join(" · ")
       : "";
 
+  const name = server.name === server.id ? server.name : `${server.name} (${server.id})`;
+  const timeout = server.timeoutSecs != null ? t("timeout {{n}}s", { n: server.timeoutSecs }) : null;
+  const hiddenArgs = stdioTarget?.hiddenArgsCount ?? 0;
+  const target = [
+    targetText || "—",
+    hiddenArgs === 1 ? t("+1 arg") : hiddenArgs ? t("+{{n}} args", { n: hiddenArgs }) : null,
+  ].filter(Boolean).join(" ");
+
   return (
-    <li
+    <ListRow
       data-mcp-server={server.id}
       data-mcp-transport={server.transport}
-      data-mcp-enabled={server.enabled ? "true" : "false"}
-      className="flex min-w-0 flex-col gap-2.5 border border-border p-3"
-    >
-      <div className="flex min-w-0 items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span
-              className={cn(
-                "truncate text-[13px] leading-5 font-medium",
-                server.enabled ? "text-fg" : "text-muted",
-              )}
-            >
-              {server.name}
-            </span>
-            <Badge variant="outline">{server.transport === "http" ? "HTTP" : "stdio"}</Badge>
-            {server.name !== server.id && (
-              <span className="truncate font-mono text-2xs text-faint">{server.id}</span>
-            )}
-            {server.timeoutSecs != null && (
-              <Badge>{t("timeout {{n}}s", { n: server.timeoutSecs })}</Badge>
-            )}
-          </div>
-          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-2xs leading-4 text-faint">
-            <span className="min-w-0 truncate" title={targetText}>
-              {targetText || "—"}
-            </span>
-            {stdioTarget && stdioTarget.hiddenArgsCount > 0 && (
-              <Badge>
-                {stdioTarget.hiddenArgsCount === 1
-                  ? t("+1 arg")
-                  : t("+{{n}} args", { n: stdioTarget.hiddenArgsCount })}
-              </Badge>
-            )}
-          </div>
+      data-mcp-enabled={String(server.enabled)}
+      leading={<Badge variant="outline">{server.transport === "http" ? "HTTP" : "stdio"}</Badge>}
+      title={<span className={server.enabled ? "text-fg" : "text-muted"}>{server.name}</span>}
+      badges={server.name !== server.id || timeout ? (
+        <>
+          {server.name !== server.id && <span className="truncate font-mono text-2xs text-faint">{server.id}</span>}
+          {timeout && <Badge>{timeout}</Badge>}
+        </>
+      ) : null}
+      secondary={target}
+      status={
+        <div role="status" data-mcp-status={status.kind}>
+          <McpStatusWord status={status} />
+          {actionError && <SettingsNote as="p" tone="danger" mono={false} className="text-xs">{actionError}</SettingsNote>}
         </div>
+      }
+      meta={effectiveCheck && t("checked {{ago}}", { ago: ago(effectiveCheck.checkedAt) })}
+      toggle={
         <Switch
           on={server.enabled}
           blocked={busy}
-          label={server.enabled ? t("enabled") : t("disabled")}
+          labelHidden
+          label={t("Enable {{name}}", { name })}
           testId={`mcp-toggle-${server.id}`}
           onChange={onToggle}
         />
-      </div>
-
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-faint">
-        <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
-          <span>{server.transport === "http" ? t("headers:") : t("env:")}</span>
-          {credentialNames.length > 0 ? (
-            credentialNames.map((name) => <Badge key={name}>{name}</Badge>)
-          ) : (
-            <span>{server.transport === "http" ? t("none") : t("none")}</span>
+      }
+      actions={
+        <>
+          <Button
+            data-mcp-check={server.id}
+            disabled={busy || checking}
+            aria-label={t("Test connection · {{name}}", { name })}
+            onClick={onCheck}
+          >
+            <ArrowsClockwiseIcon aria-hidden="true" />
+            {t("test connection")}
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              data-mcp-menu={server.id}
+              disabled={busy}
+              aria-label={t("More actions for {{name}}", { name })}
+              render={<Button variant="ghost" className="w-7 px-0 pointer-coarse:size-9" />}
+            >
+              <DotsThreeIcon aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem data-mcp-edit={server.id} disabled={busy} onClick={onEdit}>
+                <PencilSimpleIcon aria-hidden="true" />
+                {t("edit…")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-mcp-delete={server.id}
+                data-signal="failed"
+                className="mt-1 border-t border-border text-danger"
+                disabled={busy}
+                onClick={onDelete}
+              >
+                <TrashIcon aria-hidden="true" />
+                {t("delete…")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      }
+      detailsLabel={t("Details for {{name}}", { name })}
+      details={
+        <div className="flex min-w-0 flex-col gap-1.5 wrap-anywhere text-muted">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-fg">{server.name}</span>
+            <span className="font-mono text-2xs">{server.id}</span>
+            {timeout && <Badge>{timeout}</Badge>}
+          </div>
+          <code className="text-2xs whitespace-pre-wrap">{target}</code>
+          <div className="flex flex-wrap items-center gap-1">
+            <span>{server.transport === "http" ? t("headers:") : t("env:")}</span>
+            {credentialNames.length
+              ? credentialNames.map((key) => <Badge key={key} className="max-w-full whitespace-normal">{key}</Badge>)
+              : t("none")}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <span>{t("agents:")}</span>
+            {server.agents.length
+              ? server.agents.map((id) => <Badge key={id} className="max-w-full whitespace-normal">{agentDisplayName(id, agentNames)}</Badge>)
+              : t("all ACP & Antigravity agents")}
+          </div>
+          {readyMeta && <div data-mcp-tools="" className="font-mono text-2xs">{readyMeta}</div>}
+          {failed && effectiveCheck?.error && (
+            <pre
+              data-signal="failed"
+              data-mcp-check-error=""
+              className="max-h-36 overflow-y-auto bg-raised px-2 py-1 font-mono text-2xs whitespace-pre-wrap text-danger"
+            >
+              {effectiveCheck.error}
+            </pre>
           )}
-        </span>
-        <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
-          <span>{t("agents:")}</span>
-          {server.agents.length > 0 ? (
-            server.agents.map((agentId) => (
-              <Badge key={agentId}>{agentDisplayName(agentId, agentNames)}</Badge>
-            ))
-          ) : (
-            <span>{t("all ACP & Antigravity agents")}</span>
+          {failed && !effectiveCheck?.error && !detailWithheld && (
+            <Button className="w-fit" data-mcp-diagnostic="" disabled={loadingDetail} onClick={onLoadDetail}>
+              {loadingDetail ? t("loading diagnostic…") : t("view diagnostic")}
+            </Button>
           )}
-        </span>
-      </div>
-
-      <div className="flex min-w-0 flex-col gap-1.5">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <McpStatusWord status={status} />
-          {effectiveCheck && (
-            <span className="shrink-0 font-mono text-2xs text-faint">
-              {t("checked {{ago}}", { ago: ago(effectiveCheck.checkedAt) })}
-            </span>
+          {failed && detailWithheld && (
+            <SettingsHint data-mcp-withheld="">{t("only a full device can see why it failed")}</SettingsHint>
           )}
         </div>
-        {readyMeta && (
-          <div
-            data-mcp-tools=""
-            className="truncate font-mono text-2xs leading-4 text-faint"
-            title={readyMeta}
-          >
-            {readyMeta}
-          </div>
-        )}
-        {failed && effectiveCheck?.error && (
-          <pre
-            data-signal="failed"
-            data-mcp-check-error=""
-            className="max-h-36 overflow-y-auto bg-raised px-2 py-1 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-danger select-text"
-          >
-            {effectiveCheck.error}
-          </pre>
-        )}
-        {failed && !effectiveCheck?.error && !detailWithheld && (
-          <div>
-            <button
-              type="button"
-              disabled={loadingDetail}
-              onClick={onLoadDetail}
-              className="font-mono text-2xs text-muted underline underline-offset-2 hover:text-fg disabled:opacity-40"
-            >
-              {loadingDetail ? t("loading diagnostic…") : t("view diagnostic")}
-            </button>
-          </div>
-        )}
-        {failed && detailWithheld && (
-          <SettingsHint data-mcp-withheld="">
-            {t("only a full device can see why it failed")}
-          </SettingsHint>
-        )}
-        {actionError && (
-          <SettingsNote as="p" tone="danger" mono={false} className="text-xs">
-            {actionError}
-          </SettingsNote>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
-        <Button
-          size="sm"
-          data-mcp-check={server.id}
-          disabled={busy || checking}
-          onClick={onCheck}
-        >
-          <ArrowsClockwiseIcon className="size-3" />
-          {t("test connection")}
-        </Button>
-        <Button
-          size="sm"
-          data-mcp-edit={server.id}
-          disabled={busy}
-          onClick={onEdit}
-        >
-          {t("edit…")}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          data-mcp-delete={server.id}
-          disabled={busy}
-          onClick={onDelete}
-          className="ml-auto"
-        >
-          {t("delete…")}
-        </Button>
-      </div>
-    </li>
+      }
+    />
   );
 }

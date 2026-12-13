@@ -1267,6 +1267,10 @@ export const ja: Record<string, string> = {
   "automatic (local, pool fallback)": "自動（ローカル優先・フォールバック）",
   /* Extra MCP servers settings (`features/settings/mcp/`) */
   "MCP servers": "MCP サーバー",
+  "Details for {{name}}": "{{name}} の詳細",
+  "Enable {{name}}": "{{name}} を有効にする",
+  "Test connection · {{name}}": "{{name}} への接続をテスト",
+  "More actions for {{name}}": "{{name}} のその他の操作",
   "no MCP servers yet": "MCP サーバーなし",
   "1 server": "1 台のサーバー",
   "{{n}} servers": "{{n}} 台のサーバー",
@@ -1297,6 +1301,7 @@ export const ja: Record<string, string> = {
   "agents:": "対象エージェント：",
   "all ACP & Antigravity agents": "すべての ACP・Antigravity エージェント",
   "loading diagnostic…": "診断情報を読み込み中…",
+  "No diagnostic recorded.": "診断記録がありません。",
   "view diagnostic": "診断情報を表示",
   "test connection": "接続テスト",
   "Add MCP server": "MCP サーバーを追加",

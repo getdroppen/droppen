@@ -1,5 +1,5 @@
 /*
- * Pure domain helpers for Settings › Agents & accounts › MCP servers:
+ * Pure domain helpers for Settings › MCP servers:
  * validation, URL cleartext detection, argument parsing, patch construction,
  * and status/signal classification. Zero DOM or React dependencies so every
  * rule is tested directly.

@@ -1,5 +1,5 @@
 /*
- * End-to-end DOM tests for Settings › Agents & accounts › MCP › Import from
+ * End-to-end DOM tests for Settings › MCP › Import from
  * Claude Code modal:
  * - entry button visibility (shown on ready/empty; hidden on 404/403 with zero
  *   import requests)
@@ -53,7 +53,7 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
+const { McpServersSection } = await import("../src/features/settings/mcp/mcp-servers-section.js");
 const { mcpImportCandidatesKey } = await import("../src/features/settings/mcp/use-mcp-servers.js");
 
 interface Sent {
@@ -321,11 +321,11 @@ async function mountMcp(state: MockState) {
   const settingsRoute = router.createRoute({
     getParentRoute: () => rootRoute,
     path: "settings",
-    component: () => React.createElement(AgentsSection),
+    component: () => React.createElement(McpServersSection),
   });
   const r = router.createRouter({
     routeTree: rootRoute.addChildren([settingsRoute]),
-    history: router.createMemoryHistory({ initialEntries: ["/settings?section=accounts"] }),
+    history: router.createMemoryHistory({ initialEntries: ["/settings?section=mcp"] }),
   });
   await r.load();
 

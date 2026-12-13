@@ -277,9 +277,10 @@ test("unified page renders page header, default bar, sortable accounts list, sha
   assert.equal(document.querySelectorAll('[role="tablist"], [role="tab"]').length, 0, "no legacy tab strip");
   assert.deepEqual(
     [...document.querySelectorAll<HTMLElement>("[data-provider-section]")].map((el) => el.getAttribute("data-provider-section")),
-    ["accounts", "acp", "mcp", "chat"],
-    "unified accounts section sits above ACP, MCP, and Instant chat",
+    ["accounts", "acp", "chat"],
+    "unified accounts section sits above ACP and Instant chat",
   );
+  assert.deepEqual(sent.filter((request) => request.path.startsWith("/api/mcp-servers")), [], "accounts never requests MCP");
   assert.equal($("[data-agents-header] [data-accounts-count]")?.textContent?.trim(), "2 accounts");
   assert.equal($('[data-agents-header] [data-signal="failed"]')?.textContent, "1 cannot run", "page header summarizes ACP failure signal");
   assert.equal(document.querySelectorAll('[data-variant="primary"]').length, 1, "sole primary + add button at rest");

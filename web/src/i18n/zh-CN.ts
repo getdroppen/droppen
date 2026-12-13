@@ -1266,6 +1266,10 @@ export const zhCN: Record<string, string> = {
   "automatic (local, pool fallback)": "自动（本地优先，失效时兜底）",
   /* Extra MCP servers settings (`features/settings/mcp/`) */
   "MCP servers": "MCP 服务器",
+  "Details for {{name}}": "{{name}} 的详情",
+  "Enable {{name}}": "启用 {{name}}",
+  "Test connection · {{name}}": "测试连接 · {{name}}",
+  "More actions for {{name}}": "{{name}} 的更多操作",
   "no MCP servers yet": "还没有 MCP 服务器",
   "1 server": "1 个服务器",
   "{{n}} servers": "{{n}} 个服务器",
@@ -1296,6 +1300,7 @@ export const zhCN: Record<string, string> = {
   "agents:": "适用代理：",
   "all ACP & Antigravity agents": "全部 ACP 与 Antigravity 代理",
   "loading diagnostic…": "正在加载诊断信息…",
+  "No diagnostic recorded.": "没有诊断记录。",
   "view diagnostic": "查看诊断信息",
   "test connection": "测试连接",
   "Add MCP server": "添加 MCP 服务器",

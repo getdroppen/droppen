@@ -1266,6 +1266,10 @@ export const zhTW: Record<string, string> = {
   "automatic (local, pool fallback)": "自動（本地優先，失效時備援）",
   /* Extra MCP servers settings (`features/settings/mcp/`) */
   "MCP servers": "MCP 伺服器",
+  "Details for {{name}}": "{{name}} 的詳細資料",
+  "Enable {{name}}": "啟用 {{name}}",
+  "Test connection · {{name}}": "測試連線 · {{name}}",
+  "More actions for {{name}}": "{{name}} 的更多操作",
   "no MCP servers yet": "尚未設定 MCP 伺服器",
   "1 server": "1 個伺服器",
   "{{n}} servers": "{{n}} 個伺服器",
@@ -1296,6 +1300,7 @@ export const zhTW: Record<string, string> = {
   "agents:": "適用代理：",
   "all ACP & Antigravity agents": "全部 ACP 與 Antigravity 代理",
   "loading diagnostic…": "正在載入診斷資訊…",
+  "No diagnostic recorded.": "沒有診斷記錄。",
   "view diagnostic": "檢視診斷資訊",
   "test connection": "測試連線",
   "Add MCP server": "新增 MCP 伺服器",

@@ -4,6 +4,7 @@ import { Button } from "./button";
 import { Spinner } from "./spinner";
 
 type ListProps = {
+  [key: `data-${string}`]: string;
   label: string;
   density?: "normal" | "compact";
   /** Replaces the entire list, so a pending request cannot also show stale rows. */
@@ -11,13 +12,14 @@ type ListProps = {
   children?: ReactNode;
 };
 
-export function List({ label, density = "normal", state, children }: ListProps) {
+export function List({ label, density = "normal", state, children, ...attributes }: ListProps) {
   return (
     <div className="@container/list min-w-0">
       {state ?? (
         // A gap on the grid would reserve space even for empty tracks.
         // Each optional cell brings its own spacing instead.
         <ul
+          {...attributes}
           aria-label={label}
           data-density={density}
           className="group/list grid grid-cols-[auto_fit-content(22%)_minmax(0,1fr)_auto] @min-[44rem]/list:grid-cols-[auto_fit-content(16%)_minmax(0,1fr)_fit-content(26%)_auto_fit-content(34%)]"
@@ -30,6 +32,7 @@ export function List({ label, density = "normal", state, children }: ListProps) 
 }
 
 type ListRowProps = {
+  [key: `data-${string}`]: string;
   title: ReactNode;
   leading?: ReactNode;
   badges?: ReactNode;
@@ -54,7 +57,7 @@ function present(node: ReactNode): boolean {
 
 export function ListRow({
   title, leading, badges, secondary, status, meta, toggle, actions, error, details,
-  detailsLabel, defaultExpanded = false, expanded, onExpandedChange,
+  detailsLabel, defaultExpanded = false, expanded, onExpandedChange, ...attributes
 }: ListRowProps) {
   const id = useId();
   const [open, setOpen] = useState(defaultExpanded);
@@ -62,7 +65,7 @@ export function ListRow({
   const hasStatus = present(status) || present(meta) || present(error);
 
   return (
-    <li className="col-span-full grid min-w-0 grid-cols-subgrid border-border not-first:border-t">
+    <li {...attributes} className="col-span-full grid min-w-0 grid-cols-subgrid border-border not-first:border-t">
       <div
         data-list-summary=""
         className="col-span-full grid min-h-14 min-w-0 grid-cols-subgrid items-center gap-y-1.5 px-3 py-2 hover:bg-hover group-data-[density=compact]/list:min-h-11 group-data-[density=compact]/list:py-1.5"
