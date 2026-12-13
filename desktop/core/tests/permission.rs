@@ -1,19 +1,17 @@
 //! Unit tests for [`droppen_desktop_core::permission`].
 
-use droppen_desktop_core::permission::{decide, decide_frame, Decision, Origin, PermissionKind};
+use droppen_desktop_core::permission::{decide, decide_frame, Decision, FrameKind, FrameRequest, Origin, PermissionKind};
 use url::Url;
 
 const PORT: u16 = 51_234;
 
 #[test]
-fn allows_microphone_from_local_server_ipv4_and_localhost() {
+fn allows_microphone_only_from_local_server_loopback_ipv4() {
     for raw in [
         "http://127.0.0.1:51234",
         "http://127.0.0.1:51234/",
         "http://127.0.0.1:51234/sessions/abc?tab=1",
-        "http://localhost:51234",
-        "http://localhost:51234/sessions",
-        "HTTP://LOCALHOST:51234/",
+        "HTTP://127.0.0.1:51234/",
     ] {
         let origin = Origin::parse(raw);
         assert!(origin.is_some(), "expected parsed origin for {raw}");
@@ -26,9 +24,6 @@ fn allows_microphone_from_local_server_ipv4_and_localhost() {
 
     let wk_ipv4 = Origin::from_security_origin("http", "127.0.0.1", i64::from(PORT));
     assert_eq!(decide(wk_ipv4.as_ref(), PermissionKind::Microphone, Some(PORT)), Decision::Allow);
-
-    let wk_localhost = Origin::from_security_origin("HTTP", "LocalHost", i64::from(PORT));
-    assert_eq!(decide(wk_localhost.as_ref(), PermissionKind::Microphone, Some(PORT)), Decision::Allow);
 
     // Default HTTP port (0 in WKSecurityOrigin) matches only when the server is actually on port 80.
     let wk_default_http = Origin::from_security_origin("http", "127.0.0.1", 0);
@@ -45,14 +40,14 @@ fn denies_wrong_port_and_missing_or_zero_server_port() {
 
     let default_port = Origin::parse("http://127.0.0.1/");
     assert_eq!(decide(default_port.as_ref(), PermissionKind::Microphone, Some(PORT)), Decision::Deny);
-
-    let wrong_localhost = Origin::parse("http://localhost:51235");
-    assert_eq!(decide(wrong_localhost.as_ref(), PermissionKind::Microphone, Some(PORT)), Decision::Deny);
 }
 
 #[test]
-fn denies_other_hosts_schemes_opaque_and_malformed_origins() {
+fn denies_localhost_other_hosts_schemes_opaque_and_malformed_origins() {
     for raw in [
+        "http://localhost:51234",
+        "http://localhost:51234/sessions",
+        "HTTP://LOCALHOST:51234/",
         "http://127.0.0.2:51234",
         "http://0.0.0.0:51234",
         "http://[::1]:51234",
@@ -87,6 +82,13 @@ fn denies_other_hosts_schemes_opaque_and_malformed_origins() {
             "should deny microphone for {raw:?}"
         );
     }
+
+    let wk_localhost = Origin::from_security_origin("HTTP", "LocalHost", i64::from(PORT));
+    assert_eq!(
+        decide(wk_localhost.as_ref(), PermissionKind::Microphone, Some(PORT)),
+        Decision::Deny,
+        "localhost must be denied to stay aligned with web::is_server"
+    );
 
     // Explicit `None` origin (opaque/null).
     assert_eq!(decide(None, PermissionKind::Microphone, Some(PORT)), Decision::Deny);
@@ -145,38 +147,46 @@ fn decide_frame_allows_only_main_frame_with_matching_local_server_origins() {
     let external = Origin::parse("https://evil.example");
     let wrong_port = Origin::parse("http://127.0.0.1:8700");
 
-    // Main frame on local server requesting microphone: allowed.
+    // Main frame on local server (127.0.0.1) requesting microphone: allowed.
     assert_eq!(
         decide_frame(
-            true,
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            PermissionKind::Microphone,
-            Some(PORT),
-        ),
-        Decision::Allow
-    );
-    assert_eq!(
-        decide_frame(
-            true,
-            local_host.as_ref(),
-            local_host.as_ref(),
-            local_host.as_ref(),
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: local_ipv4.as_ref(),
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Allow
     );
 
+    // Main frame on localhost: denied (sidecar binds 127.0.0.1 only).
+    assert_eq!(
+        decide_frame(
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: local_host.as_ref(),
+                frame_origin: local_host.as_ref(),
+                webview_origin: local_host.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
+            Some(PORT),
+        ),
+        Decision::Deny
+    );
+
     // External iframe inside a valid local-server main frame: denied.
     assert_eq!(
         decide_frame(
-            false,
-            local_ipv4.as_ref(),
-            external.as_ref(),
-            local_ipv4.as_ref(),
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Sub,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: external.as_ref(),
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Deny
@@ -185,11 +195,13 @@ fn decide_frame_allows_only_main_frame_with_matching_local_server_origins() {
     // Sandboxed / opaque (`null`) iframe inside a valid main frame: denied.
     assert_eq!(
         decide_frame(
-            false,
-            local_ipv4.as_ref(),
-            None,
-            local_ipv4.as_ref(),
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Sub,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: None,
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Deny
@@ -198,11 +210,13 @@ fn decide_frame_allows_only_main_frame_with_matching_local_server_origins() {
     // Same-origin subframe (e.g. embedded third-party app iframe): denied.
     assert_eq!(
         decide_frame(
-            false,
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Sub,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: local_ipv4.as_ref(),
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Deny
@@ -211,44 +225,52 @@ fn decide_frame_allows_only_main_frame_with_matching_local_server_origins() {
     // Main frame with mismatched top_origin, frame_origin, or webview_origin: denied.
     assert_eq!(
         decide_frame(
-            true,
-            external.as_ref(),
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: external.as_ref(),
+                frame_origin: local_ipv4.as_ref(),
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Deny
     );
     assert_eq!(
         decide_frame(
-            true,
-            local_ipv4.as_ref(),
-            external.as_ref(),
-            local_ipv4.as_ref(),
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: external.as_ref(),
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Deny
     );
     assert_eq!(
         decide_frame(
-            true,
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            wrong_port.as_ref(),
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: local_ipv4.as_ref(),
+                webview_origin: wrong_port.as_ref(),
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Deny
     );
     assert_eq!(
         decide_frame(
-            true,
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            None,
-            PermissionKind::Microphone,
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: local_ipv4.as_ref(),
+                webview_origin: None,
+                kind: PermissionKind::Microphone,
+            },
             Some(PORT),
         ),
         Decision::Deny
@@ -257,22 +279,26 @@ fn decide_frame_allows_only_main_frame_with_matching_local_server_origins() {
     // Main frame on local server asking for camera or combined camera+mic: denied.
     assert_eq!(
         decide_frame(
-            true,
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            PermissionKind::Camera,
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: local_ipv4.as_ref(),
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::Camera,
+            },
             Some(PORT),
         ),
         Decision::Deny
     );
     assert_eq!(
         decide_frame(
-            true,
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            local_ipv4.as_ref(),
-            PermissionKind::CameraAndMicrophone,
+            &FrameRequest {
+                frame: FrameKind::Main,
+                top_origin: local_ipv4.as_ref(),
+                frame_origin: local_ipv4.as_ref(),
+                webview_origin: local_ipv4.as_ref(),
+                kind: PermissionKind::CameraAndMicrophone,
+            },
             Some(PORT),
         ),
         Decision::Deny

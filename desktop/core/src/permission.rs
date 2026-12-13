@@ -3,10 +3,10 @@
 //! Without a permission handler, `wry` grants every `WKWebView` media-capture
 //! request regardless of origin. The policy here allows **only** microphone
 //! access requested by the main frame of this instance's local server
-//! (`http://127.0.0.1:<port>` or `http://localhost:<port>`). Camera, screen
-//! capture, combined camera+microphone, unknown permissions, subframes
+//! (`http://127.0.0.1:<port>`, matching [`crate::web::is_server`]). Camera,
+//! screen capture, combined camera+microphone, unknown permissions, subframes
 //! (including external iframes, sandboxed plugin frames, and embedded app
-//! frames), and every other origin are denied.
+//! frames), and every other origin (including `localhost`) are denied.
 
 use std::fmt;
 
@@ -34,6 +34,31 @@ pub enum Decision {
     Allow,
     /// Deny the request.
     Deny,
+}
+
+/// Whether a permission request was initiated by the top-level document or a
+/// nested frame (`<iframe>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameKind {
+    /// The web view's main frame.
+    Main,
+    /// A subframe (`<iframe>`).
+    Sub,
+}
+
+/// Context of a frame-initiated media permission request from WebKit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRequest<'a> {
+    /// Whether the initiating frame is the main frame or a subframe.
+    pub frame: FrameKind,
+    /// Top-level security origin supplied by WebKit (`WKSecurityOrigin`).
+    pub top_origin: Option<&'a Origin>,
+    /// Security origin of the initiating frame (`WKFrameInfo.securityOrigin`).
+    pub frame_origin: Option<&'a Origin>,
+    /// Origin of the web view's active URL (`WKWebView.URL`).
+    pub webview_origin: Option<&'a Origin>,
+    /// The requested permission kind.
+    pub kind: PermissionKind,
 }
 
 /// A normalized `(scheme, host, port)` security origin as WebKit reports it in
@@ -116,10 +141,10 @@ impl Origin {
     }
 
     /// Whether this origin is this instance's local server on `server_port`:
-    /// strictly `http://127.0.0.1:<server_port>` or
-    /// `http://localhost:<server_port>`.
+    /// strictly `http://127.0.0.1:<server_port>` (matching
+    /// [`crate::web::is_server`]).
     pub fn is_local_server(&self, server_port: u16) -> bool {
-        server_port != 0 && self.scheme == "http" && self.port == server_port && matches!(self.host.as_str(), "127.0.0.1" | "localhost")
+        server_port != 0 && self.scheme == "http" && self.port == server_port && self.host == "127.0.0.1"
     }
 }
 
@@ -132,10 +157,10 @@ impl fmt::Display for Origin {
 /// Decide a permission request given the requesting origin, permission kind,
 /// and this instance's local server port.
 ///
-/// Only [`PermissionKind::Microphone`] from `http://127.0.0.1:<port>` or
-/// `http://localhost:<port>` is allowed; `None` origin (opaque/`null`/`file:`/
-/// unparseable), `None` server port, port mismatches, other hosts, other
-/// schemes, and all non-microphone permission kinds are denied.
+/// Only [`PermissionKind::Microphone`] from `http://127.0.0.1:<port>` is
+/// allowed; `None` origin (opaque/`null`/`file:`/unparseable), `None` server
+/// port, port mismatches, `localhost` or other hosts, other schemes, and all
+/// non-microphone permission kinds are denied.
 pub fn decide(origin: Option<&Origin>, kind: PermissionKind, server_port: Option<u16>) -> Decision {
     let Some(port) = server_port else {
         return Decision::Deny;
@@ -150,30 +175,22 @@ pub fn decide(origin: Option<&Origin>, kind: PermissionKind, server_port: Option
 }
 
 /// Decide a frame-initiated media permission request where WebKit supplies
-/// both the top-level security origin and the initiating frame's details
-/// (`is_main_frame`, `frame_origin`), together with the web view's current
-/// main-frame URL origin.
+/// both the top-level security origin and the initiating frame's details,
+/// together with the web view's current main-frame URL origin.
 ///
-/// Only a **main-frame** request whose top-level origin, frame origin, and
+/// Only a [`FrameKind::Main`] request whose top-level origin, frame origin, and
 /// web-view origin all match this instance's local server is allowed to access
-/// the microphone. Any subframe (external iframe, sandboxed plugin iframe, or
-/// embedded app iframe) is denied.
-pub fn decide_frame(
-    is_main_frame: bool,
-    top_origin: Option<&Origin>,
-    frame_origin: Option<&Origin>,
-    webview_origin: Option<&Origin>,
-    kind: PermissionKind,
-    server_port: Option<u16>,
-) -> Decision {
-    if !is_main_frame {
+/// the microphone. Any [`FrameKind::Sub`] request (external iframe, sandboxed
+/// plugin iframe, or embedded app iframe) is denied.
+pub fn decide_frame(request: &FrameRequest<'_>, server_port: Option<u16>) -> Decision {
+    if request.frame != FrameKind::Main {
         return Decision::Deny;
     }
-    if decide(top_origin, kind, server_port) != Decision::Allow {
+    if decide(request.top_origin, request.kind, server_port) != Decision::Allow {
         return Decision::Deny;
     }
-    if decide(frame_origin, kind, server_port) != Decision::Allow {
+    if decide(request.frame_origin, request.kind, server_port) != Decision::Allow {
         return Decision::Deny;
     }
-    decide(webview_origin, kind, server_port)
+    decide(request.webview_origin, request.kind, server_port)
 }

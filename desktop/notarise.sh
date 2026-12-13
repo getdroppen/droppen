@@ -228,6 +228,8 @@ codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --
 codesign --verify --deep --strict --verbose=2 "$APP"
 AUDIO_ENT=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -extract 'com\.apple\.security\.device\.audio-input' raw - 2>/dev/null || true)
 [ "$AUDIO_ENT" = true ] || die "$APP is missing the com.apple.security.device.audio-input entitlement after signing"
+SIDECAR_ENT=$(codesign -d --entitlements - --xml "$SERVER_BIN" 2>/dev/null || true)
+[ -z "$SIDECAR_ENT" ] || die "$SERVER_BIN must not carry codesign entitlements after signing"
 
 say "notarise the app (this waits for Apple, usually a few minutes)"
 # The app first, on its own, so that its ticket is stapled into it: the

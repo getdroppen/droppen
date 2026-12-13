@@ -484,6 +484,20 @@ say "app: $TAURI_TARGET$([ "$E2E" = 1 ] && echo ' (e2e test build)')"
 
 BUNDLE="$WORK/target-desktop/$TAURI_TARGET/release/bundle"
 APP="$BUNDLE/macos/$PRODUCT.app"
+[ -d "$APP" ] || die "no $PRODUCT.app in $BUNDLE/macos"
+# tauri-bundler signs every target, including externalBin, with the same
+# entitlements file. Re-seal inside-out so only the app bundle carries
+# Entitlements.plist and the sidecar carries none.
+ENTITLEMENTS=$SRC/desktop/src-tauri/Entitlements.plist
+[ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
+SIGN_ID=${APPLE_SIGNING_IDENTITY:--}
+if [ "$SIGN_ID" = - ]; then
+  codesign --force --sign - "$APP/Contents/MacOS/$BIN_NAME"
+  codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP"
+else
+  codesign --force --options runtime --timestamp --identifier remote-hand-server --sign "$SIGN_ID" "$APP/Contents/MacOS/$BIN_NAME"
+  codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP"
+fi
 fi
 [ -d "$APP" ] || die "no $PRODUCT.app in $BUNDLE/macos"
 
@@ -548,6 +562,9 @@ echo "ok: Info.plist has NSMicrophoneUsageDescription"
 AUDIO_ENT=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -extract 'com\.apple\.security\.device\.audio-input' raw - 2>/dev/null || true)
 [ "$AUDIO_ENT" = true ] || die "$APP is missing the com.apple.security.device.audio-input entitlement"
 echo "ok: codesign entitlements include com.apple.security.device.audio-input"
+SIDECAR_ENT=$(codesign -d --entitlements - --xml "$APP/Contents/MacOS/$BIN_NAME" 2>/dev/null || true)
+[ -z "$SIDECAR_ENT" ] || die "$APP/Contents/MacOS/$BIN_NAME must not carry codesign entitlements"
+echo "ok: sidecar carries no codesign entitlements"
 if [ "$E2E" = 0 ]; then
   # The licence and the notices, in the app as they were checked above.
   for legal in LICENSE THIRD_PARTY_NOTICES; do

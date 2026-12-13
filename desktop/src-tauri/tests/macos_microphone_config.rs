@@ -1,11 +1,12 @@
-//! Configuration and permission-mapping tests for macOS microphone support.
+//! Configuration, lockfile pin, and permission-fallback tests for macOS
+//! microphone support.
 
 use std::path::Path;
 
-use droppen_desktop_core::permission::PermissionKind as CorePermissionKind;
-use droppen_desktop_lib::permission::map_tauri_kind;
+use droppen_desktop_core::permission::{Origin, PermissionKind as CorePermissionKind};
+use droppen_desktop_lib::permission::{decide_tauri_fallback, map_tauri_kind};
 use serde_json::Value;
-use tauri::webview::PermissionKind as TauriPermissionKind;
+use tauri::webview::{PermissionKind as TauriPermissionKind, PermissionResponse};
 
 fn read_manifest_file(rel: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -62,13 +63,13 @@ fn entitlements_plist_grants_only_audio_input() {
 }
 
 #[test]
-fn notarise_script_applies_entitlements_to_app_only() {
-    let script = read_manifest_file("../notarise.sh");
+fn notarise_and_build_scripts_apply_entitlements_to_app_only() {
+    let notarise = read_manifest_file("../notarise.sh");
     assert!(
-        script.contains("ENTITLEMENTS=$ROOT/desktop/src-tauri/Entitlements.plist"),
+        notarise.contains("ENTITLEMENTS=$ROOT/desktop/src-tauri/Entitlements.plist"),
         "notarise.sh must point at desktop/src-tauri/Entitlements.plist"
     );
-    let app_sign_line = script
+    let app_sign_line = notarise
         .lines()
         .find(|line| line.starts_with("codesign --force") && line.ends_with("\"$APP\""))
         .expect("codesign line for $APP");
@@ -76,13 +77,55 @@ fn notarise_script_applies_entitlements_to_app_only() {
         app_sign_line.contains("--entitlements \"$ENTITLEMENTS\""),
         "$APP codesign must pass --entitlements: {app_sign_line}"
     );
-    let server_sign_line = script
+    let server_sign_line = notarise
         .lines()
         .find(|line| line.starts_with("codesign --force") && line.ends_with("\"$SERVER_BIN\""))
         .expect("codesign line for $SERVER_BIN");
     assert!(
         !server_sign_line.contains("--entitlements"),
-        "$SERVER_BIN does not open the microphone and must not get entitlements: {server_sign_line}"
+        "$SERVER_BIN must not get entitlements: {server_sign_line}"
+    );
+    assert!(
+        notarise.contains("must not carry codesign entitlements after signing"),
+        "notarise.sh must verify the sidecar carries no entitlements"
+    );
+
+    let build = read_manifest_file("../build.sh");
+    assert!(
+        build.contains("must not carry codesign entitlements"),
+        "build.sh must verify the sidecar carries no entitlements"
+    );
+    let sidecar_resign_lines: Vec<&str> = build
+        .lines()
+        .filter(|line| line.contains("codesign --force") && line.ends_with("\"$APP/Contents/MacOS/$BIN_NAME\""))
+        .collect();
+    assert!(
+        sidecar_resign_lines.len() >= 3,
+        "build.sh should re-seal sidecar without entitlements on both --from-apps and single-arch paths: {sidecar_resign_lines:?}"
+    );
+    for line in sidecar_resign_lines {
+        assert!(!line.contains("--entitlements"), "sidecar re-seal must not pass --entitlements: {line}");
+    }
+}
+
+#[test]
+fn wry_version_is_pinned_for_wk_ui_delegate_selector_audit() {
+    let lock = read_manifest_file("../Cargo.lock");
+    let mut versions = Vec::new();
+    let mut lines = lock.lines();
+    while let Some(line) = lines.next() {
+        if line == "name = \"wry\"" {
+            if let Some(version_line) = lines.next() {
+                if let Some(ver) = version_line.strip_prefix("version = \"").and_then(|rest| rest.strip_suffix('"')) {
+                    versions.push(ver.to_string());
+                }
+            }
+        }
+    }
+    assert_eq!(
+        versions,
+        vec!["0.57.0".to_string()],
+        "wry version changed in desktop/Cargo.lock (found {versions:?}); audit DroppenWebViewUIDelegate in desktop/src-tauri/src/permission.rs to verify all WKUIDelegate selectors implemented by wry are still forwarded"
     );
 }
 
@@ -95,4 +138,39 @@ fn tauri_permission_kinds_map_strictly() {
     assert_eq!(map_tauri_kind(TauriPermissionKind::Notifications), CorePermissionKind::Other);
     assert_eq!(map_tauri_kind(TauriPermissionKind::ClipboardRead), CorePermissionKind::Other);
     assert_eq!(map_tauri_kind(TauriPermissionKind::Other), CorePermissionKind::Other);
+}
+
+#[test]
+fn tauri_fallback_fails_closed_on_macos_when_delegate_is_inactive() {
+    let local = Origin::parse("http://127.0.0.1:51234");
+    let external = Origin::parse("https://example.com");
+
+    // On macOS, Tauri's on_permission_request lacks WKSecurityOrigin / WKFrameInfo,
+    // so reaching it must always deny (fail-closed) even for local-server microphone.
+    for kind in [
+        TauriPermissionKind::Microphone,
+        TauriPermissionKind::Camera,
+        TauriPermissionKind::DisplayCapture,
+        TauriPermissionKind::Other,
+    ] {
+        assert_eq!(
+            decide_tauri_fallback(true, local.as_ref(), kind, Some(51_234)),
+            PermissionResponse::Deny,
+            "macOS Tauri fallback must fail closed for {kind:?}"
+        );
+    }
+
+    // On non-macOS, Tauri's callback delegates to the core origin+kind policy.
+    assert_eq!(
+        decide_tauri_fallback(false, local.as_ref(), TauriPermissionKind::Microphone, Some(51_234)),
+        PermissionResponse::Allow
+    );
+    assert_eq!(
+        decide_tauri_fallback(false, external.as_ref(), TauriPermissionKind::Microphone, Some(51_234)),
+        PermissionResponse::Deny
+    );
+    assert_eq!(
+        decide_tauri_fallback(false, local.as_ref(), TauriPermissionKind::Camera, Some(51_234)),
+        PermissionResponse::Deny
+    );
 }

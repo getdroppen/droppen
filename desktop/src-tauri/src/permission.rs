@@ -4,17 +4,19 @@
 //!
 //! 1. Tauri's cross-platform [`tauri::WebviewWindowBuilder::on_permission_request`]
 //!    replaces `wry`'s default handler (which otherwise grants media capture to
-//!    any origin on macOS) and checks the web view's current URL origin and
-//!    permission kind via [`handle_tauri_request`].
-//! 2. On macOS, `wry` 0.57 discards WebKit's `WKSecurityOrigin` and
-//!    `WKFrameInfo` before invoking Tauri's callback, so Tauri's handler alone
-//!    cannot distinguish a main-frame request from an external or embedded
-//!    subframe inside the page. [`install_macos_delegate`] wraps `wry`'s
-//!    `WKUIDelegate` on each window's `WKWebView`, forwarding file-upload and
-//!    new-window callbacks to `wry` while evaluating
+//!    any origin on macOS) via [`handle_tauri_request`]. On macOS this layer is
+//!    strictly fail-closed (always denies), because `wry` 0.57 discards
+//!    `WKSecurityOrigin` and `WKFrameInfo` before invoking Tauri's callback and
+//!    cannot distinguish main-frame requests from subframes.
+//! 2. On macOS, [`install_macos_delegate`] wraps `wry`'s `WKUIDelegate` on each
+//!    window's `WKWebView`, forwarding file-upload and new-window callbacks to
+//!    `wry` while evaluating
 //!    `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:`
-//!    with [`droppen_desktop_core::permission::decide_frame`].
+//!    with [`droppen_desktop_core::permission::decide_frame`]. If installing
+//!    the delegate ever fails, requests fall through to layer 1 and are denied
+//!    rather than falling back to a frame-unaware allow.
 
+use std::fmt;
 use std::sync::Arc;
 
 use droppen_desktop_core::permission::{self, Decision, Origin, PermissionKind};
@@ -22,6 +24,19 @@ use tauri::webview::{PermissionKind as TauriPermissionKind, PermissionResponse};
 use tauri::{Runtime, Webview, WebviewWindow};
 
 use crate::shell::Shell;
+
+/// Formatting wrapper for an optional [`Origin`] that prints `<opaque>` when
+/// absent and never logs paths, queries, or fragments.
+struct OriginDisplay<'a>(Option<&'a Origin>);
+
+impl fmt::Display for OriginDisplay<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(origin) => fmt::Display::fmt(origin, f),
+            None => f.write_str("<opaque>"),
+        }
+    }
+}
 
 /// Translate Tauri's [`TauriPermissionKind`] into our core policy enum.
 pub fn map_tauri_kind(kind: TauriPermissionKind) -> PermissionKind {
@@ -33,28 +48,46 @@ pub fn map_tauri_kind(kind: TauriPermissionKind) -> PermissionKind {
     }
 }
 
+/// Policy applied inside Tauri's `on_permission_request` callback.
+///
+/// When `macos_fail_closed` is `true` (macOS builds), every request is denied:
+/// `wry` 0.57 strips `WKSecurityOrigin` and `WKFrameInfo` before calling Tauri,
+/// so reaching this callback means the frame-aware `WKUIDelegate` guard is not
+/// active and we must fail closed rather than allow without checking the frame.
+pub fn decide_tauri_fallback(macos_fail_closed: bool, origin: Option<&Origin>, kind: TauriPermissionKind, port: Option<u16>) -> PermissionResponse {
+    if macos_fail_closed {
+        return PermissionResponse::Deny;
+    }
+    let mapped = map_tauri_kind(kind);
+    match permission::decide(origin, mapped, port) {
+        Decision::Allow => PermissionResponse::Allow,
+        Decision::Deny => PermissionResponse::Deny,
+    }
+}
+
 /// Handle a Tauri [`on_permission_request`](tauri::WebviewWindowBuilder::on_permission_request)
 /// callback using the web view's current URL and the shell's active port.
-pub fn handle_tauri_request<R: Runtime>(webview: &Webview<R>, kind: TauriPermissionKind, port: Option<u16>) -> PermissionResponse {
+pub(crate) fn handle_tauri_request<R: Runtime>(webview: &Webview<R>, kind: TauriPermissionKind, port: Option<u16>) -> PermissionResponse {
     let origin = webview.url().ok().and_then(|url| Origin::from_url(&url));
-    let mapped = map_tauri_kind(kind);
-    match permission::decide(origin.as_ref(), mapped, port) {
-        Decision::Allow => PermissionResponse::Allow,
-        Decision::Deny => {
+    let response = decide_tauri_fallback(cfg!(target_os = "macos"), origin.as_ref(), kind, port);
+    if response == PermissionResponse::Deny {
+        if cfg!(target_os = "macos") {
             log::warn!(
-                "denied {kind} permission request (webview_origin={})",
-                origin.as_ref().map_or_else(|| "<opaque>".to_string(), ToString::to_string)
+                "denied {kind} permission request in Tauri fallback (macOS frame-aware WKUIDelegate inactive; webview_origin={})",
+                OriginDisplay(origin.as_ref())
             );
-            PermissionResponse::Deny
+        } else {
+            log::warn!("denied {kind} permission request (webview_origin={})", OriginDisplay(origin.as_ref()));
         }
     }
+    response
 }
 
 /// Install the macOS `WKUIDelegate` wrapper on `window` so media-capture
 /// requests are checked against the requesting frame (`isMainFrame` and
 /// `frame.securityOrigin`), the top-level `WKSecurityOrigin`, and the web
 /// view's URL. On non-macOS targets this is a no-op.
-pub fn install_macos_delegate<R: Runtime>(window: &WebviewWindow<R>, shell: Arc<Shell>) {
+pub(crate) fn install_macos_delegate<R: Runtime>(window: &WebviewWindow<R>, shell: Arc<Shell>) {
     #[cfg(target_os = "macos")]
     macos::install(window, shell);
     #[cfg(not(target_os = "macos"))]
@@ -68,7 +101,7 @@ mod macos {
     use std::sync::Arc;
 
     use block2::DynBlock;
-    use droppen_desktop_core::permission::{self, Decision, Origin, PermissionKind};
+    use droppen_desktop_core::permission::{self, Decision, FrameKind, FrameRequest, Origin, PermissionKind};
     use objc2::rc::Retained;
     use objc2::runtime::{NSObject, ProtocolObject};
     use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
@@ -79,12 +112,16 @@ mod macos {
     };
     use tauri::{Runtime, WebviewWindow};
 
+    use super::OriginDisplay;
     use crate::shell::Shell;
 
-    /// Associated-object key anchoring our `DroppenWebViewUIDelegate` to its
-    /// `WKWebView` so it lives for the view's lifetime (`setUIDelegate:` keeps
-    /// only a weak reference) and is released automatically when the view is
-    /// deallocated.
+    /// Associated-object key anchoring `DroppenWebViewUIDelegate` to its
+    /// `WKWebView` (`setUIDelegate:` stores only a weak reference).
+    ///
+    /// Note: `wry` 0.57's `InnerWebView::drop` retains the `WKWebView` once, so
+    /// when a secondary window closes, this associated delegate and its
+    /// `Arc<Shell>` stay retained alongside the view rather than being freed
+    /// immediately.
     static UI_DELEGATE_ASSOCIATION_KEY: u8 = 0;
 
     struct DroppenUIDelegateIvars {
@@ -92,6 +129,11 @@ mod macos {
         shell: Arc<Shell>,
     }
 
+    // Covers the exact three `WKUIDelegate` selectors implemented by `wry`
+    // 0.57.0 (`WryWebViewUIDelegate`): `createWebView`, `runOpenPanel`, and
+    // `requestMediaCapturePermission`. Upgrading `wry` requires auditing its
+    // `WryWebViewUIDelegate` for any newly added selectors (enforced by
+    // `tests/macos_microphone_config.rs`).
     define_class!(
         #[unsafe(super(NSObject))]
         #[thread_kind = MainThreadOnly]
@@ -198,23 +240,23 @@ mod macos {
                 .and_then(|url| url.absoluteString())
                 .and_then(|text| Origin::parse(&text.to_string()));
             let kind = map_wk_capture_type(capture_type);
-            let port = self.ivars().shell.port();
-            match permission::decide_frame(
-                is_main_frame,
-                top_origin.as_ref(),
-                frame_origin.as_ref(),
-                webview_origin.as_ref(),
+            let request = FrameRequest {
+                frame: if is_main_frame { FrameKind::Main } else { FrameKind::Sub },
+                top_origin: top_origin.as_ref(),
+                frame_origin: frame_origin.as_ref(),
+                webview_origin: webview_origin.as_ref(),
                 kind,
-                port,
-            ) {
+            };
+            let port = self.ivars().shell.port();
+            match permission::decide_frame(&request, port) {
                 Decision::Allow => WKPermissionDecision::Grant,
                 Decision::Deny => {
                     log::warn!(
                         "denied {:?} media capture request (main_frame={is_main_frame}, top_origin={}, frame_origin={}, webview_origin={})",
                         kind,
-                        top_origin.as_ref().map_or_else(|| "<opaque>".to_string(), ToString::to_string),
-                        frame_origin.as_ref().map_or_else(|| "<opaque>".to_string(), ToString::to_string),
-                        webview_origin.as_ref().map_or_else(|| "<opaque>".to_string(), ToString::to_string),
+                        OriginDisplay(top_origin.as_ref()),
+                        OriginDisplay(frame_origin.as_ref()),
+                        OriginDisplay(webview_origin.as_ref()),
                     );
                     WKPermissionDecision::Deny
                 }
@@ -249,7 +291,9 @@ mod macos {
                 return;
             };
             let key = std::ptr::addr_of!(UI_DELEGATE_ASSOCIATION_KEY).cast();
-            // SAFETY: reading an associated object on a live Objective-C object is safe.
+            // SAFETY: `webview` is a live WKWebView pointer valid for the duration
+            // of this main-thread closure, and `key` is the unique static address
+            // owned exclusively by this module.
             let already_installed = unsafe { !objc2::ffi::objc_getAssociatedObject((webview as *const WKWebView).cast(), key).is_null() };
             if already_installed {
                 return;
@@ -258,8 +302,10 @@ mod macos {
             let original = unsafe { webview.UIDelegate() };
             let delegate = DroppenWebViewUIDelegate::new(mtm, original, shell);
             let proto = ProtocolObject::from_ref(&*delegate);
-            // SAFETY: associating `delegate` with `webview` retains it for the
-            // view's lifetime before assigning it to the weak `UIDelegate` slot.
+            // SAFETY: `webview` is valid for this main-thread closure, `key` is
+            // unique to this module, and associating `delegate` with
+            // OBJC_ASSOCIATION_RETAIN_NONATOMIC retains it before assigning the
+            // weak `UIDelegate` slot.
             unsafe {
                 objc2::ffi::objc_setAssociatedObject(
                     (webview as *const WKWebView).cast_mut().cast(),

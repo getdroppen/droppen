@@ -208,10 +208,14 @@ build of `<version>`:
 
 **Entitlements.** `desktop/src-tauri/Entitlements.plist` grants only
 `com.apple.security.device.audio-input` (for voice input, paired with
-`NSMicrophoneUsageDescription` in `desktop/src-tauri/Info.plist`), applied to
-`Droppen.app` by both Tauri (`bundle.macOS.entitlements`) and
-`desktop/notarise.sh` (the bundled `droppen-server` sidecar does not access the
-microphone and is signed without entitlements). The app is not sandboxed, and
+`NSMicrophoneUsageDescription` in `desktop/src-tauri/Info.plist`), configured
+for Tauri (`bundle.macOS.entitlements`) and applied to `Droppen.app` by
+`desktop/build.sh` and `desktop/notarise.sh`. Because `tauri-bundler` signs
+every target (including `externalBin`) with the same entitlements file,
+`desktop/build.sh` re-seals inside-out after `cargo-tauri build` so only
+`Droppen.app` carries `Entitlements.plist` and `droppen-server` carries no
+entitlements (`desktop/notarise.sh` signs the sidecar without entitlements
+likewise). The app is not sandboxed, and
 WKWebView's JIT runs in WebKit's own processes, so no JIT or executable-memory
 entitlements are added. Under the hardened runtime macOS holds the app
 responsible for what the sessions it runs do, so if a session needs to script
