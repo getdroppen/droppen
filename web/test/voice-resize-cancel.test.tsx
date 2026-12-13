@@ -8,6 +8,8 @@
 // (`Layout`, which hears the change first, as the app's does) or is built
 // anew. Across the real layout, in the preview:
 // `e2e/preview-tests/voice-resize-cancel.spec.ts` and `voice-resize-notice.spec.ts`.
+// It is read out from one region in the page, outside every composer, made
+// empty before any crossing: a crossing only changes its words.
 // The microphone, the device and the window's width are fakes.
 import * as React from "react";
 import { flushSync } from "react-dom";
@@ -17,7 +19,7 @@ import { until } from "./live-dom.js";
 import { bootVoiceTest, deferred, type Sent } from "./voice-harness.js";
 
 const voice = await bootVoiceTest();
-const { RESIZED, RESIZED_MS, dismissResizeCancel, noteResizeCancel, resizeCancelCount, resizeCancelNow } = await import(
+const { RESIZED, RESIZED_MS, announcer, dismissResizeCancel, noteResizeCancel, resizeCancelCount, resizeCancelNow } = await import(
   "../src/features/voice-input/cancel-notice.js"
 );
 const { PaneSeatContext } = await import("../src/app/pane-seat.js");
@@ -77,7 +79,8 @@ for (const from of [true, false]) {
     assert.deepEqual(said(since), { lines: 1, shown: true });
     await until("the line", () => line()?.textContent === RESIZED);
     assert.ok(line()!.compareDocumentPosition(voice.field()!) & Node.DOCUMENT_POSITION_FOLLOWING, "above the field");
-    assert.equal(line()!.parentElement?.getAttribute("role"), "status", "read out");
+    assert.equal(announcer()?.textContent, RESIZED, "read out by the page's region");
+    assert.ok(!line()!.closest("[role=status], [role=alert], [aria-live]"), "the line itself no live region: not read twice");
 
     // What the microphone would still hear goes nowhere.
     await React.act(async () => mic.speak(1));
@@ -305,4 +308,78 @@ test("a composer off screen (a keep-alive view switched away from) never shows i
   await React.act(async () => noteResizeCancel());
   await until("the line", () => line("a")?.textContent === RESIZED);
   assert.ok(!line("b"));
+});
+
+test("read out from one region in the page, there before the crossing and kept across the composer built anew, its words put in once", async (t) => {
+  wide = true;
+  fresh();
+  // None left in the page by a test before: this composer's own.
+  document.querySelector("[data-voice-cancelled-announce]")?.remove();
+  const mic = voice.microphone();
+  const page = await voice.mount(voice.device([], () => Response.json({ text: "the login", providerId: "openai" })), <Rebuilt />);
+  t.after(() => page.unmount());
+  const region = document.querySelector("[data-voice-cancelled-announce]");
+  assert.ok(region, "in the page with the first composer");
+  assert.equal(region.getAttribute("role"), "status");
+  assert.equal(region.getAttribute("aria-live"), "polite");
+  assert.equal(region.textContent, "", "empty until there is something to say");
+  // Each time words are put in, as they were put in.
+  const put: string[] = [];
+  const watch = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "characterData") put.push(record.target.textContent ?? "");
+      for (const node of record.addedNodes) put.push(node.textContent ?? "");
+    }
+  });
+  watch.observe(region, { childList: true, characterData: true, subtree: true });
+  t.after(() => watch.disconnect());
+
+  const before = voice.field();
+  await voice.press(voice.button());
+  await until("recording", () => voice.voiceState() === "recording");
+  await React.act(async () => mic.speak(1));
+  await React.act(async () => resize(false));
+  assert.ok(voice.field() && voice.field() !== before, "built anew");
+  await until("the line", () => line()?.textContent === RESIZED);
+  await voice.settle(30);
+  assert.ok(document.querySelector("[data-voice-cancelled-announce]") === region && region.isConnected, "the same region");
+  assert.ok(!region.closest("[data-test-composer]"), "outside every composer");
+  assert.deepEqual(put, [RESIZED], "its words put in once");
+
+  await voice.press(line()!.querySelector("button") as HTMLElement);
+  assert.equal(region.textContent, "", "emptied as the line goes");
+});
+
+let moveTo: (pane: "a" | "b" | "c") => void = () => undefined;
+/** Panes A and B with a composer each, and C with none; the reader in `at`. */
+function ThreePanes() {
+  const [at, setAt] = React.useState<"a" | "b" | "c">("a");
+  moveTo = setAt;
+  const seat = (pane: string) => ({ attentive: at === pane, reportAtBottom: () => undefined });
+  return (
+    <>
+      <PaneSeatContext.Provider value={seat("a")}>
+        <voice.Composer name="a" initial="draft" />
+      </PaneSeatContext.Provider>
+      <PaneSeatContext.Provider value={seat("b")}>
+        <voice.Composer name="b" initial="other" />
+      </PaneSeatContext.Provider>
+    </>
+  );
+}
+
+test("the reader moving from pane A to pane C with no composer: the line stays in A, not B; to B, it goes with the reader", async (t) => {
+  fresh();
+  voice.microphone();
+  const page = await voice.mount(voice.device([], () => Response.json({ text: "x", providerId: "openai" })), <ThreePanes />);
+  t.after(() => page.unmount());
+  await React.act(async () => noteResizeCancel());
+  await until("the line in A", () => line("a")?.textContent === RESIZED);
+  // C has no composer: the first on screen, A, whichever pane the reader was in before.
+  for (const [pane, shows] of [["c", "a"], ["a", "a"], ["c", "a"], ["b", "b"], ["c", "a"]] as const) {
+    await React.act(async () => moveTo(pane));
+    await voice.settle(30);
+    const other = shows === "a" ? "b" : "a";
+    assert.ok(line(shows) && !line(other), `the reader in ${pane}: in ${shows.toUpperCase()} only`);
+  }
 });

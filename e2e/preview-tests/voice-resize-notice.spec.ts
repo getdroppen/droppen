@@ -4,8 +4,10 @@ import { expect, test, type Page } from "@playwright/test";
 // phone breakpoint (768px), over the preview's synthetic microphone: at the
 // top of the composer's box, in room of its own. While it is shown nothing of
 // the draft is under it: every point along the draft's first line is the
-// field's, and a press there puts the cursor where it was pressed. Read out
-// (a status region), in each of the four languages.
+// field's, and a press there puts the cursor where it was pressed. Read out,
+// in each of the four languages, from the page's one status region: outside
+// every composer, there before the crossing and kept across the layout built
+// anew, its words put in once. The line itself is no live region.
 
 const WIDE = { width: 1440, height: 900 };
 const EDGE = { width: 767, height: 900 };
@@ -21,6 +23,37 @@ const SAID = {
 const composer = (page: Page) => page.locator("[data-composer]").first();
 const field = (page: Page) => composer(page).locator("textarea");
 const notice = (page: Page) => page.locator("[data-voice-cancelled]");
+const REGION = "[data-voice-cancelled-announce]";
+
+/** Keep the page's region on the page, and each time words are put in it. */
+async function watchRegion(page: Page): Promise<void> {
+  await page.evaluate((selector) => {
+    const region = document.querySelector(selector);
+    if (!region) throw new Error("no region before the crossing");
+    const kept = window as unknown as { __region: Element; __put: string[] };
+    kept.__region = region;
+    kept.__put = [];
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "characterData") kept.__put.push(record.target.textContent ?? "");
+        for (const node of record.addedNodes) kept.__put.push(node.textContent ?? "");
+      }
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+  }, REGION);
+}
+
+/** The region now, against the one kept before the crossing. */
+const region = (page: Page) =>
+  page.evaluate((selector) => {
+    const kept = window as unknown as { __region: Element; __put: string[] };
+    return {
+      same: document.querySelector(selector) === kept.__region && kept.__region.isConnected,
+      inComposer: !!kept.__region.closest("[data-composer]"),
+      role: kept.__region.getAttribute("role"),
+      live: kept.__region.getAttribute("aria-live"),
+      put: kept.__put,
+    };
+  }, REGION);
 
 /** Record in a session's composer with `DRAFT` in it, and cross from `start` to `end` while recording. */
 async function cancelByCrossing(page: Page, start: typeof WIDE, end: typeof WIDE, lang: keyof typeof SAID = "en"): Promise<void> {
@@ -32,6 +65,7 @@ async function cancelByCrossing(page: Page, start: typeof WIDE, end: typeof WIDE
   await composer(page).locator("[data-voice-ready] [data-voice-button]").click();
   await expect(page.locator("[data-voice-dialog]")).toHaveAttribute("data-voice-state", "recording");
   await page.waitForTimeout(800);
+  await watchRegion(page);
   await page.setViewportSize(end);
   await expect(notice(page)).toHaveText(SAID[lang]);
   await expect(page.locator("[data-voice-dialog]")).toHaveCount(0);
@@ -81,9 +115,16 @@ for (const [way, start, end] of [
 }
 
 for (const lang of ["en", "zh-CN", "zh-TW", "ja"] as const) {
-  test(`${lang}: the line is read out, in the page's language`, async ({ page, isMobile }) => {
+  test(`${lang}: the line is read out once, in the page's language, from the page's region kept across the crossing`, async ({ page, isMobile }) => {
     test.skip(isMobile, "a window resized across the breakpoint is a desktop's");
     await cancelByCrossing(page, WIDE, NARROW, lang);
-    await expect(notice(page).locator("xpath=..")).toHaveAttribute("role", "status");
+    const after = { same: true, inComposer: false, role: "status", live: "polite", put: [SAID[lang]] };
+    await expect.poll(() => region(page)).toEqual(after);
+    await page.waitForTimeout(500);
+    expect(await region(page), "put in once").toEqual(after);
+    // Once, while the line is shown: a check that waits would pass as it goes.
+    await expect(notice(page)).toBeVisible();
+    const inLiveRegion = await notice(page).evaluate((line) => !!line.closest("[role=status], [role=alert], [role=log], [aria-live]"));
+    expect(inLiveRegion, "the line itself no live region: not read twice").toBe(false);
   });
 }
