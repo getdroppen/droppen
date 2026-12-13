@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon } from "@phosphor-icons/react";
-import { lazyView } from "@/components/lazy-boundary";
+import { lazyView, ScreenErrorBoundary } from "@/components/lazy-boundary";
 import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, indexedDbKeyStore, keepStorage, type KeyStore, type UnreadableReason } from "@/lib/e2e";
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
 import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
@@ -416,14 +416,18 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     return () => removeEventListener("popstate", back);
   }, [signedIn]);
 
+  const wrapScreen = (node: ReactNode) => (
+    <ScreenErrorBoundary resetKey={`${phase.kind}:${pathname}`}>{node}</ScreenErrorBoundary>
+  );
+
   if (onLink && noOpener) return <NoOpenerScreen />;
   switch (phase.kind) {
     case "boot":
       return LAZY_FALLBACK;
     case "front":
-      return <FrontPageView page={frontPage(pathname) ?? "landing"} signedIn api={api} />;
+      return wrapScreen(<FrontPageView page={frontPage(pathname) ?? "landing"} signedIn api={api} />);
     case "verify":
-      return (
+      return wrapScreen(
         <VerifyEmailPage
           api={api}
           onContinue={() => {
@@ -431,7 +435,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             setPhase({ kind: "boot" });
             void proceed(phase.session);
           }}
-        />
+        />,
       );
     case "auth": {
       // Signed out: the landing, download, pricing, privacy, security and terms pages at their
@@ -440,14 +444,14 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       // sign-in form in place, so the link still opens once the visitor is in.
       const page = publicPage(pathname);
       const front = frontPage(pathname);
-      if (front) return <FrontPageView page={front} signedIn={false} api={api} />;
-      if (page === "verify") return <VerifyEmailPage api={api} />;
+      if (front) return wrapScreen(<FrontPageView page={front} signedIn={false} api={api} />);
+      if (page === "verify") return wrapScreen(<VerifyEmailPage api={api} />);
       // A browser that cannot run the encryption is told so first, before an
       // account is signed in to (or made) that it could not open here.
       if (!support) return LAZY_FALLBACK;
       if (!support.ok && !(compatCovers(support) && compatAgreedFor(support.missing))) {
         const compat = compatCovers(support);
-        return (
+        return wrapScreen(
           <UnsupportedBrowserScreen
             missing={support.missing}
             compat={compat}
@@ -459,7 +463,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
                   }
                 : undefined
             }
-          />
+          />,
         );
       }
       return (
@@ -484,37 +488,43 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         />
       );
     case "recovery":
-      return <RecoveryWords words={phase.words} onDone={() => void proceed(phase.account.session)} />;
+      return wrapScreen(<RecoveryWords words={phase.words} onDone={() => void proceed(phase.account.session)} />);
     case "pairing":
-      return withSignOut(
-        <PairingScreen
-          account={phase.account}
-          onPaired={() => void proceed(phase.account.session)}
-          onPending={() => setPhase({ kind: "pending", account: phase.account })}
-          onSignOut={() => setAskSignOut(phase.account)}
-          onSignInAgain={(mode) => void signInAgainToPair(phase.account, mode)}
-        />,
+      return wrapScreen(
+        withSignOut(
+          <PairingScreen
+            account={phase.account}
+            onPaired={() => void proceed(phase.account.session)}
+            onPending={() => setPhase({ kind: "pending", account: phase.account })}
+            onSignOut={() => setAskSignOut(phase.account)}
+            onSignInAgain={(mode) => void signInAgainToPair(phase.account, mode)}
+          />,
+        ),
       );
     case "pending": {
       // Joined with a passkey: the pairing offer another device approves it by; with the recovery words: their own waiting screen.
       const Waiting = phase.account.chain?.deviceRecord(phase.account.deviceId)?.viaPasskey ? PasskeyPendingScreen : PendingScreen;
-      return withSignOut(
-        <Waiting
-          account={phase.account}
-          onActive={() => void proceed(phase.account.session)}
-          onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
-          onSignOut={() => setAskSignOut(phase.account)}
-        />,
+      return wrapScreen(
+        withSignOut(
+          <Waiting
+            account={phase.account}
+            onActive={() => void proceed(phase.account.session)}
+            onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
+            onSignOut={() => setAskSignOut(phase.account)}
+          />,
+        ),
       );
     }
     case "noKeys":
-      return withSignOut(
-        <NoKeysScreen
-          account={phase.account}
-          onKeys={() => void proceed(phase.account.session)}
-          onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
-          onSignOut={() => setAskSignOut(phase.account)}
-        />,
+      return wrapScreen(
+        withSignOut(
+          <NoKeysScreen
+            account={phase.account}
+            onKeys={() => void proceed(phase.account.session)}
+            onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
+            onSignOut={() => setAskSignOut(phase.account)}
+          />,
+        ),
       );
     case "removed":
       return <RemovedScreen failures={phase.failures} />;
@@ -523,21 +533,23 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
     case "refused":
       return <RefusedScreen reason={phase.reason} />;
     case "shell":
-      if (onLink) return <LinkFlow account={phase.account} link={phase.link} />;
+      if (onLink) return wrapScreen(<LinkFlow account={phase.account} link={phase.link} />);
       return (
         <>
           <ShellView shell={phase.shell}>
             {children}
           </ShellView>
           {/* The page's one connection log, whichever of the shell's views is shown. */}
-          <ConnectionLogHost />
+          <ScreenErrorBoundary resetKey={phase.kind}>
+            <ConnectionLogHost />
+          </ScreenErrorBoundary>
         </>
       );
     case "fork":
       return <ForkScreen message={phase.message} held={phase.held} />;
     case "unsupported": {
       const { session } = phase;
-      return (
+      return wrapScreen(
         <UnsupportedBrowserScreen
           missing={phase.missing}
           compat={phase.compat}
@@ -552,7 +564,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
                 }
               : undefined
           }
-        />
+        />,
       );
     }
     case "keysUnreadable": {
@@ -954,8 +966,16 @@ function ShellView({ shell, children }: { shell: HubShell; children: ReactNode }
   if (focus !== null) return <>{children}</>;
   // The account's settings: the other page with no device in view (`devices-route.ts`).
   if (isAccountPath(pathname)) {
-    return <AccountScreen account={shell.account} link={shell.link} />;
+    return (
+      <ScreenErrorBoundary resetKey={pathname}>
+        <AccountScreen account={shell.account} link={shell.link} />
+      </ScreenErrorBoundary>
+    );
   }
-  return <MyDevicesScreen account={shell.account} link={shell.link} />;
+  return (
+    <ScreenErrorBoundary resetKey={pathname}>
+      <MyDevicesScreen account={shell.account} link={shell.link} />
+    </ScreenErrorBoundary>
+  );
 }
 

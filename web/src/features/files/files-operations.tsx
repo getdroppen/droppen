@@ -8,7 +8,7 @@ import { sendUpload } from "@/lib/transport/blob";
 import { useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 import { transportFor } from "@/lib/machines/registry";
-import { useUnsavedState } from "@/lib/unsaved-state";
+import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 
 export function UploadButton({ dir }: { dir: string }) {
   const machine = useMachine();
@@ -25,32 +25,39 @@ export function UploadButton({ dir }: { dir: string }) {
       files: File[];
       destination: string;
     }) => {
-      const failures: string[] = [];
-      for (const [index, file] of files.entries()) {
-        setStatus(`${index + 1}/${files.length}`);
-        try {
-          const form = new FormData();
-          form.append("file", file);
-          // On the channel's file lane in cloud mode, and refused here past
-          // what the machine takes in one request.
-          const res = await sendUpload(
-            new Request(`/api/fs/upload?dir=${encodeURIComponent(destination)}`, { method: "POST", headers: authHeader(), body: form }),
-            file.size,
-            transportFor(machine),
-          );
-          if (res.status === 401) noteUnauthorized("/api/fs/upload");
-          if (!res.ok) {
-            const body = (await res.json()) as { error?: string; hint?: string };
-            throw new Error(body.hint ?? body.error ?? t("upload failed"));
+      // Keep the upload registered for the full operation lifetime, even if
+      // the user navigates away and unmounts UploadButton while files remain.
+      const release = registerUnsavedState("upload");
+      try {
+        const failures: string[] = [];
+        for (const [index, file] of files.entries()) {
+          setStatus(`${index + 1}/${files.length}`);
+          try {
+            const form = new FormData();
+            form.append("file", file);
+            // On the channel's file lane in cloud mode, and refused here past
+            // what the machine takes in one request.
+            const res = await sendUpload(
+              new Request(`/api/fs/upload?dir=${encodeURIComponent(destination)}`, { method: "POST", headers: authHeader(), body: form }),
+              file.size,
+              transportFor(machine),
+            );
+            if (res.status === 401) noteUnauthorized("/api/fs/upload");
+            if (!res.ok) {
+              const body = (await res.json()) as { error?: string; hint?: string };
+              throw new Error(body.hint ?? body.error ?? t("upload failed"));
+            }
+          } catch (error) {
+            failures.push(
+              `${file.name}: ${error instanceof Error ? blobErrorText(error, t) : t("upload failed")}`,
+            );
           }
-        } catch (error) {
-          failures.push(
-            `${file.name}: ${error instanceof Error ? blobErrorText(error, t) : t("upload failed")}`,
-          );
         }
+        await queryClient.invalidateQueries({ queryKey: mq(machine, "fs-list") });
+        if (failures.length) throw new Error(failures.join("; "));
+      } finally {
+        release();
       }
-      await queryClient.invalidateQueries({ queryKey: mq(machine, "fs-list") });
-      if (failures.length) throw new Error(failures.join("; "));
     },
     onSuccess: () => setStatus(t("upload complete")),
     onError: (error: Error) => setStatus(error.message),

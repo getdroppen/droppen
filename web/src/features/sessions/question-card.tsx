@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { cn } from "@/lib/cn";
-import { useUnsavedState } from "@/lib/unsaved-state";
+import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 import { formatExactTime, formatTime } from "@/lib/format";
 import { isImeKeydown } from "@/lib/ime";
 import {
@@ -89,22 +89,27 @@ export function QuestionCard({
   const settle = useMutation({
     mutationFn: async (action: Settle) => {
       if (!session || !record) throw new Error("no question to answer");
-      const path = { source: session.source, id: session.id, requestId: record.requestId };
-      if (action.kind === "answer") {
-        const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/answer", {
+      const release = registerUnsavedState("question-draft");
+      try {
+        const path = { source: session.source, id: session.id, requestId: record.requestId };
+        if (action.kind === "answer") {
+          const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/answer", {
+            params: { path },
+            body: action.body,
+          });
+          // ApiError, not Error: a `409` carries the question as the winner left
+          // it, and `settledQuestionOf` reads it back out.
+          if (res.error || !res.data) throw new ApiError(res.error);
+          return res.data;
+        }
+        const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/dismiss", {
           params: { path },
-          body: action.body,
         });
-        // ApiError, not Error: a `409` carries the question as the winner left
-        // it, and `settledQuestionOf` reads it back out.
         if (res.error || !res.data) throw new ApiError(res.error);
         return res.data;
+      } finally {
+        release();
       }
-      const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/dismiss", {
-        params: { path },
-      });
-      if (res.error || !res.data) throw new ApiError(res.error);
-      return res.data;
     },
     onSuccess: (result) => setLocal(result.question),
     onError: (error) => {

@@ -18,7 +18,7 @@ import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
 import { isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
-import { useUnsavedState } from "@/lib/unsaved-state";
+import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
 
 /** How many attachments one message carries at most. */
@@ -103,6 +103,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
   };
 
   const uploadOne = async (entry: ComposerAttachment & { file: File }) => {
+    const release = registerUnsavedState("upload");
     try {
       const form = new FormData();
       form.append("file", entry.file);
@@ -127,6 +128,8 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     } catch (err) {
       const error = err instanceof Error ? err.message : "upload failed";
       update((prev) => prev.map((a) => (a.key === entry.key ? { ...a, status: "error", error } : a)));
+    } finally {
+      release();
     }
   };
 

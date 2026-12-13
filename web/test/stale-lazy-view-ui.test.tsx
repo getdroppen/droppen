@@ -38,9 +38,9 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
 const { applyLanguage, default: i18n } = await import("../src/i18n/index.js");
-const { lazyView, LazyViewScopeProvider } = await import("../src/components/lazy-boundary.js");
+const { lazyView, LazyViewScopeProvider, ScreenErrorBoundary } = await import("../src/components/lazy-boundary.js");
 const { PaneFailed } = await import("../src/app/pane-tree-view.js");
-const { registerUnsavedState, resetUnsavedStateForTests } = await import("../src/lib/unsaved-state.js");
+const { hasUnsavedState, registerUnsavedState, resetUnsavedStateForTests, useUnsavedState } = await import("../src/lib/unsaved-state.js");
 const { resetStaleChunkStateForTests, STALE_NAV_STORAGE_KEY } = await import("../src/lib/stale-chunk.js");
 
 type Root = ReturnType<typeof createRoot>;
@@ -58,6 +58,20 @@ afterEach(async () => {
   resetStaleChunkStateForTests();
   reloadCalls = 0;
   assignedHrefs = [];
+  (globalThis as { location?: Record<string, unknown> }).location = {
+    protocol: "http:",
+    origin: "http://localhost",
+    href: "http://localhost/settings",
+    pathname: "/settings",
+    search: "",
+    hash: "",
+    reload: () => {
+      reloadCalls += 1;
+    },
+    assign: (href: string) => {
+      assignedHrefs.push(href);
+    },
+  };
 });
 
 async function render(node: React.ReactNode): Promise<void> {
@@ -259,4 +273,180 @@ test("PaneFailed always renders a Reload button even when onReset and onClose ar
   );
   await clickButton("reload");
   assert.equal(reloadCalls, 1);
+});
+
+test("resolved lazyView does not unmount/remount or lose useState on parent re-render", async () => {
+  await i18n.changeLanguage("en");
+  let mounts = 0;
+  let resolveImport!: (mod: { SampleView: React.ComponentType<{ label: string }> }) => void;
+  const DeferredView = lazyView(
+    () =>
+      new Promise<{ SampleView: React.ComponentType<{ label: string }> }>((resolve) => {
+        resolveImport = resolve;
+      }),
+    "SampleView",
+  );
+
+  function SampleView({ label }: { label: string }) {
+    const [token] = React.useState(() => `state-${++mounts}`);
+    return (
+      <div data-testid="sample-view" data-token={token}>
+        {label}:{token}
+      </div>
+    );
+  }
+
+  await render(<DeferredView label="first" />);
+  assert.equal(mounts, 0);
+
+  await act(async () => {
+    resolveImport({ SampleView });
+  });
+  await settle();
+
+  assert.equal(mounts, 1, "initial resolution mounts the view once");
+  assert.equal(container.querySelector('[data-testid="sample-view"]')?.textContent, "first:state-1");
+
+  // Parent re-renders with updated props after resolution: must NOT swap root element or remount.
+  await act(async () => {
+    root!.render(
+      <I18nextProvider i18n={i18n}>
+        <DeferredView label="second" />
+      </I18nextProvider>,
+    );
+  });
+  await settle();
+
+  assert.equal(mounts, 1, "parent re-render after lazyView resolves must not remount the view");
+  assert.equal(
+    container.querySelector('[data-testid="sample-view"]')?.textContent,
+    "second:state-1",
+    "local useState value must survive parent re-renders after resolution",
+  );
+});
+
+test("operation-scoped registerUnsavedState outlives component unmount past the 3s latch", async () => {
+  let finishUpload!: () => void;
+  const uploadPromise = new Promise<void>((resolve) => {
+    finishUpload = resolve;
+  });
+
+  function FakeUploader() {
+    useUnsavedState("upload", true);
+    React.useEffect(() => {
+      const release = registerUnsavedState("upload");
+      void uploadPromise.finally(() => release());
+    }, []);
+    return <div>uploading</div>;
+  }
+
+  await render(<FakeUploader />);
+  assert.equal(hasUnsavedState({ includeRecentUnmount: true }), true);
+
+  // Unmount the component (e.g. user leaves /files) and advance past the 3s unmount latch.
+  await act(async () => root?.unmount());
+  root = null;
+  assert.equal(
+    hasUnsavedState({ includeRecentUnmount: true, now: Date.now() + 60_000 }),
+    true,
+    "in-flight operation must remain registered after component unmount and past 3s latch",
+  );
+
+  // Once the background operation completes, the registration clears cleanly.
+  finishUpload();
+  await uploadPromise;
+  await settle();
+  assert.equal(
+    hasUnsavedState({ includeRecentUnmount: true, now: Date.now() + 60_000 }),
+    false,
+    "completed operation must release its unsaved-state registration",
+  );
+});
+
+test("stale lazyView on a hash URL (/terms#contact) uses location.reload() instead of no-op assign", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+  seedEntryScript("/assets/index-BUILD_A.js");
+
+  (globalThis as { location?: Record<string, unknown> }).location = {
+    protocol: "http:",
+    origin: "http://localhost",
+    href: "http://localhost/terms#contact",
+    pathname: "/terms",
+    search: "",
+    hash: "#contact",
+    reload: () => {
+      reloadCalls += 1;
+    },
+    assign: (href: string) => {
+      assignedHrefs.push(href);
+    },
+  };
+
+  // Omit custom `navigate` so defaultNavigate runs against `globalThis.location`.
+  const StaleTerms = lazyView(
+    () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: http://localhost/assets/terms-OLD.js")),
+    "TermsPage",
+    { classifyError: async () => "stale" },
+  );
+
+  await render(<StaleTerms />);
+  await settle();
+
+  assert.equal(reloadCalls, 1, "same-URL hash navigation must call location.reload() so the browser fetches the new build");
+  assert.deepEqual(assignedHrefs, [], "must not call location.assign(location.href) which is a no-op anchor scroll on hash URLs");
+
+  // Second attempt on the same build + /terms#contact falls back to the update card (no loop).
+  await act(async () => root?.unmount());
+  root = null;
+  await render(<StaleTerms />);
+  await settle();
+
+  assert.equal(reloadCalls, 1, "loop guard must stop a second reload on the same build + hash target");
+  assert.ok(container.querySelector("[data-stale-chunk]"));
+});
+
+test("ScreenErrorBoundary isolates non-chunk render errors from lazyView without crashing the app", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+
+  let outerCaught = false;
+  class OuterBoundary extends React.Component<{ children: React.ReactNode }, { crashed: boolean }> {
+    override state = { crashed: false };
+    static getDerivedStateFromError() {
+      outerCaught = true;
+      return { crashed: true };
+    }
+    override render() {
+      return this.state.crashed ? <div data-testid="outer-crash">outer crashed</div> : this.props.children;
+    }
+  }
+
+  let shouldThrow = true;
+  const BrokenCloudScreen = lazyView(
+    async () => ({
+      AccountScreen: () => {
+        if (shouldThrow) throw new Error("render boom");
+        return <div data-testid="account-ok">account ok</div>;
+      },
+    }),
+    "AccountScreen",
+  );
+
+  await render(
+    <OuterBoundary>
+      <ScreenErrorBoundary resetKey="account">
+        <BrokenCloudScreen />
+      </ScreenErrorBoundary>
+    </OuterBoundary>,
+  );
+  await settle();
+
+  assert.equal(outerCaught, false, "non-chunk render error must be contained by ScreenErrorBoundary, not crash AppErrorBoundary");
+  assert.ok(container.querySelector("[data-chunk-error]"), "local error card must render");
+
+  shouldThrow = false;
+  await clickButton("retry");
+  await settle();
+  assert.equal(container.querySelector('[data-testid="account-ok"]')?.textContent, "account ok");
 });

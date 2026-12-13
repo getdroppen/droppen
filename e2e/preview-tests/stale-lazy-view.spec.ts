@@ -508,7 +508,7 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
     });
   }
 
-  test("offline / network failure shows Retry + Reload and Retry mounts view once network recovers", async ({ page }) => {
+  test("offline / network failure shows Retry + Reload and recovers once network is back", async ({ page }) => {
     harness.setHubMode(false);
     harness.setAssetMode("local");
     harness.setBuild("A");
@@ -526,7 +526,8 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
       await expect(card.getByRole("button", { name: "刷新" })).toBeVisible();
       expect(await currentPageEntry(page)).toBe(entryA);
 
-      // Network recovers: Retry loads Settings without reloading the page.
+      // Network recovers: Retry refreshes failed `<link rel="modulepreload">`
+      // entries and mounts `/settings` in-place on Build A in both Chromium and WebKit.
       harness.setFailAssetPattern(null);
       await card.getByRole("button", { name: "重试" }).click();
       await expect(page.getByRole("heading", { name: /偏好设置|Preferences/i })).toBeVisible({ timeout: 15_000 });
@@ -534,6 +535,34 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
     } finally {
       harness.setFailAssetPattern(null);
     }
+  });
+
+  test("stale route with #fragment reloads to Build B instead of stalling on a same-document hash scroll", async ({ page }) => {
+    harness.setHubMode(false);
+    harness.setAssetMode("cloud");
+    harness.setBuild("A");
+
+    await page.goto(`${harness.url}/sessions`);
+    await waitForSwReady(page);
+    expect(await currentPageEntry(page)).toBe(entryA);
+
+    harness.setBuild("B");
+    await page.evaluate(() => {
+      // Navigate client-side to a stale route carrying a `#fragment` (as public
+      // hash links like `/terms#contact` or `/pricing#waitlist` do).
+      const link = document.createElement("a");
+      link.href = "/settings#notifications";
+      link.style.display = "none";
+      document.body.appendChild(link);
+      history.pushState(null, "", "/settings#notifications");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+
+    await expect(page.getByRole("heading", { name: /偏好设置|Preferences/i })).toBeVisible({ timeout: 15_000 });
+    expect(new URL(page.url()).pathname).toBe("/settings");
+    expect(new URL(page.url()).hash).toBe("#notifications");
+    expect(await currentPageEntry(page)).toBe(entryB);
+    await expect(page.locator("[data-stale-chunk], [data-chunk-error], [data-pane-failed]")).toHaveCount(0);
   });
 
   test("WebKit regression: pre-set legacy TanStack reload marker never deadlocks on a buttonless error panel", async ({ page }) => {
