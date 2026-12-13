@@ -1,6 +1,7 @@
 //! Unit and harness tests for the Claude Code resident driver.
 
 mod background_and_recovery;
+mod mcp_tests;
 mod question_tests;
 mod retire_tests;
 mod rotation_tests;

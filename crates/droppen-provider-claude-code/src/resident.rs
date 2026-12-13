@@ -97,6 +97,7 @@ mod driver;
 mod fingerprint;
 mod interactive;
 mod journal;
+mod mcp;
 mod queue;
 mod replay;
 mod scheduled;
@@ -370,6 +371,9 @@ enum Cmd {
     /// A boot-time retirement semaphore slot became available for an already
     /// archived resident that previously deferred when all slots were busy.
     BootRetirePermit(tokio::sync::OwnedSemaphorePermit),
+    /// The instance's extra MCP servers changed: retire now if idle, else
+    /// respawn between turns.
+    RefreshMcp,
 }
 
 /// Why a Claude resident is being retired gracefully.
@@ -1196,6 +1200,15 @@ impl Run for ClaudeCode {
             Ok(())
         })
     }
+
+    fn renew_extra_mcp<'a>(&'a self, gate: &'a SpawnGate, agents: &'a [String]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if agents.is_empty() || agents.iter().any(|agent| agent == mcp::CLAUDE_AGENT_ID) {
+                let _permit = gate.permit().await;
+                self.runs.refresh_mcp();
+            }
+        })
+    }
 }
 
 /// Wait for an accepted `Cmd::Retire { reason: Archive }` to finish tearing
@@ -1678,6 +1691,8 @@ impl ClaudeCodeRuns {
             draft: self.draft_writer(id),
             phase_moved: std::sync::atomic::AtomicBool::new(false),
             pending_slash_model: None,
+            mcp_lease: spawned.mcp_lease,
+            mcp_refresh: false,
         };
         driver.backfill_live_picks();
         tokio::spawn(driver.run());
@@ -1730,10 +1745,10 @@ impl ClaudeCodeRuns {
             Selector::Fork => args.extend(["--resume".to_string(), id.to_string(), "--fork-session".to_string()]),
         }
         args.extend(recipe.args.iter().cloned());
-        let mcp_config = self
-            .claude_mcp_config(id, sidecars.id(), recipe.fingerprint.chat)
+        let mcp_setup = self
+            .prepare_claude_mcp(id, sidecars.id(), recipe.fingerprint.chat)
             .await;
-        if let Some(path) = &mcp_config {
+        if let Some(path) = &mcp_setup.config_path {
             spawn::insert_mcp_config_arg(&mut args, path);
         }
 
@@ -1793,7 +1808,12 @@ impl ClaudeCodeRuns {
             },
         });
         tracing::info!(session = %id, pid = link.claude_pid(), shim = %sidecars.id(), ?selector, "started a resident claude");
-        Ok(Spawned { link, sidecars, record })
+        Ok(Spawned {
+            link,
+            sidecars,
+            record,
+            mcp_lease: mcp_setup.lease,
+        })
     }
 
     /// Ask every resident holding its queue after a limit to look again —
@@ -2061,6 +2081,12 @@ impl ClaudeCodeRuns {
         // a word. Such a driver starts live, exactly like a fresh spawn.
         let replaying = link.total() > 0;
         let archived_at_attach = crate::sessions::claude::archive::is_claude_archived(&self.host.paths, &record.session_id);
+        let is_chat = live.as_ref().is_some_and(|fp| fp.chat);
+        let (mcp_lease, mcp_refresh) = if archived_at_attach {
+            (None, false)
+        } else {
+            self.rehydrate_claude_mcp_lease(&record.session_id, sidecars.id(), is_chat)
+        };
         let driver = Driver {
             runs: self.clone(),
             id: record.session_id.clone(),
@@ -2129,6 +2155,8 @@ impl ClaudeCodeRuns {
             draft: self.draft_writer(&record.session_id),
             phase_moved: std::sync::atomic::AtomicBool::new(false),
             pending_slash_model: None,
+            mcp_lease,
+            mcp_refresh,
         };
         // Backfill missing `model`/`effort`/safe `permission` for pre-upgrade
         // residents adopted from `runs.payload.fingerprint`.
@@ -2238,6 +2266,8 @@ struct Spawned {
     sidecars: Sidecars,
     /// The `runs.json` entry, so the driver can retire its own.
     record: String,
+    /// Process-scoped extra MCP proxy lease, dropped when replaced or exited.
+    mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
 }
 
 // ------------------------------------------------------------------ the turn
@@ -2498,6 +2528,12 @@ struct Driver {
     /// (either via a `"Set model to …"` `result` on the same turn, or via a
     /// changed `system:init` model on the immediately following turn).
     pending_slash_model: Option<PendingSlashModel>,
+    /// Process-scoped lease keeping this resident's extra MCP `rhm1` tokens
+    /// live for as long as the process runs.
+    mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
+    /// Set by [`Cmd::RefreshMcp`] when extra MCP servers change while this
+    /// resident is busy; cleared once replaced.
+    mcp_refresh: bool,
 }
 
 /// An in-session `/model <target>` request awaiting confirmation from Claude CLI.

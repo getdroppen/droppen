@@ -1163,3 +1163,339 @@ async fn a_stdin_error_drains_in_flight_requests_and_closes_the_session() {
     assert!(out.lines().iter().any(|v| v["id"] == 2), "the request in flight was answered");
     assert!(deleted.load(Ordering::SeqCst), "the session was closed");
 }
+
+#[test]
+fn file_mode_loads_0600_config_and_rejects_loose_missing_and_mismatched_entries() {
+    use droppen_base::process_env::{MCP_CONFIG_ENV, MCP_SERVER_ENV};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("codex-shim.json");
+    let payload = json!({
+        "url": "http://127.0.0.1:4800",
+        "token": "rha1.agent-bus",
+        "servers": {
+            "sample-memory": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.startup-token"
+            },
+            "mismatched": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/other-server",
+                "token": "rhm1.other-token"
+            }
+        }
+    });
+    droppen_base::fsutil::write_private(&cfg_path, serde_json::to_vec(&payload).unwrap().as_slice())
+        .expect("write 0600");
+
+    let path_str = cfg_path.to_string_lossy().into_owned();
+    let cfg = BridgeConfig::from_lookup(|k| match k {
+        k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
+        k if k == MCP_SERVER_ENV => Some("sample-memory".to_string()),
+        _ => None,
+    })
+    .expect("0600 file loads");
+    assert_eq!(cfg.server_name, "sample-memory");
+    assert_eq!(cfg.url, "http://127.0.0.1:4800/api/mcp-proxy/sample-memory");
+    assert_eq!(cfg.token, "rhm1.startup-token");
+    assert!(cfg.file_source().is_some());
+
+    // Missing DROPPEN_MCP_SERVER is refused.
+    let err = BridgeConfig::from_lookup(|k| (k == MCP_CONFIG_ENV).then(|| path_str.clone()))
+        .expect_err("missing server env");
+    assert!(err.contains(MCP_SERVER_ENV), "{err}");
+
+    // Missing server entry is refused.
+    let err = BridgeConfig::from_lookup(|k| match k {
+        k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
+        k if k == MCP_SERVER_ENV => Some("no-such-server".to_string()),
+        _ => None,
+    })
+    .expect_err("missing server entry");
+    assert!(err.contains("no-such-server"), "{err}");
+
+    // URL target mismatch against DROPPEN_MCP_SERVER is refused.
+    let err = BridgeConfig::from_lookup(|k| match k {
+        k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
+        k if k == MCP_SERVER_ENV => Some("mismatched".to_string()),
+        _ => None,
+    })
+    .expect_err("mismatched server id");
+    assert!(err.contains("does not match"), "{err}");
+
+    // Deterministic Codex collision aliases (`<id>-droppen` and `<id>-droppen-<n>`)
+    // are accepted and map to the canonical proxy target, while unrelated suffixes
+    // remain refused.
+    let alias_path = dir.path().join("codex-alias.json");
+    let alias_payload = serde_json::json!({
+        "servers": {
+            "sample-memory-droppen": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.alias-1"
+            },
+            "sample-memory-droppen-2": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.alias-2"
+            },
+            "sample-memory-other": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.alias-3"
+            },
+            "sample-memory-droppen-abc": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.bad-num"
+            }
+        }
+    });
+    droppen_base::fsutil::write_private_reporting_path(&alias_path, alias_payload.to_string().as_bytes())
+        .expect("write 0600 alias");
+    let alias_str = alias_path.to_string_lossy().to_string();
+    for (alias, expected_tok) in [("sample-memory-droppen", "rhm1.alias-1"), ("sample-memory-droppen-2", "rhm1.alias-2")] {
+        let cfg = BridgeConfig::from_lookup(|k| match k {
+            k if k == MCP_CONFIG_ENV => Some(alias_str.clone()),
+            k if k == MCP_SERVER_ENV => Some(alias.to_string()),
+            _ => None,
+        })
+        .expect("valid droppen alias loads");
+        assert_eq!(cfg.server_name, "sample-memory");
+        assert_eq!(cfg.token, expected_tok);
+    }
+    for bad in ["sample-memory-other", "sample-memory-droppen-abc"] {
+        let err = BridgeConfig::from_lookup(|k| match k {
+            k if k == MCP_CONFIG_ENV => Some(alias_str.clone()),
+            k if k == MCP_SERVER_ENV => Some(bad.to_string()),
+            _ => None,
+        })
+        .expect_err("unrelated alias suffix must be refused");
+        assert!(err.contains("does not match"), "{bad}: {err}");
+    }
+
+    // Loose permissions (0644) and symlinks are rejected on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let link_path = dir.path().join("link-claude-shim.json");
+        std::os::unix::fs::symlink(&cfg_path, &link_path).expect("create symlink");
+        let link_str = link_path.to_string_lossy().to_string();
+        let err = BridgeConfig::from_lookup(|k| match k {
+            k if k == MCP_CONFIG_ENV => Some(link_str.clone()),
+            k if k == MCP_SERVER_ENV => Some("sample-memory".to_string()),
+            _ => None,
+        })
+        .expect_err("symlink must be rejected by O_NOFOLLOW");
+        assert!(
+            err.contains("symlink") || err.contains("too many") || err.contains("loop") || err.contains("open"),
+            "{err}"
+        );
+
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+        let err = BridgeConfig::from_lookup(|k| match k {
+            k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
+            k if k == MCP_SERVER_ENV => Some("sample-memory".to_string()),
+            _ => None,
+        })
+        .expect_err("0644 must be rejected");
+        assert!(err.contains("644"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn file_mode_reloads_rebound_token_once_on_401_revoked_and_refuses_true_revocation() {
+    use droppen_base::process_env::{MCP_CONFIG_ENV, MCP_SERVER_ENV};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("codex-shim.json");
+    let startup_token = "rhm1.startup-secret-aaaa";
+    let formal_token = "rhm1.formal-secret-bbbb";
+
+    let accept_formal_only = Arc::new(AtomicBool::new(false));
+    let seen_tokens = Arc::new(Mutex::new(Vec::<String>::new()));
+    let stub = Router::new().route(
+        "/api/mcp-proxy/example-memory",
+        any({
+            let accept_formal_only = Arc::clone(&accept_formal_only);
+            let seen_tokens = Arc::clone(&seen_tokens);
+            move |headers: gotcha::axum::http::HeaderMap, body: Bytes| {
+                let accept_formal_only = Arc::clone(&accept_formal_only);
+                let seen_tokens = Arc::clone(&seen_tokens);
+                async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    seen_tokens.lock().unwrap().push(auth.clone());
+                    let msg: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let expected = if accept_formal_only.load(Ordering::SeqCst) {
+                        format!("Bearer {formal_token}")
+                    } else {
+                        format!("Bearer {startup_token}")
+                    };
+                    if auth != expected {
+                        return Response::builder()
+                            .status(StatusCode::UNAUTHORIZED)
+                            .header("content-type", "application/json")
+                            .body(Body::from(
+                                json!({
+                                    "error": "mcp_proxy_token_revoked",
+                                    "hint": format!("revoked {startup_token} and {formal_token}")
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap();
+                    }
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"ok": true}}).to_string(),
+                        ))
+                        .unwrap()
+                }
+            }
+        }),
+    );
+    let addr = spawn(stub).await;
+    let proxy_url = format!("http://{addr}/api/mcp-proxy/example-memory");
+    let write_cfg = |token: &str| {
+        let payload = json!({
+            "servers": {
+                "example-memory": { "url": proxy_url, "token": token }
+            }
+        });
+        droppen_base::fsutil::write_private(&cfg_path, serde_json::to_vec(&payload).unwrap().as_slice())
+            .expect("write 0600");
+    };
+    write_cfg(startup_token);
+
+    let path_str = cfg_path.to_string_lossy().into_owned();
+    let cfg = BridgeConfig::from_lookup(|k| match k {
+        k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
+        k if k == MCP_SERVER_ENV => Some("example-memory".to_string()),
+        _ => None,
+    })
+    .expect("load file config");
+
+    let (tx, rx) = mpsc::channel(8);
+    let out = SharedBuf::default();
+    let out_reader = out.clone();
+    let handle = tokio::spawn(serve_lines(rx, out, cfg, MAX_CONCURRENT_REQUESTS));
+
+    // 1. Initialize succeeds under startup token.
+    tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while out_reader.lines().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("initialize answered");
+    assert_eq!(out_reader.lines()[0]["result"]["ok"], true);
+
+    // 2. Rebind config file to formal token & revoke startup token on proxy.
+    write_cfg(formal_token);
+    accept_formal_only.store(true, Ordering::SeqCst);
+
+    // 3. Tool call hits 401 mcp_proxy_token_revoked, reloads file once, succeeds!
+    tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ping"}}"#)))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while out_reader.lines().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("rebound tool call answered");
+    assert_eq!(out_reader.lines()[1]["id"], 2);
+    assert_eq!(out_reader.lines()[1]["result"]["ok"], true);
+
+    // 4. Now genuinely revoke while the config file still holds the SAME formal_token:
+    // reload_rebound_token must see `token == held` and refuse without retrying the proxy.
+    let before_revoke = seen_tokens.lock().unwrap().len();
+    accept_formal_only.store(false, Ordering::SeqCst);
+    tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ping"}}"#)))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while out_reader.lines().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("revoked tool call answered");
+    let err_line = &out_reader.lines()[2];
+    assert_eq!(err_line["id"], 3);
+    assert_eq!(err_line["error"]["code"], -32005);
+    let msg = err_line["error"]["message"].as_str().unwrap_or("");
+    assert!(msg.contains("mcp_proxy_token_revoked"), "{msg}");
+    assert!(!msg.contains(startup_token) && !msg.contains(formal_token), "tokens leaked: {msg}");
+    assert_eq!(
+        seen_tokens.lock().unwrap().len(),
+        before_revoke + 1,
+        "unchanged revoked token in config file must not trigger a retry"
+    );
+
+    drop(tx);
+    handle.await.expect("join").expect("bridge exit ok");
+    let tokens = seen_tokens.lock().unwrap();
+    assert!(tokens.iter().any(|t| t == &format!("Bearer {startup_token}")));
+    assert!(tokens.iter().any(|t| t == &format!("Bearer {formal_token}")));
+}
+
+#[tokio::test]
+async fn file_mode_renewal_stops_after_one_request_when_revoked_file_token_is_unchanged() {
+    use droppen_base::process_env::{MCP_CONFIG_ENV, MCP_SERVER_ENV};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("codex-shim.json");
+    let revoked_token = proxy_token(3_000, 4_000);
+    let renew_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stub = Router::new().route(
+        "/api/mcp-proxy/example-memory/token",
+        any({
+            let renew_hits = Arc::clone(&renew_hits);
+            move || {
+                let renew_hits = Arc::clone(&renew_hits);
+                async move {
+                    renew_hits.fetch_add(1, Ordering::SeqCst);
+                    answer(StatusCode::UNAUTHORIZED, json!({ "error": "mcp_proxy_token_revoked" }).to_string())
+                }
+            }
+        }),
+    );
+    let addr = spawn(stub).await;
+    let proxy_url = format!("http://{addr}/api/mcp-proxy/example-memory");
+    let payload = json!({
+        "servers": {
+            "example-memory": { "url": proxy_url, "token": revoked_token }
+        }
+    });
+    droppen_base::fsutil::write_private(&cfg_path, serde_json::to_vec(&payload).unwrap().as_slice()).expect("write 0600");
+
+    let path_str = cfg_path.to_string_lossy().into_owned();
+    let mut cfg = BridgeConfig::from_lookup(|k| match k {
+        k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
+        k if k == MCP_SERVER_ENV => Some("example-memory".to_string()),
+        _ => None,
+    })
+    .expect("load file config");
+    cfg.clock_step = Duration::from_millis(10);
+    cfg.renew_retry = Duration::from_millis(10);
+
+    let (tx, _out, bridge) = start_bridge(cfg);
+    until("one renewal attempted", || renew_hits.load(Ordering::SeqCst) >= 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        renew_hits.load(Ordering::SeqCst),
+        1,
+        "keep_token_fresh must stop instead of spinning when the config file still holds the same revoked token"
+    );
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(5), bridge)
+        .await
+        .expect("bridge exits")
+        .expect("join")
+        .expect("bridge ok");
+}

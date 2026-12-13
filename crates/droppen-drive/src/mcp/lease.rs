@@ -95,6 +95,23 @@ impl Lease {
         Self { key }
     }
 
+    /// Re-register an existing process nonce after a server restart so a live
+    /// shim-hosted agent can keep calling `/api/mcp-proxy/{id}` without
+    /// interruption. `servers` records each server's verified token `iat_ms`.
+    pub fn rehydrate(
+        paths: &Paths,
+        source: Source,
+        session_id: &str,
+        nonce: String,
+        servers: HashMap<String, u64>,
+    ) -> Self {
+        let key = (paths.instance_db(), key_of(source, session_id), nonce);
+        let given = servers.values().copied().min().unwrap_or_else(now);
+        let issued = Issued { given, servers };
+        live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key.clone(), issued);
+        Self { key }
+    }
+
     /// Note that a token for `server_id` was issued to the process now.
     pub fn issued_to(&self, server_id: &str) {
         if let Some(issued) = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(&self.key) {
@@ -111,6 +128,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&self.key);
+        let _ = super::host::stop_lease(&self.key.0, &self.key.1, &self.key.2);
     }
 }
 
@@ -120,6 +138,16 @@ impl droppen_provider::McpLease for Lease {
     fn expired(&self) -> bool {
         let oldest = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&self.key).map(Issued::oldest);
         oldest.is_none_or(|oldest| oldest.saturating_add(ttl_ms()).saturating_add(grace_ms()) <= now())
+    }
+
+    fn retire(&self) -> futures_util::future::BoxFuture<'_, ()> {
+        live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&self.key);
+        let pending = super::host::stop_lease(&self.key.0, &self.key.1, &self.key.2);
+        Box::pin(async move {
+            for mut done in pending {
+                let _ = done.wait_for(|done| *done).await;
+            }
+        })
     }
 }
 
