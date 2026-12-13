@@ -309,15 +309,33 @@ pub(crate) fn read_codex_mcp_tokens(path: &Path) -> Vec<String> {
 
 /// Read up to [`MAX_STDERR_CLASSIFY_BYTES`] from a failed child's stderr solely
 /// to classify `mcp_servers.*` config errors; its raw text is never logged.
-fn stderr_has_mcp_config_error(path: &Path) -> bool {
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
+async fn stderr_has_mcp_config_error(sidecars: &shim::Sidecars) -> bool {
+    let stderr_path = sidecars.stderr();
+    let exit_path = sidecars.exit();
+    let read_matches = || -> bool {
+        let Ok(file) = std::fs::File::open(&stderr_path) else {
+            return false;
+        };
+        let mut buf = Vec::new();
+        if file.take(MAX_STDERR_CLASSIFY_BYTES).read_to_end(&mut buf).is_err() {
+            return false;
+        }
+        is_mcp_config_error(&String::from_utf8_lossy(&buf))
     };
-    let mut buf = Vec::new();
-    if file.take(MAX_STDERR_CLASSIFY_BYTES).read_to_end(&mut buf).is_err() {
-        return false;
+    // When `codex` exits immediately on a config error, a concurrent stdin
+    // write (`initialize`) can hit EPIPE and disconnect the shim link a few
+    // milliseconds before the shim finishes draining stderr and writing
+    // `stderr_path` (followed strictly by `exit_path`). Wait briefly for it.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+    loop {
+        if read_matches() {
+            return true;
+        }
+        if exit_path.exists() || tokio::time::Instant::now() >= deadline {
+            return read_matches();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    is_mcp_config_error(&String::from_utf8_lossy(&buf))
 }
 
 impl CodexRuns {
@@ -536,7 +554,7 @@ impl CodexRuns {
                     old.retire().await;
                 }
                 let _ = link.close_stdin().await;
-                let is_mcp_error = rpc_is_mcp_error || (mcp_setup.has_extra && stderr_has_mcp_config_error(&sidecars.stderr()));
+                let is_mcp_error = rpc_is_mcp_error || (mcp_setup.has_extra && stderr_has_mcp_config_error(&sidecars).await);
                 if is_mcp_error {
                     Err(OpenError::McpConfig {
                         had_extra: mcp_setup.has_extra,
