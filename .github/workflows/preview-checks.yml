@@ -76,7 +76,9 @@ jobs:
 
   preview-specs:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Both engines, one worker: past 9 minutes with the voice input specs.
+    # A hung spec is still cut off by Playwright's own 45 s per test.
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:

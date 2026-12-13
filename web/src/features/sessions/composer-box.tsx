@@ -5,9 +5,10 @@
  * one with it. Both are this component — the attachments (uploaded the moment
  * they are pasted, dropped or picked, so sending is instant later), the
  * textarea with its IME handling and its send key, the attach and photo
- * buttons, the chips row and the send button — and only what the message is
- * for differs, which the caller supplies: the chips, the placeholder, what
- * sending does and what the send button says.
+ * buttons, voice input (`features/voice-input/`), the chips row and the send
+ * button — and only what the message is for differs, which the caller
+ * supplies: the chips, the placeholder, what sending does and what the send
+ * button says.
  */
 import { CameraIcon, FileTextIcon, ListPlusIcon, CircleNotchIcon, PaperclipIcon, PaperPlaneTiltIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -19,6 +20,11 @@ import { cn } from "@/lib/cn";
 import { isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
+import { editableHere, insertAt } from "@/features/voice-input/insert";
+import { useVoiceInput } from "@/features/voice-input/use-voice-input";
+import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button";
+import { VoiceCancelled } from "@/features/voice-input/cancel-notice";
+import { VoiceModal } from "@/features/voice-input/voice-modal";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
 
 /** How many attachments one message carries at most. */
@@ -278,6 +284,7 @@ function AttachmentThumb({ attachment: a, onRemove }: { attachment: ComposerAtta
 export function ComposerBox({
   attachments,
   allowAttach = true,
+  allowVoice = true,
   text,
   onText,
   onTextLive = onText,
@@ -292,6 +299,8 @@ export function ComposerBox({
   attachments: ComposerAttachments;
   /** Off for a surface that takes text only — the api chat backend's provider call has no attachment part. */
   allowAttach?: boolean;
+  /** The microphone button: a recording, transcribed on the device, goes in at the cursor. */
+  allowVoice?: boolean;
   text: string;
   onText: (text: string) => void;
   onTextLive?: (text: string) => void;
@@ -329,6 +338,60 @@ export function ComposerBox({
   useEffect(() => () => cancelAutoGrowTextarea(textareaRef.current), []);
   const [dragging, setDragging] = useState(false);
   const canAttach = allowAttach && !disabled;
+  const textNow = useRef(text);
+  textNow.current = text;
+  /** The recording modal, whose controls count as this composer's own. */
+  const voiceModalRef = useRef<HTMLDivElement>(null);
+  /** Where the cursor goes when the modal hands the focus back: after the transcript. */
+  const voiceCaretRef = useRef<number | null>(null);
+  /** The field has had the focus since it was built: its cursor is one the reader (or the app) put there. */
+  const caretPlacedRef = useRef(false);
+  const coarsePointer = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  // A transcript goes in at the cursor (over what is selected), never sent,
+  // and only into this composer's own text.
+  const voice = useVoiceInput(
+    (said, mayFocus) => {
+      const field = textareaRef.current;
+      const current = field ? field.value : textNow.current;
+      // A field never focused has its cursor at the start only by default:
+      // the transcript then goes at the end, not before everything.
+      const placed = field && (caretPlacedRef.current || field.selectionStart > 0 || field.selectionEnd > 0) ? field : null;
+      const at = insertAt(current, placed?.selectionStart ?? current.length, placed?.selectionEnd ?? current.length, said);
+      // On a phone the field is not focused while the sheet is still up (the
+      // keyboard would come up under it): the text is set, and the focus goes
+      // back once the modal has closed. Nor from a pane no longer the current
+      // one: focusing would take the pane back.
+      const touch = coarsePointer();
+      if (field && mayFocus && !touch && typeof document.execCommand === "function" && editableHere(field, voiceModalRef.current)) {
+        if (document.activeElement !== field) field.focus({ preventScroll: true });
+        // The browser's own edit lands wherever the focus is: only ever this field.
+        if (document.activeElement === field) {
+          field.setSelectionRange(at.start, at.end);
+          // Typed in as the browser's own edit, so that undo takes it back out.
+          if (document.execCommand("insertText", false, at.piece) && field.value === at.text) return;
+        }
+      }
+      onText(at.text);
+      voiceCaretRef.current = at.caret;
+      requestAnimationFrame(() => {
+        if (textareaRef.current === field && field?.isConnected && document.activeElement === field) field.setSelectionRange(at.caret, at.caret);
+      });
+    },
+    { enabled: allowVoice, composing: () => ime.isComposing.current },
+  );
+  // The modal closed: back to the field, on a phone too, with the cursor after
+  // what went in (or the selection as it was, when nothing did), so that the
+  // next recording goes in there as well. As a transcript goes in: only from
+  // the modal itself (or nowhere), never from where the reader has put the
+  // focus meanwhile, nor from a pane no longer the current one.
+  const voiceFinalFocus = (): HTMLElement | false => {
+    const field = textareaRef.current;
+    const caret = voiceCaretRef.current;
+    voiceCaretRef.current = null;
+    if (!field || !voice.here || !editableHere(field, voiceModalRef.current)) return false;
+    if (caret !== null && caret <= field.value.length) field.setSelectionRange(caret, caret);
+    return field;
+  };
 
   return (
     <div
@@ -353,6 +416,7 @@ export function ComposerBox({
         attachments.addFiles(files);
       }}
     >
+      {allowVoice && <VoiceCancelled here={voice.here} />}
       {attachments.attachments.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 px-2 pt-2">
           {attachments.attachments.map((a) => (
@@ -365,7 +429,13 @@ export function ComposerBox({
         value={text}
         disabled={disabled}
         autoFocus={autoFocus}
+        onFocus={() => (caretPlacedRef.current = true)}
         {...ime.props}
+        onCompositionEnd={(e) => {
+          ime.props.onCompositionEnd(e);
+          // A transcript that came back mid-composition goes in now.
+          voice.compositionEnded();
+        }}
         onChange={(e) =>
           // Mid-composition, only mirror the DOM into state; the draft
           // write (and its fan-out to other mounted composers) waits for
@@ -392,6 +462,8 @@ export function ComposerBox({
         placeholder={placeholder}
         className="max-h-40 min-h-11 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg placeholder:text-faint focus:outline-none disabled:opacity-40 md:max-h-72"
       />
+      {allowVoice && <VoiceNotice voice={voice} />}
+      {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
       {/* One toolbar row: attach + pickers left, send right. */}
       <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
         {allowAttach && (
@@ -443,23 +515,27 @@ export function ComposerBox({
           </>
         )}
         {chips}
-        <button
-          type="button"
-          onClick={onSubmit}
-          disabled={send.disabled}
-          title={send.label}
-          aria-label={send.label}
-          data-variant="primary"
-          className="ml-auto flex size-6.5 shrink-0 items-center justify-center bg-fg text-bg hover:bg-fg/85 disabled:opacity-40"
-        >
-          {send.busy ? (
-            <CircleNotchIcon className="size-3.5 animate-spin" />
-          ) : send.queues ? (
-            <ListPlusIcon className="size-3.5" />
-          ) : (
-            <PaperPlaneTiltIcon className="size-3.5" />
-          )}
-        </button>
+        {/* Voice input and send stay together, at the right. */}
+        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+          {allowVoice && <VoiceControls voice={voice} disabled={disabled} />}
+          <button
+            type="button"
+            onClick={onSubmit}
+            disabled={send.disabled}
+            title={send.label}
+            aria-label={send.label}
+            data-variant="primary"
+            className="flex size-6.5 shrink-0 items-center justify-center bg-fg text-bg hover:bg-fg/85 disabled:opacity-40"
+          >
+            {send.busy ? (
+              <CircleNotchIcon className="size-3.5 animate-spin" />
+            ) : send.queues ? (
+              <ListPlusIcon className="size-3.5" />
+            ) : (
+              <PaperPlaneTiltIcon className="size-3.5" />
+            )}
+          </button>
+        </span>
       </div>
     </div>
   );

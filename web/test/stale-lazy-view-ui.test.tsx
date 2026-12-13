@@ -450,3 +450,69 @@ test("ScreenErrorBoundary isolates non-chunk render errors from lazyView without
   await settle();
   assert.equal(container.querySelector('[data-testid="account-ok"]')?.textContent, "account ok");
 });
+
+test("voice recording and transcribing block auto-navigation and show the update card on stale lazyView", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+  seedEntryScript("/assets/index-BUILD_A.js");
+
+  for (const mode of ["voice-recording", "voice-transcribing"] as const) {
+    resetUnsavedStateForTests();
+    assignedHrefs = [];
+    const release = registerUnsavedState(mode);
+    try {
+      const StaleView = lazyView(
+        () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: http://localhost/assets/settings-OLD.js")),
+        "SettingsView",
+        {
+          navigate: (href) => assignedHrefs.push(href),
+          classifyError: async () => "stale",
+        },
+      );
+
+      await render(<StaleView />);
+      await settle();
+
+      assert.deepEqual(assignedHrefs, [], `${mode} must block automatic navigation`);
+      assert.ok(container.querySelector("[data-stale-chunk]"), `${mode} must show the update card`);
+      assert.deepEqual(
+        buttons().map((b) => b.textContent?.trim()),
+        ["Reload to open"],
+        `${mode} update card must not offer Retry`,
+      );
+    } finally {
+      release();
+    }
+    await act(async () => root?.unmount());
+    root = null;
+  }
+
+  // Also verify DOM marker fallback (`data-voice-recording` / `data-voice-transcribing`) from VoiceModal.
+  for (const attr of ["data-voice-recording", "data-voice-transcribing"] as const) {
+    resetUnsavedStateForTests();
+    assignedHrefs = [];
+    const marker = document.createElement("div");
+    marker.setAttribute(attr, "true");
+    document.body.appendChild(marker);
+    try {
+      const StaleView = lazyView(
+        () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: http://localhost/assets/settings-OLD.js")),
+        "SettingsView",
+        {
+          navigate: (href) => assignedHrefs.push(href),
+          classifyError: async () => "stale",
+        },
+      );
+
+      await render(<StaleView />);
+      await settle();
+
+      assert.deepEqual(assignedHrefs, [], `[${attr}="true"] must block automatic navigation`);
+      assert.ok(container.querySelector("[data-stale-chunk]"), `[${attr}="true"] must show the update card`);
+    } finally {
+      marker.remove();
+    }
+    await act(async () => root?.unmount());
+    root = null;
+  }
+});
