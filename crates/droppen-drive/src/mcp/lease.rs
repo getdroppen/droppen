@@ -128,6 +128,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&self.key);
+        let _ = super::host::stop_lease(&self.key.0, &self.key.1, &self.key.2);
     }
 }
 
@@ -137,6 +138,16 @@ impl droppen_provider::McpLease for Lease {
     fn expired(&self) -> bool {
         let oldest = live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&self.key).map(Issued::oldest);
         oldest.is_none_or(|oldest| oldest.saturating_add(ttl_ms()).saturating_add(grace_ms()) <= now())
+    }
+
+    fn retire(&self) -> futures_util::future::BoxFuture<'_, ()> {
+        live().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&self.key);
+        let pending = super::host::stop_lease(&self.key.0, &self.key.1, &self.key.2);
+        Box::pin(async move {
+            for mut done in pending {
+                let _ = done.wait_for(|done| *done).await;
+            }
+        })
     }
 }
 

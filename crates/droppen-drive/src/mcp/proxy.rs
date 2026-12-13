@@ -348,6 +348,11 @@ async fn stdio_post(
                 "this server, or this session's agent with it, runs as many processes as it may; close a session or retry later",
             ),
             HostError::Unstartable(said) => ApiError::new(StatusCode::BAD_GATEWAY, Redactor::snapshot(&state.drive.injections.host).redact(&said)),
+            HostError::Gone if !super::lease::is_live(&state.drive.paths, caller) => refuse(
+                StatusCode::UNAUTHORIZED,
+                "mcp_proxy_token_revoked",
+                "the agent process this token was issued to ended",
+            ),
             HostError::Gone => refuse(StatusCode::BAD_GATEWAY, "mcp_server_exited", "the MCP server exited"),
             HostError::Changed => refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -364,8 +369,22 @@ async fn stdio_post(
             Err(_) => None,
         };
         let Some(answer) = answer else {
+            if !super::lease::is_live(&state.drive.paths, caller) {
+                return Err(refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "mcp_proxy_token_revoked",
+                    "the agent process this token was issued to ended",
+                ));
+            }
             return Err(refuse(StatusCode::GATEWAY_TIMEOUT, "mcp_server_silent", "the MCP server did not answer initialize"));
         };
+        if !answer.succeeded() && !super::lease::is_live(&state.drive.paths, caller) {
+            return Err(refuse(
+                StatusCode::UNAUTHORIZED,
+                "mcp_proxy_token_revoked",
+                "the agent process this token was issued to ended",
+            ));
+        }
         let mut out = HeaderMap::new();
         out.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         // It will not work with this client unless it accepted: its refusal

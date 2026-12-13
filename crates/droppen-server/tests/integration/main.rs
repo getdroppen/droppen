@@ -26,6 +26,7 @@ mod cli_choice;
 mod codex;
 mod codex_archive;
 mod codex_mcp;
+mod codex_mcp_stdio_reclaim;
 mod cold_resume;
 mod drive;
 mod enroll_lock;

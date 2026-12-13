@@ -43,6 +43,14 @@ pub trait McpLease: Send + Sync {
     /// through its renewal, or was refused one): the process is to be started
     /// anew, with new ones, before the session's next turn.
     fn expired(&self) -> bool;
+
+    /// End this lease immediately and wait until any server-hosted stdio MCP
+    /// processes started under it have stopped and released their capacity
+    /// slots. Dropping the lease also starts stopping them immediately without
+    /// waiting.
+    fn retire(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// The instance's extra MCP servers, as one session is given them.

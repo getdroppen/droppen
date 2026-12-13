@@ -532,6 +532,9 @@ impl CodexRuns {
                     permit.unclaim();
                 }
                 self.remove_mcp_config(Some(sidecars.id()));
+                if let Some(old) = mcp_setup.lease.take() {
+                    old.retire().await;
+                }
                 let _ = link.close_stdin().await;
                 let is_mcp_error = rpc_is_mcp_error || (mcp_setup.has_extra && stderr_has_mcp_config_error(&sidecars.stderr()));
                 if is_mcp_error {
@@ -653,16 +656,23 @@ impl CodexRuns {
             })
             .collect();
         if agents_server.is_none() && entries.is_empty() {
-            setup.lease = None;
+            if let Some(old) = setup.lease.take() {
+                old.retire().await;
+            }
             return;
         }
         match write_codex_mcp_file_with_keys(config_path, agents_server.as_ref(), &entries) {
             Ok(()) => {
-                setup.lease = formal_extra.lease;
+                let old = std::mem::replace(&mut setup.lease, formal_extra.lease);
+                if let Some(old) = old {
+                    old.retire().await;
+                }
             }
             Err(error) => {
                 tracing::warn!(session = %resolved_id, %error, "cannot rewrite Codex MCP config after thread/start");
-                setup.lease = None;
+                if let Some(old) = setup.lease.take() {
+                    old.retire().await;
+                }
             }
         }
     }

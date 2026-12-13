@@ -83,10 +83,10 @@
 //! proxy's response bound, is skipped.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -311,6 +311,54 @@ fn runs_like(one: &McpServer, other: &McpServer) -> bool {
     one.runtime_config() == other.runtime_config()
 }
 
+/// Process-wide registry of live [`StdioHosts`] instances by `instance_db`, so
+/// dropping or retiring a [`super::lease::Lease`] immediately stops any hosted
+/// stdio processes bound to that lease without waiting for the background
+/// reaper.
+fn hosts_registry() -> &'static Mutex<HashMap<PathBuf, Vec<Weak<Shared>>>> {
+    static HOSTS: OnceLock<Mutex<HashMap<PathBuf, Vec<Weak<Shared>>>>> = OnceLock::new();
+    HOSTS.get_or_init(Mutex::default)
+}
+
+fn register_hosts(shared: &Arc<Shared>) {
+    let mut map = lock(hosts_registry());
+    let entries = map.entry(shared.instance_db.clone()).or_default();
+    entries.retain(|weak| weak.strong_count() > 0);
+    entries.push(Arc::downgrade(shared));
+}
+
+/// Immediately initiate stopping every hosted stdio process bound to
+/// `(instance_db, session_key, nonce)` and return completion receivers for
+/// each stopped process.
+pub(crate) fn stop_lease(instance_db: &Path, session_key: &str, nonce: &str) -> Vec<watch::Receiver<bool>> {
+    let live_hosts: Vec<Arc<Shared>> = {
+        let mut map = lock(hosts_registry());
+        let Some(entries) = map.get_mut(instance_db) else {
+            return Vec::new();
+        };
+        let mut upgraded = Vec::with_capacity(entries.len());
+        entries.retain(|weak| match weak.upgrade() {
+            Some(shared) => {
+                upgraded.push(shared);
+                true
+            }
+            None => false,
+        });
+        if entries.is_empty() {
+            map.remove(instance_db);
+        }
+        upgraded
+    };
+    let mut pending = Vec::new();
+    for shared in live_hosts {
+        pending.extend(shared.stop_where(
+            |one| one.session_key == session_key && one.nonce == nonce,
+            "the agent process that started it ended",
+        ));
+    }
+    pending
+}
+
 impl StdioHosts {
     /// The hosts of the instance whose database is `instance_db`, whose
     /// processes run in `home`.
@@ -327,21 +375,21 @@ impl StdioHosts {
         let record = instance_db.with_file_name(RECORD);
         let instance = instance_db.parent().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let marker = format!("{instance}:{}", uuid::Uuid::new_v4().simple());
-        Self {
-            shared: Arc::new(Shared {
-                table: Mutex::default(),
-                servers: Mutex::default(),
-                limits,
-                reaping: AtomicBool::new(false),
-                home,
-                instance_db,
-                record,
-                writing: Mutex::default(),
-                owner: AtomicBool::new(false),
-                closed: AtomicBool::new(false),
-                marker,
-            }),
-        }
+        let shared = Arc::new(Shared {
+            table: Mutex::default(),
+            servers: Mutex::default(),
+            limits,
+            reaping: AtomicBool::new(false),
+            home,
+            instance_db,
+            record,
+            writing: Mutex::default(),
+            owner: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            marker,
+        });
+        register_hosts(&shared);
+        Self { shared }
     }
 
     /// Hold the server `server_id` still: no process of it starts until the
@@ -463,15 +511,26 @@ impl StdioHosts {
             stopping: AtomicBool::new(false),
             stopped,
         });
-        {
+        let lease_ended = {
             let mut table = lock(&self.shared.table);
             // Every process stopped meanwhile: this one goes too (the child
             // is killed as it is dropped).
             if self.shared.closed.load(Ordering::SeqCst) {
                 return Err(HostError::Gone);
             }
-            table.hosted.insert(one.sid.clone(), Arc::clone(&one));
-            place.settle(&mut table);
+            // If the lease ended while the child was spawning, never insert it
+            // into `table.hosted`; stop its process group immediately instead.
+            if !super::lease::is_live_at(&self.shared.instance_db, session_key, nonce) {
+                true
+            } else {
+                table.hosted.insert(one.sid.clone(), Arc::clone(&one));
+                place.settle(&mut table);
+                false
+            }
+        };
+        if lease_ended {
+            one.stop_in_background("the agent process that started it ended");
+            return Err(HostError::Gone);
         }
         self.shared.write_record();
         tracing::info!(server_id = %server.id, pid = ?pid, session = %session_key, "mcp stdio: started a process");
@@ -511,10 +570,7 @@ impl StdioHosts {
     }
 
     fn stop_where(&self, which: impl Fn(&Hosted) -> bool, why: &str) {
-        let gone: Vec<Arc<Hosted>> = lock(&self.shared.table).hosted.values().filter(|one| which(one)).cloned().collect();
-        for one in gone {
-            one.stop_in_background(why);
-        }
+        let _ = self.shared.stop_where(which, why);
     }
 
     /// Stop every process now, this server on its way out, the caller's
@@ -634,6 +690,18 @@ impl StdioHosts {
     }
 }
 
+impl Drop for StdioHosts {
+    fn drop(&mut self) {
+        let mut map = lock(hosts_registry());
+        if let Some(entries) = map.get_mut(&self.shared.instance_db) {
+            entries.retain(|weak| weak.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &self.shared)));
+            if entries.is_empty() {
+                map.remove(&self.shared.instance_db);
+            }
+        }
+    }
+}
+
 /// What is written down for the next start ([`RECORD`]): the run's
 /// [`MARKER`] value, and its process groups.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -651,6 +719,11 @@ struct Recorded {
 }
 
 impl Shared {
+    fn stop_where(&self, which: impl Fn(&Hosted) -> bool, why: &str) -> Vec<watch::Receiver<bool>> {
+        let gone: Vec<Arc<Hosted>> = lock(&self.table).hosted.values().filter(|one| which(one)).cloned().collect();
+        gone.into_iter().map(|one| one.stop_in_background(why)).collect()
+    }
+
     /// Write down the process groups that run, or none: the owner only, one
     /// write at a time, each of the table as it is then.
     fn write_record(&self) {
