@@ -177,6 +177,11 @@ if LC_ALL=C grep -aqF DROPPEN_DESKTOP_TEST_CONTROL "$APP/Contents/MacOS/Droppen"
 [ "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" = app.droppen.desktop ] || die "$APP is not app.droppen.desktop"
 APP_VERSION=$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")
 [ "$APP_VERSION" = "$VERSION" ] || die "$APP is version $APP_VERSION, not $VERSION"
+MIC_DESC=$(plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist" 2>/dev/null || true)
+[ -n "$MIC_DESC" ] || die "$APP/Contents/Info.plist is missing NSMicrophoneUsageDescription"
+ENTITLEMENTS=$ROOT/desktop/src-tauri/Entitlements.plist
+[ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
+plutil -lint "$ENTITLEMENTS" >/dev/null || die "invalid plist: $ENTITLEMENTS"
 for bin in "$APP/Contents/MacOS/Droppen" "$SERVER_BIN"; do
   lipo "$bin" -verify_arch arm64 x86_64 || die "$bin is not universal (arm64 and x86_64): a release is the universal build"
 done
@@ -211,15 +216,18 @@ notarise() { # file, what
 
 say "sign: $APP"
 # Inside-out: the server sidecar, then the app. --options runtime is the
-# hardened runtime notarisation requires, --timestamp a secure timestamp. No
-# entitlements: the app is not sandboxed, and WKWebView's JIT runs in
-# WebKit's own processes.
+# hardened runtime notarisation requires, --timestamp a secure timestamp.
+# Only the app bundle gets Entitlements.plist (com.apple.security.device.audio-input
+# for microphone capture in WKWebView); the sidecar never opens the microphone.
+# The app is not sandboxed, and WKWebView's JIT runs in WebKit's own processes.
 #
 # Keep the signing identifier earlier builds had. It is not a path or a
 # visible name; without -i it would follow the new sidecar file name.
 codesign --force --options runtime --timestamp --identifier remote-hand-server --sign "$IDENTITY" "$SERVER_BIN"
-codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
+AUDIO_ENT=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -extract 'com\.apple\.security\.device\.audio-input' raw - 2>/dev/null || true)
+[ "$AUDIO_ENT" = true ] || die "$APP is missing the com.apple.security.device.audio-input entitlement after signing"
 
 say "notarise the app (this waits for Apple, usually a few minutes)"
 # The app first, on its own, so that its ticket is stapled into it: the

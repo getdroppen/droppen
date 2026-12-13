@@ -461,8 +461,10 @@ if [ "${#FROM_APPS[@]}" -gt 0 ]; then
   chmod 755 "$APP/Contents/MacOS/$PRODUCT" "$APP/Contents/MacOS/$BIN_NAME"
   # Sealed ad hoc again, inside-out, as the builds were (desktop/notarise.sh
   # signs the release with the Developer ID either way).
+  ENTITLEMENTS=$SRC/desktop/src-tauri/Entitlements.plist
+  [ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
   codesign --force --sign - "$APP/Contents/MacOS/$BIN_NAME"
-  codesign --force --sign - "$APP"
+  codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP"
 else
 say "app: $TAURI_TARGET$([ "$E2E" = 1 ] && echo ' (e2e test build)')"
 # CI=true keeps Tauri from scripting the Finder. Ad hoc signing ("-") seals the bundle consistently; it is not a Developer ID
@@ -540,6 +542,12 @@ BUILT_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")
 [ "$BUILT_ID" = "$WANT_ID" ] || die "the bundle id is $BUILT_ID, but the app is compiled as $WANT_ID (desktop/core/src/identity.rs): it would refuse to start"
 echo "ok: bundle id $BUILT_ID, the app's own (core/src/identity.rs)"
 plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" | grep -qx "$VERSION" || die "wrong bundle version"
+MIC_DESC=$(plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist" 2>/dev/null || true)
+[ -n "$MIC_DESC" ] || die "$APP/Contents/Info.plist is missing NSMicrophoneUsageDescription"
+echo "ok: Info.plist has NSMicrophoneUsageDescription"
+AUDIO_ENT=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -extract 'com\.apple\.security\.device\.audio-input' raw - 2>/dev/null || true)
+[ "$AUDIO_ENT" = true ] || die "$APP is missing the com.apple.security.device.audio-input entitlement"
+echo "ok: codesign entitlements include com.apple.security.device.audio-input"
 if [ "$E2E" = 0 ]; then
   # The licence and the notices, in the app as they were checked above.
   for legal in LICENSE THIRD_PARTY_NOTICES; do

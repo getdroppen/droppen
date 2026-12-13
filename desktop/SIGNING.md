@@ -206,15 +206,19 @@ build of `<version>`:
 5. checks what a user's Mac checks: both tickets, and Gatekeeper accepting
    the DMG and the app inside it and beside it.
 
-**No entitlements yet.** The app is not sandboxed, and WKWebView's JIT runs in
-WebKit's own processes. But under the hardened runtime macOS holds the app
-responsible for what the sessions it runs do, so check on the first notarised
-build that a session can still script another app (`osascript -e 'tell
-application "Finder" to name'` from a Droppen terminal asks for permission
-rather than failing). If it fails, sign with an entitlements file that has
-`com.apple.security.automation.apple-events` (and give the app an
-`NSAppleEventsUsageDescription`); the microphone and camera would need
-`com.apple.security.device.audio-input` / `.camera` likewise.
+**Entitlements.** `desktop/src-tauri/Entitlements.plist` grants only
+`com.apple.security.device.audio-input` (for voice input, paired with
+`NSMicrophoneUsageDescription` in `desktop/src-tauri/Info.plist`), applied to
+`Droppen.app` by both Tauri (`bundle.macOS.entitlements`) and
+`desktop/notarise.sh` (the bundled `droppen-server` sidecar does not access the
+microphone and is signed without entitlements). The app is not sandboxed, and
+WKWebView's JIT runs in WebKit's own processes, so no JIT or executable-memory
+entitlements are added. Under the hardened runtime macOS holds the app
+responsible for what the sessions it runs do, so if a session needs to script
+another app (`osascript -e 'tell application "Finder" to name'` from a Droppen
+terminal) and fails, add `com.apple.security.automation.apple-events` (and
+`NSAppleEventsUsageDescription`); camera access would need
+`com.apple.security.device.camera` likewise.
 
 `desktop/build.sh` can also sign during the build: with
 `APPLE_SIGNING_IDENTITY` (and `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`

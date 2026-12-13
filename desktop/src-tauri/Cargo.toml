@@ -51,21 +51,23 @@ default = []
 # build's own identity (core's `e2e`: `app.droppen.desktop.e2e`, refusing the
 # account's real HOME). Only `desktop/build.sh --e2e` turns it on; a release
 # build never has it.
-e2e = ["droppen-desktop-core/e2e", "dep:objc2-web-kit", "dep:objc2-app-kit", "objc2-foundation/NSArray", "objc2-foundation/NSGeometry"]
+e2e = ["droppen-desktop-core/e2e", "objc2-web-kit/WKSnapshotConfiguration", "dep:objc2-app-kit", "objc2-foundation/NSGeometry"]
 
 # The same versions wry and tauri-plugin-autostart already link, so nothing new
 # is compiled. objc2, objc2-foundation and objc2-service-management: *Start at
 # Login* through SMAppService, and the Apple event that says a launch is a
 # login item's (`login_item.rs`). block2: the updater's watch on the network
-# (`updater/network.rs`). The optional ones, and objc2-foundation's NSArray and
-# NSGeometry, only for the test hook's snapshots of the web view and the
-# menu-bar menu (`testctl.rs`, feature `e2e`).
+# (`updater/network.rs`) and the WKUIDelegate media-permission guard
+# (`permission.rs`). objc2-web-kit: the WKUIDelegate guard (`permission.rs`),
+# and with `e2e` the test hook's snapshots (`testctl.rs`). objc2-app-kit and
+# objc2-foundation's NSGeometry: only for `e2e` snapshots of the web view and
+# menu-bar menu (`testctl.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSData", "NSDictionary", "NSError", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSData", "NSDictionary", "NSError", "NSString", "NSURL"] }
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 block2 = "0.6"
-objc2-web-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKSnapshotConfiguration"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-app-kit", "block2", "WKWebView", "WKWebViewConfiguration", "WKUIDelegate", "WKFrameInfo", "WKSecurityOrigin", "WKOpenPanelParameters", "WKNavigationAction", "WKWindowFeatures"] }
 objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSResponder", "NSStatusItem", "NSView", "NSWindow"] }
 
 # The version gtk and webkit2gtk already link, so nothing new is compiled:

@@ -24,6 +24,8 @@
     "externalBin": ["binaries/droppen-server"],
     "macOS": {
       "minimumSystemVersion": "13.0",
+      "entitlements": "./Entitlements.plist",
+      "infoPlist": "./Info.plist",
       "dmg": {
         "windowSize": { "width": 540, "height": 380 },
         "appPosition": { "x": 140, "y": 180 },
