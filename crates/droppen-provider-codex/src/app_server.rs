@@ -666,7 +666,7 @@ impl ProviderRuns for CodexRuns {
                     }
                     _ => (None, false),
                 };
-                self.codex_attached(record, link, lease, None, true, mcp_lease, mcp_refresh);
+                self.codex_attached(record, link, lease, None, true, mcp::DriverMcp::new(mcp_lease, mcp_refresh));
             }
             // Only a record it could read is handed over (`readable`).
             Err(error) => tracing::warn!(%error, "a run record cannot be read; that run will not be adopted"),
@@ -1500,13 +1500,12 @@ impl CodexRuns {
         if let Some(old) = old {
             self.host.journal.remove(&old.run_id);
         }
-        let handle = self.codex_attached(record, link, permit.lease(), starting, false, mcp_lease, false);
+        let handle = self.codex_attached(record, link, permit.lease(), starting, false, mcp::DriverMcp::new(mcp_lease, false));
         Ok((id, handle))
     }
 
     /// Drive `record`'s app server from here: on the channel `starting`
     /// reserved, with what was sent meanwhile waiting in it, or on a new one.
-    #[allow(clippy::too_many_arguments)]
     fn codex_attached(
         self: &Arc<Self>,
         record: runs::RunRecord<CodexRun>,
@@ -1514,8 +1513,7 @@ impl CodexRuns {
         lease: SessionLease,
         starting: Option<Starting>,
         adopted: bool,
-        mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
-        mcp_refresh: bool,
+        mcp: mcp::DriverMcp,
     ) -> Handle {
         // A finished legacy exec entry must not overwrite this driver's newer
         // finish time in the list snapshot after the session migrates.
@@ -1563,7 +1561,7 @@ impl CodexRuns {
             idle_since: None,
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(adopted),
             last_subagent_warn: None,
-            mcp: mcp::DriverMcp::new(mcp_lease, mcp_refresh),
+            mcp,
         };
         tokio::spawn(driver.run());
         handle
