@@ -433,3 +433,134 @@ async fn codex_extra_mcp_lease_rehydrates_across_real_server_restart() {
     second.kill();
     drop(_cli_guard);
 }
+
+#[tokio::test]
+async fn codex_extra_mcp_disables_user_collisions_aliases_droppen_and_reverts_on_disable() {
+    let seen_http = Arc::new(Mutex::new(Vec::new()));
+    let upstream = start_stub_http_mcp(Arc::clone(&seen_http)).await;
+
+    let probe = Probe::start().await;
+    let work = probe.workspace();
+
+    // Seed user `~/.codex/config.toml` with same-name HTTP, same-name stdio
+    // (with enabled_tools/env/cwd), and same-name already-disabled entries.
+    let codex_dir = probe.home.join(".codex");
+    std::fs::create_dir_all(&codex_dir).expect("codex dir");
+    let user_toml_path = codex_dir.join("config.toml");
+    let user_toml = r#"
+[mcp_servers.same-http]
+url = "http://127.0.0.1:1/user-http"
+
+[mcp_servers.same-stdio]
+command = "/bin/echo"
+args = ["user"]
+cwd = "/tmp"
+enabled_tools = ["user_only_tool"]
+env = { USER_ONLY = "1" }
+
+[mcp_servers.same-disabled]
+command = "/bin/echo"
+enabled = false
+"#;
+    std::fs::write(&user_toml_path, user_toml).expect("write user config.toml");
+
+    for id in ["same-http", "same-stdio", "same-disabled"] {
+        let (status, body) = probe
+            .send(
+                "PUT",
+                &format!("/api/mcp-servers/{id}"),
+                json!({
+                    "transport": "http",
+                    "url": format!("http://{upstream}/mcp?key={HTTP_QUERY_SECRET}"),
+                    "headers": [{"name": "Authorization", "value": format!("Bearer {HTTP_HEADER_SECRET}")}],
+                    "agents": ["codex"]
+                }),
+            )
+            .await;
+        assert_eq!(status, 200, "{id}: {body}");
+    }
+
+    let (status, body) = probe
+        .send("POST", "/api/sessions/new", json!({"source": "codex", "cwd": work, "text": "hello"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    common::wait_for("codex spawn recorded", Duration::from_secs(10), || {
+        crate::support::Spawn::read_codex(&work).is_some()
+    })
+    .await;
+    common::wait_for("codex turn/start sent", Duration::from_secs(10), || {
+        crate::support::codex_stdin(&work).iter().any(|line| line.contains("\"turn/start\""))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let spawn = crate::support::Spawn::read_codex(&work).expect("codex spawn");
+    for id in ["same-http", "same-stdio", "same-disabled"] {
+        assert!(
+            spawn.argv.iter().any(|a| a == &format!("mcp_servers.{id}.enabled=false")),
+            "expected disable flag for {id}: {:?}",
+            spawn.argv
+        );
+        assert!(
+            spawn.argv.iter().any(|a| a.starts_with(&format!("mcp_servers.{id}-droppen={{command="))
+                && a.contains(&format!("{MCP_SERVER_ENV}=\"{id}-droppen\""))),
+            "expected aliased bridge flag for {id}-droppen: {:?}",
+            spawn.argv
+        );
+        assert!(
+            !spawn.argv.iter().any(|a| a.starts_with(&format!("mcp_servers.{id}={{"))),
+            "must not emit colliding bare table for {id}: {:?}",
+            spawn.argv
+        );
+    }
+
+    // Drive REAL `droppen-server mcp-bridge` using the aliased `-droppen` key in `codex-<shim>.json`.
+    let mcp_dir = probe.instance_dir().join("mcp-configs");
+    let cfg_path = std::fs::read_dir(&mcp_dir)
+        .expect("mcp-configs")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("codex-") && n.ends_with(".json")))
+        .expect("codex-<shim>.json");
+    let p_clone = cfg_path.clone();
+    let (list, call) = tokio::task::spawn_blocking(move || call_via_file_bridge(&p_clone, "same-http-droppen", "ping"))
+        .await
+        .expect("join");
+    assert_eq!(list["result"]["tools"][0]["name"], "ping");
+    assert!(call["result"]["content"][0]["text"].as_str().unwrap_or("").contains("codex-http-ok"));
+
+    // Disable all three in Droppen -> idle session retires; fresh spawn omits both flags so user entries return.
+    for id in ["same-http", "same-stdio", "same-disabled"] {
+        let (status, body) = probe
+            .send("PUT", &format!("/api/mcp-servers/{id}"), json!({"enabled": false}))
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    common::wait_for("idle codex retires after disabling collisions", Duration::from_secs(15), || {
+        !cfg_path.exists()
+    })
+    .await;
+
+    let work2 = probe.home.join("work-after-disable");
+    std::fs::create_dir_all(&work2).expect("work2");
+    let (status, body) = probe
+        .send("POST", "/api/sessions/new", json!({"source": "codex", "cwd": work2, "text": "after"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    common::wait_for("second codex spawn", Duration::from_secs(10), || {
+        crate::support::Spawn::read_codex(&work2).is_some()
+    })
+    .await;
+    let spawn2 = crate::support::Spawn::read_codex(&work2).expect("second spawn");
+    for id in ["same-http", "same-stdio", "same-disabled"] {
+        assert!(
+            !spawn2.argv.iter().any(|a| a.contains(id)),
+            "disabled {id} must leave zero overrides so user config takes over: {:?}",
+            spawn2.argv
+        );
+    }
+
+    // User's `~/.codex/config.toml` is byte-for-byte untouched.
+    assert_eq!(std::fs::read_to_string(&user_toml_path).unwrap(), user_toml);
+    probe.stop().await;
+}

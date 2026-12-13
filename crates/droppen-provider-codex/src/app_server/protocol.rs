@@ -71,6 +71,8 @@ pub(super) struct ThreadParams<'a> {
     pub(super) model_provider: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) base_instructions: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) config: Option<&'a serde_json::Map<String, Value>>,
 }
 
 /// A thread answer's settings as [`State::settings`] keeps them: what codex

@@ -5,15 +5,24 @@
 //! whole-table TOML override:
 //!
 //! ```text
-//! -c mcp_servers.<id>={command="...",args=["mcp-bridge"],env={DROPPEN_MCP_CONFIG="...",DROPPEN_MCP_SERVER="<id>"}}
+//! -c mcp_servers.<key>={command="...",args=["mcp-bridge"],env={DROPPEN_MCP_CONFIG="...",DROPPEN_MCP_SERVER="<key>"}}
 //! ```
 //!
-//! Using a whole-table override replaces any same-name entry from the user's
-//! `~/.codex/config.toml` (including HTTP entries with `url`) at runtime
-//! without touching any file in `CODEX_HOME`, while leaving non-colliding user
-//! servers untouched. Credentials (`rhm1` tokens) live solely inside the
-//! instance-private `0600` `codex-<shim>.json` file under `"servers"`.
+//! Because Codex deep-merges `-c` TOML tables onto existing `[mcp_servers.<id>]`
+//! tables in its configuration layers (`$CODEX_HOME/config.toml`,
+//! `/etc/codex/config.toml`, and trusted project `.codex/config.toml`), Droppen
+//! inspects those layers read-only before spawning. When `<id>` already exists
+//! in an active layer (HTTP or stdio), Droppen disables the user entry for this
+//! session (`-c mcp_servers.<id>.enabled=false` for global/user layers, or
+//! `config: {"mcp_servers.<id>.enabled": false}` on `thread/start` /
+//! `thread/resume` for project-only layers) and mounts Droppen's bridge under a
+//! deterministic non-colliding alias (`<id>-droppen`, `<id>-droppen-2`, ...).
+//! User config files are never modified; disabling or deleting the Droppen
+//! server removes both overrides so the user entry resumes cleanly. Credentials
+//! (`rhm1` tokens) live solely inside the instance-private `0600`
+//! `codex-<shim>.json` file under `"servers"`.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,7 +32,7 @@ use serde_json::{json, Map, Value};
 
 use droppen_accounts::store::AccountProvider;
 use droppen_base::process_env::{
-    clean_env, clean_env_bare, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV,
+    clean_env, clean_env_bare, Env, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV,
     MCP_URL_ENV,
 };
 use droppen_base::procs;
@@ -33,6 +42,7 @@ use droppen_provider::common::{new_uuid, session_workdir};
 use droppen_provider::{require_provider, runs, shim, InjectError, McpLease, StdioMcpServer};
 use droppen_sessions::Source;
 
+use super::codex_config::{discover_existing_codex_mcp, resolve_codex_mounts};
 use super::driver::Driver;
 use super::protocol::{
     rpc, rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, ThreadParams,
@@ -47,8 +57,11 @@ pub(super) const CODEX_AGENT_ID: &str = "codex";
 /// server restart (256 KiB).
 const MAX_REHYDRATE_BYTES: u64 = 256 * 1024;
 
-/// Maximum server id length accepted in a Codex `-c mcp_servers.<id>={...}` key.
+/// Maximum canonical server id length accepted from Droppen MCP settings.
 const MAX_SERVER_KEY_LEN: usize = 64;
+
+/// Maximum Codex mount key length (allows a 64-byte slug plus `-droppen-<n>`).
+const MAX_MOUNT_KEY_LEN: usize = 96;
 
 /// Per-driver extra MCP state (process-scoped lease + deferred refresh flag).
 pub(super) struct DriverMcp {
@@ -71,14 +84,19 @@ impl DriverMcp {
     }
 }
 
-/// Prepared `-c mcp_servers.*` flags, `0600` config path, and process-scoped
-/// [`McpLease`] for a `codex app-server` spawn.
+/// Prepared `-c mcp_servers.*` flags, per-thread `config` overrides, `0600`
+/// config path, and process-scoped [`McpLease`] for a `codex app-server` spawn.
 pub(super) struct CodexMcpSetup {
     pub(super) config_path: Option<PathBuf>,
     pub(super) args: Vec<String>,
     pub(super) lease: Option<Arc<dyn McpLease>>,
     has_agents: bool,
     has_extra: bool,
+    /// Canonical Droppen server id -> mount key used in Codex `-c` and `codex-<shim>.json`.
+    mount_keys: HashMap<String, String>,
+    /// Per-thread `config` overrides (`mcp_servers.<id>.enabled = false`) for
+    /// project-only `.codex/config.toml` collisions.
+    thread_config: Map<String, Value>,
 }
 
 impl CodexMcpSetup {
@@ -89,26 +107,43 @@ impl CodexMcpSetup {
             lease: None,
             has_agents: false,
             has_extra: false,
+            mount_keys: HashMap::new(),
+            thread_config: Map::new(),
         }
+    }
+
+    /// Optional `config` map to pass on `thread/start` and `thread/resume`.
+    pub(super) fn thread_config(&self) -> Option<&Map<String, Value>> {
+        (!self.thread_config.is_empty()).then_some(&self.thread_config)
     }
 }
 
-/// Whether `id` is a safe TOML bare key slug (`^[a-z0-9][a-z0-9-]{0,63}$`).
+/// Whether `id` is a safe canonical TOML bare key slug (`^[a-z0-9][a-z0-9-]{0,63}$`).
 pub(crate) fn is_valid_codex_extra_key(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_SERVER_KEY_LEN
-        && id.as_bytes()[0].is_ascii_alphanumeric()
-        && id
+    is_valid_codex_slug(id, MAX_SERVER_KEY_LEN)
+}
+
+/// Whether `key` is a safe Codex mount key slug (canonical slug or collision alias).
+fn is_valid_codex_mount_key(key: &str) -> bool {
+    is_valid_codex_slug(key, MAX_MOUNT_KEY_LEN)
+}
+
+fn is_valid_codex_slug(key: &str, max_len: usize) -> bool {
+    !key.is_empty()
+        && key.len() <= max_len
+        && key.as_bytes()[0].is_ascii_alphanumeric()
+        && key
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Build a single whole-table `-c mcp_servers.<id>={...}` override for one
-/// extra MCP server backed by `droppen mcp-bridge` in `0600` file mode.
+/// Build a single whole-table `-c mcp_servers.<mount_key>={...}` override for
+/// one extra MCP server backed by `droppen mcp-bridge` in `0600` file mode.
 ///
-/// Returns an empty `Vec` if `server.name` is not a valid bare TOML slug.
-pub(crate) fn codex_extra_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec<String> {
-    if !is_valid_codex_extra_key(&server.name) {
+/// Returns an empty `Vec` if `server.name` or `mount_key` is not a valid bare
+/// TOML slug.
+pub(crate) fn codex_extra_mcp_args_as(server: &StdioMcpServer, mount_key: &str, config_path: &Path) -> Vec<String> {
+    if !is_valid_codex_extra_key(&server.name) || !is_valid_codex_mount_key(mount_key) {
         return Vec::new();
     }
     let encoded_args = server
@@ -120,22 +155,28 @@ pub(crate) fn codex_extra_mcp_args(server: &StdioMcpServer, config_path: &Path) 
     vec![
         "-c".to_string(),
         format!(
-            "mcp_servers.{}={{command={},args=[{encoded_args}],env={{{MCP_CONFIG_ENV}={}, {MCP_SERVER_ENV}={}}}}}",
-            server.name,
+            "mcp_servers.{mount_key}={{command={},args=[{encoded_args}],env={{{MCP_CONFIG_ENV}={}, {MCP_SERVER_ENV}={}}}}}",
             toml_string(&server.command.to_string_lossy()),
             toml_string(&config_path.to_string_lossy()),
-            toml_string(&server.name),
+            toml_string(mount_key),
         ),
     ]
 }
 
+/// Build a whole-table `-c mcp_servers.<id>={...}` override using `server.name`
+/// directly as the mount key (no collision aliasing).
+#[cfg(test)]
+pub(crate) fn codex_extra_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec<String> {
+    codex_extra_mcp_args_as(server, &server.name, config_path)
+}
+
 /// Atomically write the private (`0600`) `codex-<shim>.json` credentials file
 /// carrying optional `droppen-agents` (`url`, `token`) and optional extra MCP
-/// server entries (`servers.<id> = {url, token}`).
-pub(crate) fn write_codex_mcp_file(
+/// server entries keyed by `(mount_key, server)`.
+pub(crate) fn write_codex_mcp_file_with_keys(
     path: &Path,
     agents: Option<&StdioMcpServer>,
-    extra: &[StdioMcpServer],
+    extra: &[(String, &StdioMcpServer)],
 ) -> Result<(), String> {
     let mut root = Map::new();
     if let Some(server) = agents {
@@ -156,14 +197,14 @@ pub(crate) fn write_codex_mcp_file(
     }
     if !extra.is_empty() {
         let mut servers = Map::new();
-        for server in extra {
+        for (mount_key, server) in extra {
             let Some(url) = server.env.iter().find(|(k, _)| k == MCP_URL_ENV).map(|(_, v)| v.as_str()) else {
                 continue;
             };
             let Some(token) = server.env.iter().find(|(k, _)| k == MCP_TOKEN_ENV).map(|(_, v)| v.as_str()) else {
                 continue;
             };
-            servers.insert(server.name.clone(), json!({ "url": url, "token": token }));
+            servers.insert(mount_key.clone(), json!({ "url": url, "token": token }));
         }
         if !servers.is_empty() {
             root.insert("servers".to_string(), Value::Object(servers));
@@ -177,6 +218,17 @@ pub(crate) fn write_codex_mcp_file(
     }
     let payload = serde_json::to_vec(&Value::Object(root)).map_err(|error| error.to_string())?;
     droppen_base::fsutil::write_private_reporting_path(path, &payload)
+}
+
+/// Convenience wrapper for tests writing unaliased extra MCP server entries.
+#[cfg(test)]
+pub(crate) fn write_codex_mcp_file(
+    path: &Path,
+    agents: Option<&StdioMcpServer>,
+    extra: &[StdioMcpServer],
+) -> Result<(), String> {
+    let entries: Vec<(String, &StdioMcpServer)> = extra.iter().map(|s| (s.name.clone(), s)).collect();
+    write_codex_mcp_file_with_keys(path, agents, &entries)
 }
 
 /// Extract extra MCP `rhm1` tokens from a private (`0600`) `codex-<shim>.json`
@@ -215,10 +267,18 @@ pub(crate) fn read_codex_mcp_tokens(path: &Path) -> Vec<String> {
 }
 
 impl CodexRuns {
-    /// Prepare `-c mcp_servers.*` arguments, write any pre-spawn `0600`
-    /// `codex-<shim>.json` credentials file, and mint the process-scoped
-    /// [`McpLease`] (temporary `starting-<shim>` lease when `id` is `None`).
-    pub(super) async fn prepare_codex_mcp(&self, id: Option<&str>, shim_id: &str, chat: bool) -> CodexMcpSetup {
+    /// Prepare `-c mcp_servers.*` arguments, per-thread `config` disables,
+    /// pre-spawn `0600` `codex-<shim>.json` credentials file, and the
+    /// process-scoped [`McpLease`] (temporary `starting-<shim>` lease when
+    /// `id` is `None`).
+    pub(super) async fn prepare_codex_mcp(
+        &self,
+        id: Option<&str>,
+        shim_id: &str,
+        chat: bool,
+        cwd: &Path,
+        env: &Env,
+    ) -> CodexMcpSetup {
         if chat {
             return CodexMcpSetup::empty();
         }
@@ -240,28 +300,65 @@ impl CodexRuns {
         let mut args = Vec::new();
         let mut has_agents = false;
         let mut agents_for_file = None;
+        let mut reserved = HashSet::from(["droppen_agents".to_string(), "droppen-agents".to_string()]);
         if let Some(server) = agents_server {
             let mcp_args = codex_mcp_args(&server, &config_path);
             if mcp_args.is_empty() {
                 tracing::warn!(name = %server.name, "ignoring Codex MCP server with invalid key");
             } else {
+                reserved.insert(server.name.clone());
+                reserved.insert(server.name.replace('-', "_"));
                 args.extend(mcp_args);
                 has_agents = true;
                 agents_for_file = Some(server);
             }
         }
 
-        let mut valid_extra = Vec::new();
-        for server in extra.servers {
-            let extra_args = codex_extra_mcp_args(&server, &config_path);
+        let valid_candidates: Vec<StdioMcpServer> = extra
+            .servers
+            .into_iter()
+            .filter(|server| {
+                if is_valid_codex_extra_key(&server.name) {
+                    true
+                } else {
+                    tracing::warn!(name = %server.name, "ignoring Codex extra MCP server with invalid key");
+                    false
+                }
+            })
+            .collect();
+
+        let existing = if valid_candidates.is_empty() {
+            Default::default()
+        } else {
+            let paths = self.host.paths.clone();
+            let env_cloned = env.clone();
+            let cwd_cloned = cwd.to_path_buf();
+            tokio::task::spawn_blocking(move || discover_existing_codex_mcp(&paths, &env_cloned, &cwd_cloned))
+                .await
+                .unwrap_or_default()
+        };
+
+        let resolved = resolve_codex_mounts(valid_candidates, &existing, &reserved);
+        let mut mount_keys = HashMap::new();
+        let mut thread_config = Map::new();
+        let mut mounted = Vec::new();
+        for item in resolved {
+            let extra_args = codex_extra_mcp_args_as(&item.server, &item.mount_key, &config_path);
             if extra_args.is_empty() {
-                tracing::warn!(name = %server.name, "ignoring Codex extra MCP server with invalid key");
+                tracing::warn!(name = %item.server.name, mount_key = %item.mount_key, "ignoring Codex extra MCP server with invalid mount key");
                 continue;
             }
+            if item.disable_global {
+                args.push("-c".to_string());
+                args.push(format!("mcp_servers.{}.enabled=false", item.server.name));
+            } else if item.disable_project {
+                thread_config.insert(format!("mcp_servers.{}.enabled", item.server.name), Value::Bool(false));
+            }
             args.extend(extra_args);
-            valid_extra.push(server);
+            mount_keys.insert(item.server.name.clone(), item.mount_key.clone());
+            mounted.push((item.mount_key, item.server));
         }
-        let has_extra = !valid_extra.is_empty();
+        let has_extra = !mounted.is_empty();
 
         if !has_agents && !has_extra {
             return CodexMcpSetup::empty();
@@ -276,7 +373,8 @@ impl CodexRuns {
         let prewrite_agents = id.and(agents_for_file.as_ref());
         let needs_prewrite = prewrite_agents.is_some() || has_extra;
         if needs_prewrite {
-            if let Err(error) = write_codex_mcp_file(&config_path, prewrite_agents, &valid_extra) {
+            let entries: Vec<(String, &StdioMcpServer)> = mounted.iter().map(|(k, s)| (k.clone(), s)).collect();
+            if let Err(error) = write_codex_mcp_file_with_keys(&config_path, prewrite_agents, &entries) {
                 tracing::warn!(%error, "cannot write Codex MCP config; skipping injected MCP servers");
                 return CodexMcpSetup::empty();
             }
@@ -288,6 +386,8 @@ impl CodexRuns {
             lease: has_extra.then_some(extra.lease).flatten(),
             has_agents,
             has_extra,
+            mount_keys,
+            thread_config,
         }
     }
 
@@ -315,7 +415,19 @@ impl CodexRuns {
             setup.lease = None;
             return;
         }
-        match write_codex_mcp_file(config_path, agents_server.as_ref(), &formal_extra.servers) {
+        let entries: Vec<(String, &StdioMcpServer)> = formal_extra
+            .servers
+            .iter()
+            .map(|server| {
+                let key = setup
+                    .mount_keys
+                    .get(&server.name)
+                    .cloned()
+                    .unwrap_or_else(|| server.name.clone());
+                (key, server)
+            })
+            .collect();
+        match write_codex_mcp_file_with_keys(config_path, agents_server.as_ref(), &entries) {
             Ok(()) => {
                 setup.lease = formal_extra.lease;
             }
@@ -476,15 +588,15 @@ impl Driver {
         let launch = account.as_ref().map(|account| &account.launch);
         let mut args: Vec<String> = vec!["app-server".into()];
         args.extend(launch.into_iter().flat_map(|launch| launch.extra_args.iter().cloned()));
-        let mcp_setup = self
-            .runs
-            .prepare_codex_mcp(Some(&self.record.session_id), sidecars.id(), false)
-            .await;
-        args.extend(mcp_setup.args.iter().cloned());
         let env = match launch {
             Some(launch) => clean_env(launch.env.iter().cloned()),
             None => clean_env_bare(),
         };
+        let mcp_setup = self
+            .runs
+            .prepare_codex_mcp(Some(&self.record.session_id), sidecars.id(), false, &cwd, &env)
+            .await;
+        args.extend(mcp_setup.args.iter().cloned());
         #[cfg(test)]
         droppen_provider::testing::shims_run_as(super::tests::SHIMS);
         let permit = self.lease.respawn_permit();
@@ -530,6 +642,7 @@ impl Driver {
                     .is_some_and(|launch| !launch.extra_args.is_empty())
                     .then_some(crate::login::CODEX_PROVIDER_ID),
                 base_instructions: None,
+                config: mcp_setup.thread_config(),
             };
             let result = match rpc_raw(&self.runs, &mut new_link, "thread/resume", &params).await {
                 Ok(result) => result,

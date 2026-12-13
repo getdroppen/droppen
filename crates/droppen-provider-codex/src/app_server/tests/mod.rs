@@ -1,5 +1,6 @@
 //! Unit and protocol-fixture tests for the Codex App Server driver.
 
+mod codex_collision_tests;
 mod fake_codex;
 mod mcp_tests;
 

@@ -32,6 +32,7 @@ use droppen_provider::{
     SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt, StdioMcpServer, WrittenAt,
 };
 
+mod codex_config;
 mod driver;
 mod mcp;
 mod protocol;
@@ -1422,18 +1423,18 @@ impl CodexRuns {
         let launch = account.as_ref().map(|account| &account.launch);
         let mut args: Vec<String> = vec!["app-server".into()];
         args.extend(launch.into_iter().flat_map(|launch| launch.extra_args.iter().cloned()));
+        let env = match launch {
+            Some(launch) => clean_env(launch.env.iter().cloned()),
+            None => clean_env_bare(),
+        };
         // Inject `droppen-agents` and instance extra MCP servers for ordinary
         // sessions (never instant chats). Credentials live solely in the `0600`
         // `codex-<shim>.json` file so tokens never enter argv/`ps` or Codex's
         // env; for a new `thread/start`, a temporary startup lease lets
         // `mcp-bridge` answer tool discovery during `thread/start` and is
         // atomically rebound to the canonical thread id before `turn/start`.
-        let mut mcp_setup = self.prepare_codex_mcp(id, sidecars.id(), options.chat).await;
+        let mut mcp_setup = self.prepare_codex_mcp(id, sidecars.id(), options.chat, &cwd, &env).await;
         args.extend(mcp_setup.args.iter().cloned());
-        let env = match launch {
-            Some(launch) => clean_env(launch.env.iter().cloned()),
-            None => clean_env_bare(),
-        };
         #[cfg(test)]
         droppen_provider::testing::shims_run_as(tests::SHIMS);
         let mut link = match shim::spawn_via_shim(shim::Spawn {
@@ -1484,6 +1485,7 @@ impl CodexRuns {
                     .is_some_and(|launch| !launch.extra_args.is_empty())
                     .then_some(crate::login::CODEX_PROVIDER_ID),
                 base_instructions: options.chat.then_some(CHAT_SYSTEM_PROMPT),
+                config: mcp_setup.thread_config(),
             };
             let result = if let Some(thread_id) = id {
                 match rpc_raw(self, &mut link, "thread/resume", &params).await {

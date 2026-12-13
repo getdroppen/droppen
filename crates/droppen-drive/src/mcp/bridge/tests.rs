@@ -1222,6 +1222,53 @@ fn file_mode_loads_0600_config_and_rejects_loose_missing_and_mismatched_entries(
     .expect_err("mismatched server id");
     assert!(err.contains("does not match"), "{err}");
 
+    // Deterministic Codex collision aliases (`<id>-droppen` and `<id>-droppen-<n>`)
+    // are accepted and map to the canonical proxy target, while unrelated suffixes
+    // remain refused.
+    let alias_path = dir.path().join("codex-alias.json");
+    let alias_payload = serde_json::json!({
+        "servers": {
+            "sample-memory-droppen": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.alias-1"
+            },
+            "sample-memory-droppen-2": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.alias-2"
+            },
+            "sample-memory-other": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.bad-suffix"
+            },
+            "sample-memory-droppen-abc": {
+                "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
+                "token": "rhm1.bad-num"
+            }
+        }
+    });
+    droppen_base::fsutil::write_private_reporting_path(&alias_path, alias_payload.to_string().as_bytes())
+        .expect("write 0600 alias");
+    let alias_str = alias_path.to_string_lossy().to_string();
+    for (alias, expected_tok) in [("sample-memory-droppen", "rhm1.alias-1"), ("sample-memory-droppen-2", "rhm1.alias-2")] {
+        let cfg = BridgeConfig::from_lookup(|k| match k {
+            k if k == MCP_CONFIG_ENV => Some(alias_str.clone()),
+            k if k == MCP_SERVER_ENV => Some(alias.to_string()),
+            _ => None,
+        })
+        .expect("valid droppen alias loads");
+        assert_eq!(cfg.server_name, "sample-memory");
+        assert_eq!(cfg.token, expected_tok);
+    }
+    for bad in ["sample-memory-other", "sample-memory-droppen-abc"] {
+        let err = BridgeConfig::from_lookup(|k| match k {
+            k if k == MCP_CONFIG_ENV => Some(alias_str.clone()),
+            k if k == MCP_SERVER_ENV => Some(bad.to_string()),
+            _ => None,
+        })
+        .expect_err("unrelated alias suffix must be refused");
+        assert!(err.contains("does not match"), "{bad}: {err}");
+    }
+
     // Loose permissions (0644) are rejected on Unix.
     #[cfg(unix)]
     {

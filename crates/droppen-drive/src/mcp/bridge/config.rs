@@ -87,11 +87,30 @@ pub(super) fn load_from_file(path: &Path, server: &str) -> Result<(String, Strin
     let url = entry.url.trim().to_string();
     let token = entry.token.trim().to_string();
     let url_server = validate_loopback_proxy_url(&url)?;
-    if url_server != server {
+    if !server_matches_url_target(server, &url_server) {
         return Err(format!(
             "MCP config file URL target \"{url_server}\" does not match {MCP_SERVER_ENV} \"{server}\""
         ));
     }
     validate_token(&token)?;
     Ok((url, token, url_server))
+}
+
+/// Whether `DROPPEN_MCP_SERVER` (`server`) matches the proxy URL's canonical
+/// server slug (`url_server`) either directly or via a deterministic Codex
+/// collision-avoidance alias (`<id>-droppen` or `<id>-droppen-<n>`).
+fn server_matches_url_target(server: &str, url_server: &str) -> bool {
+    if server == url_server {
+        return true;
+    }
+    let Some(suffix) = server.strip_prefix(url_server) else {
+        return false;
+    };
+    if suffix == "-droppen" {
+        return true;
+    }
+    let Some(rest) = suffix.strip_prefix("-droppen-") else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
 }
