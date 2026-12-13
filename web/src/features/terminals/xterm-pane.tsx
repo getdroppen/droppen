@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { FitAddon } from "@xterm/addon-fit";
-import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal } from "@xterm/xterm";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
+import { LazyChunk } from "@/components/lazy-boundary";
 import { LiveDot } from "@/components/live-dot";
 import { useShowingCopy } from "@/features/machines/copy-mode";
 import { isTerminalGoneFrame, RECONNECT_STABLE_MS, reconnectDelay, terminalInput } from "@/features/terminals/reconnect";
@@ -10,7 +8,6 @@ import { useEnsureLive, useMachineRuntime } from "@/lib/machines/context";
 import type { SocketLike } from "@/lib/transport";
 import { noteWsFailure } from "@/lib/ws-url";
 import { holdInView } from "@/lib/kb-native";
-import "@xterm/xterm/css/xterm.css";
 
 /** Terminals stay dark in both themes, like most embedded terminals. */
 const XTERM_THEME = {
@@ -31,10 +28,13 @@ const XTERM_THEME = {
 /** What the pane's socket is doing, as far as the user needs to care. */
 type LinkState = "connecting" | "attached" | "reconnecting" | "gone";
 
-export function XtermPane({ id, visible }: { id: string; visible: boolean }) {
+type XtermKit = typeof import("./xterm-kit");
+type XtermPaneProps = { id: string; visible: boolean };
+
+function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
   const { t: tr } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const fitRef = useRef<InstanceType<XtermKit["FitAddon"]> | null>(null);
   const [link, setLink] = useState<LinkState>("connecting");
   // In cloud mode with the machine away the page runs on its offline copy,
   // and a terminal is the one thing a copy cannot be: say that, rather than
@@ -49,21 +49,21 @@ export function XtermPane({ id, visible }: { id: string; visible: boolean }) {
     if (!el) return;
     setLink("connecting");
 
-    const term = new Terminal({
+    const term = new kit.Terminal({
       fontSize: 12,
       fontFamily: '"SF Mono", ui-monospace, Menlo, monospace',
       theme: XTERM_THEME,
       cursorBlink: true,
       scrollback: 5000,
     });
-    const fit = new FitAddon();
+    const fit = new kit.FitAddon();
     fitRef.current = fit;
     term.loadAddon(fit);
     term.open(el);
     // WebGL renders heavy output far smoother; on any failure (headless GPU,
     // context limit, addon/core mismatch) the DOM renderer takes over.
     try {
-      const webgl = new WebglAddon();
+      const webgl = new kit.WebglAddon();
       webgl.onContextLoss(() => webgl.dispose());
       term.loadAddon(webgl);
     } catch {
@@ -196,7 +196,7 @@ export function XtermPane({ id, visible }: { id: string; visible: boolean }) {
       unhold();
       term.dispose();
     };
-  }, [id, runtime]);
+  }, [id, runtime, kit]);
 
   useEffect(() => {
     if (!visible) return;
@@ -238,4 +238,27 @@ export function XtermPane({ id, visible }: { id: string; visible: boolean }) {
       )}
     </div>
   );
+}
+
+let cachedPane: { default: ComponentType<XtermPaneProps> } | null = null;
+
+/**
+ * Load only `./xterm-kit` (bundled into `vendor-xterm`) on demand so the
+ * dynamically imported chunk keeps its content hash across app deployments.
+ */
+const loadPane = (): Promise<{ default: ComponentType<XtermPaneProps> }> =>
+  cachedPane
+    ? Promise.resolve(cachedPane)
+    : import("./xterm-kit").then((kit) => {
+        cachedPane = {
+          default: function LoadedXtermPane(props: XtermPaneProps) {
+            return <XtermCanvas {...props} kit={kit} />;
+          },
+        };
+        return cachedPane;
+      });
+
+export function XtermPane(props: XtermPaneProps) {
+  const { t } = useTranslation();
+  return <LazyChunk load={loadPane} errorLabel={t("the terminal could not be loaded")} props={props} />;
 }

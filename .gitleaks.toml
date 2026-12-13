@@ -78,11 +78,14 @@ paths = ['''^web/test/a2a-settings-dom\.test\.tsx$''']
 regexTarget = "secret"
 regexes = ['''^dpa_n4x8w2_c3ludGhldGljLW5vdC1hLXJlYWwtc2VjcmV0LWF0LWFsbA$''']
 
-# A made-up bridge proxy token fixture (`rhm1.bad-suffix`) in an earlier
-# commit of the MCP bridge file-mode tests; replaced in HEAD, kept here so
-# the full-history scan stays green.
+# Made-up `rhm1.bad-suffix` proxy token fixture in an open feature branch's
+# history (`crates/droppen-drive/src/mcp/bridge/tests.rs`). The branch is not
+# merged yet, but `gitleaks git .` with `fetch-depth: 0` scans every fetched
+# head, so allowlisting this single synthetic value keeps `main` and every
+# pull request green. A real key in the same file is still a finding
+# (`condition = "AND"`).
 [[allowlists]]
-description = "a made-up MCP bridge test token in bridge/tests.rs"
+description = "synthetic rhm1.bad-suffix fixture in mcp-bridge file-mode tests"
 condition = "AND"
 targetRules = ["generic-api-key"]
 paths = ['''^crates/droppen-drive/src/mcp/bridge/tests\.rs$''']
