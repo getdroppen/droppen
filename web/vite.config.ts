@@ -60,6 +60,7 @@ const ON_DEMAND = [
   "src/features/chat/api-chat-view.tsx",
   "src/features/files/files-view.tsx",
   "src/features/terminals/terminals-view.tsx",
+  "src/features/terminals/xterm-kit.ts",
   "src/features/screens/screen-view.tsx",
   "src/features/apps/app-view.tsx",
   "src/features/auth/login-view.tsx",
@@ -96,12 +97,12 @@ const ON_DEMAND = [
  * - `first`: what a visit most likely opens next from the list the app opens
  *   on, a new session and a session (and subagents, which follow naturally).
  * - `skip`: pages a signed-in visit rarely opens immediately — auth/setup,
- *   first-run guide, heavy settings, stats, updates, terminals (`xterm-pane`),
+ *   first-run guide, heavy settings, stats, updates, terminals (`xterm-kit`),
  *   screens, apps, chat shell and plugin routes. `<Link>` routes load on hover/
  *   touch via TanStack Router's `defaultPreload: "intent"`, while `files-view`
  *   and `api-chat-view` stay at the tail of background prefetch so split-pane
  *   pickers and mobile first-opens do not stall; heavy optional modules
- *   (`xterm-pane`, math, diagrams) load strictly on demand.
+ *   (`xterm-kit`, math, diagrams) load strictly on demand.
  */
 const PREFETCH = {
   first: [

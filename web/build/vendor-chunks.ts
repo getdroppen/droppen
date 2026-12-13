@@ -12,8 +12,9 @@ import type { Plugin, Rollup } from "vite";
  *   helpers they are wrapped with. They import nothing else.
  * - `vendor`: every other package module the entry reaches by static imports,
  *   which is what the app boots with. It imports only `vendor-react`.
- * - `vendor-xterm`: the terminal, loaded with the first terminal view and
- *   never at boot. It imports nothing else either.
+ * - `vendor-xterm`: the terminal (`@xterm/*` and its `xterm-kit.ts` facade),
+ *   loaded with the first terminal view and never at boot. It imports nothing
+ *   else, so its filename hash stays stable across app deployments.
  *
  * A package module the entry does not reach statically is used only by code
  * loaded on demand: the autocomplete only Settings shows, math's KaTeX and
@@ -38,7 +39,7 @@ import type { Plugin, Rollup } from "vite";
  */
 export function vendorChunk(id: string, meta: Rollup.ManualChunkMeta): string | undefined {
   const pkg = packageOf(id);
-  if (pkg?.startsWith("@xterm/")) return "vendor-xterm";
+  if (pkg?.startsWith("@xterm/") || id.split(/[?#]/, 1)[0]!.endsWith(XTERM_KIT)) return "vendor-xterm";
   if (!bootModules(meta).has(id)) return undefined;
   if (id === COMMONJS_HELPERS || (pkg !== null && REACT.has(pkg))) return "vendor-react";
   if (pkg === null || pkg === "@phosphor-icons/react") return undefined;
@@ -46,6 +47,7 @@ export function vendorChunk(id: string, meta: Rollup.ManualChunkMeta): string | 
 }
 
 const REACT = new Set(["react", "react-dom", "scheduler"]);
+const XTERM_KIT = "/src/features/terminals/xterm-kit.ts";
 
 /**
  * `@rollup/plugin-commonjs`'s helpers, which every CommonJS package (React's
@@ -135,7 +137,7 @@ export function guardBootChunks(onDemand: readonly string[]): Plugin {
       }
       for (const chunk of chunks.values()) {
         if (!["vendor", "vendor-react", "vendor-xterm"].includes(chunk.name)) continue;
-        const allowed = chunk.name === "vendor-react" ? [] : ["vendor-react"];
+        const allowed = chunk.name === "vendor" ? ["vendor-react"] : [];
         const other = chunk.imports.filter((fileName) => !allowed.includes(chunks.get(fileName)?.name ?? ""));
         if (other.length)
           this.error(`${chunk.fileName} imports ${other.join(", ")} — a vendor chunk may import only vendor-react (see vendorChunk in build/vendor-chunks.ts)`);
