@@ -576,11 +576,14 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
     await page.goto(`${harness.url}/signin`);
     expect(await currentPageEntry(page)).toBe(entryA);
 
+    // Wait for AuthScreen to mount before checking whether passkey-first mode is shown.
     const usePassword = page.locator('[data-testid="use-password"]');
-    if (await usePassword.isVisible({ timeout: 3_000 }).catch(() => false)) {
+    const authEmail = page.locator('[data-testid="auth-email"]');
+    await usePassword.or(authEmail).first().waitFor({ state: "visible", timeout: 15_000 });
+    if (await usePassword.isVisible()) {
       await usePassword.click();
     }
-    await page.locator('[data-testid="auth-email"]').fill("demo@example.invalid");
+    await authEmail.fill("demo@example.invalid");
     await page.locator('[data-testid="auth-password"]').fill("aaaaaaaa");
     await page.locator('[data-testid="password-submit"]').click();
 
