@@ -170,6 +170,16 @@ impl RemoteHandApp {
         // to start rather than on the first request for an agent.
         let acp_agents = droppen_provider_acp::agents::AcpAgentState::new(drive.providers.clone())
             .ok_or_else(|| GotchaError::message("no ACP provider is registered"))?;
+        let acp_registry = droppen_provider_acp::agents::AcpAgentRegistry::of(&paths);
+        droppen_drive::mcp::attach::register_custom_acp_checker(droppen_provider_acp::agents::is_shadowed_by_custom_acp);
+        for reserved in droppen_provider_acp::agents::RESERVED_AGENT_IDS {
+            if acp_registry.get(reserved).is_some() {
+                tracing::warn!(
+                    agent_id = reserved,
+                    "legacy custom ACP agent uses a reserved built-in provider id; explicit MCP agent filters naming this id remain scoped to the custom ACP agent until it is removed"
+                );
+            }
+        }
         Ok(AppState {
             acp_agents,
             cloud: crate::cloud::Cloud::new(paths.as_ref().clone()),
@@ -887,6 +897,16 @@ impl droppen_provider::SpawnDecoration for NotifyDecoration {
 
     fn extra_mcp_specs<'a>(&'a self, agent: &'a str) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         Box::pin(async move { droppen_drive::mcp::attach::specs_for(&self.paths, agent) })
+    }
+
+    fn rehydrate_mcp_lease(
+        &self,
+        source: Source,
+        id: &str,
+        agent: &str,
+        tokens: &[String],
+    ) -> Option<std::sync::Arc<dyn droppen_provider::McpLease>> {
+        droppen_drive::mcp::attach::rehydrate_lease(&self.paths, &self.instance, source, id, agent, tokens)
     }
 
     fn pending_mcp_servers<'a>(&'a self, _source: Source) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {

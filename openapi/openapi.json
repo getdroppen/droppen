@@ -3429,7 +3429,7 @@
         "description": "One server selected for import in `POST /api/mcp-servers/import/run`.",
         "properties": {
           "agents": {
-            "description": "Optional ACP agent allowlist override; empty applies to all ACP agents.",
+            "description": "Optional agent allowlist override (`claude`, `codex`, `agy`, or custom ACP agent ids); empty applies to all non-chat sessions.",
             "items": {
               "type": "string"
             },
@@ -3702,7 +3702,7 @@
         "description": "Client-visible representation of one extra MCP server: only header and\nenvironment variable names, never values.",
         "properties": {
           "agents": {
-            "description": "ACP agent ids this server applies to; empty means all ACP agents.",
+            "description": "Agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids) this server applies to; empty means all non-chat sessions.",
             "items": {
               "type": "string"
             },
@@ -3728,7 +3728,7 @@
             "type": "string"
           },
           "enabled": {
-            "description": "Whether this server is enabled for ACP sessions.",
+            "description": "Whether this server is enabled for non-chat agent sessions.",
             "type": "boolean"
           },
           "envNames": {
@@ -3746,7 +3746,7 @@
             "type": "array"
           },
           "id": {
-            "description": "Unique slug within this instance (also the MCP server name sent to ACP).",
+            "description": "Unique slug within this instance (also the default MCP server name).",
             "type": "string"
           },
           "lastCheck": {
@@ -3807,7 +3807,7 @@
         "description": "Request body of `PUT /api/mcp-servers/{id}`; every field follows patch\nsemantics (absent leaves the stored value untouched). Explicit `null` on\ncredential fields (`url`, `headers`, `env`) is rejected with `400`.",
         "properties": {
           "agents": {
-            "description": "Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone.",
+            "description": "Restrict to specific agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids); `[]` applies to all non-chat sessions, absent leaves it alone.",
             "items": {
               "type": "string"
             },
