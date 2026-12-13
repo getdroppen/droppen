@@ -45,6 +45,8 @@ export interface McpServersViewProps {
     | { kind: "error"; message: string }
     | { kind: "ready"; servers: readonly McpServerInfo[] };
   availableAgents: readonly McpAgentOption[];
+  /** True once `/api/acp/agents` has loaded so built-in names are safe to display. */
+  agentsReady?: boolean;
   checkDetails?: Readonly<Record<string, McpServerCheck>>;
   detailWithheld?: ReadonlySet<string>;
   checkingIds?: ReadonlySet<string>;
@@ -64,6 +66,7 @@ export interface McpServersViewProps {
 export function McpServersView({
   state,
   availableAgents,
+  agentsReady = true,
   checkDetails = {},
   detailWithheld = new Set(),
   checkingIds = new Set(),
@@ -81,8 +84,8 @@ export function McpServersView({
 }: McpServersViewProps) {
   const { t } = useTranslation();
   const resolvedAgents = useMemo(
-    () => resolveMcpAgentMap(availableAgents),
-    [availableAgents],
+    () => (agentsReady ? resolveMcpAgentMap(availableAgents) : new Map()),
+    [agentsReady, availableAgents],
   );
 
   const servers = state.kind === "ready" ? state.servers : undefined;
@@ -285,6 +288,12 @@ export function McpServersSection() {
     () => (acpQuery.data?.agents ?? []).map((a) => ({ id: a.id, name: a.name })),
     [acpQuery.data?.agents],
   );
+  const agentsStatus: "loading" | "error" | "ready" =
+    acpQuery.isPending || (acpQuery.isError && acpQuery.isFetching)
+      ? "loading"
+      : acpQuery.isError || !acpQuery.data
+        ? "error"
+        : "ready";
 
   const viewState = queryToViewState(mcpQuery.isPending, mcpQuery.error, mcpQuery.data);
 
@@ -412,6 +421,7 @@ export function McpServersSection() {
       <McpServersView
         state={viewState}
         availableAgents={availableAgents}
+        agentsReady={agentsStatus === "ready"}
         checkDetails={checkDetails}
         detailWithheld={detailWithheld}
         checkingIds={checkingIds}
@@ -446,6 +456,8 @@ export function McpServersSection() {
         existing={modal.existing}
         takenIds={takenIds}
         availableAgents={availableAgents}
+        agentsStatus={agentsStatus}
+        onRetryAgents={() => void acpQuery.refetch()}
         saving={saveMutation.isPending}
         error={modalError}
         onClose={() => {

@@ -63,6 +63,7 @@ interface AcpAgentFixture {
 interface MockState {
   servers: McpServerInfo[];
   acpAgents?: AcpAgentFixture[];
+  acpFetch?: () => Promise<Response>;
 }
 
 function makeTransport(sent: Sent[], state: MockState): Transport {
@@ -99,6 +100,7 @@ function makeTransport(sent: Sent[], state: MockState): Transport {
         return Response.json({ events: [] });
       }
       if (url.pathname === "/api/acp/agents") {
+        if (state.acpFetch) return state.acpFetch();
         return Response.json({
           agents: acpAgents.map((a) => ({
             id: a.id,
@@ -441,13 +443,119 @@ test("legacy custom ACP agents with built-in ids render without duplicate checkb
   assert.equal(codexBoxes[0]!.getAttribute("data-mcp-legacy-acp"), "true");
   assert.equal(agyBoxes[0]!.getAttribute("data-mcp-legacy-acp"), null);
 
-  assert.match(claudeBoxes[0]!.closest("label")!.textContent!, /Claude Bridge \(claude\) · custom ACP/);
-  assert.match(codexBoxes[0]!.closest("label")!.textContent!, /codex · custom ACP/);
+  assert.match(claudeBoxes[0]!.closest("label")!.textContent!, /Claude Bridge \(claude · custom ACP\)/);
+  assert.match(codexBoxes[0]!.closest("label")!.textContent!, /codex \(custom ACP\)/);
   assert.doesNotMatch(agyBoxes[0]!.closest("label")!.textContent!, /custom ACP/);
 
   const legacyHint = $("[data-mcp-legacy-acp-hint]");
   assert.ok(legacyHint, "explains legacy custom ACP id precedence");
   assert.match(legacyHint!.textContent!, /claude, codex/);
+  assert.doesNotMatch(
+    legacyHint!.textContent!,
+    /leave all specific agents unchecked/i,
+    "must not repeat the all-sessions unchecked hint",
+  );
+});
+
+test("hides specific agent checkboxes and native names while /api/acp/agents is loading", async () => {
+  const sent: Sent[] = [];
+  let resolveAcp!: (res: Response) => void;
+  const acpPromise = new Promise<Response>((resolve) => {
+    resolveAcp = resolve;
+  });
+  const server: McpServerInfo = {
+    id: "pending-acp-server",
+    name: "Pending ACP Server",
+    enabled: true,
+    transport: "http",
+    url: "https://pending.example.com/mcp",
+    headerNames: [],
+    envNames: [],
+    agents: ["claude"],
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-02T00:00:00Z",
+  };
+  await mount(sent, {
+    servers: [server],
+    acpFetch: () => acpPromise,
+  });
+  await until("pending-acp-server row", () => Boolean($('[data-mcp-server="pending-acp-server"]')));
+
+  // Row badge must not claim native "Claude Code" before ACP agents load
+  await click(disclosure("pending-acp-server"));
+  const rowWhileLoading = $('[data-mcp-server="pending-acp-server"]')!.textContent!;
+  assert.doesNotMatch(rowWhileLoading, /Claude Code/);
+  assert.match(rowWhileLoading, /\bclaude\b/);
+
+  // Modal shows loading state and zero specific agent checkboxes (never "Claude Code")
+  await openAction("pending-acp-server", "edit");
+  await until("edit modal loading agents", () => Boolean($("[data-mcp-agents-loading]")));
+  assert.equal(document.querySelectorAll("[data-mcp-agent-option]").length, 0);
+  assert.doesNotMatch($('[data-mcp-modal="edit"]')!.textContent!, /Claude Code|Codex|Antigravity/);
+
+  // Once ACP agents resolve with a legacy `claude` custom agent, it renders accurately without flashing native name
+  await act(async () => {
+    resolveAcp(
+      Response.json({
+        agents: [{ id: "claude", name: "Claude Bridge", command: "claude", args: ["--acp"], envNames: [] }],
+        presets: [],
+      }),
+    );
+  });
+  await until("legacy claude option rendered", () => Boolean($('[data-mcp-agent-option="claude"]')));
+  const claudeBox = $('[data-mcp-agent-option="claude"]')!;
+  assert.equal(claudeBox.getAttribute("data-mcp-legacy-acp"), "true");
+  assert.match(claudeBox.closest("label")!.textContent!, /Claude Bridge \(claude · custom ACP\)/);
+  assert.doesNotMatch($('[data-mcp-modal="edit"]')!.textContent!, /Claude Code/);
+});
+
+test("shows error and retry without native checkboxes when /api/acp/agents fails", async () => {
+  const sent: Sent[] = [];
+  let shouldFail = true;
+  const server: McpServerInfo = {
+    id: "failed-acp-server",
+    name: "Failed ACP Server",
+    enabled: true,
+    transport: "http",
+    url: "https://failed.example.com/mcp",
+    headerNames: [],
+    envNames: [],
+    agents: ["claude"],
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-02T00:00:00Z",
+  };
+  await mount(sent, {
+    servers: [server],
+    acpFetch: async () => {
+      if (shouldFail) {
+        return Response.json({ error: "internal_error" }, { status: 500 });
+      }
+      return Response.json({
+        agents: [{ id: "claude", name: "Claude Bridge", command: "claude", args: ["--acp"], envNames: [] }],
+        presets: [],
+      });
+    },
+  });
+  await until("failed-acp-server row", () => Boolean($('[data-mcp-server="failed-acp-server"]')));
+
+  // Row badge must not claim native "Claude Code" when ACP list failed
+  await click(disclosure("failed-acp-server"));
+  assert.doesNotMatch($('[data-mcp-server="failed-acp-server"]')!.textContent!, /Claude Code/);
+
+  // Modal shows inline error + retry button and zero specific agent checkboxes
+  await openAction("failed-acp-server", "edit");
+  await until("agents load error", () => Boolean($("[data-mcp-agents-error]")));
+  assert.equal(document.querySelectorAll("[data-mcp-agent-option]").length, 0);
+  assert.doesNotMatch($('[data-mcp-modal="edit"]')!.textContent!, /Claude Code|Codex|Antigravity/);
+  assert.match($("[data-mcp-agents-error]")!.textContent!, /Could not load agents\./);
+
+  // Clicking retry reloads ACP agents and displays accurate options
+  shouldFail = false;
+  await click($("[data-mcp-agents-retry]"));
+  await until("reloaded agent options", () => Boolean($('[data-mcp-agent-option="claude"]')));
+  assert.equal($("[data-mcp-agents-error]"), null);
+  assert.match($('[data-mcp-agent-option="claude"]')!.closest("label")!.textContent!, /Claude Bridge \(claude · custom ACP\)/);
+  assert.match($('[data-mcp-agent-option="codex"]')!.closest("label")!.textContent!, /Codex \(codex\)/);
 });
 
 test("all four locales cover updated MCP agent scope copy without Codex permission disclaimers", () => {
@@ -457,8 +565,10 @@ test("all four locales cover updated MCP agent scope copy without Codex permissi
     "all sessions",
     "All sessions",
     "Leave all specific agents unchecked to attach to all sessions.",
+    "loading agents…",
+    "Could not load agents.",
     "custom ACP",
-    "Custom ACP agents with built-in ids ({{ids}}) match only that custom agent until removed; leave all specific agents unchecked to attach to all sessions.",
+    "Custom ACP agents with built-in ids ({{ids}}) match only that custom agent until removed.",
   ] as const;
 
   for (const [locale, table] of [
