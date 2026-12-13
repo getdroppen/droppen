@@ -529,6 +529,8 @@ export const zhCN: Record<string, string> = {
   "failed to load plugin": "插件加载失败",
   "Failed to load view": "视图加载失败",
   "Check your connection and try again, or reload the page.": "请检查网络连接后重试，或刷新页面。",
+  "This view ran into an error": "视图渲染出错",
+  "Something went wrong while rendering this view. Try again, or reload the page.": "渲染此视图时发生意外错误，请重试或刷新页面。",
   "App updated": "应用已更新",
   "A newer version of Droppen is ready. Reload the page to open this view.": "新版本已就绪，刷新页面后即可打开此视图。",
   "Reload to open": "刷新后打开",

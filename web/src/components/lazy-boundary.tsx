@@ -38,13 +38,11 @@ export function LazyViewScopeProvider({ scope, children }: { scope: LazyViewScop
 }
 
 const failedCssByLoader = new WeakMap<() => Promise<unknown>, Set<string>>();
-const failedModulePreloadsByLoader = new WeakMap<
-  () => Promise<unknown>,
-  { hrefs: Set<string>; needsRefresh: boolean }
->();
+const failedModulePreloadsByLoader = new WeakMap<() => Promise<unknown>, Set<string>>();
 const allFailedModulePreloads = new Set<string>();
 const inFlightCss = new Map<string, Promise<void>>();
 const chunkLoadFailures = new WeakSet<object>();
+const MODULE_PRELOAD_REFRESH_TIMEOUT_MS = 1500;
 
 function tagChunkLoadFailure(error: unknown): Error {
   const err = error instanceof Error ? error : new Error(String(error));
@@ -145,29 +143,33 @@ function currentModulePreloadHrefs(): Set<string> {
   return out;
 }
 
-async function reloadModulePreloads(hrefs: Iterable<string>): Promise<void> {
+async function reloadModulePreloads(
+  hrefs: Iterable<string>,
+  timeoutMs: number = MODULE_PRELOAD_REFRESH_TIMEOUT_MS,
+): Promise<void> {
   if (typeof fetch !== "function") return;
   const list = [...hrefs];
   if (list.length === 0) return;
   // WebKit caches a failed `<link rel="modulepreload">` in its cross-document
   // MemoryCache so both dynamic `import()` retries and `location.reload()` keep
-  // failing until a `cache: "reload"` fetch repopulates the entry.
-  await Promise.allSettled(list.map((href) => fetch(href, { cache: "reload" })));
+  // failing until a `cache: "reload"` fetch repopulates the entry. Bounded by
+  // `timeoutMs` so a stalled connection never hangs Retry or Reload.
+  await Promise.race([
+    Promise.allSettled(list.map((href) => fetch(href, { cache: "reload" }))),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
 }
 
 async function reloadAfterNetworkFailure(): Promise<void> {
   if (allFailedModulePreloads.size > 0) {
-    const hrefs = [...allFailedModulePreloads];
-    await Promise.race([
-      reloadModulePreloads(hrefs),
-      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-    ]);
+    await reloadModulePreloads(allFailedModulePreloads);
   }
   location.reload();
 }
 
 function wrapLoadWithCssRecovery<P extends object>(
   load: () => Promise<{ default: ComponentType<P> }>,
+  { refreshPreloads = false }: { refreshPreloads?: boolean } = {},
 ): () => Promise<{ default: ComponentType<P> }> {
   return async () => {
     const pending = failedCssByLoader.get(load);
@@ -181,16 +183,18 @@ function wrapLoadWithCssRecovery<P extends object>(
         }
       }
     }
-    const preloadState = failedModulePreloadsByLoader.get(load);
-    if (preloadState?.needsRefresh && preloadState.hrefs.size > 0) {
-      preloadState.needsRefresh = false;
-      await reloadModulePreloads(preloadState.hrefs);
+    const failedPreloads = failedModulePreloadsByLoader.get(load);
+    // Only refresh failed modulepreloads on an explicit user Retry from the
+    // network error card (never on automatic preload -> render, and stale cards
+    // expose no Retry button).
+    if (refreshPreloads && failedPreloads && failedPreloads.size > 0) {
+      await reloadModulePreloads(failedPreloads);
     }
     const beforePreloads = currentModulePreloadHrefs();
     try {
       const mod = await load();
-      if (preloadState) {
-        for (const href of preloadState.hrefs) allFailedModulePreloads.delete(href);
+      if (failedPreloads) {
+        for (const href of failedPreloads) allFailedModulePreloads.delete(href);
         failedModulePreloadsByLoader.delete(load);
       }
       return mod;
@@ -204,16 +208,15 @@ function wrapLoadWithCssRecovery<P extends object>(
         }
         set.add(href);
       } else {
-        const state = failedModulePreloadsByLoader.get(load) ?? { hrefs: new Set<string>(), needsRefresh: false };
+        const set = failedModulePreloadsByLoader.get(load) ?? new Set<string>();
         for (const nextHref of currentModulePreloadHrefs()) {
           if (!beforePreloads.has(nextHref)) {
-            state.hrefs.add(nextHref);
+            set.add(nextHref);
             allFailedModulePreloads.add(nextHref);
           }
         }
-        if (state.hrefs.size > 0) {
-          state.needsRefresh = true;
-          failedModulePreloadsByLoader.set(load, state);
+        if (set.size > 0) {
+          failedModulePreloadsByLoader.set(load, set);
         }
       }
       throw tagChunkLoadFailure(error);
@@ -244,7 +247,7 @@ export type LazyViewComponent<P extends object> = ((props: P) => ReactNode) & {
 
 interface LazyViewLoader<P extends object> {
   getResolved: () => ComponentType<P> | null;
-  loadFresh: () => Promise<{ default: ComponentType<P> }>;
+  loadFresh: (options?: { refreshPreloads?: boolean }) => Promise<{ default: ComponentType<P> }>;
   options?: LazyViewOptions;
 }
 
@@ -254,7 +257,7 @@ function LazyViewHost<P extends object>({ loader, props }: { loader: LazyViewLoa
   // (which would unmount and remount the view and drop local state).
   const [InitialReady] = useState(() => loader.getResolved());
   const [attempt, setAttempt] = useState(0);
-  const [Inner, setInner] = useState(() => (InitialReady ? null : lazy(loader.loadFresh)));
+  const [Inner, setInner] = useState(() => (InitialReady ? null : lazy(() => loader.loadFresh())));
 
   if (InitialReady) return <InitialReady {...props} />;
   const LazyInner = Inner!;
@@ -269,7 +272,7 @@ function LazyViewHost<P extends object>({ loader, props }: { loader: LazyViewLoa
       navigate={loader.options?.navigate}
       classifyError={loader.options?.classifyError}
       onRetry={() => {
-        setInner(() => lazy(loader.loadFresh));
+        setInner(() => lazy(() => loader.loadFresh({ refreshPreloads: true })));
         setAttempt((n) => n + 1);
       }}
     >
@@ -311,11 +314,14 @@ export function lazyView<
     return { default: Comp };
   };
   const recoveredLoad = wrapLoadWithCssRecovery(baseLoad);
+  const retryLoad = wrapLoadWithCssRecovery(baseLoad, { refreshPreloads: true });
 
-  const loadFresh = (): Promise<{ default: ComponentType<Props> }> => {
+  const loadFresh = ({ refreshPreloads = false }: { refreshPreloads?: boolean } = {}): Promise<{
+    default: ComponentType<Props>;
+  }> => {
     if (resolved) return Promise.resolve({ default: resolved });
     if (inFlight) return inFlight;
-    const pending = recoveredLoad()
+    const pending = (refreshPreloads ? retryLoad() : recoveredLoad())
       .then((mod) => {
         resolved = mod.default;
         clearRecentDirtyUnmounts();
@@ -376,47 +382,15 @@ export function LazyChunk<P extends object>({
       errorLabel={errorLabel}
       autoReload={false}
       fallback={fallback}
-      onlyChunkErrors
+      onlyChunkErrors={false}
       onRetry={() => {
-        setInner(() => lazy(wrapLoadWithCssRecovery(load)));
+        setInner(() => lazy(wrapLoadWithCssRecovery(load, { refreshPreloads: true })));
         setAttempt((n) => n + 1);
       }}
     >
       <Suspense fallback={fallback}>
         <Inner {...props} />
       </Suspense>
-    </ChunkLoadBoundary>
-  );
-}
-
-/**
- * Error boundary + `Suspense` wrapper for lazy-loaded screens so chunk load
- * failures stay isolated with stale-chunk detection and recovery controls.
- */
-export function LazyBoundary({
-  children,
-  fallback = null,
-  errorLabel,
-}: {
-  children: ReactNode;
-  fallback?: ReactNode;
-  errorLabel?: string;
-}) {
-  const [attempt, setAttempt] = useState(0);
-  return (
-    <ChunkLoadBoundary
-      key={attempt}
-      errorLabel={errorLabel}
-      autoReload={false}
-      fallback={fallback}
-      onlyChunkErrors={false}
-      onRetry={(error) => {
-        const href = failedStylesheetHref(error);
-        if (href) void reloadStylesheet(href).catch(() => undefined);
-        setAttempt((n) => n + 1);
-      }}
-    >
-      <Suspense fallback={fallback}>{children}</Suspense>
     </ChunkLoadBoundary>
   );
 }
@@ -448,6 +422,7 @@ export class ScreenErrorBoundary extends Component<
     if (!this.state.failed) return this.props.children;
     return (
       <ChunkErrorCard
+        kind="render"
         label={this.props.errorLabel}
         onRetry={() => this.setState({ failed: false })}
         onReload={() => location.reload()}
@@ -481,9 +456,18 @@ class ChunkLoadBoundary extends Component<ChunkLoadBoundaryProps, ChunkLoadBound
 
   override render() {
     if (!this.state.failed) return this.props.children;
-    // Non-chunk render errors belong to RoutedViewBoundary / PaneErrorBoundary / AppErrorBoundary.
-    if (this.props.onlyChunkErrors && !isChunkLoadFailure(this.state.error)) {
-      throw this.state.error;
+    if (!isChunkLoadFailure(this.state.error)) {
+      // Non-chunk render errors in route/pane views bubble to RoutedViewBoundary / PaneErrorBoundary / ScreenErrorBoundary.
+      if (this.props.onlyChunkErrors) throw this.state.error;
+      // Embedded LazyChunk boundaries (terminals, plugin frames) contain render errors locally without probing the network.
+      return (
+        <ChunkErrorCard
+          kind="render"
+          label={this.props.errorLabel}
+          onRetry={() => this.props.onRetry(this.state.error)}
+          onReload={() => location.reload()}
+        />
+      );
     }
     return (
       <ChunkLoadFailureView
@@ -608,31 +592,37 @@ export function StaleViewCard({ onReload }: { onReload: () => void }) {
   );
 }
 
-/** Card shown when a lazy view fails due to an offline link or server error (retryable). */
+/** Card shown when a lazy view fails due to an offline/server error or an isolated render error (retryable). */
 export function ChunkErrorCard({
+  kind = "network",
   label,
   onRetry,
   onReload,
 }: {
+  kind?: "network" | "render";
   label?: string;
   onRetry: () => void;
   onReload: () => void;
 }) {
   const { t } = useTranslation();
+  const title = label ?? (kind === "render" ? t("This view ran into an error") : t("Failed to load view"));
+  const body =
+    kind === "render"
+      ? t("Something went wrong while rendering this view. Try again, or reload the page.")
+      : t("Check your connection and try again, or reload the page.");
   return (
     <div
       role="alert"
       data-chunk-error=""
+      data-render-error={kind === "render" ? "" : undefined}
       className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center p-4"
     >
       <div
         data-signal="failed"
         className="flex w-full max-w-md flex-col gap-3 border border-border border-l-2 border-l-danger bg-panel p-4 text-left"
       >
-        <div className="font-mono text-xs font-medium text-danger">{label ?? t("Failed to load view")}</div>
-        <p className="text-xs leading-5 text-muted">
-          {t("Check your connection and try again, or reload the page.")}
-        </p>
+        <div className="font-mono text-xs font-medium text-danger">{title}</div>
+        <p className="text-xs leading-5 text-muted">{body}</p>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"

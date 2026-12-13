@@ -38,7 +38,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
 const { applyLanguage, default: i18n } = await import("../src/i18n/index.js");
-const { lazyView, LazyViewScopeProvider, ScreenErrorBoundary } = await import("../src/components/lazy-boundary.js");
+const { lazyView, LazyChunk, LazyViewScopeProvider, ScreenErrorBoundary } = await import("../src/components/lazy-boundary.js");
 const { PaneFailed } = await import("../src/app/pane-tree-view.js");
 const { hasUnsavedState, registerUnsavedState, resetUnsavedStateForTests, useUnsavedState } = await import("../src/lib/unsaved-state.js");
 const { resetStaleChunkStateForTests, STALE_NAV_STORAGE_KEY } = await import("../src/lib/stale-chunk.js");
@@ -443,12 +443,135 @@ test("ScreenErrorBoundary isolates non-chunk render errors from lazyView without
   await settle();
 
   assert.equal(outerCaught, false, "non-chunk render error must be contained by ScreenErrorBoundary, not crash AppErrorBoundary");
-  assert.ok(container.querySelector("[data-chunk-error]"), "local error card must render");
+  assert.ok(container.querySelector("[data-render-error]"), "local render-error card must render");
+  assert.equal(
+    container.textContent?.includes("Check your connection"),
+    false,
+    "render-error card must not tell the user to check their network connection",
+  );
+  assert.ok(container.textContent?.includes("This view ran into an error"));
 
+  // Check render-error copy in all 4 locales (never network copy).
+  for (const [lang, expectedTitle, forbiddenNetwork] of [
+    ["en", "This view ran into an error", "Check your connection"],
+    ["zh-CN", "视图渲染出错", "请检查网络连接"],
+    ["zh-TW", "檢視畫面發生錯誤", "請檢查網路連線"],
+    ["ja", "ビューの表示中にエラーが発生しました", "ネットワーク接続を確認"],
+  ] as const) {
+    await act(async () => {
+      await i18n.changeLanguage(lang);
+    });
+    assert.ok(container.textContent?.includes(expectedTitle), `${lang} must render localized render-error title`);
+    assert.equal(container.textContent?.includes(forbiddenNetwork), false, `${lang} must not show network hint on render error`);
+  }
+
+  await act(async () => {
+    await i18n.changeLanguage("en");
+  });
   shouldThrow = false;
   await clickButton("retry");
   await settle();
   assert.equal(container.querySelector('[data-testid="account-ok"]')?.textContent, "account ok");
+});
+
+test("LazyChunk isolates non-chunk render errors locally instead of crashing the outer view", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+
+  let outerCaught = false;
+  class OuterBoundary extends React.Component<{ children: React.ReactNode }, { crashed: boolean }> {
+    override state = { crashed: false };
+    static getDerivedStateFromError() {
+      outerCaught = true;
+      return { crashed: true };
+    }
+    override render() {
+      return this.state.crashed ? <div data-testid="outer-crash">outer crashed</div> : this.props.children;
+    }
+  }
+
+  let shouldThrow = true;
+  const loadTerminal = async () => ({
+    default: function FakeXterm() {
+      if (shouldThrow) throw new Error("xterm canvas render boom");
+      return <div data-testid="xterm-ok">terminal ready</div>;
+    },
+  });
+
+  await render(
+    <OuterBoundary>
+      <LazyChunk load={loadTerminal} errorLabel="the terminal could not be loaded" props={{}} />
+    </OuterBoundary>,
+  );
+  await settle();
+
+  assert.equal(outerCaught, false, "LazyChunk must catch non-chunk render errors locally");
+  assert.ok(container.querySelector("[data-render-error]"), "LazyChunk must show local render-error card");
+  assert.ok(container.textContent?.includes("the terminal could not be loaded"));
+  assert.equal(
+    container.textContent?.includes("Check your connection"),
+    false,
+    "LazyChunk render error must not show network wording",
+  );
+
+  shouldThrow = false;
+  await clickButton("retry");
+  await settle();
+  assert.equal(container.querySelector('[data-testid="xterm-ok"]')?.textContent, "terminal ready");
+});
+
+test("modulepreload cache:reload refresh runs only on explicit Retry, never automatically after failed preload", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+
+  const reloadCallsMade: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.cache === "reload") reloadCallsMade.push(String(input));
+    return new Response("export const x = 1;", { status: 200 });
+  }) as typeof fetch;
+
+  const addedLinks: HTMLLinkElement[] = [];
+  let fail = true;
+  const View = lazyView(
+    async () => {
+      if (addedLinks.length === 0) {
+        const link = document.createElement("link");
+        link.rel = "modulepreload";
+        link.href = "http://localhost/assets/dep-ABC.js";
+        document.head.appendChild(link);
+        addedLinks.push(link);
+      }
+      if (fail) throw new TypeError("Importing a module script failed.");
+      return {
+        SampleView: () => <div data-testid="recovered-view">ok</div>,
+      };
+    },
+    "SampleView",
+    { classifyError: async () => "network" },
+  );
+
+  try {
+    // 1. Hover preload fails and inserts a `<link rel="modulepreload">`
+    await View.preload();
+    assert.deepEqual(reloadCallsMade, [], "hover preload failure must not issue cache:reload fetches");
+
+    // 2. Subsequent automatic render fails — still must NOT auto-refresh modulepreloads
+    await render(<View />);
+    await settle();
+    assert.ok(container.querySelector("[data-chunk-error]"));
+    assert.deepEqual(reloadCallsMade, [], "automatic render after failed preload must not issue cache:reload fetches");
+
+    // 3. Explicit user Retry refreshes the failed modulepreload and recovers
+    fail = false;
+    await clickButton("retry");
+    await settle();
+    assert.deepEqual(reloadCallsMade, ["http://localhost/assets/dep-ABC.js"], "explicit Retry must refresh failed modulepreloads");
+    assert.equal(container.querySelector('[data-testid="recovered-view"]')?.textContent, "ok");
+  } finally {
+    globalThis.fetch = origFetch;
+    for (const l of addedLinks) l.remove();
+  }
 });
 
 test("voice recording and transcribing block auto-navigation and show the update card on stale lazyView", async () => {

@@ -6,16 +6,15 @@
  * build that removed the old hashed chunk. Probing with `cache: "no-store"`
  * separates the two:
  *
- * - **stale** (app updated): online, and probing the failed asset yields 404,
- *   200 `text/html` (SPA fallback), or the service worker's 502 integrity
- *   refusal **and** a `no-store` probe of `/` confirms the server is not
- *   already serving this page's current entry script — or (when the browser
- *   omits the asset URL, as WebKit does) probing `/` returns an HTML shell
- *   naming a different entry script hash or the service worker has already
- *   observed a frontend version drift.
- * - **network**: offline, fetch rejected, non-stale 5xx / transient error, or
- *   the server is already serving this page's current entry script (meaning
- *   the current build's own asset is missing or broken on the server).
+ * - **stale** (app updated): online, and a `no-store` probe of `/` shows the
+ *   server now serves a different entry script hash than this page (or, when
+ *   the entry script cannot be read, the failed asset yielded 404 / 200
+ *   `text/html` / SW 502 integrity refusal, or the service worker recorded a
+ *   version drift).
+ * - **network**: offline, probe failed/5xx, non-stale error, or `/` still
+ *   serves this page's current entry script (meaning the page is already on
+ *   the latest build — service worker drift flags never override a matching
+ *   entry script).
  */
 
 export type ChunkFailureKind = "stale" | "network";
@@ -147,6 +146,23 @@ export interface ClassifyChunkDeps {
   doc?: Document;
 }
 
+type ShellEntryMatch = "same" | "different" | "unknown" | "unreachable";
+
+async function probeShellEntry(fetchImpl: typeof fetch, doc: Document | undefined): Promise<ShellEntryMatch> {
+  try {
+    const res = await fetchImpl("/", { cache: "no-store", headers: { accept: "text/html" } });
+    if (!res.ok) return "unreachable";
+    const currentEntry = currentEntryScriptSrc(doc);
+    const serverEntry = extractEntryScriptFromHtml(await res.text());
+    if (currentEntry && serverEntry) {
+      return currentEntry === serverEntry ? "same" : "different";
+    }
+    return "unknown";
+  } catch {
+    return "unreachable";
+  }
+}
+
 /**
  * Probe the origin with `cache: "no-store"` to classify a chunk load failure
  * as either a stale build (`"stale"`) or a transient network/server error
@@ -173,12 +189,9 @@ export async function classifyChunkLoadError(error: unknown, deps: ClassifyChunk
       // from this page's entry script. If the page is already on the server's
       // latest build, a missing or HTML-fallback chunk is a server fault rather
       // than a stale tab — offer Retry + Reload instead of auto-reloading again.
-      const currentEntry = currentEntryScriptSrc(deps.doc);
-      if (!currentEntry) return "stale";
-      const shellRes = await fetchImpl("/", { cache: "no-store", headers: { accept: "text/html" } });
-      if (!shellRes.ok) return "network";
-      const serverEntry = extractEntryScriptFromHtml(await shellRes.text());
-      if (serverEntry && serverEntry === currentEntry) return "network";
+      if (!currentEntryScriptSrc(deps.doc)) return "stale";
+      const match = await probeShellEntry(fetchImpl, deps.doc);
+      if (match === "same" || match === "unreachable") return "network";
       return "stale";
     } catch {
       return "network";
@@ -187,20 +200,13 @@ export async function classifyChunkLoadError(error: unknown, deps: ClassifyChunk
 
   // WebKit omits the chunk URL from `import()` errors, and CSS preload errors
   // avoid issuing a second stylesheet fetch before the user clicks retry.
-  // Probe the HTML shell with `cache: "no-store"` to compare the entry script
-  // hash and verify online reachability.
-  try {
-    const res = await fetchImpl("/", { cache: "no-store", headers: { accept: "text/html" } });
-    if (!res.ok) return "network";
-    const html = await res.text();
-    const currentEntry = currentEntryScriptSrc(deps.doc);
-    const serverEntry = extractEntryScriptFromHtml(html);
-    if (currentEntry && serverEntry && currentEntry !== serverEntry) return "stale";
-    if (frontendVersionDrifted) return "stale";
-    return "network";
-  } catch {
-    return "network";
-  }
+  // The shell entry comparison is authoritative: matching entries are never
+  // stale (even if a service worker soft-updated earlier in this page's life);
+  // the drift flag only serves as a fallback when an entry cannot be read.
+  const match = await probeShellEntry(fetchImpl, deps.doc);
+  if (match === "different") return "stale";
+  if (match === "same" || match === "unreachable") return "network";
+  return frontendVersionDrifted ? "stale" : "network";
 }
 
 /** Identifier for the frontend build currently executing in this tab. */

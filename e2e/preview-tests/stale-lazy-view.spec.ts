@@ -363,10 +363,16 @@ async function triggerSwUpdate(page: Page): Promise<void> {
     if (!("serviceWorker" in navigator)) return;
     const reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return;
+    let sawUpdate = Boolean(reg.installing || reg.waiting);
+    const onUpdateFound = () => {
+      sawUpdate = true;
+    };
+    reg.addEventListener("updatefound", onUpdateFound, { once: true });
     const changed = new Promise<void>((resolveChange) => {
       navigator.serviceWorker.addEventListener("controllerchange", () => resolveChange(), { once: true });
     });
     await reg.update();
+    if (!sawUpdate && !reg.installing && !reg.waiting) return;
     await Promise.race([changed, new Promise((r) => setTimeout(r, 8000))]);
   });
 }
@@ -587,6 +593,56 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
         expect(await page.evaluate(() => Number(sessionStorage.getItem("droppen.e2e.docLoads") ?? "0"))).toBe(2);
       } finally {
         harness.setMissingAssetPattern(null);
+      }
+    });
+  }
+
+  for (const dirty of [false, true] as const) {
+    test(`current Build B with SW soft-update drift (dirty=${dirty}) classifies transient chunk drop as network without auto-navigating`, async ({ page, browserName }) => {
+      await page.addInitScript(() => {
+        const key = "droppen.e2e.driftLoads";
+        sessionStorage.setItem(key, String(Number(sessionStorage.getItem(key) ?? "0") + 1));
+      });
+      await page.setViewportSize({ width: 1280, height: 800 });
+      harness.setHubMode(false);
+      harness.setAssetMode("local");
+      harness.setFailAssetPattern(null);
+      harness.setMissingAssetPattern(null);
+
+      // Avoid unrelated WPE WebKit + SW /settings stall by targeting /terminals on WebKit.
+      const target = browserName === "webkit" ? "terminals" : "settings";
+
+      try {
+        // Install and activate SW A, then deploy Build B and load Build B while SW A
+        // is still controlling so SW soft-updates A -> B during this page's lifetime.
+        harness.setBuild("A");
+        await page.goto(`${harness.url}/sessions`);
+        await waitForSwReady(page);
+        await page.goto(`${harness.url}/sessions`);
+        await waitForSwReady(page);
+
+        harness.setBuild("B");
+        await page.goto(`${harness.url}/sessions`);
+        await triggerSwUpdate(page);
+        expect(await currentPageEntry(page)).toBe(entryB);
+
+        if (dirty) await page.keyboard.press("Control+d");
+
+        const loadsBefore = await page.evaluate(() => Number(sessionStorage.getItem("droppen.e2e.driftLoads") ?? "0"));
+        harness.setFailAssetPattern(new RegExp(`^/assets/${target}-view-.*\\.js$`));
+        await page.locator(`nav a[href="/${target}"]`).click();
+
+        const card = page.locator("[data-chunk-error]");
+        await expect(card).toBeVisible({ timeout: 15_000 });
+        await expect(page.locator("[data-stale-chunk]")).toHaveCount(0);
+        await expect(card.getByRole("button", { name: "重试" })).toBeVisible();
+        await expect(card.getByRole("button", { name: "刷新" })).toBeVisible();
+        expect(await currentPageEntry(page)).toBe(entryB);
+
+        const loadsAfter = await page.evaluate(() => Number(sessionStorage.getItem("droppen.e2e.driftLoads") ?? "0"));
+        expect(loadsAfter - loadsBefore).toBe(0);
+      } finally {
+        harness.setFailAssetPattern(null);
       }
     });
   }

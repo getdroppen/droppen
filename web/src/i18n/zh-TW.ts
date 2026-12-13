@@ -529,6 +529,8 @@ export const zhTW: Record<string, string> = {
   "failed to load plugin": "外掛載入失敗",
   "Failed to load view": "檢視載入失敗",
   "Check your connection and try again, or reload the page.": "請檢查網路連線後重試，或重新整理頁面。",
+  "This view ran into an error": "檢視畫面發生錯誤",
+  "Something went wrong while rendering this view. Try again, or reload the page.": "繪製此檢視畫面時發生意外錯誤，請重試或重新整理頁面。",
   "App updated": "應用程式已更新",
   "A newer version of Droppen is ready. Reload the page to open this view.": "新版本已就緒，重新整理頁面後即可開啟此檢視。",
   "Reload to open": "重新整理後開啟",

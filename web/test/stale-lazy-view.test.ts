@@ -321,13 +321,37 @@ test("classifyChunkLoadError distinguishes stale (404, 200 text/html, SW 502) fr
     "network",
   );
   markFrontendVersionDrifted();
+  // Matching shell entry script is authoritative: even if a service worker
+  // soft-updated earlier in this page's lifetime, a transient failure on the
+  // server's current build must classify as network, never stale.
   assert.equal(
     await classifyChunkLoadError(webkitErr, {
       onLine: () => true,
       doc: fakeDoc,
       fetchImpl: stubFetch(new Response('<script type="module" src="/assets/index-AAA.js"></script>', { status: 200, headers: { "content-type": "text/html" } })),
     }),
+    "network",
+    "matching entry script must override frontendVersionDrifted",
+  );
+  // Drift flag only serves as fallback when the shell entry script cannot be read.
+  assert.equal(
+    await classifyChunkLoadError(webkitErr, {
+      onLine: () => true,
+      doc: fakeDoc,
+      fetchImpl: stubFetch(new Response("<!doctype html><html></html>", { status: 200, headers: { "content-type": "text/html" } })),
+    }),
     "stale",
+    "drift flag falls back to stale only when entry script cannot be read",
+  );
+  // If probing `/` itself fails, never classify as stale even when drift flag is set.
+  assert.equal(
+    await classifyChunkLoadError(webkitErr, {
+      onLine: () => true,
+      doc: fakeDoc,
+      fetchImpl: stubFetch(new Response("Service Unavailable", { status: 503 })),
+    }),
+    "network",
+    "failed shell probe must classify as network even when drift flag is set",
   );
   resetStaleChunkStateForTests();
 });

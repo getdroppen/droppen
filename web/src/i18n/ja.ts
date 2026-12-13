@@ -529,6 +529,8 @@ export const ja: Record<string, string> = {
   "failed to load plugin": "プラグインを読み込めませんでした",
   "Failed to load view": "ビューを読み込めませんでした",
   "Check your connection and try again, or reload the page.": "ネットワーク接続を確認して再試行するか、ページを再読み込みしてください。",
+  "This view ran into an error": "ビューの表示中にエラーが発生しました",
+  "Something went wrong while rendering this view. Try again, or reload the page.": "このビューの表示中に予期しないエラーが発生しました。再試行するか、ページを再読み込みしてください。",
   "App updated": "アプリが更新されました",
   "A newer version of Droppen is ready. Reload the page to open this view.": "新しいバージョンの Droppen が利用可能です。ページを再読み込みしてこのビューを開いてください。",
   "Reload to open": "再読み込みして開く",

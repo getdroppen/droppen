@@ -466,7 +466,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
           />,
         );
       }
-      return (
+      return wrapScreen(
         <AuthScreen
           api={api}
           initialMode={page === "signup" ? "signup" : "signin"}
@@ -477,7 +477,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             setPhase({ kind: "boot" });
             void proceed(session);
           }}
-        />
+        />,
       );
     }
     case "genesis":
