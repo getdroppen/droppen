@@ -225,6 +225,9 @@ struct State {
     next: u64,
     last_used: Instant,
     closed: bool,
+    /// How many messages it wrote that no request took, for the tests.
+    #[cfg(test)]
+    unheard: usize,
 }
 
 /// One message a process wrote for a request, as it wrote it.
@@ -454,6 +457,8 @@ impl StdioHosts {
                 next: 0,
                 last_used: Instant::now(),
                 closed: false,
+                #[cfg(test)]
+                unheard: 0,
             }),
             stopping: AtomicBool::new(false),
             stopped,
@@ -805,6 +810,10 @@ impl Hosted {
             // nobody is idle all the same.
             if to.is_some() {
                 state.last_used = Instant::now();
+            }
+            #[cfg(test)]
+            {
+                state.unheard += usize::from(to.is_none());
             }
             to
         };
