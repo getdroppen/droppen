@@ -35,7 +35,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use gotcha_core::Schematic;
 use droppen_base::backoff::Backoff;
 use droppen_client::follow::Follower;
 use droppen_client::streams::{IndexCopy, Pages};
@@ -43,6 +42,7 @@ use droppen_client::HubUrl;
 use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock};
 use droppen_proto::identity::MachineIdentity;
 use droppen_proto::record::{SignedHead, StreamId};
+use gotcha_core::Schematic;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
@@ -374,14 +374,9 @@ pub(crate) async fn run_with_clock<C: DualClock>(env: Env, clock: C) {
                 };
                 let (switch, enrollment, keys) = (&c.env.switch, &c.env.enrollment, &mut c.env.keys);
                 let keys_cleared = async { while keys.changed().await.is_ok() && keys.borrow().is_some() {} };
-                if crate::clock_skew::wait_after_clock_skew_until(
-                    refusal,
-                    &mut skew_backoff,
-                    &mut detector,
-                    &c.env.cancel,
-                    keys_cleared,
-                    || !switch.is_on() || enrollment.view().is_none(),
-                )
+                if crate::clock_skew::wait_after_clock_skew_until(refusal, &mut skew_backoff, &mut detector, &c.env.cancel, keys_cleared, || {
+                    !switch.is_on() || enrollment.view().is_none()
+                })
                 .await
                     == crate::clock_skew::WaitOutcome::Cancelled
                 {

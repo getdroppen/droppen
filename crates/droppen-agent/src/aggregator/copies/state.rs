@@ -346,7 +346,12 @@ impl Copies {
     }
 
     /// The device session, minted when there is none or it expires soon.
-    pub(super) async fn signed_in(&mut self, http: &reqwest::Client, hub: &HubUrl, view: &View) -> Result<Arc<RwLock<Zeroizing<String>>>, CopiesWait> {
+    pub(super) async fn signed_in(
+        &mut self,
+        http: &reqwest::Client,
+        hub: &HubUrl,
+        view: &View,
+    ) -> Result<Arc<RwLock<Zeroizing<String>>>, CopiesWait> {
         let now = droppen_base::time::now_ms_u64();
         if let Some((token, expires)) = &self.session {
             if *expires > now + RENEW_BEFORE_MS {

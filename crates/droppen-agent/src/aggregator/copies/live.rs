@@ -102,9 +102,7 @@ impl Live {
     /// theirs, not the new ones'.
     fn admits(&self, want: &Want, signer: Option<[u8; 32]>) -> bool {
         self.subs.get(&want.stream).is_some_and(|s| &s.want == want)
-            && self
-                .host(&want.host)
-                .is_some_and(|h| signer.is_none_or(|k| k == h.machine_key))
+            && self.host(&want.host).is_some_and(|h| signer.is_none_or(|k| k == h.machine_key))
     }
 
     /// The chain or the keys changed: the same enrollment carries on with
@@ -424,7 +422,8 @@ impl Live {
                     }
                 }
                 let wait = (REBUILD_MIN * 2u32.saturating_pow(tries.min(10))).min(REBUILD_MAX);
-                c.failures.insert(want.stream, (droppen_base::time::now_ms_u64() + wait.as_millis() as u64, tries + 1));
+                c.failures
+                    .insert(want.stream, (droppen_base::time::now_ms_u64() + wait.as_millis() as u64, tries + 1));
                 tracing::warn!(host = %want.host, kind = want.kind.as_str(), %error, "a copy stopped; reading it again in {wait:?}");
                 if unauthorized {
                     return Err(Ended::Unauthorized);

@@ -23,7 +23,9 @@ use super::resume_key;
 /// How a stream's task starts: from the start (never below the copy's
 /// floor, when it had one), or from a stored cursor.
 pub(super) enum Start {
-    Fresh { floor: Option<Floor> },
+    Fresh {
+        floor: Option<Floor>,
+    },
     /// `head_key`: the host's key the cursor was verified under when it was
     /// stored ([`resume_key`]: for a row older than renewals, the key the
     /// host joined with).
