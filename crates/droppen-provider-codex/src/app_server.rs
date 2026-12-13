@@ -30,10 +30,12 @@ use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_provider::common::{busy_message, new_uuid, session_workdir, Phase, QueueOutcome, ResidentState, CHAT_SYSTEM_PROMPT};
 use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
 use droppen_provider::{
-    require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunHost,
-    SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt, StdioMcpServer, WrittenAt,
+    require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply,
+    Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt, StdioMcpServer,
+    WrittenAt,
 };
 
+mod approval;
 mod codex_config;
 mod driver;
 mod mcp;
@@ -45,9 +47,7 @@ use driver::Driver;
 #[cfg(test)]
 use protocol::message;
 use protocol::{
-    prepare_message, reject_request, write, Request,
-    StoredParams, ThreadArchiveParams, ThreadSettings, TurnInterruptParams, TurnStartOnThread, TurnSteerParams,
-    OVERSIZED_MESSAGE_ERROR,
+    prepare_message, write, Request, ThreadArchiveParams, ThreadSettings, TurnInterruptParams, OVERSIZED_MESSAGE_ERROR,
 };
 
 /// Format a non-image file path suffix for Codex sessions without naming
@@ -111,6 +111,16 @@ pub(crate) struct State {
     // acknowledgement without resending it or starting another turn.
     archive_request: Option<String>,
     archived: bool,
+    /// Whether this Codex App Server accepted `experimentalApi` and granular
+    /// MCP approval policy. Defaults to `false` so pre-upgrade journal rows
+    /// keep sending `approvalPolicy: "never"`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    granular_supported: bool,
+    /// Open MCP tool-call approvals (`mcpServer/elicitation/request`) persisted
+    /// so a server restart that adopts this app-server can re-surface or finish
+    /// delivering them without losing or hanging the request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_permissions: Vec<approval::PendingApproval>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -336,7 +346,11 @@ impl Handle {
     /// still under way is.
     fn busy(&self) -> bool {
         let state = self.shared.lock().unwrap();
-        self.starting() || state.active.is_some() || !state.queue.is_empty() || state.archive_request.is_some()
+        self.starting()
+            || state.active.is_some()
+            || !state.queue.is_empty()
+            || !state.pending_permissions.is_empty()
+            || state.archive_request.is_some()
     }
     pub(crate) fn visible(&self) -> bool {
         let state = self.shared.lock().unwrap();
@@ -350,7 +364,10 @@ impl Handle {
         ResidentState {
             phase: if self.starting() {
                 Phase::Starting
-            } else if state.active.is_some() || state.queue.iter().any(|q| q.request.is_some()) {
+            } else if state.active.is_some()
+                || !state.pending_permissions.is_empty()
+                || state.queue.iter().any(|q| q.request.is_some())
+            {
                 Phase::Working
             } else {
                 Phase::Idle
@@ -371,10 +388,8 @@ impl Handle {
             awaiting_background: false,
             // Codex's app-server driver keeps no turn clock of its own.
             turn_started_at: None,
-            // Approvals are off, and every interactive request the app server
-            // makes is refused: codex never stops to ask.
             question: None,
-            permission: None,
+            permission: state.pending_permissions.first().map(|p| p.request_id.clone()),
             // Codex states each turn's window itself.
             model: None,
             turbo: None,
@@ -433,6 +448,13 @@ enum Cmd {
     /// The instance's extra MCP servers changed: retire now if idle, else
     /// respawn between turns.
     RefreshMcp,
+    /// Answer a pending MCP tool-call approval prompt.
+    RespondPermission {
+        request_id: String,
+        reply: PermissionReply,
+        by: Option<String>,
+        respond: oneshot::Sender<PermissionOutcome>,
+    },
 }
 
 /// What a Stop names ([`Handle::interrupt`]): the turn it is for, so that
@@ -697,6 +719,10 @@ impl ProviderRuns for CodexRuns {
         })
     }
 
+    fn permission_holders(&self) -> Vec<String> {
+        self.codex_permission_holders()
+    }
+
     fn mcp_config_names(&self, record: &runs::RunRecord) -> Vec<String> {
         record.shim.as_deref().map(|shim| vec![format!("codex-{shim}.json")]).unwrap_or_default()
     }
@@ -723,12 +749,14 @@ impl Provider for Codex {
         Source::Codex
     }
 
-    /// Approvals are off and every request the app server makes is refused:
-    /// codex never stops to ask.
+    /// MCP tool-call approvals (`mcpServer/elicitation/request`) are bridged
+    /// into Droppen's permission prompt queue in `read-only` and
+    /// `workspace-write` modes; shell, patch, and other interactive requests
+    /// remain refused.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             questions: false,
-            permissions: false,
+            permissions: true,
             chats: true,
             chat_attachments: true,
             chat_inline_attachments: true,
@@ -830,6 +858,16 @@ impl Run for Codex {
 
     fn steer_queued<'a>(&'a self, id: &'a str, qid: &'a str) -> BoxFuture<'a, QueueOutcome> {
         Box::pin(self.runs.codex_queue_action(id, qid, true))
+    }
+
+    fn respond_permission<'a>(
+        &'a self,
+        id: &'a str,
+        request_id: &'a str,
+        reply: PermissionReply,
+        by: Option<String>,
+    ) -> BoxFuture<'a, PermissionOutcome> {
+        Box::pin(self.runs.codex_respond_permission(id, request_id, reply, by))
     }
 
     /// The app server, when one is running; nothing, when the list still shows
@@ -960,6 +998,7 @@ impl CodexRuns {
         }
         state.interrupt_requested = false;
         state.paused = true;
+        state.pending_permissions.clear();
         if unfinished {
             state.injection = Some(Injection {
                 state: InjectionRunState::Failed,
@@ -975,6 +1014,7 @@ impl CodexRuns {
         record.payload.codex = Some(state.clone());
         let id = record.session_id.clone();
         let account = record.payload.codex_account.clone();
+        self.cancel_stored_permissions(&id);
         self.host.withdraw_run(Source::Codex, &id);
         self.remove_mcp_config(record.shim.as_deref());
         if state.archived {
@@ -1072,6 +1112,9 @@ impl CodexRuns {
                     }
                     if !state.queue.is_empty() {
                         return Err("Codex has queued messages; send or remove them before archiving".into());
+                    }
+                    if !state.pending_permissions.is_empty() {
+                        return Err("Codex is waiting on a permission prompt; answer or stop it before archiving".into());
                     }
                 }
                 if handle.alive() {
@@ -1425,6 +1468,7 @@ impl CodexRuns {
                     cwd: &cwd,
                     thread_cwd,
                     chat: options.chat,
+                    permission: options.permission.as_deref(),
                     account: account.as_ref(),
                     #[cfg(test)]
                     emit_test_steps: true,
@@ -1444,6 +1488,7 @@ impl CodexRuns {
             thread_id: id,
             result,
             mcp_lease,
+            granular_supported,
         } = opened;
         let old = self.app_server_record(&id);
         let mut state = old.as_ref().and_then(|r| r.payload.codex.clone()).unwrap_or_default();
@@ -1453,6 +1498,9 @@ impl CodexRuns {
             }
         }
         state.cursor = link.at();
+        state.granular_supported = granular_supported;
+        state.pending_permissions.clear();
+        self.cancel_stored_permissions(&id);
         // A freshly spawned app-server has no live in-progress turn on cold
         // start/resume (and `thread/resume` omits `thread.turns` via `excludeTurns`).
         state.active = None;
@@ -1562,6 +1610,7 @@ impl CodexRuns {
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(adopted),
             last_subagent_warn: None,
             mcp,
+            approvals: approval::DriverApprovals::new(adopted),
         };
         tokio::spawn(driver.run());
         handle

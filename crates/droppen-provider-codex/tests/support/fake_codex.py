@@ -141,7 +141,19 @@ try:
                     if os.getppid() != parent:
                         sys.exit(97)
                     time.sleep(0.01)
+                if (cwd / "init-reject-capabilities.txt").exists() and params.get("capabilities"):
+                    emit({"id": request["id"], "error": {
+                        "code": -32602,
+                        "message": "unknown field `capabilities`",
+                    }})
+                    continue
             if method in ("thread/start", "thread/resume"):
+                if (cwd / "reject-granular.txt").exists() and isinstance(params.get("approvalPolicy"), dict):
+                    emit({"id": request["id"], "error": {
+                        "code": -32600,
+                        "message": "askForApproval.granular requires experimentalApi capability",
+                    }})
+                    continue
                 if method == "thread/resume":
                     reject_path = cwd / "resume-reject-exclude-turns.txt"
                     if reject_path.exists():
@@ -190,6 +202,12 @@ try:
                     result = {"thread": result["thread"], **json.loads((cwd / "thread-settings.json").read_text())}
                 settings = result
             elif method == "turn/start":
+                if (cwd / "reject-granular.txt").exists() and isinstance(params.get("approvalPolicy"), dict):
+                    emit({"id": request["id"], "error": {
+                        "code": -32600,
+                        "message": "askForApproval.granular requires experimentalApi capability",
+                    }})
+                    continue
                 sequence += 1
                 active = f"turn-{sequence}"
                 turn = active

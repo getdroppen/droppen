@@ -147,7 +147,7 @@ fn every_provider_says_what_its_sessions_are_offered_for() {
         providers.capabilities(Source::Codex),
         Capabilities {
             questions: false,
-            permissions: false,
+            permissions: true,
             chat_inline_attachments: true,
             rotations: false,
             ..all

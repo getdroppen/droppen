@@ -38,8 +38,16 @@ pub(super) struct RpcError {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct InitializeCapabilities {
+    pub(super) experimental_api: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct InitializeParams {
     pub(super) client_info: ClientInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) capabilities: Option<InitializeCapabilities>,
 }
 
 #[derive(Serialize)]
@@ -49,11 +57,42 @@ pub(super) struct ClientInfo {
     pub(super) version: &'static str,
 }
 
-/// Codex never stops a headless turn to ask; see [`reject_request`].
-#[derive(Serialize)]
+/// Approval policy sent on `thread/start`, `thread/resume`, and `turn/start`.
+///
+/// `read-only` and `workspace-write` (including `auto`) use granular approval
+/// enabling only `mcp_elicitations` (keeping shell, patch, rules, skills, and
+/// `request_permissions` at `false`). `full-access`, `bypass-all`, and legacy
+/// Codex CLIs that do not support `experimentalApi` use `Never`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum ApprovalPolicy {
     Never,
+    Granular(GranularApproval),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct GranularApproval {
+    pub(super) sandbox_approval: bool,
+    pub(super) rules: bool,
+    pub(super) skill_approval: bool,
+    pub(super) request_permissions: bool,
+    pub(super) mcp_elicitations: bool,
+}
+
+impl ApprovalPolicy {
+    pub(super) fn mcp_only() -> Self {
+        Self::Granular(GranularApproval {
+            sandbox_approval: false,
+            rules: false,
+            skill_approval: false,
+            request_permissions: false,
+            mcp_elicitations: true,
+        })
+    }
+
+    pub(super) fn is_granular(&self) -> bool {
+        matches!(self, Self::Granular(_))
+    }
 }
 
 /// The params of `thread/start`, and of `thread/resume` when they name the
@@ -118,21 +157,21 @@ pub(super) enum SandboxPolicy {
     DangerFullAccess,
 }
 
-/// `turn/start`'s params as sent: a queued message's params exactly as the
-/// journal holds them, whichever build wrote them, then the thread and the
-/// message they start.
+/// `turn/start`'s params as sent: a queued message's params as the journal
+/// holds them, then the resolved `approvalPolicy`, thread id, and message id.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnStartOnThread<'a> {
     #[serde(flatten)]
     pub(super) params: StoredParams<'a>,
+    pub(super) approval_policy: ApprovalPolicy,
     pub(super) thread_id: &'a str,
     pub(super) client_user_message_id: &'a str,
 }
 
-/// A queued message's stored params, less the `threadId` and
-/// `clientUserMessageId` [`TurnStartOnThread`] writes after them: a row that
-/// holds its own must not name either twice, and the ones written now win.
+/// A queued message's stored params, less `approvalPolicy`, `threadId`, and
+/// `clientUserMessageId` which [`TurnStartOnThread`] writes after them so none
+/// is duplicated and the live process capability / thread policy wins.
 pub(super) struct StoredParams<'a>(pub(super) &'a Value);
 
 impl Serialize for StoredParams<'_> {
@@ -141,7 +180,7 @@ impl Serialize for StoredParams<'_> {
             Value::Object(params) => serializer.collect_map(
                 params
                     .iter()
-                    .filter(|(key, _)| !matches!(key.as_str(), "threadId" | "clientUserMessageId")),
+                    .filter(|(key, _)| !matches!(key.as_str(), "approvalPolicy" | "threadId" | "clientUserMessageId")),
             ),
             other => other.serialize(serializer),
         }
@@ -299,9 +338,13 @@ fn build_message(
         }
         None => None,
     };
+    let approval_policy = match sandbox_policy {
+        Some(SandboxPolicy::DangerFullAccess) => ApprovalPolicy::Never,
+        _ => ApprovalPolicy::mcp_only(),
+    };
     let params = TurnStartParams {
         input,
-        approval_policy: ApprovalPolicy::Never,
+        approval_policy,
         model: options.model.as_deref(),
         effort: options.effort.as_deref(),
         sandbox_policy,
@@ -394,6 +437,25 @@ impl RpcFailure {
         lower.contains("excludeturns") || lower.contains("exclude_turns")
     }
 
+    /// Whether this failure indicates an older Codex CLI rejecting
+    /// `capabilities.experimentalApi` on `initialize`.
+    pub(super) fn is_initialize_capabilities_rejection(&self) -> bool {
+        let Self::JsonRpc { code, .. } = self else {
+            return false;
+        };
+        matches!(code, Some(-32600 | -32602))
+    }
+
+    /// Whether this failure indicates an older Codex CLI rejecting
+    /// `approvalPolicy: { granular: ... }` on `thread/start`, `thread/resume`,
+    /// or `turn/start`.
+    pub(super) fn is_granular_approval_rejection(&self) -> bool {
+        let Self::JsonRpc { code, message, .. } = self else {
+            return false;
+        };
+        is_granular_approval_error(*code, message)
+    }
+
     /// Whether Codex rejected `thread/start` or `thread/resume` due to a
     /// configuration load error involving `mcp_servers.*`.
     pub(super) fn is_mcp_config_error(&self) -> bool {
@@ -402,6 +464,23 @@ impl RpcFailure {
         };
         super::codex_config::is_mcp_config_error(message)
     }
+}
+
+/// Classify a JSON-RPC error code + message as a rejection of the granular
+/// `approvalPolicy` object (e.g. an older Codex CLI that lacks `granular` or
+/// `experimentalApi` gating).
+pub(super) fn is_granular_approval_error(code: Option<i64>, message: &str) -> bool {
+    if !matches!(code, Some(-32600 | -32602)) {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("granular")
+        || lower.contains("mcp_elicitations")
+        || lower.contains("approvalpolicy")
+        || lower.contains("approval_policy")
+        || lower.contains("askforapproval")
+        || lower.contains("ask_for_approval")
+        || (code == Some(-32602) && lower.contains("invalid type: map") && lower.contains("expected"))
 }
 
 pub(super) async fn rpc_raw(

@@ -142,10 +142,26 @@ struct ToolListResult {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ToolAnnotations {
+    read_only_hint: bool,
+    destructive_hint: bool,
+    open_world_hint: bool,
+}
+
+const READ_ONLY_ANNOTATIONS: ToolAnnotations = ToolAnnotations {
+    read_only_hint: true,
+    destructive_hint: false,
+    open_world_hint: false,
+};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ToolDef {
     name: &'static str,
     description: &'static str,
     input_schema: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    annotations: Option<ToolAnnotations>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -478,6 +494,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum number of sessions to return (default 50, max 200)." }
                 }
             }),
+            annotations: Some(READ_ONLY_ANNOTATIONS),
         },
         ToolDef {
             name: "send_message",
@@ -493,6 +510,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "cancel_queued_message",
@@ -506,6 +524,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "reason": { "type": "string", "description": "Optional explanation recorded in the audit log (max 1000 chars)." }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "read_session",
@@ -519,6 +538,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "includeTools": { "type": "boolean", "description": "Include compact one-line tool call summaries (default false)." }
                 }
             }),
+            annotations: Some(READ_ONLY_ANNOTATIONS),
         },
         ToolDef {
             name: "start_session",
@@ -541,6 +561,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "idempotencyKey": { "type": "string", "description": "Optional caller-scoped idempotency key to prevent duplicate starts on retries." }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "archive_session",
@@ -554,6 +575,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "force": { "type": "boolean", "description": "Optional (default false): interrupt an active turn and clear queued messages before archiving (does not stop tracked background tasks)." }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "unarchive_session",
@@ -566,6 +588,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "reason": { "type": "string", "description": "Optional explanation recorded in agent_audit_log (max 1000 chars)." }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "list_pending",
@@ -577,6 +600,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "cwd": { "type": "string", "description": "Optional working directory prefix filter." }
                 }
             }),
+            annotations: Some(READ_ONLY_ANNOTATIONS),
         },
         ToolDef {
             name: "answer_permission",
@@ -592,6 +616,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "reason": { "type": "string", "description": "Required explanation for allowing or denying (1..=1000 chars)." }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "answer_question",
@@ -615,11 +640,13 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "reason": { "type": "string", "description": "Required explanation for answering on behalf of the user (1..=1000 chars)." }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "list_accounts",
             description: "List the Claude Code and Codex accounts (login profiles) start_session can run a new session under: id, name and provider only, never a credential. 'defaults' names, per provider, the account a start_session without 'account' uses right now.",
             input_schema: json!({ "type": "object", "properties": {} }),
+            annotations: Some(READ_ONLY_ANNOTATIONS),
         },
         ToolDef {
             name: "subscribe_status",
@@ -636,6 +663,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     }
                 }
             }),
+            annotations: None,
         },
         ToolDef {
             name: "set_status_receipts",
@@ -647,6 +675,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "enabled": { "type": "boolean", "description": "false: don't notify me; true: send them again." }
                 }
             }),
+            annotations: None,
         },
     ]
 }

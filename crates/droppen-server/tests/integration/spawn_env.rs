@@ -848,7 +848,21 @@ async fn a_codex_start_with_no_account_is_the_bare_app_server() {
     assert_eq!(rest, ["app-server"]);
     assert_env(&spawn, server.clean_env(&[]), "codex, no account");
     assert_eq!(start["method"], "thread/start");
-    assert_eq!(start["params"], json!({"cwd": server.workspace(), "approvalPolicy": "never"}));
+    assert_eq!(
+        start["params"],
+        json!({
+            "cwd": server.workspace(),
+            "approvalPolicy": {
+                "granular": {
+                    "sandbox_approval": false,
+                    "rules": false,
+                    "skill_approval": false,
+                    "request_permissions": false,
+                    "mcp_elicitations": true
+                }
+            }
+        })
+    );
 }
 
 /// An account adds a model provider whose key is read from a variable of the
@@ -874,7 +888,19 @@ async fn a_codex_start_on_an_env_account_gets_the_block_its_key_and_a_provider_o
     );
     assert_eq!(
         start["params"],
-        json!({"cwd": server.workspace(), "approvalPolicy": "never", "modelProvider": "remote_hand"})
+        json!({
+            "cwd": server.workspace(),
+            "approvalPolicy": {
+                "granular": {
+                    "sandbox_approval": false,
+                    "rules": false,
+                    "skill_approval": false,
+                    "request_permissions": false,
+                    "mcp_elicitations": true
+                }
+            },
+            "modelProvider": "remote_hand"
+        })
     );
 }
 

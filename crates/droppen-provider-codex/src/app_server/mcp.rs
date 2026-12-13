@@ -49,12 +49,11 @@ use droppen_provider::common::{new_uuid, session_workdir};
 use droppen_provider::{require_provider, runs, shim, InjectError, McpLease, SpawnPermit, StdioMcpServer};
 use droppen_sessions::Source;
 
+use super::approval::handshake_initialize_and_open_thread;
 use super::codex_config::{discover_existing_codex_mcp, is_mcp_config_error, resolve_codex_mounts, DisableScope};
 use super::driver::Driver;
-use super::protocol::{
-    rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, RpcFailure, ThreadParams, ThreadSettings,
-};
-use super::{claim_refusal, codex_mcp_args, toml_string, Cmd, CodexAccount, CodexRun, CodexRuns, CHAT_SYSTEM_PROMPT};
+use super::protocol::ThreadSettings;
+use super::{claim_refusal, codex_mcp_args, toml_string, Cmd, CodexAccount, CodexRun, CodexRuns};
 
 /// Agent identifier used in MCP `agents` filters for Codex sessions.
 pub(super) const CODEX_AGENT_ID: &str = "codex";
@@ -157,6 +156,7 @@ pub(super) struct CodexOpenArgs<'a> {
     pub(super) cwd: &'a Path,
     pub(super) thread_cwd: &'a str,
     pub(super) chat: bool,
+    pub(super) permission: Option<&'a str>,
     pub(super) account: Option<&'a CodexAccount>,
     #[cfg(test)]
     pub(super) emit_test_steps: bool,
@@ -169,6 +169,7 @@ pub(super) struct OpenedCodexThread {
     pub(super) thread_id: String,
     pub(super) result: Value,
     pub(super) mcp_lease: Option<Arc<dyn McpLease>>,
+    pub(super) granular_supported: bool,
 }
 
 enum OpenError {
@@ -538,12 +539,13 @@ impl CodexRuns {
 
         let setup = self.handshake_codex_thread(permit, &mut link, req, &mut mcp_setup).await;
         match setup {
-            Ok((thread_id, result)) => Ok(OpenedCodexThread {
+            Ok((thread_id, result, granular_supported)) => Ok(OpenedCodexThread {
                 sidecars,
                 link,
                 thread_id,
                 result,
                 mcp_lease: mcp_setup.lease,
+                granular_supported,
             }),
             Err((error, rpc_is_mcp_error)) => {
                 if req.id.is_none() {
@@ -579,55 +581,8 @@ impl CodexRuns {
         link: &mut shim::Link,
         req: &CodexOpenArgs<'_>,
         mcp_setup: &mut CodexMcpSetup,
-    ) -> Result<(String, Value), (InjectError, bool)> {
-        let launch = req.account.map(|account| &account.launch);
-        let client_info = ClientInfo {
-            name: "remote_hand",
-            title: "remote-hand",
-            version: droppen_http::PACKAGE_VERSION,
-        };
-        rpc_raw(self, link, "initialize", InitializeParams { client_info })
-            .await
-            .map_err(|f| (f.into_inject_error(), false))?;
-        write(
-            link,
-            &Notification {
-                method: "initialized",
-                params: NoParams {},
-            },
-        )
-        .await
-        .map_err(|e| (e, false))?;
-        let mut params = ThreadParams {
-            cwd: req.thread_cwd,
-            approval_policy: ApprovalPolicy::Never,
-            thread_id: req.id,
-            exclude_turns: req.id.is_some(),
-            model_provider: launch
-                .is_some_and(|launch| !launch.extra_args.is_empty())
-                .then_some(crate::login::CODEX_PROVIDER_ID),
-            base_instructions: req.chat.then_some(CHAT_SYSTEM_PROMPT),
-            config: mcp_setup.thread_config(),
-        };
-        let result = if let Some(thread_id) = req.id {
-            match rpc_raw(self, link, "thread/resume", &params).await {
-                Ok(result) => result,
-                Err(failure) if failure.is_exclude_turns_rejection() => {
-                    let (code, bytes) = failure.log_fields();
-                    tracing::warn!(
-                        session = %thread_id,
-                        code,
-                        bytes,
-                        "Codex rejected excludeTurns on thread/resume; retrying once without excludeTurns"
-                    );
-                    params.exclude_turns = false;
-                    rpc_raw(self, link, "thread/resume", &params).await.map_err(split_mcp_failure)?
-                }
-                Err(failure) => return Err(split_mcp_failure(failure)),
-            }
-        } else {
-            rpc_raw(self, link, "thread/start", &params).await.map_err(split_mcp_failure)?
-        };
+    ) -> Result<(String, Value, bool), (InjectError, bool)> {
+        let (result, granular_supported) = handshake_initialize_and_open_thread(self, link, req, mcp_setup).await?;
         let resolved = result["thread"]["id"]
             .as_str()
             .ok_or_else(|| (InjectError::message("Codex returned no thread id"), false))?
@@ -643,7 +598,7 @@ impl CodexRuns {
         if req.emit_test_steps {
             self.host.step("codex thread", Source::Codex, Some(&resolved));
         }
-        Ok((resolved, result))
+        Ok((resolved, result, granular_supported))
     }
 
     /// After `thread/start` returns the canonical `resolved_id` (and before
@@ -748,11 +703,6 @@ impl CodexRuns {
             launch,
         }))
     }
-}
-
-fn split_mcp_failure(failure: RpcFailure) -> (InjectError, bool) {
-    let is_mcp = failure.is_mcp_config_error();
-    (failure.into_inject_error(), is_mcp)
 }
 
 impl Driver {
@@ -883,6 +833,7 @@ impl Driver {
             return Err(InjectError::message("the session's working directory is not valid UTF-8"));
         };
         let mut permit = self.lease.respawn_permit();
+        let permission = self.respawn_permission_hint();
         let opened = self
             .runs
             .open_codex_thread(
@@ -892,6 +843,7 @@ impl Driver {
                     cwd: &cwd,
                     thread_cwd,
                     chat: self.record.payload.chat == Some(true),
+                    permission,
                     account: account.as_ref(),
                     #[cfg(test)]
                     emit_test_steps: false,
@@ -901,6 +853,7 @@ impl Driver {
 
         let old_run_id = self.record.run_id.clone();
         self.state.cursor = opened.link.at();
+        self.state.granular_supported = opened.granular_supported;
         self.state.settings = serde_json::to_value(ThreadSettings {
             model: &opened.result["model"],
             effort: &opened.result["reasoningEffort"],

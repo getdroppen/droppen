@@ -6,7 +6,7 @@ use super::*;
 /// every line it reads to `codex-stdin.jsonl` in its working directory.
 /// `home` becomes the test root the fake insists on; the guard puts the
 /// child `PATH` back when it goes.
-fn fake_codex_registry(home: &std::path::Path, instance: &str) -> (droppen_base::process_env::ChildPathGuard, Arc<InjectionRegistry>) {
+pub(super) fn fake_codex_registry(home: &std::path::Path, instance: &str) -> (droppen_base::process_env::ChildPathGuard, Arc<InjectionRegistry>) {
     let guard = droppen_base::process_env::ChildPathGuard::take();
     // The stand-in app server runs only under a test root.
     std::fs::write(home.join(".rh-test-root"), b"").expect("test root");
@@ -629,7 +629,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
     assert_eq!(
         lines[0],
         wire(
-            r#"{"id":"UUID","method":"initialize","params":{"clientInfo":{"name":"remote_hand","title":"remote-hand","version":"VERSION"}}}"#,
+            r#"{"id":"UUID","method":"initialize","params":{"clientInfo":{"name":"remote_hand","title":"remote-hand","version":"VERSION"},"capabilities":{"experimentalApi":true}}}"#,
             &[("UUID", &id_of(&lines[0])), ("VERSION", droppen_http::PACKAGE_VERSION)]
         )
     );
@@ -637,7 +637,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
     assert_eq!(
         lines[2],
         wire(
-            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"WORK","approvalPolicy":"never","threadId":"THREAD","excludeTurns":true,"modelProvider":"remote_hand","baseInstructions":"PERSONA"}}"#,
+            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"WORK","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"threadId":"THREAD","excludeTurns":true,"modelProvider":"remote_hand","baseInstructions":"PERSONA"}}"#,
             &[("UUID", &id_of(&lines[2])), ("WORK", &work), ("THREAD", THREAD), ("PERSONA", CHAT_SYSTEM_PROMPT)]
         )
     );
@@ -645,7 +645,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
     assert_eq!(
         lines[3],
         wire(
-            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"hi"}],"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"},"threadId":"THREAD","clientUserMessageId":"QID"}}"#,
+            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"hi"}],"sandboxPolicy":{"type":"readOnly"},"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"threadId":"THREAD","clientUserMessageId":"QID"}}"#,
             &[("QID", &qid), ("THREAD", THREAD)]
         )
     );
