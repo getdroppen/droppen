@@ -385,8 +385,9 @@ function PaneArea() {
   panesRef.current = panes;
   const wide = useMediaQuery("(min-width: 768px)");
   // While the recording modal is open the layout stays on its side of the
-  // breakpoint: the other side builds the routed view anew, and the composer
-  // the transcript is for with it. It follows the window once the modal lets go.
+  // breakpoint: a phone's hides every pane but the routed view, and a
+  // recording in one of those would stop. It follows the window once the
+  // modal lets go.
   const held = useViewHeld();
   const [desktop, setDesktop] = useState(wide);
   if (!held && desktop !== wide) setDesktop(wide);
@@ -406,15 +407,9 @@ function PaneArea() {
       ),
     [routeMachine],
   );
-  // Splitting is a desktop feature: phones always render the routed view alone.
-  if (!desktop) {
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1">
-        <MainOutlet />
-      </div>
-    );
-  }
-  return <PaneTreeView api={panes} mainMachine={routeMachine} renderLeaf={renderLeaf} />;
+  // Splitting is a desktop feature: phones show the routed view alone, in the
+  // same tree (`solo`), so that crossing the breakpoint never builds it anew.
+  return <PaneTreeView api={panes} mainMachine={routeMachine} renderLeaf={renderLeaf} solo={!desktop} />;
 }
 
 export function RootLayout() {

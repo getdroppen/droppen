@@ -336,6 +336,8 @@ export function ComposerBox({
   const voiceModalRef = useRef<HTMLDivElement>(null);
   /** Where the cursor goes when the modal hands the focus back: after the transcript. */
   const voiceCaretRef = useRef<number | null>(null);
+  /** The field has had the focus since it was built: its cursor is one the reader (or the app) put there. */
+  const caretPlacedRef = useRef(false);
   const coarsePointer = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   // A transcript goes in at the cursor (over what is selected), never sent,
   // and only into this composer's own text.
@@ -343,7 +345,10 @@ export function ComposerBox({
     (said, mayFocus) => {
       const field = textareaRef.current;
       const current = field ? field.value : textNow.current;
-      const at = insertAt(current, field?.selectionStart ?? current.length, field?.selectionEnd ?? current.length, said);
+      // A field never focused has its cursor at the start only by default:
+      // the transcript then goes at the end, not before everything.
+      const placed = field && (caretPlacedRef.current || field.selectionStart > 0 || field.selectionEnd > 0) ? field : null;
+      const at = insertAt(current, placed?.selectionStart ?? current.length, placed?.selectionEnd ?? current.length, said);
       // On a phone the field is not focused while the sheet is still up (the
       // keyboard would come up under it): the text is set, and the focus goes
       // back once the modal has closed. Nor from a pane no longer the current
@@ -415,6 +420,7 @@ export function ComposerBox({
         value={text}
         disabled={disabled}
         autoFocus={autoFocus}
+        onFocus={() => (caretPlacedRef.current = true)}
         {...ime.props}
         onCompositionEnd={(e) => {
           ime.props.onCompositionEnd(e);

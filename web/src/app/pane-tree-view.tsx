@@ -138,6 +138,7 @@ const PaneLeaf = memo(function PaneLeaf({
   onCloseLeaf,
   renderLeaf,
   active,
+  solo,
 }: {
   leaf: LeafNode;
   focused: boolean;
@@ -147,6 +148,8 @@ const PaneLeaf = memo(function PaneLeaf({
   onCloseLeaf: (id: string) => void;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active: boolean;
+  /** The routed view shown alone (a phone's layout): no frame and no unread pill, as outside a pane. */
+  solo: boolean;
 }) {
   // Being read needs all three: this tree is showing, this pane has the focus
   // (an unsplit one always does), and so does every pane it is nested in.
@@ -168,10 +171,11 @@ const PaneLeaf = memo(function PaneLeaf({
       onPointerDownCapture={handleFocus}
       onFocusCapture={handleFocus}
       data-pane-id={leaf.id}
+      data-pane-solo={solo || undefined}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
       <PaneSeatContext.Provider value={seat}>
-        <PaneBadgeContext.Provider value={pane.unread > 0 ? pane : null}>
+        <PaneBadgeContext.Provider value={!solo && pane.unread > 0 ? pane : null}>
           {leaf.content.kind === "main" ? (
             // The routed view is the router's: its own boundary resets as the
             // address moves (`RoutedViewBoundary`, around the outlet alone, so
@@ -188,7 +192,7 @@ const PaneLeaf = memo(function PaneLeaf({
           )}
         </PaneBadgeContext.Provider>
       </PaneSeatContext.Provider>
-      <PaneFrame state={pane.state} focused={focused} />
+      {!solo && <PaneFrame state={pane.state} focused={focused} />}
     </div>
   );
 });
@@ -282,6 +286,7 @@ const PaneTreeNode = memo(function PaneTreeNode({
   onResize,
   renderLeaf,
   active,
+  solo,
 }: {
   node: PaneNode;
   focusedId: string;
@@ -292,55 +297,62 @@ const PaneTreeNode = memo(function PaneTreeNode({
   onResize: (splitId: string, ratio: number) => void;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active: boolean;
+  solo: boolean;
 }) {
   if (node.type === "leaf") {
     return (
       <PaneLeaf
         leaf={node}
-        focused={hasSplit && focusedId === node.id}
-        hasSplit={hasSplit}
+        focused={!solo && hasSplit && focusedId === node.id}
+        hasSplit={!solo && hasSplit}
         onFocus={onFocus}
         onResetLeaf={onResetLeaf}
         onCloseLeaf={onCloseLeaf}
         renderLeaf={renderLeaf}
         active={active}
+        solo={solo}
       />
     );
   }
   const pct = node.ratio * 100;
+  // Alone, the half holding the routed view takes the whole space and the
+  // other stays mounted, hidden, as a screen switched away from does.
+  const shown = solo ? (holdsMain(node.children[0]) ? 0 : 1) : null;
+  const half = (i: 0 | 1) => (
+    <div
+      className={`flex min-h-0 min-w-0 overflow-hidden ${shown !== null && shown !== i ? "hidden" : ""}`}
+      style={{ flex: shown === null ? `1 1 ${i === 0 ? pct : 100 - pct}%` : "1 1 100%" }}
+    >
+      <PaneVisibilityProvider visible={shown === null || shown === i}>
+        <PaneTreeNode
+          node={node.children[i]}
+          focusedId={focusedId}
+          hasSplit={hasSplit}
+          onFocus={onFocus}
+          onResetLeaf={onResetLeaf}
+          onCloseLeaf={onCloseLeaf}
+          onResize={onResize}
+          renderLeaf={renderLeaf}
+          active={active && (shown === null || shown === i)}
+          solo={solo}
+        />
+      </PaneVisibilityProvider>
+    </div>
+  );
   return (
     <div className={`relative flex min-h-0 min-w-0 flex-1 ${node.direction === "column" ? "flex-col" : ""}`}>
-      <SplitMarks node={node} />
-      <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${pct}%` }}>
-        <PaneTreeNode
-          node={node.children[0]}
-          focusedId={focusedId}
-          hasSplit={hasSplit}
-          onFocus={onFocus}
-          onResetLeaf={onResetLeaf}
-          onCloseLeaf={onCloseLeaf}
-          onResize={onResize}
-          renderLeaf={renderLeaf}
-          active={active}
-        />
-      </div>
-      <SplitDivider split={node} onResize={onResize} />
-      <div className="flex min-h-0 min-w-0 overflow-hidden" style={{ flex: `1 1 ${100 - pct}%` }}>
-        <PaneTreeNode
-          node={node.children[1]}
-          focusedId={focusedId}
-          hasSplit={hasSplit}
-          onFocus={onFocus}
-          onResetLeaf={onResetLeaf}
-          onCloseLeaf={onCloseLeaf}
-          onResize={onResize}
-          renderLeaf={renderLeaf}
-          active={active}
-        />
-      </div>
+      {!solo && <SplitMarks node={node} />}
+      {half(0)}
+      {!solo && <SplitDivider split={node} onResize={onResize} />}
+      {half(1)}
     </div>
   );
 });
+
+/** Whether the routed view (the `main` leaf) is in this part of the tree. */
+function holdsMain(node: PaneNode): boolean {
+  return node.type === "leaf" ? node.content.kind === "main" : holdsMain(node.children[0]) || holdsMain(node.children[1]);
+}
 
 /**
  * Renders a pane tree; the caller decides what a leaf's content looks like.
@@ -354,12 +366,20 @@ export function PaneTreeView({
   renderLeaf,
   active = true,
   mainMachine,
+  solo = false,
 }: {
   api: PaneTreeApi;
   renderLeaf: (leaf: LeafNode) => React.ReactNode;
   active?: boolean;
   /** The device the `main` leaf (the routed view) is about; the home's by default. */
   mainMachine?: MachineKey;
+  /**
+   * Only the routed view, at full size (a phone's layout): the other panes
+   * stay mounted, hidden. The routed view keeps its place in the tree, so
+   * crossing the breakpoint never builds it anew — what a composer in it
+   * holds (its text, selection, focus) stays.
+   */
+  solo?: boolean;
 }) {
   const home = useHomeMachine();
   // Devices the page has: a pane of one it does not have says so itself, and
@@ -389,6 +409,7 @@ export function PaneTreeView({
           onResize={onResize}
           renderLeaf={renderLeaf}
           active={active}
+          solo={solo}
         />
       </PaneTreeMixedContext.Provider>
     </PaneVisibilityProvider>
