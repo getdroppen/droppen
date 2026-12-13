@@ -364,9 +364,12 @@ async fn stdio_post(
         let redactor = hosted_redactor(state, &hosted);
         // Its own time to start, whatever the server's timeout: a command
         // fetched on its first run takes a while.
-        let answer = match hosted.exchange(&message).await {
-            Ok(answers) => last_within(answers, STDIO_START_TIMEOUT).await,
-            Err(_) => None,
+        let answer = {
+            let _init_guard = hosted.begin_initialize();
+            match hosted.exchange(&message).await {
+                Ok(answers) => last_within(answers, STDIO_START_TIMEOUT).await,
+                Err(_) => None,
+            }
         };
         let Some(answer) = answer else {
             if !super::lease::is_live(&state.drive.paths, caller) {
@@ -378,7 +381,7 @@ async fn stdio_post(
             }
             return Err(refuse(StatusCode::GATEWAY_TIMEOUT, "mcp_server_silent", "the MCP server did not answer initialize"));
         };
-        if !answer.succeeded() && !super::lease::is_live(&state.drive.paths, caller) {
+        if !super::lease::is_live(&state.drive.paths, caller) {
             return Err(refuse(
                 StatusCode::UNAUTHORIZED,
                 "mcp_proxy_token_revoked",
