@@ -276,15 +276,22 @@ async fn a_request_given_up_on_leaves_the_process_idle() {
 
 /// r7 L1: what a process says while no request is open goes nowhere, and
 /// is nothing to do: one that keeps talking to nobody is ended once idle.
+/// Its first three come in the write of its answer, so they are read right
+/// behind it, long before it can be idle, however late the rest come. It
+/// ends no sooner than the idle bound after what it last had to do: idle,
+/// not cut off. `unheard` tells the idle clock apart from one message.
 #[tokio::test]
 async fn a_process_that_talks_to_nobody_is_idle_all_the_same() {
+    let idle = Duration::from_millis(300);
     let dir = tempfile::tempdir().expect("tempdir");
-    let (hosts, leases) = hosts_with(dir.path(), Duration::from_millis(300), &["sess-1"]);
+    let (hosts, leases) = hosts_with(dir.path(), idle, &["sess-1"]);
     let one = start(&hosts, &server(dir.path(), "example-local"), "acp/sess-1", leases[0].nonce()).await;
-    let marker = dir.path().join("chattering");
-    call(&one, 1, "chatter", json!({"every": 0.02, "marker": marker})).await;
+    let answered = call(&one, 1, "chatter", json!({"every": 0.02})).await;
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    let busy = lock(&one.state).last_used;
     until("the process talking to nobody to end", || hosts.len() == 0).await;
-    assert!(marker.exists(), "it was talking before it ended");
+    assert!(busy.elapsed() >= idle, "ended idle, not before: {:?}", busy.elapsed());
+    assert!(lock(&one.state).unheard >= 3, "it was talking to nobody before it ended");
 }
 
 /// r7 L1: a process whose client reads what it says is kept, and once
@@ -658,3 +665,5 @@ async fn starts_and_stops_are_logged_without_the_environment() {
     assert!(lines.iter().any(|line| line.contains("reason=\"its client closed it\"")), "{lines:#?}");
     assert!(!lines.iter().any(|line| line.contains(TOKEN) || line.contains("dddddddd") || line.contains(one.sid())), "{lines:#?}");
 }
+
+mod unheard;

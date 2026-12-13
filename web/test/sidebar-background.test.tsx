@@ -41,6 +41,12 @@ function row(summary: SessionSummary) {
   return JSDOM.fragment(draw(<SessionRow session={summary} dirLabel="/demo" nested />));
 }
 
+function titleLine(view: DocumentFragment, title: string) {
+  const line = view.querySelector("a > div:first-of-type");
+  assert.ok(line && line.textContent?.includes(title));
+  return line;
+}
+
 test("expanded and folded headings count each background session once, independently of work and unread", () => {
   const sessions = [{ ...background, unreadCount: 4 }, working, queued, asking, session("done", { status: "waiting" })];
   for (const open of [true, false]) {
@@ -61,7 +67,7 @@ test("background alone needs no live dot or edge, even without a resident count"
   assert.equal(group.querySelector("[data-live], [data-edge], [data-activity=working]"), null);
   const pure = row(background);
   assert.equal(pure.querySelectorAll(mark).length, 1);
-  assert.equal(pure.querySelector(mark)?.textContent, "background 5");
+  assert.equal(titleLine(pure, background.title).querySelector(mark)?.textContent, "background 5");
   assert.equal(pure.querySelector("[data-live], [data-edge]"), null);
 });
 
@@ -103,12 +109,14 @@ test("a question can take the main badge even when only the background activity 
 });
 
 for (const [kind, summary] of Object.entries({ working, queued, asking })) {
-  test(`${kind} rows keep the main chip and unread count with a static task count in the metadata`, () => {
+  test(`${kind} rows show activity, background tasks and unread together on the title line`, () => {
     const view = row({ ...summary, unreadCount: 7 });
-    const primary = view.querySelector(`[data-activity="${kind}"]`);
-    assert.ok(primary?.parentElement?.querySelector("[data-unread='7']"));
-    const secondary = view.querySelector(mark);
-    assert.ok(secondary?.parentElement?.querySelector("[data-source]"));
+    const line = titleLine(view, summary.title);
+    const primary = line.querySelector(`[data-activity="${kind}"]`);
+    const secondary = line.querySelector(mark);
+    assert.ok(primary && secondary);
+    assert.equal(primary.nextElementSibling, secondary);
+    assert.equal(secondary.nextElementSibling?.getAttribute("data-unread"), "7");
     assert.equal(secondary.textContent, String(summary.resident?.background));
     assert.equal(secondary.querySelector("[data-live]"), null);
     assert.equal(view.querySelectorAll(mark).length, 1);
