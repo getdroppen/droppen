@@ -92,7 +92,7 @@ pub struct Drive {
     /// What the agent bus's status receipts remember between events
     /// ([`agents::status`]).
     pub agent_status: agents::StatusReceipts,
-    /// Instance-scoped extra MCP servers for ACP sessions.
+    /// Instance-scoped extra MCP servers for agent sessions.
     pub mcp: Arc<mcp::McpServers>,
     /// The speech-to-text providers voice input sends its recordings to.
     pub voice: Arc<voice::VoiceProviders>,

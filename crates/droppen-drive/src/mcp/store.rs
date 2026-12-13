@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use droppen_base::env_block::{parse_env_block, EnvVar};
 use droppen_base::process_env::{
-    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
-    NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
+    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
+    MCP_TOKEN_ENV, MCP_URL_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
 };
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::{double_option, Optional};
@@ -95,6 +95,8 @@ pub(super) const DENIED_MCP_ENV_KEYS: &[&str] = &[
     AGENTS_CONFIG_ENV,
     MCP_URL_ENV,
     MCP_TOKEN_ENV,
+    MCP_CONFIG_ENV,
+    MCP_SERVER_ENV,
     droppen_base::program::RUN_AS_ENV,
 ];
 
@@ -278,7 +280,7 @@ pub struct McpServer {
     pub enabled: bool,
     /// Transport protocol (`http` or `stdio`).
     pub transport: McpTransport,
-    /// ACP agent id allowlist; empty means all ACP agents.
+    /// Agent id allowlist (`claude`, `codex`, `agy`, or custom ACP agent ids); empty means all non-chat sessions.
     pub agents: Vec<String>,
     /// Endpoint URL for `http` servers.
     pub url: String,
@@ -439,15 +441,15 @@ pub(super) struct RuntimeConfig<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerInfo {
-    /// Unique slug within this instance (also the MCP server name sent to ACP).
+    /// Unique slug within this instance (also the default MCP server name).
     pub id: String,
     /// Human-readable display name.
     pub name: String,
-    /// Whether this server is enabled for ACP sessions.
+    /// Whether this server is enabled for non-chat agent sessions.
     pub enabled: bool,
     /// Transport protocol (`http` or `stdio`).
     pub transport: McpTransport,
-    /// ACP agent ids this server applies to; empty means all ACP agents.
+    /// Agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids) this server applies to; empty means all non-chat sessions.
     pub agents: Vec<String>,
     /// Endpoint URL for `http` servers; any query parameter values are masked
     /// (`?key=[redacted]`) and never echoed back.
@@ -502,7 +504,7 @@ pub struct McpServerUpdate {
     /// Transport (`http` or `stdio`); required when creating a new server, absent leaves it alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub transport: Optional<McpTransport>,
-    /// Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone.
+    /// Restrict to specific agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids); `[]` applies to all non-chat sessions, absent leaves it alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub agents: Optional<Vec<String>>,
     /// Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).
@@ -956,7 +958,7 @@ pub(super) fn parse_env(block: &str) -> Result<Vec<EnvVar>, String> {
 /// Validate and deduplicate an `agents` filter list.
 pub(super) fn validate_agents(agents: &[String]) -> Result<Vec<String>, String> {
     if agents.len() > MAX_AGENTS_FILTER {
-        return Err(format!("at most {MAX_AGENTS_FILTER} ACP agent ids can be listed"));
+        return Err(format!("at most {MAX_AGENTS_FILTER} agent ids can be listed"));
     }
     let mut seen = HashSet::with_capacity(agents.len());
     let mut out = Vec::with_capacity(agents.len());

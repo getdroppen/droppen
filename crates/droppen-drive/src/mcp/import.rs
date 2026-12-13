@@ -226,7 +226,7 @@ pub struct McpImportItemRequest {
     /// Optional enabled override; defaults to `false` if Claude Code marks `disabled: true`, else `true`.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub enabled: Optional<bool>,
-    /// Optional ACP agent allowlist override; empty applies to all ACP agents.
+    /// Optional agent allowlist override (`claude`, `codex`, `agy`, or custom ACP agent ids); empty applies to all non-chat sessions.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub agents: Optional<Vec<String>>,
     /// Whether to overwrite an existing server with the same target id (defaults to `false`).

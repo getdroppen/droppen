@@ -1,4 +1,4 @@
-//! Instance-scoped extra MCP servers for ACP sessions.
+//! Instance-scoped extra MCP servers for agent sessions.
 //!
 //! Each Droppen instance stores its configured extra MCP servers in
 //! `instance_db`'s `mcp_servers` table (`0600` SQLite WAL), completely isolated
@@ -40,6 +40,8 @@
 //!   env and URL query values, and is refused (`409`) rather than overwritten.
 
 pub mod attach;
+#[cfg(test)]
+mod attach_tests;
 pub mod bridge;
 pub mod check;
 pub(crate) mod host;

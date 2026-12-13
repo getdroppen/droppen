@@ -837,6 +837,8 @@ impl Harness {
                 draft: registry.draft_writer(SESSION),
                 phase_moved: std::sync::atomic::AtomicBool::new(false),
                 pending_slash_model: None,
+                mcp_lease: None,
+                mcp_refresh: false,
             }
             .run(),
         );

@@ -1538,3 +1538,6 @@ async fn starts_racing_changes_leave_no_process_of_an_old_environment() {
         }
     }
 }
+
+#[cfg(unix)]
+mod lease_retire;

@@ -91,8 +91,9 @@ pub fn check_private(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fails for an already-open file descriptor that is not a regular file or
-/// that others can read (mode bits `0o077`), without naming its host path.
+/// Fails for an already-open file descriptor that is not a regular file, is
+/// not owned by the current effective UID, or that others can read (mode bits
+/// `0o077`), without naming its host path.
 ///
 /// Inspects the opened file directly (`fstat`) so callers avoid TOCTOU races
 /// between a path-based permission check and reading the file contents.
@@ -105,12 +106,43 @@ pub fn check_private_file(file: &std::fs::File) -> Result<(), String> {
     }
     #[cfg(unix)]
     {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid` is an infallible POSIX syscall with no preconditions.
+        let expected_uid = unsafe { libc::geteuid() };
+        let actual_uid = meta.uid();
+        if actual_uid != expected_uid {
+            return Err(format!("file is owned by uid {actual_uid}; expected {expected_uid}"));
+        }
         let mode = meta.permissions().mode();
         if mode & 0o077 != 0 {
             return Err(format!("file is readable by others (mode {:o}); expected 0600", mode & 0o777));
         }
     }
     Ok(())
+}
+
+/// Open `path` without following symlinks (`O_NOFOLLOW` on Unix), verify it is
+/// a private regular file owned by the current user (`0600`), and read at most
+/// `max_bytes` bytes.
+pub fn read_private_file_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    let file = options
+        .open(path)
+        .map_err(|error| format!("cannot open private file: {error}"))?;
+    check_private_file(&file)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|error| format!("cannot read private file: {error}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("private file exceeds {max_bytes} byte limit"));
+    }
+    Ok(buf)
 }
 
 fn write(path: &Path, data: &[u8], create_parent: bool) -> std::io::Result<()> {
