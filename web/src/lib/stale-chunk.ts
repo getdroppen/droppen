@@ -8,10 +8,14 @@
  *
  * - **stale** (app updated): online, and probing the failed asset yields 404,
  *   200 `text/html` (SPA fallback), or the service worker's 502 integrity
- *   refusal — or (when the browser omits the asset URL, as WebKit does)
- *   probing `/` returns an HTML shell naming a different entry script hash or
- *   the service worker has already observed a frontend version drift.
- * - **network**: offline, fetch rejected, or non-stale 5xx / transient error.
+ *   refusal **and** a `no-store` probe of `/` confirms the server is not
+ *   already serving this page's current entry script — or (when the browser
+ *   omits the asset URL, as WebKit does) probing `/` returns an HTML shell
+ *   naming a different entry script hash or the service worker has already
+ *   observed a frontend version drift.
+ * - **network**: offline, fetch rejected, non-stale 5xx / transient error, or
+ *   the server is already serving this page's current entry script (meaning
+ *   the current build's own asset is missing or broken on the server).
  */
 
 export type ChunkFailureKind = "stale" | "network";
@@ -161,10 +165,21 @@ export async function classifyChunkLoadError(error: unknown, deps: ClassifyChunk
   if (assetUrl) {
     try {
       const res = await fetchImpl(assetUrl, { cache: "no-store" });
-      if (res.status === 404) return "stale";
-      if (res.status === 200 && isHtmlContentType(res)) return "stale";
-      if (await isSwIntegrityRefusal(res)) return "stale";
-      return "network";
+      const assetLooksStale =
+        res.status === 404 || (res.status === 200 && isHtmlContentType(res)) || (await isSwIntegrityRefusal(res));
+      if (!assetLooksStale) return "network";
+
+      // Confirm via a `no-store` shell probe that the server actually moved on
+      // from this page's entry script. If the page is already on the server's
+      // latest build, a missing or HTML-fallback chunk is a server fault rather
+      // than a stale tab — offer Retry + Reload instead of auto-reloading again.
+      const currentEntry = currentEntryScriptSrc(deps.doc);
+      if (!currentEntry) return "stale";
+      const shellRes = await fetchImpl("/", { cache: "no-store", headers: { accept: "text/html" } });
+      if (!shellRes.ok) return "network";
+      const serverEntry = extractEntryScriptFromHtml(await shellRes.text());
+      if (serverEntry && serverEntry === currentEntry) return "network";
+      return "stale";
     } catch {
       return "network";
     }

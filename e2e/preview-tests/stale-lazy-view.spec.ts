@@ -52,6 +52,7 @@ interface HotSwapServer {
   setAssetMode(mode: AssetMode): void;
   setHubMode(enabled: boolean): void;
   setFailAssetPattern(pattern: RegExp | null): void;
+  setMissingAssetPattern(pattern: RegExp | null): void;
   resetHub(): void;
   close(): Promise<void>;
 }
@@ -85,6 +86,7 @@ async function startHotSwapServer(distA: string, distB: string): Promise<HotSwap
   let assetMode: AssetMode = "local";
   let hubMode = false;
   let failAssetPattern: RegExp | null = null;
+  let missingAssetPattern: RegExp | null = null;
   let hub = createHubState();
   let port = 0;
 
@@ -266,7 +268,7 @@ async function startHotSwapServer(distA: string, distB: string): Promise<HotSwap
       return;
     }
     const candidate = join(dir, rel);
-    if (rel !== "index.html" && existsSync(candidate) && statSync(candidate).isFile()) {
+    if (rel !== "index.html" && !missingAssetPattern?.test(p) && existsSync(candidate) && statSync(candidate).isFile()) {
       const ct = MIME[extname(candidate)] ?? "application/octet-stream";
       const cacheControl =
         p === "/sw.js"
@@ -318,6 +320,9 @@ async function startHotSwapServer(distA: string, distB: string): Promise<HotSwap
         },
         setFailAssetPattern(pattern) {
           failAssetPattern = pattern;
+        },
+        setMissingAssetPattern(pattern) {
+          missingAssetPattern = pattern;
         },
         resetHub() {
           hub = createHubState();
@@ -536,6 +541,55 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
       harness.setFailAssetPattern(null);
     }
   });
+
+  for (const mode of ["local", "cloud"] as const) {
+    test(`broken Build B target view (${mode} mode) auto-navigates at most once and shows Retry + Reload`, async ({ page }) => {
+      harness.setHubMode(false);
+      harness.setAssetMode(mode);
+      harness.setBuild("A");
+      harness.setMissingAssetPattern(null);
+
+      await page.addInitScript(() => {
+        const key = "droppen.e2e.docLoads";
+        const count = Number(sessionStorage.getItem(key) ?? "0") + 1;
+        sessionStorage.setItem(key, String(count));
+      });
+
+      try {
+        await page.goto(`${harness.url}/sessions`);
+        await waitForSwReady(page);
+        expect(await currentPageEntry(page)).toBe(entryA);
+        expect(await page.evaluate(() => Number(sessionStorage.getItem("droppen.e2e.docLoads") ?? "0"))).toBe(1);
+
+        // Hot-swap A -> B while Build B's own settings-view chunk also responds
+        // with 404 (local) or 200 text/html (cloud).
+        harness.setBuild("B");
+        harness.setMissingAssetPattern(/^\/assets\/settings-view-.*\.js$/);
+
+        await page.locator('nav a[href="/settings"]').click();
+
+        // Must land on Build B after at most ONE automatic navigation (total doc loads === 2),
+        // then classify the broken Build B asset as a retryable error (not "App updated").
+        const card = page.locator("[data-chunk-error]");
+        await expect(card).toBeVisible({ timeout: 15_000 });
+        await expect(page.locator("[data-stale-chunk]")).toHaveCount(0);
+        await expect(card.getByRole("button", { name: "重试" })).toBeVisible();
+        await expect(card.getByRole("button", { name: "刷新" })).toBeVisible();
+        expect(await currentPageEntry(page)).toBe(entryB);
+        expect(new URL(page.url()).pathname).toBe("/settings");
+        expect(await page.evaluate(() => Number(sessionStorage.getItem("droppen.e2e.docLoads") ?? "0"))).toBe(2);
+
+        // Once the server restores Build B's chunk, Retry recovers in-place on Build B.
+        harness.setMissingAssetPattern(null);
+        await card.getByRole("button", { name: "重试" }).click();
+        await expect(page.getByRole("heading", { name: /偏好设置|Preferences/i })).toBeVisible({ timeout: 15_000 });
+        expect(await currentPageEntry(page)).toBe(entryB);
+        expect(await page.evaluate(() => Number(sessionStorage.getItem("droppen.e2e.docLoads") ?? "0"))).toBe(2);
+      } finally {
+        harness.setMissingAssetPattern(null);
+      }
+    });
+  }
 
   test("stale route with #fragment reloads to Build B instead of stalling on a same-document hash scroll", async ({ page }) => {
     harness.setHubMode(false);

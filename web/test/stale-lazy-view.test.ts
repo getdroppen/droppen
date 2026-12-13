@@ -193,6 +193,75 @@ test("classifyChunkLoadError distinguishes stale (404, 200 text/html, SW 502) fr
     "stale",
   );
 
+  // Asset probe returns 404 / 200 HTML / SW 502, but `/` already serves this page's
+  // current entry script => treat as server/network error (not stale), so the page
+  // shows Retry + Reload instead of triggering a second auto-navigation.
+  const currentBuildDoc = {
+    querySelectorAll: () => [{ getAttribute: () => "/assets/index-BBB.js" }],
+  } as unknown as Document;
+  const sameBuildFetch = (assetRes: Response): typeof fetch =>
+    (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenCalls.push({ input, init });
+      if (String(input) === "/") {
+        return new Response('<script type="module" src="/assets/index-BBB.js"></script>', {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      return assetRes;
+    }) as typeof fetch;
+
+  assert.equal(
+    await classifyChunkLoadError(chromeErr, {
+      onLine: () => true,
+      doc: currentBuildDoc,
+      fetchImpl: sameBuildFetch(new Response("Not Found", { status: 404 })),
+    }),
+    "network",
+    "404 asset on the server's current build must classify as network, not stale",
+  );
+  assert.equal(seenCalls.at(-1)?.input, "/", "asset probe must verify `/` shell entry script");
+  assert.equal(seenCalls.at(-1)?.init?.cache, "no-store", "shell verification probe must use cache: no-store");
+  assert.equal(
+    await classifyChunkLoadError(chromeErr, {
+      onLine: () => true,
+      doc: currentBuildDoc,
+      fetchImpl: sameBuildFetch(
+        new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
+      ),
+    }),
+    "network",
+    "200 text/html asset fallback on the server's current build must classify as network, not stale",
+  );
+  assert.equal(
+    await classifyChunkLoadError(chromeErr, {
+      onLine: () => true,
+      doc: currentBuildDoc,
+      fetchImpl: sameBuildFetch(
+        new Response("/assets/settings-view-OLD.js: its bytes are not the ones this build lists (sha256); not served\n", {
+          status: 502,
+          statusText: "Integrity check failed",
+        }),
+      ),
+    }),
+    "network",
+    "SW 502 refusal when server already serves the current entry must classify as network, not stale",
+  );
+
+  // Contrast: when `/` names a newer entry script, 404 asset still classifies as stale.
+  const olderBuildDoc = {
+    querySelectorAll: () => [{ getAttribute: () => "/assets/index-AAA.js" }],
+  } as unknown as Document;
+  assert.equal(
+    await classifyChunkLoadError(chromeErr, {
+      onLine: () => true,
+      doc: olderBuildDoc,
+      fetchImpl: sameBuildFetch(new Response("Not Found", { status: 404 })),
+    }),
+    "stale",
+    "404 asset when `/` serves a different entry script must classify as stale",
+  );
+
   // Non-SW 502 / 503 => network (retryable server trouble)
   assert.equal(
     await classifyChunkLoadError(chromeErr, {
