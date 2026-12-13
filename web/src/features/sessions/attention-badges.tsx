@@ -98,7 +98,11 @@ export function BackgroundCount({ count, unit }: { count: number; unit: "session
  * animation, and still under reduced motion. A queue and background work are
  * busy too, but they need nothing from anyone, so their dot holds still.
  */
-export function ActivityChipView({ row, className }: { row: AttentionRow; className?: string }) {
+export function ActivityChipView({ row, alongsideBackground = false, className }: {
+  row: AttentionRow;
+  alongsideBackground?: boolean;
+  className?: string;
+}) {
   const { t } = useTranslation();
   // The duration is minutes, so a 30s clock is plenty, and only a working row
   // with a known start runs one at all.
@@ -121,7 +125,8 @@ export function ActivityChipView({ row, className }: { row: AttentionRow; classN
       title={title}
       data-activity={chip.kind}
       className={cn(
-        "inline-flex h-4 shrink-0 items-center gap-1 px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap",
+        "inline-flex h-4 items-center gap-1 px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap",
+        alongsideBackground ? "min-w-0 @max-[9rem]/session-title:gap-0.5 @max-[9rem]/session-title:px-0.5" : "shrink-0",
         CHIP_CLASS[chip.kind],
         className,
       )}
@@ -133,7 +138,12 @@ export function ActivityChipView({ row, className }: { row: AttentionRow; classN
       ) : chip.kind === "background" ? (
         <BackgroundDot />
       ) : null}
-      <span className="tabular-nums">{chipText(chip, t)}</span>
+      <span className={cn("tabular-nums", alongsideBackground && "truncate")}>
+        {/* In a narrow sidebar keep the state legible before spending space on turn details. */}
+        {alongsideBackground && chip.kind === "working" && chip.detail ? (
+          <>{t(chip.label)}<span className="@max-[12rem]/session-title:sr-only">{` · ${chip.detail}`}</span></>
+        ) : chipText(chip, t)}
+      </span>
     </span>
   );
 }
