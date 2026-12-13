@@ -57,7 +57,6 @@ test("the waveform takes in what the microphone hears, a bar per 50 ms, and pain
   await until("recording", () => voice.voiceState() === "recording");
   const waveform = () => inModal("[data-voice-waveform]");
   assert.equal(waveform()?.getAttribute("data-bars"), "0", "nothing heard yet");
-  assert.equal(waveform()?.getAttribute("data-wave"), "bars", "thin round bars, unless the preview asks for another look");
   assert.ok(waveform()?.querySelector("canvas"), "painted on a canvas, frame by frame (the shapes are in voice-wave.test.ts)");
   await React.act(async () => mic.speak(1));
   assert.equal(waveform()?.getAttribute("data-bars"), "20", "1 s: 20 bars");

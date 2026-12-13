@@ -8,8 +8,7 @@ import { expect, test, type Page } from "@playwright/test";
 //   was, and the focus back in the field (a phone leaves the keyboard down);
 // - while transcribing: the answer is thrown away, nothing is typed in.
 // Cancelling while the microphone is asked for is in `web/test/voice-cancel.test.tsx`
-// (the preview's microphone answers at once). And each of the waveform's
-// looks (`?wave=a|b|c`) paints its canvas.
+// (the preview's microphone answers at once).
 
 const modal = (page: Page) => page.locator("[data-voice-dialog]");
 const composer = (page: Page) => page.locator("textarea");
@@ -68,26 +67,3 @@ test("cancel while transcribing: the answer is thrown away, and nothing is typed
   await expect(composer(page)).toHaveValue("draft");
   expect(await uploads(page)).toBe(1);
 });
-
-for (const [wave, look] of [
-  ["a", "bars"],
-  ["b", "envelope"],
-  ["c", "pulse"],
-] as const) {
-  test(`the waveform's look ${wave} (${look}) paints its canvas`, async ({ page }) => {
-    await open(page, `scenario=voice-recording&wave=${wave}`);
-    const waveform = modal(page).locator("[data-voice-waveform]");
-    await expect(waveform).toHaveAttribute("data-wave", look);
-    // Something drawn: some pixel of the canvas is not blank.
-    await expect
-      .poll(() =>
-        waveform.locator("canvas").evaluate((canvas) => {
-          const c = canvas as HTMLCanvasElement;
-          const pixels = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
-          for (let i = 3; i < pixels.length; i += 4) if (pixels[i]! > 0) return true;
-          return false;
-        }),
-      )
-      .toBe(true);
-  });
-}

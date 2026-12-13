@@ -7,6 +7,8 @@ import { expect, test, type Page } from "@playwright/test";
 //   clock runs, and the focus is on the stop button, 44px high; Enter stops;
 //   the transcript goes in where the cursor was, not sent, and the focus
 //   goes back to the field after it (a phone leaves the keyboard down);
+// - the waveform is thin bars, a dot where it was quiet and tall for a
+//   stressed word;
 // - the focus stays in it: Tab goes round its own controls;
 // - a press on the backdrop does not close it; × throws the recording away,
 //   nothing is sent, and the focus goes back to the field;
@@ -37,6 +39,32 @@ async function startRecording(page: Page): Promise<void> {
 
 /** The waveform's canvas, as painted just now. */
 const painted = (page: Page) => modal(page).locator("[data-voice-waveform] canvas").evaluate((canvas) => (canvas as HTMLCanvasElement).toDataURL());
+
+/** The bars on the waveform's canvas, left to right along its middle line: each one's width and height in CSS pixels. */
+const barsPainted = (page: Page) =>
+  modal(page)
+    .locator("[data-voice-waveform] canvas")
+    .evaluate((canvas) => {
+      const c = canvas as HTMLCanvasElement;
+      const ratio = c.width / c.clientWidth;
+      const { data, width, height } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      const inked = (x: number, y: number) => data[(y * width + x) * 4 + 3]! > 128;
+      const middle = Math.floor(height / 2);
+      const bars: { width: number; height: number }[] = [];
+      for (let x = 0; x < width; x++) {
+        if (!inked(x, middle)) continue;
+        let end = x;
+        while (end + 1 < width && inked(end + 1, middle)) end++;
+        const centre = Math.floor((x + end) / 2);
+        let top = middle;
+        let bottom = middle;
+        while (top > 0 && inked(centre, top - 1)) top--;
+        while (bottom + 1 < height && inked(centre, bottom + 1)) bottom++;
+        bars.push({ width: (end - x + 1) / ratio, height: (bottom - top + 1) / ratio });
+        x = end;
+      }
+      return bars;
+    });
 
 test("the microphone opens the modal and records; Enter stops, and the transcript goes in where the cursor was", async ({ page, isMobile }) => {
   await open(page);
@@ -145,6 +173,27 @@ test("with less motion asked for, a level bar stands in for the scrolling wavefo
   await expect(meter).toBeVisible();
   await expect(meter).toHaveAttribute("role", "meter");
   await expect.poll(async () => Number(await meter.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+});
+
+test("the waveform is thin bars: a dot where it was quiet, tall for a stressed word", async ({ page }) => {
+  // The scenario records by itself; the synthetic voice pauses between phrases and stresses some words.
+  await open(page, "voice-recording");
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
+  await expect
+    .poll(
+      async () => {
+        const bars = await barsPainted(page);
+        const heights = bars.map((bar) => bar.height);
+        return {
+          many: bars.length >= 30,
+          thin: bars.every((bar) => bar.width <= 4),
+          dots: heights.some((height) => height <= 4),
+          tall: heights.some((height) => height >= 40),
+        };
+      },
+      { timeout: 10_000 },
+    )
+    .toEqual({ many: true, thin: true, dots: true, tall: true });
 });
 
 test("a centred dialog on a desktop, a sheet along the bottom on a phone", async ({ page, isMobile }) => {

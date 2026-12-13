@@ -257,14 +257,6 @@ test("URL parsing, route resolution, sanitization, and share link round-trip", (
   assert.equal(parsed.viewport, "mobile");
   assert.equal(parsed.chrome, false);
   assert.equal(parsed.reconnectHoldMs, 5000);
-  assert.equal(parsed.wave, null);
-  assert.equal(parsePreviewUrl("http://127.0.0.1:5181/?scenario=voice-recording&wave=b").wave, "b", "the recording modal's waveform");
-  assert.equal(parsePreviewUrl("http://127.0.0.1:5181/?wave=z").wave, null);
-  assert.equal(
-    resolveInitialRoute({ pathname: "/sessions/x", search: "?wave=c&keep=1" }, parsePreviewUrl("http://127.0.0.1:5181/sessions/x?wave=c&keep=1")),
-    "/sessions/x?keep=1",
-    "a preview-only parameter",
-  );
 
   // reconnectHoldMs edge cases: 0, infinity, clamped high value, invalid ignored
   assert.equal(parsePreviewUrl("http://127.0.0.1:5181/?reconnectHoldMs=0").reconnectHoldMs, 0);

@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|mcp|list|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|voice-recording|mcp|list|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -204,6 +204,22 @@ one default, the provider without a key flagged as a warn signal, a key field
 that is a password field and opens empty, no untranslated add button and no
 horizontal overflow, and writes `voice-<form>[-<lang>]-<theme>-<viewport>.png`
 (`<form>` is `list`, `add` or `edit`).
+
+The `voice-recording` fixture (`web/ui-audit/voice-recording.tsx`) draws the
+composer's recording modal with no microphone, in each state (asking for the
+microphone, recording, the last 15 s, transcribing, a failure, the microphone
+refused) and each language the app ships; the waveform takes a fixed 4 s of a
+synthetic voice. It checks V1–V4 over the dialog and its backdrop, a centred
+dialog at most 26rem wide on a desktop and a full-width bottom sheet with a
+44px header and a 36px × on a phone, the footer's two 44px sans 14px / 500
+buttons (cancel or close on the left, stop or record again filling the rest,
+with the focus), the 64px waveform across the content (blank while the
+microphone is asked for), the 12px status and hint lines and the mono 14px
+time, the last 15 s as a warn signal, no sideways clipping and no English
+footer on a translated page; and, with less motion asked for, the 8px level
+bar instead of the waveform. It writes
+`voice-recording-<state>[-<lang>]-<theme>-<viewport>.png` and
+`voice-recording-reduced-<theme>-<viewport>.png`.
 
 The fixture deliberately exercises the target state, so on a revision that
 still has the old controls these checks fail. That is the point: run it before

@@ -62,7 +62,9 @@ function StatusLine({ state }: { state: VoiceState }) {
   if (state.kind === "recording") {
     return (
       <div className="flex items-center gap-2">
-        <LiveDot className="bg-ok" />
+        <span data-signal="ok" className="flex shrink-0">
+          <LiveDot className="bg-ok" />
+        </span>
         <span className="text-xs text-fg">{t("recording")}</span>
         <span data-voice-clock="" className="ml-auto font-mono text-sm text-fg tabular-nums">
           {recordingClock(elapsed)}
@@ -89,7 +91,7 @@ function Hint({ state }: { state: VoiceState }) {
   const left = MAX_RECORDING_MS - elapsed;
   if (left <= LAST_MS) {
     return (
-      <p data-voice-ending="" className="text-xs text-warn-fg">
+      <p data-voice-ending="" data-signal="warn" className="text-xs text-warn-fg">
         {t("{{left}} left: the recording stops at {{max}} and is transcribed.", { left: recordingClock(left + 999), max: recordingClock(MAX_RECORDING_MS) })}
       </p>
     );

@@ -35,7 +35,9 @@
  * `?fixture=mcp-notice` (a session's lines about the extra MCP servers it
  * runs without, `&lang=`: `mcp-notice.tsx`), `?fixture=voice` (Settings ›
  * Voice input's providers, `&form=add|edit` with the form open, `&lang=`:
- * `voice.tsx`), `?fixture=mcp` (MCP servers), `?fixture=list` (List rows and states), plus `?theme=dark`.
+ * `voice.tsx`), `?fixture=voice-recording` (the recording modal,
+ * `&state=starting|recording|ending|transcribing|failed|denied`, `&lang=`:
+ * `voice-recording.tsx`), `?fixture=mcp` (MCP servers), `?fixture=list` (List rows and states), plus `?theme=dark`.
  * `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
@@ -114,6 +116,7 @@ import { mountUpdates } from "./updates";
 import { mountMcp } from "./mcp";
 import { mountList } from "./list";
 import { mountVoice } from "./voice";
+import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
 
 const query = new URLSearchParams(location.search);
@@ -1013,6 +1016,8 @@ if (fixture === "new-chat") {
   mountList();
 } else if (fixture === "voice") {
   await mountVoice(query);
+} else if (fixture === "voice-recording") {
+  await mountVoiceRecording(query);
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

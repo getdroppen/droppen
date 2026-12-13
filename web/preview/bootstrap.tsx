@@ -16,7 +16,6 @@ import { PairingScreen } from "@/features/cloud/pairing-screen";
 import { CopyWindowNotice } from "@/features/cloud/plan";
 import { goPublic, usePathname } from "@/features/landing/route";
 import { resetKnownFeedIndexes } from "@/features/sessions/feed-persist";
-import { pickWaveStyle, type WaveStyle } from "@/features/voice-input/wave";
 import i18n, {
   applyLanguage,
   loadLanguageBundle,
@@ -64,12 +63,8 @@ import {
   type PreviewTheme,
   type PreviewUrlConfig,
   type PreviewViewport,
-  type PreviewWave,
 } from "./url-state";
 import { installViewportEmulation, setEmulatedViewport } from "./viewport-emulation";
-
-/** `?wave=`: the recording modal's candidate waveforms, to compare them. */
-const PREVIEW_WAVES: Record<PreviewWave, WaveStyle> = { a: "bars", b: "envelope", c: "pulse" };
 
 function makeQueryClient(): QueryClient {
   return new QueryClient({
@@ -776,7 +771,6 @@ export async function bootPreview(
 ): Promise<() => void> {
   installPreviewNetworkGuard();
   installViewportEmulation();
-  if (initialConfig.wave) pickWaveStyle(PREVIEW_WAVES[initialConfig.wave]);
   if (initialConfig.viewport !== "full") {
     setEmulatedViewport(initialConfig.viewport);
   }

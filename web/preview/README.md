@@ -25,7 +25,6 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 | `viewport` | `full` \| `desktop` \| `mobile` | `full` | Frames the preview in a `1440×1000` or `390×844` stage without losing live state |
 | `chrome` | `1` \| `0` (`false`) | `1` | Set `chrome=0` to hide the floating preview switcher bar for clean screenshots |
 | `reconnectHoldMs` | Non-negative integer (`0`..`600000`) or `infinity` | `3000` | Overrides how long **Reconn** holds `/api/events` disconnected before resuming; preserved by **Copy link** |
-| `wave` | `a` \| `b` \| `c` | the app's own | The recording modal's waveform, to compare looks: `a` thin round bars scrolling, `b` a smooth mirrored envelope scrolling, `c` a pulse of round bars about the centre |
 
 Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or click the bottom-right pill to open the floating switcher drawer.
 
@@ -62,7 +61,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `session-errors` | Sessions | `/sessions/claude/sess-cli-error` | CLI error banner & failed tool, plus sidebar sessions for `<SessionOpening>` progress (`sess-opening`), offline copy (`sess-offline-copy`), and missing copy (`sess-no-copy`) |
 | `session-new` | Sessions | `/sessions/new` | New session composer with synthetic directories, models, efforts, permissions, and accounts |
 | `voice-idle` | Sessions | `/sessions/claude/sess-checkout-retry` | The composer's microphone button at rest beside send, with a default speech-to-text provider |
-| `voice-recording` | Sessions | `/sessions/claude/sess-checkout-retry` | The recording modal over the synthetic microphone: live waveform (`?wave=` picks its look), running time against the 2:00 limit, cancel beside the large stop button, and × |
+| `voice-recording` | Sessions | `/sessions/claude/sess-checkout-retry` | The recording modal over the synthetic microphone: live waveform, running time against the 2:00 limit, cancel beside the large stop button, and × |
 | `voice-transcribing` | Sessions | `/sessions/claude/sess-checkout-retry` | A recording sent and held open by the mock route: the modal's spinner, and cancel or × to throw it away |
 | `voice-error` | Sessions | `/sessions/claude/sess-checkout-retry` | Transcription refused with `invalid_key`, in the modal: the reason, the provider's redacted words, the way to Settings › Voice input, "close" and "record again" |
 | `voice-error-no-key` | Sessions | `/sessions/claude/sess-checkout-retry` | The device's 409 `invalid_key` (no API key saved, nothing sent), worded apart from the provider refusing a key |
