@@ -22,6 +22,7 @@ import { ActivityChipView } from "@/features/sessions/attention-badges";
 import { MESSAGE_HEAD_CLASS } from "@/features/sessions/bubble-run";
 import {
   sessionTargetOf,
+  shortSessionRef,
   statusReceiptFacts,
   type CrossSessionMessage,
   type SessionTarget,
@@ -453,6 +454,42 @@ export function PeerMessageRow({ item, message, inBubble }: { item: TranscriptIt
   );
 }
 
+/** Collapse newlines and repeated whitespace for single-line queue rows. */
+function singleLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Shared receipt presentation state for both the transcript's
+ * {@link PeerReceiptLine} and the queue's compact {@link QueuedReceiptLine}.
+ */
+function useReceiptLineParts(
+  receipt: StatusReceipt,
+  subject: { ref: string; name: string | null } | null,
+  shortenRef: boolean,
+) {
+  const { t } = useTranslation();
+  const [, ...rest] = statusReceiptFacts(receipt, (key, values) => t(key, values));
+  const ref = subject?.ref ?? null;
+  const target = useMemo(() => sessionTargetOf(ref), [ref]);
+  const subjectTitle = useTitleOf(ref);
+  const formatRef = (value: string) => (shortenRef ? shortSessionRef(value) : value);
+  const name = subject
+    ? (usableTitle(subjectTitle) ?? nonEmpty(subject.name) ?? formatRef(subject.ref))
+    : (nonEmpty(receipt.session.name) ?? formatRef(receipt.session.ref));
+  const last = receipt.lastLine?.text ? `${receipt.lastLine.text}${receipt.lastLine.truncated ? "…" : ""}` : null;
+  const signal =
+    receipt.event === "error" || receipt.event === "exit"
+      ? "danger"
+      : receipt.event === "waiting" || receipt.event === "loop_limit"
+        ? "warn"
+        : undefined;
+  const tone = signal === "danger" ? "text-danger" : signal === "warn" ? "text-warn-fg" : "text-faint";
+  const after = rest.join(" · ");
+  const summary = `${name}${after ? ` · ${after}` : ""}${last ? ` — ${last}` : ""}`;
+  return { ref, target, name, signal, tone, after, last, summary };
+}
+
 /**
  * A status receipt as Droppen's own system line rather than its XML: who, in
  * what state and for how long, what it is waiting on or stopped by, and the
@@ -473,23 +510,7 @@ export function PeerReceiptLine({
   subject: { ref: string; name: string | null } | null;
   rowClass: string;
 }) {
-  const { t } = useTranslation();
-  const [, ...rest] = statusReceiptFacts(receipt, (key, values) => t(key, values));
-  const ref = subject?.ref ?? null;
-  const target = useMemo(() => sessionTargetOf(ref), [ref]);
-  const subjectTitle = useTitleOf(ref);
-  const name = subject
-    ? (usableTitle(subjectTitle) ?? nonEmpty(subject.name) ?? subject.ref)
-    : (nonEmpty(receipt.session.name) ?? receipt.session.ref);
-  const last = receipt.lastLine?.text ? `${receipt.lastLine.text}${receipt.lastLine.truncated ? "…" : ""}` : null;
-  const signal =
-    receipt.event === "error" || receipt.event === "exit"
-      ? "danger"
-      : receipt.event === "waiting" || receipt.event === "loop_limit"
-        ? "warn"
-        : undefined;
-  const tone = signal === "danger" ? "text-danger" : signal === "warn" ? "text-warn-fg" : "text-faint";
-  const after = rest.join(" · ");
+  const { ref, target, name, signal, tone, after, last } = useReceiptLineParts(receipt, subject, false);
   return (
     <div data-status-receipt="" data-signal={signal} className={rowClass}>
       <span className={cn("line-clamp-2 font-mono text-2xs break-words", tone)}>
@@ -499,5 +520,72 @@ export function PeerReceiptLine({
         {last ? ` — ${last}` : ""}
       </span>
     </div>
+  );
+}
+
+/**
+ * Compact single-line peer message for the server queue list: source mark and
+ * session link/card (live title when usable, else `from-name`, else shortened
+ * ref) followed by the envelope body truncated to one line, with the unwrapped
+ * body on hover.
+ */
+export function QueuedPeerLine({ message }: { message: CrossSessionMessage }) {
+  const { t } = useTranslation();
+  const target = useMemo(() => sessionTargetOf(message.ref), [message.ref]);
+  const feedTitle = useTitleOf(message.ref);
+  const acpAgent = useAcpAgentOf(target);
+  const fallbackRef = nonEmpty(message.ref);
+  const label =
+    usableTitle(feedTitle) ??
+    nonEmpty(message.from) ??
+    (fallbackRef ? shortSessionRef(fallbackRef) : null) ??
+    t("another session");
+  const preview = singleLine(message.body);
+  return (
+    <div data-peer-message="" className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-2xs">
+      <span className="inline-flex max-w-[45%] shrink-0 items-center gap-1">
+        {target && <SourceIcon source={target.source} acpAgent={acpAgent} className="size-3 shrink-0 text-muted" />}
+        <SessionName
+          target={target}
+          label={label}
+          envelopeRef={message.ref}
+          className="truncate font-semibold"
+        />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-muted" title={message.body}>
+        {preview}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Compact single-line status receipt for the server queue list, sharing the
+ * same session link, facts, and state tone as {@link PeerReceiptLine} while
+ * keeping the unwrapped summary on hover.
+ */
+export function QueuedReceiptLine({
+  receipt,
+  subject,
+}: {
+  receipt: StatusReceipt;
+  subject: { ref: string; name: string | null } | null;
+}) {
+  const { ref, target, name, signal, tone, after, last, summary } = useReceiptLineParts(receipt, subject, true);
+  return (
+    <span
+      data-status-receipt=""
+      data-signal={signal}
+      title={summary}
+      className={cn("min-w-0 flex-1 truncate font-mono text-2xs", tone)}
+    >
+      {subject ? (
+        <SessionName target={target} label={name} envelopeRef={ref} className={cn(tone, "inline focus-visible:-outline-offset-2")} />
+      ) : (
+        name
+      )}
+      {after ? ` · ${after}` : ""}
+      {last ? ` — ${last}` : ""}
+    </span>
   );
 }

@@ -4,11 +4,14 @@ import { CircleNotchIcon, ArrowClockwiseIcon, XIcon, LightningIcon } from "@phos
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
+import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
+import { QueuedPeerLine, QueuedReceiptLine } from "@/features/sessions/peer-message";
 import {
   queuedMessagesOf,
   type QueuedMessage,
   type ResidentInfo,
 } from "@/features/sessions/session-activity";
+import { formatSessionNotice } from "@/features/sessions/session-notices";
 import { cn } from "@/lib/cn";
 import { ReceiptBadge } from "@/features/sessions/receipt-badge";
 import { receiptState, type DeliveryState, type MessageReceipt } from "@/features/sessions/send-receipts";
@@ -49,6 +52,67 @@ export function queuedRowState(
   const receipt = receipts?.find((candidate) => candidate.qid === message.id);
   if (receipt) return receiptState(receipt.status);
   return message.steered && source === "claude" ? "executed" : "delivered";
+}
+
+/**
+ * One queued message's text slot, matching the transcript's special handling
+ * for `[Droppen]` notices, Droppen status receipts, and cross-session
+ * envelopes while leaving ordinary typed messages untouched.
+ */
+function QueuedMessageText({ text }: { text: string }) {
+  const { t } = useTranslation();
+
+  const notice = droppenNoticeOf(text);
+  if (notice !== null) {
+    const rawHeadline = notice.split(/\r?\n/, 1)[0] ?? "";
+    const headline = formatSessionNotice(rawHeadline, t);
+    const full = notice.length > rawHeadline.length ? `${headline}${notice.slice(rawHeadline.length)}` : headline;
+    return (
+      <span
+        data-queue-notice=""
+        className="min-w-0 flex-1 truncate font-mono text-2xs text-faint"
+        title={full}
+      >
+        {headline}
+      </span>
+    );
+  }
+
+  const cross = crossSessionOf(text);
+  if (cross?.status) {
+    return <QueuedReceiptLine receipt={cross.status} subject={cross.subject} />;
+  }
+
+  const receipt = cross ? receiptEventOf(text) : null;
+  if (cross && receipt !== null) {
+    const isError = receipt === "error" || receipt === "exit";
+    const signal = isError ? "danger" : undefined;
+    const rawHeadline = cross.body.split(/\r?\n/, 1)[0] ?? "";
+    const headline = formatSessionNotice(rawHeadline, t);
+    return (
+      <span
+        data-status-receipt=""
+        data-signal={signal}
+        className={cn("min-w-0 flex-1 truncate font-mono text-2xs", isError ? "text-danger" : "text-faint")}
+        title={cross.body}
+      >
+        {headline}
+      </span>
+    );
+  }
+
+  if (cross) {
+    return <QueuedPeerLine message={cross} />;
+  }
+
+  return (
+    <span
+      className="min-w-0 flex-1 truncate font-mono text-2xs text-muted"
+      title={text}
+    >
+      {text}
+    </span>
+  );
 }
 
 /**
@@ -108,12 +172,7 @@ export function ServerQueueList({
         return (
           <div key={message.id} className="flex items-center gap-1.5 px-3 py-1">
             <span className="shrink-0 font-mono text-2xs text-faint">#{i + 1}</span>
-            <span
-              className="min-w-0 flex-1 truncate font-mono text-2xs text-muted"
-              title={message.text}
-            >
-              {message.text}
-            </span>
+            <QueuedMessageText text={message.text} />
             <ReceiptBadge state={queuedRowState(message, receipts, source)} />
             {message.steered ? (
               // Past the point of being taken back: it is in claude's stdin,
