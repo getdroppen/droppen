@@ -9,7 +9,6 @@
 //! precedence on name collisions).
 
 use std::collections::HashSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,6 +16,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use droppen_base::process_env::MCP_TOKEN_ENV;
+use droppen_provider::gate::SessionClaim;
 use droppen_provider::McpLease;
 use droppen_sessions::Source;
 
@@ -31,6 +31,7 @@ const MAX_REHYDRATE_BYTES: u64 = 256 * 1024;
 
 /// Prepared `--mcp-config` file and process-scoped [`McpLease`] for a Claude
 /// resident spawn.
+#[derive(Default)]
 pub(super) struct ClaudeMcpSetup {
     pub(super) config_path: Option<PathBuf>,
     pub(super) lease: Option<Arc<dyn McpLease>>,
@@ -45,10 +46,7 @@ impl ClaudeCodeRuns {
     /// the session.
     pub(super) async fn prepare_claude_mcp(&self, id: &str, shim_id: &str, chat: bool) -> ClaudeMcpSetup {
         if chat {
-            return ClaudeMcpSetup {
-                config_path: None,
-                lease: None,
-            };
+            return ClaudeMcpSetup::default();
         }
         let mut servers = self.decoration.mcp_servers(Source::Claude, id).await;
         let extra = self.decoration.extra_mcp_servers(Source::Claude, id, CLAUDE_AGENT_ID).await;
@@ -59,23 +57,14 @@ impl ClaudeCodeRuns {
             }
         }
         if servers.is_empty() {
-            return ClaudeMcpSetup {
-                config_path: None,
-                lease: None,
-            };
+            return ClaudeMcpSetup::default();
         }
         if let Err(error) = droppen_base::fsutil::ensure_private_dir(&self.mcp_configs_dir) {
             tracing::warn!(session = %id, %error, "cannot secure MCP config directory; skipping Claude MCP config");
-            return ClaudeMcpSetup {
-                config_path: None,
-                lease: None,
-            };
+            return ClaudeMcpSetup::default();
         }
         let Ok(payload) = serde_json::to_vec(&super::spawn::claude_mcp_config_json(&servers)) else {
-            return ClaudeMcpSetup {
-                config_path: None,
-                lease: None,
-            };
+            return ClaudeMcpSetup::default();
         };
         let path = self.mcp_configs_dir.join(format!("claude-{shim_id}.json"));
         match droppen_base::fsutil::write_private_reporting_path(&path, &payload) {
@@ -85,10 +74,7 @@ impl ClaudeCodeRuns {
             },
             Err(error) => {
                 tracing::warn!(session = %id, %error, "cannot write Claude --mcp-config file; skipping Claude MCP config");
-                ClaudeMcpSetup {
-                    config_path: None,
-                    lease: None,
-                }
+                ClaudeMcpSetup::default()
             }
         }
     }
@@ -96,16 +82,31 @@ impl ClaudeCodeRuns {
     /// Re-register the in-memory [`McpLease`] for an adopted Claude resident
     /// from its preserved `0600` `claude-<shim_id>.json` file so an in-flight
     /// session keeps calling `/api/mcp-proxy/{id}` across a Droppen restart.
-    pub(super) fn rehydrate_claude_mcp_lease(&self, id: &str, shim_id: &str, chat: bool) -> Option<Arc<dyn McpLease>> {
+    ///
+    /// Returns `(lease, needs_refresh)`. When the file contains extra MCP
+    /// tokens that can no longer be rehydrated (for example, after a server
+    /// restart past the token's renewal window), `needs_refresh` is set so the
+    /// resident retires when idle or respawns between turns instead of keeping
+    /// dead tokens indefinitely.
+    pub(super) fn rehydrate_claude_mcp_lease(&self, id: &str, shim_id: &str, chat: bool) -> (Option<Arc<dyn McpLease>>, bool) {
         if chat {
-            return None;
+            return (None, false);
         }
         let path = self.mcp_configs_dir.join(format!("claude-{shim_id}.json"));
         let tokens = read_claude_mcp_tokens(&path);
         if tokens.is_empty() {
-            return None;
+            return (None, false);
         }
-        self.decoration.rehydrate_mcp_lease(Source::Claude, id, CLAUDE_AGENT_ID, &tokens)
+        match self.decoration.rehydrate_mcp_lease(Source::Claude, id, CLAUDE_AGENT_ID, &tokens) {
+            Some(lease) => (Some(lease), false),
+            None => {
+                tracing::info!(
+                    session = %id,
+                    "cannot rehydrate Claude extra MCP lease from saved config; scheduling refresh"
+                );
+                (None, true)
+            }
+        }
     }
 
     /// Notify every live Claude resident that the instance's extra MCP servers
@@ -121,19 +122,9 @@ impl ClaudeCodeRuns {
 /// Extract `DROPPEN_MCP_TOKEN` values from a private (`0600`)
 /// `claude-<shim>.json` file.
 pub(super) fn read_claude_mcp_tokens(path: &Path) -> Vec<String> {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(buf) = droppen_base::fsutil::read_private_file_bounded(path, MAX_REHYDRATE_BYTES) else {
         return Vec::new();
     };
-    if droppen_base::fsutil::check_private_file(&file).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::new();
-    if file.take(MAX_REHYDRATE_BYTES + 1).read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    if buf.len() as u64 > MAX_REHYDRATE_BYTES {
-        return Vec::new();
-    }
     let Ok(parsed) = serde_json::from_slice::<Value>(&buf) else {
         return Vec::new();
     };
@@ -275,5 +266,17 @@ impl Driver {
     pub(super) fn cleanup_mcp_on_finish(&mut self) {
         self.mcp_lease = None;
         self.runs.remove_mcp_config(Some(self.sidecars.id()));
+    }
+
+    /// Complete session-id adoption (`--fork-session` / session rename): swap
+    /// the id and claim, and schedule an MCP refresh when extra MCP tokens were
+    /// minted under the pre-adoption id so the next idle retirement or turn
+    /// respawn rebinds them to the adopted id.
+    pub(super) fn finish_adopt_mcp(&mut self, id: &str, claim: Option<SessionClaim>) {
+        self.id = id.to_string();
+        self.lease.replace(claim);
+        if !self.is_chat() && self.mcp_lease.is_some() {
+            self.mcp_refresh = true;
+        }
     }
 }

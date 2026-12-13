@@ -26,6 +26,7 @@ struct ExtraMcpDecoration {
     extra_calls: AtomicUsize,
     leases: Mutex<Vec<Arc<AtomicBool>>>,
     rehydrated_tokens: Mutex<Vec<Vec<String>>>,
+    refuse_rehydrate: AtomicBool,
 }
 
 impl ExtraMcpDecoration {
@@ -34,34 +35,21 @@ impl ExtraMcpDecoration {
             extra_calls: AtomicUsize::new(0),
             leases: Mutex::new(Vec::new()),
             rehydrated_tokens: Mutex::new(Vec::new()),
+            refuse_rehydrate: AtomicBool::new(false),
         })
     }
 
     fn live_leases(&self) -> usize {
-        self.leases
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|flag| flag.load(Ordering::SeqCst))
-            .count()
+        self.leases.lock().unwrap().iter().filter(|flag| flag.load(Ordering::SeqCst)).count()
     }
 }
 
 impl droppen_provider::SpawnDecoration for ExtraMcpDecoration {
-    fn decorate<'a>(
-        &'a self,
-        _source: Source,
-        _id: &'a str,
-        _env: &'a mut droppen_base::process_env::Env,
-    ) -> BoxFuture<'a, ()> {
+    fn decorate<'a>(&'a self, _source: Source, _id: &'a str, _env: &'a mut droppen_base::process_env::Env) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
 
-    fn mcp_servers<'a>(
-        &'a self,
-        _source: Source,
-        id: &'a str,
-    ) -> BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
+    fn mcp_servers<'a>(&'a self, _source: Source, id: &'a str) -> BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         let id = id.to_string();
         Box::pin(async move {
             vec![droppen_provider::StdioMcpServer {
@@ -76,12 +64,7 @@ impl droppen_provider::SpawnDecoration for ExtraMcpDecoration {
         })
     }
 
-    fn extra_mcp_servers<'a>(
-        &'a self,
-        source: Source,
-        id: &'a str,
-        agent: &'a str,
-    ) -> BoxFuture<'a, droppen_provider::ExtraMcp> {
+    fn extra_mcp_servers<'a>(&'a self, source: Source, id: &'a str, agent: &'a str) -> BoxFuture<'a, droppen_provider::ExtraMcp> {
         assert_eq!(source, Source::Claude);
         assert_eq!(agent, "claude");
         let n = self.extra_calls.fetch_add(1, Ordering::SeqCst) + 1;
@@ -103,10 +86,7 @@ impl droppen_provider::SpawnDecoration for ExtraMcpDecoration {
                             droppen_base::process_env::MCP_URL_ENV.to_string(),
                             "http://127.0.0.1:4321/api/mcp-proxy/example-extra".to_string(),
                         ),
-                        (
-                            droppen_base::process_env::MCP_TOKEN_ENV.to_string(),
-                            format!("rhm1.claude-{id}-{n}"),
-                        ),
+                        (droppen_base::process_env::MCP_TOKEN_ENV.to_string(), format!("rhm1.claude-{id}-{n}")),
                     ],
                 }],
                 lease: Some(lease),
@@ -114,16 +94,13 @@ impl droppen_provider::SpawnDecoration for ExtraMcpDecoration {
         })
     }
 
-    fn rehydrate_mcp_lease(
-        &self,
-        source: Source,
-        _id: &str,
-        agent: &str,
-        tokens: &[String],
-    ) -> Option<Arc<dyn droppen_provider::McpLease>> {
+    fn rehydrate_mcp_lease(&self, source: Source, _id: &str, agent: &str, tokens: &[String]) -> Option<Arc<dyn droppen_provider::McpLease>> {
         assert_eq!(source, Source::Claude);
         assert_eq!(agent, "claude");
         self.rehydrated_tokens.lock().unwrap().push(tokens.to_vec());
+        if self.refuse_rehydrate.load(Ordering::SeqCst) {
+            return None;
+        }
         let alive = Arc::new(AtomicBool::new(true));
         self.leases.lock().unwrap().push(alive.clone());
         Some(Arc::new(TrackedLease {
@@ -170,22 +147,33 @@ async fn claude_prepare_mcp_merges_extra_servers_at_0600_skips_chat_and_rehydrat
     let body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(body["mcpServers"]["droppen-agents"]["args"], serde_json::json!(["mcp-agents"]));
     assert_eq!(body["mcpServers"]["example-extra"]["args"], serde_json::json!(["mcp-bridge"]));
-    assert_eq!(
-        body["mcpServers"]["example-extra"]["env"]["DROPPEN_MCP_TOKEN"],
-        "rhm1.claude-sess-1-1"
-    );
+    assert_eq!(body["mcpServers"]["example-extra"]["env"]["DROPPEN_MCP_TOKEN"], "rhm1.claude-sess-1-1");
 
     // Rehydration reads the 0600 file and skips chat or loose files.
-    let rehydrated = runs.rehydrate_claude_mcp_lease("sess-1", "shim-1", false);
+    let (rehydrated, needs_refresh) = runs.rehydrate_claude_mcp_lease("sess-1", "shim-1", false);
     assert!(rehydrated.is_some());
-    assert_eq!(deco.rehydrated_tokens.lock().unwrap().as_slice(), &[vec!["rhm1.claude-sess-1-1".to_string()]]);
-    assert!(runs.rehydrate_claude_mcp_lease("sess-1", "shim-1", true).is_none());
+    assert!(!needs_refresh);
+    assert_eq!(
+        deco.rehydrated_tokens.lock().unwrap().as_slice(),
+        &[vec!["rhm1.claude-sess-1-1".to_string()]]
+    );
+    let (chat_rehydrated, chat_refresh) = runs.rehydrate_claude_mcp_lease("sess-1", "shim-1", true);
+    assert!(chat_rehydrated.is_none() && !chat_refresh);
+
+    // M2: when extra tokens exist in the 0600 file but rehydration fails (e.g.
+    // past the 96h renewal window), schedule a refresh so the session rebuilds.
+    deco.refuse_rehydrate.store(true, Ordering::SeqCst);
+    let (expired_rehydrated, expired_refresh) = runs.rehydrate_claude_mcp_lease("sess-1", "shim-1", false);
+    assert!(expired_rehydrated.is_none());
+    assert!(expired_refresh, "failed rehydration of non-empty extra tokens must mark mcp_refresh");
+    deco.refuse_rehydrate.store(false, Ordering::SeqCst);
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
-        assert!(runs.rehydrate_claude_mcp_lease("sess-1", "shim-1", false).is_none(), "loose file rejected");
+        let (loose_rehydrated, loose_refresh) = runs.rehydrate_claude_mcp_lease("sess-1", "shim-1", false);
+        assert!(loose_rehydrated.is_none() && !loose_refresh, "loose file rejected");
     }
 
     drop(setup.lease);
@@ -270,7 +258,10 @@ done
     .await;
     let first_argv = std::fs::read_to_string(&spawns).unwrap_or_default();
     assert!(first_argv.contains("--mcp-config"), "{first_argv}");
-    assert!(!first_argv.contains("--strict-mcp-config"), "must never pass --strict-mcp-config: {first_argv}");
+    assert!(
+        !first_argv.contains("--strict-mcp-config"),
+        "must never pass --strict-mcp-config: {first_argv}"
+    );
     assert_eq!(deco.live_leases(), 1);
 
     // 2. Non-matching agents filter ("codex") must leave Claude resident alive.
@@ -349,4 +340,75 @@ done
     })
     .await;
     assert_eq!(deco.live_leases(), 1, "old lease dropped, new lease active");
+}
+
+#[tokio::test]
+async fn claude_adopted_fork_marks_mcp_refresh_and_retires_when_idle() {
+    const ORIG_SESS: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const FORKED_SESS: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Arc::new(Paths::new(home.path().to_path_buf()));
+    let dirs = InstanceDirs::new(&paths.data_dir(), droppen_instance::instance::DEFAULT_INSTANCE).expect("instance");
+    dirs.create().expect("dirs");
+    let mcp_dir = dirs.mcp_configs();
+    let deco = ExtraMcpDecoration::new();
+    let host = droppen_provider::testing::host(
+        paths.clone(),
+        &dirs,
+        Arc::new(droppen_accounts::store::AccountsStore::new(paths.clone(), logins())),
+        Arc::new(droppen_accounts::quota::QuotaCache::new(paths.clone(), logins())),
+        Duration::from_secs(600),
+        Duration::from_millis(120),
+        Duration::from_secs(60),
+    );
+    let claude_runs = ClaudeCodeRuns::new(host.clone(), &dirs, deco.clone());
+    let injections = droppen_provider::testing::injection_registry_on(host, dirs, deco.clone());
+    let providers = droppen_provider::ProviderRegistry::new(injections.clone(), |providers, injections| {
+        providers.register(Arc::new(ClaudeCode::on(claude_runs.clone(), injections)));
+    });
+    let gate = providers.gate();
+
+    let bin = home.path().join("bin");
+    let spawns = home.path().join("spawns.txt");
+    let after = home.path().join("after.log");
+    std::fs::create_dir_all(&bin).expect("bin");
+    // Fake claude answers system:init under FORKED_SESS (triggering Driver::adopt)
+    // and finishes turn 1 cleanly.
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$SPAWNS"
+printf '{{"type":"system","subtype":"init","session_id":"{FORKED_SESS}"}}\n'
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$AFTER"
+    printf '{{"type":"result","subtype":"success","is_error":false,"result":"ok"}}\n'
+done
+"#
+    );
+    write_claude(&bin, &script);
+
+    claude_runs
+        .deliver(
+            gate,
+            ORIG_SESS,
+            "forked",
+            Vec::new(),
+            Vec::new(),
+            recipe(&bin, &spawns, &after, Fingerprint::default()),
+            None,
+            Placement::default(),
+        )
+        .await
+        .expect("deliver forked");
+
+    // Because `adopt()` marked `mcp_refresh = true`, once turn 1 completes the
+    // idle resident retires cleanly so its next turn mints tokens under FORKED_SESS.
+    until("adopted fork resident retired after turn 1", || {
+        std::fs::read_to_string(&after).unwrap_or_default().lines().count() >= 1
+            && !claude_runs.residents.lock().unwrap().contains_key(ORIG_SESS)
+            && !claude_runs.residents.lock().unwrap().contains_key(FORKED_SESS)
+    })
+    .await;
+    assert_eq!(deco.live_leases(), 0);
+    assert!(mcp_config_files(&mcp_dir).is_empty(), "{:?}", mcp_config_files(&mcp_dir));
 }

@@ -54,12 +54,7 @@ impl ExtraCodexDecoration {
 }
 
 impl droppen_provider::SpawnDecoration for ExtraCodexDecoration {
-    fn decorate<'a>(
-        &'a self,
-        _source: Source,
-        _id: &'a str,
-        _env: &'a mut droppen_base::process_env::Env,
-    ) -> BoxFuture<'a, ()> {
+    fn decorate<'a>(&'a self, _source: Source, _id: &'a str, _env: &'a mut droppen_base::process_env::Env) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
 
@@ -89,12 +84,7 @@ impl droppen_provider::SpawnDecoration for ExtraCodexDecoration {
         })
     }
 
-    fn extra_mcp_servers<'a>(
-        &'a self,
-        source: Source,
-        id: &'a str,
-        agent: &'a str,
-    ) -> BoxFuture<'a, droppen_provider::ExtraMcp> {
+    fn extra_mcp_servers<'a>(&'a self, source: Source, id: &'a str, agent: &'a str) -> BoxFuture<'a, droppen_provider::ExtraMcp> {
         assert_eq!(source, Source::Codex);
         assert_eq!(agent, "codex");
         let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -113,10 +103,7 @@ impl droppen_provider::SpawnDecoration for ExtraCodexDecoration {
                     command: PathBuf::from("/usr/local/bin/droppen"),
                     args: vec!["mcp-bridge".to_string()],
                     env: vec![
-                        (
-                            MCP_URL_ENV.to_string(),
-                            "http://127.0.0.1:4321/api/mcp-proxy/sample-memory".to_string(),
-                        ),
+                        (MCP_URL_ENV.to_string(), "http://127.0.0.1:4321/api/mcp-proxy/sample-memory".to_string()),
                         (MCP_TOKEN_ENV.to_string(), format!("rhm1.codex-{id}-{n}")),
                     ],
                 }],
@@ -254,7 +241,8 @@ async fn codex_thread_start_rebinds_startup_lease_and_renew_extra_mcp_retires_id
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect();
     assert!(
-        argv.iter().any(|a| a.starts_with("mcp_servers.sample-memory={command=") && a.contains(MCP_CONFIG_ENV)),
+        argv.iter()
+            .any(|a| a.starts_with("mcp_servers.sample-memory={command=") && a.contains(MCP_CONFIG_ENV)),
         "expected whole-table -c override: {argv:?}"
     );
     assert!(
@@ -367,4 +355,217 @@ async fn codex_renew_extra_mcp_does_not_interrupt_busy_turn_and_respawns_between
         .count();
     assert_eq!(spawns_after, spawns_before + 1, "codex must respawn between turns");
     assert_eq!(deco.live_lease_sessions(), vec![id], "only the new process's lease stays live");
+}
+
+/// L1: `DriverMcp::due` only triggers for explicit non-chat (`Some(false)`)
+/// sessions; instant chats (`Some(true)`) and pre-upgrade records whose `chat`
+/// field was absent (`None`) never schedule automatic MCP refreshes.
+#[test]
+fn codex_driver_mcp_due_skips_instant_chat_and_legacy_unknown_chat_records() {
+    let mcp = mcp::DriverMcp::new(None, true);
+    assert!(mcp.due(Some(false)), "known non-chat session must refresh");
+    assert!(!mcp.due(Some(true)), "instant chat must never refresh MCP");
+    assert!(!mcp.due(None), "legacy pre-upgrade record with unknown chat flag must skip MCP refresh");
+
+    let legacy: CodexRun = serde_json::from_str(r#"{"codex_account":"acc-1"}"#).expect("decode legacy CodexRun");
+    assert_eq!(legacy.chat, None, "absent chat field must decode to None");
+}
+
+/// M2: when `codex-<shim>.json` contains extra MCP tokens on restart attach but
+/// `rehydrate_mcp_lease` returns `None` (e.g. past the 96h renewal window),
+/// known non-chat sessions mark `needs_refresh = true` instead of staying stuck.
+#[test]
+fn codex_rehydrate_failed_non_empty_tokens_schedules_refresh_for_known_non_chat() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let deco = ExtraCodexDecoration::new();
+    let (_guard, registry) = fake_codex_registry_with_decoration(home.path(), "default", deco);
+    let providers = codex_only(&registry);
+    let runs = codex(&providers).clone();
+
+    let extra = StdioMcpServer {
+        name: "sample-memory".to_string(),
+        command: PathBuf::from("/usr/local/bin/droppen"),
+        args: vec!["mcp-bridge".to_string()],
+        env: vec![
+            (MCP_URL_ENV.to_string(), "http://127.0.0.1:4321/api/mcp-proxy/sample-memory".to_string()),
+            (MCP_TOKEN_ENV.to_string(), "rhm1.expired-tok".to_string()),
+        ],
+    };
+    let cfg = registry.instance.mcp_configs().join("codex-shim-expired.json");
+    write_codex_mcp_file(&cfg, None, &[extra]).expect("write 0600");
+
+    // `ExtraCodexDecoration` inherits the default `rehydrate_mcp_lease -> None`.
+    let (lease, needs_refresh) = runs.rehydrate_codex_mcp_lease("sess-1", "shim-expired", Some(false));
+    assert!(lease.is_none());
+    assert!(needs_refresh, "non-chat session with unrehydratable extra tokens must mark refresh");
+
+    let (chat_lease, chat_refresh) = runs.rehydrate_codex_mcp_lease("sess-1", "shim-expired", Some(true));
+    assert!(chat_lease.is_none() && !chat_refresh);
+
+    let (legacy_lease, legacy_refresh) = runs.rehydrate_codex_mcp_lease("sess-1", "shim-expired", None);
+    assert!(
+        legacy_lease.is_none() && !legacy_refresh,
+        "legacy unknown-chat record must not schedule refresh"
+    );
+}
+
+/// M1: an idle Codex session with a pending MCP refresh that is blocked from
+/// retiring probes once on the state transition and backs off instead of
+/// running a full process-table probe on every 1-second tick.
+#[tokio::test]
+async fn codex_mcp_idle_retire_backs_off_when_blocked_instead_of_probing_every_tick() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("work");
+    let deco = ExtraCodexDecoration::new();
+    let (_guard, registry) = fake_codex_registry_with_decoration(home.path(), "default", deco);
+    let providers = codex_only(&registry);
+    let runs = codex(&providers).clone();
+    // Disable normal idle exit so blocked MCP refresh uses the 30s default retry delay.
+    runs.set_idle_override(Some(None));
+
+    let id = providers
+        .provider::<Codex>()
+        .expect("Codex")
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: work.to_str().unwrap(),
+                text: "idle then blocked",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("start codex");
+    for _ in 0..200 {
+        if runs.codex_handle(&id).is_some_and(|h| h.state().phase == Phase::Idle) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(runs.codex_handle(&id).expect("live").state().phase, Phase::Idle);
+
+    // Swap in a counting fail-closed lister so idle retirement is blocked and
+    // every descendant probe increments `probes`.
+    let probes = Arc::new(AtomicUsize::new(0));
+    runs.set_process_cache_for_test(droppen_provider::children::ProcessTableCache::with_lister(Arc::new({
+        let probes = Arc::clone(&probes);
+        move || {
+            probes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(None))
+        }
+    })));
+
+    providers.renew_extra_mcp(&["codex".to_string()]).await;
+    for _ in 0..100 {
+        if probes.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(probes.load(Ordering::SeqCst), 1, "initial state-change probe must fire once");
+
+    // Wait past two 1-second tick intervals; backoff must prevent repeated probing.
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert_eq!(
+        probes.load(Ordering::SeqCst),
+        1,
+        "blocked MCP idle retirement must not re-probe on every 1s tick"
+    );
+    assert!(runs.codex_handle(&id).is_some_and(|h| h.alive()));
+
+    let _ = runs.archive_codex(providers.gate(), &id).await;
+}
+
+/// L3 & L4:
+/// - When `maybe_respawn_for_mcp` fails because the old process did not exit,
+///   `mcp.refresh` stays `true` (never cleared prematurely).
+/// - Steering a queued message while idle (`!busy`) invokes
+///   `maybe_respawn_for_mcp` before submitting instead of bypassing it.
+#[tokio::test]
+async fn codex_idle_steer_runs_mcp_respawn_and_failed_respawn_preserves_refresh_flag() {
+    struct KillChild(std::process::Child);
+    impl Drop for KillChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let child = KillChild(
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; sleep 30"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sigterm-ignoring child"),
+    );
+    let pid = child.0.id();
+
+    let mut h = Harness::new().await;
+    // Point `link` at a mock shim reporting `child`'s PID so `kill_claude(SIGTERM)`
+    // signals the disposable child rather than the test runner process itself.
+    let sock_path = h._home.path().join("child-mock.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind mock sock");
+    let connector = tokio::spawn({
+        let sock_path = sock_path.clone();
+        async move { shim::connect_in_process(&sock_path).await.expect("connect") }
+    });
+    let (stream, _) = listener.accept().await.expect("accept");
+    let (read, mut output) = stream.into_split();
+    let mut input = BufReader::new(read);
+    let mut hello = String::new();
+    input.read_line(&mut hello).await.expect("hello");
+    output
+        .write_all(format!("{{\"shim_hello\":{{\"claude_pid\":{pid},\"total\":0}}}}\n").as_bytes())
+        .await
+        .expect("shim_hello");
+    h.driver.link = connector.await.expect("join connector");
+    h.socket = MockSocket { input, output };
+    h.driver.record.cli_pid = pid;
+    h.driver.record.pid_token = procs::start_token(pid);
+    h.driver.record.payload.chat = Some(false);
+    h.driver.mcp.refresh = true;
+    h.driver.runs.set_retire_graces(Duration::from_millis(40), Duration::from_millis(40));
+
+    // L3: `child` ignores SIGTERM, so `stop_process_for_respawn` fails with "did not exit".
+    let err = h
+        .driver
+        .maybe_respawn_for_mcp()
+        .await
+        .expect_err("sigterm-ignoring child should not exit");
+    assert!(err.to_string().contains("did not exit"), "{err}");
+    assert!(
+        h.driver.mcp.refresh,
+        "L3: failed MCP respawn must preserve refresh=true so the next attempt retries"
+    );
+
+    // L4: Queue a paused message while idle (`active == None`) and steer it.
+    let mut queued = message("run after mcp refresh", &SendOptions::default()).expect("message");
+    queued.id = "q-steer".into();
+    h.driver.state.queue.push(queued);
+    h.driver.state.paused = true;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    h.driver
+        .command(Cmd::Queue {
+            id: "q-steer".into(),
+            steer: true,
+            reply: reply_tx,
+        })
+        .await
+        .expect("command returns Ok and answers reply");
+    let outcome = reply_rx.await.expect("reply received");
+    match outcome {
+        QueueOutcome::Refused { reason } => {
+            assert!(
+                reason.contains("did not exit"),
+                "L4: idle steer must run maybe_respawn_for_mcp before submit: {reason}"
+            );
+        }
+        other => panic!("expected QueueOutcome::Refused from respawn attempt, got {other:?}"),
+    }
+    assert!(h.driver.mcp.refresh, "L3+L4: refresh flag stays set after failed steer respawn");
+    assert_eq!(h.driver.state.queue.len(), 1, "queued message stays intact in queue");
 }

@@ -343,13 +343,16 @@ impl AcpAgentRegistry {
                 "an agent id is at most {MAX_AGENT_ID} lowercase letters, digits and dashes, starting with a letter or digit"
             ));
         }
-        if RESERVED_AGENT_IDS.contains(&id) {
-            return Err(format!("agent id \"{id}\" is reserved for a built-in provider"));
-        }
         let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let db = droppen_instance::db::at(&self.0);
         let rows = db.kv_scope(AGENTS_SCOPE);
-        let mut next = match rows.get(id).and_then(|raw| serde_json::from_str::<Stored>(raw).ok()) {
+        let existing = rows.get(id).and_then(|raw| serde_json::from_str::<Stored>(raw).ok());
+        // Legacy custom ACP agents that already exist under a built-in provider
+        // id remain editable and removable; only newly created entries are refused.
+        if existing.is_none() && RESERVED_AGENT_IDS.contains(&id) {
+            return Err(format!("agent id \"{id}\" is reserved for a built-in provider"));
+        }
+        let mut next = match existing {
             Some(stored) => stored,
             None if rows.len() >= MAX_AGENTS => return Err(format!("at most {MAX_AGENTS} ACP agents can be configured")),
             None => Stored::fresh(id),
@@ -413,6 +416,19 @@ impl AcpAgentRegistry {
         db.kv_remove(AGENTS_SCOPE, id);
         true
     }
+
+    /// Seed a pre-existing legacy custom agent row directly (for testing
+    /// upgrade compatibility with reserved built-in provider ids).
+    #[cfg(test)]
+    pub(crate) fn seed_legacy_for_test(&self, id: &str, raw_json: &str) {
+        droppen_instance::db::at(&self.0).kv_set(AGENTS_SCOPE, id, raw_json);
+    }
+}
+
+/// Whether a non-ACP `source` session running `agent` is shadowed by a
+/// pre-existing legacy custom ACP agent using the same reserved id.
+pub fn is_shadowed_by_custom_acp(paths: &Paths, source: Source, agent: &str) -> bool {
+    source != Source::Acp && AcpAgentRegistry::of(paths).get(agent).is_some()
 }
 
 /// [`parse_env_block`], except that a block with nothing in it clears the

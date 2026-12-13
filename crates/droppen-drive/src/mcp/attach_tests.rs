@@ -41,16 +41,47 @@ async fn rehydrate_lease_restores_valid_claude_and_codex_leases_and_rejects_mism
     assert!(!is_live(&paths, &codex_caller));
 
     // Wrong session, wrong source, wrong agent, or bogus signature must be rejected.
-    assert!(rehydrate_lease(&paths, &instance, Source::Claude, "other-sess", "claude", &[claude_tok.clone()]).is_none());
-    assert!(rehydrate_lease(&paths, &instance, Source::Codex, "sess-claude", "claude", &[claude_tok.clone()]).is_none());
-    assert!(rehydrate_lease(&paths, &instance, Source::Claude, "sess-claude", "codex", &[claude_tok.clone()]).is_none());
+    assert!(rehydrate_lease(
+        &paths,
+        &instance,
+        Source::Claude,
+        "other-sess",
+        "claude",
+        std::slice::from_ref(&claude_tok)
+    )
+    .is_none());
+    assert!(rehydrate_lease(
+        &paths,
+        &instance,
+        Source::Codex,
+        "sess-claude",
+        "claude",
+        std::slice::from_ref(&claude_tok)
+    )
+    .is_none());
+    assert!(rehydrate_lease(
+        &paths,
+        &instance,
+        Source::Claude,
+        "sess-claude",
+        "codex",
+        std::slice::from_ref(&claude_tok)
+    )
+    .is_none());
     assert!(rehydrate_lease(&paths, &instance, Source::Claude, "sess-claude", "claude", &["rhm1.forged".into()]).is_none());
 
     // Valid tokens rehydrate live leases; dropping revokes them again.
-    let claude_lease = rehydrate_lease(&paths, &instance, Source::Claude, "sess-claude", "claude", &[claude_tok.clone()])
-        .expect("rehydrate claude");
-    let codex_lease = rehydrate_lease(&paths, &instance, Source::Codex, "sess-codex", "codex", &[codex_tok.clone()])
-        .expect("rehydrate codex");
+    let claude_lease = rehydrate_lease(
+        &paths,
+        &instance,
+        Source::Claude,
+        "sess-claude",
+        "claude",
+        std::slice::from_ref(&claude_tok),
+    )
+    .expect("rehydrate claude");
+    let codex_lease =
+        rehydrate_lease(&paths, &instance, Source::Codex, "sess-codex", "codex", std::slice::from_ref(&codex_tok)).expect("rehydrate codex");
     assert!(is_live(&paths, &claude_caller));
     assert!(is_live(&paths, &codex_caller));
     assert!(!claude_lease.expired());
@@ -89,8 +120,8 @@ async fn rehydrate_lease_restores_valid_claude_and_codex_leases_and_rejects_mism
         DEFAULT_TOKEN_TTL,
     )
     .expect("mint grace");
-    let grace_lease = rehydrate_lease(&paths, &instance, Source::Codex, "sess-grace", "codex", &[within_grace])
-        .expect("within renewal grace rehydrates");
+    let grace_lease =
+        rehydrate_lease(&paths, &instance, Source::Codex, "sess-grace", "codex", &[within_grace]).expect("within renewal grace rehydrates");
     assert!(!grace_lease.expired());
     drop(grace_lease);
 
@@ -113,4 +144,47 @@ async fn rehydrate_lease_restores_valid_claude_and_codex_leases_and_rejects_mism
         rehydrate_lease(&paths, &instance, Source::Codex, "sess-old", "codex", &[past_grace]).is_none(),
         "token past TTL + RENEWAL_GRACE must not rehydrate"
     );
+}
+
+#[test]
+fn legacy_custom_acp_agent_shadows_native_explicit_mcp_filter_until_removed() {
+    use super::attach::attaches_for_source_with_shadow;
+    use super::store::{McpServerStore, McpServerUpdate, McpTransport};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::for_instance(dir.path().to_path_buf(), "default");
+    let store = McpServerStore::of(&paths);
+
+    let (scoped, _) = store
+        .upsert(
+            "scoped-claude",
+            &McpServerUpdate {
+                transport: Some(McpTransport::Http).into(),
+                url: Some("https://mcp.example.com/scoped".into()).into(),
+                enabled: Some(true).into(),
+                agents: Some(vec!["claude".into()]).into(),
+                ..Default::default()
+            },
+        )
+        .expect("scoped server");
+    let (global, _) = store
+        .upsert(
+            "all-agents",
+            &McpServerUpdate {
+                transport: Some(McpTransport::Http).into(),
+                url: Some("https://mcp.example.com/all".into()).into(),
+                enabled: Some(true).into(),
+                agents: Some(vec![]).into(),
+                ..Default::default()
+            },
+        )
+        .expect("global server");
+
+    // While a legacy custom ACP agent named `"claude"` exists, native sessions
+    // are shadowed (`shadowed = true`) while the custom ACP agent is not (`shadowed = false`).
+    assert!(attaches_for_source_with_shadow(&scoped, "claude", false));
+    assert!(!attaches_for_source_with_shadow(&scoped, "claude", true));
+    // Empty `agents: []` still attaches even when shadowed.
+    assert!(attaches_for_source_with_shadow(&global, "claude", false));
+    assert!(attaches_for_source_with_shadow(&global, "claude", true));
 }

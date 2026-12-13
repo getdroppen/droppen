@@ -9,7 +9,6 @@
 //! temporary startup lease for the canonical thread lease before `turn/start`).
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -48,10 +47,7 @@ struct ServerEntry {
 /// `DROPPEN_MCP_CONFIG` is set and non-empty. Returns `Ok(None)` when file
 /// mode is not configured so the caller falls back to inline env vars.
 pub(super) fn lookup_file_source(lookup: &impl Fn(&str) -> Option<String>) -> Result<Option<(PathBuf, String)>, String> {
-    let Some(path) = lookup(MCP_CONFIG_ENV)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(path) = lookup(MCP_CONFIG_ENV).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
     let server = lookup(MCP_SERVER_ENV)
@@ -65,21 +61,12 @@ pub(super) fn lookup_file_source(lookup: &impl Fn(&str) -> Option<String>) -> Re
 }
 
 /// Load and validate `(url, token, server_name)` for `server` from a private
-/// (`0600`) `DROPPEN_MCP_CONFIG` JSON file.
+/// (`0600`, non-symlink, same-UID) `DROPPEN_MCP_CONFIG` JSON file.
 pub(super) fn load_from_file(path: &Path, server: &str) -> Result<(String, String, String), String> {
-    let file = std::fs::File::open(path).map_err(|error| format!("cannot open MCP config file: {error}"))?;
-    droppen_base::fsutil::check_private_file(&file)
-        .map_err(|reason| format!("MCP config file rejected: {reason}"))?;
-    let mut buf = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|error| format!("cannot read MCP config file: {error}"))?;
-    if buf.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(format!("MCP config file exceeds {MAX_CONFIG_BYTES} byte limit"));
-    }
+    let buf =
+        droppen_base::fsutil::read_private_file_bounded(path, MAX_CONFIG_BYTES).map_err(|reason| format!("MCP config file rejected: {reason}"))?;
     let raw = String::from_utf8(buf).map_err(|_| "MCP config file is not valid UTF-8".to_string())?;
-    let parsed: BridgeConfigFile =
-        serde_json::from_str(&raw).map_err(|error| format!("invalid MCP config file: {error}"))?;
+    let parsed: BridgeConfigFile = serde_json::from_str(&raw).map_err(|error| format!("invalid MCP config file: {error}"))?;
     let entry = parsed
         .servers
         .get(server)

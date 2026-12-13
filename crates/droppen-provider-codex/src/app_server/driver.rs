@@ -254,7 +254,6 @@ impl Driver {
                     self.checkpoint();
                 }
             }
-            self.try_mcp_idle_retire().await;
             if self.state.archived || self.retiring {
                 break;
             }
@@ -279,6 +278,7 @@ impl Driver {
         if self.is_busy_for_idle() {
             self.idle_since = None;
             self.idle_guard.on_busy();
+            self.mcp.blocked_until = None;
         } else if self.idle_since.is_none() {
             self.idle_since = Some(Instant::now());
         }
@@ -293,22 +293,14 @@ impl Driver {
         if self.is_busy_for_idle() {
             return None;
         }
-        let since = self.idle_since?;
-        self.idle_guard.next_deadline(
-            since,
-            self.runs.effective_idle_grace(&self.record.session_id),
-            self.runs.idle_env_override(),
-        )
+        self.mcp_idle_deadline(self.idle_since?)
     }
 
     /// Gracefully retire an idle Codex app-server after its configured grace
-    /// period, unless active subagent threads (fail-closed) or non-MCP
-    /// descendant processes are still running.
+    /// period (or immediately when an extra MCP refresh is due), unless active
+    /// subagent threads (fail-closed) or non-MCP descendant processes are still
+    /// running.
     async fn idle_shutdown(&mut self) {
-        self.idle_shutdown_inner(false).await;
-    }
-
-    pub(super) async fn idle_shutdown_inner(&mut self, ignore_grace: bool) {
         self.idle_guard.clear_backoff();
         if self.is_busy_for_idle() {
             self.idle_since = None;
@@ -316,6 +308,7 @@ impl Driver {
             return;
         }
         let since = *self.idle_since.get_or_insert_with(Instant::now);
+        let ignore_grace = self.mcp_ignore_grace();
         if !ignore_grace {
             let Some(after) = self.runs.effective_idle_grace(&self.record.session_id) else {
                 return;
@@ -334,6 +327,7 @@ impl Driver {
             Ok(true) => {
                 self.idle_guard.note_async_guard_blocked();
                 self.idle_since = Some(Instant::now());
+                self.note_mcp_retire_blocked();
                 return;
             }
             Err(error) => {
@@ -351,11 +345,16 @@ impl Driver {
                 }
                 self.idle_guard.note_async_guard_blocked();
                 self.idle_since = Some(Instant::now());
+                self.note_mcp_retire_blocked();
                 return;
             }
             Ok(false) => {}
         }
-        let descendants = self.codex_non_mcp_descendants_since(since).await;
+        let descendants = if ignore_grace {
+            self.codex_non_mcp_descendants().await
+        } else {
+            self.codex_non_mcp_descendants_since(since).await
+        };
         let session_id = self.record.session_id.clone();
         if !self.idle_guard.check_children(
             descendants,
@@ -365,6 +364,7 @@ impl Driver {
             |notice| self.runs.host.record_notice(Source::Codex, &session_id, notice),
         ) {
             self.idle_since = Some(Instant::now());
+            self.note_mcp_retire_blocked();
             return;
         }
         // Atomically claim retirement BEFORE closing stdin (M1 + L10): if any
@@ -729,7 +729,7 @@ impl Driver {
                 self.runs.host.journal.remove(&self.record.run_id);
                 self.runs.host.withdraw_run(Source::Codex, &self.record.session_id);
                 self.mcp.clear();
-        self.runs.remove_mcp_config(self.record.shim.as_deref());
+                self.runs.remove_mcp_config(self.record.shim.as_deref());
                 // Only its own entry: the send that retires it has put the
                 // session's next app server, still starting, in its place.
                 {
@@ -817,12 +817,18 @@ impl Driver {
                         let _ = reply.send(QueueOutcome::Unreachable);
                         return Ok(());
                     }
+                    if !busy {
+                        if let Err(error) = self.maybe_respawn_for_mcp().await {
+                            let _ = reply.send(QueueOutcome::Refused { reason: error.to_string() });
+                            return Ok(());
+                        }
+                    }
                     self.state.paused = false;
                     self.replies.insert(id, reply);
                     self.submit(index, busy).await?;
                 }
             }
-            Cmd::RefreshMcp => self.on_refresh_mcp().await,
+            Cmd::RefreshMcp => self.on_refresh_mcp(),
         }
         Ok(())
     }
@@ -1113,7 +1119,6 @@ impl Driver {
                 self.interrupt = Some((turn.clone(), Instant::now(), 1));
             }
         }
-        self.try_mcp_idle_retire().await;
         Ok(())
     }
 
@@ -1124,7 +1129,7 @@ impl Driver {
             Ok(Ok(())) => {
                 self.runs.host.journal.remove(&self.record.run_id);
                 self.mcp.clear();
-        self.runs.remove_mcp_config(self.record.shim.as_deref());
+                self.runs.remove_mcp_config(self.record.shim.as_deref());
             }
             _ => tracing::warn!(session = %self.record.session_id, "archived Codex server could not be closed; keeping its cleanup record"),
         }

@@ -1269,10 +1269,24 @@ fn file_mode_loads_0600_config_and_rejects_loose_missing_and_mismatched_entries(
         assert!(err.contains("does not match"), "{bad}: {err}");
     }
 
-    // Loose permissions (0644) are rejected on Unix.
+    // Loose permissions (0644) and symlinks are rejected on Unix.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let link_path = dir.path().join("link-claude-shim.json");
+        std::os::unix::fs::symlink(&cfg_path, &link_path).expect("create symlink");
+        let link_str = link_path.to_string_lossy().to_string();
+        let err = BridgeConfig::from_lookup(|k| match k {
+            k if k == MCP_CONFIG_ENV => Some(link_str.clone()),
+            k if k == MCP_SERVER_ENV => Some("sample-memory".to_string()),
+            _ => None,
+        })
+        .expect_err("symlink must be rejected by O_NOFOLLOW");
+        assert!(
+            err.contains("symlink") || err.contains("too many") || err.contains("loop") || err.contains("open"),
+            "{err}"
+        );
+
         std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
         let err = BridgeConfig::from_lookup(|k| match k {
             k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
@@ -1371,7 +1385,7 @@ async fn file_mode_reloads_rebound_token_once_on_401_revoked_and_refuses_true_re
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while out_reader.lines().len() < 1 {
+        while out_reader.lines().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1397,8 +1411,9 @@ async fn file_mode_reloads_rebound_token_once_on_401_revoked_and_refuses_true_re
     assert_eq!(out_reader.lines()[1]["id"], 2);
     assert_eq!(out_reader.lines()[1]["result"]["ok"], true);
 
-    // 4. Now genuinely revoke (delete file + reject formal token) -> returns -32005 with no tokens leaked!
-    std::fs::remove_file(&cfg_path).expect("remove config file");
+    // 4. Now genuinely revoke while the config file still holds the SAME formal_token:
+    // reload_rebound_token must see `token == held` and refuse without retrying the proxy.
+    let before_revoke = seen_tokens.lock().unwrap().len();
     accept_formal_only.store(false, Ordering::SeqCst);
     tx.send(Ok(line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ping"}}"#)))
         .await
@@ -1416,10 +1431,71 @@ async fn file_mode_reloads_rebound_token_once_on_401_revoked_and_refuses_true_re
     let msg = err_line["error"]["message"].as_str().unwrap_or("");
     assert!(msg.contains("mcp_proxy_token_revoked"), "{msg}");
     assert!(!msg.contains(startup_token) && !msg.contains(formal_token), "tokens leaked: {msg}");
+    assert_eq!(
+        seen_tokens.lock().unwrap().len(),
+        before_revoke + 1,
+        "unchanged revoked token in config file must not trigger a retry"
+    );
 
     drop(tx);
     handle.await.expect("join").expect("bridge exit ok");
     let tokens = seen_tokens.lock().unwrap();
     assert!(tokens.iter().any(|t| t == &format!("Bearer {startup_token}")));
     assert!(tokens.iter().any(|t| t == &format!("Bearer {formal_token}")));
+}
+
+#[tokio::test]
+async fn file_mode_renewal_stops_after_one_request_when_revoked_file_token_is_unchanged() {
+    use droppen_base::process_env::{MCP_CONFIG_ENV, MCP_SERVER_ENV};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("codex-shim.json");
+    let revoked_token = proxy_token(3_000, 4_000);
+    let renew_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stub = Router::new().route(
+        "/api/mcp-proxy/example-memory/token",
+        any({
+            let renew_hits = Arc::clone(&renew_hits);
+            move || {
+                let renew_hits = Arc::clone(&renew_hits);
+                async move {
+                    renew_hits.fetch_add(1, Ordering::SeqCst);
+                    answer(StatusCode::UNAUTHORIZED, json!({ "error": "mcp_proxy_token_revoked" }).to_string())
+                }
+            }
+        }),
+    );
+    let addr = spawn(stub).await;
+    let proxy_url = format!("http://{addr}/api/mcp-proxy/example-memory");
+    let payload = json!({
+        "servers": {
+            "example-memory": { "url": proxy_url, "token": revoked_token }
+        }
+    });
+    droppen_base::fsutil::write_private(&cfg_path, serde_json::to_vec(&payload).unwrap().as_slice()).expect("write 0600");
+
+    let path_str = cfg_path.to_string_lossy().into_owned();
+    let mut cfg = BridgeConfig::from_lookup(|k| match k {
+        k if k == MCP_CONFIG_ENV => Some(path_str.clone()),
+        k if k == MCP_SERVER_ENV => Some("example-memory".to_string()),
+        _ => None,
+    })
+    .expect("load file config");
+    cfg.clock_step = Duration::from_millis(10);
+    cfg.renew_retry = Duration::from_millis(10);
+
+    let (tx, _out, bridge) = start_bridge(cfg);
+    until("one renewal attempted", || renew_hits.load(Ordering::SeqCst) >= 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        renew_hits.load(Ordering::SeqCst),
+        1,
+        "keep_token_fresh must stop instead of spinning when the config file still holds the same revoked token"
+    );
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(5), bridge)
+        .await
+        .expect("bridge exits")
+        .expect("join")
+        .expect("bridge ok");
 }

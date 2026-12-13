@@ -548,8 +548,7 @@ impl Driver {
         }
         #[cfg(test)]
         let old = self.id.clone();
-        self.id = id.to_string();
-        self.lease.replace(claim);
+        self.finish_adopt_mcp(id, claim);
         #[cfg(test)]
         {
             self.runs.host.step("adopted: the new id", Source::Claude, Some(id));

@@ -1,5 +1,6 @@
-//! Extra MCP server mounting, `thread/start` lease rebinding, renewal, and
-//! restart lease rehydration for Codex App Server sessions.
+//! Extra MCP server mounting, `thread/start` lease rebinding, renewal,
+//! restart lease rehydration, and unified app-server startup with MCP config
+//! fallback for Codex App Server sessions.
 //!
 //! Each extra MCP server is passed to `codex app-server` as a single
 //! whole-table TOML override:
@@ -9,46 +10,44 @@
 //! ```
 //!
 //! Because Codex deep-merges `-c` TOML tables onto existing `[mcp_servers.<id>]`
-//! tables in its configuration layers (`$CODEX_HOME/config.toml`,
-//! `/etc/codex/config.toml`, and trusted project `.codex/config.toml`), Droppen
-//! inspects those layers read-only before spawning. When `<id>` already exists
-//! in an active layer (HTTP or stdio), Droppen disables the user entry for this
-//! session (`-c mcp_servers.<id>.enabled=false` for global/user layers, or
+//! tables in its configuration layers (`/etc/codex/config.toml`,
+//! `/etc/codex/managed_config.toml`, `$CODEX_HOME/config.toml`, and trusted
+//! project `.codex/config.toml`), Droppen inspects those layers read-only
+//! before spawning. When `<id>` already exists in an active layer (HTTP or
+//! stdio), Droppen disables the user entry for this session
+//! (`-c mcp_servers.<id>.enabled=false` for global/user/managed layers, or
 //! `config: {"mcp_servers.<id>.enabled": false}` on `thread/start` /
 //! `thread/resume` for project-only layers) and mounts Droppen's bridge under a
 //! deterministic non-colliding alias (`<id>-droppen`, `<id>-droppen-2`, ...).
-//! User config files are never modified; disabling or deleting the Droppen
-//! server removes both overrides so the user entry resumes cleanly. Credentials
-//! (`rhm1` tokens) live solely inside the instance-private `0600`
-//! `codex-<shim>.json` file under `"servers"`.
+//! If Codex still rejects an `mcp_servers.<key>` configuration entry on startup
+//! or thread open, Droppen drops the offending extra server, logs one safe
+//! warning without URLs or credentials, and retries so the session starts.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Map, Value};
 
 use droppen_accounts::store::AccountProvider;
 use droppen_base::process_env::{
-    clean_env, clean_env_bare, Env, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV,
-    MCP_URL_ENV,
+    clean_env, clean_env_bare, Env, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
 };
 use droppen_base::procs;
 use droppen_base::time::iso8601;
 use droppen_provider::children::{self, ChildProcess, McpSpec};
 use droppen_provider::common::{new_uuid, session_workdir};
-use droppen_provider::{require_provider, runs, shim, InjectError, McpLease, StdioMcpServer};
+use droppen_provider::{require_provider, runs, shim, InjectError, McpLease, SpawnPermit, StdioMcpServer};
 use droppen_sessions::Source;
 
-use super::codex_config::{discover_existing_codex_mcp, resolve_codex_mounts};
+use super::codex_config::{discover_existing_codex_mcp, extract_mcp_config_error_server, resolve_codex_mounts, DisableScope};
 use super::driver::Driver;
 use super::protocol::{
-    rpc, rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, ThreadParams,
-    ThreadSettings,
+    rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, RpcFailure, ThreadParams, ThreadSettings,
 };
-use super::{codex_mcp_args, toml_string, Cmd, CodexAccount, CodexRun, CodexRuns};
+use super::{claim_refusal, codex_mcp_args, toml_string, Cmd, CodexAccount, CodexRun, CodexRuns, CHAT_SYSTEM_PROMPT};
 
 /// Agent identifier used in MCP `agents` filters for Codex sessions.
 pub(super) const CODEX_AGENT_ID: &str = "codex";
@@ -57,35 +56,57 @@ pub(super) const CODEX_AGENT_ID: &str = "codex";
 /// server restart (256 KiB).
 const MAX_REHYDRATE_BYTES: u64 = 256 * 1024;
 
+/// Maximum bytes read from a failed Codex child's stderr when classifying a
+/// pre-initialize `mcp_servers.<key>` config load failure (16 KiB).
+const MAX_STDERR_CLASSIFY_BYTES: u64 = 16 * 1024;
+
 /// Maximum canonical server id length accepted from Droppen MCP settings.
 const MAX_SERVER_KEY_LEN: usize = 64;
 
 /// Maximum Codex mount key length (allows a 64-byte slug plus `-droppen-<n>`).
 const MAX_MOUNT_KEY_LEN: usize = 96;
 
-/// Per-driver extra MCP state (process-scoped lease + deferred refresh flag).
+/// Fallback retry interval when an MCP-triggered idle retirement is blocked by
+/// active subagents or non-MCP children and normal idle exit is disabled.
+const MCP_BLOCKED_RETRY_DEFAULT: Duration = Duration::from_secs(30);
+
+/// Maximum spawn-and-drop retries when Codex rejects `mcp_servers.<key>`.
+const MAX_MCP_FALLBACK_ATTEMPTS: usize = 8;
+
+/// Per-driver extra MCP state (process-scoped lease, deferred refresh flag,
+/// and backoff timestamp when idle retirement is blocked by child work).
 pub(super) struct DriverMcp {
     pub(super) lease: Option<Arc<dyn McpLease>>,
     pub(super) refresh: bool,
+    pub(super) blocked_until: Option<tokio::time::Instant>,
 }
 
 impl DriverMcp {
-    pub(super) fn new(lease: Option<Arc<dyn McpLease>>) -> Self {
-        Self { lease, refresh: false }
+    pub(super) fn new(lease: Option<Arc<dyn McpLease>>, refresh: bool) -> Self {
+        Self {
+            lease,
+            refresh,
+            blocked_until: None,
+        }
     }
 
-    pub(super) fn due(&self, chat: bool) -> bool {
-        !chat && (self.refresh || self.lease.as_ref().is_some_and(|lease| lease.expired()))
+    /// True only for known non-chat sessions (`Some(false)`) that have a
+    /// pending refresh or an expired lease. Instant chats (`Some(true)`) and
+    /// pre-upgrade records whose chat flag is unknown (`None`) never refresh.
+    pub(super) fn due(&self, chat: Option<bool>) -> bool {
+        chat == Some(false) && (self.refresh || self.lease.as_ref().is_some_and(|lease| lease.expired()))
     }
 
     pub(super) fn clear(&mut self) {
         self.lease = None;
         self.refresh = false;
+        self.blocked_until = None;
     }
 }
 
 /// Prepared `-c mcp_servers.*` flags, per-thread `config` overrides, `0600`
 /// config path, and process-scoped [`McpLease`] for a `codex app-server` spawn.
+#[derive(Default)]
 pub(super) struct CodexMcpSetup {
     pub(super) config_path: Option<PathBuf>,
     pub(super) args: Vec<String>,
@@ -100,22 +121,51 @@ pub(super) struct CodexMcpSetup {
 }
 
 impl CodexMcpSetup {
-    fn empty() -> Self {
-        Self {
-            config_path: None,
-            args: Vec::new(),
-            lease: None,
-            has_agents: false,
-            has_extra: false,
-            mount_keys: HashMap::new(),
-            thread_config: Map::new(),
-        }
-    }
-
     /// Optional `config` map to pass on `thread/start` and `thread/resume`.
     pub(super) fn thread_config(&self) -> Option<&Map<String, Value>> {
         (!self.thread_config.is_empty()).then_some(&self.thread_config)
     }
+
+    /// Map either a canonical Droppen server id or its collision alias back to
+    /// the canonical server id mounted in this setup.
+    fn canonical_server_id(&self, key: &str) -> Option<String> {
+        if self.mount_keys.contains_key(key) {
+            return Some(key.to_string());
+        }
+        self.mount_keys
+            .iter()
+            .find(|(_, mount_key)| mount_key.as_str() == key)
+            .map(|(canonical, _)| canonical.clone())
+    }
+}
+
+/// Parameters for opening a fresh or resumed Codex App Server thread.
+pub(super) struct CodexOpenArgs<'a> {
+    pub(super) id: Option<&'a str>,
+    pub(super) cwd: &'a Path,
+    pub(super) thread_cwd: &'a str,
+    pub(super) chat: bool,
+    pub(super) account: Option<&'a CodexAccount>,
+    #[cfg(test)]
+    pub(super) emit_test_steps: bool,
+}
+
+/// Live Codex App Server process after `initialize` + `thread/start|resume`.
+pub(super) struct OpenedCodexThread {
+    pub(super) sidecars: shim::Sidecars,
+    pub(super) link: shim::Link,
+    pub(super) thread_id: String,
+    pub(super) result: Value,
+    pub(super) mcp_lease: Option<Arc<dyn McpLease>>,
+}
+
+enum OpenError {
+    McpConfig {
+        offending_canonical: Option<String>,
+        had_extra: bool,
+        error: InjectError,
+    },
+    Fatal(InjectError),
 }
 
 /// Whether `id` is a safe canonical TOML bare key slug (`^[a-z0-9][a-z0-9-]{0,63}$`).
@@ -132,9 +182,7 @@ fn is_valid_codex_slug(key: &str, max_len: usize) -> bool {
     !key.is_empty()
         && key.len() <= max_len
         && key.as_bytes()[0].is_ascii_alphanumeric()
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Build a single whole-table `-c mcp_servers.<mount_key>={...}` override for
@@ -146,12 +194,7 @@ pub(crate) fn codex_extra_mcp_args_as(server: &StdioMcpServer, mount_key: &str, 
     if !is_valid_codex_extra_key(&server.name) || !is_valid_codex_mount_key(mount_key) {
         return Vec::new();
     }
-    let encoded_args = server
-        .args
-        .iter()
-        .map(|arg| toml_string(arg))
-        .collect::<Vec<_>>()
-        .join(",");
+    let encoded_args = server.args.iter().map(|arg| toml_string(arg)).collect::<Vec<_>>().join(",");
     vec![
         "-c".to_string(),
         format!(
@@ -222,11 +265,7 @@ pub(crate) fn write_codex_mcp_file_with_keys(
 
 /// Convenience wrapper for tests writing unaliased extra MCP server entries.
 #[cfg(test)]
-pub(crate) fn write_codex_mcp_file(
-    path: &Path,
-    agents: Option<&StdioMcpServer>,
-    extra: &[StdioMcpServer],
-) -> Result<(), String> {
+pub(crate) fn write_codex_mcp_file(path: &Path, agents: Option<&StdioMcpServer>, extra: &[StdioMcpServer]) -> Result<(), String> {
     let entries: Vec<(String, &StdioMcpServer)> = extra.iter().map(|s| (s.name.clone(), s)).collect();
     write_codex_mcp_file_with_keys(path, agents, &entries)
 }
@@ -234,19 +273,9 @@ pub(crate) fn write_codex_mcp_file(
 /// Extract extra MCP `rhm1` tokens from a private (`0600`) `codex-<shim>.json`
 /// file for post-restart lease rehydration.
 pub(crate) fn read_codex_mcp_tokens(path: &Path) -> Vec<String> {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(buf) = droppen_base::fsutil::read_private_file_bounded(path, MAX_REHYDRATE_BYTES) else {
         return Vec::new();
     };
-    if droppen_base::fsutil::check_private_file(&file).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::new();
-    if file.take(MAX_REHYDRATE_BYTES + 1).read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    if buf.len() as u64 > MAX_REHYDRATE_BYTES {
-        return Vec::new();
-    }
     let Ok(parsed) = serde_json::from_slice::<Value>(&buf) else {
         return Vec::new();
     };
@@ -266,24 +295,34 @@ pub(crate) fn read_codex_mcp_tokens(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Read up to [`MAX_STDERR_CLASSIFY_BYTES`] from a failed child's stderr solely
+/// to classify `mcp_servers.<key>` config errors; its raw text is never logged.
+fn classify_stderr_mcp_error(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_STDERR_CLASSIFY_BYTES).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    extract_mcp_config_error_server(&text)
+}
+
 impl CodexRuns {
     /// Prepare `-c mcp_servers.*` arguments, per-thread `config` disables,
     /// pre-spawn `0600` `codex-<shim>.json` credentials file, and the
     /// process-scoped [`McpLease`] (temporary `starting-<shim>` lease when
     /// `id` is `None`).
-    pub(super) async fn prepare_codex_mcp(
+    async fn prepare_codex_mcp_excluding(
         &self,
-        id: Option<&str>,
+        req: &CodexOpenArgs<'_>,
         shim_id: &str,
-        chat: bool,
-        cwd: &Path,
         env: &Env,
+        excluded_extra: &HashSet<String>,
+        skip_all_extra: bool,
     ) -> CodexMcpSetup {
-        if chat {
-            return CodexMcpSetup::empty();
+        if req.chat {
+            return CodexMcpSetup::default();
         }
         let config_path = self.mcp_configs_dir.join(format!("codex-{shim_id}.json"));
-        let agents_server = match id {
+        let agents_server = match req.id {
             Some(id) => self.decoration.mcp_servers(Source::Codex, id).await,
             None => self.decoration.pending_mcp_servers(Source::Codex).await,
         }
@@ -291,11 +330,12 @@ impl CodexRuns {
         .next();
 
         let startup_session = format!("starting-{shim_id}");
-        let lease_session = id.unwrap_or(&startup_session);
-        let extra = self
-            .decoration
-            .extra_mcp_servers(Source::Codex, lease_session, CODEX_AGENT_ID)
-            .await;
+        let lease_session = req.id.unwrap_or(&startup_session);
+        let extra = if skip_all_extra {
+            droppen_provider::ExtraMcp::default()
+        } else {
+            self.decoration.extra_mcp_servers(Source::Codex, lease_session, CODEX_AGENT_ID).await
+        };
 
         let mut args = Vec::new();
         let mut has_agents = false;
@@ -317,6 +357,7 @@ impl CodexRuns {
         let valid_candidates: Vec<StdioMcpServer> = extra
             .servers
             .into_iter()
+            .filter(|server| !excluded_extra.contains(&server.name))
             .filter(|server| {
                 if is_valid_codex_extra_key(&server.name) {
                     true
@@ -332,7 +373,7 @@ impl CodexRuns {
         } else {
             let paths = self.host.paths.clone();
             let env_cloned = env.clone();
-            let cwd_cloned = cwd.to_path_buf();
+            let cwd_cloned = req.cwd.to_path_buf();
             tokio::task::spawn_blocking(move || discover_existing_codex_mcp(&paths, &env_cloned, &cwd_cloned))
                 .await
                 .unwrap_or_default()
@@ -348,11 +389,15 @@ impl CodexRuns {
                 tracing::warn!(name = %item.server.name, mount_key = %item.mount_key, "ignoring Codex extra MCP server with invalid mount key");
                 continue;
             }
-            if item.disable_global {
-                args.push("-c".to_string());
-                args.push(format!("mcp_servers.{}.enabled=false", item.server.name));
-            } else if item.disable_project {
-                thread_config.insert(format!("mcp_servers.{}.enabled", item.server.name), Value::Bool(false));
+            match item.disable {
+                DisableScope::Global => {
+                    args.push("-c".to_string());
+                    args.push(format!("mcp_servers.{}.enabled=false", item.server.name));
+                }
+                DisableScope::Project => {
+                    thread_config.insert(format!("mcp_servers.{}.enabled", item.server.name), Value::Bool(false));
+                }
+                DisableScope::None => {}
             }
             args.extend(extra_args);
             mount_keys.insert(item.server.name.clone(), item.mount_key.clone());
@@ -361,22 +406,16 @@ impl CodexRuns {
         let has_extra = !mounted.is_empty();
 
         if !has_agents && !has_extra {
-            return CodexMcpSetup::empty();
+            return CodexMcpSetup::default();
         }
 
-        // On `thread/resume` (`id.is_some()`), write both `droppen-agents` and
-        // extra MCP tokens up front. On `thread/start` (`id.is_none()`), write
-        // the temporary startup extra MCP tokens up front so `mcp-bridge` can
-        // answer `initialize`/`tools/list` during `thread/start`; `droppen-agents`
-        // and the formal extra lease are written atomically once `thread.id`
-        // arrives (`rebind_codex_mcp`).
-        let prewrite_agents = id.and(agents_for_file.as_ref());
+        let prewrite_agents = req.id.and(agents_for_file.as_ref());
         let needs_prewrite = prewrite_agents.is_some() || has_extra;
         if needs_prewrite {
             let entries: Vec<(String, &StdioMcpServer)> = mounted.iter().map(|(k, s)| (k.clone(), s)).collect();
             if let Err(error) = write_codex_mcp_file_with_keys(&config_path, prewrite_agents, &entries) {
                 tracing::warn!(%error, "cannot write Codex MCP config; skipping injected MCP servers");
-                return CodexMcpSetup::empty();
+                return CodexMcpSetup::default();
             }
         }
 
@@ -389,6 +428,199 @@ impl CodexRuns {
             mount_keys,
             thread_config,
         }
+    }
+
+    /// Spawn `codex app-server`, complete `initialize` + `thread/start|resume`,
+    /// and fall back by dropping any offending extra MCP server if Codex
+    /// rejects an `mcp_servers.<key>` configuration entry.
+    pub(super) async fn open_codex_thread(
+        self: &Arc<Self>,
+        permit: &mut SpawnPermit<'_>,
+        req: &CodexOpenArgs<'_>,
+    ) -> Result<OpenedCodexThread, InjectError> {
+        let mut excluded: HashSet<String> = HashSet::new();
+        let mut skip_all_extra = false;
+        for _ in 0..MAX_MCP_FALLBACK_ATTEMPTS {
+            match self.open_codex_thread_once(permit, req, &excluded, skip_all_extra).await {
+                Ok(opened) => return Ok(opened),
+                Err(OpenError::McpConfig {
+                    offending_canonical,
+                    had_extra,
+                    error,
+                }) => {
+                    if !had_extra {
+                        return Err(error);
+                    }
+                    if let Some(server) = offending_canonical.filter(|s| !excluded.contains(s)) {
+                        tracing::warn!(
+                            server = %server,
+                            "Codex rejected MCP server configuration; retrying session without this extra MCP server"
+                        );
+                        excluded.insert(server);
+                    } else if !skip_all_extra {
+                        tracing::warn!("Codex rejected MCP configuration; retrying session without extra MCP servers");
+                        skip_all_extra = true;
+                    } else {
+                        return Err(error);
+                    }
+                }
+                Err(OpenError::Fatal(error)) => return Err(error),
+            }
+        }
+        self.open_codex_thread_once(permit, req, &excluded, true).await.map_err(|err| match err {
+            OpenError::McpConfig { error, .. } | OpenError::Fatal(error) => error,
+        })
+    }
+
+    async fn open_codex_thread_once(
+        self: &Arc<Self>,
+        permit: &mut SpawnPermit<'_>,
+        req: &CodexOpenArgs<'_>,
+        excluded_extra: &HashSet<String>,
+        skip_all_extra: bool,
+    ) -> Result<OpenedCodexThread, OpenError> {
+        let sidecars = shim::Sidecars::new(self.host.shim_dir.clone(), new_uuid());
+        let launch = req.account.map(|account| &account.launch);
+        let mut args: Vec<String> = vec!["app-server".into()];
+        args.extend(launch.into_iter().flat_map(|launch| launch.extra_args.iter().cloned()));
+        let env = match launch {
+            Some(launch) => clean_env(launch.env.iter().cloned()),
+            None => clean_env_bare(),
+        };
+        let mut mcp_setup = self
+            .prepare_codex_mcp_excluding(req, sidecars.id(), &env, excluded_extra, skip_all_extra)
+            .await;
+        args.extend(mcp_setup.args.iter().cloned());
+        #[cfg(test)]
+        droppen_provider::testing::shims_run_as(super::tests::SHIMS);
+        let mut link = match shim::spawn_via_shim(shim::Spawn {
+            permit,
+            sidecars: &sidecars,
+            program: "codex",
+            args: &args,
+            workdir: Some(req.cwd),
+            env: &env,
+            buffer_bytes: None,
+        })
+        .await
+        {
+            Ok(link) => link,
+            Err(error) => {
+                self.remove_mcp_config(Some(sidecars.id()));
+                return Err(OpenError::Fatal(InjectError::message(error.to_string())));
+            }
+        };
+        #[cfg(test)]
+        if req.emit_test_steps {
+            self.host.step("codex started", Source::Codex, req.id);
+        }
+
+        let setup = self.handshake_codex_thread(permit, &mut link, req, &mut mcp_setup).await;
+        match setup {
+            Ok((thread_id, result)) => Ok(OpenedCodexThread {
+                sidecars,
+                link,
+                thread_id,
+                result,
+                mcp_lease: mcp_setup.lease,
+            }),
+            Err((error, rpc_mcp_key)) => {
+                if req.id.is_none() {
+                    permit.unclaim();
+                }
+                self.remove_mcp_config(Some(sidecars.id()));
+                let _ = link.close_stdin().await;
+                let detected_key = rpc_mcp_key.or_else(|| mcp_setup.has_extra.then(|| classify_stderr_mcp_error(&sidecars.stderr())).flatten());
+                if let Some(key) = detected_key {
+                    let canonical = mcp_setup.canonical_server_id(&key);
+                    Err(OpenError::McpConfig {
+                        offending_canonical: canonical,
+                        had_extra: mcp_setup.has_extra,
+                        error,
+                    })
+                } else {
+                    permit.unclaim();
+                    #[cfg(test)]
+                    if req.emit_test_steps {
+                        self.host.step("codex setup failed", Source::Codex, req.id);
+                    }
+                    Err(OpenError::Fatal(error))
+                }
+            }
+        }
+    }
+
+    async fn handshake_codex_thread(
+        self: &Arc<Self>,
+        permit: &mut SpawnPermit<'_>,
+        link: &mut shim::Link,
+        req: &CodexOpenArgs<'_>,
+        mcp_setup: &mut CodexMcpSetup,
+    ) -> Result<(String, Value), (InjectError, Option<String>)> {
+        let launch = req.account.map(|account| &account.launch);
+        let client_info = ClientInfo {
+            name: "remote_hand",
+            title: "remote-hand",
+            version: droppen_http::PACKAGE_VERSION,
+        };
+        rpc_raw(self, link, "initialize", InitializeParams { client_info })
+            .await
+            .map_err(|f| (f.into_inject_error(), None))?;
+        write(
+            link,
+            &Notification {
+                method: "initialized",
+                params: NoParams {},
+            },
+        )
+        .await
+        .map_err(|e| (e, None))?;
+        let mut params = ThreadParams {
+            cwd: req.thread_cwd,
+            approval_policy: ApprovalPolicy::Never,
+            thread_id: req.id,
+            exclude_turns: req.id.is_some(),
+            model_provider: launch
+                .is_some_and(|launch| !launch.extra_args.is_empty())
+                .then_some(crate::login::CODEX_PROVIDER_ID),
+            base_instructions: req.chat.then_some(CHAT_SYSTEM_PROMPT),
+            config: mcp_setup.thread_config(),
+        };
+        let result = if let Some(thread_id) = req.id {
+            match rpc_raw(self, link, "thread/resume", &params).await {
+                Ok(result) => result,
+                Err(failure) if failure.is_exclude_turns_rejection() => {
+                    let (code, bytes) = failure.log_fields();
+                    tracing::warn!(
+                        session = %thread_id,
+                        code,
+                        bytes,
+                        "Codex rejected excludeTurns on thread/resume; retrying once without excludeTurns"
+                    );
+                    params.exclude_turns = false;
+                    rpc_raw(self, link, "thread/resume", &params).await.map_err(split_mcp_failure)?
+                }
+                Err(failure) => return Err(split_mcp_failure(failure)),
+            }
+        } else {
+            rpc_raw(self, link, "thread/start", &params).await.map_err(split_mcp_failure)?
+        };
+        let resolved = result["thread"]["id"]
+            .as_str()
+            .ok_or_else(|| (InjectError::message("Codex returned no thread id"), None))?
+            .to_owned();
+        if req.id.is_some_and(|id| id != resolved) {
+            return Err((InjectError::message("Codex resumed a different thread"), None));
+        }
+        if req.id.is_none() {
+            permit.claim(Source::Codex, &resolved).map_err(|e| (claim_refusal(e), None))?;
+            self.rebind_codex_mcp(mcp_setup, &resolved).await;
+        }
+        #[cfg(test)]
+        if req.emit_test_steps {
+            self.host.step("codex thread", Source::Codex, Some(&resolved));
+        }
+        Ok((resolved, result))
     }
 
     /// After `thread/start` returns the canonical `resolved_id` (and before
@@ -405,28 +637,23 @@ impl CodexRuns {
             None
         };
         let formal_extra = if setup.has_extra {
-            self.decoration
-                .extra_mcp_servers(Source::Codex, resolved_id, CODEX_AGENT_ID)
-                .await
+            self.decoration.extra_mcp_servers(Source::Codex, resolved_id, CODEX_AGENT_ID).await
         } else {
             droppen_provider::ExtraMcp::default()
         };
-        if agents_server.is_none() && formal_extra.servers.is_empty() {
-            setup.lease = None;
-            return;
-        }
         let entries: Vec<(String, &StdioMcpServer)> = formal_extra
             .servers
             .iter()
+            .filter(|server| setup.mount_keys.contains_key(&server.name))
             .map(|server| {
-                let key = setup
-                    .mount_keys
-                    .get(&server.name)
-                    .cloned()
-                    .unwrap_or_else(|| server.name.clone());
+                let key = setup.mount_keys.get(&server.name).cloned().unwrap_or_else(|| server.name.clone());
                 (key, server)
             })
             .collect();
+        if agents_server.is_none() && entries.is_empty() {
+            setup.lease = None;
+            return;
+        }
         match write_codex_mcp_file_with_keys(config_path, agents_server.as_ref(), &entries) {
             Ok(()) => {
                 setup.lease = formal_extra.lease;
@@ -440,16 +667,31 @@ impl CodexRuns {
 
     /// Re-register the in-memory [`McpLease`] for an adopted Codex app-server
     /// from its preserved `0600` `codex-<shim_id>.json` file.
-    pub(super) fn rehydrate_codex_mcp_lease(&self, id: &str, shim_id: &str, chat: bool) -> Option<Arc<dyn McpLease>> {
-        if chat {
-            return None;
+    ///
+    /// Returns `(lease, needs_refresh)`. When a known non-chat session
+    /// (`chat == Some(false)`) has extra MCP tokens on disk that can no longer
+    /// be rehydrated (e.g. past the 96h renewal window), `needs_refresh` is set
+    /// so the app-server retires when idle or respawns between turns.
+    pub(super) fn rehydrate_codex_mcp_lease(&self, id: &str, shim_id: &str, chat: Option<bool>) -> (Option<Arc<dyn McpLease>>, bool) {
+        if chat == Some(true) {
+            return (None, false);
         }
         let path = self.mcp_configs_dir.join(format!("codex-{shim_id}.json"));
         let tokens = read_codex_mcp_tokens(&path);
         if tokens.is_empty() {
-            return None;
+            return (None, false);
         }
-        self.decoration.rehydrate_mcp_lease(Source::Codex, id, CODEX_AGENT_ID, &tokens)
+        match self.decoration.rehydrate_mcp_lease(Source::Codex, id, CODEX_AGENT_ID, &tokens) {
+            Some(lease) => (Some(lease), false),
+            None if chat == Some(false) => {
+                tracing::info!(
+                    session = %id,
+                    "cannot rehydrate Codex extra MCP lease from saved config; scheduling refresh"
+                );
+                (None, true)
+            }
+            None => (None, false),
+        }
     }
 
     /// Notify every live Codex app-server that the instance's extra MCP
@@ -478,6 +720,11 @@ impl CodexRuns {
     }
 }
 
+fn split_mcp_failure(failure: RpcFailure) -> (InjectError, Option<String>) {
+    let key = failure.mcp_config_error_server();
+    (failure.into_inject_error(), key)
+}
+
 impl Driver {
     /// Collect both user `config.toml` MCP specs and Droppen's extra
     /// `mcp-bridge` specs so idle/archive descendant checks never mistake
@@ -504,12 +751,11 @@ impl Driver {
         let extra_specs = self.codex_mcp_specs().await;
         let json_files = self.codex_json_mcp_files();
         let process_cache = self.runs.process_cache();
-        children::list_non_mcp_descendants_since(&process_cache, self.record.cli_pid, json_files, &extra_specs, min_at)
-            .await
+        children::list_non_mcp_descendants_since(&process_cache, self.record.cli_pid, json_files, &extra_specs, min_at).await
     }
 
     /// List live non-MCP descendants of this Codex app-server using the latest
-    /// snapshot.
+    /// cached snapshot.
     pub(super) async fn codex_non_mcp_descendants(&self) -> Result<Vec<ChildProcess>, ()> {
         let extra_specs = self.codex_mcp_specs().await;
         let json_files = self.codex_json_mcp_files();
@@ -517,23 +763,73 @@ impl Driver {
         children::list_non_mcp_descendants(&process_cache, self.record.cli_pid, json_files, &extra_specs).await
     }
 
-    /// Handle [`Cmd::RefreshMcp`]: retire immediately if idle, else defer to
-    /// between turns without disturbing the active turn.
-    pub(super) async fn on_refresh_mcp(&mut self) {
-        if self.record.payload.chat || self.retiring || self.state.archived {
+    /// Handle [`Cmd::RefreshMcp`]: mark for refresh and clear any previous
+    /// child-block delay so the idle deadline fires promptly on state change
+    /// (preserving any retirement semaphore backoff).
+    pub(super) fn on_refresh_mcp(&mut self) {
+        if self.record.payload.chat != Some(false) || self.retiring || self.state.archived {
             return;
         }
         self.mcp.refresh = true;
-        self.try_mcp_idle_retire().await;
+        self.mcp.blocked_until = None;
     }
 
-    /// If an MCP refresh or lease expiry is due and the session is idle,
-    /// retire immediately without waiting for the normal idle grace period.
-    pub(super) async fn try_mcp_idle_retire(&mut self) {
-        if !self.mcp.due(self.record.payload.chat) || self.is_busy_for_idle() {
-            return;
+    /// Compute the next idle-retirement deadline, pulling the deadline to now
+    /// when an MCP refresh or lease expiry is due while preserving semaphore
+    /// backoff and child-block retry delays.
+    pub(super) fn mcp_idle_deadline(&self, since: Instant) -> Option<tokio::time::Instant> {
+        let grace = if self.mcp.due(self.record.payload.chat) {
+            match self.mcp.blocked_until {
+                Some(until) => Some(until.saturating_duration_since(tokio::time::Instant::from_std(since))),
+                None => Some(Duration::ZERO),
+            }
+        } else {
+            self.runs.effective_idle_grace(&self.record.session_id)
+        };
+        self.idle_guard.next_deadline(since, grace, self.runs.idle_env_override())
+    }
+
+    /// Whether the current idle-shutdown wakeup should ignore normal post-turn
+    /// idle grace because an MCP refresh or lease expiry is due now.
+    pub(super) fn mcp_ignore_grace(&self) -> bool {
+        self.mcp.due(self.record.payload.chat) && self.mcp.blocked_until.is_none_or(|until| tokio::time::Instant::now() >= until)
+    }
+
+    /// Defer the next MCP-triggered idle-retirement probe when active subagents
+    /// or non-MCP descendants are currently blocking retirement.
+    pub(super) fn note_mcp_retire_blocked(&mut self) {
+        if self.mcp.due(self.record.payload.chat) {
+            let delay = self
+                .runs
+                .effective_idle_grace(&self.record.session_id)
+                .unwrap_or(MCP_BLOCKED_RETRY_DEFAULT);
+            self.mcp.blocked_until = Some(tokio::time::Instant::now() + delay);
         }
-        self.idle_shutdown_inner(true).await;
+    }
+
+    /// Gracefully stop the outgoing `codex app-server` before respawning a
+    /// replacement on the same thread.
+    async fn stop_process_for_respawn(&mut self) -> Result<(), InjectError> {
+        if tokio::time::timeout(self.runs.close_grace(), self.link.close_stdin()).await.is_err() {
+            self.link.kill_claude(libc::SIGTERM);
+        }
+        let close_deadline = Instant::now() + self.runs.close_grace();
+        while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) && Instant::now() < close_deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
+            self.link.kill_claude(libc::SIGTERM);
+            let term_deadline = Instant::now() + self.runs.retire_term_grace();
+            while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) && Instant::now() < term_deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
+            return Err(InjectError::message(
+                "Codex App Server did not exit to refresh MCP servers; retry after it stops",
+            ));
+        }
+        Ok(())
     }
 
     /// Between turns when a queued message is ready to submit: if extra MCP
@@ -544,37 +840,9 @@ impl Driver {
         if !self.mcp.due(self.record.payload.chat) {
             return Ok(());
         }
-        self.mcp.refresh = false;
-        let account = self
-            .runs
-            .resolve_respawn_account(self.record.payload.codex_account.as_deref())
-            .await?;
+        let account = self.runs.resolve_respawn_account(self.record.payload.codex_account.as_deref()).await?;
 
-        // Close stdin politely and wait for the old process to exit before
-        // spawning a replacement on the same Codex thread.
-        if tokio::time::timeout(self.runs.close_grace(), self.link.close_stdin()).await.is_err() {
-            self.link.kill_claude(libc::SIGTERM);
-        }
-        let close_deadline = Instant::now() + self.runs.close_grace();
-        while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref())
-            && Instant::now() < close_deadline
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
-            self.link.kill_claude(libc::SIGTERM);
-            let term_deadline = Instant::now() + self.runs.retire_term_grace();
-            while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref())
-                && Instant::now() < term_deadline
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-        }
-        if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
-            return Err(InjectError::message(
-                "Codex App Server did not exit to refresh MCP servers; retry after it stops",
-            ));
-        }
+        self.stop_process_for_respawn().await?;
 
         // Old process is gone: revoke its lease and delete its config file.
         self.mcp.lease = None;
@@ -584,96 +852,29 @@ impl Driver {
         let Some(thread_cwd) = cwd.to_str() else {
             return Err(InjectError::message("the session's working directory is not valid UTF-8"));
         };
-        let sidecars = shim::Sidecars::new(self.runs.host.shim_dir.clone(), new_uuid());
-        let launch = account.as_ref().map(|account| &account.launch);
-        let mut args: Vec<String> = vec!["app-server".into()];
-        args.extend(launch.into_iter().flat_map(|launch| launch.extra_args.iter().cloned()));
-        let env = match launch {
-            Some(launch) => clean_env(launch.env.iter().cloned()),
-            None => clean_env_bare(),
-        };
-        let mcp_setup = self
+        let mut permit = self.lease.respawn_permit();
+        let opened = self
             .runs
-            .prepare_codex_mcp(Some(&self.record.session_id), sidecars.id(), false, &cwd, &env)
-            .await;
-        args.extend(mcp_setup.args.iter().cloned());
-        #[cfg(test)]
-        droppen_provider::testing::shims_run_as(super::tests::SHIMS);
-        let permit = self.lease.respawn_permit();
-        let mut new_link = match shim::spawn_via_shim(shim::Spawn {
-            permit: &permit,
-            sidecars: &sidecars,
-            program: "codex",
-            args: &args,
-            workdir: Some(&cwd),
-            env: &env,
-            buffer_bytes: None,
-        })
-        .await
-        {
-            Ok(link) => link,
-            Err(error) => {
-                self.runs.remove_mcp_config(Some(sidecars.id()));
-                return Err(InjectError::message(error.to_string()));
-            }
-        };
-
-        let setup = async {
-            let client_info = ClientInfo {
-                name: "remote_hand",
-                title: "remote-hand",
-                version: droppen_http::PACKAGE_VERSION,
-            };
-            rpc(&self.runs, &mut new_link, "initialize", InitializeParams { client_info }).await?;
-            write(
-                &mut new_link,
-                &Notification {
-                    method: "initialized",
-                    params: NoParams {},
+            .open_codex_thread(
+                &mut permit,
+                &CodexOpenArgs {
+                    id: Some(&self.record.session_id),
+                    cwd: &cwd,
+                    thread_cwd,
+                    chat: self.record.payload.chat == Some(true),
+                    account: account.as_ref(),
+                    #[cfg(test)]
+                    emit_test_steps: false,
                 },
             )
             .await?;
-            let mut params = ThreadParams {
-                cwd: thread_cwd,
-                approval_policy: ApprovalPolicy::Never,
-                thread_id: Some(&self.record.session_id),
-                exclude_turns: true,
-                model_provider: launch
-                    .is_some_and(|launch| !launch.extra_args.is_empty())
-                    .then_some(crate::login::CODEX_PROVIDER_ID),
-                base_instructions: None,
-                config: mcp_setup.thread_config(),
-            };
-            let result = match rpc_raw(&self.runs, &mut new_link, "thread/resume", &params).await {
-                Ok(result) => result,
-                Err(failure) if failure.is_exclude_turns_rejection() => {
-                    params.exclude_turns = false;
-                    rpc(&self.runs, &mut new_link, "thread/resume", &params).await?
-                }
-                Err(failure) => return Err(failure.into_inject_error()),
-            };
-            if result["thread"]["id"].as_str() != Some(self.record.session_id.as_str()) {
-                return Err(InjectError::message("Codex resumed a different thread"));
-            }
-            Ok::<_, InjectError>(result)
-        }
-        .await;
-
-        let result = match setup {
-            Ok(result) => result,
-            Err(error) => {
-                self.runs.remove_mcp_config(Some(sidecars.id()));
-                let _ = new_link.close_stdin().await;
-                return Err(error);
-            }
-        };
 
         let old_run_id = self.record.run_id.clone();
-        self.state.cursor = new_link.at();
+        self.state.cursor = opened.link.at();
         self.state.settings = serde_json::to_value(ThreadSettings {
-            model: &result["model"],
-            effort: &result["reasoningEffort"],
-            sandbox_policy: &result["sandbox"],
+            model: &opened.result["model"],
+            effort: &opened.result["reasoningEffort"],
+            sandbox_policy: &opened.result["sandbox"],
         })
         .expect("thread settings encode");
         self.record = runs::RunRecord {
@@ -681,11 +882,11 @@ impl Driver {
             source: Source::Codex,
             session_id: self.record.session_id.clone(),
             cwd: self.record.cwd.clone(),
-            cli_pid: new_link.claude_pid(),
+            cli_pid: opened.link.claude_pid(),
             started_at: iso8601(SystemTime::now()),
-            pid_token: procs::start_token(new_link.claude_pid()),
+            pid_token: procs::start_token(opened.link.claude_pid()),
             resident: false,
-            shim: Some(sidecars.id().into()),
+            shim: Some(opened.sidecars.id().into()),
             payload: CodexRun {
                 codex: Some(self.state.clone()),
                 codex_account: self.record.payload.codex_account.clone(),
@@ -695,14 +896,16 @@ impl Driver {
         };
         self.runs.host.journal.add(self.record.clone());
         self.runs.host.journal.remove(&old_run_id);
-        self.link = new_link;
-        self.mcp.lease = mcp_setup.lease;
+        self.link = opened.link;
+        self.mcp.lease = opened.mcp_lease;
+        self.mcp.refresh = false;
+        self.mcp.blocked_until = None;
         self.idle_guard.reset_for_respawn();
         self.checkpoint();
         tracing::info!(
             session = %self.record.session_id,
             pid = self.record.cli_pid,
-            shim = %sidecars.id(),
+            shim = %opened.sidecars.id(),
             "restarted codex app-server to refresh extra MCP servers"
         );
         Ok(())

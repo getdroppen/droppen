@@ -18,7 +18,9 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::{mpsc, oneshot};
 
 use droppen_accounts::store::AccountProvider;
-use droppen_base::process_env::{clean_env, clean_env_bare, AGENTS_CONFIG_ENV};
+use droppen_base::process_env::AGENTS_CONFIG_ENV;
+#[cfg(test)]
+use droppen_base::process_env::clean_env_bare;
 #[cfg(test)]
 use droppen_base::process_env::{AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_base::procs;
@@ -43,8 +45,8 @@ use driver::Driver;
 #[cfg(test)]
 use protocol::message;
 use protocol::{
-    prepare_message, reject_request, rpc, rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, Request,
-    StoredParams, ThreadArchiveParams, ThreadParams, ThreadSettings, TurnInterruptParams, TurnStartOnThread, TurnSteerParams,
+    prepare_message, reject_request, write, Request,
+    StoredParams, ThreadArchiveParams, ThreadSettings, TurnInterruptParams, TurnStartOnThread, TurnSteerParams,
     OVERSIZED_MESSAGE_ERROR,
 };
 
@@ -471,10 +473,12 @@ pub(crate) struct CodexRun {
     /// is what every record written before accounts had a second CLI means.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_account: Option<String>,
-    /// True when this Codex session is a tool-less instant chat (receives no
-    /// injected MCP servers).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) chat: bool,
+    /// Whether this Codex session is a tool-less instant chat (`Some(true)` =
+    /// instant chat, `Some(false)` = normal session, `None` = pre-upgrade
+    /// record whose chat status is unknown so automatic MCP refreshes are
+    /// skipped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chat: Option<bool>,
 }
 
 /// The app-server run of the session `id` that `journal` keeps.
@@ -656,13 +660,13 @@ impl ProviderRuns for CodexRuns {
     fn attach(self: Arc<Self>, record: runs::RunRecord, _sidecars: shim::Sidecars, link: shim::Link, lease: SessionLease) {
         match record.decode::<CodexRun>() {
             Ok(record) => {
-                let mcp_lease = match record.shim.as_deref() {
+                let (mcp_lease, mcp_refresh) = match record.shim.as_deref() {
                     Some(shim_id) if !record.payload.codex.as_ref().is_some_and(|s| s.archived) => {
                         self.rehydrate_codex_mcp_lease(&record.session_id, shim_id, record.payload.chat)
                     }
-                    _ => None,
+                    _ => (None, false),
                 };
-                self.codex_attached(record, link, lease, None, true, mcp_lease);
+                self.codex_attached(record, link, lease, None, true, mcp_lease, mcp_refresh);
             }
             // Only a record it could read is handed over (`readable`).
             Err(error) => tracing::warn!(%error, "a run record cannot be read; that run will not be adopted"),
@@ -1406,7 +1410,6 @@ impl CodexRuns {
         if let Some(id) = id {
             permit.claim(Source::Codex, id).map_err(claim_refusal)?;
         }
-        let sidecars = shim::Sidecars::new(self.host.shim_dir.clone(), new_uuid());
         let cwd = session_workdir(&self.host.paths, cwd);
         // The thread request names the directory as a JSON string, which a
         // path that is not UTF-8 cannot be written as: refuse it before codex
@@ -1414,129 +1417,34 @@ impl CodexRuns {
         let Some(thread_cwd) = cwd.to_str() else {
             return Err(InjectError::message("the session's working directory is not valid UTF-8"));
         };
-        // With no account, argv and environment are byte for byte what they
-        // have always been: `codex app-server`, the process environment, and
-        // whatever `~/.codex/auth.json` holds. An account adds a model
-        // provider that reads its key from a variable of ours, because
-        // `app-server` reads no key variable of codex's own — see
-        // [`crate::login::CodexBaseUrl::provider_args`].
-        let launch = account.as_ref().map(|account| &account.launch);
-        let mut args: Vec<String> = vec!["app-server".into()];
-        args.extend(launch.into_iter().flat_map(|launch| launch.extra_args.iter().cloned()));
-        let env = match launch {
-            Some(launch) => clean_env(launch.env.iter().cloned()),
-            None => clean_env_bare(),
-        };
-        // Inject `droppen-agents` and instance extra MCP servers for ordinary
-        // sessions (never instant chats). Credentials live solely in the `0600`
-        // `codex-<shim>.json` file so tokens never enter argv/`ps` or Codex's
-        // env; for a new `thread/start`, a temporary startup lease lets
-        // `mcp-bridge` answer tool discovery during `thread/start` and is
-        // atomically rebound to the canonical thread id before `turn/start`.
-        let mut mcp_setup = self.prepare_codex_mcp(id, sidecars.id(), options.chat, &cwd, &env).await;
-        args.extend(mcp_setup.args.iter().cloned());
-        #[cfg(test)]
-        droppen_provider::testing::shims_run_as(tests::SHIMS);
-        let mut link = match shim::spawn_via_shim(shim::Spawn {
-            permit,
-            sidecars: &sidecars,
-            program: "codex",
-            args: &args,
-            workdir: Some(&cwd),
-            env: &env,
-            buffer_bytes: None,
-        })
-        .await
-        {
-            Ok(link) => link,
-            Err(error) => {
-                if let Some(path) = &mcp_setup.config_path {
-                    let _ = std::fs::remove_file(path);
-                }
-                return Err(InjectError::message(error.to_string()));
-            }
-        };
-        #[cfg(test)]
-        self.host.step("codex started", Source::Codex, id);
-        let setup = async {
-            let client_info = ClientInfo {
-                name: "remote_hand",
-                title: "remote-hand",
-                version: droppen_http::PACKAGE_VERSION,
-            };
-            rpc(self, &mut link, "initialize", InitializeParams { client_info }).await?;
-            write(
-                &mut link,
-                &Notification {
-                    method: "initialized",
-                    params: NoParams {},
+        let opened = match self
+            .open_codex_thread(
+                permit,
+                &mcp::CodexOpenArgs {
+                    id,
+                    cwd: &cwd,
+                    thread_cwd,
+                    chat: options.chat,
+                    account: account.as_ref(),
+                    #[cfg(test)]
+                    emit_test_steps: true,
                 },
             )
-            .await?;
-            let mut params = ThreadParams {
-                cwd: thread_cwd,
-                approval_policy: ApprovalPolicy::Never,
-                thread_id: id,
-                exclude_turns: id.is_some(),
-                // Belt and braces with `-c model_provider=…` on the command line:
-                // the flag is what a `codex exec` probe proves works, and naming it
-                // on the thread as well costs nothing if the flag already took.
-                model_provider: launch
-                    .is_some_and(|launch| !launch.extra_args.is_empty())
-                    .then_some(crate::login::CODEX_PROVIDER_ID),
-                base_instructions: options.chat.then_some(CHAT_SYSTEM_PROMPT),
-                config: mcp_setup.thread_config(),
-            };
-            let result = if let Some(thread_id) = id {
-                match rpc_raw(self, &mut link, "thread/resume", &params).await {
-                    Ok(result) => result,
-                    Err(failure) if failure.is_exclude_turns_rejection() => {
-                        let (code, bytes) = failure.log_fields();
-                        tracing::warn!(
-                            session = %thread_id,
-                            code,
-                            bytes,
-                            "Codex rejected excludeTurns on thread/resume; retrying once without excludeTurns"
-                        );
-                        params.exclude_turns = false;
-                        rpc(self, &mut link, "thread/resume", &params).await?
-                    }
-                    Err(failure) => return Err(failure.into_inject_error()),
-                }
-            } else {
-                rpc(self, &mut link, "thread/start", &params).await?
-            };
-            let resolved = result["thread"]["id"]
-                .as_str()
-                .ok_or_else(|| InjectError::message("Codex returned no thread id"))?
-                .to_owned();
-            if id.is_some_and(|id| id != resolved) {
-                return Err(InjectError::message("Codex resumed a different thread"));
-            }
-            if id.is_none() {
-                permit.claim(Source::Codex, &resolved).map_err(claim_refusal)?;
-                self.rebind_codex_mcp(&mut mcp_setup, &resolved).await;
-            }
-            #[cfg(test)]
-            self.host.step("codex thread", Source::Codex, Some(&resolved));
-            Ok::<_, InjectError>((resolved, result))
-        }
-        .await;
-        let (id, result) = match setup {
-            Ok(setup) => setup,
+            .await
+        {
+            Ok(opened) => opened,
             Err(error) => {
-                // The session goes before the stdin, as it did when the claim
-                // was the setup's own.
                 permit.unclaim();
-                if let Some(path) = &mcp_setup.config_path {
-                    let _ = std::fs::remove_file(path);
-                }
-                #[cfg(test)]
-                self.host.step("codex setup failed", Source::Codex, id);
-                let _ = link.close_stdin().await;
                 return Err(error);
             }
         };
+        let mcp::OpenedCodexThread {
+            sidecars,
+            link,
+            thread_id: id,
+            result,
+            mcp_lease,
+        } = opened;
         let old = self.app_server_record(&id);
         let mut state = old.as_ref().and_then(|r| r.payload.codex.clone()).unwrap_or_default();
         for message in &mut state.queue {
@@ -1584,7 +1492,7 @@ impl CodexRuns {
             payload: CodexRun {
                 codex: Some(state),
                 codex_account: account.as_ref().map(|account| account.id.clone()),
-                chat: options.chat,
+                chat: Some(options.chat),
                 ..CodexRun::default()
             },
         };
@@ -1592,12 +1500,13 @@ impl CodexRuns {
         if let Some(old) = old {
             self.host.journal.remove(&old.run_id);
         }
-        let handle = self.codex_attached(record, link, permit.lease(), starting, false, mcp_setup.lease);
+        let handle = self.codex_attached(record, link, permit.lease(), starting, false, mcp_lease, false);
         Ok((id, handle))
     }
 
     /// Drive `record`'s app server from here: on the channel `starting`
     /// reserved, with what was sent meanwhile waiting in it, or on a new one.
+    #[allow(clippy::too_many_arguments)]
     fn codex_attached(
         self: &Arc<Self>,
         record: runs::RunRecord<CodexRun>,
@@ -1606,6 +1515,7 @@ impl CodexRuns {
         starting: Option<Starting>,
         adopted: bool,
         mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
+        mcp_refresh: bool,
     ) -> Handle {
         // A finished legacy exec entry must not overwrite this driver's newer
         // finish time in the list snapshot after the session migrates.
@@ -1653,7 +1563,7 @@ impl CodexRuns {
             idle_since: None,
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(adopted),
             last_subagent_warn: None,
-            mcp: mcp::DriverMcp::new(mcp_lease),
+            mcp: mcp::DriverMcp::new(mcp_lease, mcp_refresh),
         };
         tokio::spawn(driver.run());
         handle

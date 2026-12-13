@@ -1,9 +1,11 @@
-//! Read-only discovery of Codex's existing `[mcp_servers.*]` entries and
-//! deterministic collision-free mount-name resolution.
+//! Read-only discovery of Codex's existing `[mcp_servers.*]` entries,
+//! deterministic collision-free mount-name resolution, and config-error
+//! classification for spawn-time fallback.
 //!
 //! Codex deep-merges `-c mcp_servers.<id>={...}` onto any existing
-//! `[mcp_servers.<id>]` table in its configuration layers (`$CODEX_HOME/config.toml`,
-//! `/etc/codex/config.toml`, and trusted project `.codex/config.toml` files).
+//! `[mcp_servers.<id>]` table in its configuration layers
+//! (`/etc/codex/config.toml`, `/etc/codex/managed_config.toml`,
+//! `$CODEX_HOME/config.toml`, and trusted project `.codex/config.toml` files).
 //! When a user already defines `<id>` as HTTP (`url`), merging `command` fails
 //! Codex startup with `url is not supported for stdio`; when the user defines
 //! `<id>` as stdio, merging leaks the user's `enabled`, `enabled_tools`, `env`,
@@ -13,14 +15,14 @@
 //! colliding, any server whose id already appears in an active Codex config
 //! layer is paired with:
 //! 1. Disabling the user entry for this session (`-c mcp_servers.<id>.enabled=false`
-//!    for global/user entries, or `config: {"mcp_servers.<id>.enabled": false}` on
-//!    `thread/start` and `thread/resume` for project-only entries so bootstrap
+//!    for global/user layers, or `config: {"mcp_servers.<id>.enabled": false}` on
+//!    `thread/start` and `thread/resume` for project-only layers so bootstrap
 //!    reloads without a project `cwd` never hit `invalid transport`).
 //! 2. Mounting Droppen's bridge under a deterministic non-colliding alias
 //!    (`<id>-droppen`, `<id>-droppen-2`, ...), with the same alias key used in
 //!    `codex-<shim>.json`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -33,21 +35,38 @@ use crate::sessions::codex::CodexHome;
 /// Maximum bytes read from any single Codex `config.toml` layer (1 MiB).
 const MAX_CODEX_TOML_BYTES: u64 = 1024 * 1024;
 
-/// System-wide Codex configuration path on Unix hosts.
+/// Maximum bytes read from `.git` pointer files or `commondir` files (4 KiB).
+const MAX_GIT_POINTER_BYTES: u64 = 4096;
+
+/// System-wide Codex configuration paths on Unix hosts (lowest to highest).
 #[cfg(unix)]
-const SYSTEM_CODEX_CONFIG: &str = "/etc/codex/config.toml";
+const SYSTEM_CODEX_CONFIGS: &[&str] = &["/etc/codex/config.toml", "/etc/codex/managed_config.toml"];
 
 /// Existing `[mcp_servers.*]` keys discovered read-only from the config layers
 /// Codex will actually load for a spawn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ExistingCodexMcp {
-    /// Server keys defined in global/user layers (`$CODEX_HOME/config.toml` or
-    /// `/etc/codex/config.toml`). These can be disabled with CLI `-c`.
+    /// Server keys defined in global/user/managed layers
+    /// (`/etc/codex/config.toml`, `/etc/codex/managed_config.toml`,
+    /// `$CODEX_HOME/config.toml`). These can be disabled with CLI `-c`.
     pub(crate) global: HashSet<String>,
     /// Server keys defined only in trusted project `.codex/config.toml` layers
     /// along `cwd`. These are disabled via per-thread `thread/start` /
     /// `thread/resume` `config` so global bootstrap reloads stay valid.
     pub(crate) project: HashSet<String>,
+}
+
+/// Which Codex configuration scope holds a colliding `[mcp_servers.<id>]` entry
+/// that Droppen should disable for this session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisableScope {
+    /// No pre-existing Codex config entry collides with this Droppen server.
+    None,
+    /// Collides with a global/user/managed layer; disable via CLI `-c`.
+    Global,
+    /// Collides only with a trusted project `.codex/config.toml`; disable via
+    /// `thread/start` / `thread/resume` `config`.
+    Project,
 }
 
 /// One Droppen extra MCP server resolved against [`ExistingCodexMcp`].
@@ -57,25 +76,28 @@ pub(crate) struct ResolvedCodexServer {
     pub(crate) server: StdioMcpServer,
     /// Key under `mcp_servers` in Codex and under `"servers"` in `codex-<shim>.json`.
     pub(crate) mount_key: String,
-    /// Emit `-c mcp_servers.<server.name>.enabled=false` on the CLI argv.
-    pub(crate) disable_global: bool,
-    /// Emit `"mcp_servers.<server.name>.enabled": false` on `thread/start` / `thread/resume`.
-    pub(crate) disable_project: bool,
+    /// How to disable the colliding user entry for this session, if any.
+    pub(crate) disable: DisableScope,
 }
 
 /// Read-only discovery of all `[mcp_servers.*]` keys Codex will load for a
 /// session starting in `cwd` with environment `env`.
 pub(crate) fn discover_existing_codex_mcp(paths: &Paths, env: &Env, cwd: &Path) -> ExistingCodexMcp {
     let mut existing = ExistingCodexMcp::default();
-    let mut trusted_projects: HashSet<PathBuf> = HashSet::new();
+    let mut project_trust: HashMap<PathBuf, bool> = HashMap::new();
+    let mut root_markers: Vec<String> = vec![".git".to_string()];
 
     #[cfg(unix)]
-    read_global_layer(Path::new(SYSTEM_CODEX_CONFIG), &mut existing.global, &mut trusted_projects);
+    for system_path in SYSTEM_CODEX_CONFIGS {
+        read_global_layer(Path::new(system_path), &mut existing.global, &mut project_trust, &mut root_markers);
+    }
 
     let user_config = resolve_codex_config_path(paths, env);
-    read_global_layer(&user_config, &mut existing.global, &mut trusted_projects);
+    read_global_layer(&user_config, &mut existing.global, &mut project_trust, &mut root_markers);
 
-    for layer in trusted_project_config_paths(cwd, &trusted_projects) {
+    let trusted_projects: HashSet<PathBuf> = project_trust.into_iter().filter_map(|(dir, trusted)| trusted.then_some(dir)).collect();
+
+    for layer in trusted_project_config_paths(cwd, &trusted_projects, &root_markers) {
         for key in read_mcp_server_keys(&layer) {
             if !existing.global.contains(&key) {
                 existing.project.insert(key);
@@ -103,21 +125,43 @@ pub(crate) fn resolve_codex_mounts(
 
     let mut resolved = Vec::with_capacity(servers.len());
     for server in servers {
-        let in_global = existing.global.contains(&server.name);
-        let in_project = !in_global && existing.project.contains(&server.name);
-        let mount_key = if in_global || in_project {
+        let disable = if existing.global.contains(&server.name) {
+            DisableScope::Global
+        } else if existing.project.contains(&server.name) {
+            DisableScope::Project
+        } else {
+            DisableScope::None
+        };
+        let mount_key = if disable != DisableScope::None {
             pick_non_colliding_alias(&server.name, &mut occupied)
         } else {
             server.name.clone()
         };
-        resolved.push(ResolvedCodexServer {
-            server,
-            mount_key,
-            disable_global: in_global,
-            disable_project: in_project,
-        });
+        resolved.push(ResolvedCodexServer { server, mount_key, disable });
     }
     resolved
+}
+
+/// Extract the offending `mcp_servers.<key>` slug from a Codex configuration
+/// load error message (for example, `failed to load configuration: url is not
+/// supported for stdio\nin \`mcp_servers.example-srv\`` or `invalid transport in
+/// mcp_servers.example-srv`). Never returns secrets or URLs — only the ASCII slug
+/// immediately following `mcp_servers.`.
+pub(crate) fn extract_mcp_config_error_server(message: &str) -> Option<String> {
+    let lower = message.to_ascii_lowercase();
+    let is_config_error = lower.contains("configuration")
+        || lower.contains("config")
+        || lower.contains("invalid transport")
+        || lower.contains("not supported for stdio")
+        || lower.contains("not supported for streamable");
+    if !is_config_error {
+        return None;
+    }
+    let prefix = "mcp_servers.";
+    let idx = lower.find(prefix)?;
+    let rest = &message[idx + prefix.len()..];
+    let key: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    (!key.is_empty()).then_some(key)
 }
 
 /// Pick the first deterministic alias (`<id>-droppen`, `<id>-droppen-2`, ...)
@@ -146,9 +190,9 @@ fn resolve_codex_config_path(paths: &Paths, env: &Env) -> PathBuf {
     CodexHome::of(paths).config()
 }
 
-/// Parse a global/user Codex `config.toml`, collecting `[mcp_servers]` keys and
-/// `[projects.<path>]` entries with `trust_level = "trusted"`.
-fn read_global_layer(path: &Path, keys: &mut HashSet<String>, trusted_projects: &mut HashSet<PathBuf>) {
+/// Parse a global/user/managed Codex `config.toml`, collecting `[mcp_servers]`
+/// keys, `[projects.<path>]` trust levels, and `project_root_markers`.
+fn read_global_layer(path: &Path, keys: &mut HashSet<String>, project_trust: &mut HashMap<PathBuf, bool>, root_markers: &mut Vec<String>) {
     let Some(parsed) = parse_codex_toml(path) else {
         return;
     };
@@ -157,20 +201,26 @@ fn read_global_layer(path: &Path, keys: &mut HashSet<String>, trusted_projects: 
             keys.insert(key.clone());
         }
     }
+    if let Some(markers) = parsed.get("project_root_markers").and_then(toml::Value::as_array) {
+        let parsed_markers: Vec<String> = markers
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .collect();
+        *root_markers = parsed_markers;
+    }
     if let Some(projects) = parsed.get("projects").and_then(toml::Value::as_table) {
         for (dir, entry) in projects {
-            let trusted = entry
-                .as_table()
-                .and_then(|t| t.get("trust_level"))
-                .and_then(toml::Value::as_str)
-                == Some("trusted");
-            if trusted {
-                let raw = PathBuf::from(dir);
-                if let Ok(canon) = std::fs::canonicalize(&raw) {
-                    trusted_projects.insert(canon);
-                }
-                trusted_projects.insert(raw);
+            let Some(level) = entry.as_table().and_then(|t| t.get("trust_level")).and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let trusted = level == "trusted";
+            let raw = PathBuf::from(dir);
+            if let Ok(canon) = std::fs::canonicalize(&raw) {
+                project_trust.insert(canon, trusted);
             }
+            project_trust.insert(raw, trusted);
         }
     }
 }
@@ -187,44 +237,106 @@ fn read_mcp_server_keys(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// When `dir/.git` is a gitdir pointer file (e.g. a git worktree), follow
+/// `gitdir:` and optional `commondir` back to the enclosing main repository
+/// root so trust configured on the main repo applies to its worktrees,
+/// matching Codex CLI's git-common-dir trust check.
+fn resolve_git_common_root(dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let content = read_small_text(&dot_git, MAX_GIT_POINTER_BYTES)?;
+    let gitdir_raw = content.lines().find_map(|line| line.trim().strip_prefix("gitdir:"))?.trim();
+    if gitdir_raw.is_empty() {
+        return None;
+    }
+    let gitdir = {
+        let candidate = PathBuf::from(gitdir_raw);
+        if candidate.is_absolute() {
+            candidate
+        } else {
+            dir.join(candidate)
+        }
+    };
+    let common_dir = match read_small_text(&gitdir.join("commondir"), MAX_GIT_POINTER_BYTES) {
+        Some(rel) if !rel.trim().is_empty() => {
+            let rel_path = PathBuf::from(rel.trim());
+            if rel_path.is_absolute() {
+                rel_path
+            } else {
+                gitdir.join(rel_path)
+            }
+        }
+        _ => gitdir,
+    };
+    let resolved = std::fs::canonicalize(&common_dir).unwrap_or(common_dir);
+    let root = resolved.parent()?.to_path_buf();
+    Some(std::fs::canonicalize(&root).unwrap_or(root))
+}
+
 /// Collect `.codex/config.toml` paths Codex will load for `cwd` based on the
-/// trusted project roots from global/user config.
-fn trusted_project_config_paths(cwd: &Path, trusted_projects: &HashSet<PathBuf>) -> Vec<PathBuf> {
+/// trusted project roots and `project_root_markers` from global/user config.
+///
+/// Mirrors Codex CLI's project layer resolution:
+/// 1. Walk upward from `cwd` until a directory containing any configured
+///    `project_root_markers` (default `[".git"]`); if none is found (or markers
+///    are empty), only `cwd` is considered.
+/// 2. Check trust from outermost to innermost along `[root, ..., cwd]`,
+///    resolving git worktree `.git` files via `gitdir:` + `commondir` back to
+///    the main repository root.
+/// 3. Load `.codex/config.toml` only from the shallowest trusted directory
+///    down to `cwd` (never from untrusted ancestors above a trusted subdir).
+fn trusted_project_config_paths(cwd: &Path, trusted_projects: &HashSet<PathBuf>, root_markers: &[String]) -> Vec<PathBuf> {
     if trusted_projects.is_empty() {
         return Vec::new();
     }
     let start = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
 
-    // Walk up to the enclosing git root (if any); outside a git repo, only
-    // `cwd` itself is a project root candidate.
     let mut chain = Vec::new();
-    let mut current = Some(start.as_path());
-    let mut found_git_root = false;
-    while let Some(dir) = current {
-        chain.push(dir.to_path_buf());
-        if dir.join(".git").exists() {
-            found_git_root = true;
-            break;
+    if root_markers.is_empty() {
+        chain.push(start);
+    } else {
+        let mut current = Some(start.as_path());
+        let mut found_root = false;
+        while let Some(dir) = current {
+            chain.push(dir.to_path_buf());
+            if root_markers.iter().any(|marker| dir.join(marker).exists()) {
+                found_root = true;
+                break;
+            }
+            current = dir.parent();
         }
-        current = dir.parent();
-    }
-    if !found_git_root {
-        chain.truncate(1);
-    }
-
-    // Codex only loads project `.codex/config.toml` files when `cwd` or an
-    // ancestor up to the git root is marked `trust_level = "trusted"`.
-    let is_trusted = chain.iter().any(|dir| trusted_projects.contains(dir));
-    if !is_trusted {
-        return Vec::new();
+        if !found_root {
+            chain.truncate(1);
+        }
     }
 
+    // Order outermost -> innermost: [project_root, ..., cwd].
     chain.reverse();
-    chain
-        .into_iter()
+
+    let first_trusted = chain.iter().enumerate().position(|(idx, dir)| {
+        trusted_projects.contains(dir) || (idx == 0 && resolve_git_common_root(dir).is_some_and(|root| trusted_projects.contains(&root)))
+    });
+    let Some(start_idx) = first_trusted else {
+        return Vec::new();
+    };
+
+    chain[start_idx..]
+        .iter()
         .map(|dir| dir.join(".codex").join("config.toml"))
         .filter(|p| p.is_file())
         .collect()
+}
+
+fn read_small_text(path: &Path, max_bytes: u64) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 /// Bounded read-only TOML parse of one Codex config file. Never logs file

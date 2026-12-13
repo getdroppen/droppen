@@ -393,6 +393,15 @@ impl RpcFailure {
         let lower = message.to_ascii_lowercase();
         lower.contains("excludeturns") || lower.contains("exclude_turns")
     }
+
+    /// If Codex rejected `thread/start` or `thread/resume` due to a
+    /// configuration error under `mcp_servers.<key>`, return `<key>`.
+    pub(super) fn mcp_config_error_server(&self) -> Option<String> {
+        let Self::JsonRpc { message, .. } = self else {
+            return None;
+        };
+        super::codex_config::extract_mcp_config_error_server(message)
+    }
 }
 
 pub(super) async fn rpc_raw(
@@ -446,8 +455,4 @@ pub(super) async fn rpc_raw(
     })
     .await
     .map_err(|_| RpcFailure::Other(InjectError::message("Codex App Server handshake timed out")))?
-}
-
-pub(super) async fn rpc(runs: &CodexRuns, link: &mut shim::Link, method: &str, params: impl Serialize) -> Result<Value, InjectError> {
-    rpc_raw(runs, link, method, params).await.map_err(RpcFailure::into_inject_error)
 }

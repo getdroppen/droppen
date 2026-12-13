@@ -24,22 +24,75 @@ use super::token::{mint_token_with_secret, verify_renewal_with_secret_at, TokenS
 /// The hidden subcommand an agent starts for each extra MCP server.
 pub const BRIDGE_SUBCOMMAND: &str = "mcp-bridge";
 
-/// Whether `server` is attached to ACP sessions at all: it is enabled.
+/// Whether `server` is attached to agent sessions at all: it is enabled.
 pub fn attached(server: &McpServer) -> bool {
     server.enabled
 }
 
-/// Whether `server` is attached to the sessions of the ACP agent `agent`: it
+/// Whether `server` is attached to sessions of `agent`: it
 /// is [`attached`], and its `agents` filter is empty or names `agent`.
 pub fn attaches(server: &McpServer, agent: &str) -> bool {
     attached(server) && (server.agents.is_empty() || server.agents.iter().any(|allowed| allowed == agent))
 }
 
-/// The extra MCP servers session `id` of `source`, running the ACP agent
-/// `agent`, is given ([`bridges_for`]), and the [`Lease`] their tokens are
-/// good for, which the process given them is to hold.
+/// Read-only predicate reporting whether `(source, agent)` is shadowed by a
+/// pre-existing legacy custom ACP agent in `paths`. Wired at server startup
+/// from `droppen_provider_acp::agents::is_shadowed_by_custom_acp`.
+type CustomAcpChecker = fn(&Paths, Source, &str) -> bool;
+
+static CUSTOM_ACP_CHECKER: std::sync::RwLock<Option<CustomAcpChecker>> = std::sync::RwLock::new(None);
+
+/// Register the process-wide read-only checker used by
+/// [`is_shadowed_by_custom_acp`] so `droppen-drive` never reads the ACP
+/// registry's private kv scope or dispatches on `Source` variants directly.
+pub fn register_custom_acp_checker(checker: CustomAcpChecker) {
+    *CUSTOM_ACP_CHECKER.write().unwrap_or_else(|e| e.into_inner()) = Some(checker);
+}
+
+/// Whether `(source, agent)` is shadowed by a pre-existing legacy custom ACP
+/// agent configured under the same reserved id.
+///
+/// While a legacy custom ACP agent exists under a reserved built-in provider
+/// id (`claude`, `codex`, `agy`), explicit MCP `agents` filters naming that id
+/// remain scoped strictly to the custom ACP agent rather than expanding to
+/// native sessions without user action. Empty filters (`agents: []`) still
+/// attach to all non-chat sessions.
+pub fn is_shadowed_by_custom_acp(paths: &Paths, source: Source, agent: &str) -> bool {
+    let checker = *CUSTOM_ACP_CHECKER.read().unwrap_or_else(|e| e.into_inner());
+    checker.is_some_and(|check| check(paths, source, agent))
+}
+
+/// Pure source-aware attachment check given whether `(source, agent)` is
+/// shadowed by a legacy custom ACP agent.
+pub(crate) fn attaches_for_source_with_shadow(server: &McpServer, agent: &str, shadowed: bool) -> bool {
+    if !attached(server) {
+        return false;
+    }
+    if server.agents.is_empty() {
+        return true;
+    }
+    if shadowed {
+        return false;
+    }
+    server.agents.iter().any(|allowed| allowed == agent)
+}
+
+/// Whether `server` is attached to sessions of `source` running `agent`:
+/// enabled, and either `agents` is empty or names `agent` without being
+/// shadowed by a legacy custom ACP agent of the same id.
+pub fn attaches_for_source(paths: &Paths, server: &McpServer, source: Source, agent: &str) -> bool {
+    attaches_for_source_with_shadow(server, agent, is_shadowed_by_custom_acp(paths, source, agent))
+}
+
+/// The extra MCP servers session `id` of `source`, running `agent`, is given
+/// ([`bridges_for`]), and the [`Lease`] their tokens are good for, which the
+/// process given them is to hold.
 pub async fn extra_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str) -> ExtraMcp {
-    let given: Vec<McpServer> = McpServerStore::of(paths).list().into_iter().filter(|server| attaches(server, agent)).collect();
+    let given: Vec<McpServer> = McpServerStore::of(paths)
+        .list()
+        .into_iter()
+        .filter(|server| attaches_for_source(paths, server, source, agent))
+        .collect();
     if given.is_empty() {
         return ExtraMcp::default();
     }
@@ -129,7 +182,11 @@ pub fn rehydrate_lease(
 /// none when this server has not written its port yet or has no signing
 /// secret, which a session survives.
 pub async fn bridges_for(paths: &Paths, instance: &InstanceDirs, source: Source, id: &str, agent: &str, nonce: &str) -> Vec<StdioMcpServer> {
-    let given = McpServerStore::of(paths).list().into_iter().filter(|server| attaches(server, agent)).collect();
+    let given = McpServerStore::of(paths)
+        .list()
+        .into_iter()
+        .filter(|server| attaches_for_source(paths, server, source, agent))
+        .collect();
     bridges(paths, instance, source, id, agent, given, nonce).await
 }
 

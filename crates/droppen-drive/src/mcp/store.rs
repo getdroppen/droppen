@@ -280,7 +280,7 @@ pub struct McpServer {
     pub enabled: bool,
     /// Transport protocol (`http` or `stdio`).
     pub transport: McpTransport,
-    /// ACP agent id allowlist; empty means all ACP agents.
+    /// Agent id allowlist (`claude`, `codex`, `agy`, or custom ACP agent ids); empty means all non-chat sessions.
     pub agents: Vec<String>,
     /// Endpoint URL for `http` servers.
     pub url: String,
@@ -441,15 +441,15 @@ pub(super) struct RuntimeConfig<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerInfo {
-    /// Unique slug within this instance (also the MCP server name sent to ACP).
+    /// Unique slug within this instance (also the default MCP server name).
     pub id: String,
     /// Human-readable display name.
     pub name: String,
-    /// Whether this server is enabled for ACP sessions.
+    /// Whether this server is enabled for non-chat agent sessions.
     pub enabled: bool,
     /// Transport protocol (`http` or `stdio`).
     pub transport: McpTransport,
-    /// ACP agent ids this server applies to; empty means all ACP agents.
+    /// Agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids) this server applies to; empty means all non-chat sessions.
     pub agents: Vec<String>,
     /// Endpoint URL for `http` servers; any query parameter values are masked
     /// (`?key=[redacted]`) and never echoed back.
@@ -504,7 +504,7 @@ pub struct McpServerUpdate {
     /// Transport (`http` or `stdio`); required when creating a new server, absent leaves it alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub transport: Optional<McpTransport>,
-    /// Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone.
+    /// Restrict to specific agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids); `[]` applies to all non-chat sessions, absent leaves it alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub agents: Optional<Vec<String>>,
     /// Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).

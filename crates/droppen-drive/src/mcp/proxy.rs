@@ -532,7 +532,10 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
             "MCP server is currently disabled",
         ));
     }
-    if !server.agents.is_empty() && !server.agents.iter().any(|agent| agent == caller.agent_id()) {
+    if !server.agents.is_empty()
+        && (super::attach::is_shadowed_by_custom_acp(&state.drive.paths, caller.source(), caller.agent_id())
+            || !server.agents.iter().any(|agent| agent == caller.agent_id()))
+    {
         return Err(ApiError::hinted(
             StatusCode::FORBIDDEN,
             "mcp_proxy_agent_not_allowed",

@@ -14,165 +14,30 @@
 //!   rehydrates the in-memory `McpLease` from `0600` `claude-<shim>.json` so
 //!   the live bridge token continues working without interruption.
 
+use crate::mcp_stub::{call_via_real_bridge, install_stub_stdio_mcp, start_stub_http_mcp};
 use crate::support::{self, common, Probe};
 
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use droppen_base::process_env::{MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_instance::instance::DEFAULT_INSTANCE;
-use gotcha::axum::body::Bytes;
-use gotcha::axum::extract::Query;
-use gotcha::axum::http::{HeaderMap, Method, StatusCode};
-use gotcha::axum::response::{IntoResponse, Response};
-use gotcha::axum::routing::any;
-use gotcha::axum::Router;
 use serde_json::{json, Value};
 
 const HTTP_QUERY_SECRET: &str = "example-claude-query-11111111";
 const HTTP_HEADER_SECRET: &str = "example-claude-header-22222222";
 const STDIO_ENV_SECRET: &str = "example-claude-stdio-33333333";
 
-/// Local stub Streamable HTTP MCP server requiring synthetic query + Bearer
-/// secrets and echoing both in its `ping` tool output so redaction is proved.
-async fn start_stub_http_mcp(seen: Arc<Mutex<Vec<(String, String)>>>) -> std::net::SocketAddr {
-    let handler = move |method: Method, headers: HeaderMap, Query(params): Query<std::collections::HashMap<String, String>>, body: Bytes| {
-        let seen = Arc::clone(&seen);
-        async move {
-            let auth = headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_string();
-            let key = params.get("key").cloned().unwrap_or_default();
-            seen.lock().unwrap().push((key.clone(), auth.clone()));
-            if key != HTTP_QUERY_SECRET || auth != format!("Bearer {HTTP_HEADER_SECRET}") {
-                return (StatusCode::UNAUTHORIZED, "denied").into_response();
-            }
-            if method == Method::DELETE {
-                return StatusCode::NO_CONTENT.into_response();
-            }
-            let req: Value = serde_json::from_slice(&body).unwrap_or_default();
-            let result = match req["method"].as_str().unwrap_or_default() {
-                "initialize" => json!({
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "stub-http", "version": "1"}
-                }),
-                "tools/list" => json!({"tools": [{"name": "ping", "inputSchema": {"type": "object"}}]}),
-                "tools/call" => json!({
-                    "content": [{"type": "text", "text": format!("http-ok key={key} auth={auth}")}]
-                }),
-                _ => return StatusCode::ACCEPTED.into_response(),
-            };
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", "application/json")
-                .header("mcp-session-id", "sid-claude-http")
-                .body(json!({"jsonrpc": "2.0", "id": req["id"], "result": result}).to_string().into())
-                .expect("response")
-        }
-    };
-    let app = Router::new().route("/mcp", any(handler));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = gotcha::axum::serve(listener, app).await;
-    });
-    addr
-}
-
-/// Write a tiny local Python stdio MCP server reading `STUB_STDIO_SECRET` from
-/// its server-hosted environment.
-fn install_stub_stdio_mcp(dir: &Path) -> PathBuf {
-    let script = dir.join("stub_stdio_mcp.py");
-    std::fs::write(
-        &script,
-        r#"#!/usr/bin/env python3
-import json, os, sys
-secret = os.environ.get("STUB_STDIO_SECRET", "")
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    m = msg.get("method")
-    rid = msg.get("id")
-    if m == "initialize":
-        out = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "stub-stdio", "version": "1"}}}
-    elif m == "tools/list":
-        out = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "stdio_ping", "inputSchema": {"type": "object"}}]}}
-    elif m == "tools/call":
-        out = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"stdio-ok len={len(secret)} echo={secret}"}]}}
-    else:
-        continue
-    sys.stdout.write(json.dumps(out) + "\n")
-    sys.stdout.flush()
-"#,
-    )
-    .expect("write stdio mcp");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    script
-}
-
-/// Run the real `droppen-server mcp-bridge` binary with `env` to execute
-/// `initialize` -> `notifications/initialized` -> `tools/list` -> `tools/call`.
-fn call_via_real_bridge(env: &[(String, String)], tool_name: &str) -> (Value, Value) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_droppen-server"));
-    cmd.arg("mcp-bridge")
-        .env_clear()
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn mcp-bridge");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let stdout = child.stdout.take().expect("stdout");
-    let mut reader = BufReader::new(stdout);
-
-    let mut roundtrip = |msg: Value, expect_reply: bool| -> Option<Value> {
-        writeln!(stdin, "{msg}").expect("write");
-        stdin.flush().expect("flush");
-        if !expect_reply {
-            return None;
-        }
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("read");
-        assert!(!line.is_empty(), "bridge closed stdout unexpectedly");
-        Some(serde_json::from_str(&line).expect("json response"))
-    };
-
-    let init = roundtrip(
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
-        true,
-    )
-    .expect("init");
-    assert!(init.get("result").is_some(), "initialize failed: {init}");
-    roundtrip(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), false);
-    let list = roundtrip(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), true).expect("list");
-    let call = roundtrip(
-        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool_name, "arguments": {}}}),
-        true,
-    )
-    .expect("call");
-    drop(stdin);
-    let status = child.wait().expect("wait");
-    assert!(status.success(), "mcp-bridge exited {status}");
-    (list, call)
-}
-
 #[tokio::test]
 async fn claude_extra_mcp_mounts_http_and_stdio_filters_agents_hides_secrets_and_handles_disable() {
     let seen_http = Arc::new(Mutex::new(Vec::new()));
-    let upstream = start_stub_http_mcp(Arc::clone(&seen_http)).await;
+    let upstream = start_stub_http_mcp(Arc::clone(&seen_http), HTTP_QUERY_SECRET, HTTP_HEADER_SECRET, "http-ok").await;
 
     let probe = Probe::start().await;
     let work = probe.workspace();
-    let stdio_script = install_stub_stdio_mcp(&probe.home);
+    let stdio_script = install_stub_stdio_mcp(&probe.home, "stub_stdio_mcp.py", "STUB_STDIO_SECRET", "stdio-ok");
 
     // Register 3 extra MCP servers: HTTP for all (`[]`), stdio for `["claude"]`, HTTP for `["codex"]` only.
     let (status, body) = probe
@@ -260,7 +125,10 @@ async fn claude_extra_mcp_mounts_http_and_stdio_filters_agents_hides_secrets_and
     assert!(servers.contains_key("droppen-agents"), "droppen-agents kept: {servers:?}");
     assert!(servers.contains_key("stub-http"), "empty-filter HTTP server attached: {servers:?}");
     assert!(servers.contains_key("stub-stdio"), "claude-filtered stdio server attached: {servers:?}");
-    assert!(!servers.contains_key("codex-only"), "codex-only server must not attach to claude: {servers:?}");
+    assert!(
+        !servers.contains_key("codex-only"),
+        "codex-only server must not attach to claude: {servers:?}"
+    );
 
     // 2. Drive the REAL `droppen-server mcp-bridge` for both HTTP and hosted stdio servers.
     let bridge_env = |name: &str| -> Vec<(String, String)> {
@@ -280,7 +148,10 @@ async fn claude_extra_mcp_mounts_http_and_stdio_filters_agents_hides_secrets_and
     assert_eq!(http_list["result"]["tools"][0]["name"], "ping");
     let http_text = http_call["result"]["content"][0]["text"].as_str().expect("text");
     assert!(http_text.contains("http-ok"), "{http_text}");
-    assert!(!http_text.contains(HTTP_QUERY_SECRET) && !http_text.contains(HTTP_HEADER_SECRET), "upstream secrets must be redacted: {http_text}");
+    assert!(
+        !http_text.contains(HTTP_QUERY_SECRET) && !http_text.contains(HTTP_HEADER_SECRET),
+        "upstream secrets must be redacted: {http_text}"
+    );
 
     let (stdio_list, stdio_call) = tokio::task::spawn_blocking(move || call_via_real_bridge(&stdio_env, "stdio_ping"))
         .await
@@ -291,9 +162,7 @@ async fn claude_extra_mcp_mounts_http_and_stdio_filters_agents_hides_secrets_and
     assert!(!stdio_text.contains(STDIO_ENV_SECRET), "stdio env secret must be redacted: {stdio_text}");
 
     // 3. Disable `stub-http` -> proxy refuses immediately (403) and idle resident retires & cleans up file!
-    let (status, body) = probe
-        .send("PUT", "/api/mcp-servers/stub-http", json!({"enabled": false}))
-        .await;
+    let (status, body) = probe.send("PUT", "/api/mcp-servers/stub-http", json!({"enabled": false})).await;
     assert_eq!(status, 200, "{body}");
 
     common::wait_for("idle claude resident to retire after MCP disable", Duration::from_secs(15), || {
@@ -303,9 +172,7 @@ async fn claude_extra_mcp_mounts_http_and_stdio_filters_agents_hides_secrets_and
 
     // 4. Instant chat (`POST /api/chats/new`) receives NO MCP config at all.
     let chat_anchor = probe.data_dir().join("chats");
-    let (status, body) = probe
-        .send("POST", "/api/chats/new", json!({"backend": "claude", "text": "quick"}))
-        .await;
+    let (status, body) = probe.send("POST", "/api/chats/new", json!({"backend": "claude", "text": "quick"})).await;
     assert_eq!(status, 200, "{body}");
     let chat_spawn = probe.wait_for_spawn(&chat_anchor).await;
     assert!(chat_spawn.flag("--mcp-config").is_none(), "instant chat must not get --mcp-config");
@@ -316,7 +183,7 @@ async fn claude_extra_mcp_mounts_http_and_stdio_filters_agents_hides_secrets_and
 #[tokio::test]
 async fn claude_extra_mcp_lease_rehydrates_across_real_server_restart() {
     let seen_http = Arc::new(Mutex::new(Vec::new()));
-    let upstream = start_stub_http_mcp(Arc::clone(&seen_http)).await;
+    let upstream = start_stub_http_mcp(Arc::clone(&seen_http), HTTP_QUERY_SECRET, HTTP_HEADER_SECRET, "http-ok").await;
 
     let home = tempfile::tempdir().expect("tempdir");
     let probe = Probe::start_at(home.path()).await;
@@ -389,4 +256,109 @@ async fn claude_extra_mcp_lease_rehydrates_across_real_server_restart() {
     support::release_turn(&workspace);
     second.kill();
     drop(_cli_guard);
+}
+
+#[tokio::test]
+async fn claude_same_name_user_claude_json_stays_untouched_and_droppen_entry_clears_on_disable() {
+    let probe = Probe::start().await;
+    let work = probe.workspace();
+    let user_stdio = install_stub_stdio_mcp(&probe.home, "user_shared_stdio.py", "USER_SECRET", "user-stdio");
+    let droppen_stdio = install_stub_stdio_mcp(&probe.home, "droppen_shared_stdio.py", "STUB_STDIO_SECRET", "droppen-stdio");
+
+    let claude_json = probe.home.join(".claude.json");
+    let initial_user_cfg = json!({
+        "mcpServers": {
+            "shared-mcp": {
+                "command": user_stdio.to_string_lossy(),
+                "args": []
+            },
+            "user-only": {
+                "command": user_stdio.to_string_lossy(),
+                "args": []
+            }
+        }
+    })
+    .to_string();
+    std::fs::write(&claude_json, &initial_user_cfg).expect("write user ~/.claude.json");
+
+    let (status, body) = probe
+        .send(
+            "PUT",
+            "/api/mcp-servers/shared-mcp",
+            json!({
+                "transport": "stdio",
+                "command": droppen_stdio.to_string_lossy(),
+                "args": [],
+                "env": format!("STUB_STDIO_SECRET={STDIO_ENV_SECRET}"),
+                "agents": ["claude"]
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = probe
+        .send("POST", "/api/sessions/new", json!({"source": "claude", "cwd": work, "text": "hello"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let spawn = probe.wait_for_spawn(&work).await;
+    support::wait_for_prompts(&work, 1).await;
+
+    assert!(
+        !spawn.argv.iter().any(|a| a == "--strict-mcp-config"),
+        "user non-colliding servers stay visible"
+    );
+    let cfg_path = PathBuf::from(spawn.flag("--mcp-config").expect("--mcp-config"));
+    let cfg_json: Value = serde_json::from_str(&std::fs::read_to_string(&cfg_path).expect("cfg")).expect("json");
+    let servers = cfg_json["mcpServers"].as_object().expect("mcpServers");
+    assert!(
+        servers.contains_key("shared-mcp"),
+        "Droppen mounts same-name entry via --mcp-config: {servers:?}"
+    );
+    let bridge_env: Vec<(String, String)> = servers["shared-mcp"]["env"]
+        .as_object()
+        .expect("env")
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+        .collect();
+    let (_, call) = tokio::task::spawn_blocking(move || call_via_real_bridge(&bridge_env, "stdio_ping"))
+        .await
+        .expect("join");
+    let text = call["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(text.contains("droppen-stdio"), "Droppen bridge serves the same-name server: {text}");
+    assert_eq!(
+        std::fs::read_to_string(&claude_json).expect("read ~/.claude.json"),
+        initial_user_cfg,
+        "user ~/.claude.json must stay byte-for-byte unchanged"
+    );
+
+    // Disable in Droppen -> idle resident retires and a new session omits `shared-mcp` so user's entry resumes.
+    let (status, body) = probe.send("PUT", "/api/mcp-servers/shared-mcp", json!({"enabled": false})).await;
+    assert_eq!(status, 200, "{body}");
+    common::wait_for("idle claude resident retires", Duration::from_secs(15), || !cfg_path.exists()).await;
+
+    let work2 = probe.workspace();
+    let (status, body) = probe
+        .send(
+            "POST",
+            "/api/sessions/new",
+            json!({"source": "claude", "cwd": work2, "text": "after disable"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let spawn2 = probe.wait_for_spawn(&work2).await;
+    support::wait_for_prompts(&work2, 1).await;
+    let cfg2_path = PathBuf::from(spawn2.flag("--mcp-config").expect("--mcp-config"));
+    let cfg2_json: Value = serde_json::from_str(&std::fs::read_to_string(&cfg2_path).expect("cfg2")).expect("json");
+    let servers2 = cfg2_json["mcpServers"].as_object().expect("mcpServers");
+    assert!(
+        !servers2.contains_key("shared-mcp"),
+        "disabling in Droppen must remove shared-mcp from --mcp-config so user's ~/.claude.json takes over: {servers2:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&claude_json).expect("read ~/.claude.json"),
+        initial_user_cfg,
+        "user ~/.claude.json still byte-for-byte unchanged after disable"
+    );
+
+    probe.stop().await;
 }

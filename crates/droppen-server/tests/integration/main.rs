@@ -39,6 +39,7 @@ mod key_compat;
 mod loopback_proxy;
 mod mcp_proxy;
 mod mcp_servers;
+mod mcp_stub;
 mod origin;
 mod ownership;
 mod probe;

@@ -2670,9 +2670,41 @@ fn acp_registry_reserves_builtin_provider_ids() {
         env: Default::default(),
     };
     for reserved in ["claude", "codex", "agy"] {
-        let err = registry.update(reserved, &patch).expect_err("reserved id must be refused");
+        let err = registry.update(reserved, &patch).expect_err("new reserved id must be refused");
         assert!(err.contains("reserved"), "{reserved}: {err}");
     }
     let ok = registry.update("custom-acp", &patch).expect("ordinary slug accepted");
     assert_eq!(ok.id, "custom-acp");
+
+    // Pre-existing legacy custom ACP agent using a reserved id stays editable and removable,
+    // and once removed cannot be recreated under that reserved id.
+    let legacy_json = r#"{"name":"Legacy Custom","command":"/bin/true","args":[],"env":[]}"#;
+    registry.seed_legacy_for_test("claude", legacy_json);
+    let edited = registry
+        .update(
+            "claude",
+            &crate::agents::AcpAgentUpdate {
+                name: Some("Legacy Renamed".to_string()).into(),
+                ..Default::default()
+            },
+        )
+        .expect("existing legacy reserved id remains editable");
+    assert_eq!(edited.name, "Legacy Renamed");
+    assert!(
+        crate::agents::is_shadowed_by_custom_acp(&paths, Source::Claude, "claude"),
+        "existing legacy custom ACP agent shadows native built-in provider"
+    );
+    assert!(
+        !crate::agents::is_shadowed_by_custom_acp(&paths, Source::Acp, "claude"),
+        "legacy custom ACP agent does not shadow itself"
+    );
+    assert!(registry.remove("claude"), "legacy agent removed");
+    assert!(
+        !crate::agents::is_shadowed_by_custom_acp(&paths, Source::Claude, "claude"),
+        "removing legacy custom ACP agent lifts shadow on native provider"
+    );
+    let recreated = registry
+        .update("claude", &patch)
+        .expect_err("recreating reserved id after removal must be refused");
+    assert!(recreated.contains("reserved"), "{recreated}");
 }

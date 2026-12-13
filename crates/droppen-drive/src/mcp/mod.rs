@@ -1,4 +1,4 @@
-//! Instance-scoped extra MCP servers for ACP sessions.
+//! Instance-scoped extra MCP servers for agent sessions.
 //!
 //! Each Droppen instance stores its configured extra MCP servers in
 //! `instance_db`'s `mcp_servers` table (`0600` SQLite WAL), completely isolated

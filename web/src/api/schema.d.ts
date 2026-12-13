@@ -4837,7 +4837,7 @@ export interface components {
         };
         /** @description One server selected for import in `POST /api/mcp-servers/import/run`. */
         McpImportItemRequest: {
-            /** @description Optional ACP agent allowlist override; empty applies to all ACP agents. */
+            /** @description Optional agent allowlist override (`claude`, `codex`, `agy`, or custom ACP agent ids); empty applies to all non-chat sessions. */
             agents?: string[];
             /** @description Optional enabled override; defaults to `false` if Claude Code marks `disabled: true`, else `true`. */
             enabled?: boolean;
@@ -4954,7 +4954,7 @@ export interface components {
          *     environment variable names, never values.
          */
         McpServerInfo: {
-            /** @description ACP agent ids this server applies to; empty means all ACP agents. */
+            /** @description Agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids) this server applies to; empty means all non-chat sessions. */
             agents: string[];
             /**
              * @description Command-line arguments for `stdio` servers; omitted for a device that
@@ -4967,13 +4967,13 @@ export interface components {
             command?: string;
             /** @description ISO-8601 creation timestamp. */
             createdAt: string;
-            /** @description Whether this server is enabled for ACP sessions. */
+            /** @description Whether this server is enabled for non-chat agent sessions. */
             enabled: boolean;
             /** @description Configured environment variable names, in order. Values are never returned. */
             envNames: string[];
             /** @description Configured HTTP header names, in order. Values are never returned. */
             headerNames: string[];
-            /** @description Unique slug within this instance (also the MCP server name sent to ACP). */
+            /** @description Unique slug within this instance (also the default MCP server name). */
             id: string;
             /** @description Outcome of the last connectivity check, without its `error` detail. */
             lastCheck?: components["schemas"]["McpServerCheck"];
@@ -5002,7 +5002,7 @@ export interface components {
          *     credential fields (`url`, `headers`, `env`) is rejected with `400`.
          */
         McpServerUpdate: {
-            /** @description Restrict to specific ACP agent ids; `[]` applies to all ACP agents, absent leaves it alone. */
+            /** @description Restrict to specific agent ids (`claude`, `codex`, `agy`, or custom ACP agent ids); `[]` applies to all non-chat sessions, absent leaves it alone. */
             agents?: string[];
             /** @description Command-line arguments for `stdio` servers; replaces all args, `[]` clears them, absent leaves them alone. */
             args?: string[];

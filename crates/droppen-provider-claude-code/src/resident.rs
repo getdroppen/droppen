@@ -2082,8 +2082,8 @@ impl ClaudeCodeRuns {
         let replaying = link.total() > 0;
         let archived_at_attach = crate::sessions::claude::archive::is_claude_archived(&self.host.paths, &record.session_id);
         let is_chat = live.as_ref().is_some_and(|fp| fp.chat);
-        let mcp_lease = if archived_at_attach {
-            None
+        let (mcp_lease, mcp_refresh) = if archived_at_attach {
+            (None, false)
         } else {
             self.rehydrate_claude_mcp_lease(&record.session_id, sidecars.id(), is_chat)
         };
@@ -2156,7 +2156,7 @@ impl ClaudeCodeRuns {
             phase_moved: std::sync::atomic::AtomicBool::new(false),
             pending_slash_model: None,
             mcp_lease,
-            mcp_refresh: false,
+            mcp_refresh,
         };
         // Backfill missing `model`/`effort`/safe `permission` for pre-upgrade
         // residents adopted from `runs.payload.fingerprint`.
