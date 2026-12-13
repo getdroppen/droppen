@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { cn } from "@/lib/cn";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import { formatExactTime, formatTime } from "@/lib/format";
 import { isImeKeydown } from "@/lib/ime";
 import {
@@ -116,6 +117,14 @@ export function QuestionCard({
   const refusal = settle.error && !settledQuestionOf(settle.error) ? errorText(settle.error) : null;
   const answerable = session !== undefined && record !== undefined;
   const question = effectiveQuestion(record, local);
+  const hasQuestionDraft =
+    answerable &&
+    question !== null &&
+    questionIsOpen(question.state) &&
+    (settle.isPending ||
+      Object.values(draft.picked).some((ticks) => ticks.length > 0) ||
+      Object.values(draft.other).some((text) => text.trim().length > 0));
+  useUnsavedState("question-draft", hasQuestionDraft);
   // A settled question is never answered again, so its draft has nothing left
   // to restore. `expired` stays answerable and keeps its own.
   const settled = question !== null && !questionIsOpen(question.state);

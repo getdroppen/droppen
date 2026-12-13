@@ -243,6 +243,15 @@ const webRoot = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   build: {
     target: BUILD_TARGET,
+    // Keep HTML boot `<link rel="modulepreload">` and dynamic CSS preloads, but
+    // omit JS `<link rel="modulepreload">` tags from dynamic `import()` helpers:
+    // in WebKit/Safari, a failed `<link rel="modulepreload">` while offline
+    // poisons that module URL in the page's module map so a subsequent Retry
+    // after network recovery rejects without re-fetching.
+    modulePreload: {
+      resolveDependencies: (_filename, deps, { hostType }) =>
+        hostType === "js" ? deps.filter((d) => d.endsWith(".css")) : deps,
+    },
     rollupOptions: {
       output: { manualChunks: vendorChunk },
     },

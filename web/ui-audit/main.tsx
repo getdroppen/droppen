@@ -114,6 +114,7 @@ import { mountUpdates } from "./updates";
 import { mountMcp } from "./mcp";
 import { mountList } from "./list";
 import { mountVoice } from "./voice";
+import { mountLazyBoundary } from "./lazy-boundary";
 import { mountWelcome } from "./welcome";
 
 const query = new URLSearchParams(location.search);
@@ -1013,6 +1014,8 @@ if (fixture === "new-chat") {
   mountList();
 } else if (fixture === "voice") {
   await mountVoice(query);
+} else if (fixture === "lazy-boundary") {
+  await mountLazyBoundary(query);
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

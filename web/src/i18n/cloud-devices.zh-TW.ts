@@ -21,6 +21,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "stop using compatibility mode": "停用相容模式",
   "Its device keys stay stored in this browser; it asks again before it uses them.": "裝置金鑰仍保存在這個瀏覽器中；再次使用前會重新詢問。",
   "compatibility mode could not be loaded: connect to the internet, then reload the page": "相容模式無法載入：請連上網路，然後重新整理頁面",
+  "app updated — reload the page to enable compatibility mode": "應用程式已更新 — 請重新整理頁面以啟用相容模式",
   "WeChat": "微信",
   "Alipay": "支付寶",
   "Douyin": "抖音",

@@ -37,6 +37,7 @@ import { SessionHeader } from "@/features/sessions/session-header";
 import { useCreateConversation } from "@/features/sessions/use-create-conversation";
 import type { NewConversation } from "@/features/sessions/new-session-flow";
 import { cn } from "@/lib/cn";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 
@@ -170,6 +171,11 @@ export function ChatHome() {
       });
     },
   });
+  useUnsavedState(
+    "chat-home-draft",
+    text.trim().length > 0 || attachments.attachments.length > 0 || sendQueued || start.isPending,
+  );
+
   const setBackend = (next: Backend) => {
     setBackendState(next);
     // A pick made for one CLI names an account the other cannot use.

@@ -1,6 +1,7 @@
 import type { StoredAttachment } from "@/features/sessions/composer-box";
 import type { SessionRef } from "@/lib/machines/key";
 import { machineStorageKey } from "@/lib/machines/storage";
+import { registerUnsavedState } from "@/lib/unsaved-state";
 
 export interface DraftStorage {
   getItem: (key: string) => string | null;
@@ -39,8 +40,18 @@ export const DRAFT_WRITE_DEBOUNCE_MS = 300;
 
 const listeners = new Map<string, Set<ListenerEntry>>();
 const pendingWrites = new Map<string, PendingDraftWrite>();
+let releasePendingDraftGuard: (() => void) | null = null;
 let lifecycleArmed = false;
 let revisionSequence = 0;
+
+function syncPendingDraftGuard(): void {
+  if (pendingWrites.size > 0 && releasePendingDraftGuard === null) {
+    releasePendingDraftGuard = registerUnsavedState("session-draft-flush", () => pendingWrites.size > 0);
+  } else if (pendingWrites.size === 0 && releasePendingDraftGuard !== null) {
+    releasePendingDraftGuard();
+    releasePendingDraftGuard = null;
+  }
+}
 
 function nextRevision(): string {
   revisionSequence += 1;
@@ -147,6 +158,7 @@ function cancelPendingWrite(key: string): void {
   if (!pending) return;
   clearTimeout(pending.timer);
   pendingWrites.delete(key);
+  syncPendingDraftGuard();
   disarmLifecycleFlushIfIdle();
 }
 
@@ -225,9 +237,11 @@ export function scheduleSessionDraftWrite(
     if (!current || current.timer !== timer) return;
     pendingWrites.delete(key);
     commitSessionDraft(current.storage, current.key, current.value, current.attachments);
+    syncPendingDraftGuard();
     disarmLifecycleFlushIfIdle();
   }, delayMs);
   pendingWrites.set(key, { storage, key, value, attachments: ready, timer });
+  syncPendingDraftGuard();
   armLifecycleFlush();
   notifySessionDraft(key, ready ? { text: value, attachments: ready } : { text: value }, options?.sender);
 }
@@ -240,6 +254,7 @@ export function flushSessionDraft(key?: string): void {
     clearTimeout(pending.timer);
     pendingWrites.delete(key);
     commitSessionDraft(pending.storage, pending.key, pending.value, pending.attachments);
+    syncPendingDraftGuard();
     disarmLifecycleFlushIfIdle();
     return;
   }
@@ -250,6 +265,7 @@ export function flushSessionDraft(key?: string): void {
     clearTimeout(pending.timer);
     commitSessionDraft(pending.storage, pending.key, pending.value, pending.attachments);
   }
+  syncPendingDraftGuard();
   disarmLifecycleFlushIfIdle();
 }
 

@@ -26,9 +26,10 @@ export function useServerVersionDrift(): boolean {
 }
 
 /**
- * Slim notice strip: the server was updated under us. Never reloads on its own
- * — in-flight composer drafts and terminal state would be lost — so the reload
- * is a button, and dismissing hides the strip for the rest of this page load.
+ * Slim notice strip: the server was updated under us. Never reloads passively
+ * — reloading is only automated when navigating to a stale top-level lazy view
+ * with zero unsaved state (`components/lazy-boundary.tsx`) — so the banner
+ * offers a button, and dismissing hides the strip for the rest of this page load.
  */
 export function VersionBanner() {
   const { t } = useTranslation();

@@ -85,6 +85,7 @@ import { sessionKey, type SessionRef } from "@/lib/machines/key";
 import { machineStorageKey, readMachineItem } from "@/lib/machines/storage";
 import { ActivityBar, AwaitingBackgroundNotice } from "@/features/sessions/activity-bar";
 import type { Source } from "@/features/sessions/use-session-feed";
+import { useUnsavedState } from "@/lib/unsaved-state";
 
 interface SendRequest {
   message: OutgoingMessage;
@@ -200,6 +201,7 @@ function ComposerDraftBox({
   };
 }) {
   const [text, setTextState] = useState(initialText);
+  useUnsavedState("session-draft", text.trim().length > 0);
   const prevDraftKeyRef = useRef(draftKey);
 
   useEffect(() => {
@@ -709,6 +711,7 @@ export const Composer = memo(function Composer({
   });
 
   const { anyUploading, anyFailed } = attachmentState;
+  useUnsavedState("session-draft", attachments.length > 0 || sendQueued || send.isPending || queue.length > 0);
 
   const submit = () => {
     const submittedText = textRef.current;

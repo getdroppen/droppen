@@ -1,8 +1,8 @@
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon } from "@phosphor-icons/react";
-import { LazyBoundary } from "@/components/lazy-boundary";
+import { lazyView } from "@/components/lazy-boundary";
 import { checkE2eSupport, compatCovers, E2eUnsupportedError, type E2eSupport, indexedDbKeyStore, keepStorage, type KeyStore, type UnreadableReason } from "@/lib/e2e";
 import { compatAgreedFor, compatModeActive, consentToCompat, e2eReadiness } from "@/lib/e2e/compat";
 import { AccountError, CloudAccount, KeysUnreadableError } from "@/lib/hub/account";
@@ -33,25 +33,27 @@ import { ClockSkewScreen } from "./clock-skew-screen";
 import { AddDeviceHint, SideBySideTip } from "./onboarding-hints";
 import { CopyWindowNotice } from "./plan";
 
-// Phase- and route-gated screens loaded on demand so the initial `hub-pages`
-// chunk stays lean for the common signed-in boot path.
-const AccountScreen = lazy(() => import("./account-settings").then((m) => ({ default: m.AccountScreen })));
-const MyDevicesScreen = lazy(() => import("./my-devices").then((m) => ({ default: m.MyDevicesScreen })));
-const NoKeysScreen = lazy(() => import("./pairing-screen").then((m) => ({ default: m.NoKeysScreen })));
-const PairingScreen = lazy(() => import("./pairing-screen").then((m) => ({ default: m.PairingScreen })));
-const PasskeyPendingScreen = lazy(() => import("./pairing-screen").then((m) => ({ default: m.PasskeyPendingScreen })));
-const PendingScreen = lazy(() => import("./recovery").then((m) => ({ default: m.PendingScreen })));
-const RecoveryWords = lazy(() => import("./recovery").then((m) => ({ default: m.RecoveryWords })));
-const VerifyEmailPage = lazy(() => import("./email-verify").then((m) => ({ default: m.VerifyEmailPage })));
-const UnsupportedBrowserScreen = lazy(() => import("./browser-support").then((m) => ({ default: m.UnsupportedBrowserScreen })));
-const FrontPageView = lazy(() => import("@/features/landing/front-pages").then((m) => ({ default: m.FrontPageView })));
-const ConnectionLogHost = lazy(() => import("./connection-log").then((m) => ({ default: m.ConnectionLogHost })));
-
 const LAZY_FALLBACK = (
   <Centered>
     <CircleNotchIcon className="size-4 animate-spin text-faint" />
   </Centered>
 );
+
+// Phase- and route-gated screens loaded on demand so the initial `hub-pages`
+// chunk stays lean for the common signed-in boot path. URL-addressable screens
+// allow clean auto-navigation when stale; phase-only screens hold in-memory
+// setup/pairing state so they always show the update card instead.
+const AccountScreen = lazyView(() => import("./account-settings"), "AccountScreen", { fallback: LAZY_FALLBACK });
+const MyDevicesScreen = lazyView(() => import("./my-devices"), "MyDevicesScreen", { fallback: LAZY_FALLBACK });
+const NoKeysScreen = lazyView(() => import("./pairing-screen"), "NoKeysScreen", { fallback: LAZY_FALLBACK, autoReload: false });
+const PairingScreen = lazyView(() => import("./pairing-screen"), "PairingScreen", { fallback: LAZY_FALLBACK, autoReload: false });
+const PasskeyPendingScreen = lazyView(() => import("./pairing-screen"), "PasskeyPendingScreen", { fallback: LAZY_FALLBACK, autoReload: false });
+const PendingScreen = lazyView(() => import("./recovery"), "PendingScreen", { fallback: LAZY_FALLBACK, autoReload: false });
+const RecoveryWords = lazyView(() => import("./recovery"), "RecoveryWords", { fallback: LAZY_FALLBACK, autoReload: false });
+const VerifyEmailPage = lazyView(() => import("./email-verify"), "VerifyEmailPage", { fallback: LAZY_FALLBACK, autoReload: false });
+const UnsupportedBrowserScreen = lazyView(() => import("./browser-support"), "UnsupportedBrowserScreen", { fallback: LAZY_FALLBACK, autoReload: false });
+const FrontPageView = lazyView(() => import("@/features/landing/front-pages"), "FrontPageView", { fallback: LAZY_FALLBACK });
+const ConnectionLogHost = lazyView(() => import("./connection-log"), "ConnectionLogHost", { autoReload: false });
 
 // The sign-in screen and how it asks, for the tests that preview it.
 export { AuthScreen, authMethod } from "./auth-screen";
@@ -415,18 +417,13 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
   }, [signedIn]);
 
   if (onLink && noOpener) return <NoOpenerScreen />;
-  const wrapLazy = (node: ReactNode) => (
-    <LazyBoundary fallback={LAZY_FALLBACK} errorLabel={errorText(new Error("Failed to load view"))}>
-      {node}
-    </LazyBoundary>
-  );
   switch (phase.kind) {
     case "boot":
       return LAZY_FALLBACK;
     case "front":
-      return wrapLazy(<FrontPageView page={frontPage(pathname) ?? "landing"} signedIn api={api} />);
+      return <FrontPageView page={frontPage(pathname) ?? "landing"} signedIn api={api} />;
     case "verify":
-      return wrapLazy(
+      return (
         <VerifyEmailPage
           api={api}
           onContinue={() => {
@@ -434,7 +431,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             setPhase({ kind: "boot" });
             void proceed(phase.session);
           }}
-        />,
+        />
       );
     case "auth": {
       // Signed out: the landing, download, pricing, privacy, security and terms pages at their
@@ -443,14 +440,14 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
       // sign-in form in place, so the link still opens once the visitor is in.
       const page = publicPage(pathname);
       const front = frontPage(pathname);
-      if (front) return wrapLazy(<FrontPageView page={front} signedIn={false} api={api} />);
-      if (page === "verify") return wrapLazy(<VerifyEmailPage api={api} />);
+      if (front) return <FrontPageView page={front} signedIn={false} api={api} />;
+      if (page === "verify") return <VerifyEmailPage api={api} />;
       // A browser that cannot run the encryption is told so first, before an
       // account is signed in to (or made) that it could not open here.
       if (!support) return LAZY_FALLBACK;
       if (!support.ok && !(compatCovers(support) && compatAgreedFor(support.missing))) {
         const compat = compatCovers(support);
-        return wrapLazy(
+        return (
           <UnsupportedBrowserScreen
             missing={support.missing}
             compat={compat}
@@ -462,7 +459,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
                   }
                 : undefined
             }
-          />,
+          />
         );
       }
       return (
@@ -487,43 +484,37 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
         />
       );
     case "recovery":
-      return wrapLazy(<RecoveryWords words={phase.words} onDone={() => void proceed(phase.account.session)} />);
+      return <RecoveryWords words={phase.words} onDone={() => void proceed(phase.account.session)} />;
     case "pairing":
       return withSignOut(
-        wrapLazy(
-          <PairingScreen
-            account={phase.account}
-            onPaired={() => void proceed(phase.account.session)}
-            onPending={() => setPhase({ kind: "pending", account: phase.account })}
-            onSignOut={() => setAskSignOut(phase.account)}
-            onSignInAgain={(mode) => void signInAgainToPair(phase.account, mode)}
-          />,
-        ),
+        <PairingScreen
+          account={phase.account}
+          onPaired={() => void proceed(phase.account.session)}
+          onPending={() => setPhase({ kind: "pending", account: phase.account })}
+          onSignOut={() => setAskSignOut(phase.account)}
+          onSignInAgain={(mode) => void signInAgainToPair(phase.account, mode)}
+        />,
       );
     case "pending": {
       // Joined with a passkey: the pairing offer another device approves it by; with the recovery words: their own waiting screen.
       const Waiting = phase.account.chain?.deviceRecord(phase.account.deviceId)?.viaPasskey ? PasskeyPendingScreen : PendingScreen;
       return withSignOut(
-        wrapLazy(
-          <Waiting
-            account={phase.account}
-            onActive={() => void proceed(phase.account.session)}
-            onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
-            onSignOut={() => setAskSignOut(phase.account)}
-          />,
-        ),
+        <Waiting
+          account={phase.account}
+          onActive={() => void proceed(phase.account.session)}
+          onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
+          onSignOut={() => setAskSignOut(phase.account)}
+        />,
       );
     }
     case "noKeys":
       return withSignOut(
-        wrapLazy(
-          <NoKeysScreen
-            account={phase.account}
-            onKeys={() => void proceed(phase.account.session)}
-            onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
-            onSignOut={() => setAskSignOut(phase.account)}
-          />,
-        ),
+        <NoKeysScreen
+          account={phase.account}
+          onKeys={() => void proceed(phase.account.session)}
+          onRemoved={() => void wipeRemoved(phase.account, null, store).then((failures) => setPhase({ kind: "removed", failures }))}
+          onSignOut={() => setAskSignOut(phase.account)}
+        />,
       );
     case "removed":
       return <RemovedScreen failures={phase.failures} />;
@@ -539,16 +530,14 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
             {children}
           </ShellView>
           {/* The page's one connection log, whichever of the shell's views is shown. */}
-          <Suspense fallback={null}>
-            <ConnectionLogHost />
-          </Suspense>
+          <ConnectionLogHost />
         </>
       );
     case "fork":
       return <ForkScreen message={phase.message} held={phase.held} />;
     case "unsupported": {
       const { session } = phase;
-      return wrapLazy(
+      return (
         <UnsupportedBrowserScreen
           missing={phase.missing}
           compat={phase.compat}
@@ -563,7 +552,7 @@ export function CloudApp({ children, store: givenStore, keyReadRetryMs }: { chil
                 }
               : undefined
           }
-        />,
+        />
       );
     }
     case "keysUnreadable": {
@@ -965,16 +954,8 @@ function ShellView({ shell, children }: { shell: HubShell; children: ReactNode }
   if (focus !== null) return <>{children}</>;
   // The account's settings: the other page with no device in view (`devices-route.ts`).
   if (isAccountPath(pathname)) {
-    return (
-      <Suspense fallback={LAZY_FALLBACK}>
-        <AccountScreen account={shell.account} link={shell.link} />
-      </Suspense>
-    );
+    return <AccountScreen account={shell.account} link={shell.link} />;
   }
-  return (
-    <Suspense fallback={LAZY_FALLBACK}>
-      <MyDevicesScreen account={shell.account} link={shell.link} />
-    </Suspense>
-  );
+  return <MyDevicesScreen account={shell.account} link={shell.link} />;
 }
 

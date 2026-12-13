@@ -34,14 +34,17 @@ const { cloudKey } = await import("../src/features/link/link-flow.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 
 /** The gateway shown (`GET /api/cloud` already answered so), with `loadShell` for its chunk. */
-async function mount(loadShell: () => Promise<{ bootGatewayShell: (...args: unknown[]) => () => void }>) {
+async function mount(
+  loadShell: () => Promise<{ bootGatewayShell: (...args: unknown[]) => () => void }>,
+  classifyError?: (error: unknown) => Promise<"stale" | "network">,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(cloudKey(LOCAL), { seesOtherDevices: true, aggregator: { enabled: true, state: "on" } });
   const root = createRoot(container as never);
   await React.act(async () =>
     root.render(
       <QueryClientProvider client={client}>
-        <GatewayBoot loadShell={loadShell as never} retryMs={20} />
+        <GatewayBoot loadShell={loadShell as never} retryMs={20} classifyError={classifyError} />
       </QueryClientProvider>,
     ),
   );
@@ -100,4 +103,21 @@ test("a page that no longer shows the gateway does not fetch its chunk again", a
   // Long past the wait, with the page gone: nothing is fetched.
   await advance(t, 60_000);
   assert.equal(tries, 1);
+});
+
+test("a stale gateway shell chunk stops retrying instead of polling every 60s", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let tries = 0;
+  const page = await mount(
+    () => {
+      tries++;
+      return notFetched();
+    },
+    async () => "stale",
+  );
+  await settle();
+  assert.equal(tries, 1);
+  await advance(t, 120_000);
+  assert.equal(tries, 1, "stale chunk must not schedule repeated retries");
+  await page.unmount();
 });

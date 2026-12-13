@@ -13,6 +13,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import {
   buildVoicePatch,
   hasVoiceDraftErrors,
@@ -64,6 +65,7 @@ export function usePresetName() {
 }
 
 function VoiceProviderForm({ existing, takenIds, saving, error, onClose, onSubmit }: VoiceProviderModalProps) {
+  useUnsavedState("settings-form", true);
   const { t } = useTranslation();
   const presetName = usePresetName();
   const [draft, setDraft] = useState<VoiceFormDraft>(() => initialVoiceDraft(existing));

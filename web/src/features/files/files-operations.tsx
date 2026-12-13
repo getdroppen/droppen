@@ -8,6 +8,7 @@ import { sendUpload } from "@/lib/transport/blob";
 import { useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
 import { transportFor } from "@/lib/machines/registry";
+import { useUnsavedState } from "@/lib/unsaved-state";
 
 export function UploadButton({ dir }: { dir: string }) {
   const machine = useMachine();
@@ -54,6 +55,7 @@ export function UploadButton({ dir }: { dir: string }) {
     onSuccess: () => setStatus(t("upload complete")),
     onError: (error: Error) => setStatus(error.message),
   });
+  useUnsavedState("upload", upload.isPending);
   return (
     <div className="relative flex min-w-0 items-center gap-2">
       {status && (
