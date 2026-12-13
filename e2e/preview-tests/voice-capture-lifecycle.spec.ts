@@ -10,9 +10,9 @@ import { expect, test, type Page } from "@playwright/test";
 //   not see) — the granted stream is let go at once, not when it arrives;
 // - thrown away while the permission is still being asked for, the stream
 //   granted afterwards is stopped as it arrives;
-// - the audio thread failing (a processor that throws, handed in as that
-//   address) is a failed recording: the stream is let go and nothing is
-//   made to send.
+// - the audio thread failing (a processor that throws as it is built,
+//   handed in as that address) is a failed recording: the stream is let go
+//   and nothing is made to send.
 
 /** The import of the worklet's address, whatever else its query holds (a dev server's reload stamp). */
 const WORKLET_ADDRESS = (url: URL) =>
@@ -71,7 +71,10 @@ test("cancel while the permission is asked for: the stream granted afterwards is
 });
 
 test("the audio thread fails: the recording fails, the stream is let go, nothing is made to send", async ({ page }) => {
-  const broken = 'class Broken extends AudioWorkletProcessor { process() { throw new Error("broken on purpose"); } }\nregisterProcessor("droppen-voice-capture", Broken);\n';
+  // It breaks once, as it is built: a processor that throws on every render
+  // quantum floods WebKit's page with errors until it stops answering.
+  const broken =
+    'class Broken extends AudioWorkletProcessor { constructor() { super(); throw new Error("broken on purpose"); } process() { return true; } }\nregisterProcessor("droppen-voice-capture", Broken);\n';
   await page.route(WORKLET_ADDRESS, (route) =>
     route.fulfill({
       contentType: "text/javascript",
