@@ -1,6 +1,6 @@
 /*
  * Messages from other sessions and Droppen's receipts about them, in both
- * transcript styles (`?fixture=cross-session`, `&style=flat|bubble|both`):
+ * transcript styles (`?fixture=cross-session`, `&style=flat|bubble|queue|both`):
  * backed by the shared `web/fixtures/` mock server and dataset builders.
  *
  * 100% synthetic data.

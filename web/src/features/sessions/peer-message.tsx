@@ -423,6 +423,21 @@ function useAcpAgentOf(target: SessionTarget | null): string | null {
 }
 
 /**
+ * Resolve a peer sender's display label: the session's current list title when
+ * usable, else the envelope's `from-name`, else its `ref` (shortened when
+ * `shortenRef` is set), else the localized fallback.
+ */
+export function peerSenderLabel(
+  feedTitle: string | null | undefined,
+  message: Pick<CrossSessionMessage, "from" | "ref">,
+  fallback: string,
+  shortenRef = false,
+): string {
+  const ref = nonEmpty(message.ref);
+  return usableTitle(feedTitle) ?? nonEmpty(message.from) ?? (ref ? (shortenRef ? shortSessionRef(ref) : ref) : null) ?? fallback;
+}
+
+/**
  * A message another session sent this one: signed by that session — its
  * current title from this device's session list when usable, else the name
  * the envelope gave it, a link to it with a card on it, its CLI — never by
@@ -436,7 +451,7 @@ export function PeerMessageRow({ item, message, inBubble }: { item: TranscriptIt
   const target = useMemo(() => sessionTargetOf(message.ref), [message.ref]);
   const feedTitle = useTitleOf(message.ref);
   const acpAgent = useAcpAgentOf(target);
-  const label = usableTitle(feedTitle) ?? nonEmpty(message.from) ?? nonEmpty(message.ref) ?? t("another session");
+  const label = peerSenderLabel(feedTitle, message, t("another session"));
   const source = target ? (target.source === "acp" && acpAgent ? `acp/${acpAgent}` : target.source) : null;
   return (
     <div data-peer-message="" className={inBubble ? "py-1" : "border-b border-border px-4 pt-2 pb-2.5"}>
@@ -534,12 +549,7 @@ export function QueuedPeerLine({ message }: { message: CrossSessionMessage }) {
   const target = useMemo(() => sessionTargetOf(message.ref), [message.ref]);
   const feedTitle = useTitleOf(message.ref);
   const acpAgent = useAcpAgentOf(target);
-  const fallbackRef = nonEmpty(message.ref);
-  const label =
-    usableTitle(feedTitle) ??
-    nonEmpty(message.from) ??
-    (fallbackRef ? shortSessionRef(fallbackRef) : null) ??
-    t("another session");
+  const label = peerSenderLabel(feedTitle, message, t("another session"), true);
   const preview = singleLine(message.body);
   return (
     <div data-peer-message="" className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-2xs">
@@ -562,7 +572,8 @@ export function QueuedPeerLine({ message }: { message: CrossSessionMessage }) {
 /**
  * Compact single-line status receipt for the server queue list, sharing the
  * same session link, facts, and state tone as {@link PeerReceiptLine} while
- * keeping the unwrapped summary on hover.
+ * bounding the session name so status and summary stay visible on narrow
+ * touch screens and keeping the unwrapped summary on hover.
  */
 export function QueuedReceiptLine({
   receipt,
@@ -572,20 +583,31 @@ export function QueuedReceiptLine({
   subject: { ref: string; name: string | null } | null;
 }) {
   const { ref, target, name, signal, tone, after, last, summary } = useReceiptLineParts(receipt, subject, true);
+  const details = `${after ? `· ${after}` : ""}${last ? ` — ${last}` : ""}`.trim();
   return (
-    <span
+    <div
       data-status-receipt=""
       data-signal={signal}
       title={summary}
-      className={cn("min-w-0 flex-1 truncate font-mono text-2xs", tone)}
+      className={cn("flex min-w-0 flex-1 items-center gap-1 font-mono text-2xs", tone)}
     >
       {subject ? (
-        <SessionName target={target} label={name} envelopeRef={ref} className={cn(tone, "inline focus-visible:-outline-offset-2")} />
+        <span className="inline-flex max-w-[45%] shrink-0 items-center">
+          <SessionName
+            target={target}
+            label={name}
+            envelopeRef={ref}
+            className={cn(tone, "truncate focus-visible:-outline-offset-2")}
+          />
+        </span>
       ) : (
-        name
+        <span className="max-w-[45%] shrink-0 truncate">{name}</span>
       )}
-      {after ? ` · ${after}` : ""}
-      {last ? ` — ${last}` : ""}
-    </span>
+      {details && (
+        <span data-receipt-details="" className="min-w-0 flex-1 truncate">
+          {details}
+        </span>
+      )}
+    </div>
   );
 }

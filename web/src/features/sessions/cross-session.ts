@@ -243,3 +243,31 @@ export function droppenNoticeOf(text: string): string | null {
   if (!match) return null;
   return text.slice(match[0].length);
 }
+
+/**
+ * The kind of user-role text `text` carries, in the canonical classification
+ * order shared by the transcript (`transcript-rows.tsx`) and the server queue
+ * (`server-queue.tsx`).
+ */
+export type UserTextKind =
+  | { kind: "notice"; text: string }
+  | { kind: "status_receipt"; receipt: StatusReceipt; subject: { ref: string; name: string | null } | null }
+  | { kind: "prose_receipt"; event: string; body: string }
+  | { kind: "peer"; message: CrossSessionMessage }
+  | { kind: "plain"; text: string };
+
+/**
+ * Classify a user-role text once so the transcript and the server queue stay
+ * in step: `[Droppen]` notice, structured status receipt, older prose status
+ * receipt, cross-session peer message, or ordinary plain text.
+ */
+export function userTextKind(text: string): UserTextKind {
+  const notice = droppenNoticeOf(text);
+  if (notice !== null) return { kind: "notice", text: notice };
+  const cross = crossSessionOf(text);
+  if (!cross) return { kind: "plain", text };
+  if (cross.status) return { kind: "status_receipt", receipt: cross.status, subject: cross.subject };
+  const event = receiptEventOf(text);
+  if (event !== null) return { kind: "prose_receipt", event, body: cross.body };
+  return { kind: "peer", message: cross };
+}

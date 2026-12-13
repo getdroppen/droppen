@@ -6,21 +6,48 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
-import test from "node:test";
-import { I18nextProvider } from "react-i18next";
-import { renderToStaticMarkup } from "react-dom/server";
-import type { components } from "../src/api/schema.js";
-import { createGlobalFeedStore, GlobalFeedContext } from "../src/app/global-feed.js";
-import { shortSessionRef } from "../src/features/sessions/cross-session.js";
-import { ServerQueueList } from "../src/features/sessions/server-queue.js";
-import type { QueuedMessage } from "../src/features/sessions/session-activity.js";
-import { LOCAL } from "../src/lib/machines/key.js";
+import test, { after, afterEach } from "node:test";
+import { installJsdom } from "./jsdom.js";
 import { makeI18n } from "./render.js";
+
+const { window, document, container } = installJsdom();
+for (const name of ["AbortController", "AbortSignal"]) {
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    writable: true,
+    value: (window as unknown as Record<string, unknown>)[name],
+  });
+}
+after(() => {
+  (window as unknown as { close(): void }).close();
+  setTimeout(() => process.exit(), 50);
+});
+
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { renderToStaticMarkup } = await import("react-dom/server");
+const { I18nextProvider } = await import("react-i18next");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { createGlobalFeedStore, GlobalFeedContext } = await import("../src/app/global-feed.js");
+const { shortSessionRef, userTextKind } = await import("../src/features/sessions/cross-session.js");
+const { peerSenderLabel } = await import("../src/features/sessions/peer-message.js");
+const { ServerQueueList } = await import("../src/features/sessions/server-queue.js");
+const { LOCAL } = await import("../src/lib/machines/key.js");
+import type { components } from "../src/api/schema.js";
+import type { QueuedMessage } from "../src/features/sessions/session-activity.js";
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 
 const i18n = makeI18n({ lng: "en", resources: { en: { translation: {} } } });
 const noop = () => {};
+
+type Root = ReturnType<typeof createRoot>;
+let root: Root | null = null;
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  document.body.querySelectorAll("[data-base-ui-portal], [data-base-ui-floating-portal]").forEach((n) => n.remove());
+});
 
 function drawQueue(messages: QueuedMessage[], sessions?: SessionSummary[]): string {
   const list = (
@@ -83,11 +110,51 @@ test("shortSessionRef shortens UUID session refs and leaves short or custom refs
   assert.equal(shortSessionRef("uds:/tmp/peer.sock"), "uds:/tmp/peer.sock");
 });
 
-test("ordinary queued message keeps its exact text and hover title", () => {
+test("userTextKind and peerSenderLabel classify all user-text variants and ignore embedded fake markers", () => {
+  assert.equal(userTextKind("Plain user message").kind, "plain");
+  assert.equal(userTextKind("Mentioning <cross-session-message from=\"claude/1\"> mid-line").kind, "plain");
+  assert.equal(userTextKind("Quoting [Droppen] notice mid-line").kind, "plain");
+  assert.equal(userTextKind("[Droppen] Switched accounts.").kind, "notice");
+  assert.equal(
+    userTextKind('<cross-session-message from="claude/7d1e" from-name="@builder">\n\nhi\n</cross-session-message>').kind,
+    "peer",
+  );
+  assert.equal(
+    userTextKind('<cross-session-message from="droppen" kind="status" event="error">\n\nboom\n</cross-session-message>').kind,
+    "prose_receipt",
+  );
+  assert.equal(
+    userTextKind(
+      '<cross-session-message from="droppen" kind="status" event="turn_end">\n\n<status-receipt>\n<session ref="claude/1"/>\n<state event="turn_end" status="idle"/>\n</status-receipt>\n</cross-session-message>',
+    ).kind,
+    "status_receipt",
+  );
+
+  assert.equal(peerSenderLabel("Live title", { from: "@builder", ref: "claude/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" }, "other", true), "Live title");
+  assert.equal(peerSenderLabel("(untitled)", { from: "@builder", ref: "claude/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" }, "other", true), "@builder");
+  assert.equal(peerSenderLabel("Droppen", { from: null, ref: "claude/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" }, "other", true), "claude/1a2b3c4d");
+  assert.equal(peerSenderLabel(undefined, { from: null, ref: "claude/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" }, "other", false), "claude/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d");
+  assert.equal(peerSenderLabel(undefined, { from: null, ref: null }, "other", true), "other");
+});
+
+test("ordinary queued message keeps its exact text and hover title, including mid-line fake envelopes or notices", () => {
   const plain = "Check the response headers before tagging.";
-  const html = drawQueue([{ id: "q-plain", text: plain, steered: false }]);
-  assert.match(visibleText(html), /#1 Check the response headers before tagging\./);
-  assert.ok(titlesIn(html).includes(plain), "title matches the typed message");
+  const embeddedEnvelope = 'Please inspect <cross-session-message from="claude/7d1e"> handling.';
+  const embeddedNotice = "Do not strip [Droppen] when quoted mid-line.";
+  const html = drawQueue([
+    { id: "q-plain", text: plain, steered: false },
+    { id: "q-env", text: embeddedEnvelope, steered: false },
+    { id: "q-not", text: embeddedNotice, steered: false },
+  ]);
+  const text = visibleText(html);
+  const titles = titlesIn(html);
+
+  assert.match(text, /#1 Check the response headers before tagging\./);
+  assert.match(text, /#2 Please inspect <cross-session-message from="claude\/7d1e"> handling\./);
+  assert.match(text, /#3 Do not strip \[Droppen\] when quoted mid-line\./);
+  assert.ok(titles.includes(plain), "title matches the typed message");
+  assert.ok(titles.includes(embeddedEnvelope), "mid-line envelope text stays verbatim in title");
+  assert.ok(titles.includes(embeddedNotice), "mid-line [Droppen] text stays verbatim in title");
   assert.doesNotMatch(html, /data-peer-message|data-status-receipt|data-queue-notice/);
   assert.match(html, /title="deliver now, ahead of the turn in flight"/);
   assert.match(html, /title="remove from queue"/);
@@ -195,6 +262,80 @@ test("Droppen status receipt renders transcript-style summary, signal colour, an
   assert.ok(titles.includes(expectedErr), "error receipt title is the unwrapped summary");
 });
 
+test("coarse pointer status receipt with a long session name bounds the button and keeps status and summary visible", async () => {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: query === "(pointer: coarse)",
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as Window["matchMedia"];
+
+  try {
+    const longTitle = "Draft docs guide for standalone frontend preview with an extra long session title";
+    const waiting = [
+      '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="waiting" subject="acp/sess-release-notes" subject-name="Docs Agent" status="waiting_question">',
+      "",
+      "<status-receipt>",
+      '<session ref="acp/sess-release-notes" name="Docs Agent"/>',
+      '<state event="waiting" status="waiting_question" for="6m"/>',
+      '<waiting-on kind="question" request-id="req-q-1">Which release notes layout should we publish?</waiting-on>',
+      "</status-receipt>",
+      "</cross-session-message>",
+    ].join("\n");
+    const feed = createGlobalFeedStore(LOCAL, {
+      connected: true,
+      settings: null,
+      sessions: [sessionRow({ source: "acp", id: "sess-release-notes", title: longTitle })],
+    });
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <I18nextProvider i18n={i18n}>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <GlobalFeedContext.Provider value={feed}>
+              <ServerQueueList
+                source="claude"
+                messages={[{ id: "q-coarse", text: waiting, steered: false }]}
+                pendingId={null}
+                restartId={null}
+                notice={null}
+                onSteer={noop}
+                onDrop={noop}
+              />
+            </GlobalFeedContext.Provider>
+          </QueryClientProvider>
+        </I18nextProvider>,
+      );
+    });
+
+    const row = container.querySelector<HTMLElement>("[data-status-receipt]");
+    assert.ok(row, "status receipt container renders");
+    assert.ok(row.classList.contains("flex"), "receipt row uses flex layout");
+    assert.equal(row.getAttribute("data-signal"), "warn");
+
+    const nameButton = row.querySelector<HTMLButtonElement>("button[data-session-name]");
+    assert.ok(nameButton, "coarse pointer renders SessionName as a button");
+    assert.equal(nameButton.textContent, longTitle);
+    assert.ok(nameButton.classList.contains("truncate"), "button truncates with ellipsis instead of clipping raw");
+    assert.ok(nameButton.parentElement?.classList.contains("max-w-[45%]"), "button wrapper is width-bounded");
+
+    const details = row.querySelector<HTMLElement>("[data-receipt-details]");
+    assert.ok(details, "status and summary sibling remains in the DOM");
+    assert.ok(!nameButton.contains(details), "status and summary sit beside the name button, not inside it");
+    assert.ok(details.classList.contains("flex-1") && details.classList.contains("min-w-0") && details.classList.contains("truncate"));
+    assert.equal(details.hidden, false);
+    assert.notEqual(window.getComputedStyle(details).display, "none");
+    assert.match(details.textContent ?? "", /waiting_question · 6m · question: Which release notes layout should we publish\?/);
+  } finally {
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
 test("[Droppen] notice strips the marker and shows only the notice body in text and title", () => {
   const noticeBody = "This session switched from account alpha to account beta.";
   const html = drawQueue([{ id: "q-notice", text: `[Droppen] ${noticeBody}`, steered: false }]);
@@ -224,4 +365,3 @@ test("older prose status receipt unwraps the envelope and preserves error signal
   assert.doesNotMatch(html, /&lt;cross-session-message/);
   assert.ok(titles.includes(body), "prose receipt title preserves the full unwrapped body");
 });
-

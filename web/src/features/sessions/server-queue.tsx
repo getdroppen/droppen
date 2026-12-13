@@ -4,7 +4,7 @@ import { CircleNotchIcon, ArrowClockwiseIcon, XIcon, LightningIcon } from "@phos
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
-import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
+import { userTextKind } from "@/features/sessions/cross-session";
 import { QueuedPeerLine, QueuedReceiptLine } from "@/features/sessions/peer-message";
 import {
   queuedMessagesOf,
@@ -61,12 +61,15 @@ export function queuedRowState(
  */
 function QueuedMessageText({ text }: { text: string }) {
   const { t } = useTranslation();
+  const classified = userTextKind(text);
 
-  const notice = droppenNoticeOf(text);
-  if (notice !== null) {
-    const rawHeadline = notice.split(/\r?\n/, 1)[0] ?? "";
+  if (classified.kind === "notice") {
+    const rawHeadline = classified.text.split(/\r?\n/, 1)[0] ?? "";
     const headline = formatSessionNotice(rawHeadline, t);
-    const full = notice.length > rawHeadline.length ? `${headline}${notice.slice(rawHeadline.length)}` : headline;
+    const full =
+      classified.text.length > rawHeadline.length
+        ? `${headline}${classified.text.slice(rawHeadline.length)}`
+        : headline;
     return (
       <span
         data-queue-notice=""
@@ -78,39 +81,37 @@ function QueuedMessageText({ text }: { text: string }) {
     );
   }
 
-  const cross = crossSessionOf(text);
-  if (cross?.status) {
-    return <QueuedReceiptLine receipt={cross.status} subject={cross.subject} />;
+  if (classified.kind === "status_receipt") {
+    return <QueuedReceiptLine receipt={classified.receipt} subject={classified.subject} />;
   }
 
-  const receipt = cross ? receiptEventOf(text) : null;
-  if (cross && receipt !== null) {
-    const isError = receipt === "error" || receipt === "exit";
+  if (classified.kind === "prose_receipt") {
+    const isError = classified.event === "error" || classified.event === "exit";
     const signal = isError ? "danger" : undefined;
-    const rawHeadline = cross.body.split(/\r?\n/, 1)[0] ?? "";
+    const rawHeadline = classified.body.split(/\r?\n/, 1)[0] ?? "";
     const headline = formatSessionNotice(rawHeadline, t);
     return (
       <span
         data-status-receipt=""
         data-signal={signal}
         className={cn("min-w-0 flex-1 truncate font-mono text-2xs", isError ? "text-danger" : "text-faint")}
-        title={cross.body}
+        title={classified.body}
       >
         {headline}
       </span>
     );
   }
 
-  if (cross) {
-    return <QueuedPeerLine message={cross} />;
+  if (classified.kind === "peer") {
+    return <QueuedPeerLine message={classified.message} />;
   }
 
   return (
     <span
       className="min-w-0 flex-1 truncate font-mono text-2xs text-muted"
-      title={text}
+      title={classified.text}
     >
-      {text}
+      {classified.text}
     </span>
   );
 }
