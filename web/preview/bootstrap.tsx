@@ -1,7 +1,7 @@
 import { IconContext } from "@phosphor-icons/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { StrictMode, useCallback, useEffect, useState } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { provideCloudParts } from "@/app/cloud-parts";
 import { router } from "@/app/router";
@@ -28,6 +28,7 @@ import { ICON_CONTEXT } from "@/lib/icon";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { closeMachine, openMachine, setShell } from "@/lib/machines/registry";
 import { constantStore, useStore } from "@/lib/machines/store";
+import { PortalHost } from "@/lib/portal-host";
 import { applyThemeMode, storedThemeMode, useDarkTheme } from "@/lib/theme";
 import { hostBlobs } from "@/lib/transport/blob";
 import { createMockCloud, type MockCloudHandle } from "../fixtures/mock-cloud";
@@ -48,7 +49,10 @@ import {
   getScenario,
   type PreviewDesktopUpdatePreset,
   type PreviewScenarioId,
+  type PreviewVoicePreset,
 } from "../fixtures/scenarios";
+import type { VoiceAnswerPreset } from "../fixtures/voice";
+import { installFakeMicrophone, type PreviewMicrophone } from "./fake-microphone";
 import { ListShowcase } from "./list-showcase";
 import { PreviewBar } from "./preview-bar";
 import { installNetworkGuard } from "./network-guard";
@@ -75,6 +79,20 @@ let activeDesktop: MockDesktopHandle | null = null;
 let activeCloud: MockCloudHandle | null = null;
 let cloudPartsRegistered = false;
 let fetchGuardInstalled = false;
+
+/** The synthetic microphone the mounted scenario asked for (`PreviewVoicePreset.microphone`). */
+let previewMicrophone: PreviewMicrophone = "granted";
+installFakeMicrophone(() => previewMicrophone);
+// For specs: how many recordings the mounted scenario's transcription route
+// received, and how many of those were aborted before it answered.
+Object.defineProperty(window, "__previewVoiceUploads", {
+  configurable: true,
+  get: () => activeServer?.state.voiceTranscribe.received ?? 0,
+});
+Object.defineProperty(window, "__previewVoiceAborted", {
+  configurable: true,
+  get: () => activeServer?.state.voiceTranscribe.aborted ?? 0,
+});
 
 const extraDiagnostics: MockDiagnostic[] = [];
 const extraDiagnosticListeners = new Set<() => void>();
@@ -218,6 +236,9 @@ async function mountScenario(
   closeMachine(LOCAL, { evenTheHome: true });
 
   const scenario = getScenario(scenarioId);
+  previewMicrophone = scenario.voice?.microphone ?? "granted";
+  // Busy from the start, so a screenshot cannot be taken before `driveVoice` begins.
+  if (scenario.voice?.drive) document.documentElement.setAttribute("data-preview-busy", "voice");
   if (scenario.cloud && scenario.createCloudPreset) {
     syncPreviewHubMeta(true);
     if (!cloudPartsRegistered) {
@@ -263,6 +284,51 @@ function clickWhenShown(selector: string): () => void {
     if (target || Date.now() - started > 10_000) clearInterval(timer);
   }, 50);
   return () => clearInterval(timer);
+}
+
+/**
+ * Put the composer's microphone button in a voice scenario's state
+ * (`PreviewVoicePreset.drive`) the way a reader would: press it once the
+ * device's provider list is in, and for a recording let the synthetic
+ * microphone speak, then press the recording modal's stop. The page is marked busy meanwhile
+ * (`data-preview-busy`), so `pnpm preview:shots` waits for the state.
+ * Returns the cancel.
+ */
+function driveVoice(drive: NonNullable<PreviewVoicePreset["drive"]>): () => void {
+  let cancelled = false;
+  const root = document.documentElement;
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const shown = async (selector: string): Promise<HTMLElement | null> => {
+    for (let waited = 0; waited < 10_000 && !cancelled; waited += 50) {
+      const found = document.querySelector<HTMLElement>(selector);
+      if (found) return found;
+      await pause(50);
+    }
+    return null;
+  };
+  root.setAttribute("data-preview-busy", "voice");
+  void (async () => {
+    try {
+      const button = await shown("[data-voice-ready] [data-voice-button]");
+      if (!button || cancelled) return;
+      button.click();
+      if (drive === "press") {
+        await pause(300);
+        return;
+      }
+      if (!(await shown('[data-voice-dialog][data-voice-state="recording"]')) || cancelled) return;
+      await pause(drive === "listen" ? 3_500 : drive === "record" ? 1_500 : 200);
+      if (cancelled || drive === "listen") return;
+      document.querySelector<HTMLElement>('[data-voice-dialog] [data-voice-stop]')?.click();
+      await pause(900);
+    } finally {
+      if (!cancelled) root.removeAttribute("data-preview-busy");
+    }
+  })();
+  return () => {
+    cancelled = true;
+    root.removeAttribute("data-preview-busy");
+  };
 }
 
 function PreviewErrorTrigger({ message }: { message: string }): never {
@@ -349,6 +415,9 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
     () => activeCloud?.getPairingError() ?? "none",
   );
   const [armedWriteError, setArmedWriteError] = useState<WriteErrorPreset | null>(null);
+  const [voiceAnswer, setVoiceAnswer] = useState<VoiceAnswerPreset>(
+    () => activeServer?.state.voiceTranscribe.answer ?? "text",
+  );
   const [desktopUpdatePreset, setDesktopUpdatePreset] = useState<PreviewDesktopUpdatePreset | null>(
     () => activeDesktop?.preset() ?? null,
   );
@@ -395,6 +464,9 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
   // A scenario that shows a dialog opens it once per mount (`mountKey`).
   const openOnLoad = activeScenarioMeta.openOnLoad;
   useEffect(() => (openOnLoad ? clickWhenShown(openOnLoad) : undefined), [openOnLoad, mountKey]);
+  // A voice scenario puts the microphone button in its state once per mount.
+  const voiceDrive = activeScenarioMeta.voice?.drive;
+  useEffect(() => (voiceDrive ? driveVoice(voiceDrive) : undefined), [voiceDrive, mountKey]);
 
   useEffect(() => {
     return router.subscribe("onResolved", () => {
@@ -430,6 +502,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
       );
 
       setArmedWriteError(null);
+      setVoiceAnswer(server?.state.voiceTranscribe.answer ?? "text");
       setConnectionMode(server?.getConnectionMode() ?? "online");
       setDesktopUpdatePreset(activeDesktop?.preset() ?? null);
       setCloudHandle(cloud);
@@ -544,6 +617,11 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
     activeServer?.injectNextWriteError(preset, () => setArmedWriteError(null));
   }, []);
 
+  const handleChangeVoiceAnswer = useCallback((preset: VoiceAnswerPreset) => {
+    setVoiceAnswer(preset);
+    if (activeServer) activeServer.state.voiceTranscribe.answer = preset;
+  }, []);
+
   const handleChangeDesktopUpdatePreset = useCallback((preset: PreviewDesktopUpdatePreset) => {
     setDesktopUpdatePreset(preset);
     activeDesktop?.setUpdatePreset(preset);
@@ -602,6 +680,8 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
   }, [scenarioId, currentRoute, dark, lang, viewport, initialConfig.chrome, initialConfig.reconnectHoldMs]);
 
   const appMountKey = `${mountKey}:${themeSyncKey}`;
+  // A framed viewport's dialogs open in the frame, not over the whole window.
+  const frame = useRef<HTMLDivElement>(null);
 
   const appTree = (
     <AppErrorBoundary key={appMountKey}>
@@ -630,7 +710,9 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
         appTree
       ) : (
         <div className="dp-preview-stage" data-viewport={viewport}>
-          <div className="dp-preview-frame">{appTree}</div>
+          <div ref={frame} className="dp-preview-frame">
+            <PortalHost.Provider value={frame}>{appTree}</PortalHost.Provider>
+          </div>
         </div>
       )}
       {diagnostics.length > 0 && (
@@ -656,6 +738,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
           viewport={viewport}
           connectionMode={connectionMode}
           armedWriteError={armedWriteError}
+          voiceAnswer={voiceAnswer}
           desktopUpdatePreset={desktopUpdatePreset}
           cloudHubOnline={cloudHubOnline}
           cloudView={cloudHandle?.view ?? null}
@@ -669,6 +752,7 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
           onChangeViewport={setViewport}
           onChangeConnection={handleChangeConnection}
           onChangeWriteError={handleChangeWriteError}
+          onChangeVoiceAnswer={handleChangeVoiceAnswer}
           onChangeDesktopUpdatePreset={handleChangeDesktopUpdatePreset}
           onChangeCloudHubOnline={handleChangeCloudHubOnline}
           onChangeCloudPairingError={handleChangeCloudPairingError}

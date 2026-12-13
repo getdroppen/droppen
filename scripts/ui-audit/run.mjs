@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | mcp-notice | quota | accounts | voice | mcp | list | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -36,6 +36,7 @@ import { createListCheck } from "./checks/list.mjs";
 import { createSessionChecks } from "./checks/sessions.mjs";
 import { createSettingsAndAccountsChecks } from "./checks/settings-and-accounts.mjs";
 import { createShellAndCloudChecks } from "./checks/shell-and-cloud.mjs";
+import { createVoiceRecordingCheck } from "./checks/voice-recording.mjs";
 import { runPool } from "./lib/invariants.mjs";
 
 const repo = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -348,6 +349,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "quota", run: settingsChecks.auditQuota },
       { name: "accounts", run: settingsChecks.auditAccounts },
       { name: "voice", run: settingsChecks.auditVoice },
+      { name: "voice-recording", run: createVoiceRecordingCheck(ctx) },
       { name: "mcp", run: createMcpCheck(ctx) },
       { name: "list", run: createListCheck(ctx) },
     ];

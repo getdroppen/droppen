@@ -11,6 +11,7 @@ import { isDesktopApp } from "@/lib/auth";
 import { useHomeMachine, useMachine, useOpenMachines } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { runtimeFor } from "@/lib/machines/registry";
+import { viewHeld } from "@/lib/view-hold";
 import { isNewSessionChord, lastDevice, newSessionShortcut } from "./new-session";
 import { agentKey, parseAgentKey, type SessionSource } from "./new-session-flow";
 
@@ -82,6 +83,8 @@ export function NewSessionHotkey({ here, desktop = isDesktopApp() }: { here: Mac
       // A terminal's Ctrl+N is the shell's (the next history line), not ours.
       if (event.target instanceof Element && event.target.closest(".xterm")) return;
       event.preventDefault();
+      // Not from behind the recording modal: the view it fills would go.
+      if (viewHeld()) return;
       open();
     };
     window.addEventListener("keydown", onKey);
