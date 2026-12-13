@@ -1,6 +1,28 @@
+//! Each stream's task: it reads one stream from its cursor (or the start),
+//! folds what a signed head releases into a slot of its own, and tells the
+//! copies task.
+
+use std::sync::{Arc, Mutex};
+
+use droppen_client::follow::{check_page, Floor, FollowError, Follower, Step};
+use droppen_client::link::Link;
+use droppen_proto::frame::Frame;
+use droppen_proto::record::SignedHead;
+use droppen_proto::wire::client::DeviceToHub;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::{copied, Fold, FoldError, Keys, PageSource, Report, Update, FRESH_EVERY, MAX_SESSION_BYTES, SESSION_WRITE_EVERY};
+use crate::aggregator::access::Want;
+use crate::aggregator::live::{Key, LiveCopies, Published, Slot};
+use crate::aggregator::store::Kind;
+
+#[cfg(doc)]
+use super::resume_key;
+
 /// How a stream's task starts: from the start (never below the copy's
 /// floor, when it had one), or from a stored cursor.
-enum Start {
+pub(super) enum Start {
     Fresh { floor: Option<Floor> },
     /// `head_key`: the host's key the cursor was verified under when it was
     /// stored ([`resume_key`]: for a row older than renewals, the key the
@@ -13,19 +35,19 @@ enum Start {
 }
 
 /// One stream to follow, and where to.
-struct Task {
-    want: Want,
+pub(super) struct Task {
+    pub(super) want: Want,
     /// The host's Ed25519 key.
-    machine_key: [u8; 32],
+    pub(super) machine_key: [u8; 32],
     /// The keys it renewed away from: a stored cursor may carry one.
-    retired: Vec<[u8; 32]>,
-    keys: Keys,
-    start: Start,
-    link: Arc<Link>,
-    pages: PageSource,
-    tx: mpsc::UnboundedSender<Report>,
+    pub(super) retired: Vec<[u8; 32]>,
+    pub(super) keys: Keys,
+    pub(super) start: Start,
+    pub(super) link: Arc<Link>,
+    pub(super) pages: PageSource,
+    pub(super) tx: mpsc::UnboundedSender<Report>,
     /// Where the copy is published for the local gateway once caught up.
-    live: Arc<LiveCopies>,
+    pub(super) live: Arc<LiveCopies>,
 }
 
 /// Where a stream's task starts reading, and the copy it folds into.
@@ -35,7 +57,7 @@ struct Task {
 /// key since — and is checked under exactly that key again, never under
 /// whichever retired key happens to verify. One that is not is read again
 /// from the start.
-fn started(want: &Want, machine_key: [u8; 32], retired: &[[u8; 32]], keys: &Keys, start: Start) -> (Follower, Fold) {
+pub(super) fn started(want: &Want, machine_key: [u8; 32], retired: &[[u8; 32]], keys: &Keys, start: Start) -> (Follower, Fold) {
     let fresh = |floor| (Follower::new(want.stream, machine_key, &keys.0).with_floor(floor), Fold::empty(want.kind));
     match start {
         Start::Fresh { floor } => fresh(floor),
@@ -58,8 +80,8 @@ fn started(want: &Want, machine_key: [u8; 32], retired: &[[u8; 32]], keys: &Keys
 ///
 /// The copy is folded into a [`Slot`] of its own, published for the local
 /// gateway once the catch-up is over; from then on each released batch is
-/// folded and handed to the page under the slot's lock ([`super::live`]).
-async fn follow_stream(task: Task, stop: CancellationToken) {
+/// folded and handed to the page under the slot's lock ([`super::super::live`]).
+pub(super) async fn follow_stream(task: Task, stop: CancellationToken) {
     let Task {
         want,
         machine_key,

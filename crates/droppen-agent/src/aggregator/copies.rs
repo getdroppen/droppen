@@ -37,31 +37,46 @@ use std::time::Duration;
 
 use gotcha_core::Schematic;
 use droppen_base::backoff::Backoff;
-use droppen_client::follow::{check_page, Floor, FollowError, Follower, Step};
-use droppen_client::http::HttpError;
-use droppen_client::link::{ConnectError, Link};
+use droppen_client::follow::Follower;
 use droppen_client::streams::{IndexCopy, Pages};
 use droppen_client::HubUrl;
-use droppen_proto::clock_skew::{format_skew_hint, ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock};
-use droppen_proto::frame::Frame;
+use droppen_proto::clock_skew::{ClockJumpDetector, ClockSkewBackoff, DualClock, SystemDualClock};
 use droppen_proto::identity::MachineIdentity;
 use droppen_proto::record::{SignedHead, StreamId};
-use droppen_proto::wire::client::DeviceToHub;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{watch, Notify};
 use tokio_util::sync::CancellationToken;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::access::{self, Want};
-use super::live::{Key, LiveCopies, Published, Slot};
-use super::store::{CopyStore, Kind, Row};
+use super::access::Want;
+use super::live::LiveCopies;
 use super::{Enrollment, Switch, View};
 use droppen_instance::paths::Paths;
 
 mod follow;
 mod live;
 mod state;
+
+use state::{Copies, CopiesWait};
+// The submodules' code names these through `super::`, as it did when it was here.
+use super::{forget_all, holds_named_keys, hub, keys, store, traffic};
+
+#[cfg(test)]
+use super::live::Key;
+#[cfg(test)]
+use super::store::{CopyStore, Kind, Row};
+#[cfg(test)]
+use droppen_client::link::Link;
+#[cfg(test)]
+use follow::{started, Start};
+#[cfg(test)]
+use live::Live;
+#[cfg(test)]
+use serde_json::Value;
+#[cfg(test)]
+use state::Sub;
+#[cfg(test)]
+use tokio::sync::mpsc;
 
 /// A session copy larger than this (its folded JSON) is not kept: its row
 /// says so, and it is not followed again until the next run.

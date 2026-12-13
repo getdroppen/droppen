@@ -1,22 +1,53 @@
+//! The copies task across connections: when it may run, signing in, what
+//! the hub refused, the store and its purges, and the backoff between.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use droppen_base::backoff::Backoff;
+use droppen_client::follow::Floor;
+use droppen_client::http::HttpError;
+use droppen_client::link::{ConnectError, Link};
+use droppen_client::HubUrl;
+use droppen_proto::clock_skew::{format_skew_hint, ClockSkewBackoff};
+use droppen_proto::record::StreamId;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
+
+use super::live::Live;
+use super::{
+    followed, signers, Env, Fold, Host, KeyRing, PageSource, Status, FLUSH_EVERY, IDLE_EVERY, REFUSED_EVERY, REMOVED_EVERY, RENEW_BEFORE_MS,
+    STABLE_AFTER,
+};
+use crate::aggregator::access::Want;
+use crate::aggregator::live::{Key, Published, Slot};
+use crate::aggregator::store::CopyStore;
+use crate::aggregator::View;
+
+#[cfg(doc)]
+use super::MAX_SESSION_BYTES;
+
 /// A stream being followed.
-struct Sub {
-    want: Want,
-    stop: CancellationToken,
+pub(super) struct Sub {
+    pub(super) want: Want,
+    pub(super) stop: CancellationToken,
 }
 
 /// What is stored of a row (no content).
 #[derive(Clone)]
-struct Stored {
-    stream: StreamId,
-    epoch: u32,
-    at_ms: Option<u64>,
-    too_large: bool,
+pub(super) struct Stored {
+    pub(super) stream: StreamId,
+    pub(super) epoch: u32,
+    pub(super) at_ms: Option<u64>,
+    pub(super) too_large: bool,
     /// The last released head's place: the stream read again never goes below it.
-    floor: Option<Floor>,
+    pub(super) floor: Option<Floor>,
 }
 
 /// Why a connection ended.
-enum Ended {
+pub(super) enum Ended {
     /// Reconnect (after the backoff).
     Again(String),
     /// The hub refused session renewal due to clock skew.
@@ -32,41 +63,41 @@ enum Ended {
 }
 
 /// How the copies task sleeps between rounds.
-enum CopiesWait {
+pub(super) enum CopiesWait {
     Normal(Duration),
     ClockSkew { local_ms: u64, server_time_ms: Option<u64> },
 }
 
 /// The copies task's state across connections.
-struct Copies {
-    env: Env,
-    store: Option<CopyStore>,
-    backoff: Backoff,
+pub(super) struct Copies {
+    pub(super) env: Env,
+    pub(super) store: Option<CopyStore>,
+    pub(super) backoff: Backoff,
     /// No connection before this (ms): `device_removed`, `host_devices_off`,
     /// `rotation_pending`.
-    quiet_until: Option<u64>,
+    pub(super) quiet_until: Option<u64>,
     /// Parked (R6 review): `rotation_pending` at this chain version — the
     /// quiet ends as soon as the chain moves ([`Copies::unpark_if_moved`]).
-    parked: Option<u64>,
+    pub(super) parked: Option<u64>,
     /// The device session and when (ms) it expires.
-    session: Option<(Arc<RwLock<Zeroizing<String>>>, u64)>,
+    pub(super) session: Option<(Arc<RwLock<Zeroizing<String>>>, u64)>,
     /// Streams that failed: when they may be read again (ms), and how often they failed.
-    failures: HashMap<StreamId, (u64, u32)>,
+    pub(super) failures: HashMap<StreamId, (u64, u32)>,
     /// Sessions over [`MAX_SESSION_BYTES`]: not followed again this run.
-    too_large: HashSet<StreamId>,
-    http: Option<reqwest::Client>,
+    pub(super) too_large: HashSet<StreamId>,
+    pub(super) http: Option<reqwest::Client>,
     /// The sessions pages opened through the gateway changed.
-    interest: watch::Receiver<u64>,
+    pub(super) interest: watch::Receiver<u64>,
 }
 
 impl Copies {
-    fn set_status(&self, f: impl FnOnce(&mut Status)) {
+    pub(super) fn set_status(&self, f: impl FnOnce(&mut Status)) {
         f(&mut self.env.status.lock().expect("copies status"));
     }
 
     /// Drop the store and everything held of it; report nothing; the
     /// gateway shows nothing of the others any more.
-    fn drop_all(&mut self) {
+    pub(super) fn drop_all(&mut self) {
         self.store = None;
         self.session = None;
         self.failures.clear();
@@ -77,7 +108,7 @@ impl Copies {
 
     /// What the store holds, into memory for the gateway (the hub may be
     /// down: the last copies, as current as they are). Once per open.
-    fn preload(&self) {
+    pub(super) fn preload(&self) {
         let Some(store) = self.store.as_ref() else { return };
         let rows = match store.rows() {
             Ok(rows) => rows,
@@ -107,7 +138,7 @@ impl Copies {
 
     /// What a round needs: the enrollment as the chain has it, the keys, and
     /// the hosts to follow — `None` while it may not run.
-    fn ready(&self) -> Option<(View, Arc<KeyRing>, Vec<Host>)> {
+    pub(super) fn ready(&self) -> Option<(View, Arc<KeyRing>, Vec<Host>)> {
         if !self.env.switch.is_on() {
             return None;
         }
@@ -126,7 +157,7 @@ impl Copies {
     }
 
     /// One connection, or the reason there is none: how long to wait after.
-    async fn round(&mut self, skew_backoff: &mut ClockSkewBackoff) -> CopiesWait {
+    pub(super) async fn round(&mut self, skew_backoff: &mut ClockSkewBackoff) -> CopiesWait {
         let Some((view, _ring, hosts)) = self.ready() else {
             self.drop_all();
             return CopiesWait::Normal(IDLE_EVERY);
@@ -263,7 +294,7 @@ impl Copies {
     }
 
     /// The hub refused this device (`code`).
-    fn refused(&mut self, view: &View, code: &str) -> Duration {
+    pub(super) fn refused(&mut self, view: &View, code: &str) -> Duration {
         match code {
             "denied" => {
                 self.session = None;
@@ -294,7 +325,7 @@ impl Copies {
     }
 
     /// Parked after `rotation_pending` and the chain moved since: the quiet ends.
-    fn unpark_if_moved(&mut self) {
+    pub(super) fn unpark_if_moved(&mut self) {
         if self.parked.is_some_and(|v| v != *self.env.chain.borrow()) {
             self.parked = None;
             self.quiet_until = None;
@@ -315,7 +346,7 @@ impl Copies {
     }
 
     /// The device session, minted when there is none or it expires soon.
-    async fn signed_in(&mut self, http: &reqwest::Client, hub: &HubUrl, view: &View) -> Result<Arc<RwLock<Zeroizing<String>>>, CopiesWait> {
+    pub(super) async fn signed_in(&mut self, http: &reqwest::Client, hub: &HubUrl, view: &View) -> Result<Arc<RwLock<Zeroizing<String>>>, CopiesWait> {
         let now = droppen_base::time::now_ms_u64();
         if let Some((token, expires)) = &self.session {
             if *expires > now + RENEW_BEFORE_MS {
@@ -354,7 +385,7 @@ impl Copies {
 
     /// Delete the rows of every host not followed now: `Err` when writing
     /// was refused.
-    fn purge(&mut self, hosts: &[Host]) -> Result<(), ()> {
+    pub(super) fn purge(&mut self, hosts: &[Host]) -> Result<(), ()> {
         let Some(store) = self.store.as_mut() else { return Ok(()) };
         match store.retain_hosts(|h| hosts.iter().any(|f| f.id == h)) {
             Ok(gone) => {

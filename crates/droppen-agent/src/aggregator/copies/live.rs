@@ -1,30 +1,50 @@
+//! One connection: the streams followed on it, what they tell, what is written.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use droppen_client::follow::Floor;
+use droppen_client::link::Link;
+use droppen_client::streams::IndexCopy;
+use droppen_proto::record::{SignedHead, StreamId};
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use super::follow::{follow_stream, Start, Task};
+use super::state::{Copies, CopiesWait, Ended, Stored, Sub};
+use super::{resume_key, signers, AggregatorCopy, Copied, Host, PageSource, Report, Update};
+use super::{REBUILD_MAX, REBUILD_MIN, SESSION_WRITE_EVERY, SILENT_FOR};
+use crate::aggregator::access::{self, Want};
+use crate::aggregator::store::{CopyStore, Kind, Row};
+use crate::aggregator::View;
+
 /// One connection's state.
-struct Live {
-    view: View,
-    hosts: Vec<Host>,
-    link: Arc<Link>,
-    pages: PageSource,
-    tx: mpsc::UnboundedSender<Report>,
-    rx: mpsc::UnboundedReceiver<Report>,
-    subs: HashMap<StreamId, Sub>,
+pub(super) struct Live {
+    pub(super) view: View,
+    pub(super) hosts: Vec<Host>,
+    pub(super) link: Arc<Link>,
+    pub(super) pages: PageSource,
+    pub(super) tx: mpsc::UnboundedSender<Report>,
+    pub(super) rx: mpsc::UnboundedReceiver<Report>,
+    pub(super) subs: HashMap<StreamId, Sub>,
     /// Which names exist (from `stream_synced`).
-    exists: HashMap<StreamId, bool>,
+    pub(super) exists: HashMap<StreamId, bool>,
     /// What is stored, by (host, kind, name).
-    stored: HashMap<(String, Kind, String), Stored>,
+    pub(super) stored: HashMap<(String, Kind, String), Stored>,
     /// Each host's index as copied, for its sessions.
-    indexes: BTreeMap<String, IndexCopy>,
+    pub(super) indexes: BTreeMap<String, IndexCopy>,
     /// Written at the next flush, by (host, kind, name).
-    pending: HashMap<(String, Kind, String), Row>,
+    pub(super) pending: HashMap<(String, Kind, String), Row>,
     /// When (ms) each row was last written in this connection.
-    written: HashMap<(String, Kind, String), u64>,
+    pub(super) written: HashMap<(String, Kind, String), u64>,
     /// Heads of unchanged copies to write (a heartbeat: how current they are).
-    touches: HashMap<(String, Kind, String), (StreamId, SignedHead, [u8; 32])>,
-    online: BTreeMap<String, Option<bool>>,
-    reported: Option<BTreeMap<String, AggregatorCopy>>,
+    pub(super) touches: HashMap<(String, Kind, String), (StreamId, SignedHead, [u8; 32])>,
+    pub(super) online: BTreeMap<String, Option<bool>>,
+    pub(super) reported: Option<BTreeMap<String, AggregatorCopy>>,
 }
 
 impl Live {
-    fn load(c: &mut Copies, view: &View, hosts: Vec<Host>, link: Arc<Link>, pages: PageSource) -> Result<Self, Ended> {
+    pub(super) fn load(c: &mut Copies, view: &View, hosts: Vec<Host>, link: Arc<Link>, pages: PageSource) -> Result<Self, Ended> {
         let rows = c.store.as_ref().ok_or(Ended::Off)?.rows().map_err(|e| Ended::Again(e.to_string()))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let mut live = Live {
@@ -89,7 +109,7 @@ impl Live {
 
     /// The chain or the keys changed: the same enrollment carries on with
     /// the hosts it may follow now; another starts over.
-    fn rehost(&mut self, c: &mut Copies) -> Result<(), Ended> {
+    pub(super) fn rehost(&mut self, c: &mut Copies) -> Result<(), Ended> {
         let Some((view, _ring, hosts)) = c.ready() else {
             return Err(Ended::Rebind);
         };
@@ -152,7 +172,7 @@ impl Live {
 
     /// Start what is wanted and not followed; stop what is followed and not
     /// wanted; delete the session rows no longer among the newest.
-    fn replan(&mut self, c: &mut Copies) {
+    pub(super) fn replan(&mut self, c: &mut Copies) {
         let hosts: Vec<access::Host<'_>> = self.hosts.iter().map(|h| access::Host { id: &h.id, keys: &h.keys.0 }).collect();
         let wants = access::plan(&hosts, &self.indexes, &self.exists, &c.env.live.opened());
         let wanted: HashSet<StreamId> = wants.iter().map(|w| w.stream).collect();
@@ -254,7 +274,7 @@ impl Live {
 
     /// A stream task's update, verifying under `signer` (`None`: from no
     /// task, as in tests and the store).
-    fn on_update_from(&mut self, c: &mut Copies, signer: Option<[u8; 32]>, update: Update) -> Result<(), Ended> {
+    pub(super) fn on_update_from(&mut self, c: &mut Copies, signer: Option<[u8; 32]>, update: Update) -> Result<(), Ended> {
         match update {
             Update::State(copied) => {
                 let Copied {
@@ -414,7 +434,7 @@ impl Live {
         Ok(())
     }
 
-    fn on_control(&mut self, c: &Copies, v: &Value) {
+    pub(super) fn on_control(&mut self, c: &Copies, v: &Value) {
         match v["t"].as_str() {
             Some("mail") => c.env.nudge.notify_one(),
             Some("presence") => {
@@ -436,7 +456,7 @@ impl Live {
     /// Write what changed: a session at most every [`SESSION_WRITE_EVERY`]
     /// (unless `all`), anything else at once; never a row of a host no
     /// longer followed.
-    fn flush(&mut self, c: &mut Copies, all: bool) -> Result<(), Ended> {
+    pub(super) fn flush(&mut self, c: &mut Copies, all: bool) -> Result<(), Ended> {
         if !self.touches.is_empty() {
             let hosts: HashSet<&str> = self.hosts.iter().map(|h| h.id.as_str()).collect();
             let store = c.store.as_mut().ok_or(Ended::Off)?;
@@ -485,7 +505,7 @@ impl Live {
     }
 
     /// Every second: still allowed, still connected, still signed in.
-    async fn tick(&mut self, c: &mut Copies) -> Result<(), Ended> {
+    pub(super) async fn tick(&mut self, c: &mut Copies) -> Result<(), Ended> {
         if !c.store.as_ref().is_some_and(CopyStore::usable) {
             return Err(Ended::Off);
         }
@@ -503,7 +523,7 @@ impl Live {
     }
 
     /// Report what is held, when it changed.
-    fn report(&mut self, c: &Copies) -> Result<(), Ended> {
+    pub(super) fn report(&mut self, c: &Copies) -> Result<(), Ended> {
         let mut hosts: BTreeMap<String, AggregatorCopy> = BTreeMap::new();
         for host in &self.hosts {
             let index = self.indexes.get(&host.id);
@@ -530,7 +550,7 @@ impl Live {
         Ok(())
     }
 
-    fn stop_all(&mut self) {
+    pub(super) fn stop_all(&mut self) {
         for sub in self.subs.values() {
             sub.stop.cancel();
         }
