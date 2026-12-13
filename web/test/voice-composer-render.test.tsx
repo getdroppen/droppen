@@ -1,8 +1,9 @@
 // Voice input in the real composer (`features/sessions/composer-box.tsx`,
-// `features/voice-input/`): the transcript goes in at the cursor and is not
-// sent; a failure leaves what was typed as it was and says why; too short a
-// recording is refused with nothing sent; Esc throws a recording away; a
-// refused microphone says so; and where the page cannot record — not a
+// `features/voice-input/`): the microphone opens the recording modal; the
+// transcript goes in at the cursor and is not sent; a failure leaves what
+// was typed as it was and says why, in the modal; too short a recording is
+// refused with nothing sent; Esc throws a recording away; a refused
+// microphone says so; and where the page cannot record — not a
 // secure page, no provider yet — the button is greyed or points to Settings
 // and says why when pressed. The microphone is a synthetic one and the
 // device a fake transport: nothing is recorded and nothing leaves the test.
@@ -12,10 +13,13 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { until } from "./live-dom.js";
+import { until, walk } from "./live-dom.js";
 import { bootLiveTest, noopSocket } from "./live-harness.js";
 
-const { all, first, openLocalMachine, mountTree } = await bootLiveTest({ act: true });
+const { openLocalMachine, mountTree } = await bootLiveTest({ act: true });
+// The whole page: the recording modal is portalled out of the test's container.
+const all = () => walk(document.body);
+const first = (match: (node: Element) => boolean) => all().find(match);
 const { ComposerBox, useComposerAttachments } = await import("../src/features/sessions/composer-box.js");
 const { replaceVoiceMicrophone } = await import("../src/features/voice-input/microphone.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
@@ -117,6 +121,8 @@ const textarea = () => first((n) => n.nodeName === "TEXTAREA") as HTMLTextAreaEl
 const button = () => first((n) => n.hasAttribute("data-voice-button")) as HTMLElement | undefined;
 const controls = () => first((n) => n.hasAttribute("data-voice-state"));
 const notice = () => first((n) => n.hasAttribute("data-voice-notice"));
+/** The recording modal's stop button. */
+const stop = () => first((n) => n.hasAttribute("data-voice-stop")) as HTMLElement | undefined;
 /** Greyed: dimmed as it stands, not only once disabled. */
 const greyed = () => (button()?.className ?? "").split(/\s+/).includes("opacity-40");
 const settingsLink = () => all().find((n) => n.nodeName === "BUTTON" && (n.textContent ?? "").includes("Settings › voice input"));
@@ -151,7 +157,7 @@ test("the transcript goes in at the cursor, over the blob stream, and is not sen
   await until("recording", () => controls()?.getAttribute("data-voice-state") === "recording");
   assert.equal(mic.state.opened, 1);
   await React.act(async () => mic.speak(1.2));
-  await press(button());
+  await press(stop());
   await until("the transcript", () => textarea()?.value === "please fix the login bug");
   assert.equal(controls()?.getAttribute("data-voice-state"), "idle");
   assert.equal(mic.state.stopped, 1, "the microphone is released");
@@ -178,7 +184,7 @@ test("a failure leaves the message as it was and says why, with the way to Setti
   await press(button());
   await until("recording", () => controls()?.getAttribute("data-voice-state") === "recording");
   await React.act(async () => mic.speak(1));
-  await press(button());
+  await press(stop());
   await until("the failure", () => notice()?.getAttribute("data-voice-notice") === "invalid_key");
   assert.equal(textarea()?.value, "keep this text", "what was typed is untouched");
   assert.equal(notice()?.getAttribute("role"), "alert");
@@ -187,8 +193,8 @@ test("a failure leaves the message as it was and says why, with the way to Setti
   assert.ok(settingsLink(), "a way to Settings › Voice input");
   assert.deepEqual(submitted, []);
 
-  // Dismissed, the button is back at rest.
-  await press(all().find((n) => n.getAttribute("aria-label") === "dismiss"));
+  // Closed, the button is back at rest.
+  await press(first((n) => n.hasAttribute("data-voice-close")));
   assert.ok(!notice(), "no notice");
   assert.equal(controls()?.getAttribute("data-voice-state"), "idle");
 });
@@ -201,7 +207,7 @@ test("too short: refused here, nothing sent, the message kept", async (t) => {
   await press(button());
   await until("recording", () => controls()?.getAttribute("data-voice-state") === "recording");
   await React.act(async () => mic.speak(0.2));
-  await press(button());
+  await press(stop());
   await until("the refusal", () => notice()?.getAttribute("data-voice-notice") === "too_short");
   assert.match(notice()?.textContent ?? "", /Recording too short/);
   assert.deepEqual(sent, []);
@@ -242,6 +248,7 @@ test("on an insecure page the button is greyed, records nothing, and says why wh
   t.after(() => page.unmount());
   assert.equal(controls()?.getAttribute("data-voice-state"), "unavailable-insecure");
   assert.equal(button()?.getAttribute("aria-disabled"), "true");
+  assert.ok(!button()?.hasAttribute("aria-haspopup"), "it opens nothing here");
   assert.ok(greyed(), "greyed");
   assert.ok(!notice(), "nothing said until asked");
   await press(button());

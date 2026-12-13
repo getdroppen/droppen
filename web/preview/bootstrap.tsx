@@ -283,7 +283,7 @@ function clickWhenShown(selector: string): () => void {
  * Put the composer's microphone button in a voice scenario's state
  * (`PreviewVoicePreset.drive`) the way a reader would: press it once the
  * device's provider list is in, and for a recording let the synthetic
- * microphone speak, then press it again. The page is marked busy meanwhile
+ * microphone speak, then press the recording modal's stop. The page is marked busy meanwhile
  * (`data-preview-busy`), so `pnpm preview:shots` waits for the state.
  * Returns the cancel.
  */
@@ -309,10 +309,10 @@ function driveVoice(drive: NonNullable<PreviewVoicePreset["drive"]>): () => void
         await pause(300);
         return;
       }
-      if (!(await shown('[data-voice-state="recording"]')) || cancelled) return;
-      await pause(drive === "record" ? 1_500 : 200);
-      if (cancelled) return;
-      document.querySelector<HTMLElement>('[data-voice-state="recording"] [data-voice-button]')?.click();
+      if (!(await shown('[data-voice-dialog][data-voice-state="recording"]')) || cancelled) return;
+      await pause(drive === "listen" ? 3_500 : drive === "record" ? 1_500 : 200);
+      if (cancelled || drive === "listen") return;
+      document.querySelector<HTMLElement>('[data-voice-dialog] [data-voice-stop]')?.click();
       await pause(900);
     } finally {
       if (!cancelled) root.removeAttribute("data-preview-busy");

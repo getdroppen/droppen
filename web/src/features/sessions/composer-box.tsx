@@ -22,6 +22,7 @@ import { useMachineRuntime } from "@/lib/machines/context";
 import { editableHere, insertAt } from "@/features/voice-input/insert";
 import { useVoiceInput } from "@/features/voice-input/use-voice-input";
 import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button";
+import { VoiceModal } from "@/features/voice-input/voice-modal";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
 
 /** How many attachments one message carries at most. */
@@ -331,6 +332,11 @@ export function ComposerBox({
   const canAttach = allowAttach && !disabled;
   const textNow = useRef(text);
   textNow.current = text;
+  /** The recording modal, whose controls count as this composer's own. */
+  const voiceModalRef = useRef<HTMLDivElement>(null);
+  /** Where the cursor goes when the modal hands the focus back: after the transcript. */
+  const voiceCaretRef = useRef<number | null>(null);
+  const coarsePointer = () => typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   // A transcript goes in at the cursor (over what is selected), never sent,
   // and only into this composer's own text.
   const voice = useVoiceInput(
@@ -340,8 +346,8 @@ export function ComposerBox({
       const at = insertAt(current, field?.selectionStart ?? current.length, field?.selectionEnd ?? current.length, said);
       // On a phone the field is left alone: focusing it would raise the keyboard.
       // So it is from a pane no longer the current one: focusing would take the pane back.
-      const touch = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-      if (field && mayFocus && !touch && typeof document.execCommand === "function" && editableHere(field)) {
+      const touch = coarsePointer();
+      if (field && mayFocus && !touch && typeof document.execCommand === "function" && editableHere(field, voiceModalRef.current)) {
         if (document.activeElement !== field) field.focus({ preventScroll: true });
         // The browser's own edit lands wherever the focus is: only ever this field.
         if (document.activeElement === field) {
@@ -351,12 +357,25 @@ export function ComposerBox({
         }
       }
       onText(at.text);
+      voiceCaretRef.current = at.caret;
       requestAnimationFrame(() => {
         if (textareaRef.current === field && field?.isConnected && document.activeElement === field) field.setSelectionRange(at.caret, at.caret);
       });
     },
     { enabled: allowVoice, composing: () => ime.isComposing.current },
   );
+  // The modal closed: back to the field, after what went in, as a transcript
+  // goes in: only from the modal itself (or nowhere), never from where the
+  // reader has put the focus meanwhile; not on a phone (the keyboard), nor
+  // from a pane no longer the current one.
+  const voiceFinalFocus = (): HTMLElement | false => {
+    const field = textareaRef.current;
+    const caret = voiceCaretRef.current;
+    voiceCaretRef.current = null;
+    if (!field || coarsePointer() || !voice.here || !editableHere(field, voiceModalRef.current)) return false;
+    if (caret !== null && caret <= field.value.length) field.setSelectionRange(caret, caret);
+    return field;
+  };
 
   return (
     <div
@@ -426,6 +445,7 @@ export function ComposerBox({
         className="max-h-40 min-h-11 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg placeholder:text-faint focus:outline-none disabled:opacity-40 md:max-h-72"
       />
       {allowVoice && <VoiceNotice voice={voice} />}
+      {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
       {/* One toolbar row: attach + pickers left, send right. */}
       <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
         {allowAttach && (

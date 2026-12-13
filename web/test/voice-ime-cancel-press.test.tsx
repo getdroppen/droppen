@@ -1,11 +1,14 @@
-// × pressed while an input method composes, with a transcript held for the
-// composition: the press itself ends the composition (pointerdown, then
-// compositionend and blur) and × goes before its click would come. The held
-// transcript is thrown away on the press, so the composition's end lets
-// nothing in. A right press cancels nothing: the transcript goes in after
-// the composition. The microphone and the device are fakes; the events are
-// the ones Chromium fires for a real press on × mid-composition (the browser
-// run is in `e2e/preview-tests/voice-ime.spec.ts`).
+// The recording modal's × pressed while an input method composes, with a
+// transcript held for the composition (the modal's backdrop and focus trap
+// keep a reader from starting one in a browser; the code still guards it):
+// the press itself ends the composition (pointerdown, then compositionend
+// and blur) and × goes before its click would come. The held transcript is
+// thrown away on the press, so the composition's end lets nothing in. A
+// right press cancels nothing: the transcript goes in after the
+// composition. The microphone and the device are fakes; the events are
+// the ones Chromium fires for a real press mid-composition (the browser run,
+// the microphone pressed mid-composition, is in
+// `e2e/preview-tests/voice-ime.spec.ts`).
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";

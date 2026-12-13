@@ -109,6 +109,7 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.equal(getScenario("voice-mic-denied").voice?.microphone, "denied");
   assert.equal(getScenario("voice-insecure").voice?.microphone, "insecure");
   assert.equal(getScenario("voice-too-short").voice?.drive, "record-briefly");
+  assert.equal(getScenario("voice-recording").voice?.drive, "listen", "recording long enough to fill the modal's waveform");
   assert.equal(getScenario("voice-unreachable").createState(clock).voiceProvidersDown, true);
   assert.equal(getScenario("voice-unreachable").voice?.drive, "press");
   const split = getScenario("voice-split").createState(clock);

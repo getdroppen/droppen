@@ -64,14 +64,15 @@ export type PreviewDesktopUpdatePreset =
 /**
  * How a voice input scenario puts the composer's microphone button in its
  * state once the scenario mounts (`preview/fake-microphone.ts` is the
- * microphone): `press` presses it once; `record` presses it, lets the
- * synthetic microphone speak for about 1.5 s and presses it again, which
- * sends the recording; `record-briefly` does the same after 0.2 s, too short
- * to send.
+ * microphone): `press` presses it once; `listen` presses it and lets the
+ * synthetic microphone speak for about 3.5 s, long enough to fill the
+ * recording modal's waveform; `record` presses it, lets the microphone speak
+ * for about 1.5 s and presses the modal's stop, which sends the recording;
+ * `record-briefly` does the same after 0.2 s, too short to send.
  */
 export interface PreviewVoicePreset {
   readonly microphone?: "granted" | "denied" | "missing" | "insecure" | "unsupported";
-  readonly drive?: "press" | "record" | "record-briefly";
+  readonly drive?: "press" | "listen" | "record" | "record-briefly";
 }
 
 export interface PreviewScenarioMeta {
@@ -176,15 +177,15 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     id: "voice-recording",
     label: "Voice input · Recording",
     group: "sessions",
-    description: "Recording from the synthetic microphone: live dot, running time, × to cancel and the stop button",
+    description: "The recording modal over the synthetic microphone: live waveform, running time against the 2:00 limit, the large stop button and × to cancel",
     defaultRoute: VOICE_ROUTE,
-    voice: { drive: "press" },
+    voice: { drive: "listen" },
   },
   {
     id: "voice-transcribing",
     label: "Voice input · Transcribing",
     group: "sessions",
-    description: "A recording sent to the device, whose transcription is held open: spinner and × to throw it away",
+    description: "A recording sent to the device, whose transcription is held open: the modal's spinner and × to throw it away",
     defaultRoute: VOICE_ROUTE,
     voice: { drive: "record" },
   },

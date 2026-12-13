@@ -1,6 +1,8 @@
 /*
  * Voice input for one composer: the recorder, the device's transcription
- * route, and whether the button can record here at all. The recording goes
+ * route, whether the button can record here at all, and the levels the
+ * recording modal's waveform draws (taken from what the microphone hands the
+ * recorder, so neither capture nor encoding waits on them). The recording goes
  * to `POST /api/voice/transcribe` through the view's device transport on the
  * `blob` stream class, as attachments do: the same way from the device's own
  * page and from a phone over the channel.
@@ -16,12 +18,13 @@
  * composition to end. Nothing is recorded until the device's provider list
  * is in: one that could not be read says so, with a retry.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { usePaneSeat } from "@/app/pane-seat";
 import { usePaneTreeVisible } from "@/lib/pane-visibility";
+import { VoiceLevels } from "./levels";
 import { voiceMicrophone } from "./microphone";
 import { type Transcribe, type VoiceFailure, VoiceRecorder, VoiceRefusal, type VoiceState } from "./recorder";
 import type { VoiceUnavailable } from "./voice-text";
@@ -53,6 +56,12 @@ export interface VoiceInput {
   readonly explaining: boolean;
   /** The device's provider list has been read (or there is nothing to read): `unavailable` is settled. */
   readonly ready: boolean;
+  /** How loud the recording is, bar by bar, for the waveform. */
+  readonly levels: VoiceLevels;
+  /** Its pane is the current one (or there are no panes): the field may take the focus back. */
+  readonly here: boolean;
+  /** The recording modal's id, for the button that opens it. */
+  readonly dialogId: string;
   /** Start (once the provider list is in and the page can record), or stop: stopping always works. */
   press(): void;
   /** Esc or ×: the recording or transcription thrown away, a failure or a reason put away. */
@@ -90,6 +99,7 @@ export function useVoiceInput(
   const shown = usePaneTreeVisible();
   // Null outside any pane (a phone, a view not split): nothing else to move to.
   const current = usePaneSeat()?.attentive ?? true;
+  const dialogId = useId();
   const [state, setState] = useState<VoiceState>({ kind: "idle" });
   const [explaining, setExplaining] = useState(false);
   const insertRef = useRef(insert);
@@ -114,6 +124,10 @@ export function useVoiceInput(
     dropped.current++;
     setHeld(false);
   };
+
+  const levelsRef = useRef<VoiceLevels | null>(null);
+  levelsRef.current ??= new VoiceLevels();
+  const levels = levelsRef.current;
 
   const recorderRef = useRef<VoiceRecorder | null>(null);
   if (!recorderRef.current) {
@@ -155,7 +169,20 @@ export function useVoiceInput(
       return text;
     };
     const recorder = new VoiceRecorder({
-      open: (sink, signal) => voiceMicrophone().open(sink, signal),
+      // What the microphone hears goes to the waveform too, as it is handed over.
+      open: (sink, signal) => {
+        levels.reset();
+        return voiceMicrophone().open(
+          {
+            ...sink,
+            take: (samples, rate) => {
+              levels.push(samples, rate);
+              sink.take(samples, rate);
+            },
+          },
+          signal,
+        );
+      },
       transcribe,
       insert: (text) => {
         if (composingRef.current?.()) {
@@ -255,6 +282,9 @@ export function useVoiceInput(
     unavailable,
     explaining: explaining && unavailable !== null,
     ready,
+    levels,
+    here: current,
+    dialogId,
     press() {
       if (!enabled) return;
       const kind = recorder.state.kind;

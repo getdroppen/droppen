@@ -1,23 +1,30 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// Voice input on a screen with two sessions side by side (`voice-split`),
-// over the preview's synthetic microphone and its mock transcription route,
-// which holds each answer 2.5 s:
+// Voice input beside other panes: a screen with two sessions side by side
+// (`voice-split`), and a plain split of the routed view, over the preview's
+// synthetic microphone and its mock transcription route, which holds each
+// answer 2.5 s. The recording modal covers the page while it is open, so a
+// reader leaves a recording by the browser's Back and Forward or by a
+// hotkey, not by a click:
 // - a screen switched away from stays mounted, hidden: a recording in it is
 //   thrown away (the microphone let go, nothing sent), and so is a
 //   transcription still on its way, which is not typed in on return;
-// - a transcript goes only into the composer it was recorded in: moved to
-//   the other one meanwhile, with its text selected, that one keeps its
-//   text, selection and focus; moved to the other pane's text, that pane
-//   stays the current one;
-// - only the current pane records (below).
+// - the recording's pane split (Ctrl+D, which moves to the new half) while
+//   recording lets the microphone go and sends nothing;
+// - a press outside the modal (over the other composer, or the sidebar) is
+//   no move: the recording goes on and lands in its own composer.
+// Another pane taken up while a recording goes on elsewhere is in
+// `web/test/voice-pane-current.test.tsx`: with the modal open, a reader can
+// only split the recording's own pane, which builds it anew.
 
 const TRANSCRIPT = "check why the login page answers 500 after the session expires";
 const SCREEN = "/screens/scr-voice-split";
 
 const pane = (page: Page, id: "checkout" | "search") => page.locator(`[data-pane-id="pane-voice-${id}"]`);
 const composer = (page: Page, id: "checkout" | "search") => pane(page, id).locator("textarea");
+/** The composer's button's state (the modal is portalled out of the pane). */
 const state = (page: Page, id: "checkout" | "search") => pane(page, id).locator("[data-voice-state]");
+const modal = (page: Page) => page.locator("[data-voice-dialog]");
 const microphone = (page: Page) => page.locator("html");
 const uploads = (page: Page) => page.evaluate(() => (window as unknown as { __previewVoiceUploads: number }).__previewVoiceUploads);
 
@@ -28,8 +35,13 @@ async function open(page: Page, path = "/"): Promise<void> {
 
 async function startRecording(page: Page, scope = page.locator("body")): Promise<void> {
   await scope.locator("[data-voice-ready] [data-voice-button]").click();
-  await expect(scope.locator("[data-voice-state]")).toHaveAttribute("data-voice-state", "recording");
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
+}
+
+async function stopRecording(page: Page): Promise<void> {
+  await modal(page).locator("[data-voice-stop]").click();
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "transcribing");
 }
 
 const at = (href: string) => new RegExp(`${href.replace(/[/.]/g, "\\$&")}(\\?|$)`);
@@ -40,24 +52,50 @@ async function go(page: Page, href: string): Promise<void> {
   await expect(page).toHaveURL(at(href));
 }
 
-/** Back to the screen, as on a phone, whose bar has no screens: the browser's Back. */
-async function backToScreen(page: Page): Promise<void> {
+/** The screen, with `/chat` one step forward in the history: Forward leaves the screen while the modal covers the rail. */
+async function screenWithChatAhead(page: Page): Promise<void> {
+  await open(page);
+  await go(page, "/chat");
   await page.goBack();
   await expect(page).toHaveURL(at(SCREEN));
+  await expect(pane(page, "checkout").locator("[data-voice-ready] [data-voice-button]")).toBeVisible();
+}
+
+/** Ctrl+D: a new pane beside the current one, and the current one itself. */
+async function splitCurrentPane(page: Page): Promise<void> {
+  const before = await page.locator("[data-pane-id]").count();
+  await page.keyboard.press("Control+d");
+  await expect(page.locator("[data-pane-id]")).toHaveCount(before + 1);
+}
+
+/** A point on the backdrop: over `target` when the modal leaves it uncovered, else the page's top-left corner. */
+async function pressBackdrop(page: Page, target: string): Promise<void> {
+  const point = await page.evaluate((selector) => {
+    const backdrop = document.querySelector("[data-voice-backdrop]");
+    const box = document.querySelector(selector)?.getBoundingClientRect();
+    const candidates = box ? [{ x: box.left + box.width / 2, y: box.top + box.height / 2 }] : [];
+    candidates.push({ x: 8, y: 8 });
+    return candidates.find(({ x, y }) => backdrop !== null && document.elementFromPoint(x, y) === backdrop) ?? null;
+  }, target);
+  expect(point, "a point on the backdrop").not.toBeNull();
+  await page.mouse.click(point!.x, point!.y);
 }
 
 test("a screen switched away from while recording lets the microphone go and sends nothing", async ({ page }) => {
-  await open(page);
+  await screenWithChatAhead(page);
   await composer(page, "checkout").fill("draft");
   await startRecording(page, pane(page, "checkout"));
   await page.waitForTimeout(800);
 
-  await go(page, "/chat");
+  await page.goForward();
+  await expect(page).toHaveURL(at("/chat"));
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "closed");
+  await expect(modal(page)).toHaveCount(0);
   await page.waitForTimeout(1_000);
   expect(await uploads(page)).toBe(0);
 
-  await backToScreen(page);
+  await page.goBack();
+  await expect(page).toHaveURL(at(SCREEN));
   await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "idle");
   await expect(composer(page, "checkout")).toHaveValue("draft");
   await expect(pane(page, "checkout").locator("[data-voice-notice]")).toHaveCount(0);
@@ -67,108 +105,59 @@ test("a screen switched away from while recording lets the microphone go and sen
 test("the routed view covered by a screen while recording lets the microphone go and sends nothing", async ({ page, isMobile }) => {
   test.skip(isMobile, "a phone's bar has no screens to go to from a session");
   await open(page, "/sessions/codex/sess-search-index");
+  await go(page, SCREEN);
+  await page.goBack();
   const routed = page.locator("[data-composer]:visible");
   await expect(routed).toHaveCount(1);
   await startRecording(page, routed);
   await page.waitForTimeout(800);
 
-  await go(page, SCREEN);
+  await page.goForward();
+  await expect(page).toHaveURL(at(SCREEN));
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "closed");
   await page.waitForTimeout(1_000);
   expect(await uploads(page)).toBe(0);
 });
 
 test("a transcription on its way when its screen is switched away from is not typed in on return", async ({ page }) => {
-  await open(page);
+  await screenWithChatAhead(page);
   await composer(page, "checkout").fill("draft");
   await startRecording(page, pane(page, "checkout"));
   await page.waitForTimeout(900);
-  await pane(page, "checkout").locator('[data-voice-state="recording"] [data-voice-button]').click();
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "transcribing");
+  await stopRecording(page);
   expect(await uploads(page)).toBe(1);
 
-  await go(page, "/chat");
+  await page.goForward();
+  await expect(modal(page)).toHaveCount(0);
   // Past the route's 2.5 s hold: the answer has come back (or would have).
   await page.waitForTimeout(3_000);
-  await backToScreen(page);
+  await page.goBack();
+  await expect(page).toHaveURL(at(SCREEN));
   await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "idle");
   await page.waitForTimeout(300);
   await expect(composer(page, "checkout")).toHaveValue("draft");
 });
 
-test("a transcript goes into the composer it was recorded in, not the one the reader moved to", async ({ page }) => {
+test("a press over the other composer while transcribing is no move: the transcript goes into its own composer", async ({ page, isMobile }) => {
   await open(page);
   await composer(page, "checkout").fill("draft a");
+  await composer(page, "search").fill("new draft");
   await startRecording(page, pane(page, "checkout"));
   await page.waitForTimeout(900);
-  await pane(page, "checkout").locator('[data-voice-state="recording"] [data-voice-button]').click();
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "transcribing");
+  await stopRecording(page);
 
-  // To the other session's composer, its text all selected, as the answer is on its way.
-  const other = composer(page, "search");
-  await other.fill("new draft");
-  await other.selectText();
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "transcribing");
+  await pressBackdrop(page, '[data-pane-id="pane-voice-search"] textarea');
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "transcribing");
 
   await expect(composer(page, "checkout")).toHaveValue(`draft a ${TRANSCRIPT}`);
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "idle");
-  await expect(other).toHaveValue("new draft");
-  await expect(other).toBeFocused();
-  expect(await other.evaluate((area) => [(area as HTMLTextAreaElement).selectionStart, (area as HTMLTextAreaElement).selectionEnd])).toEqual([0, 9]);
-  // Typing on goes where the reader is: over the selection in the other composer.
-  await page.keyboard.type("typed");
-  await expect(other).toHaveValue("typed");
-  await expect(composer(page, "checkout")).toHaveValue(`draft a ${TRANSCRIPT}`);
+  await expect(modal(page)).toHaveCount(0);
+  await expect(composer(page, "search")).toHaveValue("new draft");
+  await expect(composer(page, "search")).not.toBeFocused();
+  // Back in its own field, after the transcript (a phone leaves the keyboard down).
+  if (!isMobile) await expect(composer(page, "checkout")).toBeFocused();
 });
 
-test("a transcript on its way when the reader clicks the other pane's message text: it goes into its own composer, the other pane stays current", async ({ page }) => {
-  await open(page);
-  await composer(page, "checkout").fill("draft");
-  await startRecording(page, pane(page, "checkout"));
-  await page.waitForTimeout(900);
-  await pane(page, "checkout").locator('[data-voice-state="recording"] [data-voice-button]').click();
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "transcribing");
-
-  // Plain text in the other session's transcript: that pane is the current one, and nothing has the focus.
-  await pane(page, "search").getByText(/keeps the index ~68% smaller/).click();
-  await expect(pane(page, "search").locator("[data-pane-focus]")).toHaveCount(1);
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "transcribing");
-
-  await expect(composer(page, "checkout")).toHaveValue(`draft ${TRANSCRIPT}`);
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "idle");
-  await expect(pane(page, "search").locator("[data-pane-focus]")).toHaveCount(1);
-  await expect(pane(page, "checkout").locator("[data-pane-focus]")).toHaveCount(0);
-  await expect(composer(page, "checkout")).not.toBeFocused();
-  // Typing on does not go into the composer the transcript went into.
-  await page.keyboard.type("xy");
-  await page.waitForTimeout(200);
-  await expect(composer(page, "checkout")).toHaveValue(`draft ${TRANSCRIPT}`);
-});
-
-// Only the current pane records: the reader moving into another pane (a
-// plain split beside the routed view, or a keep-alive screen's panes) stops
-// a recording as Esc does, the microphone let go and nothing sent. The
-// sidebar is no pane: clicking it leaves the recording alone.
-
-/** A point on the sidebar with nothing under it to press (no link, no button). */
-async function clickBlankSidebar(page: Page): Promise<void> {
-  const point = await page.evaluate(() => {
-    const nav = document.querySelector("nav");
-    if (!nav) return null;
-    const box = nav.getBoundingClientRect();
-    for (let y = box.bottom - 4; y > box.top; y -= 6) {
-      for (let x = box.left + 2; x < box.right; x += 6) {
-        const hit = document.elementFromPoint(x, y);
-        if (hit && nav.contains(hit) && !hit.closest("a, button, input, [role=button], [tabindex]")) return { x, y };
-      }
-    }
-    return null;
-  });
-  expect(point, "a blank spot on the sidebar").not.toBeNull();
-  await page.mouse.click(point!.x, point!.y);
-}
-
-test("a plain split: moving into the other pane while recording lets the microphone go and sends nothing", async ({ page, isMobile }) => {
+test("a plain split: the recording's pane split while recording lets the microphone go and sends nothing", async ({ page, isMobile }) => {
   test.skip(isMobile, "a phone shows the routed view alone: no split");
   await page.goto("/?scenario=voice-idle&theme=light&lang=en&chrome=0");
   await expect(page.locator("[data-voice-ready] [data-voice-button]")).toBeVisible();
@@ -182,38 +171,38 @@ test("a plain split: moving into the other pane while recording lets the microph
 
   await startRecording(page, left);
   await page.waitForTimeout(700);
-  await right.locator("textarea").click();
-  await page.keyboard.type("x");
+  // The recording's pane split: the new half is the current pane.
+  await splitCurrentPane(page);
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "closed");
+  await expect(modal(page)).toHaveCount(0);
   await expect(left.locator("[data-voice-state]")).toHaveAttribute("data-voice-state", "idle");
   await page.waitForTimeout(1_000);
   expect(await uploads(page)).toBe(0);
-  await expect(right.locator("textarea")).toBeFocused();
 });
 
-test("a keep-alive screen's two panes: moving into the other one while recording lets the microphone go and sends nothing", async ({ page }) => {
+test("a keep-alive screen: the recording's pane split while recording lets the microphone go and sends nothing", async ({ page, isMobile }) => {
+  test.skip(isMobile, "Ctrl+D splits a pane on a desktop");
   await open(page);
   await startRecording(page, pane(page, "checkout"));
   await page.waitForTimeout(700);
-  await composer(page, "search").click();
-  await page.keyboard.type("x");
+  await splitCurrentPane(page);
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "closed");
+  await expect(modal(page)).toHaveCount(0);
   await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "idle");
   await page.waitForTimeout(1_000);
   expect(await uploads(page)).toBe(0);
-  await expect(composer(page, "search")).toHaveValue("x");
 });
 
-test("the sidebar is no pane: clicking it keeps the recording, which then goes into its own composer", async ({ page }) => {
+test("a press over the sidebar is no move: the recording goes on, and then into its own composer", async ({ page }) => {
   await open(page);
   await composer(page, "checkout").fill("draft");
   await startRecording(page, pane(page, "checkout"));
   await page.waitForTimeout(500);
-  await clickBlankSidebar(page);
+  await pressBackdrop(page, "nav");
   await page.waitForTimeout(700);
-  await expect(state(page, "checkout")).toHaveAttribute("data-voice-state", "recording");
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
-  await pane(page, "checkout").locator('[data-voice-state="recording"] [data-voice-button]').click();
+  await stopRecording(page);
   await expect(composer(page, "checkout")).toHaveValue(`draft ${TRANSCRIPT}`);
   expect(await uploads(page)).toBe(1);
 });

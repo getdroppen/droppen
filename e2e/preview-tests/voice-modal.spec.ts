@@ -1,0 +1,161 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// The recording modal (`web/src/features/voice-input/voice-modal.tsx`) over
+// the preview's synthetic microphone (`web/preview/fake-microphone.ts`, which
+// speaks in syllables and phrases) and its mock transcription route:
+// - the microphone opens it and starts recording: the waveform moves, the
+//   clock runs, and the focus is on the stop button, 44px high; Enter stops;
+//   the transcript goes in where the cursor was, not sent, and the focus
+//   goes back to the field after it (a phone leaves the keyboard down);
+// - the focus stays in it: Tab goes round its own controls;
+// - a press on the backdrop does not close it; × throws the recording away,
+//   and nothing is sent;
+// - a failure stays in it: "record again" records anew, "close" leaves the
+//   message as it was;
+// - with less motion asked for, a level bar stands in for the waveform;
+// - a centred dialog on a desktop, a sheet along the bottom on a phone.
+
+const TRANSCRIPT = "check why the login page answers 500 after the session expires";
+
+const modal = (page: Page) => page.locator("[data-voice-dialog]");
+const composer = (page: Page) => page.locator("textarea");
+const microphone = (page: Page) => page.locator("html");
+const uploads = (page: Page) => page.evaluate(() => (window as unknown as { __previewVoiceUploads: number }).__previewVoiceUploads);
+
+async function open(page: Page, scenario = "voice-idle"): Promise<void> {
+  await page.goto(`/?scenario=${scenario}&theme=light&lang=en&chrome=0`);
+  await expect(page.locator("[data-voice-button]")).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-preview-busy", /.*/, { timeout: 15_000 });
+}
+
+async function startRecording(page: Page): Promise<void> {
+  await page.locator("[data-voice-ready] [data-voice-button]").click();
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
+  await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
+}
+
+/** The bars' heights, as drawn. */
+const heights = (page: Page) =>
+  modal(page)
+    .locator("[data-voice-waveform] > span")
+    .evaluateAll((bars) => bars.map((bar) => Math.round(bar.getBoundingClientRect().height)).join(","));
+
+test("the microphone opens the modal and records; Enter stops, and the transcript goes in where the cursor was", async ({ page, isMobile }) => {
+  await open(page);
+  await composer(page).fill("please fix the bug");
+  await composer(page).evaluate((area) => (area as HTMLTextAreaElement).setSelectionRange(11, 11));
+  const turns = await page.locator("[data-ti]").count();
+
+  await startRecording(page);
+  await expect(modal(page)).toHaveAttribute("role", "dialog");
+  const stop = modal(page).locator("[data-voice-stop]");
+  await expect(stop).toBeFocused();
+  expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  // The waveform fills from the right as the microphone speaks, and moves.
+  const waveform = modal(page).locator("[data-voice-waveform]");
+  await expect.poll(async () => Number(await waveform.getAttribute("data-bars"))).toBeGreaterThan(10);
+  const before = await heights(page);
+  await page.waitForTimeout(400);
+  expect(await heights(page)).not.toBe(before);
+  await expect(modal(page).locator("[data-voice-clock]")).toContainText(/^0:0[1-9] \/ 2:00$/);
+
+  await page.keyboard.press("Enter");
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "transcribing");
+  await expect(composer(page)).toHaveValue(`please fix ${TRANSCRIPT} the bug`);
+  await expect(modal(page)).toHaveCount(0);
+  expect(await page.locator("[data-ti]").count()).toBe(turns);
+  if (isMobile) {
+    await expect(composer(page)).not.toBeFocused();
+    return;
+  }
+  await expect(composer(page)).toBeFocused();
+  // Right after the transcript (or the space that keeps it apart from what follows).
+  const caret = await composer(page).evaluate((area) => (area as HTMLTextAreaElement).selectionStart);
+  const after = `please fix ${TRANSCRIPT}`.length;
+  expect(caret === after || caret === after + 1, `the cursor at ${caret}, after the transcript at ${after}`).toBe(true);
+});
+
+test("the focus stays in the modal: Tab goes round its own controls", async ({ page }) => {
+  await open(page);
+  await startRecording(page);
+  // Past the last control the focus passes a guard, which hands it back to the first one a frame later.
+  for (const key of ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+    await page.keyboard.press(key);
+    await expect.poll(() => modal(page).evaluate((box) => box.contains(document.activeElement)), { message: `after ${key}` }).toBe(true);
+  }
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
+});
+
+test("a press on the backdrop does not close it; × throws the recording away and sends nothing", async ({ page }) => {
+  await open(page);
+  await composer(page).fill("draft");
+  await startRecording(page);
+  await page.waitForTimeout(600);
+  const backdrop = page.locator("[data-voice-backdrop]");
+  await expect(backdrop).toBeVisible();
+  await page.mouse.click(8, 8);
+  await page.waitForTimeout(400);
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
+  await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
+
+  await modal(page).locator("[data-voice-cancel]").click();
+  await expect(modal(page)).toHaveCount(0);
+  await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "closed");
+  await page.waitForTimeout(800);
+  expect(await uploads(page)).toBe(0);
+  await expect(composer(page)).toHaveValue("draft");
+});
+
+test("a failure stays in the modal: record again records anew, and close leaves the message as it was", async ({ page }) => {
+  // The scenario records once by itself and is refused.
+  await open(page, "voice-error");
+  await expect(modal(page).locator("[data-voice-notice]")).toHaveAttribute("data-voice-notice", "invalid_key");
+  await modal(page).locator("[data-voice-close]").click();
+  await expect(modal(page)).toHaveCount(0);
+
+  await composer(page).fill("keep every word of this");
+  await startRecording(page);
+  await page.waitForTimeout(900);
+  await modal(page).locator("[data-voice-stop]").click();
+  await expect(modal(page).locator("[data-voice-notice]")).toHaveAttribute("data-voice-notice", "invalid_key");
+  await expect(modal(page).locator("[data-voice-again]")).toBeFocused();
+
+  await modal(page).locator("[data-voice-again]").click();
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
+  await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
+  await page.waitForTimeout(900);
+  await modal(page).locator("[data-voice-stop]").click();
+  await expect(modal(page).locator("[data-voice-notice]")).toHaveAttribute("data-voice-notice", "invalid_key");
+  expect(await uploads(page)).toBe(3);
+
+  await modal(page).locator("[data-voice-close]").click();
+  await expect(modal(page)).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("keep every word of this");
+});
+
+test("with less motion asked for, a level bar stands in for the scrolling waveform", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  // The scenario records by itself, long enough to fill the waveform.
+  await open(page, "voice-recording");
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
+  await expect(modal(page).locator("[data-voice-waveform]")).toHaveCount(0);
+  const meter = modal(page).locator("[data-voice-meter]");
+  await expect(meter).toBeVisible();
+  await expect(meter).toHaveAttribute("role", "meter");
+  await expect.poll(async () => Number(await meter.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+});
+
+test("a centred dialog on a desktop, a sheet along the bottom on a phone", async ({ page, isMobile }) => {
+  await open(page);
+  await startRecording(page);
+  const box = (await modal(page).boundingBox())!;
+  const view = page.viewportSize()!;
+  if (isMobile) {
+    expect(Math.round(box.width)).toBe(view.width);
+    expect(Math.abs(box.y + box.height - view.height)).toBeLessThanOrEqual(2);
+  } else {
+    expect(Math.abs(box.x + box.width / 2 - view.width / 2)).toBeLessThanOrEqual(1);
+    expect(box.width).toBeLessThanOrEqual(26 * 16 + 1);
+  }
+});

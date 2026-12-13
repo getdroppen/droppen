@@ -2,8 +2,8 @@
 // the instant chat's model id sits in the same composer as the message. With
 // the focus there, the message gets the transcript as the composer's own text
 // and the model id keeps the focus; the browser's own edit (kept for undo)
-// still goes in when the focus is on the composer's voice controls (×, after
-// stop). One real composer with a model id field in its chips; `execCommand`
+// still goes in when the focus is on the composer's recording modal (its ×,
+// after stop). One real composer with a model id field in its chips; `execCommand`
 // is the browser's behaviour, stubbed: it edits the focused field. The
 // microphone and the device are fakes. Elements are compared as booleans: a
 // failing `assert.equal` on two jsdom elements walks the whole DOM to print
@@ -92,7 +92,7 @@ test("the focus on the model id in the same composer: the message gets the trans
   assert.equal(edits, 0, "the browser's edit was not used: it would have moved the focus");
 });
 
-test("the focus on the composer's ×: the transcript goes in as the browser's own edit, into the message", async (t) => {
+test("the focus on the recording modal's ×: the transcript goes in as the browser's own edit, into the message", async (t) => {
   const { page, answer } = await transcribing();
   t.after(() => page.unmount());
   const cancel = voice.first((n) => n.hasAttribute?.("data-voice-cancel")) as HTMLElement | undefined;

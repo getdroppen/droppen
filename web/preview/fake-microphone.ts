@@ -40,10 +40,15 @@ export function installFakeMicrophone(mode: () => PreviewMicrophone): void {
         const piece = new Float32Array((RATE * PIECE_MS) / 1000);
         for (let i = 0; i < piece.length; i++, sample++) {
           const t = sample / RATE;
-          // A pitch that wanders about 160 Hz, in syllables of about a fifth of a second.
+          // A pitch that wanders about 160 Hz, in syllables of about a ninth
+          // of a second, each as loud as it happens to be, in phrases of about
+          // two seconds with a breath between them: the waveform moves as it
+          // would for speech.
           const pitch = 160 + 30 * Math.sin(2 * Math.PI * 1.3 * t);
-          const syllable = 0.5 + 0.5 * Math.sin(2 * Math.PI * 4.5 * t);
-          piece[i] = 0.25 * syllable * Math.sin(2 * Math.PI * pitch * t);
+          const loudness = 0.3 + 0.7 * Math.abs(Math.sin(Math.floor(t * 4.5) * 2.39));
+          const syllable = Math.abs(Math.sin(Math.PI * 4.5 * t)) ** 1.5;
+          const speaking = t % 2.6 < 2.1;
+          piece[i] = speaking ? 0.3 * loudness * syllable * Math.sin(2 * Math.PI * pitch * t) : 0.002 * Math.sin(2 * Math.PI * 50 * t);
         }
         sink.take(piece, RATE);
       }, PIECE_MS);

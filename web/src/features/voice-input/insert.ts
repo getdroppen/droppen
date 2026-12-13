@@ -48,13 +48,15 @@ export function insertAt(text: string, start: number, end: number, said: string)
  * Whether a transcript may go into `field` as the browser's own edit (which
  * lands wherever the focus is): the field is on the page, shown and
  * editable, and the focus is in it, on its composer's voice controls (the
- * stop button, ×), or nowhere. Focus anywhere else, another field in the
- * same composer included (a model id), is never taken.
+ * microphone button, or `modal`, the composer's recording modal), or
+ * nowhere. Focus anywhere else, another field in the same composer included
+ * (a model id), is never taken.
  */
-export function editableHere(field: HTMLTextAreaElement): boolean {
+export function editableHere(field: HTMLTextAreaElement, modal: Element | null = null): boolean {
   if (!field.isConnected || field.disabled || field.readOnly || field.getClientRects().length === 0) return false;
   const focused = field.ownerDocument.activeElement;
   if (focused === null || focused === field || focused === field.ownerDocument.body) return true;
   const controls = focused.closest("[data-voice-state]");
-  return controls !== null && (field.closest("[data-composer]")?.contains(controls) ?? false);
+  if (controls === null) return false;
+  return (modal?.contains(controls) ?? false) || (field.closest("[data-composer]")?.contains(controls) ?? false);
 }

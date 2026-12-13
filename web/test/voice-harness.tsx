@@ -7,7 +7,7 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
-import { until } from "./live-dom.js";
+import { until, walk } from "./live-dom.js";
 import { bootLiveTest, noopSocket } from "./live-harness.js";
 
 type Transport = import("../src/lib/transport/types.js").Transport;
@@ -49,7 +49,10 @@ export async function bootVoiceTest() {
   const live = await bootLiveTest({ act: true });
   const { ComposerBox, useComposerAttachments } = await import("../src/features/sessions/composer-box.js");
   const { replaceVoiceMicrophone } = await import("../src/features/voice-input/microphone.js");
-  const { all, first, openLocalMachine, mountTree } = live;
+  const { openLocalMachine, mountTree } = live;
+  // The whole page: the recording modal is portalled out of the test's container.
+  const all = () => walk(document.body);
+  const first = (match: (node: Element) => boolean) => all().find(match);
 
   /**
    * The device: the provider list (`providers()`, read on every request, so a
@@ -125,10 +128,18 @@ export async function bootVoiceTest() {
     );
   }
 
-  const inside = (name: string) => (n: Element) => !!n.closest?.(`[data-test-composer="${name}"]`);
+  /** The recording modal composer `name`'s button opened (portalled to the body), if one is open. */
+  const dialog = (name = "a") => {
+    const id = document.querySelector(`[data-test-composer="${name}"] [data-voice-button]`)?.getAttribute("aria-controls");
+    return id ? document.getElementById(id) : null;
+  };
+  /** In composer `name`, or in its recording modal. */
+  const inside = (name: string) => (n: Element) => !!n.closest?.(`[data-test-composer="${name}"]`) || !!dialog(name)?.contains(n);
   const field = (name = "a") => first((n) => n.nodeName === "TEXTAREA" && inside(name)(n)) as HTMLTextAreaElement | undefined;
   const button = (name = "a") => first((n) => n.hasAttribute("data-voice-button") && inside(name)(n)) as HTMLElement | undefined;
-  const controls = (name = "a") => first((n) => n.hasAttribute("data-voice-state") && inside(name)(n));
+  /** The modal's stop button. */
+  const stop = (name = "a") => first((n) => n.hasAttribute("data-voice-stop") && inside(name)(n)) as HTMLElement | undefined;
+  const controls = (name = "a") => first((n) => n.hasAttribute("data-voice-state") && !!n.closest?.(`[data-test-composer="${name}"]`));
   const voiceState = (name = "a") => controls(name)?.getAttribute("data-voice-state");
   const notice = (name = "a") => first((n) => n.hasAttribute("data-voice-notice") && inside(name)(n));
   const settingsLink = (name = "a") =>
@@ -158,8 +169,8 @@ export async function bootVoiceTest() {
     await press(button(name));
     await until("recording", () => voiceState(name) === "recording");
     await React.act(async () => mic.speak(seconds));
-    await press(button(name));
+    await press(stop(name));
   }
 
-  return { ...live, React, ComposerBox, device, microphone, Composer, field, button, controls, voiceState, notice, settingsLink, press, settle, mount, record };
+  return { ...live, all, first, React, ComposerBox, device, microphone, Composer, field, button, stop, dialog, controls, voiceState, notice, settingsLink, press, settle, mount, record };
 }
