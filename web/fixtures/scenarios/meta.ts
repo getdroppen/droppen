@@ -20,6 +20,11 @@ export type PreviewScenarioId =
   | "settings-accounts"
   | "accounts-quota-alerts"
   | "accounts-empty"
+  | "settings-mcp-empty"
+  | "settings-mcp"
+  | "settings-mcp-checking"
+  | "settings-mcp-error"
+  | "settings-mcp-long"
   | "settings-voice"
   | "settings-voice-edit"
   | "settings-voice-full"
@@ -161,7 +166,7 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
   },
   {
     id: "settings-general",
-    label: "Settings · General (all 6 tabs)",
+    label: "Settings · General",
     group: "settings",
     description: "General preferences, retention, Bark notifications, and populated Access/Plugins/Schedules tabs",
     defaultRoute: "/settings",
@@ -186,6 +191,43 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "settings",
     description: "Zero configured Claude/Codex accounts and empty ACP presets",
     defaultRoute: "/settings?section=accounts",
+  },
+  {
+    id: "settings-mcp-empty",
+    label: "MCP servers · Empty",
+    group: "settings",
+    description: "No configured servers. Import candidates are available.",
+    defaultRoute: "/settings?section=mcp",
+  },
+  {
+    id: "settings-mcp",
+    label: "MCP servers · HTTP and stdio",
+    group: "settings",
+    description: "Ready, failed and disabled servers, hidden arguments and an import conflict.",
+    defaultRoute: "/settings?section=mcp",
+  },
+  {
+    id: "settings-mcp-checking",
+    label: "MCP servers · Checking",
+    group: "settings",
+    description: "The first connection test stays pending for ten seconds.",
+    defaultRoute: "/settings?section=mcp",
+    openOnLoad: '[data-mcp-check="example-docs"]',
+  },
+  {
+    id: "settings-mcp-error",
+    label: "MCP servers · Errors",
+    group: "settings",
+    description: "One enabled and one disabled server failed. Expand to request diagnostics.",
+    defaultRoute: "/settings?section=mcp",
+  },
+  {
+    id: "settings-mcp-long",
+    label: "MCP servers · Long content",
+    group: "settings",
+    description: "Long names, targets, keys and tool names with the first row expanded.",
+    defaultRoute: "/settings?section=mcp",
+    openOnLoad: '[data-mcp-server="example-docs"] [data-list-summary] button[aria-controls]',
   },
   {
     id: "settings-voice",

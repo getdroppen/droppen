@@ -1,21 +1,24 @@
 /*
- * Settings › Agents & accounts › MCP servers:
+ * Settings › MCP servers:
  *
  * Manages instance-scoped extra MCP servers (`/api/mcp-servers*`) mounted into
  * ACP and Antigravity sessions. Exports both the pure presentational view
  * (`McpServersView`) and the connected container (`McpServersSection`).
  */
-import { DownloadSimpleIcon, PlusIcon } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { DownloadSimpleIcon, PlugsIcon, PlusIcon } from "@phosphor-icons/react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
+import { Sheet } from "@/components/sheet";
+import { List, ListState } from "@/components/ui/list";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAcpAgents } from "@/features/sessions/acp-agent";
 import { SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/layout";
+import { SectionSignals } from "@/features/settings/section-signals";
 import { useApi } from "@/lib/machines/context";
 import { McpImportModal } from "./mcp-import-modal";
-import { MAX_MCP_SERVERS, type McpServerCheck, type McpServerInfo, type McpServerUpdate } from "./mcp-model";
+import { MAX_MCP_SERVERS, mcpSignal, type McpServerCheck, type McpServerInfo, type McpServerUpdate } from "./mcp-model";
 import { McpServerModal, type McpAgentOption } from "./mcp-server-modal";
 import { McpServerRow } from "./mcp-server-row";
 import {
@@ -75,120 +78,101 @@ export function McpServersView({
     [availableAgents],
   );
 
+  const servers = state.kind === "ready" ? state.servers : undefined;
+  const atLimit = (servers?.length ?? 0) >= MAX_MCP_SERVERS;
+  const count = servers?.length;
+  const countText = count === undefined ? null
+    : count === 0 ? t("no MCP servers yet")
+    : count === 1 ? t("1 server")
+    : t("{{n}} servers", { n: count });
+
   return (
-    <div data-provider-panel="mcp" className="px-3 pt-3 pb-6">
-      <SettingsColumn className="flex flex-col gap-3">
-        <SettingsHint>
-          {t("Extra MCP servers attached to ACP and Antigravity sessions on this device. Header values, environment variables, and URL query secrets are stored privately and never shown back.")}
-        </SettingsHint>
-
-        {state.kind === "loading" && (
-          <p data-mcp-loading="" className="font-mono text-2xs text-faint">
-            {t("loading…")}
-          </p>
-        )}
-
+    <Sheet>
+      <SettingsColumn data-mcp-section="" className="pb-6">
+        <header data-mcp-header="" className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 id="provider-heading-mcp" tabIndex={-1} className="flex items-center gap-2 text-base font-semibold text-fg">
+              <PlugsIcon aria-hidden="true" className="size-4" />
+              {t("MCP servers")}
+            </h2>
+            {countText && <span data-mcp-count="" className="font-mono text-2xs text-faint tabular-nums">{countText}</span>}
+            <SectionSignals signal={mcpSignal(servers)} />
+          </div>
+          {servers && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="primary" data-mcp-add="" disabled={atLimit} onClick={onAdd}>
+                <PlusIcon aria-hidden="true" />
+                {t("add MCP server")}
+              </Button>
+              {onImport && (
+                <Button data-mcp-import="" onClick={onImport}>
+                  <DownloadSimpleIcon aria-hidden="true" />
+                  {t("import from Claude Code")}
+                </Button>
+              )}
+            </div>
+          )}
+        </header>
+        <div className="flex flex-col gap-1.5 border-b border-border p-3">
+          <SettingsHint>
+            {t("Extra MCP servers attached to ACP and Antigravity sessions on this device. Header values, environment variables, and URL query secrets are stored privately and never shown back.")}
+          </SettingsHint>
+          {atLimit && <SettingsHint>{t("limit reached ({{n}} servers)", { n: MAX_MCP_SERVERS })}</SettingsHint>}
+        </div>
+        {state.kind === "loading" && <ListState kind="loading"><span data-mcp-loading="">{t("loading…")}</span></ListState>}
         {state.kind === "unsupported" && (
-          <div data-mcp-unsupported="">
+          <div data-mcp-unsupported="" className="p-3">
             <SettingsNote as="p" tone="faint" mono={false} className="text-xs">
               {t("This device’s Droppen version does not support extra MCP servers yet. Update Droppen on the device to configure MCP servers.")}
             </SettingsNote>
           </div>
         )}
-
         {state.kind === "forbidden" && (
-          <div data-mcp-forbidden="">
+          <div data-mcp-forbidden="" className="p-3">
             <SettingsNote as="p" tone="warn" mono={false} className="text-xs">
               {state.message || t("MCP server management requires a primary account login on a full device.")}
             </SettingsNote>
           </div>
         )}
-
         {state.kind === "error" && (
-          <div data-mcp-error="" className="flex flex-wrap items-center gap-2">
-            <SettingsNote as="span" tone="danger" mono={false} className="text-xs">
-              {state.message}
-            </SettingsNote>
-            {onRetry && (
-              <Button size="sm" onClick={onRetry}>
-                {t("retry")}
-              </Button>
-            )}
-          </div>
+          <ListState kind="error" action={onRetry && <Button onClick={onRetry}>{t("retry")}</Button>}>
+            <span data-mcp-error="">{state.message}</span>
+          </ListState>
         )}
-
-        {state.kind === "ready" && (
-          <>
-            {state.servers.length > 0 ? (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      variant="secondary"
-                      data-mcp-add=""
-                      disabled={state.servers.length >= MAX_MCP_SERVERS}
-                      onClick={onAdd}
-                    >
-                      <PlusIcon className="size-3.5" />
-                      {t("add MCP server")}
-                    </Button>
-                    {onImport && (
-                      <Button data-mcp-import="" onClick={onImport}>
-                        <DownloadSimpleIcon className="size-3.5" />
-                        {t("import from Claude Code")}
-                      </Button>
-                    )}
-                  </div>
-                  {state.servers.length >= MAX_MCP_SERVERS && (
-                    <span className="font-mono text-2xs text-faint">
-                      {t("limit reached ({{n}} servers)", { n: MAX_MCP_SERVERS })}
-                    </span>
-                  )}
-                </div>
-                <ul data-mcp-list="" className="flex flex-col gap-2.5">
-                  {state.servers.map((server) => (
-                    <McpServerRow
-                      key={server.id}
-                      server={server}
-                      checkDetail={checkDetails[server.id] ?? null}
-                      detailWithheld={detailWithheld.has(server.id)}
-                      checking={checkingIds.has(server.id)}
-                      loadingDetail={loadingDetailIds.has(server.id)}
-                      busy={busyIds.has(server.id)}
-                      actionError={rowErrors[server.id] ?? null}
-                      agentNames={agentNames}
-                      onToggle={(enabled) => onToggle(server, enabled)}
-                      onCheck={() => onCheck(server)}
-                      onLoadDetail={() => onLoadDetail(server)}
-                      onEdit={() => onEdit(server)}
-                      onDelete={() => onDelete(server)}
-                    />
-                  ))}
-                </ul>
-              </>
-            ) : (
-              <div data-mcp-empty="" className="flex flex-col items-start gap-2.5 border border-border p-3">
-                <p className="text-xs leading-[18px] text-muted">
+        {servers && (
+          <List
+            data-mcp-list=""
+            label={t("MCP servers")}
+            state={servers.length ? null : (
+              <ListState kind="empty">
+                <span data-mcp-empty="">
                   {t("No extra MCP servers configured yet. Add an HTTP endpoint or a local stdio command to make its tools available to ACP and Antigravity sessions.")}
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="secondary" data-mcp-add="" onClick={onAdd}>
-                    <PlusIcon className="size-3.5" />
-                    {t("add MCP server")}
-                  </Button>
-                  {onImport && (
-                    <Button data-mcp-import="" onClick={onImport}>
-                      <DownloadSimpleIcon className="size-3.5" />
-                      {t("import from Claude Code")}
-                    </Button>
-                  )}
-                </div>
-              </div>
+                </span>
+              </ListState>
             )}
-          </>
+          >
+            {servers.map((server) => (
+              <McpServerRow
+                key={server.id}
+                server={server}
+                checkDetail={checkDetails[server.id] ?? null}
+                detailWithheld={detailWithheld.has(server.id)}
+                checking={checkingIds.has(server.id)}
+                loadingDetail={loadingDetailIds.has(server.id)}
+                busy={busyIds.has(server.id)}
+                actionError={rowErrors[server.id] ?? null}
+                agentNames={agentNames}
+                onToggle={(enabled) => onToggle(server, enabled)}
+                onCheck={() => onCheck(server)}
+                onLoadDetail={() => onLoadDetail(server)}
+                onEdit={() => onEdit(server)}
+                onDelete={() => onDelete(server)}
+              />
+            ))}
+          </List>
         )}
       </SettingsColumn>
-    </div>
+    </Sheet>
   );
 }
 
@@ -199,17 +183,20 @@ function McpDeleteDialog({
   error,
   onClose,
   onConfirm,
+  finalFocus,
 }: {
   server: McpServerInfo | null;
   deleting: boolean;
   error: string | null;
   onClose: () => void;
   onConfirm: () => void;
+  finalFocus: () => HTMLElement | null;
 }) {
   const { t } = useTranslation();
   return (
     <Dialog open={server !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
+        finalFocus={finalFocus}
         title={t("Delete MCP server")}
         closeLabel={t("close")}
         className="w-[min(26rem,calc(100vw-2rem))]"
@@ -256,6 +243,12 @@ function queryToViewState(
 }
 
 export function McpServersSection() {
+  const { t } = useTranslation();
+  // The menu item that opened the dialog unmounts as soon as it is selected.
+  const returnTo = useRef<string | null>(null);
+  const finalFocus = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-mcp-menu]")].find((button) => button.dataset.mcpMenu === returnTo.current)
+      ?? document.querySelector<HTMLElement>("[data-mcp-add]");
   const api = useApi();
   const mcpQuery = useMcpServers();
   const acpQuery = useAcpAgents();
@@ -373,7 +366,9 @@ export function McpServersSection() {
       }
       if (res.data) {
         setCheckDetails((prev) => ({ ...prev, [server.id]: res.data! }));
-      } else if (res.response.status !== 404) {
+      } else if (res.response.status === 404) {
+        setRowErrors((prev) => ({ ...prev, [server.id]: t("No diagnostic recorded.") }));
+      } else {
         setRowErrors((prev) => ({ ...prev, [server.id]: errorText(new ApiError(res.error)) }));
       }
     } catch (err) {
@@ -418,15 +413,18 @@ export function McpServersSection() {
         rowErrors={rowErrors}
         onRetry={() => void mcpQuery.refetch()}
         onAdd={() => {
+          returnTo.current = null;
           setModalError(null);
           setModal({ open: true, existing: null });
         }}
         onImport={() => setImportOpen(true)}
         onEdit={(server) => {
+          returnTo.current = server.id;
           setModalError(null);
           setModal({ open: true, existing: server });
         }}
         onDelete={(server) => {
+          returnTo.current = server.id;
           setDeleteError(null);
           setDeletingTarget(server);
         }}
@@ -436,6 +434,7 @@ export function McpServersSection() {
       />
 
       <McpServerModal
+        finalFocus={finalFocus}
         open={modal.open}
         existing={modal.existing}
         takenIds={takenIds}
@@ -456,6 +455,7 @@ export function McpServersSection() {
       />
 
       <McpDeleteDialog
+        finalFocus={finalFocus}
         server={deletingTarget}
         deleting={deleteMutation.isPending}
         error={deleteError}

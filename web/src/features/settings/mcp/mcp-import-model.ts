@@ -1,5 +1,5 @@
 /*
- * Pure domain helpers for Settings › Agents & accounts › MCP › Import from
+ * Pure domain helpers for Settings › MCP › Import from
  * Claude Code (`GET /api/mcp-servers/import/candidates` and
  * `POST /api/mcp-servers/import/run`).
  *

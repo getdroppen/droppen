@@ -37,6 +37,7 @@ import {
   createRichSyntheticFs,
   createSplitWorkspaceData,
 } from "../datasets/settings-rich";
+import { createMcpData, type McpMode } from "../mcp";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../mock-transport";
 import { createFullVoiceProviders, createVoiceProviders } from "../voice";
 import {
@@ -97,6 +98,10 @@ function populateRichSettings(state: MockServerState, clock: Clock): MockServerS
   state.fs = createRichSyntheticFs(clock);
   state.voiceProviders = createVoiceProviders(clock);
   return state;
+}
+
+function mcpSettings(clock: Clock, mode: McpMode) {
+  return Object.assign(populateRichSettings(createDefaultMockState(clock), clock), createMcpData(clock, mode));
 }
 
 const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
@@ -186,6 +191,12 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.acpAgents = { agents: [], presets: [] };
     return state;
   },
+
+  "settings-mcp-empty": (clock) => mcpSettings(clock, "empty"),
+  "settings-mcp": (clock) => mcpSettings(clock, "mixed"),
+  "settings-mcp-checking": (clock) => mcpSettings(clock, "checking"),
+  "settings-mcp-error": (clock) => mcpSettings(clock, "error"),
+  "settings-mcp-long": (clock) => mcpSettings(clock, "long"),
 
   "settings-voice": (clock) => populateRichSettings(createDefaultMockState(clock), clock),
 

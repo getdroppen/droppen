@@ -5,7 +5,7 @@
  * speech-to-text providers (`voice/voice-section.tsx`). "desktop app" is the
  * app's own window only (`desktop-app-section.tsx`).
  */
-export const ALL_SECTIONS = ["general", "accounts", "voice", "access", "plugins", "scheduled tasks", "desktop app"] as const;
+export const ALL_SECTIONS = ["general", "accounts", "mcp", "voice", "access", "plugins", "scheduled tasks", "desktop app"] as const;
 export type SectionId = (typeof ALL_SECTIONS)[number];
 
 /**
@@ -16,6 +16,7 @@ export type SectionId = (typeof ALL_SECTIONS)[number];
 export const SECTION_LABEL: Record<SectionId, string> = {
   general: "general",
   accounts: "agents & accounts",
+  mcp: "MCP servers",
   voice: "voice input",
   access: "access",
   plugins: "plugins",
@@ -49,4 +50,14 @@ export function askedSection(section: string | undefined, cloud = false, desktop
   if (id === "plugins" && cloud) return undefined;
   if (id === "desktop app" && !desktopWindow) return undefined;
   return id;
+}
+
+/** Resolve old MCP addresses before mounting any account queries. Other explicit sections win. */
+export function settingsSection(
+  search: { section?: string; provider?: string },
+  cloud = false,
+  desktopWindow = false,
+): SectionId | undefined {
+  if (search.provider === "mcp" && (search.section === undefined || search.section === "accounts")) return "mcp";
+  return askedSection(search.section, cloud, desktopWindow);
 }

@@ -1,5 +1,5 @@
 /*
- * Pure unit tests for Settings › Agents & accounts › MCP › Import from
+ * Pure unit tests for Settings › MCP › Import from
  * Claude Code domain rules (`mcp-import-model.ts`) and 4-language i18n coverage.
  */
 import assert from "node:assert/strict";

@@ -81,6 +81,7 @@ function createInitialDraft(existing: McpServerInfo | null, defaultTransport: Mc
 }
 
 export interface McpServerModalProps {
+  finalFocus?: () => HTMLElement | null;
   open: boolean;
   /** `null` for creating a new server; an existing server when editing. */
   existing: McpServerInfo | null;
@@ -105,7 +106,7 @@ export function McpServerModal(props: McpServerModalProps) {
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent title={title} closeLabel={t("close")} className={DIALOG_WIDTH}>
+      <DialogContent finalFocus={props.finalFocus} title={title} closeLabel={t("close")} className={DIALOG_WIDTH}>
         {open && (
           <McpServerForm
             key={existing ? `edit:${existing.id}` : `new:${props.defaultTransport ?? "http"}`}
