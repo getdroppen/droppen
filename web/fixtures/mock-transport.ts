@@ -159,6 +159,7 @@ export interface MockServerState {
   accountLimitEvents: components["schemas"]["AccountLimitEventList"];
   acpAgents: components["schemas"]["AcpAgentList"];
   acpCheckDetails: Map<string, components["schemas"]["AcpCheck"]>;
+  mcpCheckDelay?: { id: string; ms: number };
   mcpServers: components["schemas"]["McpServerList"];
   mcpCheckDetails: Map<string, components["schemas"]["McpServerCheck"]>;
   mcpImportCandidates: components["schemas"]["McpImportCandidatesResponse"];
@@ -1915,7 +1916,9 @@ export function createMockServer(
     return detail;
   });
 
-  router.on("post", "/api/mcp-servers/{id}/check", ({ params, reply }) => {
+  router.on("post", "/api/mcp-servers/{id}/check", async ({ params, reply }) => {
+    const delay = state.mcpCheckDelay;
+    if (delay?.id === params.id) await new Promise<void>((resolve) => schedule(resolve, delay.ms));
     const server = state.mcpServers.servers.find((s) => s.id === params.id);
     if (!server) return reply(404, { error: "mcp_server_not_found" });
     const check: components["schemas"]["McpServerCheck"] = {

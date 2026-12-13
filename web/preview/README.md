@@ -18,7 +18,7 @@ Run the real Droppen web app against strongly typed, 100% synthetic in-memory mo
 
 | Parameter | Values | Default | Effect |
 |---|---|---|---|
-| `scenario` | Any scenario ID from the table below (47 built-in scenarios: 39 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
+| `scenario` | Any scenario ID from the table below (52 built-in scenarios: 44 local + 8 cloud) | `workspace-default` | Loads the named synthetic dataset and navigates to its default route |
 | `route` | Any same-origin relative path (e.g. `/sessions/codex/sess-search-index`, `/files?path=/Users/alex/code/shop-api`) | Scenario default | Overrides the initial app route (protocol-relative `//` and external URLs are rejected) |
 | `theme` | `light` \| `dark` | Stored / system | Applies the color theme before mount |
 | `lang` | `en` \| `zh-CN` \| `zh-TW` \| `ja` | Stored / browser | Applies the UI language before mount |
@@ -45,7 +45,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 - **Synthetic microphone** (`web/preview/fake-microphone.ts`): voice input records from a generated voice-like tone (syllables of varying loudness in phrases of about two seconds, so the recording modal's waveform moves as it would for speech), handed over in real time as the audio worklet would; the composer resamples it, encodes the WAV and sends it to the mock transcription route (`web/fixtures/voice.ts`) as it would a recording. A voice scenario can have the browser refuse it, or be a page that cannot record. No real microphone is asked for. `<html data-preview-microphone="open|closed">` says whether it is live, and `window.__previewVoiceUploads` counts the recordings the mock route received, for specs.
 - **Voice scenarios drive themselves**: a scenario whose meta has `voice.drive` presses the microphone button once the provider list is in, which opens the recording modal (and for a recording, presses the modal's stop after the tone has played; `listen` keeps recording for about 3.5 s, long enough to fill the waveform), marking `<html data-preview-busy>` until the state is reached; `pnpm preview:shots` waits for the marker to clear.
 - **Reset state / Copy link**: restores fresh scenario state or copies a shareable deep link.
-- **Dialogs open on load**: a scenario whose meta names `openOnLoad` (a CSS selector) has the preview click it once when it appears after each mount (`settings-voice-edit` opens the provider form this way), so `pnpm preview:shots` captures the dialog with no production deep link and no click of its own.
+- **Actions on load**: a scenario whose meta names `openOnLoad` (a CSS selector) has the preview click it once when it appears after each mount (`settings-voice-edit` opens the provider form this way), so `pnpm preview:shots` captures the dialog with no production deep link and no click of its own.
 
 ## Built-in Scenarios
 
@@ -80,6 +80,11 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `settings-accounts` | Settings & Accounts | `/settings?section=accounts` | All 5 Claude `autoCompactWindow` visual states (default, set, capped, env-override, stale-saved), Codex env, ACP ready/missing/unchecked, and shared limit log |
 | `accounts-quota-alerts` | Settings & Accounts | `/settings?section=accounts` | 5h+weekly, weekly-only, no-data, 3d stale probe, expired `/usage`, 7d stale local login, rest chips (`weekly`/`session`/`auth`), and signed-out local login alert |
 | `accounts-empty` | Settings & Accounts | `/settings?section=accounts` | Zero configured Claude/Codex accounts and empty ACP presets |
+| `settings-mcp-empty` | Settings & Accounts | `/settings?section=mcp` | No configured servers. Import candidates are available. |
+| `settings-mcp` | Settings & Accounts | `/settings?section=mcp` | Ready, failed and disabled servers, hidden arguments and an import conflict. |
+| `settings-mcp-checking` | Settings & Accounts | `/settings?section=mcp` | The first connection test stays pending for ten seconds. |
+| `settings-mcp-error` | Settings & Accounts | `/settings?section=mcp` | One enabled and one disabled server failed. Expand to request diagnostics. |
+| `settings-mcp-long` | Settings & Accounts | `/settings?section=mcp` | Long names, targets, keys and tool names with the first row expanded. |
 | `settings-voice` | Settings & Accounts | `/settings?section=voice` | Voice input's four synthetic speech-to-text providers: OpenAI as the default, Gemini missing its API key, a custom OpenAI-compatible base URL (`stt.example.com`) with a language hint, and Fish Audio; add, edit, make default and delete work against the in-memory mock (`web/fixtures/voice.ts`), which never calls a provider and never returns a key |
 | `settings-voice-edit` | Settings & Accounts | `/settings?section=voice` | The same providers with the edit form open on the custom provider (base URL, write-only key shown as saved, model, language hint), opened on load by the scenario's `openOnLoad` click |
 | `settings-voice-full` | Settings & Accounts | `/settings?section=voice` | Sixteen synthetic providers, the most an instance keeps (the four above and twelve `stt-N.example.com` addresses): the add button is off and says the limit is reached |

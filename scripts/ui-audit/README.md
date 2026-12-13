@@ -23,7 +23,7 @@ pnpm ui-audit --fixture devices   # only the devices page
 Options:
 
 - `--out <dir>` (default `/tmp/droppen-ui-audit-<date>`)
-- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|list|both` (default `both`)
+- `--fixture settings|devices|agents|new-chat|cloud-bar|connection-log|session-opening|no-copy|session-from-copy|welcome|desktop-app|updates|session-list|acp-permission|tool-use|cross-session|mcp-notice|voice|mcp|list|both` (default `both`)
 - `--theme light|dark|both`, `--viewport desktop|mobile|both`
 - `--channel chrome` — use a system Chrome instead of the bundled Chromium
 - `--url <url>` — measure a running page instead of the fixture (no target
@@ -181,6 +181,11 @@ both transcript styles. It checks that each is a warn signal naming its
 servers, square, with nothing overflowing, and writes
 `mcp-notice-<theme>-<viewport>.png`, plus `mcp-notice-<lang>-light-desktop.png`
 for each language the app ships.
+
+The `mcp` fixture mounts MCP servers against the synthetic preview data.
+It checks all four languages, the enabled failure count, long details,
+the row menu, and the empty list with its add and import actions.
+It writes `mcp-<state>-<lang>-<theme>-<viewport>.png`.
 
 The `list` fixture reuses the synthetic `list-showcase` preview. It measures
 V1–V5 on the rows, details, list states and portalled menu, V7 on buttons,

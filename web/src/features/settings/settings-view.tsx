@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { MachineLink, useMachineNavigate } from "@/app/machine-route";
 import { CaretRightIcon } from "@phosphor-icons/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { useFeedSessions, useFeedSettings } from "@/app/global-feed";
@@ -16,7 +16,7 @@ import { Content, Panel, PanelHeader } from "@/components/panel";
 import { AccessSection } from "@/features/settings/access-section";
 import { SettingsUpdatesRow } from "@/features/updates/updates-row";
 import { ScheduleSection } from "@/features/settings/schedule-section";
-import { askedSection, SECTION_LABEL, sectionsFor, type SectionId } from "@/features/settings/sections";
+import { SECTION_LABEL, sectionsFor, settingsSection, type SectionId } from "@/features/settings/sections";
 import {
   SettingField,
   SettingRow,
@@ -31,6 +31,7 @@ import { IS_MAC } from "@/features/sessions/new-session-open";
 import { SetupSection } from "@/features/setup/settings-section";
 import { AgentsSection } from "@/features/settings/agents/agents-section";
 import { DesktopAppSection } from "@/features/settings/desktop-app-section";
+import { McpServersSection } from "@/features/settings/mcp/mcp-servers-section";
 import { VoiceSection } from "@/features/settings/voice/voice-section";
 import { cn } from "@/lib/cn";
 import { isDesktopWindow } from "@/lib/desktop-app";
@@ -700,6 +701,7 @@ function GeneralSettings() {
 const SECTION_VIEW: Record<SectionId, () => ReactNode> = {
   general: GeneralSettings,
   accounts: AgentsSection,
+  mcp: McpServersSection,
   voice: VoiceSection,
   access: AccessSection,
   plugins: PluginsSection,
@@ -710,7 +712,7 @@ const SECTION_VIEW: Record<SectionId, () => ReactNode> = {
 export function SettingsView() {
   const { t } = useTranslation();
   // `?section=plugins` opens one directly (a disabled plugin's page links here).
-  const search = useSearch({ strict: false }) as { section?: string };
+  const search = useSearch({ strict: false }) as { section?: string; provider?: string };
   const navigate = useMachineNavigate();
   // A page a hub serves offers no Plugins tab, and an old link to one opens
   // the general tab instead (docs/plugins/runtime.md §5). Desktop app belongs
@@ -718,7 +720,7 @@ export function SettingsView() {
   const cloud = isCloud();
   const desktop = isDesktopWindow();
   const sections = sectionsFor(cloud, desktop);
-  const asked = askedSection(search.section, cloud, desktop);
+  const asked = settingsSection(search, cloud, desktop);
   // Whose settings these are: the address's device (`/m/<device>/settings`,
   // else the home). With more than one device, the header can go to another's.
   const machine = useMachine();
@@ -726,12 +728,27 @@ export function SettingsView() {
   const devices = several && (
     <DevicePicker writable value={machine} onSelect={(next) => void navigate({ to: "/settings", machine: next, search: section === "general" ? {} : { section } })} />
   );
-  const [chosen, setChosen] = useState<SectionId>(asked ?? "general");
+  const [chosen, setChosen] = useState<SectionId>(asked === "mcp" ? "general" : asked ?? "general");
   const section = asked ?? chosen;
   const setSection = (next: SectionId) => {
+    if (next === "mcp" && section === "mcp") return;
+    // Keep both sides of an MCP visit addressable on reload and Back/Forward.
+    if (next === "mcp" || section === "mcp") {
+      void navigate({ to: "/settings", search: { section: next } });
+      return;
+    }
     setChosen(next);
     if (search.section) void navigate({ to: "/settings", search: {}, replace: true });
   };
+  const strip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const tab = strip.current?.querySelector<HTMLElement>(`[data-settings-section="${section}"]`);
+    if (tab?.offsetWidth) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // Old provider links focused their in-page heading. Normal category navigation keeps focus on the tab.
+    if (section === "mcp" && search.provider === "mcp") {
+      document.getElementById("provider-heading-mcp")?.focus({ preventScroll: true });
+    }
+  }, [section, search.provider, machine]);
   const View = SECTION_VIEW[section];
   return (
     <>
@@ -742,6 +759,7 @@ export function SettingsView() {
             <button
               key={id}
               type="button"
+              data-settings-section={id}
               onClick={() => setSection(id)}
               className={cn(
                 "flex h-8 items-center border-b border-border px-3 text-left text-[13px] hover:bg-hover",
@@ -759,6 +777,7 @@ export function SettingsView() {
           <span className="text-[13px] font-semibold max-md:hidden">{t(SECTION_LABEL[section])}</span>
           {devices && <span className="flex min-w-0 justify-end max-md:hidden">{devices}</span>}
           <div
+            ref={strip}
             className="min-w-0 overflow-x-auto md:hidden"
             onFocus={(event) => {
               // Handle the bubbled focus after Base UI updates the active tab.
@@ -771,7 +790,7 @@ export function SettingsView() {
                   wrap or shrink (docs/ui-spec.md §4). */}
               <TabsList className="h-9 w-max min-w-full">
                 {sections.map((id) => (
-                  <TabsTab key={id} value={id} className="shrink-0 whitespace-nowrap">
+                  <TabsTab key={id} value={id} data-settings-section={id} className="shrink-0 whitespace-nowrap">
                     {t(SECTION_LABEL[id])}
                   </TabsTab>
                 ))}
@@ -781,7 +800,7 @@ export function SettingsView() {
           {devices && <span className="flex min-w-0 md:hidden">{devices}</span>}
         </header>
         <div className="flex min-h-0 flex-1 flex-col">
-          <View />
+          <View key={section === "mcp" ? machine : undefined} />
         </div>
       </Content>
     </>

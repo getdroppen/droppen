@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentsSearch, targetProvider } from "../src/features/settings/agents/agents-tabs";
 import {
   buildMcpServerPatch,
   collectHeaderInputs,
@@ -421,15 +420,11 @@ test("collectHeaderInputs rejects empty and whitespace-only header values", () =
   );
 });
 
-test("mcpSignal counts only enabled servers whose last check failed, and deep links target mcp", () => {
+test("mcpSignal counts only enabled servers whose last check failed", () => {
   const ready = { ...sampleHttpServer, lastCheck: { checkedAt: "2026-10-02T00:00:00Z", state: "ready" as const } };
   const failing = { ...sampleHttpServer, id: "broken", enabled: true, lastCheck: { checkedAt: "2026-10-02T00:00:00Z", state: "auth_error" as const } };
   const disabledFailing = { ...failing, id: "disabled-broken", enabled: false };
   assert.equal(mcpCheckFailed(ready.lastCheck), false);
   assert.equal(mcpCheckFailed(failing.lastCheck), true);
   assert.deepEqual(mcpSignal([ready, failing, disabledFailing]), { warn: 0, danger: 1 });
-
-  assert.equal(targetProvider({ provider: "mcp" }), "mcp");
-  assert.equal(targetProvider({ tab: "mcp" }), null, "legacy tab param does not accept mcp");
-  assert.deepEqual(agentsSearch("mcp"), { section: "accounts", provider: "mcp" });
 });

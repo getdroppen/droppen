@@ -1,5 +1,5 @@
 /*
- * End-to-end DOM tests for Settings › Agents & accounts › MCP servers:
+ * End-to-end DOM tests for Settings › MCP servers:
  * list rendering, HTTP & stdio creation, strict edit patch semantics (never
  * sending null or wiping untouched credentials / cloud-hidden args),
  * connectivity checks (/check ready & error + GET /check diagnostic),
@@ -42,7 +42,7 @@ const { MachineProvider } = await import("../src/lib/machines/context.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
 const registry = await import("../src/lib/machines/registry.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
-const { AgentsSection } = await import("../src/features/settings/agents/agents-section.js");
+const { McpServersSection } = await import("../src/features/settings/mcp/mcp-servers-section.js");
 
 interface Sent {
   method: string;
@@ -52,7 +52,7 @@ interface Sent {
 
 interface MockState {
   servers: McpServerInfo[];
-  listStatus?: 200 | 403 | 404;
+  listStatus?: 200 | 403 | 404 | 500;
   listError?: Record<string, unknown>;
   checkDetails?: Record<string, McpServerCheck>;
   checkDetailStatus?: number;
@@ -143,6 +143,9 @@ function makeTransport(sent: Sent[], state: MockState): Transport {
       }
 
       if (url.pathname === "/api/mcp-servers" && request.method === "GET") {
+        if (state.listStatus === 500) {
+          return Response.json({ error: "internal_error" }, { status: 500 });
+        }
         if (state.listStatus === 404) {
           return Response.json({ error: "not_found" }, { status: 404 });
         }
@@ -286,11 +289,11 @@ async function mount(sent: Sent[], state: MockState) {
   const settings = router.createRoute({
     getParentRoute: () => rootRoute,
     path: "settings",
-    component: () => <AgentsSection />,
+    component: () => <McpServersSection />,
   });
   const routes = router.createRouter({
     routeTree: rootRoute.addChildren([settings]),
-    history: router.createMemoryHistory({ initialEntries: ["/settings?section=accounts"] }),
+    history: router.createMemoryHistory({ initialEntries: ["/settings?section=mcp"] }),
   });
   await routes.load();
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -338,6 +341,19 @@ const setInputValue = (el: HTMLInputElement | HTMLTextAreaElement | null, value:
     el.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
 
+async function openAction(id: string, action: "edit" | "delete") {
+  const menu = $(`[data-mcp-menu="${id}"]`)!;
+  menu.focus();
+  await act(async () => {
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  });
+  const item = `[data-mcp-${action}="${id}"]`;
+  await until(`${action} menu item`, () => Boolean($(item)));
+  await click($(item));
+}
+
+const disclosure = (id: string) => $(`[data-mcp-server="${id}"] [data-list-summary] button[aria-controls]`)!;
+
 test("lists HTTP and stdio MCP servers with redacted targets, header/env tags, cloud argsCount, and signals", async () => {
   const sent: Sent[] = [];
   await mount(sent, {
@@ -353,6 +369,18 @@ test("lists HTTP and stdio MCP servers with redacted targets, header/env tags, c
 
   await until("MCP rows", () => document.querySelectorAll("[data-mcp-server]").length === 2);
 
+  assert.ok($("ul[data-mcp-list] > li[data-mcp-server]"));
+  const requests = sent.length;
+  for (const id of ["example-docs", "local-repo"]) {
+    assert.equal(disclosure(id).getAttribute("aria-expanded"), "false");
+    await click(disclosure(id));
+    assert.equal(disclosure(id).getAttribute("aria-expanded"), "true");
+  }
+  await click(disclosure("example-docs"));
+  assert.ok($('[data-mcp-server="example-docs"] [data-list-details]')?.hidden);
+  assert.equal(disclosure("local-repo").getAttribute("aria-expanded"), "true");
+  await click(disclosure("example-docs"));
+  assert.equal(sent.length, requests, "expanding and collapsing never fetches diagnostics or runs a check");
   const httpRow = $('[data-mcp-server="example-docs"]')!;
   assert.match(httpRow.textContent!, /Example Docs/);
   assert.match(httpRow.textContent!, /HTTP/);
@@ -373,7 +401,7 @@ test("lists HTTP and stdio MCP servers with redacted targets, header/env tags, c
   assert.match(stdioRow.textContent!, /Bub/);
   assert.match(stdioRow.textContent!, /authentication error/);
 
-  assert.equal($('[data-provider-header="mcp"] [data-signal="failed"]')?.textContent, "1 cannot run");
+  assert.equal($('[data-mcp-header] [data-signal="failed"]')?.textContent, "1 cannot run");
 
   const viewDiagBtn = [...stdioRow.querySelectorAll("button")].find((b) =>
     /view diagnostic/i.test(b.textContent ?? ""),
@@ -463,7 +491,7 @@ test("editing preserves untouched credentials and cloud-hidden args (strict patc
   await until("MCP rows", () => document.querySelectorAll("[data-mcp-server]").length === 2);
 
   // Edit HTTP server name only -> url and headers MUST be omitted (never null)
-  await click($('[data-mcp-edit="example-docs"]'));
+  await openAction("example-docs", "edit");
   await until("edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
   await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Docs Updated");
   await click($("[data-mcp-submit]"));
@@ -473,7 +501,7 @@ test("editing preserves untouched credentials and cloud-hidden args (strict patc
   assert.deepEqual(httpEdit?.body, { name: "Docs Updated" });
 
   // Edit stdio server name only -> cloud-hidden args and env MUST be omitted
-  await click($('[data-mcp-edit="local-repo"]'));
+  await openAction("local-repo", "edit");
   await until("stdio edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
   await setInputValue($<HTMLInputElement>("[data-mcp-name-input]"), "Repo Updated");
   await click($("[data-mcp-submit]"));
@@ -515,6 +543,7 @@ test("tests connection (ready and error), toggles enabled state, and deletes wit
   await until("row ready", () => Boolean($('[data-mcp-server="example-docs"]')));
 
   // Run check -> ready with 5 tools
+  await click(disclosure("example-docs"));
   await click($('[data-mcp-check="example-docs"]'));
   await until("5 tools shown", () => /ready · 5 tools/.test($('[data-mcp-server="example-docs"]')!.textContent!));
   assert.match($('[data-mcp-server="example-docs"] [data-mcp-tools]')!.textContent!, /docs-live.*search, read, list/);
@@ -535,7 +564,7 @@ test("tests connection (ready and error), toggles enabled state, and deletes wit
   assert.deepEqual(toggleReq?.body, { enabled: false });
 
   // Delete with confirmation
-  await click($('[data-mcp-delete="example-docs"]'));
+  await openAction("example-docs", "delete");
   await until("delete confirmation dialog", () => Boolean($('[data-mcp-delete-confirm="example-docs"]')));
   await click($("[data-mcp-confirm-delete]"));
   await until("server removed", () => !$('[data-mcp-server="example-docs"]') && Boolean($("[data-mcp-empty]")));
@@ -548,7 +577,7 @@ test("replace mode with empty inputs and cloud-hidden args cleared back do not w
   await until("MCP rows", () => document.querySelectorAll("[data-mcp-server]").length === 2);
 
   // HTTP edit: click Replace headers, leave empty -> submit stays disabled; rename only omits `headers`
-  await click($('[data-mcp-edit="example-docs"]'));
+  await openAction("example-docs", "edit");
   await until("HTTP edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
   await click($("[data-mcp-replace-headers]"));
   assert.equal(
@@ -564,7 +593,7 @@ test("replace mode with empty inputs and cloud-hidden args cleared back do not w
   assert.deepEqual(httpPut?.body, { name: "Docs Safe Rename" });
 
   // stdio edit: click Replace variables with comment-only block + click Replace arguments with 0 rows -> omit both
-  await click($('[data-mcp-edit="local-repo"]'));
+  await openAction("local-repo", "edit");
   await until("stdio edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
   await click($("[data-mcp-replace-env]"));
   await setInputValue($<HTMLTextAreaElement>("[data-mcp-env-input]"), "# comment only\n   ");
@@ -602,7 +631,7 @@ test("stdio per-row arguments preserve leading/trailing spaces verbatim and bloc
   await until("MCP row", () => Boolean($('[data-mcp-server="local-repo"]')));
 
   // Cloud-hidden edit: replace arguments + add empty row -> submit disabled, never sends {"args":[""]}
-  await click($('[data-mcp-edit="local-repo"]'));
+  await openAction("local-repo", "edit");
   await until("cloud edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
   await click($("[data-mcp-replace-args]"));
   await click($("[data-mcp-add-arg]"));
@@ -658,7 +687,7 @@ test("stdio per-row arguments preserve leading/trailing spaces verbatim and bloc
   });
 
   // Reopen edit -> exact rows shown verbatim, submit disabled when untouched, rename omits args
-  await click($('[data-mcp-edit="verbatim-args"]'));
+  await openAction("verbatim-args", "edit");
   await until("edit modal reopened", () => Boolean($('[data-mcp-modal="edit"]')));
   assert.equal($<HTMLInputElement>('[data-mcp-arg-row="0"] input')!.value, " foo ");
   assert.equal($<HTMLInputElement>('[data-mcp-arg-row="1"] input')!.value, "--include=a,b");
@@ -685,4 +714,62 @@ test("gracefully degrades on 404 (older server) and 403 (forbidden) without cras
   await mount(sent403, { servers: [], listStatus: 403 });
   await until("403 forbidden notice", () => Boolean($("[data-mcp-forbidden]")));
   assert.match($("[data-mcp-forbidden]")!.textContent!, /primary user credential/i);
+});
+
+test("row summaries, details, accessible names and menus expose credential names only", async () => {
+  const http = { ...HTTP_SERVER, headers: [{ name: "Authorization", value: "header-sentinel" }] };
+  const stdio = { ...STDIO_CLOUD_SERVER, env: "REPO_TOKEN=env-sentinel" };
+  await mount([], { servers: [http, stdio] });
+  await until("both servers", () => document.querySelectorAll("[data-mcp-server]").length === 2);
+  for (const id of [http.id, stdio.id]) {
+    assert.doesNotMatch(document.body.innerHTML, /header-sentinel|env-sentinel/);
+    await click(disclosure(id));
+    assert.match(disclosure(id).getAttribute("aria-label")!, new RegExp(id));
+    assert.match($(`[data-mcp-menu="${id}"]`)!.getAttribute("aria-label")!, new RegExp(id));
+  }
+  await openAction(http.id, "edit");
+  await until("edit modal", () => Boolean($('[data-mcp-modal="edit"]')));
+  assert.doesNotMatch(document.body.innerHTML, /header-sentinel|env-sentinel/);
+});
+
+test("the server limit blocks adding but keeps import available for overwrites", async () => {
+  await mount([], { servers: Array.from({ length: 32 }, (_, i) => ({ ...HTTP_SERVER, id: `docs-${i}` })) });
+  await until("server limit", () => Boolean($("[data-mcp-add]")));
+  assert.equal($<HTMLButtonElement>("[data-mcp-add]")!.disabled, true);
+  assert.equal($<HTMLButtonElement>("[data-mcp-import]")!.disabled, false);
+  assert.match($("[data-mcp-section]")!.textContent!, /limit reached \(32 servers\)/);
+});
+
+test("a limited device only requests a diagnostic on demand and shows the restriction", async () => {
+  const sent: Sent[] = [];
+  await mount(sent, { servers: [STDIO_CLOUD_SERVER], checkDetailStatus: 403 });
+  await until("failed row", () => Boolean($("[data-mcp-server]")));
+  await click(disclosure("local-repo"));
+  assert.equal(sent.some((s) => s.path.endsWith("/check")), false);
+  await click($("[data-mcp-diagnostic]"));
+  await until("diagnostic withheld", () => Boolean($("[data-mcp-withheld]")));
+  assert.deepEqual(sent.filter((s) => s.path.endsWith("/check")).map((s) => s.method), ["GET"]);
+});
+
+test("a missing diagnostic is explained without running a check", async () => {
+  const sent: Sent[] = [];
+  await mount(sent, { servers: [STDIO_CLOUD_SERVER] });
+  await until("failed row", () => Boolean($("[data-mcp-server]")));
+  await click(disclosure("local-repo"));
+  await click($("[data-mcp-diagnostic]"));
+  await until("no diagnostic", () => /No diagnostic recorded/.test($("[data-list-summary]")!.textContent!));
+  assert.deepEqual(sent.filter((s) => s.path.endsWith("/check")).map((s) => s.method), ["GET"]);
+});
+
+test("a failed list request shows Retry without an empty list or actions until recovery", async () => {
+  const sent: Sent[] = [];
+  const state: MockState = { servers: [HTTP_SERVER], listStatus: 500 };
+  await mount(sent, state);
+  await until("list error", () => Boolean($("[data-mcp-error]")));
+  assert.equal(Boolean($("[data-mcp-empty], [data-mcp-list], [data-mcp-add], [data-mcp-import]")), false);
+  state.listStatus = 200;
+  await click($("[data-list-state] button"));
+  await until("list recovered", () => Boolean($("[data-mcp-server]")));
+  assert.equal(Boolean($("[data-mcp-error]")), false);
+  assert.deepEqual(sent.filter((s) => s.path === "/api/mcp-servers").map((s) => s.method), ["GET", "GET"]);
 });

@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 47);
+  assert.equal(PREVIEW_SCENARIOS.length, 52);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -129,6 +129,35 @@ test("every registered preview scenario builds a working mock server", async () 
 
   // Unknown id falls back to default scenario
   assert.equal(getScenario("unknown").id, DEFAULT_SCENARIO_ID);
+});
+
+test("MCP previews use the settings route, separate diagnostics and real row actions", () => {
+  const clock = createClock(FIXED_NOW_MS);
+  const scenarios = PREVIEW_SCENARIOS.filter((s) => s.id.startsWith("settings-mcp"));
+  assert.equal(scenarios.length, 5);
+  for (const scenario of scenarios) {
+    assert.equal(scenario.defaultRoute, "/settings?section=mcp");
+    const state = scenario.createState(clock);
+    const rows = state.mcpServers.servers;
+    assert.equal(rows.length, scenario.id === "settings-mcp-empty" ? 0 : 3);
+    assert.ok(rows.every((row) => !row.lastCheck?.error));
+    if (scenario.id === "settings-mcp-error") {
+      assert.match(state.mcpCheckDetails.get(rows[0].id)?.error ?? "", /401/);
+      assert.equal(rows[2].enabled, false);
+      assert.equal(rows[2].lastCheck?.state, "unreachable");
+    }
+    if (scenario.id === "settings-mcp-checking") {
+      assert.equal(state.mcpCheckDelay?.id, rows[0].id);
+      assert.ok(scenario.openOnLoad?.includes("data-mcp-check"));
+    } else {
+      assert.equal(state.mcpCheckDelay, undefined);
+    }
+    if (scenario.id === "settings-mcp-long") {
+      assert.ok(scenario.openOnLoad?.includes("aria-controls"));
+      assert.ok((rows[0].url?.length ?? 0) > 2000);
+      assert.equal(rows[0].lastCheck?.toolNames?.length, 24);
+    }
+  }
 });
 
 test("MockDesktopBridge builds distinct UpdateStatus presets, mutates settings, and dispatches lifecycle events", () => {
@@ -403,7 +432,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 39);
+  assert.equal(localScenarios.length, 44);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 
