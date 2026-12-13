@@ -9,7 +9,7 @@ import { expect, test, type Page } from "@playwright/test";
 //   goes back to the field after it (a phone leaves the keyboard down);
 // - the focus stays in it: Tab goes round its own controls;
 // - a press on the backdrop does not close it; × throws the recording away,
-//   and nothing is sent;
+//   nothing is sent, and the focus goes back to the field;
 // - a failure stays in it: "record again" records anew, "close" leaves the
 //   message as it was;
 // - with less motion asked for, a level bar stands in for the waveform;
@@ -87,7 +87,7 @@ test("the focus stays in the modal: Tab goes round its own controls", async ({ p
   await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
 });
 
-test("a press on the backdrop does not close it; × throws the recording away and sends nothing", async ({ page }) => {
+test("a press on the backdrop does not close it; × throws the recording away and sends nothing", async ({ page, isMobile }) => {
   await open(page);
   await composer(page).fill("draft");
   await startRecording(page);
@@ -105,6 +105,9 @@ test("a press on the backdrop does not close it; × throws the recording away an
   await page.waitForTimeout(800);
   expect(await uploads(page)).toBe(0);
   await expect(composer(page)).toHaveValue("draft");
+  // Back in the field it was opened from (a phone leaves the keyboard down).
+  if (isMobile) await expect(composer(page)).not.toBeFocused();
+  else await expect(composer(page)).toBeFocused();
 });
 
 test("a failure stays in the modal: record again records anew, and close leaves the message as it was", async ({ page }) => {
