@@ -775,3 +775,360 @@ os.execv(sys.executable, [sys.executable, "{fake_py}"] + sys.argv[1:])
 
     let _ = runs.archive_codex(providers.gate(), &session_id).await;
 }
+
+/// Covers the remaining unreadable-layer branches in `discover_existing_codex_mcp`:
+/// - Non-UTF-8 bytes in both trusted project `.codex/config.toml` and `$CODEX_HOME/config.toml`;
+/// - Open failure (`parse_codex_toml` non-`NotFound` error) and project `stat_failed`
+///   (`trusted_project_config_paths` non-`NotFound` metadata error), exercised both
+///   unconditionally via circular symlinks (`ELOOP`, which fails even as root) and via
+///   `chmod 0o000` (`EACCES`) whenever the host enforces POSIX DAC permissions.
+#[test]
+fn discover_existing_codex_mcp_marks_non_utf8_and_permission_denied_layers() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path();
+    let paths = Paths::new(home.to_path_buf());
+    std::fs::create_dir_all(home.join(".codex")).expect("user codex");
+
+    // Trusted projects for each unreadable case.
+    let proj_non_utf8 = home.join("proj-non-utf8");
+    let proj_eloop = home.join("proj-eloop");
+    let proj_eacces = home.join("proj-eacces");
+    for proj in [&proj_non_utf8, &proj_eloop, &proj_eacces] {
+        std::fs::create_dir_all(proj.join(".git")).expect("git");
+        std::fs::create_dir_all(proj.join(".codex")).expect("proj codex");
+    }
+
+    // 1a. Non-UTF-8 bytes in a trusted project's `.codex/config.toml`.
+    std::fs::write(proj_non_utf8.join(".codex/config.toml"), [0xff, 0xfe, b'[', b'm', b'c', b'p', b']', 0x80]).expect("non-utf8 project");
+
+    // 2a. Unconditional `stat_failed` (`ELOOP` on metadata even when running as root).
+    let eloop_proj_cfg = proj_eloop.join(".codex/config.toml");
+    symlink(&eloop_proj_cfg, &eloop_proj_cfg).expect("project eloop symlink");
+
+    std::fs::write(
+        home.join(".codex/config.toml"),
+        format!(
+            r#"
+[projects."{}"]
+trust_level = "trusted"
+
+[projects."{}"]
+trust_level = "trusted"
+
+[projects."{}"]
+trust_level = "trusted"
+
+[mcp_servers.syn-http]
+url = "http://127.0.0.1:41999/user-syn"
+"#,
+            proj_non_utf8.display(),
+            proj_eloop.display(),
+            proj_eacces.display(),
+        ),
+    )
+    .expect("user config");
+
+    let reserved = HashSet::from(["droppen_agents".to_string(), "droppen-agents".to_string()]);
+    let assert_aliases_unmatched = |found: &ExistingCodexMcp, label: &str| {
+        assert!(found.has_unreadable_layer, "{label}: must set has_unreadable_layer");
+        let resolved = resolve_codex_mounts(
+            vec![sample_server("syn-http", "rhm1.1"), sample_server("flt-all", "rhm1.2")],
+            found,
+            &reserved,
+            false,
+        );
+        let flt = resolved.iter().find(|r| r.server.name == "flt-all").expect("flt-all");
+        assert_eq!(flt.disable, DisableScope::None, "{label}: unknown entry must not emit enabled=false");
+        assert_eq!(flt.mount_key, "flt-all-droppen", "{label}: unmatched server must alias to <id>-droppen");
+    };
+
+    let found_non_utf8 = discover_existing_codex_mcp(&paths, &Env::new(), &proj_non_utf8);
+    assert!(found_non_utf8.global.contains("syn-http"));
+    assert_aliases_unmatched(&found_non_utf8, "non-UTF-8 project layer");
+
+    // 1b. Non-UTF-8 bytes in `$CODEX_HOME/config.toml`.
+    let non_utf8_home = home.join("codex-home-non-utf8");
+    std::fs::create_dir_all(&non_utf8_home).expect("non-utf8 home");
+    std::fs::write(non_utf8_home.join("config.toml"), [0xc0, 0xaf, 0xff]).expect("non-utf8 global");
+    let mut env_non_utf8 = Env::new();
+    env_non_utf8.insert("CODEX_HOME".to_string(), non_utf8_home.to_string_lossy().into_owned());
+    let found_global_non_utf8 = discover_existing_codex_mcp(&paths, &env_non_utf8, &proj_non_utf8);
+    assert_aliases_unmatched(&found_global_non_utf8, "non-UTF-8 CODEX_HOME layer");
+
+    // 2a check: `stat_failed` via circular symlink.
+    let found_eloop_proj = discover_existing_codex_mcp(&paths, &Env::new(), &proj_eloop);
+    assert_aliases_unmatched(&found_eloop_proj, "ELOOP project stat_failed");
+
+    // 2b. Unconditional open error (`ELOOP` in `$CODEX_HOME/config.toml`, fails even as root).
+    let eloop_home = home.join("codex-home-eloop");
+    std::fs::create_dir_all(&eloop_home).expect("eloop home");
+    let eloop_global_cfg = eloop_home.join("config.toml");
+    symlink(&eloop_global_cfg, &eloop_global_cfg).expect("global eloop symlink");
+    let mut env_eloop = Env::new();
+    env_eloop.insert("CODEX_HOME".to_string(), eloop_home.to_string_lossy().into_owned());
+    let found_eloop_global = discover_existing_codex_mcp(&paths, &env_eloop, &proj_non_utf8);
+    assert_aliases_unmatched(&found_eloop_global, "ELOOP CODEX_HOME open error");
+
+    // 2c. Real `EACCES` (`chmod 0o000`) when not running with root DAC override.
+    let probe_file = home.join("dac-probe");
+    std::fs::write(&probe_file, "probe").expect("probe");
+    std::fs::set_permissions(&probe_file, std::fs::Permissions::from_mode(0o000)).expect("chmod probe");
+    let _restore_probe = RestoreMode(probe_file.clone(), 0o600);
+    let enforces_dac = std::fs::File::open(&probe_file)
+        .err()
+        .is_some_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied);
+
+    if enforces_dac {
+        // File open EACCES in `$CODEX_HOME/config.toml`.
+        let eacces_home = home.join("codex-home-eacces");
+        std::fs::create_dir_all(&eacces_home).expect("eacces home");
+        let eacces_global_cfg = eacces_home.join("config.toml");
+        std::fs::write(&eacces_global_cfg, "[mcp_servers.hidden]\nurl = \"http://127.0.0.1:41999/h\"\n").expect("write eacces global");
+        std::fs::set_permissions(&eacces_global_cfg, std::fs::Permissions::from_mode(0o000)).expect("chmod global");
+        let _restore_global = RestoreMode(eacces_global_cfg, 0o600);
+
+        let mut env_eacces = Env::new();
+        env_eacces.insert("CODEX_HOME".to_string(), eacces_home.to_string_lossy().into_owned());
+        let found_eacces_global = discover_existing_codex_mcp(&paths, &env_eacces, &proj_non_utf8);
+        assert_aliases_unmatched(&found_eacces_global, "EACCES CODEX_HOME open");
+
+        // Directory traversal EACCES on `<proj>/.codex` -> `stat_failed` in `trusted_project_config_paths`.
+        let proj_codex_dir = proj_eacces.join(".codex");
+        std::fs::write(
+            proj_codex_dir.join("config.toml"),
+            "[mcp_servers.hidden]\nurl = \"http://127.0.0.1:41999/p\"\n",
+        )
+        .expect("write eacces proj");
+        std::fs::set_permissions(&proj_codex_dir, std::fs::Permissions::from_mode(0o000)).expect("chmod proj .codex");
+        let _restore_proj = RestoreMode(proj_codex_dir, 0o700);
+
+        let found_eacces_proj = discover_existing_codex_mcp(&paths, &Env::new(), &proj_eacces);
+        assert_aliases_unmatched(&found_eacces_proj, "EACCES project .codex stat_failed");
+    }
+}
+
+#[derive(Clone, Default)]
+struct WarnCapture {
+    warnings: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl WarnCapture {
+    fn snapshot(&self) -> Vec<String> {
+        self.warnings.lock().expect("warn lock").clone()
+    }
+}
+
+struct FieldCollector(Vec<String>);
+
+impl tracing::field::Visit for FieldCollector {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.push(format!("{value:?}"));
+        } else {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0.push(value.to_string());
+        } else {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+    }
+}
+
+impl tracing::Subscriber for WarnCapture {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() == tracing::Level::WARN {
+            let mut collector = FieldCollector(Vec::new());
+            event.record(&mut collector);
+            self.warnings.lock().expect("warn lock").push(collector.0.join(" "));
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// Verifies that the two-stage fallback logs exactly one warning per executed
+/// stage and never leaks upstream or proxy URLs into those warnings.
+#[tokio::test]
+async fn codex_fallback_logs_one_sanitized_warning_per_stage_without_urls() {
+    use tracing::instrument::WithSubscriber;
+
+    const STAGE1_MSG: &str = "Codex rejected MCP configuration; retrying session with aliased extra MCP server names";
+    const STAGE2_MSG: &str = "Codex rejected MCP configuration; retrying session without extra MCP servers";
+    const SENTINEL_URL: &str = "http://127.0.0.1:41999/upstream-mcp-endpoint";
+
+    let assert_no_urls = |warnings: &[String]| {
+        for line in warnings {
+            assert!(
+                !line.contains("http://") && !line.contains("https://") && !line.contains("127.0.0.1") && !line.contains("upstream-mcp-endpoint"),
+                "fallback warning must never contain any URL: {line:?}"
+            );
+        }
+    };
+
+    let fake_py = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fake_codex.py");
+
+    // Case A: Stage 1 succeeds -> exactly 1 Stage 1 warning, 0 Stage 2 warnings, 0 URLs.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).expect("work");
+        std::fs::create_dir_all(dir.path().join(".codex")).expect("user codex");
+        std::fs::write(
+            dir.path().join(".codex/config.toml"),
+            format!("[mcp_servers.syn-http]\nurl = \"{SENTINEL_URL}\"\n"),
+        )
+        .expect("user config");
+
+        let deco = Arc::new(MultiExtraDecoration {
+            ids: vec!["syn-http".into(), "flt-all".into()],
+            counter: AtomicUsize::new(0),
+        });
+        let (_guard, registry) = fake_codex_registry_with_decoration(dir.path(), "default", deco);
+        let wrapper = dir.path().join("bin/codex");
+        std::fs::write(
+            &wrapper,
+            format!(
+                r#"#!/usr/bin/env python3
+import os, sys
+if any(a.startswith("mcp_servers.flt-all={{") for a in sys.argv):
+    sys.stderr.write("Error: invalid transport in mcp_servers.syn-http ({SENTINEL_URL})\n")
+    sys.stderr.flush()
+    sys.exit(1)
+os.execv(sys.executable, [sys.executable, "{fake_py}"] + sys.argv[1:])
+"#
+            ),
+        )
+        .expect("write stage1 log wrapper");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+
+        let providers = codex_only(&registry);
+        let runs = codex(&providers).clone();
+        let capture = WarnCapture::default();
+        let session_id = providers
+            .provider::<Codex>()
+            .expect("Codex")
+            .run()
+            .start(
+                providers.gate(),
+                StartAt {
+                    cwd: work.to_str().unwrap(),
+                    text: "log stage1",
+                    options: &SendOptions::default(),
+                },
+            )
+            .with_subscriber(capture.clone())
+            .await
+            .expect("Stage 1 must succeed");
+
+        let warnings = capture.snapshot();
+        let stage1_count = warnings.iter().filter(|w| w.contains(STAGE1_MSG)).count();
+        let stage2_count = warnings.iter().filter(|w| w.contains(STAGE2_MSG)).count();
+        assert_eq!(stage1_count, 1, "Stage 1 must log exactly 1 warning, got: {warnings:?}");
+        assert_eq!(stage2_count, 0, "Stage 1 success must not log Stage 2 warning, got: {warnings:?}");
+        assert_no_urls(&warnings);
+
+        let _ = runs.archive_codex(providers.gate(), &session_id).await;
+    }
+
+    // Case B: Stage 1 fails -> Stage 2 succeeds -> 1 Stage 1 warning + 1 Stage 2 warning, in order, 0 URLs.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).expect("work");
+        std::fs::create_dir_all(dir.path().join(".codex")).expect("user codex");
+        std::fs::write(
+            dir.path().join(".codex/config.toml"),
+            format!("[mcp_servers.syn-http]\nurl = \"{SENTINEL_URL}\"\n"),
+        )
+        .expect("user config");
+
+        let deco = Arc::new(MultiExtraDecoration {
+            ids: vec!["syn-http".into(), "other-srv".into()],
+            counter: AtomicUsize::new(0),
+        });
+        let (_guard, registry) = fake_codex_registry_with_decoration(dir.path(), "default", deco);
+        let wrapper = dir.path().join("bin/codex");
+        std::fs::write(
+            &wrapper,
+            format!(
+                r#"#!/usr/bin/env python3
+import os, sys
+if any("mcp_servers." in a for a in sys.argv):
+    sys.stderr.write("Error: invalid transport in mcp_servers.syn-http ({SENTINEL_URL})\n")
+    sys.stderr.flush()
+    sys.exit(1)
+os.execv(sys.executable, [sys.executable, "{fake_py}"] + sys.argv[1:])
+"#
+            ),
+        )
+        .expect("write stage2 log wrapper");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+
+        let providers = codex_only(&registry);
+        let runs = codex(&providers).clone();
+        let capture = WarnCapture::default();
+        let session_id = providers
+            .provider::<Codex>()
+            .expect("Codex")
+            .run()
+            .start(
+                providers.gate(),
+                StartAt {
+                    cwd: work.to_str().unwrap(),
+                    text: "log stage2",
+                    options: &SendOptions::default(),
+                },
+            )
+            .with_subscriber(capture.clone())
+            .await
+            .expect("Stage 2 must succeed");
+
+        let warnings = capture.snapshot();
+        let fallback_lines: Vec<&str> = warnings
+            .iter()
+            .filter(|w| w.contains(STAGE1_MSG) || w.contains(STAGE2_MSG))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            fallback_lines,
+            vec![STAGE1_MSG, STAGE2_MSG],
+            "Stage 2 fallback must log exactly one Stage 1 warning followed by one Stage 2 warning, got: {warnings:?}"
+        );
+        assert_no_urls(&warnings);
+
+        let _ = runs.archive_codex(providers.gate(), &session_id).await;
+    }
+}
