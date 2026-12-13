@@ -2,8 +2,8 @@
  * Settings › MCP servers:
  *
  * Manages instance-scoped extra MCP servers (`/api/mcp-servers*`) mounted into
- * ACP and Antigravity sessions. Exports both the pure presentational view
- * (`McpServersView`) and the connected container (`McpServersSection`).
+ * Claude Code, Codex, Antigravity, and ACP sessions. Exports both the pure
+ * presentational view (`McpServersView`) and the connected container (`McpServersSection`).
  */
 import { DownloadSimpleIcon, PlugsIcon, PlusIcon } from "@phosphor-icons/react";
 import { useMemo, useRef, useState } from "react";
@@ -18,7 +18,14 @@ import { SettingsColumn, SettingsHint, SettingsNote } from "@/features/settings/
 import { SectionSignals } from "@/features/settings/section-signals";
 import { useApi } from "@/lib/machines/context";
 import { McpImportModal } from "./mcp-import-modal";
-import { MAX_MCP_SERVERS, mcpSignal, type McpServerCheck, type McpServerInfo, type McpServerUpdate } from "./mcp-model";
+import {
+  MAX_MCP_SERVERS,
+  mcpSignal,
+  resolveMcpAgentMap,
+  type McpServerCheck,
+  type McpServerInfo,
+  type McpServerUpdate,
+} from "./mcp-model";
 import { McpServerModal, type McpAgentOption } from "./mcp-server-modal";
 import { McpServerRow } from "./mcp-server-row";
 import {
@@ -73,8 +80,8 @@ export function McpServersView({
   onLoadDetail,
 }: McpServersViewProps) {
   const { t } = useTranslation();
-  const agentNames = useMemo(
-    () => new Map(availableAgents.map((agent) => [agent.id, agent.name])),
+  const resolvedAgents = useMemo(
+    () => resolveMcpAgentMap(availableAgents),
     [availableAgents],
   );
 
@@ -115,7 +122,7 @@ export function McpServersView({
         </header>
         <div className="flex flex-col gap-1.5 border-b border-border p-3">
           <SettingsHint>
-            {t("Extra MCP servers attached to ACP and Antigravity sessions on this device. Header values, environment variables, and URL query secrets are stored privately and never shown back.")}
+            {t("Extra MCP servers attached to Claude Code, Codex, Antigravity, and ACP sessions on this device. Header values, environment variables, and URL query secrets are stored privately and never shown back.")}
           </SettingsHint>
           {atLimit && <SettingsHint>{t("limit reached ({{n}} servers)", { n: MAX_MCP_SERVERS })}</SettingsHint>}
         </div>
@@ -146,7 +153,7 @@ export function McpServersView({
             state={servers.length ? null : (
               <ListState kind="empty">
                 <span data-mcp-empty="">
-                  {t("No extra MCP servers configured yet. Add an HTTP endpoint or a local stdio command to make its tools available to ACP and Antigravity sessions.")}
+                  {t("No extra MCP servers configured yet. Add an HTTP endpoint or a local stdio command to make its tools available across your agent sessions.")}
                 </span>
               </ListState>
             )}
@@ -161,7 +168,7 @@ export function McpServersView({
                 loadingDetail={loadingDetailIds.has(server.id)}
                 busy={busyIds.has(server.id)}
                 actionError={rowErrors[server.id] ?? null}
-                agentNames={agentNames}
+                resolvedAgents={resolvedAgents}
                 onToggle={(enabled) => onToggle(server, enabled)}
                 onCheck={() => onCheck(server)}
                 onLoadDetail={() => onLoadDetail(server)}
