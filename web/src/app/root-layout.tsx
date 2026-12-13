@@ -31,7 +31,7 @@ import { RegMark } from "@/components/reg-mark";
 import { RailHint } from "@/components/ui/rail-hint";
 import { applyFontSize } from "@/lib/font-size";
 import { applyThemeMode, MODE_ICONS, NEXT_MODE, storedThemeMode, type ThemeMode } from "@/lib/theme";
-import { viewShortcutsHeld } from "@/lib/view-shortcuts";
+import { useViewHeld, viewHeld } from "@/lib/view-hold";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "@/api/errors";
 import { AppFrames } from "@/features/apps/app-frames";
@@ -368,7 +368,7 @@ function PaneHotkeys() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
         // Not from behind the recording modal: the composer it fills would go.
-        if (viewShortcutsHeld()) return;
+        if (viewHeld()) return;
         const screenApi = getActiveTreeApi();
         (screenApi ?? panesRef.current).splitFocused(e.shiftKey ? "column" : "row");
       }
@@ -383,7 +383,13 @@ function PaneArea() {
   const panes = usePanes();
   const panesRef = useRef(panes);
   panesRef.current = panes;
-  const desktop = useMediaQuery("(min-width: 768px)");
+  const wide = useMediaQuery("(min-width: 768px)");
+  // While the recording modal is open the layout stays on its side of the
+  // breakpoint: the other side builds the routed view anew, and the composer
+  // the transcript is for with it. It follows the window once the modal lets go.
+  const held = useViewHeld();
+  const [desktop, setDesktop] = useState(wide);
+  if (!held && desktop !== wide) setDesktop(wide);
   // The routed view's device: what a pane beside it picks from until told otherwise.
   const routeMachine = useRouteMachine();
   const renderLeaf = useCallback(

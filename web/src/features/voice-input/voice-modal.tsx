@@ -24,7 +24,7 @@ import { LiveDot } from "@/components/live-dot";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { PortalHost } from "@/lib/portal-host";
-import { holdViewShortcuts } from "@/lib/view-shortcuts";
+import { holdView } from "@/lib/view-hold";
 import { MAX_RECORDING_MS, type VoiceState } from "./recorder";
 import type { VoiceInput } from "./use-voice-input";
 import { recordingClock, SETTINGS_CODES, voiceDeniedText, voiceFailureText } from "./voice-text";
@@ -150,9 +150,9 @@ export function VoiceModal({
   const host = useContext(PortalHost);
   const { state } = voice;
   const open = state.kind !== "idle";
-  // While it is open, no chord splits a pane, opens another view or searches
-  // behind it: the composer a transcription goes into stays where it is.
-  useEffect(() => (open ? holdViewShortcuts() : undefined), [open]);
+  // While it is open, nothing changes what is behind it (a chord, the layout
+  // across the phone breakpoint): the composer a transcription goes into stays.
+  useEffect(() => (open ? holdView() : undefined), [open]);
   // While it closes, it goes on showing what it showed.
   const lastRef = useRef<Exclude<VoiceState, { kind: "idle" }>>({ kind: "starting" });
   if (state.kind !== "idle") lastRef.current = state;
