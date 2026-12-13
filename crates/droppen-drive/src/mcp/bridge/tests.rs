@@ -1238,7 +1238,7 @@ fn file_mode_loads_0600_config_and_rejects_loose_missing_and_mismatched_entries(
             },
             "sample-memory-other": {
                 "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",
-                "token": "rhm1.bad-suffix"
+                "token": "rhm1.alias-3"
             },
             "sample-memory-droppen-abc": {
                 "url": "http://127.0.0.1:4800/api/mcp-proxy/sample-memory",

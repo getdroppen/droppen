@@ -77,3 +77,14 @@ targetRules = ["generic-api-key"]
 paths = ['''^web/test/a2a-settings-dom\.test\.tsx$''']
 regexTarget = "secret"
 regexes = ['''^dpa_n4x8w2_c3ludGhldGljLW5vdC1hLXJlYWwtc2VjcmV0LWF0LWFsbA$''']
+
+# A made-up bridge proxy token fixture (`rhm1.bad-suffix`) in an earlier
+# commit of the MCP bridge file-mode tests; replaced in HEAD, kept here so
+# the full-history scan stays green.
+[[allowlists]]
+description = "a made-up MCP bridge test token in bridge/tests.rs"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^crates/droppen-drive/src/mcp/bridge/tests\.rs$''']
+regexTarget = "secret"
+regexes = ['''^rhm1\.bad-suffix$''']
