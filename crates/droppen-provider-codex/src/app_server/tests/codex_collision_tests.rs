@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use droppen_base::process_env::{Env, MCP_CONFIG_ENV, MCP_TOKEN_ENV, MCP_URL_ENV};
 use droppen_instance::paths::Paths;
 
-use super::codex_config::{discover_existing_codex_mcp, extract_mcp_config_error_server, resolve_codex_mounts, DisableScope, ExistingCodexMcp};
+use super::codex_config::{discover_existing_codex_mcp, is_mcp_config_error, resolve_codex_mounts, DisableScope, ExistingCodexMcp};
 use super::fake_codex::{codex, fake_codex_registry_with_decoration, list_dir_names};
 use super::*;
 
@@ -121,6 +121,7 @@ fn resolve_codex_mounts_disables_colliding_entries_and_picks_deterministic_non_c
             "avoid-peer".to_string(),
         ]),
         project: HashSet::from(["proj-only".to_string()]),
+        has_unreadable_layer: false,
     };
     let reserved = HashSet::from(["droppen_agents".to_string(), "droppen-agents".to_string()]);
     let long64 = "a".repeat(64);
@@ -137,7 +138,7 @@ fn resolve_codex_mounts_disables_colliding_entries_and_picks_deterministic_non_c
         sample_server(&long64, "rhm1.7"),
     ];
 
-    let resolved = resolve_codex_mounts(servers, &existing_with_long, &reserved);
+    let resolved = resolve_codex_mounts(servers, &existing_with_long, &reserved, false);
     let by_id = |id: &str| resolved.iter().find(|r| r.server.name == id).expect(id);
 
     let clean = by_id("clean-srv");
@@ -439,43 +440,277 @@ trust_level = "trusted"
 }
 
 #[test]
-fn extract_mcp_config_error_server_parses_codex_error_formats_without_leaking_values() {
-    assert_eq!(
-        extract_mcp_config_error_server("failed to load configuration: url is not supported for stdio\nin `mcp_servers.sample-srv`").as_deref(),
-        Some("sample-srv")
-    );
-    assert_eq!(
-        extract_mcp_config_error_server("failed to load configuration: invalid transport in mcp_servers.example-srv-droppen").as_deref(),
-        Some("example-srv-droppen")
-    );
-    assert_eq!(extract_mcp_config_error_server("unrelated network timeout"), None);
+fn is_mcp_config_error_recognizes_codex_mcp_error_formats() {
+    assert!(is_mcp_config_error(
+        "failed to load configuration: url is not supported for stdio\nin `mcp_servers.sample-srv`"
+    ));
+    assert!(is_mcp_config_error(
+        "failed to load configuration: invalid transport in mcp_servers.example-srv-droppen"
+    ));
+    assert!(!is_mcp_config_error("unrelated network timeout"));
 }
 
-/// H1(②): if `thread/start` fails with a Codex MCP configuration load error
-/// naming one Droppen server, `open_codex_thread` drops that server, keeps the
-/// other Droppen servers, and retries so the session starts cleanly.
+/// Unreadable active config layers (oversized >1 MiB, invalid TOML, or
+/// permission denied) mark `has_unreadable_layer = true` so Droppen aliases
+/// every extra server to `<id>-droppen` while emitting `enabled=false` ONLY
+/// for positively detected collisions (never for unknown entries).
+#[test]
+fn discover_existing_codex_mcp_marks_unreadable_layers_and_aliases_without_disabling_unknowns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path();
+    let paths = Paths::new(home.to_path_buf());
+    std::fs::create_dir_all(home.join(".codex")).expect("user codex");
+
+    // Oversized (>1 MiB) trusted project `.codex/config.toml` alongside three
+    // readable global collisions (`syn-http`, `syn-stdio`, `flt-codex`).
+    let proj_big = home.join("proj-big");
+    std::fs::create_dir_all(proj_big.join(".git")).expect("git");
+    std::fs::create_dir_all(proj_big.join(".codex")).expect("proj codex");
+    let mut big_toml = String::from("[mcp_servers.flt-all]\nurl = \"http://127.0.0.1:9999/mcp\"\n");
+    big_toml.push_str(&"# padding line for >1 MiB config\n".repeat(40_000));
+    assert!(big_toml.len() > 1024 * 1024);
+    std::fs::write(proj_big.join(".codex/config.toml"), big_toml).expect("big config");
+
+    // Invalid TOML project config.
+    let proj_bad = home.join("proj-bad");
+    std::fs::create_dir_all(proj_bad.join(".git")).expect("git");
+    std::fs::create_dir_all(proj_bad.join(".codex")).expect("proj bad codex");
+    std::fs::write(proj_bad.join(".codex/config.toml"), "[[[broken toml").expect("broken toml");
+
+    std::fs::write(
+        home.join(".codex/config.toml"),
+        format!(
+            r#"
+[projects."{}"]
+trust_level = "trusted"
+
+[projects."{}"]
+trust_level = "trusted"
+
+[mcp_servers.syn-http]
+url = "http://127.0.0.1:1/a"
+
+[mcp_servers.syn-stdio]
+command = "/bin/echo"
+
+[mcp_servers.flt-codex]
+command = "/bin/echo"
+"#,
+            proj_big.display(),
+            proj_bad.display(),
+        ),
+    )
+    .expect("user config");
+
+    let found_big = discover_existing_codex_mcp(&paths, &Env::new(), &proj_big);
+    assert!(found_big.has_unreadable_layer, "oversized project layer must set has_unreadable_layer");
+    assert!(found_big.global.contains("syn-http"));
+    assert!(found_big.global.contains("syn-stdio"));
+    assert!(found_big.global.contains("flt-codex"));
+    assert!(!found_big.project.contains("flt-all"));
+
+    let servers = vec![
+        sample_server("syn-http", "rhm1.1"),
+        sample_server("syn-stdio", "rhm1.2"),
+        sample_server("flt-codex", "rhm1.3"),
+        sample_server("flt-all", "rhm1.4"),
+    ];
+    let reserved = HashSet::from(["droppen_agents".to_string(), "droppen-agents".to_string()]);
+    let resolved = resolve_codex_mounts(servers, &found_big, &reserved, false);
+    let by_id = |id: &str| resolved.iter().find(|r| r.server.name == id).expect(id);
+
+    for known in ["syn-http", "syn-stdio", "flt-codex"] {
+        let r = by_id(known);
+        assert_eq!(r.disable, DisableScope::Global, "{known} must stay disabled globally");
+        assert_eq!(r.mount_key, format!("{known}-droppen"));
+    }
+    let unknown = by_id("flt-all");
+    assert_eq!(unknown.disable, DisableScope::None, "unknown entry must NOT emit enabled=false");
+    assert_eq!(
+        unknown.mount_key, "flt-all-droppen",
+        "unreadable layer must alias unmatched servers to <id>-droppen"
+    );
+
+    let found_bad = discover_existing_codex_mcp(&paths, &Env::new(), &proj_bad);
+    assert!(found_bad.has_unreadable_layer, "invalid TOML layer must set has_unreadable_layer");
+
+    // Clean directory with no unreadable layers leaves `has_unreadable_layer == false`.
+    let clean_dir = home.join("clean-dir");
+    std::fs::create_dir_all(&clean_dir).expect("clean dir");
+    let found_clean = discover_existing_codex_mcp(&paths, &Env::new(), &clean_dir);
+    assert!(!found_clean.has_unreadable_layer);
+}
+
+/// Stage 1 fallback (`Normal` -> `AliasAll`): when Codex rejects canonical
+/// `mcp_servers.flt-all={...}` and misleadingly names an innocent disabled
+/// global key (`mcp_servers.syn-http`) in its stderr/error, Droppen ignores
+/// Codex's reported key, keeps `syn-http` disabled + aliased, aliases `flt-all`
+/// to `flt-all-droppen`, and starts cleanly on BOTH `thread/start` and
+/// `thread/resume` without dropping any server.
 #[tokio::test]
-async fn codex_thread_start_falls_back_by_dropping_rejected_mcp_server() {
+async fn codex_fallback_stage1_aliases_unmatched_servers_without_dropping_innocent_global_collisions() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).expect("work");
+    std::fs::create_dir_all(dir.path().join(".codex")).expect("user codex");
+    std::fs::write(
+        dir.path().join(".codex/config.toml"),
+        "[mcp_servers.syn-http]\nurl = \"http://127.0.0.1:9/user\"\n",
+    )
+    .expect("user config");
 
     let deco = Arc::new(MultiExtraDecoration {
-        ids: vec!["bad-srv".into(), "good-srv".into()],
+        ids: vec!["syn-http".into(), "flt-all".into()],
         counter: AtomicUsize::new(0),
     });
     let (_guard, registry) = fake_codex_registry_with_decoration(dir.path(), "default", deco);
-    // Replace the fake codex wrapper so any invocation containing `mcp_servers.bad-srv`
-    // rejects `thread/start` with Codex's exact config-load error, and retries without
-    // `bad-srv` delegate to `fake_codex.py`.
     let fake_py = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fake_codex.py");
     let wrapper = dir.path().join("bin/codex");
+    // Reproduce Codex 0.177.4's exact failure mode: when unaliased `mcp_servers.flt-all={`
+    // is passed alongside `-c mcp_servers.syn-http.enabled=false`, exit 1 naming the
+    // INNOCENT `mcp_servers.syn-http` on stderr!
+    std::fs::write(
+        &wrapper,
+        format!(
+            r#"#!/usr/bin/env python3
+import os, sys
+if any(a.startswith("mcp_servers.flt-all={{") for a in sys.argv):
+    sys.stderr.write("Error: invalid transport in mcp_servers.syn-http\n")
+    sys.stderr.flush()
+    sys.exit(1)
+os.execv(sys.executable, [sys.executable, "{fake_py}"] + sys.argv[1:])
+"#
+        ),
+    )
+    .expect("write stage1 fallback wrapper");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    let providers = codex_only(&registry);
+    let runs = codex(&providers).clone();
+    runs.set_retire_graces(Duration::from_millis(200), Duration::from_millis(200));
+
+    // 1. thread/start hits Stage 1 fallback -> both syn-http-droppen and flt-all-droppen mounted!
+    let session_id = providers
+        .provider::<Codex>()
+        .expect("Codex")
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: work.to_str().unwrap(),
+                text: "stage1 start",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("session must start via Stage 1 alias-all fallback");
+
+    for _ in 0..200 {
+        if runs.codex_handle(&session_id).is_some_and(|h| h.state().phase == Phase::Idle) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let read_argv = || -> Vec<String> {
+        std::fs::read(work.join("codex-argv.bin"))
+            .expect("argv")
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect()
+    };
+    let argv = read_argv();
+    assert!(
+        argv.iter().any(|a| a == "mcp_servers.syn-http.enabled=false"),
+        "known global collision must remain disabled: {argv:?}"
+    );
+    assert!(
+        argv.iter().any(|a| a.starts_with("mcp_servers.syn-http-droppen={command=")),
+        "innocent server must NOT be dropped: {argv:?}"
+    );
+    assert!(
+        argv.iter().any(|a| a.starts_with("mcp_servers.flt-all-droppen={command=")),
+        "unmatched server must be aliased in Stage 1: {argv:?}"
+    );
+    assert!(
+        !argv.iter().any(|a| a == "mcp_servers.flt-all.enabled=false"),
+        "unknown server must NOT emit enabled=false: {argv:?}"
+    );
+
+    // 2. Retire idle app-server and verify `thread/resume` applies the exact same Stage 1 fallback!
+    runs.set_idle_override(Some(Some(Duration::from_millis(40))));
+    for _ in 0..200 {
+        if runs.codex_handle(&session_id).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    runs.set_idle_override(Some(None));
+    let _ = std::fs::remove_file(work.join("codex-argv.bin"));
+
+    providers
+        .provider::<Codex>()
+        .expect("Codex")
+        .run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                cwd: Some(work.to_str().unwrap()),
+                text: "stage1 resume",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("thread/resume must also succeed via Stage 1 alias-all fallback");
+
+    for _ in 0..200 {
+        if runs.codex_handle(&session_id).is_some_and(|h| h.state().phase == Phase::Idle) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let resume_argv = read_argv();
+    assert!(resume_argv.iter().any(|a| a == "mcp_servers.syn-http.enabled=false"));
+    assert!(resume_argv.iter().any(|a| a.starts_with("mcp_servers.syn-http-droppen={command=")));
+    assert!(resume_argv.iter().any(|a| a.starts_with("mcp_servers.flt-all-droppen={command=")));
+
+    let _ = runs.archive_codex(providers.gate(), &session_id).await;
+}
+
+/// Stage 2 fallback (`Normal` -> `AliasAll` -> `SkipAllExtra`): when even
+/// `AliasAll` fails with an `mcp_servers.*` config error, Droppen drops ALL
+/// extra MCP servers and ALL `enabled=false` overrides so the session starts.
+#[tokio::test]
+async fn codex_fallback_stage2_drops_all_extra_and_disables_when_alias_all_still_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).expect("work");
+    std::fs::create_dir_all(dir.path().join(".codex")).expect("user codex");
+    std::fs::write(
+        dir.path().join(".codex/config.toml"),
+        "[mcp_servers.syn-http]\nurl = \"http://127.0.0.1:9/user\"\n",
+    )
+    .expect("user config");
+
+    let deco = Arc::new(MultiExtraDecoration {
+        ids: vec!["syn-http".into(), "other-srv".into()],
+        counter: AtomicUsize::new(0),
+    });
+    let (_guard, registry) = fake_codex_registry_with_decoration(dir.path(), "default", deco);
+    let fake_py = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fake_codex.py");
+    let wrapper = dir.path().join("bin/codex");
+    // Reject ANY invocation carrying `mcp_servers.` (forces Normal -> AliasAll -> SkipAllExtra).
     std::fs::write(
         &wrapper,
         format!(
             r#"#!/usr/bin/env python3
 import json, os, sys
-if any("mcp_servers.bad-srv" in a for a in sys.argv):
+if any("mcp_servers." in a for a in sys.argv):
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -487,7 +722,7 @@ if any("mcp_servers.bad-srv" in a for a in sys.argv):
             sys.stdout.write(json.dumps({{"id": rid, "result": {{}}}}) + "\n")
             sys.stdout.flush()
         elif m in ("thread/start", "thread/resume"):
-            sys.stdout.write(json.dumps({{"id": rid, "error": {{"code": -32602, "message": "failed to load configuration: url is not supported for stdio\nin `mcp_servers.bad-srv`"}}}}) + "\n")
+            sys.stdout.write(json.dumps({{"id": rid, "error": {{"code": -32602, "message": "failed to load configuration: invalid transport in mcp_servers.syn-http"}}}}) + "\n")
             sys.stdout.flush()
             sys.exit(0)
     sys.exit(0)
@@ -495,7 +730,7 @@ os.execv(sys.executable, [sys.executable, "{fake_py}"] + sys.argv[1:])
 "#
         ),
     )
-    .expect("write fallback test wrapper");
+    .expect("write stage2 fallback wrapper");
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -513,12 +748,12 @@ os.execv(sys.executable, [sys.executable, "{fake_py}"] + sys.argv[1:])
             providers.gate(),
             StartAt {
                 cwd: work.to_str().unwrap(),
-                text: "must start despite bad-srv",
+                text: "stage2 start",
                 options: &SendOptions::default(),
             },
         )
         .await
-        .expect("session must start after dropping rejected MCP server");
+        .expect("session must start cleanly via Stage 2 drop-all fallback");
 
     for _ in 0..200 {
         if runs.codex_handle(&session_id).is_some_and(|h| h.state().phase == Phase::Idle) {
@@ -527,19 +762,15 @@ os.execv(sys.executable, [sys.executable, "{fake_py}"] + sys.argv[1:])
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let argv_bytes = std::fs::read(work.join("codex-argv.bin")).expect("argv");
-    let argv: Vec<String> = argv_bytes
+    let argv: Vec<String> = std::fs::read(work.join("codex-argv.bin"))
+        .expect("argv")
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect();
     assert!(
-        !argv.iter().any(|a| a.contains("mcp_servers.bad-srv")),
-        "rejected server must be dropped on retry: {argv:?}"
-    );
-    assert!(
-        argv.iter().any(|a| a.starts_with("mcp_servers.good-srv={command=")),
-        "healthy server must stay mounted on retry: {argv:?}"
+        argv.iter().all(|a| !a.contains("mcp_servers.")),
+        "Stage 2 must omit all extra MCP servers and all enabled=false overrides: {argv:?}"
     );
 
     let _ = runs.archive_codex(providers.gate(), &session_id).await;

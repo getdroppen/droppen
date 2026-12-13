@@ -21,9 +21,15 @@
 //! 2. Mounting Droppen's bridge under a deterministic non-colliding alias
 //!    (`<id>-droppen`, `<id>-droppen-2`, ...), with the same alias key used in
 //!    `codex-<shim>.json`.
+//!
+//! If any active Codex config layer cannot be read completely (oversized,
+//! unreadable/permission-denied, non-UTF-8, or invalid TOML), Droppen treats
+//! unknown entries as potentially colliding: every Droppen server is mounted
+//! under a `<id>-droppen` alias while emitting `enabled=false` only for
+//! collisions that were positively discovered.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use droppen_base::process_env::Env;
@@ -54,6 +60,10 @@ pub(crate) struct ExistingCodexMcp {
     /// along `cwd`. These are disabled via per-thread `thread/start` /
     /// `thread/resume` `config` so global bootstrap reloads stay valid.
     pub(crate) project: HashSet<String>,
+    /// True when at least one active Codex config layer existed (or could not
+    /// be stated due to permissions) but could not be read/parsed completely
+    /// (exceeded size limit, permission denied, non-UTF-8, or TOML parse error).
+    pub(crate) has_unreadable_layer: bool,
 }
 
 /// Which Codex configuration scope holds a colliding `[mcp_servers.<id>]` entry
@@ -80,6 +90,12 @@ pub(crate) struct ResolvedCodexServer {
     pub(crate) disable: DisableScope,
 }
 
+enum ParseLayer {
+    Missing,
+    Parsed(toml::Value),
+    Unreadable,
+}
+
 /// Read-only discovery of all `[mcp_servers.*]` keys Codex will load for a
 /// session starting in `cwd` with environment `env`.
 pub(crate) fn discover_existing_codex_mcp(paths: &Paths, env: &Env, cwd: &Path) -> ExistingCodexMcp {
@@ -89,18 +105,33 @@ pub(crate) fn discover_existing_codex_mcp(paths: &Paths, env: &Env, cwd: &Path) 
 
     #[cfg(unix)]
     for system_path in SYSTEM_CODEX_CONFIGS {
-        read_global_layer(Path::new(system_path), &mut existing.global, &mut project_trust, &mut root_markers);
+        if !read_global_layer(Path::new(system_path), &mut existing.global, &mut project_trust, &mut root_markers) {
+            existing.has_unreadable_layer = true;
+        }
     }
 
     let user_config = resolve_codex_config_path(paths, env);
-    read_global_layer(&user_config, &mut existing.global, &mut project_trust, &mut root_markers);
+    if !read_global_layer(&user_config, &mut existing.global, &mut project_trust, &mut root_markers) {
+        existing.has_unreadable_layer = true;
+    }
 
     let trusted_projects: HashSet<PathBuf> = project_trust.into_iter().filter_map(|(dir, trusted)| trusted.then_some(dir)).collect();
 
-    for layer in trusted_project_config_paths(cwd, &trusted_projects, &root_markers) {
-        for key in read_mcp_server_keys(&layer) {
-            if !existing.global.contains(&key) {
-                existing.project.insert(key);
+    let (project_layers, stat_failed) = trusted_project_config_paths(cwd, &trusted_projects, &root_markers);
+    if stat_failed {
+        existing.has_unreadable_layer = true;
+    }
+    for layer in project_layers {
+        match read_mcp_server_keys(&layer) {
+            Some(keys) => {
+                for key in keys {
+                    if !existing.global.contains(&key) {
+                        existing.project.insert(key);
+                    }
+                }
+            }
+            None => {
+                existing.has_unreadable_layer = true;
             }
         }
     }
@@ -110,10 +141,15 @@ pub(crate) fn discover_existing_codex_mcp(paths: &Paths, env: &Env, cwd: &Path) 
 
 /// Resolve deterministic, collision-free mount keys and per-session disable
 /// overrides for every valid extra MCP server.
+///
+/// When `force_alias_all` or `existing.has_unreadable_layer` is true, servers
+/// with no positively discovered collision are still mounted under `<id>-droppen`
+/// aliases without emitting `enabled=false` for unknown entries.
 pub(crate) fn resolve_codex_mounts(
     servers: Vec<StdioMcpServer>,
     existing: &ExistingCodexMcp,
     reserved: &HashSet<String>,
+    force_alias_all: bool,
 ) -> Vec<ResolvedCodexServer> {
     let mut occupied: HashSet<String> = HashSet::new();
     occupied.extend(existing.global.iter().cloned());
@@ -123,6 +159,7 @@ pub(crate) fn resolve_codex_mounts(
         occupied.insert(server.name.clone());
     }
 
+    let alias_unmatched = force_alias_all || existing.has_unreadable_layer;
     let mut resolved = Vec::with_capacity(servers.len());
     for server in servers {
         let disable = if existing.global.contains(&server.name) {
@@ -132,7 +169,7 @@ pub(crate) fn resolve_codex_mounts(
         } else {
             DisableScope::None
         };
-        let mount_key = if disable != DisableScope::None {
+        let mount_key = if disable != DisableScope::None || alias_unmatched {
             pick_non_colliding_alias(&server.name, &mut occupied)
         } else {
             server.name.clone()
@@ -142,26 +179,23 @@ pub(crate) fn resolve_codex_mounts(
     resolved
 }
 
-/// Extract the offending `mcp_servers.<key>` slug from a Codex configuration
-/// load error message (for example, `failed to load configuration: url is not
-/// supported for stdio\nin \`mcp_servers.example-srv\`` or `invalid transport in
-/// mcp_servers.example-srv`). Never returns secrets or URLs — only the ASCII slug
-/// immediately following `mcp_servers.`.
-pub(crate) fn extract_mcp_config_error_server(message: &str) -> Option<String> {
+/// Whether `message` (from a Codex JSON-RPC error or startup stderr) indicates
+/// a Codex configuration load failure involving `mcp_servers.*`.
+///
+/// Intentionally does **not** trust the server key named in Codex's error text:
+/// when a merged config is invalid, Codex falls back to defaults plus `-c`
+/// overrides and reports `invalid transport` on the first `-c <id>.enabled=false`
+/// entry rather than the colliding server.
+pub(crate) fn is_mcp_config_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    let is_config_error = lower.contains("configuration")
+    if !lower.contains("mcp_servers.") {
+        return false;
+    }
+    lower.contains("configuration")
         || lower.contains("config")
         || lower.contains("invalid transport")
         || lower.contains("not supported for stdio")
-        || lower.contains("not supported for streamable");
-    if !is_config_error {
-        return None;
-    }
-    let prefix = "mcp_servers.";
-    let idx = lower.find(prefix)?;
-    let rest = &message[idx + prefix.len()..];
-    let key: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-    (!key.is_empty()).then_some(key)
+        || lower.contains("not supported for streamable")
 }
 
 /// Pick the first deterministic alias (`<id>-droppen`, `<id>-droppen-2`, ...)
@@ -192,9 +226,15 @@ fn resolve_codex_config_path(paths: &Paths, env: &Env) -> PathBuf {
 
 /// Parse a global/user/managed Codex `config.toml`, collecting `[mcp_servers]`
 /// keys, `[projects.<path>]` trust levels, and `project_root_markers`.
-fn read_global_layer(path: &Path, keys: &mut HashSet<String>, project_trust: &mut HashMap<PathBuf, bool>, root_markers: &mut Vec<String>) {
-    let Some(parsed) = parse_codex_toml(path) else {
-        return;
+///
+/// Returns `true` when the layer was missing or read completely; `false` when
+/// the file existed (or could not be opened due to permissions) but could not
+/// be read or parsed completely.
+fn read_global_layer(path: &Path, keys: &mut HashSet<String>, project_trust: &mut HashMap<PathBuf, bool>, root_markers: &mut Vec<String>) -> bool {
+    let parsed = match parse_codex_toml(path) {
+        ParseLayer::Missing => return true,
+        ParseLayer::Unreadable => return false,
+        ParseLayer::Parsed(val) => val,
     };
     if let Some(servers) = parsed.get("mcp_servers").and_then(toml::Value::as_table) {
         for key in servers.keys() {
@@ -223,18 +263,26 @@ fn read_global_layer(path: &Path, keys: &mut HashSet<String>, project_trust: &mu
             project_trust.insert(raw, trusted);
         }
     }
+    true
 }
 
 /// Parse `[mcp_servers]` keys from a project `.codex/config.toml`.
-fn read_mcp_server_keys(path: &Path) -> Vec<String> {
-    let Some(parsed) = parse_codex_toml(path) else {
-        return Vec::new();
+///
+/// Returns `Some(keys)` when missing or parsed cleanly, and `None` when the
+/// file was unreadable, oversized, non-UTF-8, or failed TOML parsing.
+fn read_mcp_server_keys(path: &Path) -> Option<Vec<String>> {
+    let parsed = match parse_codex_toml(path) {
+        ParseLayer::Missing => return Some(Vec::new()),
+        ParseLayer::Unreadable => return None,
+        ParseLayer::Parsed(val) => val,
     };
-    parsed
-        .get("mcp_servers")
-        .and_then(toml::Value::as_table)
-        .map(|table| table.keys().cloned().collect())
-        .unwrap_or_default()
+    Some(
+        parsed
+            .get("mcp_servers")
+            .and_then(toml::Value::as_table)
+            .map(|table| table.keys().cloned().collect())
+            .unwrap_or_default(),
+    )
 }
 
 /// When `dir/.git` is a gitdir pointer file (e.g. a git worktree), follow
@@ -287,9 +335,12 @@ fn resolve_git_common_root(dir: &Path) -> Option<PathBuf> {
 ///    the main repository root.
 /// 3. Load `.codex/config.toml` only from the shallowest trusted directory
 ///    down to `cwd` (never from untrusted ancestors above a trusted subdir).
-fn trusted_project_config_paths(cwd: &Path, trusted_projects: &HashSet<PathBuf>, root_markers: &[String]) -> Vec<PathBuf> {
+///
+/// Also returns `stat_failed = true` if checking any candidate path failed with
+/// a non-`NotFound` error (such as permission denied on `.codex/`).
+fn trusted_project_config_paths(cwd: &Path, trusted_projects: &HashSet<PathBuf>, root_markers: &[String]) -> (Vec<PathBuf>, bool) {
     if trusted_projects.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let start = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
 
@@ -319,14 +370,24 @@ fn trusted_project_config_paths(cwd: &Path, trusted_projects: &HashSet<PathBuf>,
         trusted_projects.contains(dir) || (idx == 0 && resolve_git_common_root(dir).is_some_and(|root| trusted_projects.contains(&root)))
     });
     let Some(start_idx) = first_trusted else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
 
-    chain[start_idx..]
-        .iter()
-        .map(|dir| dir.join(".codex").join("config.toml"))
-        .filter(|p| p.is_file())
-        .collect()
+    let mut paths = Vec::new();
+    let mut stat_failed = false;
+    for dir in &chain[start_idx..] {
+        let candidate = dir.join(".codex").join("config.toml");
+        match std::fs::metadata(&candidate) {
+            Ok(meta) if meta.is_file() => paths.push(candidate),
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(_) => {
+                tracing::warn!(path = %candidate.display(), "cannot inspect Codex project config.toml; treating layer as potentially colliding");
+                stat_failed = true;
+            }
+        }
+    }
+    (paths, stat_failed)
 }
 
 fn read_small_text(path: &Path, max_bytes: u64) -> Option<String> {
@@ -341,28 +402,36 @@ fn read_small_text(path: &Path, max_bytes: u64) -> Option<String> {
 
 /// Bounded read-only TOML parse of one Codex config file. Never logs file
 /// contents, URLs, headers, or credentials.
-fn parse_codex_toml(path: &Path) -> Option<toml::Value> {
-    let file = std::fs::File::open(path).ok()?;
+fn parse_codex_toml(path: &Path) -> ParseLayer {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return ParseLayer::Missing,
+        Err(_) => {
+            tracing::warn!(path = %path.display(), "cannot open Codex config.toml; treating layer as potentially colliding");
+            return ParseLayer::Unreadable;
+        }
+    };
     let mut buf = Vec::new();
     if file.take(MAX_CODEX_TOML_BYTES + 1).read_to_end(&mut buf).is_err() {
-        return None;
+        tracing::warn!(path = %path.display(), "cannot read Codex config.toml; treating layer as potentially colliding");
+        return ParseLayer::Unreadable;
     }
     if buf.len() as u64 > MAX_CODEX_TOML_BYTES {
-        tracing::warn!(path = %path.display(), "Codex config.toml exceeds size limit; skipping MCP collision scan");
-        return None;
+        tracing::warn!(path = %path.display(), "Codex config.toml exceeds size limit; treating layer as potentially colliding");
+        return ParseLayer::Unreadable;
     }
     let raw = match String::from_utf8(buf) {
         Ok(raw) => raw,
         Err(_) => {
-            tracing::warn!(path = %path.display(), "Codex config.toml is not valid UTF-8; skipping MCP collision scan");
-            return None;
+            tracing::warn!(path = %path.display(), "Codex config.toml is not valid UTF-8; treating layer as potentially colliding");
+            return ParseLayer::Unreadable;
         }
     };
     match toml::from_str::<toml::Value>(&raw) {
-        Ok(val) => Some(val),
+        Ok(val) => ParseLayer::Parsed(val),
         Err(_) => {
-            tracing::warn!(path = %path.display(), "Codex config.toml failed TOML parse; skipping MCP collision scan");
-            None
+            tracing::warn!(path = %path.display(), "Codex config.toml failed TOML parse; treating layer as potentially colliding");
+            ParseLayer::Unreadable
         }
     }
 }

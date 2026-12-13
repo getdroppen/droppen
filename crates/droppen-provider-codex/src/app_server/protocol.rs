@@ -394,13 +394,13 @@ impl RpcFailure {
         lower.contains("excludeturns") || lower.contains("exclude_turns")
     }
 
-    /// If Codex rejected `thread/start` or `thread/resume` due to a
-    /// configuration error under `mcp_servers.<key>`, return `<key>`.
-    pub(super) fn mcp_config_error_server(&self) -> Option<String> {
+    /// Whether Codex rejected `thread/start` or `thread/resume` due to a
+    /// configuration load error involving `mcp_servers.*`.
+    pub(super) fn is_mcp_config_error(&self) -> bool {
         let Self::JsonRpc { message, .. } = self else {
-            return None;
+            return false;
         };
-        super::codex_config::extract_mcp_config_error_server(message)
+        super::codex_config::is_mcp_config_error(message)
     }
 }
 

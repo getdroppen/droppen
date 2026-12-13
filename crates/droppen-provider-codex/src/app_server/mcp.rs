@@ -19,9 +19,16 @@
 //! `config: {"mcp_servers.<id>.enabled": false}` on `thread/start` /
 //! `thread/resume` for project-only layers) and mounts Droppen's bridge under a
 //! deterministic non-colliding alias (`<id>-droppen`, `<id>-droppen-2`, ...).
-//! If Codex still rejects an `mcp_servers.<key>` configuration entry on startup
-//! or thread open, Droppen drops the offending extra server, logs one safe
-//! warning without URLs or credentials, and retries so the session starts.
+//! If any active Codex config layer cannot be read completely (oversized,
+//! permission-denied, or invalid TOML), every Droppen server is mounted under a
+//! `<id>-droppen` alias without emitting `enabled=false` for unknown entries.
+//! If Codex still rejects an `mcp_servers.*` configuration on startup or thread
+//! open, Droppen falls back in at most two stages (never trusting the server
+//! key named in Codex's error text):
+//! 1. Keep detected collision handling and alias every remaining Droppen server
+//!    (`McpMountMode::AliasAll`), logging one warning without URLs.
+//! 2. If that still fails, drop all Droppen extra MCP servers and `enabled=false`
+//!    overrides (`McpMountMode::SkipAllExtra`), logging one warning without URLs.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -42,7 +49,7 @@ use droppen_provider::common::{new_uuid, session_workdir};
 use droppen_provider::{require_provider, runs, shim, InjectError, McpLease, SpawnPermit, StdioMcpServer};
 use droppen_sessions::Source;
 
-use super::codex_config::{discover_existing_codex_mcp, extract_mcp_config_error_server, resolve_codex_mounts, DisableScope};
+use super::codex_config::{discover_existing_codex_mcp, is_mcp_config_error, resolve_codex_mounts, DisableScope};
 use super::driver::Driver;
 use super::protocol::{
     rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, RpcFailure, ThreadParams, ThreadSettings,
@@ -69,9 +76,6 @@ const MAX_MOUNT_KEY_LEN: usize = 96;
 /// Fallback retry interval when an MCP-triggered idle retirement is blocked by
 /// active subagents or non-MCP children and normal idle exit is disabled.
 const MCP_BLOCKED_RETRY_DEFAULT: Duration = Duration::from_secs(30);
-
-/// Maximum spawn-and-drop retries when Codex rejects `mcp_servers.<key>`.
-const MAX_MCP_FALLBACK_ATTEMPTS: usize = 8;
 
 /// Per-driver extra MCP state (process-scoped lease, deferred refresh flag,
 /// and backoff timestamp when idle retirement is blocked by child work).
@@ -126,17 +130,25 @@ impl CodexMcpSetup {
         (!self.thread_config.is_empty()).then_some(&self.thread_config)
     }
 
-    /// Map either a canonical Droppen server id or its collision alias back to
-    /// the canonical server id mounted in this setup.
-    fn canonical_server_id(&self, key: &str) -> Option<String> {
-        if self.mount_keys.contains_key(key) {
-            return Some(key.to_string());
-        }
-        self.mount_keys
-            .iter()
-            .find(|(_, mount_key)| mount_key.as_str() == key)
-            .map(|(canonical, _)| canonical.clone())
+    /// Whether at least one Droppen extra MCP server is mounted under its
+    /// unaliased canonical name.
+    fn has_unaliased_extra(&self) -> bool {
+        self.mount_keys.iter().any(|(canonical, mount_key)| canonical == mount_key)
     }
+}
+
+/// Mounting strategy for one `codex app-server` startup attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum McpMountMode {
+    /// Alias positively discovered collisions (and all servers when an active
+    /// config layer was unreadable); mount other servers under canonical names.
+    Normal,
+    /// Stage 1 fallback: keep positively discovered collision handling and
+    /// alias every remaining Droppen extra MCP server.
+    AliasAll,
+    /// Stage 2 fallback: mount no Droppen extra MCP servers and emit no
+    /// `enabled=false` overrides so the session starts cleanly.
+    SkipAllExtra,
 }
 
 /// Parameters for opening a fresh or resumed Codex App Server thread.
@@ -161,8 +173,8 @@ pub(super) struct OpenedCodexThread {
 
 enum OpenError {
     McpConfig {
-        offending_canonical: Option<String>,
         had_extra: bool,
+        has_unaliased_extra: bool,
         error: InjectError,
     },
     Fatal(InjectError),
@@ -296,13 +308,16 @@ pub(crate) fn read_codex_mcp_tokens(path: &Path) -> Vec<String> {
 }
 
 /// Read up to [`MAX_STDERR_CLASSIFY_BYTES`] from a failed child's stderr solely
-/// to classify `mcp_servers.<key>` config errors; its raw text is never logged.
-fn classify_stderr_mcp_error(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+/// to classify `mcp_servers.*` config errors; its raw text is never logged.
+fn stderr_has_mcp_config_error(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
     let mut buf = Vec::new();
-    file.take(MAX_STDERR_CLASSIFY_BYTES).read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    extract_mcp_config_error_server(&text)
+    if file.take(MAX_STDERR_CLASSIFY_BYTES).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    is_mcp_config_error(&String::from_utf8_lossy(&buf))
 }
 
 impl CodexRuns {
@@ -310,14 +325,7 @@ impl CodexRuns {
     /// pre-spawn `0600` `codex-<shim>.json` credentials file, and the
     /// process-scoped [`McpLease`] (temporary `starting-<shim>` lease when
     /// `id` is `None`).
-    async fn prepare_codex_mcp_excluding(
-        &self,
-        req: &CodexOpenArgs<'_>,
-        shim_id: &str,
-        env: &Env,
-        excluded_extra: &HashSet<String>,
-        skip_all_extra: bool,
-    ) -> CodexMcpSetup {
+    async fn prepare_codex_mcp_with_mode(&self, req: &CodexOpenArgs<'_>, shim_id: &str, env: &Env, mode: McpMountMode) -> CodexMcpSetup {
         if req.chat {
             return CodexMcpSetup::default();
         }
@@ -331,7 +339,7 @@ impl CodexRuns {
 
         let startup_session = format!("starting-{shim_id}");
         let lease_session = req.id.unwrap_or(&startup_session);
-        let extra = if skip_all_extra {
+        let extra = if mode == McpMountMode::SkipAllExtra {
             droppen_provider::ExtraMcp::default()
         } else {
             self.decoration.extra_mcp_servers(Source::Codex, lease_session, CODEX_AGENT_ID).await
@@ -357,7 +365,6 @@ impl CodexRuns {
         let valid_candidates: Vec<StdioMcpServer> = extra
             .servers
             .into_iter()
-            .filter(|server| !excluded_extra.contains(&server.name))
             .filter(|server| {
                 if is_valid_codex_extra_key(&server.name) {
                     true
@@ -379,7 +386,8 @@ impl CodexRuns {
                 .unwrap_or_default()
         };
 
-        let resolved = resolve_codex_mounts(valid_candidates, &existing, &reserved);
+        let force_alias_all = mode == McpMountMode::AliasAll;
+        let resolved = resolve_codex_mounts(valid_candidates, &existing, &reserved, force_alias_all);
         let mut mount_keys = HashMap::new();
         let mut thread_config = Map::new();
         let mut mounted = Vec::new();
@@ -431,53 +439,50 @@ impl CodexRuns {
     }
 
     /// Spawn `codex app-server`, complete `initialize` + `thread/start|resume`,
-    /// and fall back by dropping any offending extra MCP server if Codex
-    /// rejects an `mcp_servers.<key>` configuration entry.
+    /// and apply at most two fallback stages if Codex rejects `mcp_servers.*`:
+    /// 1. Keep positively detected collision overrides and alias every
+    ///    remaining Droppen extra MCP server (`McpMountMode::AliasAll`).
+    /// 2. If that still fails, drop all Droppen extra MCP servers and
+    ///    `enabled=false` overrides (`McpMountMode::SkipAllExtra`).
     pub(super) async fn open_codex_thread(
         self: &Arc<Self>,
         permit: &mut SpawnPermit<'_>,
         req: &CodexOpenArgs<'_>,
     ) -> Result<OpenedCodexThread, InjectError> {
-        let mut excluded: HashSet<String> = HashSet::new();
-        let mut skip_all_extra = false;
-        for _ in 0..MAX_MCP_FALLBACK_ATTEMPTS {
-            match self.open_codex_thread_once(permit, req, &excluded, skip_all_extra).await {
-                Ok(opened) => return Ok(opened),
-                Err(OpenError::McpConfig {
-                    offending_canonical,
-                    had_extra,
-                    error,
-                }) => {
-                    if !had_extra {
-                        return Err(error);
-                    }
-                    if let Some(server) = offending_canonical.filter(|s| !excluded.contains(s)) {
-                        tracing::warn!(
-                            server = %server,
-                            "Codex rejected MCP server configuration; retrying session without this extra MCP server"
-                        );
-                        excluded.insert(server);
-                    } else if !skip_all_extra {
-                        tracing::warn!("Codex rejected MCP configuration; retrying session without extra MCP servers");
-                        skip_all_extra = true;
-                    } else {
-                        return Err(error);
+        match self.open_codex_thread_once(permit, req, McpMountMode::Normal).await {
+            Ok(opened) => Ok(opened),
+            Err(OpenError::Fatal(error)) => Err(error),
+            Err(OpenError::McpConfig {
+                had_extra,
+                has_unaliased_extra,
+                error,
+            }) => {
+                if !had_extra {
+                    return Err(error);
+                }
+                if has_unaliased_extra {
+                    tracing::warn!("Codex rejected MCP configuration; retrying session with aliased extra MCP server names");
+                    match self.open_codex_thread_once(permit, req, McpMountMode::AliasAll).await {
+                        Ok(opened) => return Ok(opened),
+                        Err(OpenError::Fatal(error)) => return Err(error),
+                        Err(OpenError::McpConfig { .. }) => {}
                     }
                 }
-                Err(OpenError::Fatal(error)) => return Err(error),
+                tracing::warn!("Codex rejected MCP configuration; retrying session without extra MCP servers");
+                self.open_codex_thread_once(permit, req, McpMountMode::SkipAllExtra)
+                    .await
+                    .map_err(|err| match err {
+                        OpenError::McpConfig { error, .. } | OpenError::Fatal(error) => error,
+                    })
             }
         }
-        self.open_codex_thread_once(permit, req, &excluded, true).await.map_err(|err| match err {
-            OpenError::McpConfig { error, .. } | OpenError::Fatal(error) => error,
-        })
     }
 
     async fn open_codex_thread_once(
         self: &Arc<Self>,
         permit: &mut SpawnPermit<'_>,
         req: &CodexOpenArgs<'_>,
-        excluded_extra: &HashSet<String>,
-        skip_all_extra: bool,
+        mode: McpMountMode,
     ) -> Result<OpenedCodexThread, OpenError> {
         let sidecars = shim::Sidecars::new(self.host.shim_dir.clone(), new_uuid());
         let launch = req.account.map(|account| &account.launch);
@@ -487,9 +492,7 @@ impl CodexRuns {
             Some(launch) => clean_env(launch.env.iter().cloned()),
             None => clean_env_bare(),
         };
-        let mut mcp_setup = self
-            .prepare_codex_mcp_excluding(req, sidecars.id(), &env, excluded_extra, skip_all_extra)
-            .await;
+        let mut mcp_setup = self.prepare_codex_mcp_with_mode(req, sidecars.id(), &env, mode).await;
         args.extend(mcp_setup.args.iter().cloned());
         #[cfg(test)]
         droppen_provider::testing::shims_run_as(super::tests::SHIMS);
@@ -524,18 +527,17 @@ impl CodexRuns {
                 result,
                 mcp_lease: mcp_setup.lease,
             }),
-            Err((error, rpc_mcp_key)) => {
+            Err((error, rpc_is_mcp_error)) => {
                 if req.id.is_none() {
                     permit.unclaim();
                 }
                 self.remove_mcp_config(Some(sidecars.id()));
                 let _ = link.close_stdin().await;
-                let detected_key = rpc_mcp_key.or_else(|| mcp_setup.has_extra.then(|| classify_stderr_mcp_error(&sidecars.stderr())).flatten());
-                if let Some(key) = detected_key {
-                    let canonical = mcp_setup.canonical_server_id(&key);
+                let is_mcp_error = rpc_is_mcp_error || (mcp_setup.has_extra && stderr_has_mcp_config_error(&sidecars.stderr()));
+                if is_mcp_error {
                     Err(OpenError::McpConfig {
-                        offending_canonical: canonical,
                         had_extra: mcp_setup.has_extra,
+                        has_unaliased_extra: mcp_setup.has_unaliased_extra(),
                         error,
                     })
                 } else {
@@ -556,7 +558,7 @@ impl CodexRuns {
         link: &mut shim::Link,
         req: &CodexOpenArgs<'_>,
         mcp_setup: &mut CodexMcpSetup,
-    ) -> Result<(String, Value), (InjectError, Option<String>)> {
+    ) -> Result<(String, Value), (InjectError, bool)> {
         let launch = req.account.map(|account| &account.launch);
         let client_info = ClientInfo {
             name: "remote_hand",
@@ -565,7 +567,7 @@ impl CodexRuns {
         };
         rpc_raw(self, link, "initialize", InitializeParams { client_info })
             .await
-            .map_err(|f| (f.into_inject_error(), None))?;
+            .map_err(|f| (f.into_inject_error(), false))?;
         write(
             link,
             &Notification {
@@ -574,7 +576,7 @@ impl CodexRuns {
             },
         )
         .await
-        .map_err(|e| (e, None))?;
+        .map_err(|e| (e, false))?;
         let mut params = ThreadParams {
             cwd: req.thread_cwd,
             approval_policy: ApprovalPolicy::Never,
@@ -607,13 +609,13 @@ impl CodexRuns {
         };
         let resolved = result["thread"]["id"]
             .as_str()
-            .ok_or_else(|| (InjectError::message("Codex returned no thread id"), None))?
+            .ok_or_else(|| (InjectError::message("Codex returned no thread id"), false))?
             .to_owned();
         if req.id.is_some_and(|id| id != resolved) {
-            return Err((InjectError::message("Codex resumed a different thread"), None));
+            return Err((InjectError::message("Codex resumed a different thread"), false));
         }
         if req.id.is_none() {
-            permit.claim(Source::Codex, &resolved).map_err(|e| (claim_refusal(e), None))?;
+            permit.claim(Source::Codex, &resolved).map_err(|e| (claim_refusal(e), false))?;
             self.rebind_codex_mcp(mcp_setup, &resolved).await;
         }
         #[cfg(test)]
@@ -720,9 +722,9 @@ impl CodexRuns {
     }
 }
 
-fn split_mcp_failure(failure: RpcFailure) -> (InjectError, Option<String>) {
-    let key = failure.mcp_config_error_server();
-    (failure.into_inject_error(), key)
+fn split_mcp_failure(failure: RpcFailure) -> (InjectError, bool) {
+    let is_mcp = failure.is_mcp_config_error();
+    (failure.into_inject_error(), is_mcp)
 }
 
 impl Driver {
