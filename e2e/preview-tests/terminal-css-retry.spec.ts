@@ -257,4 +257,64 @@ test.describe("terminal stylesheet preload retry in real browsers", () => {
     expect(styleCheck.ruleCounts[0]).toBeGreaterThan(0);
     expect(styleCheck.position).toBe("absolute");
   });
+
+  test("concurrent split-pane retries during a slow CSS reload both mount styled without hanging", async ({ page }) => {
+    harness.cssRequests.length = 0;
+    harness.setFailNextCss(false);
+    // Split panes require the desktop breakpoint (>= 768px), so both Chromium
+    // and WebKit projects exercise the real split-pane flow.
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    let intercepted = 0;
+    await page.route("**/assets/vendor-xterm-*.css", async (route) => {
+      intercepted += 1;
+      if (intercepted === 1) {
+        await route.abort("failed");
+        return;
+      }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 3000));
+      await route.continue();
+    });
+
+    await page.goto(`${harness.url}/terminals?id=term-1`);
+    await expect(page.getByText("终端加载失败")).toBeVisible();
+    expect(intercepted).toBe(1);
+
+    // Open a split pane beside the failed terminal. Switching from unsplit to
+    // split remounts the left terminal (starting the 3s CSS reload via the
+    // recorded failed-href set), and picking a terminal on the right mounts a
+    // second pane while that reload is still in flight.
+    await page.keyboard.press("Control+d");
+    await page.getByRole("button", { name: /^终端/ }).click();
+    const pickTerminal = page.getByRole("button", { name: /terminal 1/i }).last();
+    await expect(pickTerminal).toBeVisible();
+    await pickTerminal.click();
+
+    await expect(page.locator(".xterm")).toHaveCount(2, { timeout: 15_000 });
+    await expect(page.locator(".xterm").nth(0)).toBeVisible();
+    await expect(page.locator(".xterm").nth(1)).toBeVisible();
+    await expect(page.getByText("终端加载失败")).toHaveCount(0);
+    // Only 1 aborted attempt + 1 shared reload request (never a 3rd duplicate).
+    expect(intercepted).toBe(2);
+
+    const styleCheck = await page.evaluate(() => {
+      const textareas = [...document.querySelectorAll(".xterm-helper-textarea")];
+      const positions = textareas.map((el) => getComputedStyle(el).position);
+      const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].filter((l) =>
+        l.href.includes("vendor-xterm"),
+      );
+      const ruleCounts = links.map((l) => {
+        try {
+          return l.sheet?.cssRules.length ?? 0;
+        } catch {
+          return -1;
+        }
+      });
+      return { positions, linkCount: links.length, ruleCounts };
+    });
+
+    expect(styleCheck.linkCount).toBe(1);
+    expect(styleCheck.ruleCounts[0]).toBeGreaterThan(0);
+    expect(styleCheck.positions).toEqual(["absolute", "absolute"]);
+  });
 });

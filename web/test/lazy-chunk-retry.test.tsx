@@ -192,3 +192,97 @@ test("unrecoverable load failure keeps retry working and reload button calls loc
   await click(buttonByText("reload"));
   assert.equal(reloadCalls, 1, "reload button must invoke location.reload()");
 });
+
+test("concurrent LazyChunk retries share one in-flight stylesheet reload and clear it after failure", async () => {
+  console.error = () => undefined;
+  await i18n.changeLanguage("en");
+
+  const cssHref = "/assets/vendor-xterm-concurrent.css";
+  const viteSeen = new Set<string>();
+  const load = async () => {
+    if (!viteSeen.has(cssHref)) {
+      viteSeen.add(cssHref);
+      const initialLink = document.createElement("link");
+      initialLink.rel = "stylesheet";
+      initialLink.crossOrigin = "";
+      initialLink.href = cssHref;
+      Object.defineProperty(initialLink, "sheet", { configurable: true, value: { cssRules: [] } });
+      document.head.appendChild(initialLink);
+      throw new Error(`Unable to preload CSS for ${cssHref}`);
+    }
+    return {
+      default: function FakeTerminal({ id }: { id: string }) {
+        return <div data-testid={`pane-${id}`}>{`terminal:${id}`}</div>;
+      },
+    };
+  };
+
+  let showSecond = false;
+  let setShowSecond!: (v: boolean) => void;
+  function DualHost() {
+    const [second, setSecond] = React.useState(showSecond);
+    setShowSecond = setSecond;
+    return (
+      <>
+        <LazyChunk load={load} errorLabel="the terminal could not be loaded" props={{ id: "a" }} />
+        {second && <LazyChunk load={load} errorLabel="the terminal could not be loaded" props={{ id: "b" }} />}
+      </>
+    );
+  }
+
+  await render(<DualHost />);
+  await settle();
+  assert.match(container.textContent ?? "", /the terminal could not be loaded/);
+
+  const pendingLinks: HTMLLinkElement[] = [];
+  const origAppend = document.head.appendChild.bind(document.head);
+  document.head.appendChild = ((node: Node) => {
+    const out = origAppend(node);
+    if (node instanceof window.HTMLLinkElement && node.rel === "stylesheet") {
+      pendingLinks.push(node);
+    }
+    return out;
+  }) as typeof document.head.appendChild;
+
+  try {
+    // Pane A clicks retry (slow in-flight CSS) while Pane B mounts concurrently.
+    await click(buttonByText("retry"));
+    await act(async () => {
+      showSecond = true;
+      setShowSecond(true);
+    });
+    await settle();
+
+    assert.equal(pendingLinks.length, 1, "concurrent loaders must share one in-flight stylesheet link");
+    assert.equal(pendingLinks[0]!.isConnected, true, "in-flight link must not be detached by the second loader");
+
+    // Simulate the shared reload failing: both panes must show the error UI
+    // and clear the in-flight entry so a later retry can start a fresh request.
+    await act(async () => {
+      Object.defineProperty(pendingLinks[0]!, "sheet", { configurable: true, value: { cssRules: [] } });
+      pendingLinks[0]!.dispatchEvent(new window.Event("error"));
+    });
+    await settle();
+    const retryButtons = [...container.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "retry");
+    assert.equal(retryButtons.length, 2, "both panes must surface retry controls after shared reload fails");
+
+    // Retry both panes concurrently again: a fresh shared link is created and
+    // resolving it mounts both terminals.
+    await click(retryButtons[0]);
+    await click(retryButtons[1]);
+    await settle();
+
+    assert.equal(pendingLinks.length, 2, "a fresh shared stylesheet link must start after the failed attempt cleared");
+    assert.equal(pendingLinks[1]!.isConnected, true, "second shared link must stay attached while loading");
+
+    await act(async () => {
+      pendingLinks[1]!.dispatchEvent(new window.Event("load"));
+    });
+    await settle();
+
+    assert.equal(container.querySelector('[data-testid="pane-a"]')?.textContent, "terminal:a");
+    assert.equal(container.querySelector('[data-testid="pane-b"]')?.textContent, "terminal:b");
+  } finally {
+    document.head.appendChild = origAppend;
+  }
+});

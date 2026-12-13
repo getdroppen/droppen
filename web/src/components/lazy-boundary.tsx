@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 const FAILED_CSS_RE = /^Unable to preload CSS for (.+)$/;
 const failedCssByLoader = new WeakMap<() => Promise<unknown>, Set<string>>();
+const inFlightCss = new Map<string, Promise<void>>();
 
 function currentOrigin(): string | null {
   if (typeof location === "undefined") return null;
@@ -28,16 +29,19 @@ export function failedStylesheetHref(error: unknown): string | null {
   }
 }
 
+function canonicalStylesheetKey(href: string): string {
+  try {
+    return new URL(href, currentOrigin() ?? "http://localhost/").href;
+  } catch {
+    return href;
+  }
+}
+
 function sameStylesheetHref(link: HTMLLinkElement, href: string): boolean {
   const attr = link.getAttribute("href");
   if (attr === href || link.href === href) return true;
   if (!attr) return false;
-  try {
-    const base = currentOrigin() ?? "http://localhost/";
-    return new URL(attr, base).href === new URL(href, base).href;
-  } catch {
-    return false;
-  }
+  return canonicalStylesheetKey(attr) === canonicalStylesheetKey(href);
 }
 
 /**
@@ -47,9 +51,16 @@ function sameStylesheetHref(link: HTMLLinkElement, href: string): boolean {
  * `seen` map before the request completes, so a later `import()` skips the
  * stylesheet even after the network recovers. Removing the failed `<link>`
  * and appending a fresh one restores the stylesheet before the chunk loads.
+ * Concurrent callers for the same href share one in-flight reload promise so
+ * no caller detaches another's still-loading `<link>` (a detached link never
+ * fires `load` or `error` in Chromium or WebKit).
  */
-export async function reloadStylesheet(href: string): Promise<void> {
-  if (typeof document === "undefined" || !document.head) return;
+export function reloadStylesheet(href: string): Promise<void> {
+  if (typeof document === "undefined" || !document.head) return Promise.resolve();
+  const key = canonicalStylesheetKey(href);
+  const active = inFlightCss.get(key);
+  if (active) return active;
+
   // Always remove matching `<link>` elements before re-inserting: Chromium and
   // WebKit still attach a non-null empty `CSSStyleSheet` to a failed stylesheet
   // link, so checking `existing.sheet` would skip retrying it.
@@ -64,11 +75,23 @@ export async function reloadStylesheet(href: string): Promise<void> {
   const cspNonceMeta = document.querySelector<HTMLMetaElement>("meta[property=csp-nonce]");
   const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
   if (cspNonce) link.setAttribute("nonce", cspNonce);
-  await new Promise<void>((resolve, reject) => {
-    link.addEventListener("load", () => resolve(), { once: true });
-    link.addEventListener("error", () => reject(new Error(`Unable to preload CSS for ${href}`)), { once: true });
+
+  let settled = false;
+  let pending!: Promise<void>;
+  pending = new Promise<void>((resolve, reject) => {
+    const settle = (fn: () => void) => {
+      settled = true;
+      if (inFlightCss.get(key) === pending) inFlightCss.delete(key);
+      fn();
+    };
+    link.addEventListener("load", () => settle(resolve), { once: true });
+    link.addEventListener("error", () => settle(() => reject(new Error(`Unable to preload CSS for ${href}`))), {
+      once: true,
+    });
     document.head.appendChild(link);
   });
+  if (!settled) inFlightCss.set(key, pending);
+  return pending;
 }
 
 function wrapLoadWithCssRecovery<P extends object>(
