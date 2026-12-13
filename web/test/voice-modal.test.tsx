@@ -49,7 +49,7 @@ test("pressing the microphone opens the modal and records, with the focus on the
   await until("the focus on stop", () => document.activeElement === inModal("[data-voice-stop]"));
 });
 
-test("the waveform draws what the microphone hears: a bar per 50 ms, the newest at the right", async (t) => {
+test("the waveform takes in what the microphone hears, a bar per 50 ms, and paints it on its canvas", async (t) => {
   const mic = voice.microphone();
   const page = await voice.mount(voice.device([], said), <voice.Composer name="a" initial="" />);
   t.after(() => page.unmount());
@@ -57,13 +57,10 @@ test("the waveform draws what the microphone hears: a bar per 50 ms, the newest 
   await until("recording", () => voice.voiceState() === "recording");
   const waveform = () => inModal("[data-voice-waveform]");
   assert.equal(waveform()?.getAttribute("data-bars"), "0", "nothing heard yet");
+  assert.equal(waveform()?.getAttribute("data-wave"), "bars", "thin round bars, unless the preview asks for another look");
+  assert.ok(waveform()?.querySelector("canvas"), "painted on a canvas, frame by frame (the shapes are in voice-wave.test.ts)");
   await React.act(async () => mic.speak(1));
   assert.equal(waveform()?.getAttribute("data-bars"), "20", "1 s: 20 bars");
-  const bars = [...(waveform()?.children ?? [])] as HTMLElement[];
-  assert.equal(bars.length, 64, "64 places");
-  assert.equal(bars[0]!.style.height, "2px", "a place not heard yet is a line");
-  assert.match(bars.at(-1)!.style.height, /^max\(2px, \d+%\)$/, "the newest bar, as loud as it was");
-  assert.notEqual(bars.at(-1)!.style.height, "max(2px, 0%)", "a tone is not silence");
 });
 
 test("the transcript goes in where the cursor was before the modal opened, and the focus goes back right after it", async (t) => {

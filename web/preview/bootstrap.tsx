@@ -1,7 +1,7 @@
 import { IconContext } from "@phosphor-icons/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
-import { StrictMode, useCallback, useEffect, useState } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { provideCloudParts } from "@/app/cloud-parts";
 import { router } from "@/app/router";
@@ -16,6 +16,7 @@ import { PairingScreen } from "@/features/cloud/pairing-screen";
 import { CopyWindowNotice } from "@/features/cloud/plan";
 import { goPublic, usePathname } from "@/features/landing/route";
 import { resetKnownFeedIndexes } from "@/features/sessions/feed-persist";
+import { pickWaveStyle, type WaveStyle } from "@/features/voice-input/wave";
 import i18n, {
   applyLanguage,
   loadLanguageBundle,
@@ -28,6 +29,7 @@ import { ICON_CONTEXT } from "@/lib/icon";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { closeMachine, openMachine, setShell } from "@/lib/machines/registry";
 import { constantStore, useStore } from "@/lib/machines/store";
+import { PortalHost } from "@/lib/portal-host";
 import { applyThemeMode, storedThemeMode, useDarkTheme } from "@/lib/theme";
 import { hostBlobs } from "@/lib/transport/blob";
 import { createMockCloud, type MockCloudHandle } from "../fixtures/mock-cloud";
@@ -62,8 +64,12 @@ import {
   type PreviewTheme,
   type PreviewUrlConfig,
   type PreviewViewport,
+  type PreviewWave,
 } from "./url-state";
 import { installViewportEmulation, setEmulatedViewport } from "./viewport-emulation";
+
+/** `?wave=`: the recording modal's candidate waveforms, to compare them. */
+const PREVIEW_WAVES: Record<PreviewWave, WaveStyle> = { a: "bars", b: "envelope", c: "pulse" };
 
 function makeQueryClient(): QueryClient {
   return new QueryClient({
@@ -674,6 +680,8 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
   }, [scenarioId, currentRoute, dark, lang, viewport, initialConfig.chrome, initialConfig.reconnectHoldMs]);
 
   const appMountKey = `${mountKey}:${themeSyncKey}`;
+  // A framed viewport's dialogs open in the frame, not over the whole window.
+  const frame = useRef<HTMLDivElement>(null);
 
   const appTree = (
     <AppErrorBoundary key={appMountKey}>
@@ -702,7 +710,9 @@ function PreviewApp({ initialConfig, initialQueryClient, storage }: PreviewAppPr
         appTree
       ) : (
         <div className="dp-preview-stage" data-viewport={viewport}>
-          <div className="dp-preview-frame">{appTree}</div>
+          <div ref={frame} className="dp-preview-frame">
+            <PortalHost.Provider value={frame}>{appTree}</PortalHost.Provider>
+          </div>
         </div>
       )}
       {diagnostics.length > 0 && (
@@ -766,6 +776,7 @@ export async function bootPreview(
 ): Promise<() => void> {
   installPreviewNetworkGuard();
   installViewportEmulation();
+  if (initialConfig.wave) pickWaveStyle(PREVIEW_WAVES[initialConfig.wave]);
   if (initialConfig.viewport !== "full") {
     setEmulatedViewport(initialConfig.viewport);
   }

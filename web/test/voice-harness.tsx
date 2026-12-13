@@ -47,6 +47,8 @@ export function deferred<T>() {
 
 export async function bootVoiceTest() {
   const live = await bootLiveTest({ act: true });
+  // jsdom paints nothing: the waveform's canvas has no context, and is left blank.
+  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => null });
   const { ComposerBox, useComposerAttachments } = await import("../src/features/sessions/composer-box.js");
   const { replaceVoiceMicrophone } = await import("../src/features/voice-input/microphone.js");
   const { openLocalMachine, mountTree } = live;

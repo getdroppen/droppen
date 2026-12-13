@@ -13,7 +13,8 @@ import { expect, test, type Page } from "@playwright/test";
 // - a failure stays in it: "record again" records anew, "close" leaves the
 //   message as it was;
 // - with less motion asked for, a level bar stands in for the waveform;
-// - a centred dialog on a desktop, a sheet along the bottom on a phone.
+// - a centred dialog on a desktop, a sheet along the bottom on a phone, and
+//   along the bottom of the preview's framed phone, not of the window.
 
 const TRANSCRIPT = "check why the login page answers 500 after the session expires";
 
@@ -34,11 +35,8 @@ async function startRecording(page: Page): Promise<void> {
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
 }
 
-/** The bars' heights, as drawn. */
-const heights = (page: Page) =>
-  modal(page)
-    .locator("[data-voice-waveform] > span")
-    .evaluateAll((bars) => bars.map((bar) => Math.round(bar.getBoundingClientRect().height)).join(","));
+/** The waveform's canvas, as painted just now. */
+const painted = (page: Page) => modal(page).locator("[data-voice-waveform] canvas").evaluate((canvas) => (canvas as HTMLCanvasElement).toDataURL());
 
 test("the microphone opens the modal and records; Enter stops, and the transcript goes in where the cursor was", async ({ page, isMobile }) => {
   await open(page);
@@ -52,12 +50,12 @@ test("the microphone opens the modal and records; Enter stops, and the transcrip
   await expect(stop).toBeFocused();
   expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
-  // The waveform fills from the right as the microphone speaks, and moves.
+  // The waveform takes in what the microphone hears, and its canvas moves frame by frame.
   const waveform = modal(page).locator("[data-voice-waveform]");
   await expect.poll(async () => Number(await waveform.getAttribute("data-bars"))).toBeGreaterThan(10);
-  const before = await heights(page);
-  await page.waitForTimeout(400);
-  expect(await heights(page)).not.toBe(before);
+  const before = await painted(page);
+  await page.waitForTimeout(200);
+  expect(await painted(page)).not.toBe(before);
   await expect(modal(page).locator("[data-voice-clock]")).toContainText(/^0:0[1-9] \/ 2:00$/);
 
   await page.keyboard.press("Enter");
@@ -161,4 +159,15 @@ test("a centred dialog on a desktop, a sheet along the bottom on a phone", async
     expect(Math.abs(box.x + box.width / 2 - view.width / 2)).toBeLessThanOrEqual(1);
     expect(box.width).toBeLessThanOrEqual(26 * 16 + 1);
   }
+});
+
+test("in the preview's framed phone, the sheet stays inside the frame", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the frame is a desktop window's view of a phone");
+  await page.goto("/?scenario=voice-recording&viewport=mobile&theme=light&lang=en&chrome=0");
+  await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
+  const frame = (await page.locator(".dp-preview-frame").boundingBox())!;
+  const sheet = (await modal(page).boundingBox())!;
+  expect(sheet.x).toBeGreaterThanOrEqual(frame.x);
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(frame.x + frame.width);
+  expect(Math.abs(sheet.y + sheet.height - (frame.y + frame.height))).toBeLessThanOrEqual(2);
 });

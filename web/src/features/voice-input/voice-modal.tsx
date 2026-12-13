@@ -3,30 +3,31 @@
  * recording: a centred dialog on a desktop, a sheet from the bottom edge on
  * a phone (< 768px), with the app's dialog surface (`bg`, a 1px
  * `border-strong` line, square corners, no shadow). It shows the live
- * waveform and the time (two minutes at most), and one large button, 44px
- * high, to stop and transcribe; the focus starts on it, so Enter or Space
- * stops. Esc or × throws the recording away, as before. A press outside does
- * not close it: a stray tap must not lose a recording.
+ * waveform (`voice-waveform.tsx`) and the time (two minutes at most), and
+ * two 44px buttons: "cancel", and the larger "stop and transcribe", which
+ * has the focus, so Enter or Space stops. Cancel, Esc and × throw the
+ * recording away, as before. A press outside does not close it: a stray tap
+ * must not lose a recording.
  *
- * Asking for the microphone, transcribing and a failure stay in it. A
- * failure says why, with "record again" and "close"; the message in the
+ * Asking for the microphone and transcribing stay in it, with "cancel". A
+ * failure says why, with "close" and "record again"; the message in the
  * composer is never touched. Once the text is in, it closes, and the focus
  * goes back to the field, after what went in (the composer's `finalFocus`).
  */
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { CircleNotchIcon, MicrophoneSlashIcon, StopIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { useMachineNavigate } from "@/app/machine-route";
 import { LiveDot } from "@/components/live-dot";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { usePrefersReducedMotion } from "@/lib/reduced-motion";
-import { LEVEL_BARS, type VoiceLevels } from "./levels";
+import { PortalHost } from "@/lib/portal-host";
 import { MAX_RECORDING_MS, type VoiceState } from "./recorder";
 import type { VoiceInput } from "./use-voice-input";
 import { recordingClock, SETTINGS_CODES, voiceDeniedText, voiceFailureText } from "./voice-text";
+import { VoiceWaveform } from "./voice-waveform";
 
 /** The shared dialog's place and surface (`components/ui/dialog.tsx`). */
 const CENTRED =
@@ -52,51 +53,6 @@ function useElapsed(since: number | null): number {
     return () => clearInterval(timer);
   }, [since]);
   return since === null ? 0 : Math.max(0, now - since);
-}
-
-/**
- * The waveform: a bar per 50 ms of what the microphone hears, the newest at
- * the right, the oldest leaving at the left; places not yet heard are a 2px
- * line. With less motion asked for, one level bar that fills and empties in
- * place instead.
- */
-export function VoiceWaveform({ levels, live }: { levels: VoiceLevels; live: boolean }) {
-  const { t } = useTranslation();
-  const bars = useSyncExternalStore(levels.subscribe, levels.current, levels.current);
-  const still = usePrefersReducedMotion();
-  if (still) {
-    const level = Math.round((bars.at(-1) ?? 0) * 100);
-    return (
-      <div className="flex h-16 items-center">
-        <div
-          data-voice-meter=""
-          role="meter"
-          aria-label={t("input level")}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={level}
-          className="h-2 w-full border border-border-strong"
-        >
-          <div className={cn("h-full", live ? "bg-fg" : "bg-faint")} style={{ width: `${level}%` }} />
-        </div>
-      </div>
-    );
-  }
-  const empty = LEVEL_BARS - bars.length;
-  return (
-    <div data-voice-waveform="" data-bars={bars.length} aria-hidden="true" className="flex h-16 items-center gap-0.5">
-      {Array.from({ length: LEVEL_BARS }, (_, i) => {
-        const level = i < empty ? null : bars[i - empty]!;
-        return (
-          <span
-            key={i}
-            className={cn("min-w-0 flex-1", level === null ? "bg-border" : live ? "bg-fg" : "bg-faint")}
-            style={{ height: level === null ? 2 : `max(2px, ${Math.round(level * 100)}%)` }}
-          />
-        );
-      })}
-    </div>
-  );
 }
 
 /** What the modal says on its first line: the state, and the time while recording. */
@@ -188,6 +144,7 @@ export function VoiceModal({
   const { t } = useTranslation();
   const desktop = useMediaQuery("(min-width: 768px)");
   const primary = useRef<HTMLButtonElement>(null);
+  const host = useContext(PortalHost);
   const { state } = voice;
   const open = state.kind !== "idle";
   // While it closes, it goes on showing what it showed.
@@ -206,7 +163,7 @@ export function VoiceModal({
       }}
       disablePointerDismissal
     >
-      <BaseDialog.Portal>
+      <BaseDialog.Portal container={host ?? undefined}>
         <BaseDialog.Backdrop data-voice-backdrop="" className="fixed inset-0 z-40 bg-black/20 dark:bg-black/60" />
         <BaseDialog.Popup
           ref={popupRef}
@@ -245,9 +202,23 @@ export function VoiceModal({
               </>
             )}
             <div className="flex gap-2">
-              {failed && (
+              {failed ? (
                 <button key="close" type="button" data-voice-close="" onClick={() => voice.cancel()} className={SECONDARY}>
                   {t("close")}
+                </button>
+              ) : (
+                // Esc and × in a button: thrown away, the microphone let go, nothing sent or typed in.
+                <button
+                  key="discard"
+                  type="button"
+                  data-voice-discard=""
+                  onPointerDown={(e) => {
+                    if (e.button === 0) voice.dropHeld();
+                  }}
+                  onClick={() => voice.cancel()}
+                  className={SECONDARY}
+                >
+                  {t("cancel")}
                 </button>
               )}
               <button

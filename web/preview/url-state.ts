@@ -15,6 +15,8 @@ import {
 export type PreviewTheme = "light" | "dark";
 export type PreviewLang = "en" | "zh-CN" | "zh-TW" | "ja";
 export type PreviewViewport = "full" | "desktop" | "mobile";
+/** Which of the recording modal's candidate waveforms to draw: `a` bars, `b` envelope, `c` pulse. */
+export type PreviewWave = "a" | "b" | "c";
 
 export const MAX_RECONNECT_HOLD_MS = 600_000;
 
@@ -27,6 +29,8 @@ export interface PreviewUrlConfig {
   chrome: boolean;
   /** Optional override for `MockServerOptions.reconnectHoldMs` (`null` uses default `3000`). */
   reconnectHoldMs: number | null;
+  /** The recording modal's waveform (`null`: the app's own). */
+  wave: PreviewWave | null;
 }
 
 const PREVIEW_ONLY_PARAMS = [
@@ -37,6 +41,7 @@ const PREVIEW_ONLY_PARAMS = [
   "viewport",
   "chrome",
   "reconnectHoldMs",
+  "wave",
 ] as const;
 
 const ENTRY_PATHS = new Set(["/", "/index.html", "/preview", "/preview/", "/preview/index.html"]);
@@ -81,6 +86,7 @@ export function parsePreviewUrl(href: string): PreviewUrlConfig {
   const viewportParam = sp.get("viewport");
   const chromeParam = sp.get("chrome");
   const reconnectHoldMsParam = sp.get("reconnectHoldMs");
+  const waveParam = sp.get("wave");
 
   return {
     scenario: isScenarioId(scenarioParam) ? scenarioParam : DEFAULT_SCENARIO_ID,
@@ -90,6 +96,7 @@ export function parsePreviewUrl(href: string): PreviewUrlConfig {
     viewport: isViewport(viewportParam) ? viewportParam : "full",
     chrome: chromeParam !== "0" && chromeParam !== "false",
     reconnectHoldMs: parseReconnectHoldMs(reconnectHoldMsParam),
+    wave: waveParam === "a" || waveParam === "b" || waveParam === "c" ? waveParam : null,
   };
 }
 
