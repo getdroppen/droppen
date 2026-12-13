@@ -44,6 +44,12 @@ pub(super) struct ActiveMcpToolCall {
     pub(super) tool: String,
     #[serde(default)]
     pub(super) arguments: Value,
+    /// Whether this `mcpToolCall` item has already consumed its single allowed
+    /// approval elicitation. Prevents an MCP server from forging a second
+    /// approval card for the same in-flight item after the real approval was
+    /// answered and cleared from `pending_permissions`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) approval_seen: bool,
 }
 
 /// One live Codex MCP tool-call approval (`mcpServer/elicitation/request` with
@@ -271,7 +277,8 @@ fn match_active_mcp_call<'a>(
     meta_params: Option<&Value>,
 ) -> Option<&'a ActiveMcpToolCall> {
     let mut candidates = active_calls.iter().filter(|call| {
-        call.turn_id == turn_id
+        !call.approval_seen
+            && call.turn_id == turn_id
             && call.server == server
             && call.tool == tool
             && !bound_ids.contains(call.item_id.as_str())
@@ -498,6 +505,7 @@ impl Driver {
                 server: server.to_owned(),
                 tool: tool.to_owned(),
                 arguments,
+                approval_seen: false,
             });
             self.checkpoint();
         }
@@ -577,10 +585,22 @@ impl Driver {
     }
 
     /// Handle an incoming Codex server JSON-RPC request (with both `method` and
-    /// `id`). Only MCP tool-call approvals matching an active `mcpToolCall`
-    /// item in the active turn are bridged into Droppen's permission prompt
-    /// queue; every other request is rejected with `-32601`.
+    /// `id`).
+    ///
+    /// - `item/commandExecution/requestApproval` is explicitly declined with
+    ///   `{"decision": "decline"}` (no card, no execution) so Codex tells the
+    ///   model `"rejected by user"` instead of `"approval request failed"`.
+    /// - Only MCP tool-call approvals matching an unseen in-flight `mcpToolCall`
+    ///   item in the active turn are bridged into Droppen's permission prompt
+    ///   queue (at most once per item).
+    /// - Every other request is rejected with `-32601`.
     pub(super) async fn handle_server_request(&mut self, value: &Value) -> Result<(), InjectError> {
+        if value.get("method").and_then(Value::as_str) == Some("item/commandExecution/requestApproval") {
+            if let Some(rpc_id) = value.get("id") {
+                return write(&mut self.link, &jsonrpc_response(rpc_id, json!({ "decision": "decline" }))).await;
+            }
+            return Ok(());
+        }
         let Some(pending) = parse_mcp_approval_request(
             &self.record.run_id,
             &self.record.session_id,
@@ -592,6 +612,12 @@ impl Driver {
         ) else {
             return reject_request(&mut self.link, value).await;
         };
+
+        if let Some(item_id) = pending.tool_call_id.as_deref() {
+            if let Some(call) = self.state.active_mcp_calls.iter_mut().find(|c| c.item_id == item_id) {
+                call.approval_seen = true;
+            }
+        }
 
         let store = self.runs.host.permissions();
         let fresh = store.open(&pending.spec(&self.record.session_id), permissions::now_ms());

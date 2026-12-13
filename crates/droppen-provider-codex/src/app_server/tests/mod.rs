@@ -1506,13 +1506,14 @@ async fn failed_turn_pauses_queue_and_other_thread_events_are_ignored() {
 #[tokio::test]
 async fn unexpected_approval_requests_are_rejected_not_approved() {
     let mut h = Harness::new().await;
+    // Command execution approvals are explicitly declined (never approved, no card)
+    // so Codex reports "rejected by user" to the model rather than "approval request failed".
     h.event(json!({"id":42,"method":"item/commandExecution/requestApproval","params":{}}))
         .await;
     let response = h.request().await;
-    assert_eq!(response["id"], 42);
-    assert_eq!(response["error"]["code"], -32601);
-    assert!(response.get("result").is_none());
-    // Byte for byte, with the request's id echoed in the type it came in.
+    assert_eq!(response, json!({"id": 42, "result": {"decision": "decline"}}));
+    // Other interactive server requests are rejected with -32601 byte for byte,
+    // with the request's id echoed in the type it came in.
     h.event(json!({"id":"req-7","method":"item/fileChange/requestApproval","params":{}}))
         .await;
     assert_eq!(
@@ -1522,7 +1523,7 @@ async fn unexpected_approval_requests_are_rejected_not_approved() {
             &[]
         )
     );
-    h.event(json!({"id":43,"method":"item/commandExecution/requestApproval","params":{}}))
+    h.event(json!({"id":43,"method":"item/tool/requestUserInput","params":{}}))
         .await;
     assert_eq!(
         h.raw().await,
