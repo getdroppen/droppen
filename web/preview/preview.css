@@ -340,3 +340,47 @@
   line-height: 1.35;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
 }
+
+/* List specimens share the width of a settings column. */
+.dp-list-showcase {
+  height: 100%;
+  overflow: auto;
+  padding: 1.5rem 0.75rem;
+}
+
+.dp-list-showcase section {
+  max-width: 48rem;
+  margin: 0 auto 1.5rem;
+}
+
+.dp-list-showcase h2 {
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 0.5rem;
+  font: 600 1rem/1.5rem var(--font-sans);
+}
+
+.dp-list-showcase [data-list-state] + * {
+  border-top: 1px solid var(--color-border);
+}
+
+.dp-list-menu {
+  width: 1.75rem;
+  padding: 0;
+}
+
+@media (pointer: coarse) {
+  .dp-list-menu {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+}
+
+.dp-list-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.375rem 1rem;
+}
+
+.dp-list-details dt {
+  color: var(--color-muted);
+}

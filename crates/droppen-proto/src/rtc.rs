@@ -40,8 +40,6 @@ use tokio::sync::mpsc;
 
 /// Public STUN servers asked for this machine's public address.
 pub const DEFAULT_STUN: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
-/// SCTP's buffer is refilled when it drains below this.
-const BUFFERED_LOW: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct RtcOptions {
@@ -190,37 +188,40 @@ impl Peer {
     /// Answer `offer`: the running peer and the answer's SDP (with this
     /// side's host candidates in it).
     pub async fn answer(offer: &str, opts: &RtcOptions) -> Result<(Peer, String), RtcError> {
-        let (mut rtc, sockets) = Self::prepare(opts).await?;
+        let (mut rtc, sockets, send_buffer) = Self::prepare(opts).await?;
         let offer = SdpOffer::from_sdp_string(offer).map_err(|e| RtcError::Sdp(format!("the offer: {e}")))?;
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| RtcError::Sdp(format!("answering: {e}")))?;
         let sdp = answer.to_sdp_string();
-        Ok((Self::spawn(rtc, sockets, opts, Role::Answering), sdp))
+        Ok((Self::spawn(rtc, sockets, send_buffer, opts, Role::Answering), sdp))
     }
 
     /// Offer one DataChannel: the running peer (hand it the answer with
     /// [`PeerControl::answer`]) and the offer's SDP.
     pub async fn offer(opts: &RtcOptions) -> Result<(Peer, String), RtcError> {
-        let (mut rtc, sockets) = Self::prepare(opts).await?;
+        let (mut rtc, sockets, send_buffer) = Self::prepare(opts).await?;
         let mut api = rtc.sdp_api();
         api.add_channel(crate::path::DC_LABEL.into());
         let (offer, pending) = api.apply().ok_or_else(|| RtcError::Sdp("nothing to offer".into()))?;
         let sdp = offer.to_sdp_string();
-        Ok((Self::spawn(rtc, sockets, opts, Role::Offering { pending }), sdp))
+        Ok((Self::spawn(rtc, sockets, send_buffer, opts, Role::Offering { pending }), sdp))
     }
 
-    async fn prepare(opts: &RtcOptions) -> Result<(Rtc, Vec<Arc<UdpSocket>>), RtcError> {
+    /// The `Rtc`, its sockets, and its SCTP send buffer (see `Runner::flush`).
+    async fn prepare(opts: &RtcOptions) -> Result<(Rtc, Vec<Arc<UdpSocket>>, usize), RtcError> {
         CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
         let sockets = bind(opts).await?;
-        let mut rtc = RtcConfig::new().build(Instant::now());
+        let config = RtcConfig::new();
+        let send_buffer = config.sctp_max_buffered_amount();
+        let mut rtc = config.build(Instant::now());
         for s in &sockets {
             let local = s.local_addr().map_err(|e| RtcError::Io(e.to_string()))?;
             let c = Candidate::host(local, "udp").map_err(|e| RtcError::Sdp(e.to_string()))?;
             rtc.add_local_candidate(c);
         }
-        Ok((rtc, sockets))
+        Ok((rtc, sockets, send_buffer))
     }
 
-    fn spawn(mut rtc: Rtc, sockets: Vec<Arc<UdpSocket>>, opts: &RtcOptions, role: Role) -> Peer {
+    fn spawn(mut rtc: Rtc, sockets: Vec<Arc<UdpSocket>>, send_buffer: usize, opts: &RtcOptions, role: Role) -> Peer {
         let local_fp = fingerprint(&mut rtc);
         let hosts: Vec<SocketAddr> = sockets.iter().filter_map(|s| s.local_addr().ok()).collect();
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
@@ -238,6 +239,7 @@ impl Peer {
             queued: queued.clone(),
             channel: None,
             pending: VecDeque::new(),
+            send_buffer,
             blackhole: opts.blackhole.clone(),
             last_pair: None,
             stun: opts.stun.clone(),
@@ -266,6 +268,9 @@ struct Runner {
     channel: Option<ChannelId>,
     /// Messages not yet handed to SCTP.
     pending: VecDeque<Vec<u8>>,
+    /// The most str0m's SCTP holds unacknowledged
+    /// (`RtcConfig::sctp_max_buffered_amount`).
+    send_buffer: usize,
     blackhole: Option<Arc<AtomicBool>>,
     last_pair: Option<(SocketAddr, SocketAddr)>,
     stun: Vec<String>,
@@ -331,9 +336,6 @@ impl Runner {
                     Output::Event(event) => match event {
                         Event::ChannelOpen(id, _) => {
                             self.channel = Some(id);
-                            if let Some(mut ch) = self.rtc.channel(id) {
-                                ch.set_buffered_amount_low_threshold(BUFFERED_LOW);
-                            }
                             let _ = self.events.send(PeerEvent::Open { pair: self.last_pair });
                             if let Err(e) = self.flush() {
                                 break 'run e;
@@ -486,7 +488,14 @@ impl Runner {
         }
     }
 
-    /// Hand SCTP what it takes.
+    /// Hand SCTP what it takes. str0m takes a message while what is buffered
+    /// plus the message stays within `send_buffer`, and raises
+    /// `ChannelBufferedAmountLow` when the buffered amount falls from above
+    /// the channel's threshold to it or below. So a refused message sets the
+    /// threshold where it fits: the refusal says the amount is above that,
+    /// and the event comes once enough is acknowledged, with no later write
+    /// to prompt it. (A message larger than `send_buffer` never fits; the
+    /// direct path's largest is about half of str0m's default.)
     fn flush(&mut self) -> Result<(), String> {
         let Some(id) = self.channel else { return Ok(()) };
         let Some(mut ch) = self.rtc.channel(id) else {
@@ -498,7 +507,10 @@ impl Runner {
                     let m = self.pending.pop_front().expect("front");
                     self.queued.fetch_sub(m.len(), Ordering::Relaxed);
                 }
-                Ok(false) => break,
+                Ok(false) => {
+                    ch.set_buffered_amount_low_threshold(self.send_buffer.saturating_sub(m.len()));
+                    break;
+                }
                 Err(e) => return Err(format!("writing to the data channel: {e}")),
             }
         }

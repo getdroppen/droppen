@@ -8,8 +8,9 @@
 /// stderr, and whether stderr is the null device), `progress` (a
 /// notification first), `ask` (a sampling request of its own, answered
 /// before it returns), `flood` (`count` notifications of `size` bytes,
-/// then the file `marker`), `chatter` (answers, then a notification every
-/// `every` seconds for good, the file `marker` after its third), `junk` (an
+/// then the file `marker`), `chatter` (answers along with three
+/// notifications, in one write, then the file `marker` if asked for, then
+/// a notification every `every` seconds for good), `junk` (an
 /// array, a number and a string, then an answer), `smuggle` (a message at the end of a line past any bound,
 /// then an answer), `silent` (no answer), `deaf` (stops reading),
 /// `quit` (exits without answering), `long` (a line past any bound, then
@@ -68,13 +69,17 @@ for raw in sys.stdin:
             sys.stdout.write("x" * int(arguments["size"]) + json.dumps(forged) + "\n"); sys.stdout.flush()
             text(rid, "genuine")
         elif tool == "chatter":
-            def chatter(every, marker):
-                for said in range(1, 1 << 30):
-                    say({"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "still here"}})
-                    if said == 3: open(marker, "w").close()
+            # The answer and the first three in one write: whoever reads the
+            # answer has them right behind it, however late the rest come.
+            note = {"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "still here"}}
+            first = [{"jsonrpc": "2.0", "id": rid, "result": {"content": []}}] + [note] * 3
+            sys.stdout.write("".join(json.dumps(message) + "\n" for message in first)); sys.stdout.flush()
+            if "marker" in arguments: open(arguments["marker"], "w").close()
+            def chatter(every):
+                while True:
                     time.sleep(every)
-            threading.Thread(target=chatter, args=(float(arguments["every"]), arguments["marker"]), daemon=True).start()
-            answer(rid, {"content": []})
+                    say(note)
+            threading.Thread(target=chatter, args=(float(arguments["every"]),), daemon=True).start()
         elif tool == "silent":
             pass
         elif tool == "deaf":
