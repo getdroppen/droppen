@@ -22,7 +22,7 @@ export function VoiceControls({ voice, disabled = false }: { voice: VoiceInput; 
   const { t } = useTranslation();
   const { state } = voice;
   const unavailable = voice.unavailable !== null;
-  const label = unavailable && voice.unavailable !== "no_provider" ? t("voice input unavailable") : t("voice input");
+  const label = unavailable ? t("voice input unavailable") : t("voice input");
   return (
     <span
       data-voice-state={unavailable && state.kind === "idle" ? `unavailable-${voice.unavailable}` : state.kind}
@@ -41,7 +41,7 @@ export function VoiceControls({ voice, disabled = false }: { voice: VoiceInput; 
         title={label}
         aria-label={label}
         onClick={() => voice.press()}
-        className={cn(GHOST, unavailable && voice.unavailable !== "no_provider" && "opacity-40")}
+        className={cn(GHOST, unavailable && "opacity-40")}
       >
         {state.kind === "denied" ? <MicrophoneSlashIcon className="size-3.5" /> : <MicrophoneIcon className="size-3.5" />}
       </button>

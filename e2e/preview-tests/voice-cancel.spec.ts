@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 // which holds each answer 2.5 s:
 // - beside "stop and transcribe", to its left, both 44px high;
 // - while recording: the microphone let go, nothing sent, the message as it
-//   was, and the focus back in the field (a phone leaves the keyboard down);
+//   was, and the focus back in the field, on a phone too;
 // - while transcribing: the answer is thrown away, nothing is typed in.
 // Cancelling while the microphone is asked for is in `web/test/voice-cancel.test.tsx`
 // (the preview's microphone answers at once).
@@ -27,7 +27,7 @@ async function startRecording(page: Page): Promise<void> {
   await expect(microphone(page)).toHaveAttribute("data-preview-microphone", "open");
 }
 
-test("cancel sits left of stop, both 44px high; while recording it lets the microphone go and sends nothing", async ({ page, isMobile }) => {
+test("cancel sits left of stop, both 44px high; while recording it lets the microphone go and sends nothing", async ({ page }) => {
   await open(page);
   await composer(page).fill("draft");
   await startRecording(page);
@@ -47,8 +47,7 @@ test("cancel sits left of stop, both 44px high; while recording it lets the micr
   await page.waitForTimeout(800);
   expect(await uploads(page)).toBe(0);
   await expect(composer(page)).toHaveValue("draft");
-  if (isMobile) await expect(composer(page)).not.toBeFocused();
-  else await expect(composer(page)).toBeFocused();
+  await expect(composer(page)).toBeFocused();
 });
 
 test("cancel while transcribing: the answer is thrown away, and nothing is typed in", async ({ page }) => {

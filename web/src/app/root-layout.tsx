@@ -31,6 +31,7 @@ import { RegMark } from "@/components/reg-mark";
 import { RailHint } from "@/components/ui/rail-hint";
 import { applyFontSize } from "@/lib/font-size";
 import { applyThemeMode, MODE_ICONS, NEXT_MODE, storedThemeMode, type ThemeMode } from "@/lib/theme";
+import { viewShortcutsHeld } from "@/lib/view-shortcuts";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "@/api/errors";
 import { AppFrames } from "@/features/apps/app-frames";
@@ -366,6 +367,8 @@ function PaneHotkeys() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
+        // Not from behind the recording modal: the composer it fills would go.
+        if (viewShortcutsHeld()) return;
         const screenApi = getActiveTreeApi();
         (screenApi ?? panesRef.current).splitFocused(e.shiftKey ? "column" : "row");
       }

@@ -4,7 +4,7 @@
 // was typed as it was and says why, in the modal; too short a recording is
 // refused with nothing sent; Esc throws a recording away; a refused
 // microphone says so; and where the page cannot record — not a
-// secure page, no provider yet — the button is greyed or points to Settings
+// secure page, no provider yet — the button is greyed (and points to Settings)
 // and says why when pressed. The microphone is a synthetic one and the
 // device a fake transport: nothing is recorded and nothing leaves the test.
 //
@@ -265,7 +265,8 @@ test("with no provider yet the button points to Settings › Voice input", async
   const page = await mount(device([], () => Response.json({ text: "never", providerId: "openai" }), { providers: [] }), "");
   t.after(() => page.unmount());
   await until("the provider list", () => controls()?.getAttribute("data-voice-state") === "unavailable-no_provider");
-  assert.ok(!greyed(), "not greyed: it leads somewhere");
+  assert.ok(greyed(), "greyed, as wherever it cannot record; pressing it still leads to Settings");
+  assert.equal(button()?.getAttribute("aria-label"), "voice input unavailable");
   await press(button());
   assert.equal(notice()?.getAttribute("data-voice-notice"), "no_provider");
   assert.match(notice()?.textContent ?? "", /No voice provider yet: add one first\./);

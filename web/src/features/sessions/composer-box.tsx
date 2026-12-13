@@ -344,8 +344,10 @@ export function ComposerBox({
       const field = textareaRef.current;
       const current = field ? field.value : textNow.current;
       const at = insertAt(current, field?.selectionStart ?? current.length, field?.selectionEnd ?? current.length, said);
-      // On a phone the field is left alone: focusing it would raise the keyboard.
-      // So it is from a pane no longer the current one: focusing would take the pane back.
+      // On a phone the field is not focused while the sheet is still up (the
+      // keyboard would come up under it): the text is set, and the focus goes
+      // back once the modal has closed. Nor from a pane no longer the current
+      // one: focusing would take the pane back.
       const touch = coarsePointer();
       if (field && mayFocus && !touch && typeof document.execCommand === "function" && editableHere(field, voiceModalRef.current)) {
         if (document.activeElement !== field) field.focus({ preventScroll: true });
@@ -364,15 +366,16 @@ export function ComposerBox({
     },
     { enabled: allowVoice, composing: () => ime.isComposing.current },
   );
-  // The modal closed: back to the field, after what went in, as a transcript
-  // goes in: only from the modal itself (or nowhere), never from where the
-  // reader has put the focus meanwhile; not on a phone (the keyboard), nor
-  // from a pane no longer the current one.
+  // The modal closed: back to the field, on a phone too, with the cursor after
+  // what went in (or the selection as it was, when nothing did), so that the
+  // next recording goes in there as well. As a transcript goes in: only from
+  // the modal itself (or nowhere), never from where the reader has put the
+  // focus meanwhile, nor from a pane no longer the current one.
   const voiceFinalFocus = (): HTMLElement | false => {
     const field = textareaRef.current;
     const caret = voiceCaretRef.current;
     voiceCaretRef.current = null;
-    if (!field || coarsePointer() || !voice.here || !editableHere(field, voiceModalRef.current)) return false;
+    if (!field || !voice.here || !editableHere(field, voiceModalRef.current)) return false;
     if (caret !== null && caret <= field.value.length) field.setSelectionRange(caret, caret);
     return field;
   };

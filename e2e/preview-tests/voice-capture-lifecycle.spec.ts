@@ -10,9 +10,14 @@ import { expect, test, type Page } from "@playwright/test";
 //   not see) — the granted stream is let go at once, not when it arrives;
 // - thrown away while the permission is still being asked for, the stream
 //   granted afterwards is stopped as it arrives;
-// - the audio thread failing (a processor that throws as it is built,
-//   handed in as that address) is a failed recording: the stream is let go
-//   and nothing is made to send.
+// - the audio thread failing (the `processorerror` the browser fires on the
+//   node, fired here on the node the path built, once it records) is a failed
+//   recording: the stream, the node and its audio context are let go, and
+//   nothing is made to send. (A processor made to really throw hangs WebKit's
+//   page now and then, whether the path listens for the error or not: it is
+//   the browser, not the path, so the spec does not do that. And Chromium
+//   runs a node's `onprocessorerror` for its own error only, not for one a
+//   page dispatches: the spec calls it, as the browser does.)
 
 /** The import of the worklet's address, whatever else its query holds (a dev server's reload stamp). */
 const WORKLET_ADDRESS = (url: URL) =>
@@ -70,24 +75,47 @@ test("cancel while the permission is asked for: the stream granted afterwards is
   expect((await capture(page)).states).not.toContain("recording");
 });
 
-test("the audio thread fails: the recording fails, the stream is let go, nothing is made to send", async ({ page }) => {
-  // It breaks once, as it is built: a processor that throws on every render
-  // quantum floods WebKit's page with errors until it stops answering.
-  const broken =
-    'class Broken extends AudioWorkletProcessor { constructor() { super(); throw new Error("broken on purpose"); } process() { return true; } }\nregisterProcessor("droppen-voice-capture", Broken);\n';
-  await page.route(WORKLET_ADDRESS, (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `export default URL.createObjectURL(new Blob([${JSON.stringify(broken)}], { type: "text/javascript" }));\n`,
-    }),
-  );
+test("the audio thread fails: the recording fails, the stream and the audio are let go, nothing is made to send", async ({ page }) => {
+  // The nodes the path builds, kept for the spec.
+  await page.addInitScript(() => {
+    const nodes: AudioWorkletNode[] = [];
+    (window as unknown as { __voiceNodes: AudioWorkletNode[] }).__voiceNodes = nodes;
+    const Node = window.AudioWorkletNode;
+    window.AudioWorkletNode = class extends Node {
+      constructor(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
+        super(context, name, options);
+        nodes.push(this);
+      }
+    } as typeof AudioWorkletNode;
+  });
   await page.goto("/test/playwright/voice-capture.html?microphone=synthetic");
   await page.locator("#record").click();
-  await expect.poll(async () => (await capture(page)).failure, { timeout: 5_000 }).toBe("microphone_failed");
+  await expect.poll(async () => (await capture(page)).states.at(-1)).toBe("recording");
+  await page.evaluate(() => {
+    const node = (window as unknown as { __voiceNodes: AudioWorkletNode[] }).__voiceNodes[0];
+    node?.onprocessorerror?.call(node, new ErrorEvent("processorerror"));
+  });
+  await expect.poll(async () => (await capture(page)).failure).toBe("microphone_failed");
   expect((await capture(page)).states.at(-1)).toBe("error");
   await expect.poll(() => tracks(page)).toEqual(["ended"]);
-  // No file was made: there is nothing to send. (Pressing again would start a
-  // new recording, through the same broken processor.)
+  // The node unhooked and its context closed; the synthetic source's own context closed with its tracks.
+  const audio = () =>
+    page.evaluate(() => {
+      const nodes = (window as unknown as { __voiceNodes: AudioWorkletNode[] }).__voiceNodes;
+      const sources = (window as unknown as { __voiceSources: AudioContext[] }).__voiceSources;
+      return {
+        nodes: nodes.map((node) => ({
+          onprocessorerror: node.onprocessorerror,
+          onmessage: node.port.onmessage,
+          context: node.context.state,
+        })),
+        sources: sources.map((context) => context.state),
+      };
+    });
+  await expect
+    .poll(audio)
+    .toEqual({ nodes: [{ onprocessorerror: null, onmessage: null, context: "closed" }], sources: ["closed"] });
+  // No file was made: there is nothing to send.
   await page.waitForTimeout(300);
   expect((await capture(page)).wav).toBeNull();
   expect((await capture(page)).states.at(-1)).toBe("error");

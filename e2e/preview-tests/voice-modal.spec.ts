@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 // - the microphone opens it and starts recording: the waveform moves, the
 //   clock runs, and the focus is on the stop button, 44px high; Enter stops;
 //   the transcript goes in where the cursor was, not sent, and the focus
-//   goes back to the field after it (a phone leaves the keyboard down);
+//   goes back to the field after it, on a phone too;
 // - the waveform is thin bars, a dot where it was quiet and tall for a
 //   stressed word;
 // - the focus stays in it: Tab goes round its own controls;
@@ -66,7 +66,7 @@ const barsPainted = (page: Page) =>
       return bars;
     });
 
-test("the microphone opens the modal and records; Enter stops, and the transcript goes in where the cursor was", async ({ page, isMobile }) => {
+test("the microphone opens the modal and records; Enter stops, and the transcript goes in where the cursor was", async ({ page }) => {
   await open(page);
   await composer(page).fill("please fix the bug");
   await composer(page).evaluate((area) => (area as HTMLTextAreaElement).setSelectionRange(11, 11));
@@ -91,10 +91,6 @@ test("the microphone opens the modal and records; Enter stops, and the transcrip
   await expect(composer(page)).toHaveValue(`please fix ${TRANSCRIPT} the bug`);
   await expect(modal(page)).toHaveCount(0);
   expect(await page.locator("[data-ti]").count()).toBe(turns);
-  if (isMobile) {
-    await expect(composer(page)).not.toBeFocused();
-    return;
-  }
   await expect(composer(page)).toBeFocused();
   // Right after the transcript (or the space that keeps it apart from what follows).
   const caret = await composer(page).evaluate((area) => (area as HTMLTextAreaElement).selectionStart);
@@ -113,7 +109,7 @@ test("the focus stays in the modal: Tab goes round its own controls", async ({ p
   await expect(modal(page)).toHaveAttribute("data-voice-state", "recording");
 });
 
-test("a press on the backdrop does not close it; × throws the recording away and sends nothing", async ({ page, isMobile }) => {
+test("a press on the backdrop does not close it; × throws the recording away and sends nothing", async ({ page }) => {
   await open(page);
   await composer(page).fill("draft");
   await startRecording(page);
@@ -131,9 +127,8 @@ test("a press on the backdrop does not close it; × throws the recording away an
   await page.waitForTimeout(800);
   expect(await uploads(page)).toBe(0);
   await expect(composer(page)).toHaveValue("draft");
-  // Back in the field it was opened from (a phone leaves the keyboard down).
-  if (isMobile) await expect(composer(page)).not.toBeFocused();
-  else await expect(composer(page)).toBeFocused();
+  // Back in the field it was opened from, on a phone too.
+  await expect(composer(page)).toBeFocused();
 });
 
 test("a failure stays in the modal: record again records anew, and close leaves the message as it was", async ({ page }) => {

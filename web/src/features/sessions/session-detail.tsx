@@ -101,6 +101,7 @@ import { useApi, useEnsureLive, useInfoOf, useMachine, useSessionRef, useViewSes
 import { DeviceChip } from "@/features/machines/device-picker";
 import { sessionKey } from "@/lib/machines/key";
 import { useArchiveSession, usePrefs } from "@/lib/machines/queries";
+import { viewShortcutsHeld } from "@/lib/view-shortcuts";
 import { Composer } from "@/features/sessions/composer";
 import { AgentNameChip, SessionMetaChip, sessionMetaFacts } from "@/features/sessions/session-meta";
 import { SessionOpening } from "@/features/sessions/session-opening";
@@ -931,7 +932,8 @@ export function SessionDetailInner({
     unpin: unpinForSearch,
   });
   const rootRef = useRef<HTMLDivElement>(null);
-  useFindShortcut(rootRef, search.openBar, !!data);
+  // The find chord opens the bar, not from behind the recording modal.
+  useFindShortcut(rootRef, () => viewShortcutsHeld() || search.openBar(), !!data);
   // The way back to where the unread messages begin for a reader arriving at
   // the newest of them. The report their arrival sends is what marks those
   // messages read, so it is also what says where they began (`onArrival`);

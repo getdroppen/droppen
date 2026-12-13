@@ -13,6 +13,8 @@
  * everything after `getUserMedia` is still the real path. Its tracks are
  * kept on `window.__voiceTracks`, so a spec can see they were stopped, and
  * `?grantDelay=<ms>` grants it that much later, as a permission prompt would.
+ * Its tracks all stopped, the tone and its own audio context stop too, as a
+ * real microphone goes off (the contexts on `window.__voiceSources`).
  *
  * `#record` and `#stop` are pressed by the spec, so the microphone is asked
  * for inside a click, as the composer's button does; `#cancel` is Esc or ×,
@@ -34,10 +36,13 @@ interface VoiceCapture {
 const params = new URLSearchParams(location.search);
 const tracks: MediaStreamTrack[] = [];
 (window as unknown as { __voiceTracks: MediaStreamTrack[] }).__voiceTracks = tracks;
+const sources: AudioContext[] = [];
+(window as unknown as { __voiceSources: AudioContext[] }).__voiceSources = sources;
 if (params.get("microphone") === "synthetic") {
   const grantDelay = Number(params.get("grantDelay") ?? 0);
   const getUserMedia = async (): Promise<MediaStream> => {
     const context = new AudioContext();
+    sources.push(context);
     const tone = context.createOscillator();
     tone.frequency.value = 440;
     const level = context.createGain();
@@ -46,6 +51,17 @@ if (params.get("microphone") === "synthetic") {
     tone.connect(level).connect(out);
     tone.start();
     void context.resume();
+    let playing = true;
+    for (const track of out.stream.getTracks()) {
+      const stop = track.stop.bind(track);
+      track.stop = () => {
+        stop();
+        if (!playing || out.stream.getTracks().some((each) => each.readyState !== "ended")) return;
+        playing = false;
+        tone.stop();
+        void context.close();
+      };
+    }
     if (grantDelay > 0) await new Promise((resolve) => setTimeout(resolve, grantDelay));
     tracks.push(...out.stream.getTracks());
     return out.stream;

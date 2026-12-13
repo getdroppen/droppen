@@ -24,6 +24,7 @@ import { LiveDot } from "@/components/live-dot";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { PortalHost } from "@/lib/portal-host";
+import { holdViewShortcuts } from "@/lib/view-shortcuts";
 import { MAX_RECORDING_MS, type VoiceState } from "./recorder";
 import type { VoiceInput } from "./use-voice-input";
 import { recordingClock, SETTINGS_CODES, voiceDeniedText, voiceFailureText } from "./voice-text";
@@ -149,12 +150,25 @@ export function VoiceModal({
   const host = useContext(PortalHost);
   const { state } = voice;
   const open = state.kind !== "idle";
+  // While it is open, no chord splits a pane, opens another view or searches
+  // behind it: the composer a transcription goes into stays where it is.
+  useEffect(() => (open ? holdViewShortcuts() : undefined), [open]);
   // While it closes, it goes on showing what it showed.
   const lastRef = useRef<Exclude<VoiceState, { kind: "idle" }>>({ kind: "starting" });
   if (state.kind !== "idle") lastRef.current = state;
   const shown = lastRef.current;
   const failed = shown.kind === "error" || shown.kind === "denied";
   const busy = shown.kind === "starting" || shown.kind === "transcribing";
+  // Safari does not focus a button it presses: after stop or record again the
+  // focus is left on the modal's box, where Enter and Space do nothing. A
+  // failure, and a recording begun again, give it to the primary button; a
+  // control the reader moved to keeps it.
+  useEffect(() => {
+    if (shown.kind !== "recording" && shown.kind !== "error" && shown.kind !== "denied") return;
+    const button = primary.current;
+    const at = document.activeElement;
+    if (button && (at === null || at === document.body || at === button.closest("[data-voice-dialog]"))) button.focus({ preventScroll: true });
+  }, [shown.kind]);
   const cancelLabel = shown.kind === "transcribing" ? t("cancel transcription (Esc)") : failed ? t("close") : t("cancel recording (Esc)");
   return (
     <BaseDialog.Root

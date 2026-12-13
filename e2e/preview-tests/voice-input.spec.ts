@@ -139,6 +139,8 @@ test("on an insecure page the button is greyed and says why", async ({ page }) =
 test("with no provider the button leads to Settings › Voice input", async ({ page }) => {
   await open(page, "voice-no-provider");
   await expect(state(page)).toHaveAttribute("data-voice-state", "unavailable-no_provider");
+  // Greyed, as wherever it cannot record.
+  await expect(page.locator("[data-voice-button]")).toHaveClass(/(^|\s)opacity-40(\s|$)/);
   await expect(notice(page)).toHaveAttribute("data-voice-notice", "no_provider");
   await expect(modal(page)).toHaveCount(0);
   await notice(page).getByRole("button", { name: /Settings/ }).click();
