@@ -1,5 +1,7 @@
 //! End-to-end tests driving `tests/support/fake_codex.py` through `CodexRuns`.
 
+use std::path::Path;
+
 use super::*;
 
 /// A registry whose `codex` is `tests/support/fake_codex.py`, which logs
@@ -637,7 +639,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
     assert_eq!(
         lines[2],
         wire(
-            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"WORK","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"threadId":"THREAD","excludeTurns":true,"modelProvider":"remote_hand","baseInstructions":"PERSONA"}}"#,
+            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"WORK","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","excludeTurns":true,"modelProvider":"remote_hand","baseInstructions":"PERSONA"}}"#,
             &[("UUID", &id_of(&lines[2])), ("WORK", &work), ("THREAD", THREAD), ("PERSONA", CHAT_SYSTEM_PROMPT)]
         )
     );
@@ -645,7 +647,7 @@ async fn a_resumed_chat_under_an_account_names_its_thread_provider_and_persona_i
     assert_eq!(
         lines[3],
         wire(
-            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"hi"}],"sandboxPolicy":{"type":"readOnly"},"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"threadId":"THREAD","clientUserMessageId":"QID"}}"#,
+            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"hi"}],"sandboxPolicy":{"type":"readOnly"},"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","clientUserMessageId":"QID"}}"#,
             &[("QID", &qid), ("THREAD", THREAD)]
         )
     );

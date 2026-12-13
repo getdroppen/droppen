@@ -1100,7 +1100,7 @@ async fn a_new_codex_session_is_sent_its_handshake_thread_and_turn_byte_for_byte
     assert_eq!(
         lines[2],
         support::wire(
-            r#"{"id":"UUID","method":"thread/start","params":{"cwd":"CWD","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}}}}"#,
+            r#"{"id":"UUID","method":"thread/start","params":{"cwd":"CWD","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user"}}"#,
             &[("UUID", &support::id_of(&lines[2])), ("CWD", &workspace.to_string_lossy())]
         )
     );
@@ -1108,7 +1108,7 @@ async fn a_new_codex_session_is_sent_its_handshake_thread_and_turn_byte_for_byte
     assert_eq!(
         lines[3],
         support::wire(
-            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"start"}],"sandboxPolicy":{"type":"readOnly"},"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"threadId":"THREAD","clientUserMessageId":"QID"}}"#,
+            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"start"}],"sandboxPolicy":{"type":"readOnly"},"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","clientUserMessageId":"QID"}}"#,
             &[("QID", &qid), ("THREAD", &thread)]
         )
     );
@@ -1198,7 +1198,7 @@ async fn a_resumed_codex_thread_is_sent_its_resume_turn_steer_and_interrupt_byte
     assert_eq!(
         lines[2],
         support::wire(
-            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"CWD","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"threadId":"THREAD","excludeTurns":true}}"#,
+            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"CWD","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","excludeTurns":true}}"#,
             &[("UUID", &support::id_of(&lines[2])), ("CWD", &workspace.to_string_lossy()), ("THREAD", THREAD)]
         )
     );
@@ -1206,7 +1206,7 @@ async fn a_resumed_codex_thread_is_sent_its_resume_turn_steer_and_interrupt_byte
     assert_eq!(
         lines[3],
         support::wire(
-            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"one"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"threadId":"THREAD","clientUserMessageId":"QID"}}"#,
+            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"one"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","clientUserMessageId":"QID"}}"#,
             &[("QID", &first), ("THREAD", THREAD)]
         )
     );

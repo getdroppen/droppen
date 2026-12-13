@@ -860,7 +860,8 @@ async fn a_codex_start_with_no_account_is_the_bare_app_server() {
                     "request_permissions": false,
                     "mcp_elicitations": true
                 }
-            }
+            },
+            "approvalsReviewer": "user"
         })
     );
 }
@@ -899,6 +900,7 @@ async fn a_codex_start_on_an_env_account_gets_the_block_its_key_and_a_provider_o
                     "mcp_elicitations": true
                 }
             },
+            "approvalsReviewer": "user",
             "modelProvider": "remote_hand"
         })
     );

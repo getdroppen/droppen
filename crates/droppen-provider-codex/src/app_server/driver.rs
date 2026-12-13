@@ -932,6 +932,8 @@ impl Driver {
                 self.checkpoint();
                 self.send_interrupt().await?;
             }
+            Some("item/started") => self.on_item_started(&value["params"]),
+            Some("item/completed") => self.on_item_completed(&value["params"]),
             Some("serverRequest/resolved") => self.on_server_request_resolved(&value["params"]),
             Some("turn/completed") => {
                 let turn = &value["params"]["turn"];

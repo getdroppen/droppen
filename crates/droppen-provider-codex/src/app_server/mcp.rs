@@ -40,7 +40,8 @@ use serde_json::{json, Map, Value};
 
 use droppen_accounts::store::AccountProvider;
 use droppen_base::process_env::{
-    clean_env, clean_env_bare, Env, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
+    clean_env, clean_env_bare, Env, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
+    MCP_TOKEN_ENV, MCP_URL_ENV,
 };
 use droppen_base::procs;
 use droppen_base::time::iso8601;
@@ -49,11 +50,12 @@ use droppen_provider::common::{new_uuid, session_workdir};
 use droppen_provider::{require_provider, runs, shim, InjectError, McpLease, SpawnPermit, StdioMcpServer};
 use droppen_sessions::Source;
 
-use super::approval::handshake_initialize_and_open_thread;
+use super::approval::GRANULAR_DOWNGRADE_NOTICE;
 use super::codex_config::{discover_existing_codex_mcp, is_mcp_config_error, resolve_codex_mounts, DisableScope};
 use super::driver::Driver;
+use super::handshake::HandshakeOutcome;
 use super::protocol::ThreadSettings;
-use super::{claim_refusal, codex_mcp_args, toml_string, Cmd, CodexAccount, CodexRun, CodexRuns};
+use super::{claim_refusal, Cmd, CodexAccount, CodexRun, CodexRuns};
 
 /// Agent identifier used in MCP `agents` filters for Codex sessions.
 pub(super) const CODEX_AGENT_ID: &str = "codex";
@@ -179,6 +181,54 @@ enum OpenError {
         error: InjectError,
     },
     Fatal(InjectError),
+}
+
+pub(super) fn toml_string(value: &str) -> String {
+    let encoded = serde_json::to_string(value).expect("string JSON encoding is infallible");
+    // TOML 1.0 basic strings forbid unescaped DEL (U+007F), whereas JSON allows it.
+    if encoded.contains('\x7f') {
+        encoded.replace('\x7f', "\\u007f")
+    } else {
+        encoded
+    }
+}
+
+fn sanitize_codex_mcp_key(name: &str) -> Option<String> {
+    let key: String = name
+        .trim()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
+        .collect();
+    if key.is_empty() || key.chars().all(|ch| ch == '_') {
+        return None;
+    }
+    Some(key)
+}
+
+/// Build `-c` TOML config overrides for `codex app-server` registering one
+/// injected stdio MCP server (`droppen_agents`) that reads its `0600` loopback
+/// credentials from `config_path`.
+pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec<String> {
+    let Some(key) = sanitize_codex_mcp_key(&server.name) else {
+        return Vec::new();
+    };
+    let encoded_args = server.args.iter().map(|arg| toml_string(arg)).collect::<Vec<_>>().join(",");
+    vec![
+        "-c".to_string(),
+        format!("mcp_servers.{key}.command={}", toml_string(&server.command.to_string_lossy())),
+        "-c".to_string(),
+        format!("mcp_servers.{key}.args=[{encoded_args}]"),
+        "-c".to_string(),
+        format!(
+            "mcp_servers.{key}.env={{{AGENTS_CONFIG_ENV}={}}}",
+            toml_string(&config_path.to_string_lossy())
+        ),
+    ]
+}
+
+#[cfg(test)]
+pub(super) fn write_codex_mcp_config(path: &Path, server: &StdioMcpServer) -> Result<(), String> {
+    write_codex_mcp_file(path, Some(server), &[])
 }
 
 /// Whether `id` is a safe canonical TOML bare key slug (`^[a-z0-9][a-z0-9-]{0,63}$`).
@@ -582,13 +632,21 @@ impl CodexRuns {
         req: &CodexOpenArgs<'_>,
         mcp_setup: &mut CodexMcpSetup,
     ) -> Result<(String, Value, bool), (InjectError, bool)> {
-        let (result, granular_supported) = handshake_initialize_and_open_thread(self, link, req, mcp_setup).await?;
+        let HandshakeOutcome {
+            result,
+            granular_supported,
+            downgraded,
+        } = self.handshake_initialize_and_open_thread(link, req, mcp_setup).await?;
         let resolved = result["thread"]["id"]
             .as_str()
             .ok_or_else(|| (InjectError::message("Codex returned no thread id"), false))?
             .to_owned();
         if req.id.is_some_and(|id| id != resolved) {
             return Err((InjectError::message("Codex resumed a different thread"), false));
+        }
+        if downgraded {
+            self.host
+                .record_notice(Source::Codex, &resolved, GRANULAR_DOWNGRADE_NOTICE.to_string());
         }
         if req.id.is_none() {
             permit.claim(Source::Codex, &resolved).map_err(|e| (claim_refusal(e), false))?;
@@ -822,6 +880,7 @@ impl Driver {
         }
         let account = self.runs.resolve_respawn_account(self.record.payload.codex_account.as_deref()).await?;
 
+        self.decline_and_clear_pending_permissions().await;
         self.stop_process_for_respawn().await?;
 
         // Old process is gone: revoke its lease and delete its config file.

@@ -1,6 +1,6 @@
-//! Granular MCP approval policy negotiation, `mcpServer/elicitation/request`
-//! filtering, Droppen permission-prompt bridging, and restart reconciliation
-//! for Codex App Server sessions.
+//! Granular MCP approval policy selection, `mcpServer/elicitation/request`
+//! filtering against active `mcpToolCall` items, Droppen permission-prompt
+//! bridging, and restart reconciliation for Codex App Server sessions.
 
 use std::collections::HashSet;
 
@@ -8,22 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
 
-use droppen_base::procs;
-use droppen_provider::common::QueueOutcome;
 use droppen_provider::permissions::{self, PermissionSpec};
-use droppen_provider::{shim, InjectError, PermissionOutcome, PermissionReply};
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply};
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState};
 use droppen_sessions::Source;
-use std::time::Duration;
 
 use super::driver::Driver;
-use super::mcp::{CodexMcpSetup, CodexOpenArgs};
-use super::protocol::{
-    is_granular_approval_error, reject_request, rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeCapabilities,
-    InitializeParams, NoParams, Notification, Request, RpcFailure, StoredParams, ThreadParams, TurnStartOnThread,
-    TurnSteerParams,
-};
-use super::{Cmd, CodexRuns, CHAT_SYSTEM_PROMPT};
+use super::protocol::{is_granular_approval_error, reject_request, write, ApprovalPolicy};
+use super::{Cmd, CodexRuns};
 
 /// Option id for approving a single Codex MCP tool call (`action: "accept"`).
 pub(crate) const CODEX_ALLOW: &str = "allow";
@@ -32,6 +24,27 @@ pub(crate) const CODEX_ALLOW: &str = "allow";
 pub(crate) const CODEX_ALLOW_SESSION: &str = "allow_session";
 /// Option id for declining a Codex MCP tool call (`action: "decline"`).
 pub(crate) const CODEX_DENY: &str = "deny";
+
+/// Session notice recorded when an older Codex CLI rejects granular MCP
+/// approvals and Droppen falls back to `approvalPolicy: "never"`.
+pub(super) const GRANULAR_DOWNGRADE_NOTICE: &str =
+    "This Codex version does not support MCP approval prompts; MCP tool calls will be rejected in the current permission mode until Codex is upgraded.";
+
+/// One in-flight Codex `mcpToolCall` item observed via `item/started`.
+///
+/// Persisted in `State` so server restarts preserve active MCP calls for
+/// matching subsequent `mcpServer/elicitation/request` prompts against Codex's
+/// trusted server/tool/arguments metadata instead of trusting server-forged
+/// `_meta` fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ActiveMcpToolCall {
+    pub(super) item_id: String,
+    pub(super) turn_id: String,
+    pub(super) server: String,
+    pub(super) tool: String,
+    #[serde(default)]
+    pub(super) arguments: Value,
+}
 
 /// One live Codex MCP tool-call approval (`mcpServer/elicitation/request` with
 /// `_meta.codex_approval_kind == "mcp_tool_call"`) persisted in `State` so a
@@ -43,17 +56,18 @@ pub(super) struct PendingApproval {
     pub(super) request_id: String,
     /// Raw JSON-RPC request id echoed verbatim in the response (string or integer).
     pub(super) rpc_id: Value,
+    /// Matched `mcpToolCall` item id from `item/started`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tool_call_id: Option<String>,
     /// Optional Codex turn id correlated with this elicitation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) turn_id: Option<String>,
-    /// MCP server name reported by Codex.
-    pub(super) server_name: String,
     /// Formatted `<server>/<tool>` label for badges, `list_pending`, and audit messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tool_name: Option<String>,
     /// Short human-readable title shown in the permission card.
     pub(super) title: String,
-    /// Optional prompt message or tool description shown under the title.
+    /// Optional prompt summary shown under the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reason: Option<String>,
     /// Redacted parameter summary shown in the permission card.
@@ -68,7 +82,7 @@ impl PendingApproval {
         PermissionSpec {
             request_id: self.request_id.clone(),
             session_id: session_id.to_string(),
-            tool_call_id: None,
+            tool_call_id: self.tool_call_id.clone(),
             title: self.title.clone(),
             tool_name: self.tool_name.clone(),
             reason: self.reason.clone(),
@@ -138,6 +152,11 @@ pub(super) fn resolve_turn_approval_policy(
     }
 }
 
+/// Prefix that every Droppen `request_id` for `run_id` carries.
+pub(super) fn run_request_prefix(run_id: &str) -> String {
+    format!("codex:{run_id}:")
+}
+
 /// Encode a Codex JSON-RPC server request id into a globally unique Droppen
 /// `session_permissions.request_id` scoped to this app-server `run_id`.
 pub(super) fn permission_request_id(run_id: &str, rpc_id: &Value) -> Option<String> {
@@ -161,112 +180,7 @@ pub(super) fn meta_supports_session_persist(meta: &Map<String, Value>) -> bool {
     }
 }
 
-fn format_tool_params_display(value: &Value, redact: &impl Fn(&str) -> String) -> Option<String> {
-    if let Some(items) = value.as_array() {
-        let mut lines = Vec::new();
-        for item in items {
-            let Some(obj) = item.as_object() else {
-                continue;
-            };
-            let key = obj
-                .get("display_name")
-                .or_else(|| obj.get("name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let Some(val) = obj.get("value") else {
-                continue;
-            };
-            let rendered = match val {
-                Value::String(text) => text.clone(),
-                other => serde_json::to_string(other).unwrap_or_default(),
-            };
-            match key {
-                Some(name) => lines.push(format!("{name}: {rendered}")),
-                None if !rendered.trim().is_empty() => lines.push(rendered),
-                None => {}
-            }
-        }
-        if !lines.is_empty() {
-            return permissions::format_input_preview(&Value::String(lines.join("\n")), redact);
-        }
-    }
-    permissions::format_input_preview(value, redact)
-}
-
-/// Parse an incoming Codex server JSON-RPC request if and only if it is an MCP
-/// tool-call approval (`method == "mcpServer/elicitation/request"`,
-/// `mode == "form"`, matching `threadId`, empty form schema properties, and
-/// `_meta.codex_approval_kind == "mcp_tool_call"`).
-///
-/// Every other elicitation (generic forms, URLs, verification challenges) and
-/// every other server request returns `None` so the caller rejects it with
-/// `-32601`.
-pub(super) fn parse_mcp_approval_request(
-    run_id: &str,
-    session_id: &str,
-    value: &Value,
-    redact: impl Fn(&str) -> String,
-) -> Option<PendingApproval> {
-    if value.get("method").and_then(Value::as_str) != Some("mcpServer/elicitation/request") {
-        return None;
-    }
-    let rpc_id = value.get("id")?;
-    let request_id = permission_request_id(run_id, rpc_id)?;
-    let params = value.get("params").and_then(Value::as_object)?;
-    if params.get("threadId").and_then(Value::as_str) != Some(session_id) {
-        return None;
-    }
-    if params.get("mode").and_then(Value::as_str) != Some("form") {
-        return None;
-    }
-    if let Some(props) = params
-        .get("requestedSchema")
-        .and_then(|schema| schema.get("properties"))
-        .and_then(Value::as_object)
-    {
-        if !props.is_empty() {
-            return None;
-        }
-    }
-    let meta = params.get("_meta").and_then(Value::as_object)?;
-    if meta.get("codex_approval_kind").and_then(Value::as_str) != Some("mcp_tool_call") {
-        return None;
-    }
-
-    let server_raw = params
-        .get("serverName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("mcp");
-    let tool_raw = meta
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let server_name = permissions::clip_label(server_raw, &redact);
-    let (tool_label, title_raw) = match tool_raw {
-        Some(tool) => (format!("{server_raw}/{tool}"), format!("{server_raw}: {tool}")),
-        None => (server_raw.to_string(), server_raw.to_string()),
-    };
-    let tool_name = Some(permissions::clip_label(&tool_label, &redact));
-    let title = permissions::clip_label(&title_raw, &redact);
-    let reason = params
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| meta.get("tool_description").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|text| permissions::clip_label(text, &redact));
-    let input = meta
-        .get("tool_params")
-        .and_then(|params_val| permissions::format_input_preview(params_val, &redact))
-        .or_else(|| {
-            meta.get("tool_params_display")
-                .and_then(|display_val| format_tool_params_display(display_val, &redact))
-        });
-
+fn build_approval_options(meta: &Map<String, Value>) -> Vec<PermissionOption> {
     let mut options = vec![PermissionOption {
         id: CODEX_ALLOW.to_string(),
         name: "Allow".to_string(),
@@ -276,6 +190,10 @@ pub(super) fn parse_mcp_approval_request(
         options.push(PermissionOption {
             id: CODEX_ALLOW_SESSION.to_string(),
             name: "Allow for this session".to_string(),
+            // Intentionally uses `AllowAlways` so UI styles it as the secondary
+            // persistent choice and `answer_permission` blocks agents from
+            // selecting session-scoped rules; the wire response only ever emits
+            // `_meta.persist = "session"`, never `"always"`.
             kind: PermissionOptionKind::AllowAlways,
         });
     }
@@ -284,17 +202,138 @@ pub(super) fn parse_mcp_approval_request(
         name: "Deny".to_string(),
         kind: PermissionOptionKind::RejectOnce,
     });
+    options
+}
+
+struct ElicitationEnvelope<'a> {
+    rpc_id: &'a Value,
+    meta: &'a Map<String, Value>,
+    server: &'a str,
+    tool: &'a str,
+}
+
+fn validate_elicitation_envelope<'a>(
+    session_id: &str,
+    active_turn: &str,
+    value: &'a Value,
+) -> Option<ElicitationEnvelope<'a>> {
+    if value.get("method").and_then(Value::as_str) != Some("mcpServer/elicitation/request") {
+        return None;
+    }
+    let rpc_id = value.get("id")?;
+    let params = value.get("params").and_then(Value::as_object)?;
+    if params.get("threadId").and_then(Value::as_str) != Some(session_id) {
+        return None;
+    }
+    if params.get("turnId").and_then(Value::as_str) != Some(active_turn) {
+        return None;
+    }
+    if params.get("mode").and_then(Value::as_str) != Some("form") {
+        return None;
+    }
+    // `requestedSchema.properties` must exist and be an empty JSON object.
+    let props = params
+        .get("requestedSchema")
+        .and_then(Value::as_object)
+        .and_then(|schema| schema.get("properties"))
+        .and_then(Value::as_object)?;
+    if !props.is_empty() {
+        return None;
+    }
+    let meta = params.get("_meta").and_then(Value::as_object)?;
+    if meta.get("codex_approval_kind").and_then(Value::as_str) != Some("mcp_tool_call") {
+        return None;
+    }
+    let server = params
+        .get("serverName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let tool = meta
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(ElicitationEnvelope {
+        rpc_id,
+        meta,
+        server,
+        tool,
+    })
+}
+
+fn match_active_mcp_call<'a>(
+    active_calls: &'a [ActiveMcpToolCall],
+    bound_ids: &HashSet<&str>,
+    turn_id: &str,
+    server: &str,
+    tool: &str,
+    meta_params: Option<&Value>,
+) -> Option<&'a ActiveMcpToolCall> {
+    let mut candidates = active_calls.iter().filter(|call| {
+        call.turn_id == turn_id
+            && call.server == server
+            && call.tool == tool
+            && !bound_ids.contains(call.item_id.as_str())
+    });
+    let first = candidates.next()?;
+    if let Some(wanted) = meta_params {
+        if &first.arguments == wanted {
+            return Some(first);
+        }
+        if let Some(exact) = candidates.find(|call| &call.arguments == wanted) {
+            return Some(exact);
+        }
+    }
+    Some(first)
+}
+
+/// Parse an incoming Codex server JSON-RPC request if and only if:
+/// 1. It is a `mcpServer/elicitation/request` for this session and active turn,
+///    with `mode == "form"`, an empty `requestedSchema.properties` object, and
+///    `_meta.codex_approval_kind == "mcp_tool_call"`.
+/// 2. It matches an unbound in-flight `mcpToolCall` item started in the same
+///    turn for the same `(server, tool)` pair.
+///
+/// The card's server name, tool name, arguments preview, and summary reason are
+/// built strictly from Codex's `item/started` (`ActiveMcpToolCall`), never from
+/// server-controlled `_meta` fields or `message`.
+pub(super) fn parse_mcp_approval_request(
+    run_id: &str,
+    session_id: &str,
+    active_turn: Option<&str>,
+    active_calls: &[ActiveMcpToolCall],
+    pending: &[PendingApproval],
+    value: &Value,
+    redact: impl Fn(&str) -> String,
+) -> Option<PendingApproval> {
+    let active_turn = active_turn?;
+    let envelope = validate_elicitation_envelope(session_id, active_turn, value)?;
+    let request_id = permission_request_id(run_id, envelope.rpc_id)?;
+    let bound_ids: HashSet<&str> = pending.iter().filter_map(|p| p.tool_call_id.as_deref()).collect();
+    let matched = match_active_mcp_call(
+        active_calls,
+        &bound_ids,
+        active_turn,
+        envelope.server,
+        envelope.tool,
+        envelope.meta.get("tool_params"),
+    )?;
+
+    let tool_label = format!("{}/{}", matched.server, matched.tool);
+    let title_raw = format!("{}: {}", matched.server, matched.tool);
+    let reason_raw = format!("Allow {} to run {}", matched.server, matched.tool);
 
     Some(PendingApproval {
         request_id,
-        rpc_id: rpc_id.clone(),
-        turn_id: params.get("turnId").and_then(Value::as_str).map(str::to_owned),
-        server_name,
-        tool_name,
-        title,
-        reason,
-        input,
-        options,
+        rpc_id: envelope.rpc_id.clone(),
+        tool_call_id: Some(matched.item_id.clone()),
+        turn_id: Some(matched.turn_id.clone()),
+        tool_name: Some(permissions::clip_label(&tool_label, &redact)),
+        title: permissions::clip_label(&title_raw, &redact),
+        reason: Some(permissions::clip_label(&reason_raw, &redact)),
+        input: permissions::format_input_preview(&matched.arguments, &redact),
+        options: build_approval_options(envelope.meta),
     })
 }
 
@@ -348,116 +387,6 @@ fn decline_result() -> Value {
 
 fn jsonrpc_response(rpc_id: &Value, result: Value) -> Value {
     json!({ "id": rpc_id, "result": result })
-}
-
-/// Perform `initialize` + `initialized` + `thread/start|resume` with automatic
-/// compatibility fallback when an older Codex CLI does not support
-/// `experimentalApi`, `granular` approval policy, or `excludeTurns`.
-pub(super) async fn handshake_initialize_and_open_thread(
-    runs: &CodexRuns,
-    link: &mut shim::Link,
-    req: &CodexOpenArgs<'_>,
-    mcp_setup: &CodexMcpSetup,
-) -> Result<(Value, bool), (InjectError, bool)> {
-    let launch = req.account.map(|account| &account.launch);
-    let client_info = || ClientInfo {
-        name: "remote_hand",
-        title: "remote-hand",
-        version: droppen_http::PACKAGE_VERSION,
-    };
-
-    let mut granular_supported = true;
-    match rpc_raw(
-        runs,
-        link,
-        "initialize",
-        InitializeParams {
-            client_info: client_info(),
-            capabilities: Some(InitializeCapabilities { experimental_api: true }),
-        },
-    )
-    .await
-    {
-        Ok(_) => {}
-        Err(failure) if failure.is_initialize_capabilities_rejection() => {
-            let (code, bytes) = failure.log_fields();
-            tracing::warn!(
-                code,
-                bytes,
-                "Codex rejected experimentalApi capability on initialize; falling back to approvalPolicy never"
-            );
-            granular_supported = false;
-            rpc_raw(
-                runs,
-                link,
-                "initialize",
-                InitializeParams {
-                    client_info: client_info(),
-                    capabilities: None,
-                },
-            )
-            .await
-            .map_err(|f| (f.into_inject_error(), false))?;
-        }
-        Err(failure) => return Err((failure.into_inject_error(), false)),
-    }
-
-    write(
-        link,
-        &Notification {
-            method: "initialized",
-            params: NoParams {},
-        },
-    )
-    .await
-    .map_err(|e| (e, false))?;
-
-    let mut params = ThreadParams {
-        cwd: req.thread_cwd,
-        approval_policy: approval_policy_for_permission(req.permission, req.chat, granular_supported),
-        thread_id: req.id,
-        exclude_turns: req.id.is_some(),
-        model_provider: launch
-            .is_some_and(|launch| !launch.extra_args.is_empty())
-            .then_some(crate::login::CODEX_PROVIDER_ID),
-        base_instructions: req.chat.then_some(CHAT_SYSTEM_PROMPT),
-        config: mcp_setup.thread_config(),
-    };
-
-    let method = if req.id.is_some() { "thread/resume" } else { "thread/start" };
-    loop {
-        match rpc_raw(runs, link, method, &params).await {
-            Ok(result) => return Ok((result, granular_supported)),
-            Err(failure) if params.exclude_turns && failure.is_exclude_turns_rejection() => {
-                let (code, bytes) = failure.log_fields();
-                tracing::warn!(
-                    session = req.id.unwrap_or_default(),
-                    code,
-                    bytes,
-                    "Codex rejected excludeTurns on thread/resume; retrying once without excludeTurns"
-                );
-                params.exclude_turns = false;
-            }
-            Err(failure) if params.approval_policy.is_granular() && failure.is_granular_approval_rejection() => {
-                let (code, bytes) = failure.log_fields();
-                tracing::warn!(
-                    session = req.id.unwrap_or_default(),
-                    method,
-                    code,
-                    bytes,
-                    "Codex rejected granular approvalPolicy; falling back to approvalPolicy never"
-                );
-                granular_supported = false;
-                params.approval_policy = ApprovalPolicy::Never;
-            }
-            Err(failure) => return Err(split_failure(failure)),
-        }
-    }
-}
-
-fn split_failure(failure: RpcFailure) -> (InjectError, bool) {
-    let is_mcp = failure.is_mcp_config_error();
-    (failure.into_inject_error(), is_mcp)
 }
 
 impl CodexRuns {
@@ -515,6 +444,11 @@ impl CodexRuns {
 }
 
 impl Driver {
+    /// Whether `request_id` belongs to the currently attached app-server run.
+    fn belongs_to_current_run(&self, request_id: &str) -> bool {
+        request_id.starts_with(&run_request_prefix(&self.record.run_id))
+    }
+
     /// Effective permission mode to pass to `open_codex_thread` when respawning
     /// between turns for an extra-MCP refresh.
     pub(super) fn respawn_permission_hint(&self) -> Option<&'static str> {
@@ -531,49 +465,83 @@ impl Driver {
         }
     }
 
-    /// Write a `turn/start` or `turn/steer` request to Codex, resolving
-    /// `approvalPolicy` against `self.state.granular_supported` and the turn's
-    /// effective sandbox policy.
-    pub(super) async fn write_turn_submission(
-        &mut self,
-        index: usize,
-        steer: bool,
-        id: &str,
-    ) -> Result<(), InjectError> {
-        let message = &self.state.queue[index];
-        let thread_id = self.record.session_id.as_str();
-        if steer {
-            let request = Request {
-                id,
-                method: "turn/steer",
-                params: TurnSteerParams {
-                    thread_id,
-                    expected_turn_id: self.state.active.as_deref(),
-                    input: &message.params["input"],
-                    client_user_message_id: &message.id,
-                },
-            };
-            write(&mut self.link, &request).await
-        } else {
-            let approval_policy =
-                resolve_turn_approval_policy(self.state.granular_supported, &message.params, &self.state.settings);
-            let request = Request {
-                id,
-                method: "turn/start",
-                params: TurnStartOnThread {
-                    params: StoredParams(&message.params),
-                    approval_policy,
-                    thread_id,
-                    client_user_message_id: &message.id,
-                },
-            };
-            write(&mut self.link, &request).await
+    /// Record an in-flight `mcpToolCall` item from Codex's `item/started`.
+    pub(super) fn on_item_started(&mut self, params: &Value) {
+        let Some(item) = params.get("item").and_then(Value::as_object) else {
+            return;
+        };
+        if item.get("type").and_then(Value::as_str) != Some("mcpToolCall") {
+            return;
+        }
+        let Some(item_id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Some(turn_id) = params
+            .get("turnId")
+            .and_then(Value::as_str)
+            .or(self.state.active.as_deref())
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let Some(server) = item.get("server").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Some(tool) = item.get("tool").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let arguments = item.get("arguments").cloned().unwrap_or(Value::Null);
+        if !self.state.active_mcp_calls.iter().any(|c| c.item_id == item_id) {
+            self.state.active_mcp_calls.push(ActiveMcpToolCall {
+                item_id: item_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                server: server.to_owned(),
+                tool: tool.to_owned(),
+                arguments,
+            });
+            self.checkpoint();
         }
     }
 
-    /// If an older Codex CLI rejected a `turn/start` carrying `granular`
-    /// (for instance when a session opened under `full-access` and later
-    /// switched to `workspace-write`), downgrade to `never` and retry once.
+    /// Remove a finished `mcpToolCall` item on Codex's `item/completed`.
+    pub(super) fn on_item_completed(&mut self, params: &Value) {
+        let Some(item) = params.get("item").and_then(Value::as_object) else {
+            return;
+        };
+        if item.get("type").and_then(Value::as_str) != Some("mcpToolCall") {
+            return;
+        }
+        let Some(item_id) = item.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        let before = self.state.active_mcp_calls.len();
+        self.state.active_mcp_calls.retain(|c| c.item_id != item_id);
+        if self.state.active_mcp_calls.len() != before {
+            self.checkpoint();
+        }
+    }
+
+    /// Best-effort decline every pending approval on the outgoing process and
+    /// cancel all stored rows before respawning a replacement Codex app-server
+    /// (prevents stale cards from answering a new process whose RPC ids restart
+    /// from 0).
+    pub(super) async fn decline_and_clear_pending_permissions(&mut self) {
+        let rpc_ids: Vec<Value> = self.state.pending_permissions.iter().map(|p| p.rpc_id.clone()).collect();
+        for rpc_id in rpc_ids {
+            let wire = jsonrpc_response(&rpc_id, decline_result());
+            let _ = write(&mut self.link, &wire).await;
+        }
+        self.cancel_pending_permissions(None);
+        self.runs.cancel_stored_permissions(&self.record.session_id);
+        if !self.state.active_mcp_calls.is_empty() {
+            self.state.active_mcp_calls.clear();
+            self.checkpoint();
+        }
+    }
+
+    /// If an older Codex CLI rejected a `turn/start` carrying `granular` or
+    /// `approvalsReviewer`, downgrade to `never`, record a session notice, and
+    /// retry once.
     pub(super) async fn maybe_downgrade_granular_turn(
         &mut self,
         index: usize,
@@ -589,7 +557,8 @@ impl Driver {
             .and_then(Value::as_str)
             .or_else(|| error.as_str())
             .unwrap_or_default();
-        if !is_granular_approval_error(code, message) {
+        let data = error.get("data");
+        if !is_granular_approval_error(code, message, data) {
             return Ok(false);
         }
         tracing::warn!(
@@ -600,17 +569,24 @@ impl Driver {
         );
         self.state.granular_supported = false;
         self.checkpoint();
+        self.runs
+            .host
+            .record_notice(Source::Codex, &self.record.session_id, GRANULAR_DOWNGRADE_NOTICE.to_string());
         self.submit(index, false).await?;
         Ok(true)
     }
 
     /// Handle an incoming Codex server JSON-RPC request (with both `method` and
-    /// `id`). Only MCP tool-call approvals are bridged into Droppen's
-    /// permission prompt queue; every other request is rejected with `-32601`.
+    /// `id`). Only MCP tool-call approvals matching an active `mcpToolCall`
+    /// item in the active turn are bridged into Droppen's permission prompt
+    /// queue; every other request is rejected with `-32601`.
     pub(super) async fn handle_server_request(&mut self, value: &Value) -> Result<(), InjectError> {
         let Some(pending) = parse_mcp_approval_request(
             &self.record.run_id,
             &self.record.session_id,
+            self.state.active.as_deref(),
+            &self.state.active_mcp_calls,
+            &self.state.pending_permissions,
             value,
             |text| self.runs.host.redact(text),
         ) else {
@@ -655,30 +631,34 @@ impl Driver {
         self.runs.host.announce(Source::Codex, &self.record.session_id);
     }
 
-    /// Cancel pending permissions belonging to a completed/interrupted turn (or
-    /// all pending permissions when `turn_id` is `None`).
+    /// Cancel pending permissions and clear active MCP call tracking belonging
+    /// to a completed/interrupted turn (or all when `turn_id` is `None`).
     pub(super) fn cancel_pending_permissions(&mut self, turn_id: Option<&str>) {
-        if self.state.pending_permissions.is_empty() {
-            return;
+        let before_calls = self.state.active_mcp_calls.len();
+        match turn_id {
+            Some(tid) => self.state.active_mcp_calls.retain(|c| c.turn_id != tid),
+            None => self.state.active_mcp_calls.clear(),
         }
-        let now = permissions::now_ms();
-        let store = self.runs.host.permissions();
-        let mut kept = Vec::with_capacity(self.state.pending_permissions.len());
-        let mut removed_any = false;
-        for perm in std::mem::take(&mut self.state.pending_permissions) {
-            let matches_turn = match turn_id {
-                Some(tid) => perm.turn_id.is_none() || perm.turn_id.as_deref() == Some(tid),
-                None => true,
-            };
-            if matches_turn {
-                store.close(&perm.request_id, PermissionState::Cancelled, now);
-                removed_any = true;
-            } else {
-                kept.push(perm);
+        let mut changed = self.state.active_mcp_calls.len() != before_calls;
+        if !self.state.pending_permissions.is_empty() {
+            let now = permissions::now_ms();
+            let store = self.runs.host.permissions();
+            let mut kept = Vec::with_capacity(self.state.pending_permissions.len());
+            for perm in std::mem::take(&mut self.state.pending_permissions) {
+                let matches_turn = match turn_id {
+                    Some(tid) => perm.turn_id.is_none() || perm.turn_id.as_deref() == Some(tid),
+                    None => true,
+                };
+                if matches_turn {
+                    store.close(&perm.request_id, PermissionState::Cancelled, now);
+                    changed = true;
+                } else {
+                    kept.push(perm);
+                }
             }
+            self.state.pending_permissions = kept;
         }
-        self.state.pending_permissions = kept;
-        if removed_any {
+        if changed {
             self.checkpoint();
             self.runs.host.announce(Source::Codex, &self.record.session_id);
         }
@@ -689,43 +669,10 @@ impl Driver {
         self.cancel_pending_permissions(None);
     }
 
-    /// Keep the session claim while a disconnected Codex process is still alive
-    /// so no replacement spawns beside an orphan, answering incoming commands
-    /// honestly while waiting.
-    pub(super) async fn wait_disconnected_process(&mut self) {
-        while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
-            match tokio::time::timeout(Duration::from_secs(2), self.rx.recv()).await {
-                Ok(Some(Cmd::Interrupt(_))) => self.link.kill_claude(libc::SIGTERM),
-                Ok(Some(Cmd::Deliver(_, _, reply))) => {
-                    let _ = reply.send(Err(InjectError::message(
-                        "Codex connection lost; restart the server to reattach",
-                    )));
-                }
-                Ok(Some(Cmd::Archive(reply))) => {
-                    let _ = reply.send(Err(InjectError::message(
-                        "Codex connection lost; restart the server to reattach before archiving",
-                    )));
-                }
-                Ok(Some(Cmd::Queue { reply, .. })) => {
-                    let _ = reply.send(QueueOutcome::Unreachable);
-                }
-                Ok(Some(Cmd::Retire(reply))) => {
-                    let _ = reply.send(Err(InjectError::message(
-                        "Codex connection lost; restart the server to reattach",
-                    )));
-                }
-                Ok(Some(Cmd::RefreshMcp)) => {}
-                Ok(Some(Cmd::RespondPermission { respond, .. })) => {
-                    let _ = respond.send(PermissionOutcome::Unreachable);
-                }
-                Ok(None) => break,
-                Err(_) => {}
-            }
-        }
-    }
-
     /// Once an adopted driver finishes replaying shim history, reconcile
     /// `state.pending_permissions` against SQLite `session_permissions`:
+    /// - any entry whose `request_id` does not match the current `run_id` is
+    ///   dropped and cancelled without writing to `self.link`;
     /// - still-pending rows stay open (and missing rows are re-opened without a
     ///   duplicate push alert) so the user can approve/deny after restart;
     /// - rows already settled in SQLite right before a crash have their stored
@@ -739,10 +686,12 @@ impl Driver {
 
         let store = self.runs.host.permissions().clone();
         let now = permissions::now_ms();
+        let prefix = run_request_prefix(&self.record.run_id);
         let held_ids: HashSet<String> = self
             .state
             .pending_permissions
             .iter()
+            .filter(|p| p.request_id.starts_with(&prefix))
             .map(|p| p.request_id.clone())
             .collect();
         for stale in store.pending_for(&self.record.session_id) {
@@ -754,6 +703,11 @@ impl Driver {
         let mut still_pending = Vec::with_capacity(self.state.pending_permissions.len());
         let mut changed = false;
         for perm in std::mem::take(&mut self.state.pending_permissions) {
+            if !perm.request_id.starts_with(&prefix) {
+                store.close(&perm.request_id, PermissionState::Cancelled, now);
+                changed = true;
+                continue;
+            }
             match store.get(&perm.request_id) {
                 None => {
                     store.open(&perm.spec(&self.record.session_id), now);
@@ -809,6 +763,9 @@ impl Driver {
     ) -> PermissionOutcome {
         if self.approvals.needs_reconcile || self.link.at() < self.link.total() {
             return PermissionOutcome::NotReady;
+        }
+        if !self.belongs_to_current_run(request_id) {
+            return PermissionOutcome::Unknown;
         }
         let Some(at) = self.state.pending_permissions.iter().position(|p| p.request_id == request_id) else {
             return PermissionOutcome::Unknown;
