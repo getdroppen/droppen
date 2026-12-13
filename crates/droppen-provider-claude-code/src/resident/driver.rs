@@ -614,7 +614,7 @@ impl Driver {
                 // behind it, so something has to come back and ask again.
                 self.pump().await;
             }
-            self.idle_shutdown().await;
+            self.idle_or_mcp_shutdown().await;
             return;
         }
         self.idle_since = None;
@@ -680,7 +680,7 @@ impl Driver {
     }
 
     /// Whether any non-async driver state currently blocks idle retirement.
-    fn is_busy_for_idle(&self) -> bool {
+    pub(super) fn is_busy_for_idle(&self) -> bool {
         self.replaying
             || !self.ready
             || self.turn.is_some()
@@ -1312,7 +1312,7 @@ impl Driver {
         self.runs.host.step("resident ended", Source::Claude, Some(&self.id));
         let _ = std::fs::remove_file(self.sidecars.exit());
         let _ = std::fs::remove_file(self.sidecars.stderr());
-        self.runs.remove_mcp_config(Some(self.sidecars.id()));
+        self.cleanup_mcp_on_finish();
     }
 
     // --------------------------------------------------------- bookkeeping

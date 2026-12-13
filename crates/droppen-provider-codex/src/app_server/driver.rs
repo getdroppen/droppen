@@ -41,6 +41,8 @@ pub(super) struct Driver {
     pub(super) idle_guard: droppen_provider::idle_exit::IdleChildGuard,
     /// Last timestamp a fail-closed subagent state-DB error warning was logged (60s rate limit).
     pub(super) last_subagent_warn: Option<Instant>,
+    /// Process-scoped extra MCP lease and deferred refresh flag.
+    pub(super) mcp: super::mcp::DriverMcp,
 }
 
 impl Driver {
@@ -224,6 +226,7 @@ impl Driver {
                             // to know it may not respawn yet.
                             let _ = reply.send(Err(InjectError::message("Codex connection lost; restart the server to reattach")));
                         }
+                        Ok(Some(Cmd::RefreshMcp)) => {}
                         Ok(None) => break,
                         Err(_) => {}
                     }
@@ -241,18 +244,26 @@ impl Driver {
                 && !self.state.queue.is_empty()
                 && self.state.queue.iter().all(|q| q.request.is_none())
             {
-                if let Err(error) = self.submit(0, false).await {
+                let res = match self.maybe_respawn_for_mcp().await {
+                    Ok(()) => self.submit(0, false).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = res {
                     self.state.paused = true;
                     self.finish(Some(error.to_string()), false);
                     self.checkpoint();
                 }
+            }
+            self.try_mcp_idle_retire().await;
+            if self.state.archived || self.retiring {
+                break;
             }
             self.refresh_idle_clock();
         }
     }
 
     /// Whether any synchronous driver state currently prevents idle exit.
-    fn is_busy_for_idle(&self) -> bool {
+    pub(super) fn is_busy_for_idle(&self) -> bool {
         self.retiring
             || self.state.archived
             || self.state.archive_request.is_some()
@@ -294,18 +305,24 @@ impl Driver {
     /// period, unless active subagent threads (fail-closed) or non-MCP
     /// descendant processes are still running.
     async fn idle_shutdown(&mut self) {
+        self.idle_shutdown_inner(false).await;
+    }
+
+    pub(super) async fn idle_shutdown_inner(&mut self, ignore_grace: bool) {
         self.idle_guard.clear_backoff();
         if self.is_busy_for_idle() {
             self.idle_since = None;
             self.idle_guard.clear_child_block();
             return;
         }
-        let Some(after) = self.runs.effective_idle_grace(&self.record.session_id) else {
-            return;
-        };
         let since = *self.idle_since.get_or_insert_with(Instant::now);
-        if since.elapsed() < after {
-            return;
+        if !ignore_grace {
+            let Some(after) = self.runs.effective_idle_grace(&self.record.session_id) else {
+                return;
+            };
+            if since.elapsed() < after {
+                return;
+            }
         }
         // L12 + R3-D: acquire the shared idle-retirement permit BEFORE running
         // async SQLite/TOML/ps probes so a large batch of idle sessions staggers
@@ -338,21 +355,7 @@ impl Driver {
             }
             Ok(false) => {}
         }
-        let codex_toml = crate::sessions::codex::CodexHome::of(&self.runs.host.paths).config();
-        let extra_specs = droppen_provider::children::collect_codex_toml_mcp_specs(codex_toml).await;
-        let mut json_files = Vec::new();
-        if let Some(cwd) = self.record.cwd.as_deref() {
-            json_files.push(Path::new(cwd).join(".mcp.json"));
-        }
-        let process_cache = self.runs.process_cache();
-        let descendants = droppen_provider::children::list_non_mcp_descendants_since(
-            &process_cache,
-            self.record.cli_pid,
-            json_files,
-            &extra_specs,
-            since,
-        )
-        .await;
+        let descendants = self.codex_non_mcp_descendants_since(since).await;
         let session_id = self.record.session_id.clone();
         if !self.idle_guard.check_children(
             descendants,
@@ -397,7 +400,7 @@ impl Driver {
                 Cmd::Queue { reply, .. } => {
                     let _ = reply.send(QueueOutcome::NoResident);
                 }
-                Cmd::Interrupt(_) => {}
+                Cmd::Interrupt(_) | Cmd::RefreshMcp => {}
             }
         }
         tracing::info!(
@@ -491,23 +494,7 @@ impl Driver {
                                     .map(|p| droppen_provider::children::child_label(cli_pid, &p.command))
                             })
                             .unwrap_or_else(|| format!("pid {cli_pid}: codex"));
-                        let codex_toml = crate::sessions::codex::CodexHome::of(&self.runs.host.paths).config();
-                        let extra_specs = tokio::task::spawn_blocking(move || {
-                            droppen_provider::children::collect_mcp_specs_from_codex_toml(&codex_toml)
-                        })
-                        .await
-                        .unwrap_or_default();
-                        let mut json_files = Vec::new();
-                        if let Some(cwd) = self.record.cwd.as_deref() {
-                            json_files.push(Path::new(cwd).join(".mcp.json"));
-                        }
-                        let child_probe = droppen_provider::children::list_non_mcp_descendants(
-                            &process_cache,
-                            cli_pid,
-                            json_files,
-                            &extra_specs,
-                        )
-                        .await;
+                        let child_probe = self.codex_non_mcp_descendants().await;
 
                         // R3-A #1: Strict fail-closed start-token verification
                         // immediately before SIGKILL. If missing or mismatched,
@@ -604,6 +591,7 @@ impl Driver {
         self.retiring = true;
         self.runs.host.journal.remove(&self.record.run_id);
         self.runs.host.withdraw_run(Source::Codex, &self.record.session_id);
+        self.mcp.clear();
         self.runs.remove_mcp_config(self.record.shim.as_deref());
         // Release lease BEFORE removing the handle and signalling `Retired` so
         // waiting concurrent sends/archives see zero `ClaimError::Busy` window.
@@ -740,7 +728,8 @@ impl Driver {
                 self.retiring = true;
                 self.runs.host.journal.remove(&self.record.run_id);
                 self.runs.host.withdraw_run(Source::Codex, &self.record.session_id);
-                self.runs.remove_mcp_config(self.record.shim.as_deref());
+                self.mcp.clear();
+        self.runs.remove_mcp_config(self.record.shim.as_deref());
                 // Only its own entry: the send that retires it has put the
                 // session's next app server, still starting, in its place.
                 {
@@ -833,6 +822,7 @@ impl Driver {
                     self.submit(index, busy).await?;
                 }
             }
+            Cmd::RefreshMcp => self.on_refresh_mcp().await,
         }
         Ok(())
     }
@@ -1123,6 +1113,7 @@ impl Driver {
                 self.interrupt = Some((turn.clone(), Instant::now(), 1));
             }
         }
+        self.try_mcp_idle_retire().await;
         Ok(())
     }
 
@@ -1132,7 +1123,8 @@ impl Driver {
         match tokio::time::timeout(RPC_TIMEOUT, self.link.close_stdin()).await {
             Ok(Ok(())) => {
                 self.runs.host.journal.remove(&self.record.run_id);
-                self.runs.remove_mcp_config(self.record.shim.as_deref());
+                self.mcp.clear();
+        self.runs.remove_mcp_config(self.record.shim.as_deref());
             }
             _ => tracing::warn!(session = %self.record.session_id, "archived Codex server could not be closed; keeping its cleanup record"),
         }

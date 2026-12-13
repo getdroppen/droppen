@@ -1,6 +1,6 @@
 //! What a spawn gains just before the CLI starts ([`SpawnDecoration`]): the
-//! notify channel, the host's stdio MCP servers and, for an ACP session, the
-//! instance's extra MCP servers ([`ExtraMcp`]).
+//! notify channel, the host's stdio MCP servers and the instance's extra MCP
+//! servers ([`ExtraMcp`]).
 
 use std::path::PathBuf;
 
@@ -81,19 +81,34 @@ pub trait SpawnDecoration: Send + Sync {
     }
 
     /// The instance's extra MCP servers that session `id` of `source`, running
-    /// the ACP agent `agent`, is given besides the host's own ([`ExtraMcp`]):
-    /// each a stdio bridge to Droppen's loopback proxy, carrying a token for
-    /// this session and never the server's credentials. Only the ACP provider
-    /// asks.
+    /// agent `agent` (`"claude"`, `"codex"`, `"agy"`, or an ACP agent id), is
+    /// given besides the host's own ([`ExtraMcp`]): each a stdio bridge to
+    /// Droppen's loopback proxy, carrying a token for this session and never
+    /// the server's credentials.
     fn extra_mcp_servers<'a>(&'a self, _source: Source, _id: &'a str, _agent: &'a str) -> BoxFuture<'a, ExtraMcp> {
         Box::pin(async { ExtraMcp::default() })
     }
 
-    /// What [`SpawnDecoration::extra_mcp_servers`] would start for the ACP
-    /// agent `agent`'s sessions, as commands and arguments only: no token is
-    /// issued for it. For telling those processes from others.
+    /// What [`SpawnDecoration::extra_mcp_servers`] would start for `agent`'s
+    /// sessions, as commands and arguments only: no token is issued for it.
+    /// For telling those processes from others.
     fn extra_mcp_specs<'a>(&'a self, _agent: &'a str) -> BoxFuture<'a, Vec<StdioMcpServer>> {
         Box::pin(async { Vec::new() })
+    }
+
+    /// Re-register an in-memory [`McpLease`] after a server restart from
+    /// validated `rhm1` tokens recovered from a live resident's private
+    /// (`0600`) MCP config file for session `id` of `source` running `agent`.
+    /// Returns `None` when none of `tokens` are valid, unrevoked, and scoped
+    /// to `(source, id, agent)`.
+    fn rehydrate_mcp_lease(
+        &self,
+        _source: Source,
+        _id: &str,
+        _agent: &str,
+        _tokens: &[String],
+    ) -> Option<std::sync::Arc<dyn McpLease>> {
+        None
     }
 
     /// Host-managed stdio MCP server descriptors (command and arguments)

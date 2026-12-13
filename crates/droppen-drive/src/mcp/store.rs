@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use droppen_base::env_block::{parse_env_block, EnvVar};
 use droppen_base::process_env::{
-    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
-    NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
+    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
+    MCP_TOKEN_ENV, MCP_URL_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
 };
 use droppen_base::time::iso8601;
 use droppen_http::openapi_ext::{double_option, Optional};
@@ -95,6 +95,8 @@ pub(super) const DENIED_MCP_ENV_KEYS: &[&str] = &[
     AGENTS_CONFIG_ENV,
     MCP_URL_ENV,
     MCP_TOKEN_ENV,
+    MCP_CONFIG_ENV,
+    MCP_SERVER_ENV,
     droppen_base::program::RUN_AS_ENV,
 ];
 
@@ -956,7 +958,7 @@ pub(super) fn parse_env(block: &str) -> Result<Vec<EnvVar>, String> {
 /// Validate and deduplicate an `agents` filter list.
 pub(super) fn validate_agents(agents: &[String]) -> Result<Vec<String>, String> {
     if agents.len() > MAX_AGENTS_FILTER {
-        return Err(format!("at most {MAX_AGENTS_FILTER} ACP agent ids can be listed"));
+        return Err(format!("at most {MAX_AGENTS_FILTER} agent ids can be listed"));
     }
     let mut seen = HashSet::with_capacity(agents.len());
     let mut out = Vec::with_capacity(agents.len());

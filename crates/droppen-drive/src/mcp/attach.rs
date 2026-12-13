@@ -1,21 +1,25 @@
-//! What an ACP session is given of the instance's extra MCP servers: one
+//! What a session is given of the instance's extra MCP servers: one
 //! `droppen mcp-bridge` per server its agent may use, pointed at the loopback
 //! proxy with an `rhm1` token for this session. A server's own URL, headers,
 //! command and environment never leave this server: not in the bridge's argv
-//! or environment, and not in the `session/new` the agent is sent. A `stdio`
+//! or environment, and not in any config file the agent reads. A `stdio`
 //! server's process runs here too ([`super::host`]).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use droppen_base::process_env::{MCP_TOKEN_ENV, MCP_URL_ENV};
+use droppen_base::time::now_ms;
+use droppen_instance::db::scope;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
 use droppen_provider::{ExtraMcp, McpLease, StdioMcpServer};
+use droppen_sessions::attention::seen::key_of;
 use droppen_sessions::Source;
 
 use super::lease::Lease;
 use super::store::{McpServer, McpServerStore};
-use super::token::{mint_token_with_secret, TokenScope};
+use super::token::{mint_token_with_secret, verify_renewal_with_secret_at, TokenScope};
 
 /// The hidden subcommand an agent starts for each extra MCP server.
 pub const BRIDGE_SUBCOMMAND: &str = "mcp-bridge";
@@ -50,7 +54,7 @@ pub async fn extra_for(paths: &Paths, instance: &InstanceDirs, source: Source, i
     }
 }
 
-/// What [`extra_for`] would start for the ACP agent `agent`'s sessions, as a
+/// What [`extra_for`] would start for `agent`'s sessions, as a
 /// command and its arguments, no token issued: the one bridge command, when
 /// any server is the agent's.
 pub fn specs_for(paths: &Paths, agent: &str) -> Vec<StdioMcpServer> {
@@ -64,6 +68,60 @@ pub fn specs_for(paths: &Paths, agent: &str) -> Vec<StdioMcpServer> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// Re-register an in-memory [`Lease`] after a server restart from validated
+/// `rhm1` tokens recovered from a live resident's private (`0600`) MCP config
+/// file (`claude-<shim>.json` or `codex-<shim>.json`).
+///
+/// Every token is verified against the instance's signing secret, checked for
+/// `(source, id, agent)` scope, checked against the durable session revocation
+/// watermark (`scope::MCP_PROXY_REVOKED`), and required to still be within its
+/// renewal window. Returns `None` if no valid token survives verification.
+pub fn rehydrate_lease(
+    paths: &Paths,
+    instance: &InstanceDirs,
+    source: Source,
+    id: &str,
+    agent: &str,
+    tokens: &[String],
+) -> Option<Arc<dyn McpLease>> {
+    if tokens.is_empty() || id.is_empty() || agent.is_empty() {
+        return None;
+    }
+    let secret = droppen_notify::notify::store::read_secret_sync(paths)?;
+    let session_key = key_of(source, id);
+    let revoked_at = droppen_instance::db::at(paths.instance_db())
+        .kv_get(scope::MCP_PROXY_REVOKED, &session_key)
+        .and_then(|mark| mark.parse::<u64>().ok());
+    let now = u64::try_from(now_ms()).unwrap_or(0);
+
+    let mut chosen_nonce: Option<String> = None;
+    let mut servers: HashMap<String, u64> = HashMap::new();
+    for raw in tokens {
+        let Ok(caller) = verify_renewal_with_secret_at(&secret, instance.name(), raw.trim(), now) else {
+            continue;
+        };
+        if caller.source() != source || caller.session_id() != id || caller.agent_id() != agent {
+            continue;
+        }
+        if revoked_at.is_some_and(|mark| caller.iat_ms() <= mark) {
+            continue;
+        }
+        let nonce = caller.nonce();
+        match &chosen_nonce {
+            None => chosen_nonce = Some(nonce.to_string()),
+            Some(expected) if expected != nonce => continue,
+            Some(_) => {}
+        }
+        servers
+            .entry(caller.server_id().to_string())
+            .and_modify(|seen| *seen = (*seen).max(caller.iat_ms()))
+            .or_insert_with(|| caller.iat_ms());
+    }
+    let nonce = chosen_nonce?;
+    let lease = Lease::rehydrate(paths, source, id, nonce, servers);
+    Some(Arc::new(lease) as Arc<dyn McpLease>)
 }
 
 /// The bridges session `id` of `source`, running the ACP agent `agent`, is

@@ -18,7 +18,9 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::{mpsc, oneshot};
 
 use droppen_accounts::store::AccountProvider;
-use droppen_base::process_env::{clean_env, clean_env_bare, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
+use droppen_base::process_env::{clean_env, clean_env_bare, AGENTS_CONFIG_ENV};
+#[cfg(test)]
+use droppen_base::process_env::{AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_base::procs;
 use droppen_base::time::iso8601;
 use droppen_sessions::{Injection, InjectionRunState, Source};
@@ -31,6 +33,7 @@ use droppen_provider::{
 };
 
 mod driver;
+mod mcp;
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -424,6 +427,9 @@ enum Cmd {
     },
     Interrupt(Stop),
     Archive(oneshot::Sender<Result<(), InjectError>>),
+    /// The instance's extra MCP servers changed: retire now if idle, else
+    /// respawn between turns.
+    RefreshMcp,
 }
 
 /// What a Stop names ([`Handle::interrupt`]): the turn it is for, so that
@@ -464,6 +470,10 @@ pub(crate) struct CodexRun {
     /// is what every record written before accounts had a second CLI means.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_account: Option<String>,
+    /// True when this Codex session is a tool-less instant chat (receives no
+    /// injected MCP servers).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) chat: bool,
 }
 
 /// The app-server run of the session `id` that `journal` keeps.
@@ -645,7 +655,13 @@ impl ProviderRuns for CodexRuns {
     fn attach(self: Arc<Self>, record: runs::RunRecord, _sidecars: shim::Sidecars, link: shim::Link, lease: SessionLease) {
         match record.decode::<CodexRun>() {
             Ok(record) => {
-                self.codex_attached(record, link, lease, None, true);
+                let mcp_lease = match record.shim.as_deref() {
+                    Some(shim_id) if !record.payload.codex.as_ref().is_some_and(|s| s.archived) => {
+                        self.rehydrate_codex_mcp_lease(&record.session_id, shim_id, record.payload.chat)
+                    }
+                    _ => None,
+                };
+                self.codex_attached(record, link, lease, None, true, mcp_lease);
             }
             // Only a record it could read is handed over (`readable`).
             Err(error) => tracing::warn!(%error, "a run record cannot be read; that run will not be adopted"),
@@ -843,6 +859,15 @@ impl Run for Codex {
                 .unarchive_codex(gate, id)
                 .await
                 .map_err(|error| format!("codex archive failed: {error}"))
+        })
+    }
+
+    fn renew_extra_mcp<'a>(&'a self, gate: &'a SpawnGate, agents: &'a [String]) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if agents.is_empty() || agents.iter().any(|agent| agent == mcp::CODEX_AGENT_ID) {
+                let _permit = gate.permit().await;
+                self.runs.refresh_mcp();
+            }
         })
     }
 }
@@ -1397,48 +1422,14 @@ impl CodexRuns {
         let launch = account.as_ref().map(|account| &account.launch);
         let mut args: Vec<String> = vec!["app-server".into()];
         args.extend(launch.into_iter().flat_map(|launch| launch.extra_args.iter().cloned()));
-        // Inject `droppen-agents` stdio MCP for ordinary sessions (never
-        // instant chats). Credentials live in a `0600` private file named by
-        // `DROPPEN_AGENTS_CONFIG` so the capability token never appears in
-        // argv/`ps`, and for a brand-new `thread/start` the file is written
-        // atomically the instant Codex returns the canonical thread id — before
-        // `turn/start` is ever sent.
-        let mcp_config_path = if options.chat {
-            None
-        } else {
-            let probe = match id {
-                Some(id) => self.decoration.mcp_servers(Source::Codex, id).await,
-                None => self.decoration.pending_mcp_servers(Source::Codex).await,
-            };
-            if let Some(server) = probe.into_iter().next() {
-                let config_path = self.mcp_configs_dir.join(format!("codex-{}.json", sidecars.id()));
-                let mcp_args = codex_mcp_args(&server, &config_path);
-                if mcp_args.is_empty() {
-                    tracing::warn!(name = %server.name, "ignoring Codex MCP server with invalid key");
-                    None
-                } else {
-                    let ready = if id.is_some() {
-                        match write_codex_mcp_config(&config_path, &server) {
-                            Ok(()) => true,
-                            Err(error) => {
-                                tracing::warn!(%error, "cannot write Codex MCP config; skipping droppen-agents");
-                                false
-                            }
-                        }
-                    } else {
-                        true
-                    };
-                    if ready {
-                        args.extend(mcp_args);
-                        Some(config_path)
-                    } else {
-                        None
-                    }
-                }
-            } else {
-                None
-            }
-        };
+        // Inject `droppen-agents` and instance extra MCP servers for ordinary
+        // sessions (never instant chats). Credentials live solely in the `0600`
+        // `codex-<shim>.json` file so tokens never enter argv/`ps` or Codex's
+        // env; for a new `thread/start`, a temporary startup lease lets
+        // `mcp-bridge` answer tool discovery during `thread/start` and is
+        // atomically rebound to the canonical thread id before `turn/start`.
+        let mut mcp_setup = self.prepare_codex_mcp(id, sidecars.id(), options.chat).await;
+        args.extend(mcp_setup.args.iter().cloned());
         let env = match launch {
             Some(launch) => clean_env(launch.env.iter().cloned()),
             None => clean_env_bare(),
@@ -1458,7 +1449,7 @@ impl CodexRuns {
         {
             Ok(link) => link,
             Err(error) => {
-                if let Some(path) = &mcp_config_path {
+                if let Some(path) = &mcp_setup.config_path {
                     let _ = std::fs::remove_file(path);
                 }
                 return Err(InjectError::message(error.to_string()));
@@ -1522,13 +1513,7 @@ impl CodexRuns {
             }
             if id.is_none() {
                 permit.claim(Source::Codex, &resolved).map_err(claim_refusal)?;
-                if let Some(config_path) = &mcp_config_path {
-                    if let Some(server) = self.decoration.mcp_servers(Source::Codex, &resolved).await.into_iter().next() {
-                        if let Err(error) = write_codex_mcp_config(config_path, &server) {
-                            tracing::warn!(session = %resolved, %error, "cannot write Codex MCP config after thread/start");
-                        }
-                    }
-                }
+                self.rebind_codex_mcp(&mut mcp_setup, &resolved).await;
             }
             #[cfg(test)]
             self.host.step("codex thread", Source::Codex, Some(&resolved));
@@ -1541,7 +1526,7 @@ impl CodexRuns {
                 // The session goes before the stdin, as it did when the claim
                 // was the setup's own.
                 permit.unclaim();
-                if let Some(path) = &mcp_config_path {
+                if let Some(path) = &mcp_setup.config_path {
                     let _ = std::fs::remove_file(path);
                 }
                 #[cfg(test)]
@@ -1597,6 +1582,7 @@ impl CodexRuns {
             payload: CodexRun {
                 codex: Some(state),
                 codex_account: account.as_ref().map(|account| account.id.clone()),
+                chat: options.chat,
                 ..CodexRun::default()
             },
         };
@@ -1604,7 +1590,7 @@ impl CodexRuns {
         if let Some(old) = old {
             self.host.journal.remove(&old.run_id);
         }
-        let handle = self.codex_attached(record, link, permit.lease(), starting, false);
+        let handle = self.codex_attached(record, link, permit.lease(), starting, false, mcp_setup.lease);
         Ok((id, handle))
     }
 
@@ -1617,6 +1603,7 @@ impl CodexRuns {
         lease: SessionLease,
         starting: Option<Starting>,
         adopted: bool,
+        mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
     ) -> Handle {
         // A finished legacy exec entry must not overwrite this driver's newer
         // finish time in the list snapshot after the session migrates.
@@ -1664,6 +1651,7 @@ impl CodexRuns {
             idle_since: None,
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(adopted),
             last_subagent_warn: None,
+            mcp: mcp::DriverMcp::new(mcp_lease),
         };
         tokio::spawn(driver.run());
         handle
@@ -1827,24 +1815,9 @@ pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec
     ]
 }
 
+#[cfg(test)]
 fn write_codex_mcp_config(path: &Path, server: &StdioMcpServer) -> Result<(), String> {
-    let url = server
-        .env
-        .iter()
-        .find(|(k, _)| k == AGENTS_URL_ENV)
-        .map(|(_, v)| v.as_str())
-        .ok_or_else(|| format!("missing {AGENTS_URL_ENV}"))?;
-    let token = server
-        .env
-        .iter()
-        .find(|(k, _)| k == AGENTS_TOKEN_ENV)
-        .map(|(_, v)| v.as_str())
-        .ok_or_else(|| format!("missing {AGENTS_TOKEN_ENV}"))?;
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        droppen_base::fsutil::ensure_private_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    let payload = serde_json::to_vec(&serde_json::json!({ "url": url, "token": token })).map_err(|error| error.to_string())?;
-    droppen_base::fsutil::write_private_reporting_path(path, &payload)
+    mcp::write_codex_mcp_file(path, Some(server), &[])
 }
 
 #[cfg(test)]

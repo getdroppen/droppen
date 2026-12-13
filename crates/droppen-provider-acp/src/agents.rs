@@ -68,6 +68,9 @@ const MAX_ARGS: usize = 64;
 const MAX_ARG: usize = 4096;
 /// The most agents one machine configures.
 const MAX_AGENTS: usize = 64;
+/// Built-in provider agent ids reserved so custom ACP agents cannot collide
+/// with them in MCP `agents` filters.
+pub const RESERVED_AGENT_IDS: &[&str] = &["claude", "codex", "agy"];
 
 /// One built-in agent description: how a known agent is started in ACP mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]
@@ -339,6 +342,9 @@ impl AcpAgentRegistry {
             return Err(format!(
                 "an agent id is at most {MAX_AGENT_ID} lowercase letters, digits and dashes, starting with a letter or digit"
             ));
+        }
+        if RESERVED_AGENT_IDS.contains(&id) {
+            return Err(format!("agent id \"{id}\" is reserved for a built-in provider"));
         }
         let _writing = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let db = droppen_instance::db::at(&self.0);

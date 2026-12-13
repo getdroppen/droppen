@@ -48,6 +48,17 @@ pub const MCP_URL_ENV: &str = "DROPPEN_MCP_URL";
 /// Server-only otherwise (`is_server_only_variable`).
 pub const MCP_TOKEN_ENV: &str = "DROPPEN_MCP_TOKEN";
 
+/// Path to a private (`0600`) JSON file carrying per-server `{"url", "token"}`
+/// entries under `"servers"` for `droppen mcp-bridge` when credentials are
+/// delivered via file rather than inline environment variables (e.g. Codex
+/// `thread/start`, where a startup lease is rebound once the canonical thread
+/// id arrives). Server-only otherwise (`is_server_only_variable`).
+pub const MCP_CONFIG_ENV: &str = "DROPPEN_MCP_CONFIG";
+
+/// Server slug selecting this bridge's entry inside [`MCP_CONFIG_ENV`].
+/// Server-only otherwise (`is_server_only_variable`).
+pub const MCP_SERVER_ENV: &str = "DROPPEN_MCP_SERVER";
+
 /// The variable the desktop app reports its own login-shell read in:
 /// `ok`, `timeout` or `failed`. Server-only: never passed to a child
 /// (`is_server_only_variable`).
@@ -91,6 +102,8 @@ fn is_server_only_variable(key: &str) -> bool {
         || key == AGENTS_CONFIG_ENV
         || key == MCP_URL_ENV
         || key == MCP_TOKEN_ENV
+        || key == MCP_CONFIG_ENV
+        || key == MCP_SERVER_ENV
 }
 
 /// The `PATH` every child gets instead of the inherited one, once something has
@@ -494,6 +507,8 @@ mod tests {
                 && is_server_only_variable(AGENTS_CONFIG_ENV)
                 && is_server_only_variable(MCP_URL_ENV)
                 && is_server_only_variable(MCP_TOKEN_ENV)
+                && is_server_only_variable(MCP_CONFIG_ENV)
+                && is_server_only_variable(MCP_SERVER_ENV)
         );
         let inherited = [
             (NOTIFY_URL_ENV, "http://outer/api/notify"),
@@ -503,6 +518,8 @@ mod tests {
             (AGENTS_CONFIG_ENV, "/tmp/outer-mcp.json"),
             (MCP_URL_ENV, "http://127.0.0.1:9999/api/mcp-proxy/example"),
             (MCP_TOKEN_ENV, "rhm1.outer"),
+            (MCP_CONFIG_ENV, "/tmp/outer-codex.json"),
+            (MCP_SERVER_ENV, "example"),
             ("HOME", "/home/ada"),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()));
@@ -513,7 +530,9 @@ mod tests {
                 && !env.contains_key(AGENTS_TOKEN_ENV)
                 && !env.contains_key(AGENTS_CONFIG_ENV)
                 && !env.contains_key(MCP_URL_ENV)
-                && !env.contains_key(MCP_TOKEN_ENV),
+                && !env.contains_key(MCP_TOKEN_ENV)
+                && !env.contains_key(MCP_CONFIG_ENV)
+                && !env.contains_key(MCP_SERVER_ENV),
             "{env:?}"
         );
         assert_eq!(env.get("HOME").map(String::as_str), Some("/home/ada"));

@@ -64,8 +64,10 @@ use crate::mcp_io::{is_event_stream, read_bounded_line, StdinLine};
 
 use super::proxy::UPSTREAM_STATUS_HEADER;
 
+mod config;
 mod renewal;
 mod sse;
+use config::CredentialSource;
 use renewal::{keep_token_fresh, wall_clock, CLOCK_STEP, RENEW_RETRY};
 
 /// Maximum JSON-RPC line length accepted on `stdin` (16 MiB).
@@ -106,12 +108,14 @@ const HEADER_MCP_SESSION_ID: &str = "mcp-session-id";
 const HEADER_MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 
 /// Validated runtime configuration read from `DROPPEN_MCP_URL` and
-/// `DROPPEN_MCP_TOKEN`.
+/// `DROPPEN_MCP_TOKEN`, or from a private (`0600`) file named by
+/// `DROPPEN_MCP_CONFIG` + `DROPPEN_MCP_SERVER`.
 #[derive(Clone)]
 pub struct BridgeConfig {
     url: String,
     token: String,
     server_name: String,
+    source: CredentialSource,
     idle_timeout: Duration,
     recovery_backoff: Duration,
     renew_retry: Duration,
@@ -139,6 +143,12 @@ impl BridgeConfig {
     }
 
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        if let Some((path, server)) = config::lookup_file_source(&lookup)? {
+            let (url, token, _) = config::load_from_file(&path, &server)?;
+            let mut cfg = Self::new(url, token, REQUEST_IDLE_TIMEOUT)?;
+            cfg.source = CredentialSource::File { path, server };
+            return Ok(cfg);
+        }
         let raw_url = lookup(MCP_URL_ENV)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -154,13 +164,12 @@ impl BridgeConfig {
     /// and `rhm1.` token prefix).
     pub(crate) fn new(url: String, token: String, idle_timeout: Duration) -> Result<Self, String> {
         let server_name = validate_loopback_proxy_url(&url)?;
-        if !token.starts_with("rhm1.") || token.bytes().any(|b| b.is_ascii_control()) {
-            return Err(format!("{MCP_TOKEN_ENV} must be a valid rhm1 capability token"));
-        }
+        validate_token(&token)?;
         Ok(Self {
             url,
             token,
             server_name,
+            source: CredentialSource::Env,
             idle_timeout,
             recovery_backoff: RECOVERY_BACKOFF,
             renew_retry: RENEW_RETRY,
@@ -169,11 +178,29 @@ impl BridgeConfig {
             clock_step: CLOCK_STEP,
         })
     }
+
+    /// Whether this bridge reads its credentials from a `DROPPEN_MCP_CONFIG`
+    /// file (and may reload once on `401 mcp_proxy_token_revoked` after a
+    /// startup-lease rebind).
+    pub(super) fn file_source(&self) -> Option<(&std::path::Path, &str)> {
+        match &self.source {
+            CredentialSource::File { path, server } => Some((path.as_path(), server.as_str())),
+            CredentialSource::Env => None,
+        }
+    }
+}
+
+/// Verify `token` carries the `rhm1.` prefix and no ASCII control bytes.
+pub(super) fn validate_token(token: &str) -> Result<(), String> {
+    if !token.starts_with("rhm1.") || token.bytes().any(|b| b.is_ascii_control()) {
+        return Err(format!("{MCP_TOKEN_ENV} must be a valid rhm1 capability token"));
+    }
+    Ok(())
 }
 
 /// Verify `raw` is a loopback `http://` URL targeting `/api/mcp-proxy/<id>` and
 /// return `<id>` as the server display name.
-fn validate_loopback_proxy_url(raw: &str) -> Result<String, String> {
+pub(super) fn validate_loopback_proxy_url(raw: &str) -> Result<String, String> {
     let parsed = reqwest::Url::parse(raw).map_err(|_| format!("{MCP_URL_ENV} is not a valid URL"))?;
     if parsed.scheme() != "http" {
         return Err(format!("{MCP_URL_ENV} must use http:// loopback URL"));

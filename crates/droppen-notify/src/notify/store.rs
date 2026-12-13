@@ -218,13 +218,18 @@ pub async fn secret(paths: &Paths) -> std::io::Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
-/// Read the existing signing secret without creating one if absent.
-pub async fn read_secret(paths: &Paths) -> Option<Vec<u8>> {
-    let data = read(paths).await;
-    if data.secret.is_empty() {
+/// Read the existing signing secret synchronously without creating one if absent.
+pub fn read_secret_sync(paths: &Paths) -> Option<Vec<u8>> {
+    let raw = store(paths).kv_get(scope::NOTIFY, "secret")?;
+    if raw.is_empty() {
         return None;
     }
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&data.secret).ok()
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&raw).ok()
+}
+
+/// Read the existing signing secret without creating one if absent.
+pub async fn read_secret(paths: &Paths) -> Option<Vec<u8>> {
+    read_secret_sync(paths)
 }
 
 #[cfg(test)]

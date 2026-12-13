@@ -889,6 +889,16 @@ impl droppen_provider::SpawnDecoration for NotifyDecoration {
         Box::pin(async move { droppen_drive::mcp::attach::specs_for(&self.paths, agent) })
     }
 
+    fn rehydrate_mcp_lease(
+        &self,
+        source: Source,
+        id: &str,
+        agent: &str,
+        tokens: &[String],
+    ) -> Option<std::sync::Arc<dyn droppen_provider::McpLease>> {
+        droppen_drive::mcp::attach::rehydrate_lease(&self.paths, &self.instance, source, id, agent, tokens)
+    }
+
     fn pending_mcp_servers<'a>(&'a self, _source: Source) -> futures_util::future::BoxFuture<'a, Vec<droppen_provider::StdioMcpServer>> {
         Box::pin(async move {
             droppen_drive::agents::pending_mcp_server_for(&self.paths, &self.instance)
