@@ -336,7 +336,8 @@ async fn claude_same_name_user_claude_json_stays_untouched_and_droppen_entry_cle
     assert_eq!(status, 200, "{body}");
     common::wait_for("idle claude resident retires", Duration::from_secs(15), || !cfg_path.exists()).await;
 
-    let work2 = probe.workspace();
+    let work2 = probe.home.join("work-after-disable");
+    std::fs::create_dir_all(&work2).expect("work2");
     let (status, body) = probe
         .send(
             "POST",
