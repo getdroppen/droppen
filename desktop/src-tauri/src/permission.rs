@@ -109,20 +109,7 @@ mod macos {
                 navigation_action: &WKNavigationAction,
                 window_features: &WKWindowFeatures,
             ) -> Option<Retained<WKWebView>> {
-                let original = self.ivars().original.as_ref()?;
-                if !original.respondsToSelector(objc2::sel!(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:)) {
-                    return None;
-                }
-                // SAFETY: `original` responds to this optional WKUIDelegate
-                // selector and all arguments are valid objects passed by WebKit.
-                unsafe {
-                    original.webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures(
-                        web_view,
-                        configuration,
-                        navigation_action,
-                        window_features,
-                    )
-                }
+                self.create_web_view(web_view, configuration, navigation_action, window_features)
             }
 
             #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
@@ -171,6 +158,29 @@ mod macos {
             let this = mtm.alloc::<Self>().set_ivars(DroppenUIDelegateIvars { original, shell });
             // SAFETY: NSObject's `init` is valid on a freshly allocated subclass instance.
             unsafe { msg_send![super(this), init] }
+        }
+
+        fn create_web_view(
+            &self,
+            web_view: &WKWebView,
+            configuration: &WKWebViewConfiguration,
+            navigation_action: &WKNavigationAction,
+            window_features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            let original = self.ivars().original.as_ref()?;
+            if !original.respondsToSelector(objc2::sel!(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:)) {
+                return None;
+            }
+            // SAFETY: `original` responds to this optional WKUIDelegate
+            // selector and all arguments are valid objects passed by WebKit.
+            unsafe {
+                original.webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures(
+                    web_view,
+                    configuration,
+                    navigation_action,
+                    window_features,
+                )
+            }
         }
 
         fn decide_media_capture(
