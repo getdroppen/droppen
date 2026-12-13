@@ -576,10 +576,16 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
     await page.goto(`${harness.url}/signin`);
     expect(await currentPageEntry(page)).toBe(entryA);
 
-    // Wait for AuthScreen to mount before checking whether passkey-first mode is shown.
+    // Wait for AuthScreen (or compatibility-mode prompt on WebKitGTK builds without native Ed25519).
+    const compatOffer = page.locator('[data-testid="compat-offer"]');
     const usePassword = page.locator('[data-testid="use-password"]');
     const authEmail = page.locator('[data-testid="auth-email"]');
-    await usePassword.or(authEmail).first().waitFor({ state: "visible", timeout: 15_000 });
+    await compatOffer.or(usePassword).or(authEmail).first().waitFor({ state: "visible", timeout: 15_000 });
+    if (await compatOffer.isVisible()) {
+      await page.locator('[data-testid="compat-understood"]').click();
+      await page.locator('[data-testid="compat-trust"]').click();
+      await usePassword.or(authEmail).first().waitFor({ state: "visible", timeout: 15_000 });
+    }
     if (await usePassword.isVisible()) {
       await usePassword.click();
     }
