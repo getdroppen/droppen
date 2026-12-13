@@ -341,6 +341,7 @@ impl Driver {
             Cmd::BootRetirePermit(permit) => {
                 self.on_boot_retire_permit(permit).await;
             }
+            Cmd::RefreshMcp => self.on_refresh_mcp().await,
         }
     }
 
@@ -714,7 +715,7 @@ impl Driver {
         }
         let Some(mut next) = self.queue.pop_front() else {
             self.set_awaiting(false);
-            self.set_phase(Phase::Idle);
+            self.on_idle_pump().await;
             return;
         };
         // The other quiet point: an idle session about to start a turn. A
@@ -811,6 +812,7 @@ impl Driver {
             }
             return;
         }
+        let Some(next) = self.maybe_respawn_for_mcp(next).await else { return };
         self.take_settings(&next);
         self.set_awaiting(false);
         self.publish();
@@ -1568,9 +1570,7 @@ impl Driver {
             .runs
             .spawn_link(&self.lease.respawn_permit(), &self.id, recipe, selector, Some(&self.record), &queued)
             .await?;
-        let _ = std::fs::remove_file(self.sidecars.exit());
-        let _ = std::fs::remove_file(self.sidecars.stderr());
-        self.runs.remove_mcp_config(Some(self.sidecars.id()));
+        self.swap_mcp_on_relink(spawned.mcp_lease);
         self.sidecars = spawned.sidecars;
         self.link = spawned.link;
         self.record = spawned.record;

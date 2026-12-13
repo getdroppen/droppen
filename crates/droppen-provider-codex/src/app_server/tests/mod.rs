@@ -1,6 +1,8 @@
 //! Unit and protocol-fixture tests for the Codex App Server driver.
 
+mod codex_collision_tests;
 mod fake_codex;
+mod mcp_tests;
 
 use fake_codex::codex;
 
@@ -204,6 +206,7 @@ impl Harness {
             idle_since: None,
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
             last_subagent_warn: None,
+            mcp: mcp::DriverMcp::new(None, false),
         };
         Self {
             driver,
@@ -1274,7 +1277,7 @@ async fn a_start_stopped(before_attach: bool) {
         assert!(handle.interrupt(), "a Stop through the reserved handle is taken");
     }
     let lease = providers.gate().lease(Source::Codex, "test-thread").unwrap();
-    let handle = runs.codex_attached(mock_record(), link, lease, Some(starting), false);
+    let handle = runs.codex_attached(mock_record(), link, lease, Some(starting), false, mcp::DriverMcp::new(None, false));
     if !before_attach {
         // One task at a time here: the driver has not run yet, and the
         // message is still in its channel.
@@ -1316,7 +1319,7 @@ async fn a_stop_before_the_attached_driver_takes_the_message_names_it_not_the_re
     let lease = providers.gate().lease(Source::Codex, "test-thread").unwrap();
     let mut record = mock_record();
     record.payload.codex.as_mut().expect("its state").active = Some("turn-0".into());
-    let handle = runs.codex_attached(record, link, lease, Some(starting), false);
+    let handle = runs.codex_attached(record, link, lease, Some(starting), false, mcp::DriverMcp::new(None, false));
     // One task at a time here: the driver has not taken the message yet.
     assert!(handle.interrupt(), "a Stop in the gap is taken");
     delivery.taken().await.expect("the message is taken");
@@ -1359,7 +1362,7 @@ async fn an_app_server_lost_before_the_start_is_taken_is_no_longer_starting() {
     // The app server goes before the driver can take it.
     drop(socket);
     let lease = providers.gate().lease(Source::Codex, "test-thread").unwrap();
-    runs.codex_attached(mock_record(), link, lease, Some(starting), false);
+    runs.codex_attached(mock_record(), link, lease, Some(starting), false, mcp::DriverMcp::new(None, false));
 
     for _ in 0..500 {
         if handle.state().stalled {
