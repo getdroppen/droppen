@@ -272,3 +272,188 @@ async fn dropping_lease_mid_spawn_never_inserts_into_table_and_kills_process_gro
 
     hosts.stop_all();
 }
+
+/// R5-L1: the background reaper must skip processes that are already `draining`
+/// so a fast reaper sweep cannot kill a process while its in-flight
+/// `tools/list` request is draining under `stop_after_inflight`.
+#[tokio::test]
+async fn fast_reaper_skips_draining_process_while_inflight_tools_list_finishes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = droppen_instance::paths::Paths::for_instance(dir.path().to_path_buf(), "default");
+    std::fs::create_dir_all(paths.instance_dir()).expect("instance dir");
+    // Idle = 400ms => reaper sweeps every 100ms, firing multiple times while
+    // the 600ms `tools/list` request is in-flight.
+    let hosts = StdioHosts::with_idle(dir.path().to_path_buf(), paths.instance_db(), Duration::from_millis(400));
+
+    let marker = dir.path().join("reaper-tools-list-started");
+    let script = dir.path().join("reaper-delayed-list.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys, time
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, rid = msg.get("method"), msg.get("id")
+    if m == "tools/list":
+        open({:?}, "w").close()
+        time.sleep(0.6)
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"tools": [{{"name": "reaper_safe_tool"}}]}}}}) + "\n")
+        sys.stdout.flush()
+"#,
+            marker.to_string_lossy()
+        ),
+    )
+    .expect("write delayed script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let srv = McpServer {
+        command: script.to_string_lossy().into_owned(),
+        ..server(dir.path(), "reaper-stdio")
+    };
+
+    let lease = crate::mcp::lease::Lease::new(&paths, Source::Codex, "starting-reaper");
+    let one = start(&hosts, &srv, "codex/starting-reaper", lease.nonce()).await;
+    let pid = one.pid.expect("pid") as i32;
+
+    let answers = one.exchange(&request(1, "tools/list", json!({}))).await.expect("send tools/list");
+    until("tools/list to be in-flight", || marker.exists()).await;
+
+    let reply_task = tokio::spawn(all(answers));
+    lease.retire().await;
+
+    let replies = reply_task.await.expect("join reply");
+    assert_eq!(replies.len(), 1, "expected 1 tools/list reply: {replies:?}");
+    assert_eq!(
+        replies[0]["result"]["tools"][0]["name"], "reaper_safe_tool",
+        "fast reaper must not cut short a draining process: {replies:?}"
+    );
+    assert_eq!(hosts.len(), 0, "process must stop once in-flight tools/list finishes");
+    assert!(gone(pid).await);
+    hosts.stop_all();
+}
+
+/// R5-L2 (kills mutation `m4`): while `deliver()` has popped the final answer's
+/// entry from `state.open` and is still blocked delivering that final reply into
+/// a full `Answers` channel (`delivering > 0`), the host must NOT be considered
+/// idle, and retiring the lease must wait until that final reply is delivered.
+#[tokio::test]
+async fn delivering_final_reply_counts_as_not_idle_until_channel_accepts_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = droppen_instance::paths::Paths::for_instance(dir.path().to_path_buf(), "default");
+    std::fs::create_dir_all(paths.instance_dir()).expect("instance dir");
+    let hosts = StdioHosts::new(dir.path().to_path_buf(), paths.instance_db());
+    let srv = server(dir.path(), "delivering-stdio");
+
+    let lease = crate::mcp::lease::Lease::new(&paths, Source::Codex, "starting-delivering");
+    let one = start(&hosts, &srv, "codex/starting-delivering", lease.nonce()).await;
+    let pid = one.pid.expect("pid") as i32;
+    assert!(one.is_idle(), "newly started host with no open request must be idle");
+
+    // Fill all `QUEUED` (4) slots of the `Answers` channel with notifications so
+    // `deliver()` removes `seq` from `state.open`, increments `delivering`, and
+    // blocks on `tx.send(Reply { last: true }).await` until we start reading.
+    let marker = dir.path().join("flood-done");
+    let answers = one
+        .exchange(&request(
+            1,
+            "tools/call",
+            json!({"name": "flood", "arguments": {"count": QUEUED, "size": 16, "marker": marker}}),
+        ))
+        .await
+        .expect("send flood");
+    until("deliver() to pop open and block in delivering", || {
+        let state = lock(&one.state);
+        state.open.is_empty() && state.delivering == 1
+    })
+    .await;
+
+    assert!(
+        !one.is_idle(),
+        "host with state.open empty but final reply still delivering must NOT be considered idle"
+    );
+
+    // Retire while `deliver()` is blocked: must enter draining (not kill immediately).
+    let retire_task = tokio::spawn(async move {
+        lease.retire().await;
+    });
+    until("host to enter draining", || one.is_draining()).await;
+    assert!(!one.is_stopping(), "draining host must wait for in-flight final delivery before stopping");
+
+    // Drain notifications + final answer; the final answer must arrive intact.
+    let replies = all(answers).await;
+    assert_eq!(replies.len(), QUEUED + 1, "expected {QUEUED} notifications + 1 final result: {replies:?}");
+    assert!(
+        replies.last().is_some_and(|r| r.get("result").is_some()),
+        "final reply must be delivered cleanly rather than an exit error: {replies:?}"
+    );
+
+    retire_task.await.expect("retire completes");
+    assert_eq!(hosts.len(), 0);
+    assert!(gone(pid).await);
+    hosts.stop_all();
+}
+
+/// R5-L2 (kills mutation `m5`): once a host has entered `draining`, any new
+/// `Hosted::exchange` call must be refused with `HostError::Gone` rather than
+/// starting fresh work on a retiring process.
+#[tokio::test]
+async fn draining_process_rejects_new_exchange_with_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = droppen_instance::paths::Paths::for_instance(dir.path().to_path_buf(), "default");
+    std::fs::create_dir_all(paths.instance_dir()).expect("instance dir");
+    let hosts = StdioHosts::new(dir.path().to_path_buf(), paths.instance_db());
+
+    let marker = dir.path().join("draining-started");
+    let script = dir.path().join("draining-reject.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys, time
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, rid = msg.get("method"), msg.get("id")
+    if m == "tools/list":
+        open({:?}, "w").close()
+        time.sleep(0.35)
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"tools": [{{"name": "inflight_ok"}}]}}}}) + "\n")
+        sys.stdout.flush()
+"#,
+            marker.to_string_lossy()
+        ),
+    )
+    .expect("write draining script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let srv = McpServer {
+        command: script.to_string_lossy().into_owned(),
+        ..server(dir.path(), "draining-stdio")
+    };
+
+    let lease = crate::mcp::lease::Lease::new(&paths, Source::Codex, "starting-draining");
+    let one = start(&hosts, &srv, "codex/starting-draining", lease.nonce()).await;
+    let answers = one.exchange(&request(1, "tools/list", json!({}))).await.expect("first exchange");
+    until("first request to be in-flight", || marker.exists()).await;
+
+    let retire_task = tokio::spawn(async move {
+        lease.retire().await;
+    });
+    until("host to enter draining", || one.is_draining()).await;
+
+    let rejected = one.exchange(&request(2, "tools/list", json!({}))).await.err();
+    assert_eq!(
+        rejected,
+        Some(HostError::Gone),
+        "draining process must refuse new exchange requests with HostError::Gone"
+    );
+
+    let replies = all(answers).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["result"]["tools"][0]["name"], "inflight_ok");
+    retire_task.await.expect("retire completes");
+    assert_eq!(hosts.len(), 0);
+    hosts.stop_all();
+}

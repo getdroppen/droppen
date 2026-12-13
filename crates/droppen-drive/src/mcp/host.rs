@@ -614,7 +614,7 @@ impl StdioHosts {
                 let due: Vec<(Arc<Hosted>, &str)> = lock(&shared.table)
                     .hosted
                     .values()
-                    .filter(|one| !one.is_stopping())
+                    .filter(|one| !one.is_stopping() && !one.is_draining())
                     .filter_map(|one| {
                         if ended(one) {
                             Some((Arc::clone(one), "the agent process that started it ended"))
@@ -682,6 +682,10 @@ impl Hosted {
 
     fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
     }
 
     /// Hand the process the request `message`; what it says for it, its
