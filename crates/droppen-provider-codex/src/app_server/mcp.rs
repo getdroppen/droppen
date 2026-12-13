@@ -208,6 +208,9 @@ fn sanitize_codex_mcp_key(name: &str) -> Option<String> {
 /// Build `-c` TOML config overrides for `codex app-server` registering one
 /// injected stdio MCP server (`droppen_agents`) that reads its `0600` loopback
 /// credentials from `config_path`.
+///
+/// Returns an empty `Vec` if `server.name` cannot form a valid non-empty TOML
+/// table key.
 pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec<String> {
     let Some(key) = sanitize_codex_mcp_key(&server.name) else {
         return Vec::new();

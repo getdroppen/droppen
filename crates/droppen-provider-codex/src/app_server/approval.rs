@@ -276,23 +276,20 @@ fn match_active_mcp_call<'a>(
     tool: &str,
     meta_params: Option<&Value>,
 ) -> Option<&'a ActiveMcpToolCall> {
-    let mut candidates = active_calls.iter().filter(|call| {
+    // Match strictly on `(turn_id, server, tool, arguments)` where an omitted
+    // `_meta.tool_params` equals `Value::Null` (verified on Codex 0.177.4 when
+    // a tool is invoked with no arguments). Never fall back to an arbitrary
+    // candidate with different arguments, so a server racing Codex's real
+    // approval with guessed parameters cannot claim the item's approval slot.
+    let wanted = meta_params.unwrap_or(&Value::Null);
+    active_calls.iter().find(|call| {
         !call.approval_seen
             && call.turn_id == turn_id
             && call.server == server
             && call.tool == tool
+            && &call.arguments == wanted
             && !bound_ids.contains(call.item_id.as_str())
-    });
-    let first = candidates.next()?;
-    if let Some(wanted) = meta_params {
-        if &first.arguments == wanted {
-            return Some(first);
-        }
-        if let Some(exact) = candidates.find(|call| &call.arguments == wanted) {
-            return Some(exact);
-        }
-    }
-    Some(first)
+    })
 }
 
 /// Parse an incoming Codex server JSON-RPC request if and only if:
