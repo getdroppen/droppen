@@ -10,7 +10,8 @@
  * A recording belongs to the composer it was started in, while that one is
  * on screen: a composer hidden (a keep-alive screen switched away from) or
  * turned off lets its microphone go and throws the recording or the
- * transcription away. Beside other panes, it records only while its pane is
+ * transcription away, and so does the window crossing the phone breakpoint,
+ * with a line that says so. Beside other panes, it records only while its pane is
  * the current one: the reader moving to another pane stops it as Esc does
  * (the sidebar and the world outside the page are no pane); a transcription
  * already on its way still comes back to its own composer. A transcript
@@ -20,6 +21,7 @@
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
+import { showSetupToast } from "@/features/setup/toast";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { usePaneSeat } from "@/app/pane-seat";
@@ -30,6 +32,9 @@ import { type Transcribe, type VoiceFailure, VoiceRecorder, VoiceRefusal, type V
 import type { VoiceUnavailable } from "./voice-text";
 
 const TRANSCRIBE = "/api/voice/transcribe";
+/** The phone breakpoint, across which the app's layout is built anew. */
+const WIDE = "(min-width: 768px)";
+export const RESIZED = "The window size changed: voice input was cancelled.";
 
 /** A refusal's body as the device writes it: its code, sentence and the provider's words. */
 function refusal(status: number, body: unknown): VoiceFailure {
@@ -245,6 +250,33 @@ export function useVoiceInput(
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [active, recorder]);
+
+  // The window crossing the phone breakpoint builds the layout anew (the
+  // panes beside the routed view go, the routed view's composer is another
+  // one): a recording or transcription under way is thrown away as by Esc,
+  // the draft left as it was, and a line says why. It is drawn outside the
+  // composer, which may be going: then it is the composer going on the other
+  // side of the breakpoint that says it.
+  useEffect(() => {
+    if (!active) return;
+    const query = window.matchMedia(WIDE);
+    const side = query.matches;
+    let done = false;
+    const crossed = () => {
+      if (done || query.matches === side) return;
+      done = true;
+      pendingRef.current = null;
+      dropped.current++;
+      setHeld(false);
+      recorder.cancel();
+      showSetupToast(RESIZED);
+    };
+    query.addEventListener("change", crossed);
+    return () => {
+      query.removeEventListener("change", crossed);
+      crossed();
+    };
   }, [active, recorder]);
 
   const support = voiceMicrophone().support();

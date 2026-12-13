@@ -89,4 +89,5 @@ export const voiceZhTW: Record<string, string> = {
   "This browser cannot record audio.": "這個瀏覽器無法錄音。",
   "The device’s Droppen version has no voice input yet: update Droppen on the device.": "裝置上的 Droppen 版本還沒有語音輸入：請更新裝置上的 Droppen。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "麥克風權限被拒絕：請在瀏覽器的網站設定裡允許後再試。",
+  "The window size changed: voice input was cancelled.": "視窗大小變了，語音輸入已取消。",
 };

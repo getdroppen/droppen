@@ -165,10 +165,12 @@ export interface VoiceTranscribeMock {
   holdMs: number;
   /** Recordings that reached the route. */
   received: number;
+  /** Of those, the ones whose request was aborted while the route held its answer. */
+  aborted: number;
 }
 
 export function createVoiceTranscribeMock(): VoiceTranscribeMock {
-  return { answer: "text", holdMs: 900, received: 0 };
+  return { answer: "text", holdMs: 900, received: 0, aborted: 0 };
 }
 
 /** The synthetic transcript every recording comes back as. */
@@ -290,7 +292,12 @@ export function registerVoiceRoutes(
       return reply(400, { error: "unsupported_audio", hint: "the recording must be a WAV file of 16 kHz mono 16-bit PCM" } as { error: string });
     }
     const { answer, holdMs } = state.voiceTranscribe;
-    await hold(holdMs, request.signal);
+    try {
+      await hold(holdMs, request.signal);
+    } catch (error) {
+      state.voiceTranscribe.aborted++;
+      throw error;
+    }
     if (answer === "text") return { text: VOICE_PREVIEW_TRANSCRIPT, providerId: list.defaultId ?? list.providers[0]?.id ?? "openai" };
     const refusal = REFUSALS[answer];
     const body = { error: refusal.code ?? answer, ...(refusal.detail ? { detail: refusal.detail } : {}), ...(refusal.hint ? { hint: refusal.hint } : {}) };

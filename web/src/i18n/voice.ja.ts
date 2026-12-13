@@ -93,4 +93,5 @@ export const voiceJa: Record<string, string> = {
   "This browser cannot record audio.": "このブラウザでは録音できません。",
   "The device’s Droppen version has no voice input yet: update Droppen on the device.": "デバイスの Droppen はまだ音声入力に対応していません。デバイスの Droppen を更新してください。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "マイクへのアクセスがブロックされています。ブラウザのサイト設定で許可してから、もう一度お試しください。",
+  "The window size changed: voice input was cancelled.": "ウィンドウのサイズが変わったため、音声入力をキャンセルしました。",
 };

@@ -89,4 +89,5 @@ export const voiceZhCN: Record<string, string> = {
   "This browser cannot record audio.": "这个浏览器无法录音。",
   "The device’s Droppen version has no voice input yet: update Droppen on the device.": "设备上的 Droppen 版本还没有语音输入：请更新设备上的 Droppen。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "麦克风权限被拒绝：请在浏览器的网站设置里允许后再试。",
+  "The window size changed: voice input was cancelled.": "窗口大小变了，语音输入已取消。",
 };
