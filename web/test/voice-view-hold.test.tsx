@@ -1,11 +1,9 @@
 // While the recording modal is open, the view behind it is held: the chords
 // that change it (split a pane, a new session, find in the session) do
-// nothing, and the layout keeps to its side of the phone breakpoint, so the
-// composer its transcription goes into stays where it is. Held from the
-// moment it opens until it has closed, through recording and transcribing;
-// let go by cancel as by a transcript; a component reading the hold renders
-// again as it comes and goes. The chords and the layout themselves, on the
-// real pane tree, are in `e2e/preview-tests/voice-panes.spec.ts`. The
+// nothing, so the composer its transcription goes into stays where it is.
+// Held from the moment it opens until it has closed, through recording and
+// transcribing; let go by cancel as by a transcript. The chords themselves,
+// on the real pane tree, are in `e2e/preview-tests/voice-panes.spec.ts`. The
 // microphone and the device are fakes.
 import * as React from "react";
 import assert from "node:assert/strict";
@@ -14,7 +12,7 @@ import { until } from "./live-dom.js";
 import { bootVoiceTest, deferred } from "./voice-harness.js";
 
 const voice = await bootVoiceTest();
-const { holdView, useViewHeld, viewHeld } = await import("../src/lib/view-hold.js");
+const { holdView, viewHeld } = await import("../src/lib/view-hold.js");
 
 const modal = () => document.querySelector<HTMLElement>("[data-voice-dialog]");
 const inModal = (selector: string) => modal()?.querySelector<HTMLElement>(selector) ?? undefined;
@@ -28,20 +26,6 @@ test("holds count, and letting one go twice lets it go once", () => {
   assert.equal(viewHeld(), true, "the second hold is still on");
   second();
   assert.equal(viewHeld(), false);
-});
-
-test("a component reading the hold renders again as it comes and goes", async (t) => {
-  const seen: boolean[] = [];
-  function Reader() {
-    seen.push(useViewHeld());
-    return null;
-  }
-  const page = await voice.mount(voice.device([], () => Response.json({ text: "x", providerId: "openai" })), <Reader />, false);
-  t.after(() => page.unmount());
-  let release = () => undefined as void;
-  await React.act(async () => void (release = holdView()));
-  await React.act(async () => release());
-  assert.deepEqual(seen.filter((held, i) => i === 0 || held !== seen[i - 1]), [false, true, false]);
 });
 
 test("the modal holds the view while it records and transcribes, and lets it go as it closes", async (t) => {

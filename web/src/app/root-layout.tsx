@@ -31,7 +31,7 @@ import { RegMark } from "@/components/reg-mark";
 import { RailHint } from "@/components/ui/rail-hint";
 import { applyFontSize } from "@/lib/font-size";
 import { applyThemeMode, MODE_ICONS, NEXT_MODE, storedThemeMode, type ThemeMode } from "@/lib/theme";
-import { useViewHeld, viewHeld } from "@/lib/view-hold";
+import { viewHeld } from "@/lib/view-hold";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "@/api/errors";
 import { AppFrames } from "@/features/apps/app-frames";
@@ -383,14 +383,7 @@ function PaneArea() {
   const panes = usePanes();
   const panesRef = useRef(panes);
   panesRef.current = panes;
-  const wide = useMediaQuery("(min-width: 768px)");
-  // While the recording modal is open the layout stays on its side of the
-  // breakpoint: a phone's hides every pane but the routed view, and a
-  // recording in one of those would stop. It follows the window once the
-  // modal lets go.
-  const held = useViewHeld();
-  const [desktop, setDesktop] = useState(wide);
-  if (!held && desktop !== wide) setDesktop(wide);
+  const desktop = useMediaQuery("(min-width: 768px)");
   // The routed view's device: what a pane beside it picks from until told otherwise.
   const routeMachine = useRouteMachine();
   const renderLeaf = useCallback(
@@ -407,9 +400,15 @@ function PaneArea() {
       ),
     [routeMachine],
   );
-  // Splitting is a desktop feature: phones show the routed view alone, in the
-  // same tree (`solo`), so that crossing the breakpoint never builds it anew.
-  return <PaneTreeView api={panes} mainMachine={routeMachine} renderLeaf={renderLeaf} solo={!desktop} />;
+  // Splitting is a desktop feature: phones always render the routed view alone.
+  if (!desktop) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <MainOutlet />
+      </div>
+    );
+  }
+  return <PaneTreeView api={panes} mainMachine={routeMachine} renderLeaf={renderLeaf} />;
 }
 
 export function RootLayout() {

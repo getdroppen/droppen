@@ -150,8 +150,8 @@ export function VoiceModal({
   const host = useContext(PortalHost);
   const { state } = voice;
   const open = state.kind !== "idle";
-  // While it is open, nothing changes what is behind it (a chord, the layout
-  // across the phone breakpoint): the composer a transcription goes into stays.
+  // While it is open, no chord splits a pane, opens another view or searches
+  // behind it: the composer a transcription goes into stays where it is.
   useEffect(() => (open ? holdView() : undefined), [open]);
   // While it closes, it goes on showing what it showed.
   const lastRef = useRef<Exclude<VoiceState, { kind: "idle" }>>({ kind: "starting" });
