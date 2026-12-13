@@ -99,6 +99,10 @@ test("retrying after a CSS preload failure replaces the failed stylesheet link a
       initialLink.rel = "stylesheet";
       initialLink.crossOrigin = "";
       initialLink.href = cssHref;
+      // Chromium and WebKit still attach a non-null empty stylesheet object to
+      // a failed `<link rel="stylesheet">`; mirror that so retry cannot rely on
+      // `existing.sheet === null`.
+      Object.defineProperty(initialLink, "sheet", { configurable: true, value: { cssRules: [] } });
       document.head.appendChild(initialLink);
       throw new Error(`Unable to preload CSS for ${cssHref}`);
     }
@@ -129,6 +133,9 @@ test("retrying after a CSS preload failure replaces the failed stylesheet link a
     if (node instanceof window.HTMLLinkElement && node.rel === "stylesheet") {
       reloadedLinks.push(node);
       const outcome = nextLinkOutcome;
+      if (outcome === "error") {
+        Object.defineProperty(node, "sheet", { configurable: true, value: { cssRules: [] } });
+      }
       queueMicrotask(() => node.dispatchEvent(new window.Event(outcome)));
     }
     return out;

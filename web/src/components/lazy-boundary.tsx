@@ -50,9 +50,11 @@ function sameStylesheetHref(link: HTMLLinkElement, href: string): boolean {
  */
 export async function reloadStylesheet(href: string): Promise<void> {
   if (typeof document === "undefined" || !document.head) return;
+  // Always remove matching `<link>` elements before re-inserting: Chromium and
+  // WebKit still attach a non-null empty `CSSStyleSheet` to a failed stylesheet
+  // link, so checking `existing.sheet` would skip retrying it.
   for (const existing of document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')) {
     if (!sameStylesheetHref(existing, href)) continue;
-    if (existing.sheet) return;
     existing.remove();
   }
   const link = document.createElement("link");
