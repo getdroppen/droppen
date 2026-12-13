@@ -51,7 +51,8 @@ const PLACES: Record<string, Place> = {
 
 const modal = (page: Page) => page.locator("[data-voice-dialog]");
 const microphone = (page: Page) => page.locator("html");
-const notice = (page: Page) => page.getByTestId("setup-toast");
+/** The line that says why, in the composer the reader is in. */
+const notice = (page: Page) => page.locator("[data-voice-cancelled]");
 /** Recordings the mock route received, and those of them whose request was aborted before it answered. */
 const counts = (page: Page) =>
   page.evaluate(() => {
@@ -70,6 +71,9 @@ async function open(page: Page, place: Place, size: Size): Promise<void> {
   if (!place.prepare) return;
   await place.prepare(page);
   await page.setViewportSize(size);
+  // The layout on that side built before its composer is used: a phone's has
+  // no panes. Until then the composer found may be the one going.
+  if (size === NARROW) await expect(page.locator("[data-pane-id]")).toHaveCount(0);
   await ready(place.scope(page, size));
 }
 

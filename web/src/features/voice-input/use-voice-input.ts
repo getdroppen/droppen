@@ -21,11 +21,11 @@
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
-import { showSetupToast } from "@/features/setup/toast";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { usePaneSeat } from "@/app/pane-seat";
 import { usePaneTreeVisible } from "@/lib/pane-visibility";
+import { dismissResizeCancel, noteResizeCancel } from "./cancel-notice";
 import { VoiceLevels } from "./levels";
 import { voiceMicrophone } from "./microphone";
 import { type Transcribe, type VoiceFailure, VoiceRecorder, VoiceRefusal, type VoiceState } from "./recorder";
@@ -34,7 +34,6 @@ import type { VoiceUnavailable } from "./voice-text";
 const TRANSCRIBE = "/api/voice/transcribe";
 /** The phone breakpoint, across which the app's layout is built anew. */
 const WIDE = "(min-width: 768px)";
-export const RESIZED = "The window size changed: voice input was cancelled.";
 
 /** A refusal's body as the device writes it: its code, sentence and the provider's words. */
 function refusal(status: number, body: unknown): VoiceFailure {
@@ -255,9 +254,9 @@ export function useVoiceInput(
   // The window crossing the phone breakpoint builds the layout anew (the
   // panes beside the routed view go, the routed view's composer is another
   // one): a recording or transcription under way is thrown away as by Esc,
-  // the draft left as it was, and a line says why. It is drawn outside the
-  // composer, which may be going: then it is the composer going on the other
-  // side of the breakpoint that says it.
+  // the draft left as it was, and a line says why (`cancel-notice.tsx`): kept
+  // outside the composer, which may be going, and shown by one on screen.
+  // When this one goes with the layout, its going says it.
   useEffect(() => {
     if (!active) return;
     const query = window.matchMedia(WIDE);
@@ -270,7 +269,7 @@ export function useVoiceInput(
       dropped.current++;
       setHeld(false);
       recorder.cancel();
-      showSetupToast(RESIZED);
+      noteResizeCancel();
     };
     query.addEventListener("change", crossed);
     return () => {
@@ -334,6 +333,8 @@ export function useVoiceInput(
       if (!ready) return;
       setExplaining(false);
       for (const other of live) if (other !== recorder) other.cancel();
+      // A line about a recording before this one is not this one's.
+      dismissResizeCancel();
       recorder.press();
     },
     cancel() {

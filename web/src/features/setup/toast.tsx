@@ -1,12 +1,10 @@
 /*
  * The guide's one passing line: "Claude Code is signed in. You can go back to
  * Droppen." when a sign-in in step 01 lands,
- * and the note over the first session the guide opens; the app's one too, a
- * voice input the window's crossing the phone breakpoint has cancelled. The
- * app has no toasts of its own; this is the smallest that does: one line at a
- * time, kept in a module store so it outlives the page (or the composer) that
- * showed it when that goes, read out politely, gone after a few seconds or on
- * its ×.
+ * and the note over the first session the guide opens. The app has no toasts
+ * of its own; this is the smallest that does: one line at a time, kept in a
+ * module store so it outlives the guide's page when it navigates away, read
+ * out politely, gone after a few seconds or on its ×.
  */
 import { XIcon } from "@phosphor-icons/react";
 import { useSyncExternalStore } from "react";

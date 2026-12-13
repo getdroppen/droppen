@@ -22,6 +22,7 @@ import { useMachineRuntime } from "@/lib/machines/context";
 import { editableHere, insertAt } from "@/features/voice-input/insert";
 import { useVoiceInput } from "@/features/voice-input/use-voice-input";
 import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button";
+import { VoiceCancelled } from "@/features/voice-input/cancel-notice";
 import { VoiceModal } from "@/features/voice-input/voice-modal";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
 
@@ -408,6 +409,7 @@ export function ComposerBox({
         attachments.addFiles(files);
       }}
     >
+      {allowVoice && <VoiceCancelled here={voice.here} />}
       {attachments.attachments.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 px-2 pt-2">
           {attachments.attachments.map((a) => (

@@ -2,10 +2,12 @@
 // way: the layout is built anew there, so the recording or the transcription
 // is thrown away — the microphone stopped once and nothing sent, or the
 // request aborted and its answer never typed in — the draft left as it was,
-// and one line says why, outside the composer. Whether the composer stays
-// (here, with no layout around it) or goes with the layout in the same change
-// (`Layout`, which hears the change first, as the app's does). Across the
-// real layout, in the preview: `e2e/preview-tests/voice-resize-cancel.spec.ts`.
+// and one line says why, kept outside the composer and shown at the top of
+// the box of the composer the reader is in. Whether the composer stays (here,
+// with no layout around it), goes with the layout in the same change
+// (`Layout`, which hears the change first, as the app's does) or is built
+// anew. Across the real layout, in the preview:
+// `e2e/preview-tests/voice-resize-cancel.spec.ts` and `voice-resize-notice.spec.ts`.
 // The microphone, the device and the window's width are fakes.
 import * as React from "react";
 import { flushSync } from "react-dom";
@@ -15,8 +17,11 @@ import { until } from "./live-dom.js";
 import { bootVoiceTest, deferred, type Sent } from "./voice-harness.js";
 
 const voice = await bootVoiceTest();
-const { RESIZED } = await import("../src/features/voice-input/use-voice-input.js");
-const { setupToastNow, showSetupToast } = await import("../src/features/setup/toast.js");
+const { RESIZED, RESIZED_MS, dismissResizeCancel, noteResizeCancel, resizeCancelCount, resizeCancelNow } = await import(
+  "../src/features/voice-input/cancel-notice.js"
+);
+const { PaneSeatContext } = await import("../src/app/pane-seat.js");
+const { PaneVisibilityProvider } = await import("../src/lib/pane-visibility.js");
 
 const WIDE = "(min-width: 768px)";
 
@@ -42,15 +47,22 @@ function resize(to: boolean) {
 }
 
 const modal = () => document.querySelector("[data-voice-dialog]");
-/** The line on screen now, and how many have been shown since `since`. */
-const said = (since: number) => ({ text: setupToastNow()?.text, lines: (setupToastNow()?.id ?? since) - since });
+/** How many lines have been noted since `since`, and whether one is to be shown. */
+const said = (since: number) => ({ lines: resizeCancelCount() - since, shown: resizeCancelNow() !== null });
+/** The line in composer `name`, if it shows it. */
+const line = (name = "a") => document.querySelector(`[data-test-composer="${name}"] [data-voice-cancelled]`);
+/** None left over from a test before. */
+const fresh = () => {
+  dismissResizeCancel();
+  return resizeCancelCount();
+};
 
 for (const from of [true, false]) {
   const way = from ? "narrowed" : "widened";
 
   test(`recording, the window ${way} past the breakpoint: the microphone stopped once, nothing sent, the draft as it was, one line`, async (t) => {
     wide = from;
-    const since = showSetupToast("before").id;
+    const since = fresh();
     const sent: Sent[] = [];
     const mic = voice.microphone();
     const page = await voice.mount(voice.device(sent, () => Response.json({ text: "the login", providerId: "openai" })), <voice.Composer name="a" initial="draft" />);
@@ -62,7 +74,10 @@ for (const from of [true, false]) {
     await React.act(async () => resize(!from));
     assert.equal(mic.state.stopped, 1, "the microphone stopped");
     await until("the modal gone", () => !modal());
-    assert.deepEqual(said(since), { text: RESIZED, lines: 1 });
+    assert.deepEqual(said(since), { lines: 1, shown: true });
+    await until("the line", () => line()?.textContent === RESIZED);
+    assert.ok(line()!.compareDocumentPosition(voice.field()!) & Node.DOCUMENT_POSITION_FOLLOWING, "above the field");
+    assert.equal(line()!.parentElement?.getAttribute("role"), "status", "read out");
 
     // What the microphone would still hear goes nowhere.
     await React.act(async () => mic.speak(1));
@@ -70,12 +85,12 @@ for (const from of [true, false]) {
     assert.equal(mic.state.stopped, 1, "stopped once");
     assert.equal(sent.length, 0, "nothing sent");
     assert.equal(voice.field()?.value, "draft");
-    assert.deepEqual(said(since), { text: RESIZED, lines: 1 }, "one line");
+    assert.deepEqual(said(since), { lines: 1, shown: true }, "one line");
   });
 
   test(`transcribing, the window ${way} past the breakpoint: the request aborted, its answer never typed in, one line`, async (t) => {
     wide = from;
-    const since = showSetupToast("before").id;
+    const since = fresh();
     const sent: Sent[] = [];
     const answer = deferred<Response>();
     const mic = voice.microphone();
@@ -95,7 +110,7 @@ for (const from of [true, false]) {
     await voice.settle(200);
     assert.equal(voice.field()?.value, "draft", "nothing typed in");
     assert.equal(sent.length, 1);
-    assert.deepEqual(said(since), { text: RESIZED, lines: 1 });
+    assert.deepEqual(said(since), { lines: 1, shown: true });
   });
 }
 
@@ -114,7 +129,7 @@ function Layout() {
 for (const during of ["recording", "transcribing"] as const) {
   test(`${during}, the composer going with the layout as the window crosses the breakpoint: thrown away all the same, one line`, async (t) => {
     wide = true;
-    const since = showSetupToast("before").id;
+    const since = fresh();
     const sent: Sent[] = [];
     const answer = deferred<Response>();
     const mic = voice.microphone();
@@ -131,20 +146,20 @@ for (const during of ["recording", "transcribing"] as const) {
     await React.act(async () => resize(false));
     assert.ok(!voice.field(), "the composer is gone");
     assert.equal(mic.state.stopped, 1, "the microphone stopped once");
-    assert.deepEqual(said(since), { text: RESIZED, lines: 1 });
+    assert.deepEqual(said(since), { lines: 1, shown: true });
     await React.act(async () => mic.speak(1));
     answer.resolve(Response.json({ text: "the login", providerId: "openai" }));
     await voice.settle(200);
     assert.equal(sent.length, during === "recording" ? 0 : 1, "nothing (more) sent");
     if (during === "transcribing") assert.equal(sent[0].signal?.aborted, true, "the request aborted");
     assert.equal(mic.state.stopped, 1, "stopped once");
-    assert.deepEqual(said(since), { text: RESIZED, lines: 1 }, "one line");
+    assert.deepEqual(said(since), { lines: 1, shown: true }, "one line");
   });
 }
 
 test("a recording that ends before the window crosses: the transcript goes in, and crossing later says nothing", async (t) => {
   wide = true;
-  const since = showSetupToast("before").id;
+  const since = fresh();
   const mic = voice.microphone();
   const page = await voice.mount(voice.device([], () => Response.json({ text: "the login", providerId: "openai" })), <voice.Composer name="a" initial="draft " />);
   t.after(() => page.unmount());
@@ -156,5 +171,138 @@ test("a recording that ends before the window crosses: the transcript goes in, a
   await until("the modal gone", () => !modal());
   await React.act(async () => resize(false));
   await voice.settle(100);
-  assert.deepEqual(said(since), { text: "before", lines: 0 });
+  assert.deepEqual(said(since), { lines: 0, shown: false });
+  assert.ok(!line());
+});
+
+test("the line goes on its ×, and as a new recording starts", async (t) => {
+  wide = true;
+  fresh();
+  const mic = voice.microphone();
+  const page = await voice.mount(voice.device([], () => Response.json({ text: "the login", providerId: "openai" })), <voice.Composer name="a" initial="draft" />);
+  t.after(() => page.unmount());
+  for (const how of ["×", "a new recording"] as const) {
+    await voice.press(voice.button());
+    await until("recording", () => voice.voiceState() === "recording");
+    await React.act(async () => mic.speak(1));
+    await React.act(async () => resize(!wide));
+    await until("the line", () => line()?.textContent === RESIZED);
+    if (how === "×") await voice.press(line()!.querySelector("button") as HTMLElement);
+    else {
+      await voice.press(voice.button());
+      await until("recording", () => voice.voiceState() === "recording");
+    }
+    // At once, not by its own clock.
+    await voice.settle(30);
+    assert.ok(!line(), how);
+    assert.equal(resizeCancelNow(), null, how);
+  }
+  await React.act(async () => mic.speak(1));
+  await voice.press(voice.stop());
+  await until("the transcript", () => voice.field()?.value === "draft the login");
+});
+
+/** A layout that, as the window crosses, builds the composer anew in the same change. */
+function Rebuilt() {
+  const [round, setRound] = React.useState(0);
+  React.useEffect(() => {
+    const query = window.matchMedia(WIDE);
+    const rebuild = () => flushSync(() => setRound((was) => was + 1));
+    query.addEventListener("change", rebuild);
+    return () => query.removeEventListener("change", rebuild);
+  }, []);
+  return <voice.Composer key={round} name="a" initial="draft" />;
+}
+
+test("a composer built anew with the layout shows the line the one recorded in left", async (t) => {
+  wide = true;
+  const since = fresh();
+  const mic = voice.microphone();
+  const page = await voice.mount(voice.device([], () => Response.json({ text: "the login", providerId: "openai" })), <Rebuilt />);
+  t.after(() => page.unmount());
+  const before = voice.field();
+  await voice.press(voice.button());
+  await until("recording", () => voice.voiceState() === "recording");
+  await React.act(async () => mic.speak(1));
+  await React.act(async () => resize(false));
+  assert.ok(voice.field() && voice.field() !== before, "built anew");
+  await until("the line, in the new composer", () => line()?.textContent === RESIZED);
+  assert.equal(mic.state.stopped, 1);
+  assert.deepEqual(said(since), { lines: 1, shown: true });
+});
+
+test("only the composer the reader is in shows it, not one in a pane that is not the current one", async (t) => {
+  wide = true;
+  fresh();
+  const mic = voice.microphone();
+  const elsewhere = { attentive: false, reportAtBottom: () => undefined };
+  const page = await voice.mount(
+    voice.device([], () => Response.json({ text: "the login", providerId: "openai" })),
+    <>
+      <PaneSeatContext.Provider value={elsewhere}>
+        <voice.Composer name="b" initial="other" />
+      </PaneSeatContext.Provider>
+      <voice.Composer name="a" initial="draft" />
+    </>,
+  );
+  t.after(() => page.unmount());
+  await voice.press(voice.button("a"));
+  await until("recording", () => voice.voiceState("a") === "recording");
+  await React.act(async () => mic.speak(1));
+  await React.act(async () => resize(false));
+  await until("the line", () => line("a")?.textContent === RESIZED);
+  await voice.settle(50);
+  assert.ok(!line("b"));
+});
+
+test("a line older than its few seconds is not shown by a composer built later", async (t) => {
+  fresh();
+  const now = Date.now;
+  noteResizeCancel();
+  Date.now = () => now() + RESIZED_MS + 1;
+  t.after(() => void (Date.now = now));
+  voice.microphone();
+  const page = await voice.mount(voice.device([], () => Response.json({ text: "x", providerId: "openai" })), <voice.Composer name="a" initial="draft" />);
+  t.after(() => page.unmount());
+  await until("let go", () => resizeCancelNow() === null);
+  assert.ok(!line());
+});
+
+test("the reader in a pane with no composer: the first composer on screen shows it, and only that one", async (t) => {
+  wide = true;
+  fresh();
+  voice.microphone();
+  const elsewhere = { attentive: false, reportAtBottom: () => undefined };
+  const page = await voice.mount(
+    voice.device([], () => Response.json({ text: "the login", providerId: "openai" })),
+    <PaneSeatContext.Provider value={elsewhere}>
+      <voice.Composer name="a" initial="draft" />
+      <voice.Composer name="b" initial="other" />
+    </PaneSeatContext.Provider>,
+  );
+  t.after(() => page.unmount());
+  // Recording there needs its pane current; the line is what is checked here.
+  await React.act(async () => noteResizeCancel());
+  await until("the line", () => line("a")?.textContent === RESIZED);
+  await voice.settle(50);
+  assert.ok(!line("b"));
+  assert.equal(document.querySelectorAll("[data-voice-cancelled]").length, 1);
+});
+
+test("a composer off screen (a keep-alive view switched away from) never shows it", async (t) => {
+  fresh();
+  voice.microphone();
+  const page = await voice.mount(
+    voice.device([], () => Response.json({ text: "x", providerId: "openai" })),
+    <>
+      <PaneVisibilityProvider visible={false}>
+        <voice.Composer name="b" initial="other" />
+      </PaneVisibilityProvider>
+      <voice.Composer name="a" initial="draft" />
+    </>,
+  );
+  t.after(() => page.unmount());
+  await React.act(async () => noteResizeCancel());
+  await until("the line", () => line("a")?.textContent === RESIZED);
+  assert.ok(!line("b"));
 });

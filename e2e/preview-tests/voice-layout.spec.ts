@@ -20,7 +20,8 @@ const WITH_TRANSCRIPT = new RegExp(`^${DRAFT} ?${TRANSCRIPT}$`);
 const composer = (page: Page) => page.locator("[data-composer]").first();
 const modal = (page: Page) => page.locator("[data-voice-dialog]");
 const microphone = (page: Page) => page.locator("html");
-const notice = (page: Page) => page.getByTestId("setup-toast");
+/** The line that says why, in the composer the reader is in. */
+const notice = (page: Page) => page.locator("[data-voice-cancelled]");
 const uploads = (page: Page) => page.evaluate(() => (window as unknown as { __previewVoiceUploads: number }).__previewVoiceUploads);
 
 async function open(page: Page, size: { width: number; height: number }): Promise<void> {
@@ -87,7 +88,7 @@ test("after a cancel by the window crossing the breakpoint, the next recording g
   await expect(notice(page)).toHaveText(NOTICE);
   await expect(modal(page)).toHaveCount(0);
   // The line put away by its ×.
-  await notice(page).getByRole("button", { name: "Close" }).click();
+  await notice(page).getByRole("button", { name: "dismiss" }).click();
   await expect(notice(page)).toHaveCount(0);
 
   const field = composer(page).locator("textarea");
