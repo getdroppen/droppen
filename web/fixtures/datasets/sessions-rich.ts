@@ -4,6 +4,7 @@
  * paginated history with search jump, and error / opening / offline-copy states.
  */
 import type { components } from "@/api/schema";
+import type { PaneNode } from "@/app/pane-tree";
 import {
   type Clock,
   createClock,
@@ -999,6 +1000,79 @@ export function createLongHistorySessions(clock: Clock = createClock()): Session
   });
 
   return [longRecord, ...createCoreSessions(clock)];
+}
+
+/**
+ * A session with more than a thousand prompts, each answered: the input rail's
+ * `▲ +N` above its dots passes a thousand and shows whole thousands (`+1K`).
+ */
+export function createManyInputsSessions(clock: Clock = createClock()): SessionRecord[] {
+  const prompts = 1100;
+  const items: TranscriptItem[] = [];
+  for (let i = 0; i < prompts; i += 1) {
+    const minsAgo = prompts - i + 1;
+    items.push(
+      createTranscriptItem({
+        role: "user",
+        kind: "text",
+        text: `Check ${i + 1}: re-run synthetic shard ${(i % 40) + 1} and report the slowest test.`,
+        timestamp: clock.minutesAgo(minsAgo),
+      }),
+      createTranscriptItem({
+        role: "assistant",
+        kind: "text",
+        text: `Shard ${(i % 40) + 1} passed; the slowest test took ${120 + (i % 7) * 35}ms.`,
+        timestamp: clock.minutesAgo(minsAgo),
+      }),
+    );
+  }
+
+  const summary = createSessionSummary(
+    {
+      id: "sess-many-inputs",
+      source: "claude",
+      title: `Shard sweep (${prompts.toLocaleString("en-US")} prompts)`,
+      cwd: SYNTHETIC_PROJECTS.webApp,
+      gitBranch: "ci/shard-sweep",
+      accountId: "acct-claude-work",
+      updatedAt: clock.minutesAgo(1),
+      createdAt: clock.daysAgo(3),
+      sizeBytes: 512_000,
+    },
+    clock,
+  );
+
+  return [createSessionRecord(summary, items), ...createCoreSessions(clock)];
+}
+
+/** A screen with the many-inputs session in its left pane: a rail with no list to its left. */
+export const MANY_INPUTS_SCREEN = "scr-shard-sweep-split";
+
+export function createManyInputsScreens(clock: Clock = createClock()): components["schemas"]["ScreenList"] {
+  const layout: PaneNode = {
+    type: "split",
+    id: "shard-sweep-split",
+    direction: "row",
+    ratio: 0.5,
+    children: [
+      { type: "leaf", id: "pane-shard-sweep", content: { kind: "session", source: "claude", id: "sess-many-inputs" } },
+      { type: "leaf", id: "pane-checkout-retry", content: { kind: "session", source: "claude", id: "sess-checkout-retry" } },
+    ],
+  };
+  return {
+    listRevision: 1,
+    screens: [
+      {
+        id: MANY_INPUTS_SCREEN,
+        title: "Shard sweep split",
+        emoji: "🧪",
+        layout,
+        revision: 1,
+        createdAt: clock.hoursAgo(1),
+        updatedAt: clock.minutesAgo(5),
+      },
+    ],
+  };
 }
 
 /**

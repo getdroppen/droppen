@@ -10,6 +10,8 @@
  *   sheet shows at once.
  * - `many`: 320 prompts, more than a rail has room for and more than the
  *   server lists at once.
+ * - `RAIL_SCREEN`: a screen split in two, `person` on the left and `peer` on
+ *   the right: a session in a pane of its own, with nothing to its left.
  *
  * Lives under `web/test/playwright/` so it never reaches `web/fixtures/`'s
  * public scenarios or the deployed preview bundle.
@@ -17,6 +19,7 @@
 import { createClock, FIXED_NOW_MS, SYNTHETIC_PROJECTS } from "../../fixtures/datasets/common";
 import { createSessionRecord, createSessionSummary, createTranscriptItem, type TranscriptItem } from "../../fixtures/datasets/sessions";
 import { createDefaultMockState, sessionRecordKey, type MockServerState } from "../../fixtures/mock-transport";
+import type { PaneNode } from "@/app/pane-tree";
 
 export const RAIL_SESSIONS = {
   person: { source: "claude", id: "sess-rail-person", title: "Tune the search ranking" },
@@ -26,6 +29,8 @@ export const RAIL_SESSIONS = {
 } as const;
 
 export type RailScenario = keyof typeof RAIL_SESSIONS;
+
+export const RAIL_SCREEN = "scr-rail-split";
 
 /** The person's prompts in `person`, and their count. */
 export const PERSON_PROMPTS = 60;
@@ -174,5 +179,20 @@ export function createInputRailScenario(): MockServerState {
     age += 10;
     state.sessions.set(sessionRecordKey(meta.source, meta.id), createSessionRecord(summary, items));
   }
+  const layout: PaneNode = {
+    type: "split",
+    id: "rail-split",
+    direction: "row",
+    ratio: 0.5,
+    children: [
+      { type: "leaf", id: "rail-pane-person", content: { kind: "session", source: RAIL_SESSIONS.person.source, id: RAIL_SESSIONS.person.id } },
+      { type: "leaf", id: "rail-pane-peer", content: { kind: "session", source: RAIL_SESSIONS.peer.source, id: RAIL_SESSIONS.peer.id } },
+    ],
+  };
+  const at = new Date(FIXED_NOW_MS - 3600_000).toISOString();
+  state.screens = {
+    listRevision: state.screens.listRevision + 1,
+    screens: [{ id: RAIL_SCREEN, title: "Search and nightly", emoji: "🔎", layout, revision: 1, createdAt: at, updatedAt: at }],
+  };
   return state;
 }

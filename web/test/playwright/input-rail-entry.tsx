@@ -5,8 +5,10 @@
  * request that matters recorded.
  *
  * `?inputs=404|403|503` makes `GET …/inputs` fail as an older server, an
- * agent that does not offer it, or an offline copy would. `?theme`, `?lang`
- * and `?route` as in `cached-acp-entry.tsx`.
+ * agent that does not offer it, or an offline copy would. `?earlier=N` makes
+ * it say N more inputs of the origin it answers come before the ones it
+ * lists, so the rail's `▲ +N` counts them (`input-rail-count.spec.ts`).
+ * `?theme`, `?lang` and `?route` as in `cached-acp-entry.tsx`.
  *
  * Served by `pnpm dev:preview` at `/test/playwright/input-rail-preview.html`;
  * in neither the production nor the preview build.
@@ -21,6 +23,7 @@ import { createRoot } from "react-dom/client";
 import { router } from "@/app/router";
 import { AppErrorBoundary } from "@/components/error-boundary";
 import { resetKnownFeedIndexes } from "@/features/sessions/feed-persist";
+import type { SessionInputs } from "@/features/sessions/input-index";
 import { applyLanguage, rootInLanguage } from "@/i18n";
 import { forgetAuthStatus } from "@/lib/auth";
 import { ICON_CONTEXT } from "@/lib/icon";
@@ -56,6 +59,7 @@ async function boot(): Promise<void> {
   const lang = params.get("lang") ?? "zh-CN";
   const route = params.get("route") ?? "/sessions";
   const failure = FAILURES[params.get("inputs") ?? ""];
+  const earlier = Number(params.get("earlier") ?? 0);
 
   const storage = installPreviewStorage();
   storage.local.setItem("rh.theme", theme);
@@ -86,6 +90,12 @@ async function boot(): Promise<void> {
       if (url.pathname.endsWith("/inputs")) {
         metrics.inputs.push(url.search);
         if (failure) return Response.json(failure.body, { status: failure.status });
+        if (earlier > 0) {
+          const answer = (await (await server.transport.fetch(request)).json()) as SessionInputs;
+          answer.counts[answer.origin] += earlier;
+          answer.truncated = true;
+          return Response.json(answer);
+        }
       }
       if (url.pathname.endsWith("/history")) metrics.history.push(url.search);
       return server.transport.fetch(request);

@@ -58,6 +58,7 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `session-approvals` | Sessions | `/sessions/claude/sess-approvals-live` | Pending Claude + ACP permission cards, single/multi-select `AskUserQuestion`, server queue (steer/cancel), Turbo, model fallback, rotation, and session notices |
 | `session-cross-agent` | Sessions | `/sessions/claude/sess-coordinator` | Cross-session messages, Droppen `turn_end`/`waiting` status receipts, and navigable Claude `agent` + Codex `thread` subagents |
 | `session-long-history` | Sessions | `/sessions/claude/sess-long-history` | 840 items with bidirectional pagination, `CompactDivider`, `CommandChip`, search jump (`needle-canary-42`), and interrupted turn |
+| `session-many-inputs` | Sessions | `/sessions/claude/sess-many-inputs` | 1,100 answered prompts: the input rail's count of earlier inputs passes a thousand and reads `+1K`; the same session in the left pane of a split screen at `/screens/scr-shard-sweep-split` |
 | `session-errors` | Sessions | `/sessions/claude/sess-cli-error` | CLI error banner & failed tool, plus sidebar sessions for `<SessionOpening>` progress (`sess-opening`), offline copy (`sess-offline-copy`), and missing copy (`sess-no-copy`) |
 | `session-new` | Sessions | `/sessions/new` | New session composer with synthetic directories, models, efforts, permissions, and accounts |
 | `voice-idle` | Sessions | `/sessions/claude/sess-checkout-retry` | The composer's microphone button at rest beside send, with a default speech-to-text provider |
