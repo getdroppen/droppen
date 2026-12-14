@@ -176,6 +176,31 @@ fn the_container_build_carries_the_audio_plugins_and_checks_them() {
     }
 }
 
+/// The macOS build never compiles the mock media switch in (Linux and e2e
+/// only), so its release check refuses it while its e2e check does not ask
+/// for it.
+#[test]
+fn the_macos_release_build_refuses_the_mock_media_switch() {
+    let build = read_manifest_file("../build.sh");
+    let hooks = build
+        .lines()
+        .find(|line| line.trim_start().starts_with("for needle in DROPPEN_DESKTOP_TEST_CONTROL"))
+        .expect("the test hooks an e2e build must carry");
+    assert!(
+        !hooks.contains("DROPPEN_DESKTOP_MOCK_MEDIA"),
+        "a macOS e2e build has no mock media switch to carry"
+    );
+    let release = build
+        .split_once("\nelse\n  [ \"$HOOKS\" = 0 ]")
+        .and_then(|(_, rest)| rest.split_once("\nfi\n"))
+        .expect("the release build's hook checks")
+        .0;
+    assert!(
+        release.contains("grep -aqF DROPPEN_DESKTOP_MOCK_MEDIA"),
+        "a macOS release build must be refused with the mock media switch in it"
+    );
+}
+
 #[test]
 fn readme_appimage_names_the_gstreamer_hook_and_its_licence() {
     let readme = read_manifest_file("../linux/README.AppImage.in");

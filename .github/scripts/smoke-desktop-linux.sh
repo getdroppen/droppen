@@ -109,15 +109,17 @@ start_app() { # command...
 # AppImage's own) or on this system (what linuxdeploy leaves to it, ALSA's
 # libasound among them).
 check_gstreamer() { # os
-  local root=/tmp/appimage-check/squashfs-root file missing
+  local root=/tmp/appimage-check/squashfs-root file out rc missing
   mkdir -p /tmp/appimage-check
   (cd /tmp/appimage-check && /in/Droppen-*.AppImage --appimage-extract >/dev/null) || die "$1: the AppImage does not unpack"
   for file in libgstcoreelements.so libgstaudioconvert.so libgstaudioresample.so libgstapp.so \
     libgstvolume.so libgstplayback.so libgstpulseaudio.so libgstautodetect.so libgstinterleave.so libgstalsa.so \
     ../gstreamer1.0/gstreamer-1.0/gst-plugin-scanner; do
     [ -f "$root/usr/lib/gstreamer-1.0/$file" ] || die "$1: the AppImage has no usr/lib/gstreamer-1.0/$file"
-    missing=$(ldd "$root/usr/lib/gstreamer-1.0/$file" | grep 'not found' || true)
+    out=$(ldd "$root/usr/lib/gstreamer-1.0/$file" 2>&1) && rc=0 || rc=$?
+    missing=$(printf '%s\n' "$out" | grep 'not found' || true)
     [ -z "$missing" ] || die "$1: the AppImage's ${file##*/} needs what neither it nor the system has: $(echo $missing)"
+    [ "$rc" = 0 ] || die "$1: ldd fails on the AppImage's ${file##*/} (exit $rc): $(echo $out)"
   done
   rm -rf /tmp/appimage-check
   echo "ok: $1: the AppImage's ten GStreamer plugins and its plugin scanner find every library they need"
