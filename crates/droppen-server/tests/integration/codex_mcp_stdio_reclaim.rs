@@ -100,6 +100,15 @@ def emit(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
 
+# The test polls for these files and parses them the moment they appear, so
+# each is written whole under another name first: opened in place, it would
+# exist empty until the dump was written.
+def write_json(name, obj):
+    tmp = os.path.join(cwd, name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh)
+    os.replace(tmp, os.path.join(cwd, name))
+
 thread_id = str(uuid.uuid4())
 for raw in sys.stdin:
     raw = raw.strip()
@@ -124,8 +133,7 @@ for raw in sys.stdin:
             })
             bridge_rpc({"jsonrpc": "2.0", "method": "notifications/initialized"}, expect_reply=False)
             list_resp = bridge_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-            with open(os.path.join(cwd, "starting-init.json"), "w", encoding="utf-8") as fh:
-                json.dump({"init": init_resp, "list": list_resp}, fh)
+            write_json("starting-init.json", {"init": init_resp, "list": list_resp})
         emit({"id": rid, "result": {"userAgent": "fake-codex"}})
     elif method == "thread/start":
         if os.path.exists(os.path.join(cwd, "fail-before-thread-start.flag")):
@@ -144,8 +152,7 @@ for raw in sys.stdin:
                 "method": "tools/call",
                 "params": {"name": "stdio_ping", "arguments": {}},
             })
-        with open(os.path.join(cwd, "tool-result.json"), "w", encoding="utf-8") as fh:
-            json.dump({"thread_id": thread_id, "call": call_resp}, fh)
+        write_json("tool-result.json", {"thread_id": thread_id, "call": call_resp})
         emit({
             "method": "turn/completed",
             "params": {
