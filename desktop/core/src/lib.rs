@@ -30,6 +30,8 @@
 //!   once the device joined;
 //! * [`web`] — the seam to the web app the window shows: the login in the URL
 //!   fragment, the unread count out of the title, the login page never shown;
+//! * [`permission`] — the web view's media permission policy: microphone only,
+//!   main frame of the app's own local server only;
 //! * [`state`] and [`logging`] — the little the app remembers, and its log;
 //! * [`update`] — the app's own updates: when to check, what to ask, and the
 //!   manifest a release publishes.
@@ -47,6 +49,7 @@ pub mod identity;
 pub mod instance;
 pub mod logging;
 pub mod login_item;
+pub mod permission;
 pub mod port;
 pub mod server;
 pub mod sidecar;

@@ -20,8 +20,7 @@ For a release made by hand (GitHub Actions has these as the `release`
 environment's secrets: [The release secrets in GitHub
 Actions](#the-release-secrets-in-github-actions)). Three things, all on the
 Mac that makes releases. `desktop/notarise.sh --check`
-checks the first two and says exactly what is missing; `desktop/build.sh`
-(with `APPLE_SIGNING_IDENTITY`), `desktop/notarise.sh` and
+checks the first two and says exactly what is missing; `desktop/notarise.sh` and
 `desktop/updater-artifacts.sh` refuse to go on without them and point here.
 
 1. **The Developer ID Application certificate, with its private key**, in the
@@ -206,21 +205,32 @@ build of `<version>`:
 5. checks what a user's Mac checks: both tickets, and Gatekeeper accepting
    the DMG and the app inside it and beside it.
 
-**No entitlements yet.** The app is not sandboxed, and WKWebView's JIT runs in
-WebKit's own processes. But under the hardened runtime macOS holds the app
-responsible for what the sessions it runs do, so check on the first notarised
-build that a session can still script another app (`osascript -e 'tell
-application "Finder" to name'` from a Droppen terminal asks for permission
-rather than failing). If it fails, sign with an entitlements file that has
-`com.apple.security.automation.apple-events` (and give the app an
-`NSAppleEventsUsageDescription`); the microphone and camera would need
-`com.apple.security.device.audio-input` / `.camera` likewise.
+**Entitlements.** `desktop/src-tauri/Entitlements.plist` grants only
+`com.apple.security.device.audio-input` (for voice input, paired with
+`NSMicrophoneUsageDescription` in `desktop/src-tauri/Info.plist`), configured
+for Tauri (`bundle.macOS.entitlements`) and applied to `Droppen.app` by
+`desktop/build.sh` and `desktop/notarise.sh`. Because `tauri-bundler` signs
+every target (including `externalBin`) with the same entitlements file,
+`desktop/build.sh` re-seals inside-out after `cargo-tauri build` so only
+`Droppen.app` carries `Entitlements.plist` and `droppen-server` carries no
+entitlements (`desktop/notarise.sh` signs the sidecar without entitlements
+likewise). Because macOS attributes child processes' microphone permission to
+the app bundle, once microphone access is granted, both Droppen and the agent
+sessions it starts can use the microphone (camera and screen recording remain
+unaffected). The app is not sandboxed, and
+WKWebView's JIT runs in WebKit's own processes, so no JIT or executable-memory
+entitlements are added. Under the hardened runtime macOS holds the app
+responsible for what the sessions it runs do, so if a session needs to script
+another app (`osascript -e 'tell application "Finder" to name'` from a Droppen
+terminal) and fails, add `com.apple.security.automation.apple-events` (and
+`NSAppleEventsUsageDescription`); camera access would need
+`com.apple.security.device.camera` likewise.
 
-`desktop/build.sh` can also sign during the build: with
-`APPLE_SIGNING_IDENTITY` (and `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
-to notarise the app), Tauri signs inside-out and notarises the app. A release
-does not need it: `desktop/notarise.sh` signs the app again either way, and
-only it makes and notarises the DMG.
+`desktop/build.sh` only makes ad-hoc-sealed builds (it refuses
+`APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`).
+Developer ID signing and notarisation go through `desktop/notarise.sh` alone,
+which signs inside-out, notarises and staples the app, and makes and notarises
+the DMG.
 
 ## What signing changes for users
 
