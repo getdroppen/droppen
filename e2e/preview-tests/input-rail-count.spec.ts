@@ -69,9 +69,10 @@ async function capGeometry(page: Page, at: number, withCount: boolean): Promise<
         const hit = document.elementFromPoint(x, y);
         if (hit && cap.contains(hit)) capOutside.push(x.toFixed(1));
       }
-      // What is stacked above the count and paints: a background, a shadow,
-      // text of its own or a picture. A transparent layer that only takes the
-      // pointer (the list's resize handle) shows the count through.
+      // What is stacked above the count and paints there: a background, a
+      // shadow, text of its own or a picture, in its own box. A transparent
+      // layer that only takes the pointer (the list's resize handle, the
+      // split divider's wider grab area) shows the count through.
       const alpha = (colour: string) => {
         if (colour === "transparent") return 0;
         const slash = colour.match(/\/\s*([\d.]+%?)\s*\)$/);
@@ -79,7 +80,9 @@ async function capGeometry(page: Page, at: number, withCount: boolean): Promise<
         const rgba = colour.match(/^rgba\((?:[^,]+,){3}\s*([\d.]+)\)$/);
         return rgba ? parseFloat(rgba[1]!) : 1;
       };
-      const paints = (el: Element) => {
+      const paints = (el: Element, x: number) => {
+        const box = el.getBoundingClientRect();
+        if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false;
         if (el instanceof SVGElement || ["IMG", "CANVAS", "VIDEO", "IFRAME"].includes(el.tagName)) return true;
         const style = getComputedStyle(el);
         if (alpha(style.backgroundColor) > 0 || style.backgroundImage !== "none" || style.boxShadow !== "none") return true;
@@ -89,7 +92,7 @@ async function capGeometry(page: Page, at: number, withCount: boolean): Promise<
       for (const x of [c.left + 0.5, c.right - 0.5]) {
         const stack = document.elementsFromPoint(x, y);
         const own = stack.indexOf(count);
-        const over = own < 0 ? stack.slice(0, 1) : stack.slice(0, own).filter((el) => !count.contains(el) && paints(el));
+        const over = own < 0 ? stack.slice(0, 1) : stack.slice(0, own).filter((el) => !count.contains(el) && paints(el, x));
         for (const el of over) covered.push(`${x.toFixed(1)}: ${el.tagName.toLowerCase()}.${String(el.className)}`);
       }
       count.style.pointerEvents = "";
