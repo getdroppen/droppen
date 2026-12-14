@@ -17,8 +17,7 @@ use droppen_pty::{self as shim, gap_note};
 use super::entry::{Entry, Utf8CarryExt};
 use super::registry::Registry;
 use super::{
-    DataHook, EXIT_FRAME_GRACE, FLUSH_CAP, FLUSH_INTERVAL, REAP_AFTER, RECONNECT_MAX, RECONNECT_MIN,
-    SNAPSHOT_TIMEOUT, SPAWN_TIMEOUT, TOMBSTONE_GRACE,
+    DataHook, EXIT_FRAME_GRACE, FLUSH_CAP, FLUSH_INTERVAL, REAP_AFTER, RECONNECT_MAX, RECONNECT_MIN, SNAPSHOT_TIMEOUT, SPAWN_TIMEOUT, TOMBSTONE_GRACE,
 };
 
 /// Starting a terminal's shim from the files it will leave: the argv the shim
@@ -183,7 +182,7 @@ impl Entry {
             };
             // Anything before the repaint is backlog the shim owed us, and it is
             // folded in exactly as the link task would have folded it.
-            let ingested = self.ingest( frame, &mut carry, None);
+            let ingested = self.ingest(frame, &mut carry, None);
             if matches!(ingested, Ingested::Repaint | Ingested::Exited(_)) {
                 break;
             }
@@ -192,7 +191,6 @@ impl Entry {
         (link, carry)
     }
 }
-
 
 /// One terminal's link: frames in, frames out, and the reconnect in between.
 #[allow(clippy::too_many_arguments)]
@@ -376,7 +374,6 @@ impl Entry {
     }
 }
 
-
 /// What came of trying to get the link back.
 enum Relinked {
     /// Reattached, with a repaint already requested.
@@ -428,7 +425,6 @@ impl Entry {
         }
     }
 }
-
 
 /// Sweep a killed terminal's sidecars once its shim has confirmed the death.
 ///

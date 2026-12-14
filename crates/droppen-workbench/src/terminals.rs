@@ -33,7 +33,6 @@
 //! terminal stream cannot be re-derived from a later frame the way the session
 //! feed's can.
 
-
 mod entry;
 mod link;
 mod registry;

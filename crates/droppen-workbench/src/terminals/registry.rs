@@ -19,11 +19,9 @@ use droppen_pty::sidecar::{self, Sidecars};
 use super::entry::Sink;
 use super::entry::{Entry, Listeners, Replay};
 use super::link::{await_link, identify, reap_killed, start_link, terminate_shim, SpawnShimExt};
+use super::{Chunk, CreateSpec, ExitHook, TerminalError, TerminalInfo, CLEARED_NOTE, MAX_TERMINALS, READOPT_BUDGET, TERM};
 #[cfg(doc)]
 use super::{BUFFER_CAP, LISTENER_QUEUE_CAP};
-use super::{
-    Chunk, CreateSpec, ExitHook, TerminalError, TerminalInfo, CLEARED_NOTE, MAX_TERMINALS, READOPT_BUDGET, TERM,
-};
 
 /// Every live terminal.
 ///
@@ -129,7 +127,8 @@ impl Registry {
             TerminalError::Spawn
         })?;
 
-        let shim_pid = sidecars.spawn_shim( &spec.command, &spec.args, &workdir, &env, spec.size)
+        let shim_pid = sidecars
+            .spawn_shim(&spec.command, &spec.args, &workdir, &env, spec.size)
             .await
             .map_err(|error| {
                 tracing::error!(%error, command = %spec.command, "cannot spawn a pty shim");

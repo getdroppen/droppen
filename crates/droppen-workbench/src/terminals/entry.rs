@@ -12,9 +12,9 @@ use droppen_pty::sidecar::Sidecars;
 
 use super::link::terminate_shim;
 use super::registry::Attachment;
+use super::{Chunk, ExitHook, TerminalInfo, BUFFER_CAP, EXIT_NOTE, LISTENER_QUEUE_CAP};
 #[cfg(doc)]
 use super::{CreateSpec, Registry};
-use super::{Chunk, ExitHook, TerminalInfo, BUFFER_CAP, EXIT_NOTE, LISTENER_QUEUE_CAP};
 
 /// What a terminal would replay to the next client to attach.
 #[derive(Default)]
@@ -310,7 +310,6 @@ pub(super) trait Utf8CarryExt {
 
 impl Utf8CarryExt for Vec<u8> {
     fn take_utf8(&mut self) -> String {
-
         let mut out = String::new();
         loop {
             match std::str::from_utf8(self) {
@@ -339,7 +338,6 @@ impl Utf8CarryExt for Vec<u8> {
     }
 }
 
-
 /// Keep the last `cap` bytes of `text`, cutting on a character boundary.
 ///
 /// This slices bytes, so a buffer holding wide characters keeps somewhat fewer
@@ -351,7 +349,6 @@ pub(super) trait ReplayTextExt {
 
 impl ReplayTextExt for String {
     fn truncate_front(&mut self, cap: usize) {
-
         if self.len() <= cap {
             return;
         }
