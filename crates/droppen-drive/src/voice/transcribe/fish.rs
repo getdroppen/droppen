@@ -51,23 +51,51 @@ pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: V
     }
 }
 
-/// The text of a successful answer: `{"text": …, "segments": […]}`.
+/// The text of a successful answer: `{"text": …, "segments": […]}` with
+/// `<|…|>` markers stripped (see [`strip_markers`]).
 pub(super) fn text(body: &Value) -> Result<String, &'static str> {
     body["text"].as_str().map(strip_markers).ok_or("the provider's answer holds no text")
 }
 
 /// Strips inline special markers (`<|…|>`, e.g. `<|speaker:0|>`) from a
-/// transcript, collapses whitespace across removed markers to a single space,
-/// and trims the ends. Ordinary `<` and `|` characters in speech are left intact.
+/// transcript, trims each surrounding segment, and joins non-empty segments.
+///
+/// Adjacent segments are joined directly without a space when the left
+/// segment's last character and the right segment's first character both
+/// belong to an unspaced script (CJK Unified Ideographs including
+/// Extension A, CJK Symbols and Punctuation `U+3000–U+303F`, Hiragana
+/// `U+3040–U+309F`, Katakana `U+30A0–U+30FF`, or Halfwidth and Fullwidth
+/// Forms `U+FF00–U+FFEF`; Hangul is excluded because Korean separates words
+/// with spaces). Otherwise segments are joined with a single ASCII space.
+/// Ordinary `<` and `|` characters in speech are left intact.
 fn strip_markers(raw: &str) -> String {
     static MARKER: OnceLock<Regex> = OnceLock::new();
     let marker = MARKER.get_or_init(|| Regex::new(r"<\|[^|\s<>]+\|>").expect("valid marker pattern"));
-    marker
-        .split(raw)
-        .map(str::trim)
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(raw.len());
+    for segment in marker.split(raw).map(str::trim).filter(|segment| !segment.is_empty()) {
+        if let (Some(prev), Some(next)) = (out.chars().next_back(), segment.chars().next()) {
+            if !(is_unspaced_script(prev) && is_unspaced_script(next)) {
+                out.push(' ');
+            }
+        }
+        out.push_str(segment);
+    }
+    out
+}
+
+/// Whether `ch` belongs to a script written without inter-word spaces
+/// (CJK Unified Ideographs and Extension A, CJK Symbols and Punctuation,
+/// Hiragana, Katakana, or Halfwidth and Fullwidth Forms; Hangul excluded).
+fn is_unspaced_script(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+    )
 }
 
 /// Fish's own rule: a `400` whose `code` is `invalid_request` (the body

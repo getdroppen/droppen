@@ -14,18 +14,7 @@ async fn fish_strips_leading_speaker_marker_from_pro_response() {
         "duration": 4.958,
         "language": "English",
         "language_code": "en",
-        "segments": [
-            { "text": "The quick brown fox jumps over the lazy dog,", "start": 0.0, "end": 2.4 },
-            { "text": "then runs back home before the evening rain.", "start": 2.5, "end": 4.9 }
-        ],
-        "speaker_turns": [
-            {
-                "speaker": "speaker:0",
-                "text": "The quick brown fox jumps over the lazy dog, then runs back home before the evening rain.",
-                "start": 0.0,
-                "end": 4.9
-            }
-        ]
+        "segments": []
     });
     let stub = Stub::answering(200, &answer.to_string(), &[]).await;
     let sent = provider(VoiceProviderKind::Fish, &stub.base(""), "transcribe-2-pro", Some("en-US"), KEY);
@@ -93,18 +82,90 @@ async fn fish_strips_multiple_speaker_markers_and_collapses_turn_whitespace() {
 }
 
 #[tokio::test]
+async fn fish_joins_unspaced_cjk_and_kana_turns_without_inserting_spaces() {
+    let cases = [
+        (
+            "Chinese leading marker",
+            json!({
+                "text": "<|speaker:0|>你好世界",
+                "duration": 1.2,
+                "segments": []
+            }),
+            "你好世界",
+        ),
+        (
+            "Chinese multi-speaker turns",
+            json!({
+                "text": "<|speaker:0|>你好。<|speaker:1|>我很好",
+                "duration": 2.3,
+                "segments": []
+            }),
+            "你好。我很好",
+        ),
+        (
+            "Chinese-English boundary keeps a space",
+            json!({
+                "text": "<|speaker:0|>你好<|speaker:1|>Hi",
+                "duration": 1.5,
+                "segments": []
+            }),
+            "你好 Hi",
+        ),
+        (
+            "Japanese kana turns join directly",
+            json!({
+                "text": "<|speaker:0|>こんにちは<|speaker:1|>コーヒーをください",
+                "duration": 2.4,
+                "segments": []
+            }),
+            "こんにちはコーヒーをください",
+        ),
+        (
+            "Korean Hangul turns keep a space",
+            json!({
+                "text": "<|speaker:0|>안녕하세요<|speaker:1|>반갑습니다",
+                "duration": 2.0,
+                "segments": []
+            }),
+            "안녕하세요 반갑습니다",
+        ),
+    ];
+
+    for (label, answer, expected) in cases {
+        let stub = Stub::answering(200, &answer.to_string(), &[]).await;
+        let sent = provider(VoiceProviderKind::Fish, &stub.base(""), "transcribe-2-pro", None, KEY);
+        assert_eq!(run(&sent, voice_wav(300)).await, Ok(expected.to_string()), "{label}");
+    }
+}
+
+#[tokio::test]
 async fn fish_preserves_plain_transcript_without_markers() {
-    let answer = json!({
-        "text": "  Plain speech without any special markers.  ",
-        "duration": 1.8,
-        "segments": []
-    });
-    let stub = Stub::answering(200, &answer.to_string(), &[]).await;
-    let sent = provider(VoiceProviderKind::Fish, &stub.base(""), "transcribe-2-pro", None, KEY);
-    assert_eq!(
-        run(&sent, voice_wav(300)).await,
-        Ok("Plain speech without any special markers.".to_string())
-    );
+    let cases = [
+        (
+            "outer whitespace trimmed",
+            json!({
+                "text": "  Plain speech without any special markers.  ",
+                "duration": 1.8,
+                "segments": []
+            }),
+            "Plain speech without any special markers.",
+        ),
+        (
+            "internal spaces and newlines preserved verbatim",
+            json!({
+                "text": "  First  line.\n\nSecond\t\tline.  ",
+                "duration": 2.1,
+                "segments": []
+            }),
+            "First  line.\n\nSecond\t\tline.",
+        ),
+    ];
+
+    for (label, answer, expected) in cases {
+        let stub = Stub::answering(200, &answer.to_string(), &[]).await;
+        let sent = provider(VoiceProviderKind::Fish, &stub.base(""), "transcribe-2-pro", None, KEY);
+        assert_eq!(run(&sent, voice_wav(300)).await, Ok(expected.to_string()), "{label}");
+    }
 }
 
 #[tokio::test]
