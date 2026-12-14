@@ -16,11 +16,12 @@
  * (the sidebar and the world outside the page are no pane); a transcription
  * already on its way still comes back to its own composer. A transcript
  * that comes back while an input method is still composing waits for the
- * composition to end. Nothing is recorded until the device's provider list
- * is in: one that could not be read says so, with a retry.
+ * composition to end. The microphone button is rendered only when the device's
+ * provider list has an available default provider (`hasKey: true`); if the list
+ * is absent, unconfigured, or cannot be read, the button is omitted.
  */
 import { useEffect, useId, useRef, useState } from "react";
-import { useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
+import { isVoiceProviderAvailable, useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { usePaneSeat } from "@/app/pane-seat";
@@ -55,6 +56,8 @@ const live = new Set<VoiceRecorder>();
 
 export interface VoiceInput {
   readonly state: VoiceState;
+  /** Whether an available default voice provider is configured and the button should render. */
+  readonly visible: boolean;
   /** Why the button cannot record here; `null` when it can. */
   readonly unavailable: VoiceUnavailable | null;
   /** The reason has been asked for (the button pressed while it cannot record). */
@@ -79,8 +82,6 @@ export interface VoiceInput {
   dropHeld(): void;
   /** The input method's composition ended: a transcript held back for it goes in now. */
   compositionEnded(): void;
-  /** The device's provider list read again, after it could not be. */
-  retry(): void;
 }
 
 export interface VoiceInputOptions {
@@ -220,16 +221,22 @@ export function useVoiceInput(
     [recorder],
   );
 
-  // Off screen (a keep-alive screen switched away from) or turned off: the
-  // microphone is let go and the recording or transcription thrown away.
+  const support = voiceMicrophone().support();
+  const providerAvailable = isVoiceProviderAvailable(providers.data, providers.isError);
+  const visible = enabled && providerAvailable;
+  const unavailable: VoiceUnavailable | null = !visible ? null : support !== "ok" ? support : null;
+
+  // Off screen (a keep-alive screen switched away from), turned off, or no
+  // available voice provider: the microphone is let go and any recording or
+  // transcription is thrown away.
   useEffect(() => {
-    if (shown && enabled) return;
+    if (shown && visible) return;
     pendingRef.current = null;
     dropped.current++;
     setHeld(false);
     setExplaining(false);
     recorder.cancel();
-  }, [shown, enabled, recorder]);
+  }, [shown, visible, recorder]);
 
   // Another pane taken up (the focus moved into it): a recording here is
   // thrown away, the microphone let go and nothing sent. A transcription
@@ -286,46 +293,18 @@ export function useVoiceInput(
     };
   }, [active, recorder]);
 
-  const support = voiceMicrophone().support();
-  const list = providers.data;
-  const unavailable: VoiceUnavailable | null =
-    !enabled
-      ? null
-      : support !== "ok"
-        ? support
-        : list?.status === "unsupported"
-          ? "old_device"
-          : list?.status === "forbidden"
-            ? "forbidden"
-            : list?.status === "ok" && list.list.providers.length === 0
-              ? "no_provider"
-              : // Not read, and no copy of it: whether the device can transcribe is not known.
-                list === undefined && providers.isError
-                ? "unreachable"
-                : null;
-
-  // Under way when the device turns out to have no provider (or no voice
-  // input) after all: thrown away, and the reason shown.
-  useEffect(() => {
-    if (!active || unavailable === null) return;
-    pendingRef.current = null;
-    dropped.current++;
-    setHeld(false);
-    recorder.cancel();
-    setExplaining(true);
-  }, [active, unavailable, recorder]);
-
-  const ready = !enabled || support !== "ok" || !providers.isPending;
+  const ready = !enabled || visible;
   return {
     state: shownState,
+    visible,
     unavailable,
-    explaining: explaining && unavailable !== null,
+    explaining: visible && explaining && unavailable !== null,
     ready,
     levels,
     here: current,
     dialogId,
     press() {
-      if (!enabled) return;
+      if (!visible) return;
       const kind = recorder.state.kind;
       // Stopping never depends on what the device's list says.
       if (kind === "recording") {
@@ -337,8 +316,6 @@ export function useVoiceInput(
         setExplaining((was) => !was);
         return;
       }
-      // Not before the list is in: whether the device can transcribe is not known yet.
-      if (!ready) return;
       setExplaining(false);
       for (const other of live) if (other !== recorder) other.cancel();
       // A line about a recording before this one is not this one's.
@@ -363,9 +340,6 @@ export function useVoiceInput(
       setTimeout(() => {
         if (dropped.current === token) insertRef.current(said, currentRef.current);
       }, 0);
-    },
-    retry() {
-      void providers.refetch();
     },
   };
 }

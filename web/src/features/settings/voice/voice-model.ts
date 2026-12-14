@@ -298,3 +298,14 @@ export function buildVoicePatch(draft: VoiceFormDraft, existing: VoiceProviderIn
 export function hasVoicePatchChanges(patch: VoiceProviderUpdate): boolean {
   return Object.keys(patch).length > 0;
 }
+
+/**
+ * Whether the provider list has an active default provider ready for
+ * transcription: `POST /api/voice/transcribe` (without `?provider=`) uses
+ * `defaultId`, so that provider must exist and have an API key saved.
+ */
+export function hasAvailableVoiceProvider(list: VoiceProviderList | null | undefined): boolean {
+  if (!list?.defaultId) return false;
+  const provider = list.providers.find((item) => item.id === list.defaultId);
+  return provider?.hasKey === true;
+}

@@ -10,7 +10,7 @@ import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
 import { isStaleVoiceList, voiceErrorText } from "./voice-errors";
-import type { VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate } from "./voice-model";
+import { hasAvailableVoiceProvider, type VoiceProviderInfo, type VoiceProviderList, type VoiceProviderUpdate } from "./voice-model";
 
 export const voiceProvidersKey = (machine: MachineKey) => mq(machine, "voice-providers");
 
@@ -18,6 +18,18 @@ export type VoiceProvidersQueryResult =
   | { status: "ok"; list: VoiceProviderList }
   | { status: "unsupported" }
   | { status: "forbidden"; message: string };
+
+/**
+ * Whether voice input has an available provider from this query state:
+ * reading the list succeeded without error (`status: "ok"`), and the default
+ * provider transcription calls exists with `hasKey === true`. Pending, error
+ * (5xx / network), 404 (`unsupported`), and 403 (`forbidden`) all count as
+ * unavailable.
+ */
+export function isVoiceProviderAvailable(data: VoiceProvidersQueryResult | undefined, isError = false): boolean {
+  if (isError || data?.status !== "ok") return false;
+  return hasAvailableVoiceProvider(data.list);
+}
 
 /**
  * The speech-to-text providers configured on this device, and the default;
@@ -37,6 +49,7 @@ export function useVoiceProviders(enabled = true) {
       return { status: "ok", list: res.data };
     },
     staleTime: 60_000,
+    refetchOnWindowFocus: "always",
   });
 }
 
