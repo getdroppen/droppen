@@ -28,6 +28,7 @@
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -234,6 +235,10 @@ fn keychain_item(instance: &str) -> Box<dyn KeyStore> {
 pub struct LayeredStore {
     primary: Option<Box<dyn KeyStore>>,
     fallback: Box<dyn KeyStore>,
+    /// Whether a [`LayeredStore::load`] in this run has read a credential from
+    /// `primary`: only then is an item there known to be the app's, and one a
+    /// later load would read first.
+    read_primary: AtomicBool,
 }
 
 /// Where a load found the credential, for the log.
@@ -250,7 +255,11 @@ pub enum Found {
 impl LayeredStore {
     /// `primary` (the keychain, or `None` when it is switched off) over `fallback`.
     pub fn new(primary: Option<Box<dyn KeyStore>>, fallback: Box<dyn KeyStore>) -> Self {
-        Self { primary, fallback }
+        Self {
+            primary,
+            fallback,
+            read_primary: AtomicBool::new(false),
+        }
     }
 
     /// The app's store: the keychain item for `instance` when `keychain` is on
@@ -266,7 +275,10 @@ impl LayeredStore {
     pub fn load(&self) -> (Option<Credential>, Found) {
         if let Some(primary) = &self.primary {
             match primary.load() {
-                Ok(Some(credential)) => return (Some(credential), Found::Primary),
+                Ok(Some(credential)) => {
+                    self.read_primary.store(true, Ordering::SeqCst);
+                    return (Some(credential), Found::Primary);
+                }
                 Ok(None) => {}
                 Err(error) => log::warn!("cannot read the {} credential, trying the file: {error}", primary.kind()),
             }
@@ -282,11 +294,18 @@ impl LayeredStore {
     }
 
     /// Keep `credential`: in the keychain if it takes it (then the file copy is
-    /// removed, so the secret is in one place), otherwise in the file — and
-    /// then the keychain's old item goes, if it lets it: [`LayeredStore::load`]
-    /// reads the keychain first, and a stale login read back from there would
-    /// stand for an account the app no longer signs in as.
+    /// removed, so the secret is in one place), otherwise in the file.
     /// Returns the kind of store that holds it now.
+    ///
+    /// A keychain that will not take it may still hold an older login, and
+    /// [`LayeredStore::load`] reads the keychain first: a stale login read back
+    /// from there would stand for an account the app no longer signs in as. So
+    /// the keychain's item goes, if it lets it, but only when this run read it
+    /// (it is there, and it is the app's) and the file reads back as
+    /// `credential`. An item this run could not read (a locked keychain,
+    /// access refused) stays, or the secret would be left in the file for
+    /// good: a later run that can read it is refused that stale login, sets a
+    /// new password and keeps it in the keychain again, removing the file.
     pub fn save(&self, credential: &Credential) -> Result<&'static str, StoreError> {
         if let Some(primary) = &self.primary {
             match primary.save(credential) {
@@ -301,8 +320,19 @@ impl LayeredStore {
         }
         self.fallback.save(credential)?;
         if let Some(primary) = &self.primary {
-            if let Err(error) = primary.delete() {
-                log::warn!("could not remove the old {} credential, which is read first: {error}", primary.kind());
+            let (kind, file) = (primary.kind(), self.fallback.kind());
+            if !self.read_primary.load(Ordering::SeqCst) {
+                log::info!("left any {kind} credential where it is: this run read none from the {kind}");
+            } else {
+                match self.fallback.load() {
+                    Ok(Some(written)) if written == *credential => {
+                        if let Err(error) = primary.delete() {
+                            log::warn!("could not remove the old {kind} credential, which is read first: {error}");
+                        }
+                    }
+                    Ok(_) => log::warn!("left the old {kind} credential where it is: the {file} does not read back as written"),
+                    Err(error) => log::warn!("left the old {kind} credential where it is: cannot read the {file} back: {error}"),
+                }
             }
         }
         Ok(self.fallback.kind())

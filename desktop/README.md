@@ -335,7 +335,8 @@ password it made up.
    the password of. Once `droppen-app` exists, a user account of the old name
    is the person's and is never touched — whether the app found the name by
    the login name or read it from a stale keychain item (one the last save
-   could not replace; a save that falls back to the file removes it) — and
+   could not replace; a save that falls back to the file removes it if that
+   start could read it and the file reads back the new login) — and
    the removal itself refuses a user account.
 2. **Only the app's account.** Accounts are per-instance; a new instance does
    not inherit the machine-wide set an older build kept
