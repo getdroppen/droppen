@@ -186,6 +186,8 @@ export function VoiceModal({
           id={voice.dialogId}
           data-voice-dialog=""
           data-voice-state={shown.kind}
+          data-voice-recording={shown.kind === "starting" || shown.kind === "recording" ? "true" : undefined}
+          data-voice-transcribing={shown.kind === "transcribing" ? "true" : undefined}
           initialFocus={primary}
           finalFocus={finalFocus}
           className={desktop ? CENTRED : SHEET}

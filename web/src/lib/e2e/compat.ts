@@ -6,6 +6,7 @@
  * device keys are this browser's, whatever account signs in). Decided once
  * per page, before any key is read or made (`CloudApp`).
  */
+import { classifyChunkLoadError, type ChunkFailureKind } from "@/lib/stale-chunk";
 import { checkE2eSupport, compatCovers, type E2eSupport, SOFT_ALGORITHMS, type SoftAlgorithm } from "./support";
 
 /** Where the agreement is kept (`localStorage`). */
@@ -81,14 +82,27 @@ export function compatModeActive(): boolean {
 /** Why compatibility mode did not start: its code could not be fetched (offline, the first time). An i18n key. */
 export const COMPAT_LOAD_FAILED = "compatibility mode could not be loaded: connect to the internet, then reload the page";
 
+/** Why compatibility mode did not start: this page's lazy chunk is from an older deployment. An i18n key. */
+export const COMPAT_LOAD_STALE = "app updated — reload the page to enable compatibility mode";
+
 /** Do `algorithms` in JavaScript from now on, in this page (the code is loaded only here). */
-export async function enterCompatMode(algorithms: readonly SoftAlgorithm[]): Promise<void> {
-  let loaded: typeof import("./soft25519");
+export async function enterCompatMode(
+  algorithms: readonly SoftAlgorithm[],
+  {
+    load = () => import("./soft25519"),
+    classifyError = classifyChunkLoadError,
+  }: {
+    load?: () => Promise<Pick<typeof import("./soft25519"), "installSoftCurves">>;
+    classifyError?: (error: unknown) => Promise<ChunkFailureKind>;
+  } = {},
+): Promise<void> {
+  let loaded: Pick<typeof import("./soft25519"), "installSoftCurves">;
   try {
-    loaded = await import("./soft25519");
+    loaded = await load();
   } catch (error) {
     console.warn("compat: loading compatibility mode failed:", error);
-    throw new Error(COMPAT_LOAD_FAILED);
+    const kind = await classifyError(error);
+    throw new Error(kind === "stale" ? COMPAT_LOAD_STALE : COMPAT_LOAD_FAILED);
   }
   loaded.installSoftCurves(algorithms);
   soft = SOFT_ALGORITHMS.filter((a) => soft.includes(a) || algorithms.includes(a));

@@ -116,6 +116,7 @@ import { mountUpdates } from "./updates";
 import { mountMcp } from "./mcp";
 import { mountList } from "./list";
 import { mountVoice } from "./voice";
+import { mountLazyBoundary } from "./lazy-boundary";
 import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
 
@@ -1016,6 +1017,8 @@ if (fixture === "new-chat") {
   mountList();
 } else if (fixture === "voice") {
   await mountVoice(query);
+} else if (fixture === "lazy-boundary") {
+  await mountLazyBoundary(query);
 } else if (fixture === "voice-recording") {
   await mountVoiceRecording(query);
 } else {

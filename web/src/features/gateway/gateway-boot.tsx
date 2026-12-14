@@ -22,6 +22,7 @@ import { stopGatewayShell } from "@/features/machines/shells";
 import { currentUser } from "@/lib/auth";
 import { LOCAL } from "@/lib/machines/key";
 import { apiFor, transportFor } from "@/lib/machines/registry";
+import { classifyChunkLoadError, type ChunkFailureKind } from "@/lib/stale-chunk";
 
 /** How often the page looks again at whether it should show other devices. */
 export const RECHECK_MS = 60_000;
@@ -46,9 +47,11 @@ const loadGatewayShell = () => import("./gateway-shell");
 export function GatewayBoot({
   loadShell = loadGatewayShell,
   retryMs = RECHECK_MS,
+  classifyError = classifyChunkLoadError,
 }: {
   loadShell?: () => Promise<Pick<typeof import("./gateway-shell"), "bootGatewayShell">>;
   retryMs?: number;
+  classifyError?: (error: unknown) => Promise<ChunkFailureKind>;
 } = {}) {
   const queryClient = useQueryClient();
   const { data } = useQuery({
@@ -60,8 +63,11 @@ export function GatewayBoot({
   // Bumped after a `bye` once the status was looked at again, and when the
   // shell's chunk did not come: a new gateway, if still shown.
   const [round, setRound] = useState(0);
+  // Latched once probing confirms the gateway chunk is gone from a newer build,
+  // so this tab stops polling a guaranteed 404 every 60 seconds until reload.
+  const [stale, setStale] = useState(false);
   useEffect(() => {
-    if (!show) {
+    if (!show || stale) {
       stopGatewayShell();
       return;
     }
@@ -86,10 +92,16 @@ export function GatewayBoot({
           user: currentUser() ?? null,
         });
       },
-      () => {
-        // The chunk did not come (the link dropped, or the server moved to
-        // another build): fetched again at the next look.
-        if (!gone) again = setTimeout(() => setRound((n) => n + 1), retryMs);
+      (error) => {
+        void classifyError(error).then((kind) => {
+          if (gone) return;
+          if (kind === "stale") {
+            setStale(true);
+            return;
+          }
+          // Transient link/server failure: try again at the next look.
+          again = setTimeout(() => setRound((n) => n + 1), retryMs);
+        });
       },
     );
     return () => {
@@ -98,6 +110,6 @@ export function GatewayBoot({
       stopBoot?.();
       stopGatewayShell();
     };
-  }, [show, round, queryClient, loadShell, retryMs]);
+  }, [show, stale, round, queryClient, loadShell, retryMs, classifyError]);
   return null;
 }
