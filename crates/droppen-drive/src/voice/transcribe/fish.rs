@@ -6,7 +6,16 @@
 //! codes (and ignores one it does not know), the tag's primary subtag of
 //! two or three letters; to the other models its ISO 639-1 code, the form
 //! `transcribe-1-pro` documents, or none.
+//!
+//! The Pro models (`transcribe-1-pro`, `transcribe-2-pro`) default to
+//! `diarize=auto`, which prefixes speaker turns in `text` with inline markers
+//! such as `<|speaker:0|>`. Requests to those models pass `diarize=false`,
+//! and [`text`] strips any `<|…|>` special markers regardless so transcripts
+//! stay plain speech even if a model ignores the parameter.
 
+use std::sync::OnceLock;
+
+use regex::Regex;
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
 
@@ -15,11 +24,16 @@ use crate::voice::store::VoiceProvider;
 
 /// The model that takes a three-letter (ISO 639-3) language code too.
 const TAKES_ISO_639_3: &str = "transcribe-2-pro";
+/// The models that accept the `diarize` multipart field (`transcribe-1` does not).
+const TAKES_DIARIZE: [&str; 2] = ["transcribe-1-pro", "transcribe-2-pro"];
 
 /// The request for `wav`.
 pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: Vec<u8>) -> reqwest::RequestBuilder {
     let audio = Part::bytes(wav).file_name("audio.wav").mime_str("audio/wav").expect("a valid MIME type");
     let mut form = Form::new().part("audio", audio);
+    if TAKES_DIARIZE.contains(&provider.model.as_str()) {
+        form = form.text("diarize", "false");
+    }
     let code = match provider.model.as_str() {
         TAKES_ISO_639_3 => provider.language.as_deref().and_then(primary_subtag),
         _ => provider.language.as_deref().and_then(iso_639_1),
@@ -39,7 +53,21 @@ pub(super) fn request(client: &reqwest::Client, provider: &VoiceProvider, wav: V
 
 /// The text of a successful answer: `{"text": …, "segments": […]}`.
 pub(super) fn text(body: &Value) -> Result<String, &'static str> {
-    body["text"].as_str().map(str::to_string).ok_or("the provider's answer holds no text")
+    body["text"].as_str().map(strip_markers).ok_or("the provider's answer holds no text")
+}
+
+/// Strips inline special markers (`<|…|>`, e.g. `<|speaker:0|>`) from a
+/// transcript, collapses whitespace across removed markers to a single space,
+/// and trims the ends. Ordinary `<` and `|` characters in speech are left intact.
+fn strip_markers(raw: &str) -> String {
+    static MARKER: OnceLock<Regex> = OnceLock::new();
+    let marker = MARKER.get_or_init(|| Regex::new(r"<\|[^|\s<>]+\|>").expect("valid marker pattern"));
+    marker
+        .split(raw)
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Fish's own rule: a `400` whose `code` is `invalid_request` (the body
