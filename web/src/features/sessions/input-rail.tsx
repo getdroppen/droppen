@@ -187,7 +187,9 @@ function firstLine(input: Pick<SessionInput, "preview">): string {
 /**
  * `▲ +N` / `▼ +N`: the inputs past an end of the rail, and the way to them.
  * The count is one line under the caret, centred on the gutter; wider than it
- * (`+12K`), it reaches a little past both sides.
+ * (`+12K`), it reaches a little past both sides, drawn over the list's edge
+ * and the rows' but taking no pointer from them: the cap is still the
+ * gutter's 16px.
  */
 function Cap({ up, n, onClick, busy = false }: { up: boolean; n: number; onClick: () => void; busy?: boolean }) {
   const { t } = useTranslation();
@@ -204,7 +206,7 @@ function Cap({ up, n, onClick, busy = false }: { up: boolean; n: number; onClick
       className={cn("flex w-4 shrink-0 flex-col items-center gap-0.5 py-0.5 text-faint hover:bg-hover hover:text-fg", !up && "flex-col-reverse")}
     >
       {busy ? <CircleNotchIcon aria-hidden="true" className="size-3 animate-spin" /> : <Icon aria-hidden="true" className="size-3" />}
-      <span aria-hidden="true" className="font-mono text-2xs leading-none whitespace-nowrap tabular-nums">
+      <span aria-hidden="true" className="pointer-events-none relative z-10 font-mono text-2xs leading-none whitespace-nowrap tabular-nums">
         {capCount(n)}
       </span>
     </button>
