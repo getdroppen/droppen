@@ -30,13 +30,16 @@
 //! * **framing** — the response's `Content-Security-Policy` is replaced with
 //!   `frame-ancestors 'self'` and `X-Frame-Options` removed, so the app can be
 //!   framed by our own UI and by nothing else.
-//! * **capture** — a `Permissions-Policy` of `microphone=(), camera=(),
-//!   display-capture=()` is added after whatever the app sent (the last
-//!   value of a key wins), so no document of the app's, nor any frame inside
-//!   one, can open a microphone, a camera or the screen. The app shares our
-//!   origin, so it would otherwise get the microphone our UI was given (the
-//!   desktop app's Linux web view cannot tell the frames apart); our UI's
-//!   `<iframe allow>` says the same.
+//! * **capture** — the response's `Permissions-Policy` is replaced with
+//!   `microphone=(), camera=(), display-capture=()`, so no document of the
+//!   app's, nor any frame inside one, can open a microphone, a camera or the
+//!   screen. Replaced, not added to: browsers parse every value of the header
+//!   as one, so a malformed policy of the app's would make them drop ours
+//!   with it; whatever else the app forbade itself goes too. The app shares
+//!   our origin, so it would otherwise get the microphone our UI was given
+//!   (the desktop app's Linux web view cannot tell the frames apart).
+//!   Chromium and Firefox enforce the header; WebKit enforces only our UI's
+//!   `<iframe allow>`, which says the same.
 //! * **websockets** — a byte passthrough. The client's handshake is written to
 //!   the upstream verbatim (which is what preserves `Sec-WebSocket-Protocol`
 //!   and any extension negotiation), the upstream's `101` is returned verbatim,
@@ -307,8 +310,7 @@ trait ProxyHeaders {
     /// one's.
     fn forwarded(&self) -> HeaderMap;
 
-    /// Replace the app's framing policy with ours, and add our capture policy
-    /// after the app's own.
+    /// Replace the app's framing and capture policies with ours.
     fn reframe(&mut self);
 }
 
@@ -346,7 +348,7 @@ impl ProxyHeaders for HeaderMap {
     fn reframe(&mut self) {
         self.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FRAME_ANCESTORS));
         self.remove(header::X_FRAME_OPTIONS);
-        self.append(PERMISSIONS_POLICY, HeaderValue::from_static(NO_CAPTURE));
+        self.insert(PERMISSIONS_POLICY, HeaderValue::from_static(NO_CAPTURE));
     }
 }
 
