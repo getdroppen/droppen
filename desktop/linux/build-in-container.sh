@@ -190,6 +190,29 @@ cp "$TOOLS/$LINUXDEPLOY" "$TOOLS/AppRun-$ARCH" "$XDG_CACHE_HOME/tauri/"
 export LDAI_RUNTIME_FILE=$TOOLS/runtime-$ARCH
 export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/work/target CARGO_BUILD_BUILD_DIR=/work/build
 
+# The GStreamer plugins the AppImage carries (tauri.linux.conf.json's
+# bundleMediaFramework): what the web view's microphone and its Web Audio
+# need, and no more — the bundler's GStreamer plugin would otherwise take
+# every plugin installed here, with the codecs they link. The core's elements
+# and plugin scanner (libgstreamer1.0-0); audioconvert, audioresample, app,
+# volume and playback (gstreamer1.0-plugins-base); pulseaudio, which also
+# reaches PipeWire through pipewire-pulse, autodetect and interleave
+# (gstreamer1.0-plugins-good); and alsa (gstreamer1.0-alsa), for a desktop
+# with no sound server. WebKit hands a captured track to Web Audio through
+# playback's uridecodebin3 and interleave's deinterleave: without them the
+# page records only silence. Copied as they are, so LIBRARIES traces each to
+# its package. The .deb carries none: its libwebkit2gtk-4.1-0 depends on the
+# distribution's plugins.
+GST_PLUGINS="coreelements audioconvert audioresample app volume playback pulseaudio autodetect interleave alsa"
+GST_STAGE=/work/gstreamer
+rm -rf "$GST_STAGE" && mkdir -p "$GST_STAGE/plugins" "$GST_STAGE/helpers"
+for plugin in $GST_PLUGINS; do
+  cp "/usr/lib/$ARCH-linux-gnu/gstreamer-1.0/libgst$plugin.so" "$GST_STAGE/plugins/" || die "no GStreamer plugin $plugin here"
+done
+cp "/usr/lib/$ARCH-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner" "$GST_STAGE/helpers/" || die "no gst-plugin-scanner here"
+export GSTREAMER_PLUGINS_DIR=$GST_STAGE/plugins
+export GSTREAMER_HELPERS_DIR=$GST_STAGE/helpers
+
 CHECK=/work/check
 BUNDLE=$CARGO_TARGET_DIR/$TARGET/release/bundle
 DEB=$BUNDLE/deb/Droppen_${VERSION}_$DEBARCH.deb
@@ -274,7 +297,7 @@ inspect_appimage() {
     case "$file" in
       usr/bin/Droppen | usr/bin/droppen-server | usr/lib/Droppen/* | usr/share/doc/droppen/* \
         | usr/share/applications/Droppen.desktop | usr/share/icons/hicolor/*/apps/Droppen.png | Droppen.desktop \
-        | AppRun | AppRun.wrapped | apprun-hooks/linuxdeploy-plugin-gtk.sh \
+        | AppRun | AppRun.wrapped | apprun-hooks/linuxdeploy-plugin-gtk.sh | apprun-hooks/linuxdeploy-plugin-gstreamer.sh \
         | usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache | usr/lib/gio/modules/giomodule.cache \
         | usr/lib/gtk-3.0/3.0.0/immodules.cache | usr/share/glib-2.0/schemas/gschemas.compiled \
         | usr/share/common-licenses/* | usr/share/doc/*/copyright)
@@ -326,7 +349,7 @@ PUBKEY=$(sed -n 's/.*"pubkey": *"\([^"]*\)".*/\1/p' "$TAURI_DIR/tauri.conf.json"
 [ -n "$PUBKEY" ] || die "cannot read the updater public key of tauri.conf.json"
 check_program() { # program, where
   local needle
-  for needle in DROPPEN_DESKTOP_TEST_CONTROL DROPPEN_DESKTOP_KEYCHAIN 'test control is on' DROPPEN_DESKTOP_UPDATE_ENDPOINT DROPPEN_DESKTOP_TEST_HUB app.droppen.desktop.e2e; do
+  for needle in DROPPEN_DESKTOP_TEST_CONTROL DROPPEN_DESKTOP_KEYCHAIN 'test control is on' DROPPEN_DESKTOP_UPDATE_ENDPOINT DROPPEN_DESKTOP_TEST_HUB DROPPEN_DESKTOP_MOCK_MEDIA app.droppen.desktop.e2e; do
     if LC_ALL=C grep -aqF -- "$needle" "$1"; then bad "$2: a release build with the end-to-end build's $needle in it"; fi
   done
   LC_ALL=C grep -aqF -- "$PUBKEY" "$1" || bad "$2: does not carry the updater public key of tauri.conf.json"
@@ -381,6 +404,21 @@ HOST_GLIBC=GLIBC_$(getconf GNU_LIBC_VERSION | awk '{ print $2 }')
 [ "$(printf '%s\n%s\n' "$GLIBC" "$HOST_GLIBC" | sort -t. -k2,2n | tail -n 1)" = "$HOST_GLIBC" ] \
   || bad "the AppImage needs $GLIBC, more than the image's $HOST_GLIBC"
 echo "ok: the AppImage needs $GLIBC at most"
+# Its GStreamer plugins are the ones above, with the scanner and no other
+# helper.
+GOT=$(cd "$ROOT/usr/lib/gstreamer-1.0" 2>/dev/null && ls | LC_ALL=C sort | xargs || true)
+WANT=$(for plugin in $GST_PLUGINS; do echo "libgst$plugin.so"; done | LC_ALL=C sort | xargs)
+if [ "$GOT" = "$WANT" ]; then echo "ok: the AppImage's GStreamer plugins: $GOT"; else bad "the AppImage's GStreamer plugins are '$GOT', not '$WANT'"; fi
+GOT=$(cd "$ROOT/usr/lib/gstreamer1.0/gstreamer-1.0" 2>/dev/null && ls | xargs || true)
+if [ "$GOT" = gst-plugin-scanner ]; then echo "ok: the AppImage's GStreamer helper: $GOT"; else bad "the AppImage's GStreamer helpers are '$GOT', not gst-plugin-scanner"; fi
+# What AppRun's hooks export is what the app takes out of the environment of
+# what it starts (desktop/core/src/appimage.rs).
+KEPT=""
+for name in $(sed -n 's/^export \([A-Za-z0-9_]*\)=.*/\1/p' "$ROOT"/apprun-hooks/*.sh | LC_ALL=C sort -u); do
+  grep -qF "\"$name\"" "$SRC/desktop/core/src/appimage.rs" || KEPT="$KEPT $name"
+done
+if [ -z "$KEPT" ]; then echo "ok: every variable AppRun's hooks export is one desktop/core/src/appimage.rs takes back"
+else bad "AppRun's hooks export$KEPT, which desktop/core/src/appimage.rs does not take back"; fi
 while IFS=$'\t' read -r file why; do bad "$file is in the AppImage, but is $why"; done <"$UNTRACED"
 for pkg in $MISSING; do bad "the AppImage has no copyright file for $pkg"; done
 # Each copyright file is its package's.

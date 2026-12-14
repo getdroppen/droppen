@@ -1,6 +1,7 @@
 //! Web view permission enforcement, wired to [`droppen_desktop_core::permission`].
 //!
-//! Two layers work together:
+//! Three layers: the first on every platform, the second on macOS, the third
+//! on Linux.
 //!
 //! 1. Tauri's cross-platform [`tauri::WebviewWindowBuilder::on_permission_request`]
 //!    replaces `wry`'s default handler (which otherwise grants media capture to
@@ -15,6 +16,22 @@
 //!    with [`droppen_desktop_core::permission::decide_frame`]. If installing
 //!    the delegate ever fails, requests fall through to layer 1 and are denied
 //!    rather than falling back to a frame-unaware allow.
+//! 3. On Linux, [`install_linux_handler`] turns WebKitGTK's media stream on
+//!    (`enable-media-stream`; not `enable-webrtc`, which voice input does not
+//!    need) together with a `permission-request` handler of its own, which
+//!    decides media requests with [`droppen_desktop_core::permission::decide`]
+//!    from the request's own flags ([`MediaRequest`], screen capture told
+//!    apart) and the main frame's URL. Layer 1 leaves media requests to it
+//!    ([`linux_fallback`]); if installing it fails, WebKitGTK's own default,
+//!    deny, answers them, and the media stream stays off. WebKitGTK says
+//!    neither which frame asks nor its origin, so frames are kept from asking
+//!    instead: [`FRAME_MEDIA_GUARD`] in every frame it reaches, and the
+//!    embedded apps' `<iframe allow>`, which WebKit enforces itself for the
+//!    frame and every frame inside it. The latter is required: the guard
+//!    replaces the calls only in the documents WebKit runs it in, and the
+//!    page's own calls, applied to a frame's `MediaDevices`, reach WebKit as
+//!    that frame's request. (Their responses' `Permissions-Policy` says the
+//!    same to other browsers; WebKit does not enforce the header.)
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,6 +41,15 @@ use tauri::webview::{PermissionKind as TauriPermissionKind, PermissionResponse};
 use tauri::{Runtime, Webview, WebviewWindow};
 
 use crate::shell::Shell;
+
+#[cfg(doc)]
+use droppen_desktop_core::permission::MediaRequest;
+
+/// Runs at the start of every document in every frame on Linux
+/// (`frame-media-guard.js`): in any frame but the window's own page, the
+/// media capture calls are replaced for good by ones that refuse with
+/// `NotAllowedError`.
+pub const FRAME_MEDIA_GUARD: &str = include_str!("frame-media-guard.js");
 
 /// Formatting wrapper for an optional [`Origin`] that prints `<opaque>` when
 /// absent and never logs paths, queries, or fragments.
@@ -65,11 +91,30 @@ pub fn decide_tauri_fallback(macos_fail_closed: bool, origin: Option<&Origin>, k
     }
 }
 
+/// Policy applied inside Tauri's `on_permission_request` callback on Linux.
+///
+/// A microphone, camera or screen request is left to WebKitGTK
+/// ([`PermissionResponse::Default`]: `wry` then lets the signal go on), where
+/// the handler [`install_linux_handler`] connects decides it with the request's
+/// own flags — `wry` 0.57 takes "neither audio nor video" for the screen —
+/// and, should that handler be missing, WebKitGTK's default denies it. Any
+/// other permission is denied here.
+pub fn linux_fallback(kind: TauriPermissionKind) -> PermissionResponse {
+    match kind {
+        TauriPermissionKind::Microphone | TauriPermissionKind::Camera | TauriPermissionKind::DisplayCapture => PermissionResponse::Default,
+        _ => PermissionResponse::Deny,
+    }
+}
+
 /// Handle a Tauri [`on_permission_request`](tauri::WebviewWindowBuilder::on_permission_request)
 /// callback using the web view's current URL and the shell's active port.
 pub(crate) fn handle_tauri_request<R: Runtime>(webview: &Webview<R>, kind: TauriPermissionKind, port: Option<u16>) -> PermissionResponse {
     let origin = webview.url().ok().and_then(|url| Origin::from_url(&url));
-    let response = decide_tauri_fallback(cfg!(target_os = "macos"), origin.as_ref(), kind, port);
+    let response = if cfg!(target_os = "linux") {
+        linux_fallback(kind)
+    } else {
+        decide_tauri_fallback(cfg!(target_os = "macos"), origin.as_ref(), kind, port)
+    };
     if response == PermissionResponse::Deny {
         if cfg!(target_os = "macos") {
             log::warn!(
@@ -93,6 +138,88 @@ pub(crate) fn install_macos_delegate<R: Runtime>(window: &WebviewWindow<R>, shel
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (window, shell);
+    }
+}
+
+/// On Linux, turn the media stream on in `window`'s web view together with
+/// the `permission-request` handler that decides it (see the module notes).
+/// Elsewhere this is a no-op.
+pub(crate) fn install_linux_handler<R: Runtime>(window: &WebviewWindow<R>, shell: Arc<Shell>) {
+    #[cfg(target_os = "linux")]
+    linux::install(window, shell);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, shell);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::sync::Arc;
+
+    use droppen_desktop_core::permission::{self, Decision, MediaRequest, Origin};
+    use tauri::{Runtime, WebviewWindow};
+    use webkit2gtk::glib::translate::ToGlibPtr;
+    use webkit2gtk::glib::Cast;
+    use webkit2gtk::{
+        PermissionRequest, PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebView, WebViewExt,
+    };
+
+    use super::OriginDisplay;
+    use crate::shell::Shell;
+
+    pub(super) fn install<R: Runtime>(window: &WebviewWindow<R>, shell: Arc<Shell>) {
+        let result = window.with_webview(move |platform| {
+            let webview = platform.inner();
+            let Some(settings) = WebViewExt::settings(&webview) else {
+                log::warn!("no microphone in this window: its web view has no settings");
+                return;
+            };
+            // The handler first, so the media stream is never on without it.
+            webview.connect_permission_request(move |webview, request| decide(webview, request, &shell));
+            settings.set_enable_media_stream(true);
+            #[cfg(feature = "e2e")]
+            if std::env::var_os(crate::testctl::MOCK_MEDIA_ENV).is_some_and(|value| value == "1") {
+                log::warn!("mock capture devices are on ({})", crate::testctl::MOCK_MEDIA_ENV);
+                settings.set_enable_mock_capture_devices(true);
+            }
+        });
+        if let Err(error) = result {
+            log::warn!("no microphone in this window: cannot install its permission handler: {error}");
+        }
+    }
+
+    /// The `permission-request` signal's handler: a media request is answered
+    /// here (`true`); anything else goes on to WebKitGTK's default (`false`),
+    /// which `wry` has already answered through Tauri's callback.
+    fn decide(webview: &WebView, request: &PermissionRequest, shell: &Shell) -> bool {
+        let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() else {
+            return false;
+        };
+        let kind = MediaRequest {
+            is_for_audio: media.is_for_audio_device(),
+            is_for_video: media.is_for_video_device(),
+            is_for_display: is_for_display(media),
+        }
+        .kind();
+        let origin = webview.uri().and_then(|uri| Origin::parse(uri.as_str()));
+        match permission::decide(origin.as_ref(), kind, shell.port()) {
+            Decision::Allow => media.allow(),
+            Decision::Deny => {
+                log::warn!("denied {kind:?} media request (webview_origin={})", OriginDisplay(origin.as_ref()));
+                media.deny();
+            }
+        }
+        true
+    }
+
+    /// Whether the request is for the screen, a window or a tab — which the
+    /// web view crate has no wrapper for.
+    fn is_for_display(request: &UserMediaPermissionRequest) -> bool {
+        // SAFETY: `request` is a live WebKitUserMediaPermissionRequest,
+        // borrowed for the call, which only reads it. WebKitGTK has had the
+        // function since 2.34; the web view crate already needs 2.38.
+        unsafe { webkit2gtk::ffi::webkit_user_media_permission_is_for_display_device(request.to_glib_none().0) != 0 }
     }
 }
 

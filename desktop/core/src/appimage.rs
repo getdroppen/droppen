@@ -5,7 +5,10 @@
 //! `$ARGV0` and `$OWD`). Then AppRun — linuxdeploy's script, which sources its
 //! GTK plugin's hook (`apprun-hooks/linuxdeploy-plugin-gtk.sh`) and runs
 //! AppImageKit's `AppRun.wrapped` — points the launch's programs, libraries and
-//! data into the mount. In the AppImage `desktop/build-linux.sh` builds, it:
+//! data into the mount. In the AppImage `desktop/build-linux.sh` builds, it
+//! also sources the GStreamer plugin's hook
+//! (`apprun-hooks/linuxdeploy-plugin-gstreamer.sh`, for the audio plugins the
+//! microphone needs), and:
 //!
 //! * puts the mount's folders in front of `PATH`, `LD_LIBRARY_PATH`,
 //!   `PERLLIB`, `PYTHONPATH`, `QT_PLUGIN_PATH` and `XDG_DATA_DIRS` ([`PREPENDED`]:
@@ -17,7 +20,10 @@
 //!   `PYTHONHOME`, all into the mount; `GST_PLUGIN_SYSTEM_PATH` and
 //!   `GST_PLUGIN_SYSTEM_PATH_1_0`, the mount's and then `QT_PLUGIN_PATH`'s old
 //!   value (AppRun's slip); `GTK_THEME`, light or dark Adwaita; and
-//!   `PYTHONDONTWRITEBYTECODE`.
+//!   `PYTHONDONTWRITEBYTECODE`; and, from the GStreamer hook,
+//!   `GST_PLUGIN_PATH_1_0`, `GST_PLUGIN_SCANNER_1_0` and `GST_PTP_HELPER_1_0`
+//!   into the mount, and `GST_REGISTRY_REUSE_PLUGIN_SCANNER=no`, which names
+//!   no path and so has to be listed to go.
 //!
 //! That is the app's own environment, and right for it. What it starts is not
 //! the AppImage — the server, the sessions and terminals the server starts
@@ -41,8 +47,8 @@ const RUNTIME: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
 /// the launch after them (none: an empty entry).
 pub const PREPENDED: [&str; 6] = ["PATH", "LD_LIBRARY_PATH", "PERLLIB", "PYTHONPATH", "QT_PLUGIN_PATH", "XDG_DATA_DIRS"];
 
-/// What AppRun and its GTK hook set, whatever was there before.
-pub const SET: [&str; 13] = [
+/// What AppRun and its GTK and GStreamer hooks set, whatever was there before.
+pub const SET: [&str; 17] = [
     "GTK_PATH",
     "GTK_DATA_PREFIX",
     "GTK_EXE_PREFIX",
@@ -56,6 +62,10 @@ pub const SET: [&str; 13] = [
     "GST_PLUGIN_SYSTEM_PATH_1_0",
     "GTK_THEME",
     "PYTHONDONTWRITEBYTECODE",
+    "GST_PLUGIN_PATH_1_0",
+    "GST_PLUGIN_SCANNER_1_0",
+    "GST_PTP_HELPER_1_0",
+    "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
 ];
 
 /// What the GTK hook puts after its own folder in `XDG_DATA_DIRS`.

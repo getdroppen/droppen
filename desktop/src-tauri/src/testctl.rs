@@ -22,6 +22,7 @@
 //! | `state` | reports window visibility and URL kind, the menu-bar count, the phase, port and server pid |
 //! | `snapshot <file.png>` | writes the main window's web content to a PNG |
 //! | `js <code>` | runs `code` in the main window's page (for setting up a case) |
+//! | `eval <expression>` | reports the value of `expression` in the main window's page, as JSON |
 //! | `probe` | reports the [`probe`]'s reading of the page now, without a page load (the first-run guide's steps are one page) |
 //! | `update-check` | what *Check for Updates…* does: an asked-for check |
 //! | `update-notes` | chooses *Release Notes* |
@@ -37,6 +38,10 @@
 //!
 //! The same build logs a probe of what the web view supports after each page
 //! load ([`probe`]) — feature flags only, never the page's text.
+//!
+//! On Linux, [`MOCK_MEDIA_ENV`]`=1` gives the web view WebKitGTK's mock
+//! microphone and camera in place of the machine's (`permission.rs`), so a
+//! run on a machine with no sound card can record.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -50,6 +55,10 @@ use crate::shell::Shell;
 
 /// The environment variable naming the control directory.
 pub const ENV: &str = "DROPPEN_DESKTOP_TEST_CONTROL";
+
+/// The environment variable that, set to `1`, gives the web view WebKitGTK's
+/// mock capture devices (Linux).
+pub const MOCK_MEDIA_ENV: &str = "DROPPEN_DESKTOP_MOCK_MEDIA";
 
 /// Whether `dir` may be a control directory: a real directory (not a link),
 /// owned by this user, readable and writable by nobody else.
@@ -212,7 +221,25 @@ fn run<R: Runtime>(app: &AppHandle<R>, reply: &Reply, command: &str) {
             reply.send(json!({ "command": "js", "ok": ok }));
         }
         "probe" => probe_now(app, reply),
+        "eval" => evaluate(app, reply, argument),
         other => reply.send(json!({ "command": other, "ok": false, "error": "unknown command" })),
+    }
+}
+
+/// The value of `expression` in the main window's page, as the web view
+/// encodes it (JSON): for reading back what a `js` case left in the page.
+fn evaluate<R: Runtime>(app: &AppHandle<R>, reply: &Reply, expression: &str) {
+    let Some(window) = app.get_webview_window(crate::window::MAIN) else {
+        reply.send(json!({ "command": "eval", "ok": false, "error": "no window" }));
+        return;
+    };
+    let answer = reply.clone();
+    let evaluated = window.eval_with_callback(expression, move |encoded| {
+        let value = serde_json::from_str::<serde_json::Value>(&encoded).ok();
+        answer.send(json!({ "command": "eval", "ok": value.is_some(), "value": value }));
+    });
+    if let Err(error) = evaluated {
+        reply.send(json!({ "command": "eval", "ok": false, "error": error.to_string() }));
     }
 }
 

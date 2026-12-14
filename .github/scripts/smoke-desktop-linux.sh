@@ -20,7 +20,9 @@
 #   the AppImage   unpacked and run by its own runtime (APPIMAGE_EXTRACT_AND_RUN:
 #                  a container has no FUSE), with the system libraries
 #                  linuxdeploy leaves to the system installed, as a desktop has
-#                  them
+#                  them; and first its GStreamer plugins checked: the ten
+#                  voice input records with and the plugin scanner, each with
+#                  every library it needs found, in the AppImage or there
 # Every start is a user's, under Xvfb and a D-Bus session of its own: the app
 # must start its server and log in to it, the server must answer
 # /api/auth/status as the desktop app's, the app must catch SIGTERM, and on
@@ -101,6 +103,28 @@ start_app() { # command...
   echo "ok: down on SIGTERM, its server stopped gracefully"
 }
 
+# The AppImage's GStreamer plugins (desktop/linux/build-in-container.sh's
+# GST_PLUGINS) and its plugin scanner, unpacked: each there, and each library
+# each needs found by the loader, through the run path linuxdeploy set (the
+# AppImage's own) or on this system (what linuxdeploy leaves to it, ALSA's
+# libasound among them).
+check_gstreamer() { # os
+  local root=/tmp/appimage-check/squashfs-root file out rc missing
+  mkdir -p /tmp/appimage-check
+  (cd /tmp/appimage-check && /in/Droppen-*.AppImage --appimage-extract >/dev/null) || die "$1: the AppImage does not unpack"
+  for file in libgstcoreelements.so libgstaudioconvert.so libgstaudioresample.so libgstapp.so \
+    libgstvolume.so libgstplayback.so libgstpulseaudio.so libgstautodetect.so libgstinterleave.so libgstalsa.so \
+    ../gstreamer1.0/gstreamer-1.0/gst-plugin-scanner; do
+    [ -f "$root/usr/lib/gstreamer-1.0/$file" ] || die "$1: the AppImage has no usr/lib/gstreamer-1.0/$file"
+    out=$(ldd "$root/usr/lib/gstreamer-1.0/$file" 2>&1) && rc=0 || rc=$?
+    missing=$(printf '%s\n' "$out" | grep 'not found' || true)
+    [ -z "$missing" ] || die "$1: the AppImage's ${file##*/} needs what neither it nor the system has: $(echo $missing)"
+    [ "$rc" = 0 ] || die "$1: ldd fails on the AppImage's ${file##*/} (exit $rc): $(echo $out)"
+  done
+  rm -rf /tmp/appimage-check
+  echo "ok: $1: the AppImage's ten GStreamer plugins and its plugin scanner find every library they need"
+}
+
 # In a container, as root: what the bundle needs, a user, and one start as it.
 in_container() { # deb|appimage
   local kind=$1 os
@@ -119,11 +143,14 @@ in_container() { # deb|appimage
   else
     # What linuxdeploy's excludelist leaves to the system: the graphics
     # drivers' libraries, fontconfig and what text rendering needs, the C++
-    # runtime, and a font.
+    # runtime, ALSA's library (libasound2t64 since Ubuntu 24.04), and a font.
+    local asound=libasound2
+    apt-cache show libasound2t64 >/dev/null 2>&1 && asound=libasound2t64
     apt-get install -y -qq --no-install-recommends "${base[@]}" \
       libgl1 libegl1 libgles2 libgbm1 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 \
-      libwayland-client0 libx11-xcb1 libxcb1 libexpat1 libgmp10 libgpg-error0 libstdc++6 fonts-dejavu-core \
+      libwayland-client0 libx11-xcb1 libxcb1 libexpat1 libgmp10 libgpg-error0 libstdc++6 "$asound" fonts-dejavu-core \
       >/tmp/apt.log 2>&1 || { tail -n 20 /tmp/apt.log >&2; die "$os: apt cannot install the AppImage's system libraries"; }
+    check_gstreamer "$os"
     set -- env APPIMAGE_EXTRACT_AND_RUN=1 /in/Droppen-*.AppImage
   fi
   useradd -m smoke
