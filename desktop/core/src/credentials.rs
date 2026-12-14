@@ -235,10 +235,10 @@ fn keychain_item(instance: &str) -> Box<dyn KeyStore> {
 pub struct LayeredStore {
     primary: Option<Box<dyn KeyStore>>,
     fallback: Box<dyn KeyStore>,
-    /// Whether a [`LayeredStore::load`] in this run has read a credential from
-    /// `primary`: only then is an item there known to be the app's, and one a
+    /// Whether this run has read a credential from `primary` or written one
+    /// there: only then is an item there known to be the app's, and one a
     /// later load would read first.
-    read_primary: AtomicBool,
+    primary_known: AtomicBool,
 }
 
 /// Where a load found the credential, for the log.
@@ -258,7 +258,7 @@ impl LayeredStore {
         Self {
             primary,
             fallback,
-            read_primary: AtomicBool::new(false),
+            primary_known: AtomicBool::new(false),
         }
     }
 
@@ -276,7 +276,7 @@ impl LayeredStore {
         if let Some(primary) = &self.primary {
             match primary.load() {
                 Ok(Some(credential)) => {
-                    self.read_primary.store(true, Ordering::SeqCst);
+                    self.primary_known.store(true, Ordering::SeqCst);
                     return (Some(credential), Found::Primary);
                 }
                 Ok(None) => {}
@@ -301,15 +301,17 @@ impl LayeredStore {
     /// [`LayeredStore::load`] reads the keychain first: a stale login read back
     /// from there would stand for an account the app no longer signs in as. So
     /// the keychain's item goes, if it lets it, but only when this run read it
-    /// (it is there, and it is the app's) and the file reads back as
-    /// `credential`. An item this run could not read (a locked keychain,
-    /// access refused) stays, or the secret would be left in the file for
-    /// good: a later run that can read it is refused that stale login, sets a
-    /// new password and keeps it in the keychain again, removing the file.
+    /// or wrote it (it is there, and it is the app's) and the file reads back
+    /// as `credential`. An item this run could neither read nor write (a
+    /// locked keychain, access refused) stays, or the secret would be left in
+    /// the file for good: a later run that can read it is refused that stale
+    /// login, sets a new password and keeps it in the keychain again, removing
+    /// the file.
     pub fn save(&self, credential: &Credential) -> Result<&'static str, StoreError> {
         if let Some(primary) = &self.primary {
             match primary.save(credential) {
                 Ok(()) => {
+                    self.primary_known.store(true, Ordering::SeqCst);
                     if let Err(error) = self.fallback.delete() {
                         log::warn!("could not remove the old {} credential: {error}", self.fallback.kind());
                     }
@@ -321,8 +323,8 @@ impl LayeredStore {
         self.fallback.save(credential)?;
         if let Some(primary) = &self.primary {
             let (kind, file) = (primary.kind(), self.fallback.kind());
-            if !self.read_primary.load(Ordering::SeqCst) {
-                log::info!("left any {kind} credential where it is: this run read none from the {kind}");
+            if !self.primary_known.load(Ordering::SeqCst) {
+                log::info!("left any {kind} credential where it is: this run neither read nor wrote one there");
             } else {
                 match self.fallback.load() {
                     Ok(Some(written)) if written == *credential => {

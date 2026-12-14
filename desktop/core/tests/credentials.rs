@@ -1,7 +1,7 @@
 //! When a save falls back to the file, [`LayeredStore`] removes the keychain's
-//! item only if this run read it and the file reads back the new login. A
-//! later start that can read a kept item moves the login back into the
-//! keychain.
+//! item only if this run read or wrote it and the file reads back the new
+//! login. A later start that can read a kept item moves the login back into
+//! the keychain.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -189,6 +189,33 @@ fn an_item_read_in_this_run_goes_once_the_file_holds_the_new_login() {
 }
 
 #[test]
+fn an_item_written_in_this_run_goes_when_a_later_write_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let file = root.path().join("credentials.json");
+    let keychain = Keychain::holding(None);
+    let store = layered(&keychain, &file);
+    let lines = logged(|| {
+        assert_eq!(store.load(), (None, Found::Nowhere));
+        assert_eq!(store.save(&login("password-1")).expect("save"), "keychain");
+        // Later in the same run the keychain refuses the next password (a
+        // reset after the server refused the login): the item this run wrote
+        // is the stale one now.
+        keychain.change(|item| item.refuses_writes = true);
+        assert_eq!(store.save(&login("password-2")).expect("save"), "file");
+    });
+    assert_eq!((keychain.value(), keychain.deletes()), (None, 1), "removed, once");
+    assert_eq!(store.load(), (Some(login("password-2")), Found::Fallback));
+    let next = layered(&keychain, &file);
+    assert_eq!(
+        next.load(),
+        (Some(login("password-2")), Found::Fallback),
+        "the next start reads the new login"
+    );
+    assert!(!says(&lines, "left"), "{lines:?}");
+    assert_quiet(&lines, &["password-1", "password-2"]);
+}
+
+#[test]
 fn an_item_a_locked_keychain_would_not_give_up_stays() {
     let root = tempfile::tempdir().expect("tempdir");
     let file = root.path().join("credentials.json");
@@ -198,11 +225,14 @@ fn an_item_a_locked_keychain_would_not_give_up_stays() {
     let lines = logged(|| {
         assert_eq!(store.load(), (None, Found::Nowhere));
         assert_eq!(store.save(&login("new-password")).expect("save"), "file");
+        // A second save in the same run (a password reset) is no different:
+        // the keychain was neither read nor written.
+        assert_eq!(store.save(&login("newer-password")).expect("save"), "file");
     });
     assert_eq!(keychain.deletes(), 0, "never asked to remove it");
     assert_eq!(
         store.load(),
-        (Some(login("new-password")), Found::Fallback),
+        (Some(login("newer-password")), Found::Fallback),
         "this run signs in from the file"
     );
     keychain.change(|item| item.locked = false);
@@ -210,11 +240,11 @@ fn an_item_a_locked_keychain_would_not_give_up_stays() {
     assert!(
         says(
             &lines,
-            "INFO left any keychain credential where it is: this run read none from the keychain"
+            "INFO left any keychain credential where it is: this run neither read nor wrote one there"
         ),
         "{lines:?}"
     );
-    assert_quiet(&lines, &["old-password", "new-password"]);
+    assert_quiet(&lines, &["old-password", "new-password", "newer-password"]);
 }
 
 #[test]
@@ -230,7 +260,7 @@ fn an_empty_keychain_is_not_asked_to_remove_anything() {
     });
     assert_eq!(keychain.deletes(), 0);
     assert_eq!(store.load(), (Some(login("new-password")), Found::Fallback));
-    assert!(says(&lines, "this run read none from the keychain"), "{lines:?}");
+    assert!(says(&lines, "this run neither read nor wrote one there"), "{lines:?}");
     assert_quiet(&lines, &["new-password"]);
 }
 
