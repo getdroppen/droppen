@@ -43,6 +43,8 @@ pub(super) struct Driver {
     pub(super) last_subagent_warn: Option<Instant>,
     /// Process-scoped extra MCP lease and deferred refresh flag.
     pub(super) mcp: super::mcp::DriverMcp,
+    /// Post-restart approval reconciliation state.
+    pub(super) approvals: super::approval::DriverApprovals,
 }
 
 impl Driver {
@@ -114,34 +116,9 @@ impl Driver {
         self.state.queue[index].request = Some(id.clone());
         self.pending_since = Instant::now();
         self.checkpoint();
-        let message = &self.state.queue[index];
-        let delivery = message.delivery.clone();
-        let message_id = message.id.clone();
-        let thread_id = self.record.session_id.as_str();
-        let outcome = if steer {
-            let request = Request {
-                id: &id,
-                method: "turn/steer",
-                params: TurnSteerParams {
-                    thread_id,
-                    expected_turn_id: self.state.active.as_deref(),
-                    input: &message.params["input"],
-                    client_user_message_id: &message.id,
-                },
-            };
-            write(&mut self.link, &request).await
-        } else {
-            let request = Request {
-                id: &id,
-                method: "turn/start",
-                params: TurnStartOnThread {
-                    params: StoredParams(&message.params),
-                    thread_id,
-                    client_user_message_id: &message.id,
-                },
-            };
-            write(&mut self.link, &request).await
-        };
+        let delivery = self.state.queue[index].delivery.clone();
+        let message_id = self.state.queue[index].id.clone();
+        let outcome = self.write_turn_submission(index, steer, &id).await;
         if outcome.is_ok() {
             if let Some(delivery) = delivery {
                 droppen_sessions::chat_delivery::record(
@@ -165,6 +142,7 @@ impl Driver {
         }
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut policy_rx = droppen_provider::idle_exit::subscribe();
+        self.maybe_reconcile_permissions().await;
         self.refresh_idle_clock();
         loop {
             let idle_deadline = self.next_idle_deadline();
@@ -203,40 +181,19 @@ impl Driver {
                     let _ = reply.send(QueueOutcome::Unreachable);
                 }
                 self.state.paused = true;
+                self.on_disconnect_permissions();
                 self.finish(Some(reported), self.state.interrupt_requested);
                 self.checkpoint();
                 // Keep the claim while the process is alive, even if the socket
                 // has failed: a replacement must never run beside an orphan.
-                while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
-                    match tokio::time::timeout(Duration::from_secs(2), self.rx.recv()).await {
-                        Ok(Some(Cmd::Interrupt(_))) => self.link.kill_claude(libc::SIGTERM),
-                        Ok(Some(Cmd::Deliver(_, _, reply))) => {
-                            let _ = reply.send(Err(InjectError::message("Codex connection lost; restart the server to reattach")));
-                        }
-                        Ok(Some(Cmd::Archive(reply))) => {
-                            let _ = reply.send(Err(InjectError::message(
-                                "Codex connection lost; restart the server to reattach before archiving",
-                            )));
-                        }
-                        Ok(Some(Cmd::Queue { reply, .. })) => {
-                            let _ = reply.send(QueueOutcome::Unreachable);
-                        }
-                        Ok(Some(Cmd::Retire(reply))) => {
-                            // The process is going anyway; the caller only needs
-                            // to know it may not respawn yet.
-                            let _ = reply.send(Err(InjectError::message("Codex connection lost; restart the server to reattach")));
-                        }
-                        Ok(Some(Cmd::RefreshMcp)) => {}
-                        Ok(None) => break,
-                        Err(_) => {}
-                    }
-                }
+                self.wait_disconnected_process().await;
                 self.runs.codex_dead(self.record.clone());
                 break;
             }
             if self.state.archived || self.retiring {
                 break;
             }
+            self.maybe_reconcile_permissions().await;
             if self.link.at() >= self.link.total()
                 && self.state.archive_request.is_none()
                 && self.state.active.is_none()
@@ -268,6 +225,7 @@ impl Driver {
             || self.state.archive_request.is_some()
             || self.state.active.is_some()
             || !self.state.queue.is_empty()
+            || !self.state.pending_permissions.is_empty()
             || !self.replies.is_empty()
             || self.link.at() < self.link.total()
             || self.starting.lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -401,6 +359,9 @@ impl Driver {
                     let _ = reply.send(QueueOutcome::NoResident);
                 }
                 Cmd::Interrupt(_) | Cmd::RefreshMcp => {}
+                Cmd::RespondPermission { respond, .. } => {
+                    let _ = respond.send(PermissionOutcome::NoResident);
+                }
             }
         }
         tracing::info!(
@@ -616,7 +577,10 @@ impl Driver {
     pub(super) async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
             Cmd::Archive(reply) => {
-                if self.state.active.is_some() || !self.state.queue.is_empty() {
+                if self.state.active.is_some()
+                    || !self.state.queue.is_empty()
+                    || !self.state.pending_permissions.is_empty()
+                {
                     let _ = reply.send(Err(InjectError::message(
                         "Codex is running or has queued messages; stop it and clear the queue before archiving",
                     )));
@@ -687,7 +651,11 @@ impl Driver {
                 }
             }
             Cmd::Retire(reply) => {
-                if self.state.active.is_some() || !self.state.queue.is_empty() || self.state.archive_request.is_some() {
+                if self.state.active.is_some()
+                    || !self.state.queue.is_empty()
+                    || !self.state.pending_permissions.is_empty()
+                    || self.state.archive_request.is_some()
+                {
                     let _ = reply.send(Err(InjectError::message("a message is already running for this session")));
                     return Ok(());
                 }
@@ -829,6 +797,14 @@ impl Driver {
                 }
             }
             Cmd::RefreshMcp => self.on_refresh_mcp(),
+            Cmd::RespondPermission {
+                request_id,
+                reply,
+                by,
+                respond,
+            } => {
+                self.handle_respond_permission(&request_id, reply, by, respond).await;
+            }
         }
         Ok(())
     }
@@ -863,7 +839,7 @@ impl Driver {
             return Ok(());
         };
         if value.get("method").is_some() && value.get("id").is_some() {
-            return reject_request(&mut self.link, &value).await;
+            return self.handle_server_request(&value).await;
         }
         if self.state.archive_request.is_some() && self.state.archive_request.as_deref() == value["id"].as_str() {
             self.state.archive_request = None;
@@ -893,6 +869,9 @@ impl Driver {
             };
             let qid = self.state.queue[index].id.clone();
             let outcome = if let Some(error) = value.get("error") {
+                if self.maybe_downgrade_granular_turn(index, &request, error).await? {
+                    return Ok(());
+                }
                 self.state.paused = true;
                 if request.starts_with("start:") {
                     self.state.interrupt_requested = false;
@@ -953,9 +932,13 @@ impl Driver {
                 self.checkpoint();
                 self.send_interrupt().await?;
             }
+            Some("item/started") => self.on_item_started(&value["params"]),
+            Some("item/completed") => self.on_item_completed(&value["params"]),
+            Some("serverRequest/resolved") => self.on_server_request_resolved(&value["params"]),
             Some("turn/completed") => {
                 let turn = &value["params"]["turn"];
                 if self.state.active.as_deref().is_none_or(|active| Some(active) == turn["id"].as_str()) {
+                    self.cancel_pending_permissions(turn["id"].as_str());
                     self.state.active = None;
                     self.state.active_message = None;
                     self.state.completed_turn = turn["id"].as_str().map(str::to_owned);
@@ -1001,7 +984,7 @@ impl Driver {
     /// Whether the line just read is new, rather than history an attach is
     /// replaying — the same boundary the push notification keeps, and for the
     /// same reason: a limit hit before this server existed is not news.
-    fn live(&self) -> bool {
+    pub(super) fn live(&self) -> bool {
         self.link.at() > self.link.total()
     }
 
