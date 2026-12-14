@@ -76,7 +76,6 @@ export const voiceZhCN: Record<string, string> = {
   "The voice provider is unavailable: try again later.": "语音服务商暂时不可用：请稍后再试。",
   "The device could not reach the voice provider.": "设备连不上语音服务商。",
   "No voice provider yet: add one first.": "还没有语音服务商：请先添加一个。",
-  "The device’s voice providers could not be read: check the connection.": "读不到设备的语音服务商列表：请检查连接。",
   "The voice provider’s address is not a public one.": "语音服务商的地址不是公网地址。",
   "The voice provider was saved by a newer Droppen version: update Droppen on the device.": "这个语音服务商是由更新版本的 Droppen 保存的：请更新设备上的 Droppen。",
   "Voice input needs a primary account login on a full device.": "语音输入需要在完整设备上用主账号登录。",
@@ -87,7 +86,6 @@ export const voiceZhCN: Record<string, string> = {
   "Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.":
     "语音输入需要安全的页面：请用 https 打开 Droppen，或在设备本身上用 127.0.0.1 打开。",
   "This browser cannot record audio.": "这个浏览器无法录音。",
-  "The device’s Droppen version has no voice input yet: update Droppen on the device.": "设备上的 Droppen 版本还没有语音输入：请更新设备上的 Droppen。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "麦克风权限被拒绝：请在浏览器的网站设置里允许后再试。",
   "The window size changed: voice input was cancelled.": "窗口大小变了，语音输入已取消。",
 };

@@ -158,17 +158,19 @@ export function VoiceModal({
   if (state.kind !== "idle") lastRef.current = state;
   const shown = lastRef.current;
   const failed = shown.kind === "error" || shown.kind === "denied";
+  const showPrimary = !failed || voice.visible;
   const busy = shown.kind === "starting" || shown.kind === "transcribing";
   // Safari does not focus a button it presses: after stop or record again the
   // focus is left on the modal's box, where Enter and Space do nothing. A
-  // failure, and a recording begun again, give it to the primary button; a
-  // control the reader moved to keeps it.
+  // failure, and a recording begun again, give it to the primary button (or
+  // close when no provider is available to retry); a control the reader moved
+  // to keeps it.
   useEffect(() => {
     if (shown.kind !== "recording" && shown.kind !== "error" && shown.kind !== "denied") return;
     const button = primary.current;
     const at = document.activeElement;
     if (button && (at === null || at === document.body || at === button.closest("[data-voice-dialog]"))) button.focus({ preventScroll: true });
-  }, [shown.kind]);
+  }, [shown.kind, showPrimary]);
   const cancelLabel = shown.kind === "transcribing" ? t("cancel transcription (Esc)") : failed ? t("close") : t("cancel recording (Esc)");
   return (
     <BaseDialog.Root
@@ -221,7 +223,14 @@ export function VoiceModal({
             )}
             <div className="flex gap-2">
               {failed ? (
-                <button key="close" type="button" data-voice-close="" onClick={() => voice.cancel()} className={SECONDARY}>
+                <button
+                  key="close"
+                  ref={showPrimary ? undefined : primary}
+                  type="button"
+                  data-voice-close=""
+                  onClick={() => voice.cancel()}
+                  className={cn(SECONDARY, !showPrimary && "flex-1")}
+                >
                   {t("close")}
                 </button>
               ) : (
@@ -239,33 +248,35 @@ export function VoiceModal({
                   {t("cancel")}
                 </button>
               )}
-              <button
-                key="primary"
-                ref={primary}
-                type="button"
-                {...(failed ? { "data-voice-again": "" } : { "data-voice-stop": "" })}
-                aria-disabled={busy || undefined}
-                aria-busy={busy || undefined}
-                onClick={() => {
-                  if (busy) return;
-                  voice.press();
-                }}
-                className={PRIMARY}
-              >
-                {failed ? (
-                  shown.kind === "denied" ? t("try again") : t("record again")
-                ) : shown.kind === "transcribing" ? (
-                  <>
-                    <CircleNotchIcon className="animate-spin" />
-                    {t("transcribing…")}
-                  </>
-                ) : (
-                  <>
-                    <StopIcon />
-                    {t("stop and transcribe")}
-                  </>
-                )}
-              </button>
+              {showPrimary && (
+                <button
+                  key="primary"
+                  ref={primary}
+                  type="button"
+                  {...(failed ? { "data-voice-again": "" } : { "data-voice-stop": "" })}
+                  aria-disabled={busy || undefined}
+                  aria-busy={busy || undefined}
+                  onClick={() => {
+                    if (busy) return;
+                    voice.press();
+                  }}
+                  className={PRIMARY}
+                >
+                  {failed ? (
+                    shown.kind === "denied" ? t("try again") : t("record again")
+                  ) : shown.kind === "transcribing" ? (
+                    <>
+                      <CircleNotchIcon className="animate-spin" />
+                      {t("transcribing…")}
+                    </>
+                  ) : (
+                    <>
+                      <StopIcon />
+                      {t("stop and transcribe")}
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </BaseDialog.Popup>

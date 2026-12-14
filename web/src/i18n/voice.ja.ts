@@ -79,7 +79,6 @@ export const voiceJa: Record<string, string> = {
   "The voice provider is unavailable: try again later.": "音声プロバイダーは現在利用できません。しばらくしてからもう一度お試しください。",
   "The device could not reach the voice provider.": "デバイスから音声プロバイダーに接続できませんでした。",
   "No voice provider yet: add one first.": "音声プロバイダーがまだありません。先に追加してください。",
-  "The device’s voice providers could not be read: check the connection.": "デバイスの音声プロバイダー一覧を読み込めませんでした。接続を確認してください。",
   "The voice provider’s address is not a public one.": "音声プロバイダーのアドレスが公開アドレスではありません。",
   "The voice provider was saved by a newer Droppen version: update Droppen on the device.":
     "この音声プロバイダーは新しいバージョンの Droppen で保存されています。デバイスの Droppen を更新してください。",
@@ -91,7 +90,6 @@ export const voiceJa: Record<string, string> = {
   "Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.":
     "音声入力には安全なページが必要です。Droppen を https で開くか、デバイス上で 127.0.0.1 から開いてください。",
   "This browser cannot record audio.": "このブラウザでは録音できません。",
-  "The device’s Droppen version has no voice input yet: update Droppen on the device.": "デバイスの Droppen はまだ音声入力に対応していません。デバイスの Droppen を更新してください。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "マイクへのアクセスがブロックされています。ブラウザのサイト設定で許可してから、もう一度お試しください。",
   "The window size changed: voice input was cancelled.": "ウィンドウのサイズが変わったため、音声入力をキャンセルしました。",
 };

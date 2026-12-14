@@ -10,7 +10,7 @@ import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
 import { isStaleVoiceList, voiceErrorText } from "./voice-errors";
-import type { VoiceProviderInfo, VoiceProviderList, VoiceProviderUpdate } from "./voice-model";
+import { hasAvailableVoiceProvider, type VoiceProviderInfo, type VoiceProviderList, type VoiceProviderUpdate } from "./voice-model";
 
 export const voiceProvidersKey = (machine: MachineKey) => mq(machine, "voice-providers");
 
@@ -18,6 +18,30 @@ export type VoiceProvidersQueryResult =
   | { status: "ok"; list: VoiceProviderList }
   | { status: "unsupported" }
   | { status: "forbidden"; message: string };
+
+/** Retry cadence after a cold list read fails before any data has arrived. */
+export const VOICE_PROVIDERS_ERROR_RETRY_MS = 30_000;
+
+/**
+ * Poll at low frequency only while the initial load is in error (never read
+ * successfully yet); once any response is cached, stop polling.
+ */
+export function voiceProvidersRefetchInterval(state: { status: string; data: unknown }): number | false {
+  return state.status === "error" && state.data === undefined ? VOICE_PROVIDERS_ERROR_RETRY_MS : false;
+}
+
+/**
+ * Whether voice input has an available provider from this query state:
+ * the list was read (`status: "ok"`), the query is not in a cold loading error
+ * (`!isLoadingError`), and the default provider transcription calls is usable.
+ * Pending, cold errors (5xx / network before any successful read), 404
+ * (`unsupported`), and 403 (`forbidden`) count as unavailable; a transient
+ * background refetch error preserves the last successfully read list.
+ */
+export function isVoiceProviderAvailable(data: VoiceProvidersQueryResult | undefined, isLoadingError = false): boolean {
+  if (isLoadingError || data?.status !== "ok") return false;
+  return hasAvailableVoiceProvider(data.list);
+}
 
 /**
  * The speech-to-text providers configured on this device, and the default;
@@ -37,6 +61,8 @@ export function useVoiceProviders(enabled = true) {
       return { status: "ok", list: res.data };
     },
     staleTime: 60_000,
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => voiceProvidersRefetchInterval(query.state),
   });
 }
 
