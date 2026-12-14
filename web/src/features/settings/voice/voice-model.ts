@@ -300,12 +300,50 @@ export function hasVoicePatchChanges(patch: VoiceProviderUpdate): boolean {
 }
 
 /**
+ * Mirrors `PROVIDER_HOSTS` in `crates/droppen-drive/src/voice/transcribe.rs`:
+ * the four official provider hosts that always refuse transcription requests
+ * without an API key. Custom / self-hosted endpoints outside this set may
+ * transcribe without a stored key.
+ */
+const VOICE_KEY_REQUIRED_HOSTS: ReadonlySet<string> = new Set([
+  "api.openai.com",
+  "openrouter.ai",
+  "generativelanguage.googleapis.com",
+  "api.fish.audio",
+]);
+
+/**
+ * Mirrors `host_of` in `crates/droppen-drive/src/voice/transcribe.rs`:
+ * lower-cased hostname without port or trailing root dot(s).
+ */
+function voiceProviderHostname(baseUrl: string): string | null {
+  try {
+    return new URL(baseUrl).hostname.replace(/\.+$/, "").toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirrors `needs_key` in `crates/droppen-drive/src/voice/transcribe.rs`:
+ * whether `baseUrl` targets one of the four official hosts in `PROVIDER_HOSTS`
+ * that require an API key. Unparseable or empty URLs fail closed.
+ */
+export function voiceProviderNeedsKey(baseUrl: string): boolean {
+  const host = voiceProviderHostname(baseUrl);
+  if (!host) return true;
+  return VOICE_KEY_REQUIRED_HOSTS.has(host);
+}
+
+/**
  * Whether the provider list has an active default provider ready for
  * transcription: `POST /api/voice/transcribe` (without `?provider=`) uses
- * `defaultId`, so that provider must exist and have an API key saved.
+ * `defaultId`, and accepts a provider without an API key when its host is not
+ * in `PROVIDER_HOSTS` (`crates/droppen-drive/src/voice/transcribe.rs`).
  */
 export function hasAvailableVoiceProvider(list: VoiceProviderList | null | undefined): boolean {
   if (!list?.defaultId) return false;
   const provider = list.providers.find((item) => item.id === list.defaultId);
-  return provider?.hasKey === true;
+  if (!provider) return false;
+  return provider.hasKey || !voiceProviderNeedsKey(provider.baseUrl);
 }

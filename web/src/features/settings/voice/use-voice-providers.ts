@@ -19,15 +19,27 @@ export type VoiceProvidersQueryResult =
   | { status: "unsupported" }
   | { status: "forbidden"; message: string };
 
+/** Retry cadence after a cold list read fails before any data has arrived. */
+export const VOICE_PROVIDERS_ERROR_RETRY_MS = 30_000;
+
+/**
+ * Poll at low frequency only while the initial load is in error (never read
+ * successfully yet); once any response is cached, stop polling.
+ */
+export function voiceProvidersRefetchInterval(state: { status: string; data: unknown }): number | false {
+  return state.status === "error" && state.data === undefined ? VOICE_PROVIDERS_ERROR_RETRY_MS : false;
+}
+
 /**
  * Whether voice input has an available provider from this query state:
- * reading the list succeeded without error (`status: "ok"`), and the default
- * provider transcription calls exists with `hasKey === true`. Pending, error
- * (5xx / network), 404 (`unsupported`), and 403 (`forbidden`) all count as
- * unavailable.
+ * the list was read (`status: "ok"`), the query is not in a cold loading error
+ * (`!isLoadingError`), and the default provider transcription calls is usable.
+ * Pending, cold errors (5xx / network before any successful read), 404
+ * (`unsupported`), and 403 (`forbidden`) count as unavailable; a transient
+ * background refetch error preserves the last successfully read list.
  */
-export function isVoiceProviderAvailable(data: VoiceProvidersQueryResult | undefined, isError = false): boolean {
-  if (isError || data?.status !== "ok") return false;
+export function isVoiceProviderAvailable(data: VoiceProvidersQueryResult | undefined, isLoadingError = false): boolean {
+  if (isLoadingError || data?.status !== "ok") return false;
   return hasAvailableVoiceProvider(data.list);
 }
 
@@ -50,6 +62,7 @@ export function useVoiceProviders(enabled = true) {
     },
     staleTime: 60_000,
     refetchOnWindowFocus: "always",
+    refetchInterval: (query) => voiceProvidersRefetchInterval(query.state),
   });
 }
 

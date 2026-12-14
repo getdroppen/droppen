@@ -14,6 +14,7 @@ import { until, walk } from "./live-dom.js";
 import { bootLiveTest, flush, noopSocket } from "./live-harness.js";
 
 const { openLocalMachine, mountTree, LOCAL } = await bootLiveTest({ act: true, localStorage: true, visible: true });
+Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => null });
 const { focusManager } = await import("@tanstack/react-query");
 const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
 const { ChatHome } = await import("../src/features/chat/chat-home.js");
@@ -25,8 +26,10 @@ const {
   useDeleteVoiceProvider,
   useSaveVoiceProvider,
   useSetDefaultVoiceProvider,
+  VOICE_PROVIDERS_ERROR_RETRY_MS,
+  voiceProvidersRefetchInterval,
 } = await import("../src/features/settings/voice/use-voice-providers.js");
-const { hasAvailableVoiceProvider } = await import("../src/features/settings/voice/voice-model.js");
+const { hasAvailableVoiceProvider, voiceProviderNeedsKey } = await import("../src/features/settings/voice/voice-model.js");
 const { replaceVoiceMicrophone } = await import("../src/features/voice-input/microphone.js");
 
 type Transport = import("../src/lib/transport/types.js").Transport;
@@ -56,6 +59,17 @@ const GEMINI_NO_KEY: VoiceProviderInfo = {
   hasKey: false,
   createdAt: "2026-12-02T00:00:00Z",
   updatedAt: "2026-12-02T00:00:00Z",
+};
+
+const CUSTOM_NO_KEY: VoiceProviderInfo = {
+  id: "custom",
+  kind: "openai",
+  label: "Self-hosted STT",
+  baseUrl: "https://stt.example.com/v1",
+  model: "whisper-large-v3",
+  hasKey: false,
+  createdAt: "2026-12-03T00:00:00Z",
+  updatedAt: "2026-12-03T00:00:00Z",
 };
 
 const OK_LIST: VoiceProviderList = {
@@ -117,16 +131,42 @@ function makeFeedState(id: string): FeedState {
 }
 
 function setMicrophoneSupport(support: VoiceSupport = "ok") {
+  const state = {
+    opened: 0,
+    stopped: 0,
+    take: null as null | ((samples: Float32Array, rate: number) => void),
+  };
   replaceVoiceMicrophone({
     support: () => support,
-    open: async () => ({ finish: async () => undefined, stop() {} }),
+    open: async (sink) => {
+      state.opened++;
+      state.take = sink.take;
+      return {
+        finish: async () => undefined,
+        stop() {
+          state.stopped++;
+          state.take = null;
+        },
+      };
+    },
   });
+  return {
+    state,
+    speak(seconds: number) {
+      const total = Math.round(48_000 * seconds);
+      for (let at = 0; at < total; at += 2048) {
+        const n = Math.min(2048, total - at);
+        state.take?.(Float32Array.from({ length: n }, (_, i) => 0.3 * Math.sin((2 * Math.PI * 220 * (at + i)) / 48_000)), 48_000);
+      }
+    },
+  };
 }
 
 interface VoiceMockController {
   list: VoiceProviderList;
   mode: "ok" | "404" | "403" | "503" | "network";
   reads: number;
+  transcribe?: () => Response;
 }
 
 function makeTransport(controller: VoiceMockController): Transport {
@@ -174,6 +214,10 @@ function makeTransport(controller: VoiceMockController): Transport {
         controller.list = { ...controller.list, defaultId: body.id };
         return Response.json(controller.list);
       }
+      if (url.pathname === "/api/voice/transcribe" && request.method === "POST") {
+        if (controller.transcribe) return controller.transcribe();
+        return Response.json({ text: "hello from mic", providerId: controller.list.defaultId ?? "openai" });
+      }
       if (url.pathname === "/api/prefs") {
         return Response.json({ composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" });
       }
@@ -200,7 +244,7 @@ const voiceButtons = () => all().filter((n) => n.hasAttribute("data-voice-button
 const voiceNotice = () => all().find((n) => n.hasAttribute("data-voice-notice"));
 const sendButtons = () => all().filter((n) => n.nodeName === "BUTTON" && n.getAttribute("data-variant") === "primary");
 
-test("availability predicate handles empty, missing key, missing default, valid default, and failed reads", () => {
+test("availability predicate matches transcribe host/key rules, cold errors, cached refetch errors, and retry cadence", () => {
   assert.equal(hasAvailableVoiceProvider(null), false);
   assert.equal(hasAvailableVoiceProvider(undefined), false);
   assert.equal(hasAvailableVoiceProvider({ providers: [] }), false);
@@ -208,19 +252,95 @@ test("availability predicate handles empty, missing key, missing default, valid 
   assert.equal(hasAvailableVoiceProvider({ providers: [OPENAI_WITH_KEY] }), false);
   // defaultId points to a provider that does not exist.
   assert.equal(hasAvailableVoiceProvider({ defaultId: "missing", providers: [OPENAI_WITH_KEY] }), false);
-  // Default provider has no key, even though another non-default provider has a key.
+  // Official hosts require a saved key (including mixed-case, explicit port, and trailing root dot).
+  for (const baseUrl of [
+    "https://api.openai.com/v1",
+    "https://API.OpenAI.com.:443/v1",
+    "https://openrouter.ai/api/v1",
+    "https://generativelanguage.googleapis.com/v1beta",
+    "https://api.fish.audio",
+  ]) {
+    assert.equal(voiceProviderNeedsKey(baseUrl), true, `${baseUrl} requires key`);
+    assert.equal(
+      hasAvailableVoiceProvider({
+        defaultId: "hosted",
+        providers: [{ ...OPENAI_WITH_KEY, id: "hosted", baseUrl, hasKey: false }],
+      }),
+      false,
+      `${baseUrl} without key is unavailable`,
+    );
+  }
+  // Unparseable or empty baseUrl fails closed.
+  assert.equal(voiceProviderNeedsKey(""), true);
+  assert.equal(voiceProviderNeedsKey("not a url"), true);
+  // Custom / self-hosted endpoint does not require a key.
+  assert.equal(voiceProviderNeedsKey(CUSTOM_NO_KEY.baseUrl), false);
+  assert.equal(hasAvailableVoiceProvider({ defaultId: "custom", providers: [CUSTOM_NO_KEY] }), true);
+  // Default official provider has no key, even though another non-default provider has a key.
   assert.equal(hasAvailableVoiceProvider({ defaultId: "gemini", providers: [OPENAI_WITH_KEY, GEMINI_NO_KEY] }), false);
   // Default provider exists and hasKey is true.
   assert.equal(hasAvailableVoiceProvider({ defaultId: "openai", providers: [OPENAI_WITH_KEY, GEMINI_NO_KEY] }), true);
 
-  // Query states: pending, 404, 403, 5xx/network (both cold and stale-cached).
+  // Query states: pending, cold error, 404, 403, empty, cached ok (including background refetch error where isLoadingError=false).
   assert.equal(isVoiceProviderAvailable(undefined, false), false);
   assert.equal(isVoiceProviderAvailable(undefined, true), false);
   assert.equal(isVoiceProviderAvailable({ status: "unsupported" }, false), false);
   assert.equal(isVoiceProviderAvailable({ status: "forbidden", message: "forbidden" }, false), false);
   assert.equal(isVoiceProviderAvailable({ status: "ok", list: { providers: [] } }, false), false);
-  assert.equal(isVoiceProviderAvailable({ status: "ok", list: OK_LIST }, true), false, "failed refetch overrides stale cached data");
-  assert.equal(isVoiceProviderAvailable({ status: "ok", list: OK_LIST }, false), true);
+  assert.equal(isVoiceProviderAvailable({ status: "ok", list: OK_LIST }, false), true, "cached ok data stays available on transient refetch error");
+  assert.equal(isVoiceProviderAvailable({ status: "ok", list: OK_LIST }, true), false, "explicit loading error counts as unavailable");
+
+  // Low-frequency retry only on cold load error (never succeeded yet).
+  assert.equal(voiceProvidersRefetchInterval({ status: "error", data: undefined }), VOICE_PROVIDERS_ERROR_RETRY_MS);
+  assert.equal(voiceProvidersRefetchInterval({ status: "pending", data: undefined }), false);
+  assert.equal(voiceProvidersRefetchInterval({ status: "success", data: { status: "ok", list: OK_LIST } }), false);
+  assert.equal(voiceProvidersRefetchInterval({ status: "error", data: { status: "ok", list: OK_LIST } }), false);
+});
+
+test("custom self-hosted provider without key shows the button while the four official hosts without key hide it", async (t) => {
+  setMicrophoneSupport("ok");
+
+  // Custom host with hasKey: false -> button renders.
+  const customController: VoiceMockController = { list: { defaultId: "custom", providers: [CUSTOM_NO_KEY] }, mode: "ok", reads: 0 };
+  openLocalMachine(makeTransport(customController));
+  const customPage = await mountTree(
+    <Composer source="claude" id="sess-custom-nokey" detail={makeFeedState("sess-custom-nokey")} drafts={createDraftStore()} subtasks={[]} onQueueChanged={() => undefined} />,
+  );
+  try {
+    await until("custom provider mic button", () => voiceButtons().length === 1);
+    assert.equal(voiceButtons()[0]!.getAttribute("aria-disabled"), null);
+  } finally {
+    await React.act(async () => customPage.unmount());
+  }
+
+  // All four official hosts with hasKey: false -> button omitted.
+  const officialHosts: readonly { id: string; kind: "openai" | "gemini" | "fish"; baseUrl: string }[] = [
+    { id: "openai", kind: "openai", baseUrl: "https://api.openai.com/v1" },
+    { id: "openrouter", kind: "openai", baseUrl: "https://openrouter.ai/api/v1" },
+    { id: "gemini", kind: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+    { id: "fish", kind: "fish", baseUrl: "https://api.fish.audio" },
+  ];
+  for (const host of officialHosts) {
+    const controller: VoiceMockController = {
+      list: {
+        defaultId: host.id,
+        providers: [{ ...OPENAI_WITH_KEY, id: host.id, kind: host.kind, baseUrl: host.baseUrl, hasKey: false }],
+      },
+      mode: "ok",
+      reads: 0,
+    };
+    openLocalMachine(makeTransport(controller));
+    const page = await mountTree(
+      <Composer source="claude" id={`sess-nokey-${host.id}`} detail={makeFeedState(`sess-nokey-${host.id}`)} drafts={createDraftStore()} subtasks={[]} onQueueChanged={() => undefined} />,
+    );
+    t.after(async () => {
+      await React.act(async () => page.unmount());
+    });
+    await until(`${host.id} read`, () => controller.reads >= 1);
+    await React.act(async () => flush(40));
+    assert.equal(voiceButtons().length, 0, `${host.id} (${host.baseUrl}) without key must hide mic button`);
+    await React.act(async () => page.unmount());
+  }
 });
 
 test("all three composers hide the microphone button when unavailable and show it when available", async (t) => {
@@ -396,7 +516,7 @@ test("settings mutations and window focus update an already-open composer withou
   });
   await until("refetch on window focus", () => controller.reads > readsBeforeFocus && voiceButtons().length === 1);
 
-  // 6. Backend becomes unreachable on next window focus -> button disappears cleanly.
+  // 6. Transient backend 503 on window focus after data was cached -> button stays visible.
   controller.mode = "503";
   const readsBeforeError = controller.reads;
   await React.act(async () => {
@@ -404,5 +524,60 @@ test("settings mutations and window focus update an already-open composer withou
     focusManager.setFocused(true);
     await flush(30);
   });
-  await until("button hides after failed focus refetch", () => controller.reads > readsBeforeError && voiceButtons().length === 0);
+  await until("failed focus refetch ran", () => controller.reads > readsBeforeError);
+  await React.act(async () => flush(40));
+  assert.equal(voiceButtons().length, 1, "transient refetch failure keeps cached availability");
+});
+
+test("transient focus refetch failure during recording does not cancel recording or hide the button", async (t) => {
+  const mic = setMicrophoneSupport("ok");
+  const controller: VoiceMockController = {
+    list: OK_LIST,
+    mode: "ok",
+    reads: 0,
+    transcribe: () => Response.json({ text: "still recorded", providerId: "openai" }),
+  };
+  openLocalMachine(makeTransport(controller));
+
+  const page = await mountTree(
+    <Composer source="claude" id="sess-rec-refetch" detail={makeFeedState("sess-rec-refetch")} drafts={createDraftStore()} subtasks={[]} onQueueChanged={() => undefined} />,
+  );
+  t.after(async () => {
+    await React.act(async () => page.unmount());
+  });
+
+  await until("mic button ready", () => voiceButtons().length === 1);
+  await React.act(async () => {
+    (voiceButtons()[0] as HTMLElement).click();
+    await flush(20);
+  });
+  await until("recording started", () => all().some((n) => n.getAttribute("data-voice-state") === "recording"));
+  await React.act(async () => mic.speak(1));
+
+  // Window regains focus and provider list refetch returns 503 -> recording continues uninterrupted.
+  controller.mode = "503";
+  const readsBeforeFocus = controller.reads;
+  await React.act(async () => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await flush(30);
+  });
+  await until("focus refetch ran", () => controller.reads > readsBeforeFocus);
+  await React.act(async () => flush(40));
+  assert.equal(mic.state.stopped, 0, "microphone is not stopped by transient refetch failure");
+  assert.equal(voiceButtons().length, 1, "button remains visible while recording");
+  assert.ok(all().some((n) => n.getAttribute("data-voice-state") === "recording"), "modal stays recording");
+
+  // Stopping still transcribes and inserts text.
+  const stopBtn = all().find((n) => n.hasAttribute("data-voice-stop")) as HTMLElement | undefined;
+  assert.ok(stopBtn, "stop button is present");
+  await React.act(async () => {
+    stopBtn.click();
+    await flush(30);
+  });
+  await until("transcript inserted", () => {
+    const ta = all().find((n) => n.nodeName === "TEXTAREA") as HTMLTextAreaElement | undefined;
+    return ta?.value === "still recorded";
+  });
+  assert.equal(voiceButtons().length, 1, "cached provider remains available after recording finishes");
 });

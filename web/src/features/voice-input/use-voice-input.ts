@@ -17,8 +17,9 @@
  * already on its way still comes back to its own composer. A transcript
  * that comes back while an input method is still composing waits for the
  * composition to end. The microphone button is rendered only when the device's
- * provider list has an available default provider (`hasKey: true`); if the list
- * is absent, unconfigured, or cannot be read, the button is omitted.
+ * provider list has an available default provider (or while a recording or
+ * transcription is already active); if the list is absent, unconfigured, or
+ * has never been read successfully, the button is omitted.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { isVoiceProviderAvailable, useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
@@ -221,22 +222,19 @@ export function useVoiceInput(
     [recorder],
   );
 
-  const support = voiceMicrophone().support();
-  const providerAvailable = isVoiceProviderAvailable(providers.data, providers.isError);
-  const visible = enabled && providerAvailable;
-  const unavailable: VoiceUnavailable | null = !visible ? null : support !== "ok" ? support : null;
-
-  // Off screen (a keep-alive screen switched away from), turned off, or no
-  // available voice provider: the microphone is let go and any recording or
-  // transcription is thrown away.
+  // Off screen (a keep-alive screen switched away from) or turned off: the
+  // microphone is let go and the recording or transcription thrown away.
+  // Provider availability changes do not cancel an active recording or
+  // transcription; if the provider was removed, transcription answers 409 and
+  // the modal shows its failure view.
   useEffect(() => {
-    if (shown && visible) return;
+    if (shown && enabled) return;
     pendingRef.current = null;
     dropped.current++;
     setHeld(false);
     setExplaining(false);
     recorder.cancel();
-  }, [shown, visible, recorder]);
+  }, [shown, enabled, recorder]);
 
   // Another pane taken up (the focus moved into it): a recording here is
   // thrown away, the microphone let go and nothing sent. A transcription
@@ -252,6 +250,10 @@ export function useVoiceInput(
   useUnsavedState("voice-transcribing", shownState.kind === "transcribing");
   // Esc throws away a recording or a transcription under way.
   const active = shownState.kind === "starting" || shownState.kind === "recording" || shownState.kind === "transcribing";
+  const support = voiceMicrophone().support();
+  const providerAvailable = isVoiceProviderAvailable(providers.data, providers.isLoadingError);
+  const visible = enabled && (providerAvailable || active);
+  const unavailable: VoiceUnavailable | null = !visible ? null : support !== "ok" ? support : null;
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
@@ -304,13 +306,14 @@ export function useVoiceInput(
     here: current,
     dialogId,
     press() {
-      if (!visible) return;
+      if (!enabled) return;
       const kind = recorder.state.kind;
       // Stopping never depends on what the device's list says.
       if (kind === "recording") {
         recorder.press();
         return;
       }
+      if (!visible) return;
       if (kind !== "idle" && kind !== "error" && kind !== "denied") return;
       if (unavailable) {
         setExplaining((was) => !was);

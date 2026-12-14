@@ -1,7 +1,8 @@
 // Whether the composer renders a microphone button depends on the device's
 // provider list. Before the list arrives (or when it is empty), no button is
-// rendered. A list that becomes empty while recording throws the recording
-// away, lets the microphone go, and hides the button without sending anything.
+// rendered. A list that becomes empty while recording does not interrupt the
+// active recording; stopping lets transcription answer 409 and show its
+// failure modal, and once dismissed the button disappears.
 // `React` in scope: tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
@@ -43,11 +44,18 @@ test("before the list is in, an empty one keeps the microphone button hidden", a
   assert.equal(mic.state.opened, 0);
 });
 
-test("the list read again while recording comes back empty: the recording is thrown away, the microphone let go, and the button disappears", async (t) => {
+test("the list read again while recording comes back empty: recording continues, 409 shows the modal error, and closing hides the button", async (t) => {
   const sent: Sent[] = [];
   const mic = voice.microphone();
   let providers: unknown = PROVIDERS;
-  const page = await voice.mount(voice.device(sent, transcript, () => providers), <voice.Composer name="a" initial="" />);
+  const page = await voice.mount(
+    voice.device(
+      sent,
+      () => Response.json({ error: "voice_no_provider", hint: "no voice input provider is configured" }, { status: 409 }),
+      () => providers,
+    ),
+    <voice.Composer name="a" initial="" />,
+  );
   t.after(() => page.unmount());
   await voice.press(voice.button());
   await until("recording", () => voice.voiceState() === "recording");
@@ -55,10 +63,16 @@ test("the list read again while recording comes back empty: the recording is thr
 
   providers = { providers: [] };
   await React.act(async () => void (await page.queryClient.invalidateQueries()));
-  await until("the button disappears", () => voice.button() === undefined);
-  assert.equal(mic.state.stopped, 1, "the microphone is let go");
-  assert.equal(voice.notice(), undefined);
-  assert.equal(voice.dialog(), null);
   await voice.settle(50);
-  assert.deepEqual(sent, [], "nothing sent");
+  assert.equal(mic.state.stopped, 0, "active recording is not cancelled by provider list refresh");
+  assert.equal(voice.voiceState(), "recording");
+  assert.ok(voice.button(), "button stays rendered while active");
+
+  await voice.press(voice.stop());
+  await until("409 error in modal", () => voice.first((n) => n.hasAttribute("data-voice-notice"))?.getAttribute("data-voice-notice") === "voice_no_provider");
+  assert.equal(sent.length, 1);
+  assert.ok(voice.all().some((n) => n.nodeName === "BUTTON" && (n.textContent ?? "").includes("Settings › voice input")));
+
+  await voice.press(voice.first((n) => n.hasAttribute("data-voice-close")));
+  await until("button hides after closing modal", () => voice.button() === undefined);
 });
