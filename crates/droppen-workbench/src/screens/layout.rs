@@ -1,11 +1,20 @@
+//! A screen's pane tree, rebuilt from checked values: the sanitizers every stored and served layout goes through.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{new_id, MAX_CONTENT_ID, MAX_LEAF_ID, MAX_LEAVES, MIN_RATIO};
+#[cfg(doc)]
+use super::Screen;
+
 /// The content of a pane showing nothing yet.
 #[cfg(test)]
-fn picker() -> Value {
+pub(super) fn picker() -> Value {
     PaneContent::picker().to_value()
 }
 
 /// A leaf holding nothing — the shape an unusable node degrades to.
-fn picker_leaf() -> Value {
+pub(super) fn picker_leaf() -> Value {
     Node::picker_leaf().to_value()
 }
 
@@ -38,7 +47,7 @@ enum Direction {
 /// are on a device, and only when the client sent one ([`PaneContent::on`]).
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
-enum PaneContent {
+pub(super) enum PaneContent {
     Picker {
         #[serde(skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
@@ -171,7 +180,7 @@ impl PaneContent {
     /// on ([`ScreenContent::content_machine`]) kept on the kinds that are on
     /// one — a session, a chat, a terminal, a folder, and a picker choosing
     /// from one.
-    fn sanitize(raw: Option<&Value>) -> Self {
+    pub(super) fn sanitize(raw: Option<&Value>) -> Self {
         let content = Self::sanitize_kind(raw);
         if let Some(Value::Object(raw)) = raw {
             // Only on the kind that was sent: content that degraded (to a picker) is nobody's.
@@ -250,7 +259,7 @@ impl PaneContent {
 
     /// As a leaf's `content` holds it.
     #[cfg(test)]
-    fn to_value(&self) -> Value {
+    pub(super) fn to_value(&self) -> Value {
         // Checked strings and the plugin state, which always encode.
         serde_json::to_value(self).unwrap_or_default()
     }

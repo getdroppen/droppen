@@ -1,3 +1,18 @@
+//! The screens' HTTP routes, which hand every read and write to [`ScreenStore`].
+
+use std::sync::Arc;
+
+use gotcha::axum::extract::FromRef;
+use gotcha::{api, GotchaRouter, Json, State};
+
+use droppen_http::refresh::Refresh;
+use droppen_http::error::ApiError;
+use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+use droppen_http::SendResult;
+use droppen_instance::paths::Paths;
+
+use super::{Screen, ScreenConflict, ScreenCreate, ScreenDeleteQuery, ScreenList, ScreenListConflict, ScreenOrder, ScreenStore, ScreenUpdate};
+
 /// What the screen routes use of the server's state: where the screens are
 /// stored, and the feed every write is announced on.
 #[derive(Clone)]

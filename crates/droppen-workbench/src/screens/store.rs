@@ -1,5 +1,25 @@
+//! The saved screens in the instance database, how a stored row reads back, and the frames a write announces on the global feed.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use gotcha::axum::http::StatusCode;
+use rusqlite::{Connection, OptionalExtension, Transaction};
+use serde::Serialize;
+use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
+
+use droppen_http::refresh::Refresh;
+use droppen_http::error::ApiError;
+use droppen_http::openapi_ext::{AnyValue, Optional};
+use droppen_instance::paths::Paths;
+
+use super::layout::{picker_leaf, ScreenNode};
+use super::{new_id, now, Screen, ScreenConflict, ScreenCreate, ScreenList, ScreenListConflict, ScreenOrder, ScreenUpdate, MAX_EMOJI, MAX_TITLE};
+
 /// Reading a stored screen's JSON.
-trait ScreenJson {
+pub(super) trait ScreenJson {
     /// One screen, rebuilt field by field from whatever payload the store
     /// handed back.
     ///
@@ -47,7 +67,7 @@ impl ScreenJson for Value {
 }
 
 /// A trimmed, length-capped title, or `fallback` when nothing usable was given.
-fn sanitize_title(value: Option<&str>, fallback: &str) -> String {
+pub(super) fn sanitize_title(value: Option<&str>, fallback: &str) -> String {
     let Some(value) = value else { return fallback.to_string() };
     let title: String = value.trim().chars().take(MAX_TITLE).collect();
     if title.is_empty() {
@@ -59,7 +79,7 @@ fn sanitize_title(value: Option<&str>, fallback: &str) -> String {
 
 /// Match the web's single-grapheme check, keeping skin tones, flags, keycaps
 /// and ZWJ sequences intact. Blank means reset, not an invalid icon.
-fn parse_emoji(value: &str) -> Result<Option<String>, &'static str> {
+pub(super) fn parse_emoji(value: &str) -> Result<Option<String>, &'static str> {
     static EMOJI: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"\p{Extended_Pictographic}|\A\p{Regional_Indicator}{2}\z|\A[#*0-9]\x{FE0F}?\x{20E3}\z").expect("valid emoji regex")
     });
@@ -79,7 +99,7 @@ impl Screen {
     /// Infallible in practice — a [`Screen`] contains strings and a `Value` —
     /// and the fallback is an empty object rather than a panic because a screen
     /// that somehow will not encode should cost itself and not the save.
-    fn payload(&self) -> String {
+    pub(super) fn payload(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
     }
 }
@@ -196,7 +216,7 @@ impl ScreenStore {
     }
     /// Create a screen holding one empty pane: one row inserted, nothing else
     /// rewritten.
-    async fn create(&self, feed: &Refresh, body: ScreenCreate) -> Result<Screen, ApiError> {
+    pub(super) async fn create(&self, feed: &Refresh, body: ScreenCreate) -> Result<Screen, ApiError> {
         let db = droppen_instance::db::at(&self.0);
         let (screen, list_revision) = db
             .write(|tx| {
@@ -230,7 +250,7 @@ impl ScreenStore {
         Ok(screen)
     }
     /// Patch one screen, if the client's `baseRevision` is still its revision.
-    async fn update(&self, feed: &Refresh, id: &str, body: ScreenUpdate) -> Result<Screen, ApiError> {
+    pub(super) async fn update(&self, feed: &Refresh, id: &str, body: ScreenUpdate) -> Result<Screen, ApiError> {
         let emoji = body.emoji.as_deref().map(parse_emoji).transpose().map_err(ApiError::bad_request)?;
         let db = droppen_instance::db::at(&self.0);
         // A layout autosave and an icon change can arrive together. Read and patch
@@ -276,7 +296,7 @@ impl ScreenStore {
         Ok(next)
     }
     /// Delete one screen: one row removed, nothing else rewritten.
-    async fn delete(&self, feed: &Refresh, id: &str, base_list_revision: Option<u64>) -> Result<(), ApiError> {
+    pub(super) async fn delete(&self, feed: &Refresh, id: &str, base_list_revision: Option<u64>) -> Result<(), ApiError> {
         let db = droppen_instance::db::at(&self.0);
         let (revision, list_revision) = db
             .write(|tx| {
@@ -297,7 +317,7 @@ impl ScreenStore {
         Ok(())
     }
     /// Move screens' positions, in one transaction, without touching any payload.
-    async fn reorder(&self, feed: &Refresh, body: ScreenOrder) -> Result<ScreenList, ApiError> {
+    pub(super) async fn reorder(&self, feed: &Refresh, body: ScreenOrder) -> Result<ScreenList, ApiError> {
         let db = droppen_instance::db::at(&self.0);
         let (list, moved) = db
             .write(|tx| {
@@ -393,7 +413,7 @@ impl ScreensFrame<'_> {
 }
 
 /// The screens' frames on the global feed.
-trait AnnounceScreensExt {
+pub(super) trait AnnounceScreensExt {
     fn announce_changed(&self, id: &str, revision: u64, deleted: bool);
     fn announce_list(&self, list_revision: u64);
 }
@@ -415,7 +435,7 @@ impl AnnounceScreensExt for Refresh {
 
 /// `wanted` first, as far as it names screens that exist, then every screen it
 /// does not name in the order it already had.
-fn merged_order(existing: &[String], wanted: &[String]) -> Vec<String> {
+pub(super) fn merged_order(existing: &[String], wanted: &[String]) -> Vec<String> {
     let known: HashSet<&str> = existing.iter().map(String::as_str).collect();
     let mut placed: HashSet<&str> = HashSet::new();
     let mut order: Vec<String> = wanted

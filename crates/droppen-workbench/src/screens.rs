@@ -48,28 +48,34 @@ mod layout;
 mod routes;
 mod store;
 
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
+#[cfg(test)]
 use gotcha::axum::http::StatusCode;
-use gotcha::axum::extract::FromRef;
-use gotcha::{api, GotchaRouter, Json, Schematic, State};
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use gotcha::Schematic;
+#[cfg(test)]
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
-use unicode_segmentation::UnicodeSegmentation;
 
+#[cfg(test)]
 use droppen_http::refresh::Refresh;
+#[cfg(test)]
 use droppen_http::error::ApiError;
-use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
-use droppen_http::SendResult;
 use droppen_http::openapi_ext::{AnyValue, Optional};
+#[cfg(test)]
 use droppen_instance::paths::Paths;
 use droppen_base::time::iso8601;
+
+#[cfg(test)]
+use layout::{picker, picker_leaf, PaneContent};
+pub use layout::ScreenNode;
+pub use routes::{create_screen, delete_screen, list_screens, reorder_screens, update_screen, ScreensState};
+pub use store::ScreenStore;
+#[cfg(test)]
+use store::{merged_order, parse_emoji, sanitize_title, ScreenJson};
 
 /// How many leaves one layout may hold. A split turns one pending slot into
 /// two, so the budget is spent on splits rather than on leaves directly.

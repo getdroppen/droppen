@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 #[test]
 fn a_plugin_pane_keeps_its_ids_and_a_small_flat_state() {
