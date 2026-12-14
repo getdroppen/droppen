@@ -10,6 +10,7 @@ import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from 
 import { takePendingMessage } from "@/features/chat/pending-message";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import { isSendKeydown } from "@/lib/ime";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
@@ -147,6 +148,7 @@ const ApiChatInput = memo(function ApiChatInput({
 }) {
   const { t } = useTranslation();
   const [text, setText] = useState("");
+  useUnsavedState("api-chat-draft", text.trim().length > 0);
   const enterSendsModifier = useEnterSendsModifier();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => autoGrowTextarea(textareaRef.current), [text]);
@@ -199,6 +201,7 @@ export function ApiChatViewInner({ id }: { id: string }) {
   const { t } = useTranslation();
   const [streaming, setStreaming] = useState<string | null>(null);
   const [pendingUser, setPendingUser] = useState<string | null>(null);
+  useUnsavedState("streaming-reply", streaming !== null || pendingUser !== null);
   const [pendingBaseLen, setPendingBaseLen] = useState<number | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const queryClient = useQueryClient();

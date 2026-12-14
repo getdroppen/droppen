@@ -1,33 +1,33 @@
-import { lazy, Suspense } from "react";
+import { lazyView } from "@/components/lazy-boundary";
 import { SIGNUP_CONFIG } from "@/lib/hub/api-views";
 import type { WaitlistApi } from "@/lib/hub/waitlist";
 import type { FrontPage } from "./route";
 
-const LandingPage = lazy(() =>
-  Promise.all([import("@/features/landing/landing"), import("react-isokit/styles.css")]).then(([mod]) => mod),
+const FRONT_FALLBACK = <div className="h-full w-full bg-bg" />;
+
+const LandingPage = lazyView(
+  () => Promise.all([import("@/features/landing/landing"), import("react-isokit/styles.css")]).then(([mod]) => mod),
+  "default",
+  { fallback: FRONT_FALLBACK },
 );
-const DownloadPage = lazy(() => import("@/features/landing/download"));
-const PricingPage = lazy(() => import("@/features/landing/pricing"));
-const PrivacyPage = lazy(() => import("@/features/landing/privacy"));
-const SecurityPage = lazy(() => import("@/features/landing/security/security"));
-const TermsPage = lazy(() => import("@/features/landing/terms/terms"));
+const DownloadPage = lazyView(() => import("@/features/landing/download"), "default", { fallback: FRONT_FALLBACK });
+const PricingPage = lazyView(() => import("@/features/landing/pricing"), "default", { fallback: FRONT_FALLBACK });
+const PrivacyPage = lazyView(() => import("@/features/landing/privacy"), "default", { fallback: FRONT_FALLBACK });
+const SecurityPage = lazyView(() => import("@/features/landing/security/security"), "default", { fallback: FRONT_FALLBACK });
+const TermsPage = lazyView(() => import("@/features/landing/terms/terms"), "default", { fallback: FRONT_FALLBACK });
 
 export function FrontPageView({ page, signedIn, api }: { page: FrontPage; signedIn: boolean; api: WaitlistApi }) {
-  return (
-    <Suspense fallback={<div className="h-full w-full bg-bg" />}>
-      {page === "download" ? (
-        <DownloadPage signedIn={signedIn} />
-      ) : page === "pricing" ? (
-        <PricingPage signedIn={signedIn} api={api} signup={SIGNUP_CONFIG.signup} />
-      ) : page === "privacy" ? (
-        <PrivacyPage signedIn={signedIn} />
-      ) : page === "security" ? (
-        <SecurityPage signedIn={signedIn} />
-      ) : page === "terms" ? (
-        <TermsPage signedIn={signedIn} />
-      ) : (
-        <LandingPage signedIn={signedIn} signup={SIGNUP_CONFIG.signup} />
-      )}
-    </Suspense>
+  return page === "download" ? (
+    <DownloadPage signedIn={signedIn} />
+  ) : page === "pricing" ? (
+    <PricingPage signedIn={signedIn} api={api} signup={SIGNUP_CONFIG.signup} />
+  ) : page === "privacy" ? (
+    <PrivacyPage signedIn={signedIn} />
+  ) : page === "security" ? (
+    <SecurityPage signedIn={signedIn} />
+  ) : page === "terms" ? (
+    <TermsPage signedIn={signedIn} />
+  ) : (
+    <LandingPage signedIn={signedIn} signup={SIGNUP_CONFIG.signup} />
   );
 }

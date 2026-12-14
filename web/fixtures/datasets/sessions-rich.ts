@@ -714,6 +714,31 @@ export function createCrossAgentSessions(clock: Clock = createClock()): SessionR
     }),
   ]);
 
+  const queuedPeerMsg = [
+    '<cross-session-message from="claude/sess-checkout-retry" from-name="Checkout Worker" hop="1">',
+    "",
+    "Retry backoff patch is green (4/4 tests) and staging checks finished cleanly; ready for final merge check.",
+    "</cross-session-message>",
+  ].join("\n");
+
+  const queuedAnonPeerMsg = [
+    '<cross-session-message from="codex/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" hop="1">',
+    "",
+    "Fuzz corpus finished against nested escapes with zero regressions.",
+    "</cross-session-message>",
+  ].join("\n");
+
+  const queuedWaitingReceipt = [
+    '<cross-session-message from="droppen" from-name="Droppen" kind="status" event="waiting" subject="acp/sess-release-notes" subject-name="Docs Agent" status="waiting_question">',
+    "",
+    "<status-receipt>",
+    '<session ref="acp/sess-release-notes" name="Docs Agent"/>',
+    '<state event="waiting" status="waiting_question" for="6m"/>',
+    '<waiting-on kind="question" request-id="req-q-release-channel">Which release notes layout should we publish for the preview guide?</waiting-on>',
+    "</status-receipt>",
+    "</cross-session-message>",
+  ].join("\n");
+
   const coordSummary = createSessionSummary(
     {
       id: "sess-coordinator",
@@ -722,7 +747,21 @@ export function createCrossAgentSessions(clock: Clock = createClock()): SessionR
       cwd: SYNTHETIC_PROJECTS.shopApi,
       gitBranch: "feat/coordinator",
       accountId: "acct-claude-work",
+      status: "running",
+      activity: "working",
       pinned: true,
+      resident: createResident({
+        phase: "working",
+        queued: 5,
+        queuedMessages: [
+          { id: "q-coord-1", text: "Verify the retry backoff summary before cutting the release notes.", steered: false },
+          { id: "q-coord-2", text: queuedPeerMsg, steered: false },
+          { id: "q-coord-3", text: queuedAnonPeerMsg, steered: false },
+          { id: "q-coord-4", text: queuedWaitingReceipt, steered: false },
+          { id: "q-coord-5", text: "[Droppen] This session switched from account primary to standby after a quota window.", steered: false },
+        ],
+        turnStartedAt: clock.minutesAgo(2),
+      }),
       children: [
         {
           id: "agent-audit-1",

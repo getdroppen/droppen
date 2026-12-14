@@ -214,6 +214,14 @@ test("an asset the build does not list comes from the network and is never kept;
   assert.equal(await (await sw.cache()).match("/assets/newer-2.js"), undefined);
 });
 
+test("an unlisted /assets/* path answered with 200 text/html is normalized to 404 no-store", async () => {
+  const sw = worker({ network: { "/assets/stale-0.js": [SHELL, HTML] } });
+  const res = await sw.get("/assets/stale-0.js");
+  assert.equal(res!.status, 404);
+  assert.equal(res!.headers.get("cache-control"), "no-store");
+  assert.equal(await (await sw.cache()).match("/assets/stale-0.js"), undefined);
+});
+
 test("install precaches the boot set only with the listed bytes, replacing a tampered copy", async () => {
   const sw = worker({ precache: ["/assets/app-1.js", "/assets/vendor-1.js"], network: { "/assets/app-1.js": [APP, JS], "/assets/vendor-1.js": [EVIL, JS] } });
   await (await sw.cache()).put("/assets/app-1.js", new Response(EVIL, { headers: JS }));

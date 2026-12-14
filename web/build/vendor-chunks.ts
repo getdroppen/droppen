@@ -23,14 +23,12 @@ import type { Plugin, Rollup } from "vite";
  * it would be downloaded with the boot set; this way a new dependency of a
  * lazy view stays out of it without anyone listing it.
  *
- * Phosphor (its icons, and the index that imports every one of them) is left
- * to Rollup too, so an icon lands in the app chunk, or in the lazy chunk that
- * alone uses it. The index is one JS file that imports each icon from its own
- * module under `dist/csr/`, so an icon stays an independent module and Rollup
- * keeps only those the bundle actually uses. In `vendor`, every icon the app
- * starts to use would rehash it; and the index there would take every icon
- * with it, as a manual chunk takes the modules it imports that no other
- * manual chunk has.
+ * Phosphor's individual icons (`dist/csr/`) and its barrel index stay with
+ * Rollup so each icon lands in the app chunk or the lazy chunk that uses it
+ * without rehashing `vendor` when icons are added. Its small shared base
+ * (`dist/lib/`, ~1.1 KB, importing only React) goes into `vendor`, so lazy-only
+ * icons import `vendor` instead of the entry chunk and keep their hashes across
+ * app releases.
  *
  * Deliberately coarse otherwise: finer library groups import each other, and a
  * cycle between chunks runs one before the other's exports exist (a finer
@@ -42,12 +40,16 @@ export function vendorChunk(id: string, meta: Rollup.ManualChunkMeta): string | 
   if (pkg?.startsWith("@xterm/") || id.split(/[?#]/, 1)[0]!.endsWith(XTERM_KIT)) return "vendor-xterm";
   if (!bootModules(meta).has(id)) return undefined;
   if (id === COMMONJS_HELPERS || (pkg !== null && REACT.has(pkg))) return "vendor-react";
-  if (pkg === null || pkg === "@phosphor-icons/react") return undefined;
+  if (pkg === null) return undefined;
+  if (pkg === "@phosphor-icons/react") {
+    return id.includes(PHOSPHOR_LIB) ? "vendor" : undefined;
+  }
   return "vendor";
 }
 
 const REACT = new Set(["react", "react-dom", "scheduler"]);
 const XTERM_KIT = "/src/features/terminals/xterm-kit.ts";
+const PHOSPHOR_LIB = "/node_modules/@phosphor-icons/react/dist/lib/";
 
 /**
  * `@rollup/plugin-commonjs`'s helpers, which every CommonJS package (React's

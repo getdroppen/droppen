@@ -40,7 +40,8 @@ use serde_json::{json, Map, Value};
 
 use droppen_accounts::store::AccountProvider;
 use droppen_base::process_env::{
-    clean_env, clean_env_bare, Env, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
+    clean_env, clean_env_bare, Env, AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
+    MCP_TOKEN_ENV, MCP_URL_ENV,
 };
 use droppen_base::procs;
 use droppen_base::time::iso8601;
@@ -49,12 +50,12 @@ use droppen_provider::common::{new_uuid, session_workdir};
 use droppen_provider::{require_provider, runs, shim, InjectError, McpLease, SpawnPermit, StdioMcpServer};
 use droppen_sessions::Source;
 
+use super::approval::GRANULAR_DOWNGRADE_NOTICE;
 use super::codex_config::{discover_existing_codex_mcp, is_mcp_config_error, resolve_codex_mounts, DisableScope};
 use super::driver::Driver;
-use super::protocol::{
-    rpc_raw, write, ApprovalPolicy, ClientInfo, InitializeParams, NoParams, Notification, RpcFailure, ThreadParams, ThreadSettings,
-};
-use super::{claim_refusal, codex_mcp_args, toml_string, Cmd, CodexAccount, CodexRun, CodexRuns, CHAT_SYSTEM_PROMPT};
+use super::handshake::HandshakeOutcome;
+use super::protocol::ThreadSettings;
+use super::{claim_refusal, Cmd, CodexAccount, CodexRun, CodexRuns};
 
 /// Agent identifier used in MCP `agents` filters for Codex sessions.
 pub(super) const CODEX_AGENT_ID: &str = "codex";
@@ -157,6 +158,7 @@ pub(super) struct CodexOpenArgs<'a> {
     pub(super) cwd: &'a Path,
     pub(super) thread_cwd: &'a str,
     pub(super) chat: bool,
+    pub(super) permission: Option<&'a str>,
     pub(super) account: Option<&'a CodexAccount>,
     #[cfg(test)]
     pub(super) emit_test_steps: bool,
@@ -169,6 +171,7 @@ pub(super) struct OpenedCodexThread {
     pub(super) thread_id: String,
     pub(super) result: Value,
     pub(super) mcp_lease: Option<Arc<dyn McpLease>>,
+    pub(super) granular_supported: bool,
 }
 
 enum OpenError {
@@ -178,6 +181,57 @@ enum OpenError {
         error: InjectError,
     },
     Fatal(InjectError),
+}
+
+pub(super) fn toml_string(value: &str) -> String {
+    let encoded = serde_json::to_string(value).expect("string JSON encoding is infallible");
+    // TOML 1.0 basic strings forbid unescaped DEL (U+007F), whereas JSON allows it.
+    if encoded.contains('\x7f') {
+        encoded.replace('\x7f', "\\u007f")
+    } else {
+        encoded
+    }
+}
+
+fn sanitize_codex_mcp_key(name: &str) -> Option<String> {
+    let key: String = name
+        .trim()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
+        .collect();
+    if key.is_empty() || key.chars().all(|ch| ch == '_') {
+        return None;
+    }
+    Some(key)
+}
+
+/// Build `-c` TOML config overrides for `codex app-server` registering one
+/// injected stdio MCP server (`droppen_agents`) that reads its `0600` loopback
+/// credentials from `config_path`.
+///
+/// Returns an empty `Vec` if `server.name` cannot form a valid non-empty TOML
+/// table key.
+pub(crate) fn codex_mcp_args(server: &StdioMcpServer, config_path: &Path) -> Vec<String> {
+    let Some(key) = sanitize_codex_mcp_key(&server.name) else {
+        return Vec::new();
+    };
+    let encoded_args = server.args.iter().map(|arg| toml_string(arg)).collect::<Vec<_>>().join(",");
+    vec![
+        "-c".to_string(),
+        format!("mcp_servers.{key}.command={}", toml_string(&server.command.to_string_lossy())),
+        "-c".to_string(),
+        format!("mcp_servers.{key}.args=[{encoded_args}]"),
+        "-c".to_string(),
+        format!(
+            "mcp_servers.{key}.env={{{AGENTS_CONFIG_ENV}={}}}",
+            toml_string(&config_path.to_string_lossy())
+        ),
+    ]
+}
+
+#[cfg(test)]
+pub(super) fn write_codex_mcp_config(path: &Path, server: &StdioMcpServer) -> Result<(), String> {
+    write_codex_mcp_file(path, Some(server), &[])
 }
 
 /// Whether `id` is a safe canonical TOML bare key slug (`^[a-z0-9][a-z0-9-]{0,63}$`).
@@ -538,12 +592,13 @@ impl CodexRuns {
 
         let setup = self.handshake_codex_thread(permit, &mut link, req, &mut mcp_setup).await;
         match setup {
-            Ok((thread_id, result)) => Ok(OpenedCodexThread {
+            Ok((thread_id, result, granular_supported)) => Ok(OpenedCodexThread {
                 sidecars,
                 link,
                 thread_id,
                 result,
                 mcp_lease: mcp_setup.lease,
+                granular_supported,
             }),
             Err((error, rpc_is_mcp_error)) => {
                 if req.id.is_none() {
@@ -579,61 +634,22 @@ impl CodexRuns {
         link: &mut shim::Link,
         req: &CodexOpenArgs<'_>,
         mcp_setup: &mut CodexMcpSetup,
-    ) -> Result<(String, Value), (InjectError, bool)> {
-        let launch = req.account.map(|account| &account.launch);
-        let client_info = ClientInfo {
-            name: "remote_hand",
-            title: "remote-hand",
-            version: droppen_http::PACKAGE_VERSION,
-        };
-        rpc_raw(self, link, "initialize", InitializeParams { client_info })
-            .await
-            .map_err(|f| (f.into_inject_error(), false))?;
-        write(
-            link,
-            &Notification {
-                method: "initialized",
-                params: NoParams {},
-            },
-        )
-        .await
-        .map_err(|e| (e, false))?;
-        let mut params = ThreadParams {
-            cwd: req.thread_cwd,
-            approval_policy: ApprovalPolicy::Never,
-            thread_id: req.id,
-            exclude_turns: req.id.is_some(),
-            model_provider: launch
-                .is_some_and(|launch| !launch.extra_args.is_empty())
-                .then_some(crate::login::CODEX_PROVIDER_ID),
-            base_instructions: req.chat.then_some(CHAT_SYSTEM_PROMPT),
-            config: mcp_setup.thread_config(),
-        };
-        let result = if let Some(thread_id) = req.id {
-            match rpc_raw(self, link, "thread/resume", &params).await {
-                Ok(result) => result,
-                Err(failure) if failure.is_exclude_turns_rejection() => {
-                    let (code, bytes) = failure.log_fields();
-                    tracing::warn!(
-                        session = %thread_id,
-                        code,
-                        bytes,
-                        "Codex rejected excludeTurns on thread/resume; retrying once without excludeTurns"
-                    );
-                    params.exclude_turns = false;
-                    rpc_raw(self, link, "thread/resume", &params).await.map_err(split_mcp_failure)?
-                }
-                Err(failure) => return Err(split_mcp_failure(failure)),
-            }
-        } else {
-            rpc_raw(self, link, "thread/start", &params).await.map_err(split_mcp_failure)?
-        };
+    ) -> Result<(String, Value, bool), (InjectError, bool)> {
+        let HandshakeOutcome {
+            result,
+            granular_supported,
+            downgraded,
+        } = self.handshake_initialize_and_open_thread(link, req, mcp_setup).await?;
         let resolved = result["thread"]["id"]
             .as_str()
             .ok_or_else(|| (InjectError::message("Codex returned no thread id"), false))?
             .to_owned();
         if req.id.is_some_and(|id| id != resolved) {
             return Err((InjectError::message("Codex resumed a different thread"), false));
+        }
+        if downgraded {
+            self.host
+                .record_notice(Source::Codex, &resolved, GRANULAR_DOWNGRADE_NOTICE.to_string());
         }
         if req.id.is_none() {
             permit.claim(Source::Codex, &resolved).map_err(|e| (claim_refusal(e), false))?;
@@ -643,7 +659,7 @@ impl CodexRuns {
         if req.emit_test_steps {
             self.host.step("codex thread", Source::Codex, Some(&resolved));
         }
-        Ok((resolved, result))
+        Ok((resolved, result, granular_supported))
     }
 
     /// After `thread/start` returns the canonical `resolved_id` (and before
@@ -748,11 +764,6 @@ impl CodexRuns {
             launch,
         }))
     }
-}
-
-fn split_mcp_failure(failure: RpcFailure) -> (InjectError, bool) {
-    let is_mcp = failure.is_mcp_config_error();
-    (failure.into_inject_error(), is_mcp)
 }
 
 impl Driver {
@@ -872,6 +883,7 @@ impl Driver {
         }
         let account = self.runs.resolve_respawn_account(self.record.payload.codex_account.as_deref()).await?;
 
+        self.decline_and_clear_pending_permissions().await;
         self.stop_process_for_respawn().await?;
 
         // Old process is gone: revoke its lease and delete its config file.
@@ -883,6 +895,7 @@ impl Driver {
             return Err(InjectError::message("the session's working directory is not valid UTF-8"));
         };
         let mut permit = self.lease.respawn_permit();
+        let permission = self.respawn_permission_hint();
         let opened = self
             .runs
             .open_codex_thread(
@@ -892,6 +905,7 @@ impl Driver {
                     cwd: &cwd,
                     thread_cwd,
                     chat: self.record.payload.chat == Some(true),
+                    permission,
                     account: account.as_ref(),
                     #[cfg(test)]
                     emit_test_steps: false,
@@ -901,6 +915,7 @@ impl Driver {
 
         let old_run_id = self.record.run_id.clone();
         self.state.cursor = opened.link.at();
+        self.state.granular_supported = opened.granular_supported;
         self.state.settings = serde_json::to_value(ThreadSettings {
             model: &opened.result["model"],
             effort: &opened.result["reasoningEffort"],

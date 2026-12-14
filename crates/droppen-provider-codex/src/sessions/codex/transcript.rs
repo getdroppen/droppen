@@ -50,21 +50,47 @@ fn turn_payload(entry: &serde_json::Map<String, Value>) -> Option<&serde_json::M
     entry.get("payload").and_then(Value::as_object)
 }
 
+/// Whether `approval_policy` in a Codex `turn_context` is Droppen's granular
+/// MCP-only policy (`mcp_elicitations = true` and every other approval flag
+/// `false`).
+fn is_droppen_granular_approval(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if obj.len() != 1 {
+        return false;
+    }
+    let Some(granular) = obj.get("granular").and_then(Value::as_object) else {
+        return false;
+    };
+    let is_false_or_absent = |key: &str| granular.get(key).is_none_or(|v| v.as_bool() == Some(false));
+    granular.get("mcp_elicitations").and_then(Value::as_bool) == Some(true)
+        && granular.get("sandbox_approval").and_then(Value::as_bool) == Some(false)
+        && granular.get("rules").and_then(Value::as_bool) == Some(false)
+        && is_false_or_absent("skill_approval")
+        && is_false_or_absent("request_permissions")
+}
+
 /// The droppen permission mode a `turn_context` describes, if it describes one.
 ///
 /// Codex records the effective policy per turn: `sandbox_policy` is the file
-/// and network envelope, and droppen's modes are exactly those envelopes with
-/// approvals never asked (every headless `codex exec` droppen starts asks
-/// none). A turn that says anything else is not a run this server can claim a
-/// mode for, and the caller settles on "unrecorded" rather than reaching for an
-/// older turn.
+/// and network envelope, and droppen's modes use either `approval_policy: "never"`
+/// (full-access, bypass-all, legacy runs, and older Codex CLIs) or Droppen's
+/// MCP-only `granular` policy (read-only and workspace-write). A turn that says
+/// anything else (such as `on-request`, `untrusted`, or `granular` with
+/// non-MCP approvals enabled or on `danger-full-access`) is not a run this
+/// server can claim a mode for, and the caller settles on "unrecorded" rather
+/// than reaching for an older turn.
 ///
 /// `bypass-all` and `full-access` are the same envelope on the wire
 /// (`danger-full-access`, approvals never), so a `bypass-all` run reads back as
 /// `full-access`. Neither is broader than the other — both drop the sandbox and
 /// every prompt — so the next message runs exactly as the last one did.
 fn permission_of_turn(payload: &serde_json::Map<String, Value>) -> Option<String> {
-    if payload.get("approval_policy").and_then(Value::as_str) != Some("never") {
+    let approval = payload.get("approval_policy")?;
+    let is_never = approval.as_str() == Some("never");
+    let is_mcp_granular = is_droppen_granular_approval(approval);
+    if !is_never && !is_mcp_granular {
         return None;
     }
     let sandbox = payload.get("sandbox_policy")?;
@@ -73,7 +99,7 @@ fn permission_of_turn(payload: &serde_json::Map<String, Value>) -> Option<String
         match kind {
             "workspace-write" => "auto",
             "read-only" => "read-only",
-            "danger-full-access" => "full-access",
+            "danger-full-access" if is_never => "full-access",
             _ => return None,
         }
         .to_string(),

@@ -6,6 +6,7 @@ import { paneAttention } from "@/features/sessions/session-attention";
 import { feedRow, useMachineFeedSelector, type GlobalFeedState } from "./global-feed";
 import { PaneBadgeContext, PaneFrame, PaneSeatContext, usePaneSeat, type PaneSeat } from "./pane-seat";
 import { PaneVisibilityProvider } from "@/lib/pane-visibility";
+import { LazyViewScopeProvider } from "@/components/lazy-boundary";
 import { RegMark } from "@/components/reg-mark";
 import { useHomeMachine, useOpenMachines } from "@/lib/machines/context";
 import { isOpen } from "@/lib/machines/registry";
@@ -178,13 +179,15 @@ const PaneLeaf = memo(function PaneLeaf({
             // the screens and apps layered over it stay).
             content
           ) : (
-            <PaneErrorBoundary
-              resetKey={leaf.content}
-              onReset={handleReset}
-              onClose={handleClose}
-            >
-              {content}
-            </PaneErrorBoundary>
+            <LazyViewScopeProvider scope="pane">
+              <PaneErrorBoundary
+                resetKey={leaf.content}
+                onReset={handleReset}
+                onClose={handleClose}
+              >
+                {content}
+              </PaneErrorBoundary>
+            </LazyViewScopeProvider>
           )}
         </PaneBadgeContext.Provider>
       </PaneSeatContext.Provider>
@@ -194,26 +197,55 @@ const PaneLeaf = memo(function PaneLeaf({
 });
 
 /** What a pane shows instead of content that failed to draw. */
-function PaneFailed({ error, onReset, onClose }: { error: unknown; onReset: (() => void) | null; onClose: (() => void) | null }) {
+export function PaneFailed({
+  error,
+  onReset,
+  onClose,
+  onReload = () => location.reload(),
+}: {
+  error: unknown;
+  onReset: (() => void) | null;
+  onClose: (() => void) | null;
+  onReload?: () => void;
+}) {
   const { t } = useTranslation();
   return (
-    <div data-pane-failed="" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center">
-      <span data-signal="failed" className="font-mono text-xs text-danger">{t("this pane could not be drawn")}</span>
-      <span className="max-w-sm truncate font-mono text-2xs text-faint">{error instanceof Error ? error.message : String(error)}</span>
-      {(onReset || onClose) && (
-        <span className="flex gap-2">
+    <div data-pane-failed="" role="alert" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center p-4">
+      <div
+        data-signal="failed"
+        className="flex w-full max-w-md flex-col gap-3 border border-border border-l-2 border-l-danger bg-panel p-4 text-left"
+      >
+        <div className="font-mono text-xs font-medium text-danger">{t("this pane could not be drawn")}</div>
+        <div className="font-mono text-2xs break-words text-muted">{error instanceof Error ? error.message : String(error)}</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-variant="primary"
+            onClick={onReload}
+            className="inline-flex h-7 items-center justify-center bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
+          >
+            {t("reload")}
+          </button>
           {onReset && (
-            <button type="button" onClick={onReset} className="border border-border px-2 py-1 font-mono text-2xs text-accent hover:bg-hover">
+            <button
+              type="button"
+              onClick={onReset}
+              className="inline-flex h-7 items-center justify-center border border-border-strong bg-bg px-3 text-xs font-medium text-fg hover:bg-hover"
+            >
               {t("pick new content")}
             </button>
           )}
           {onClose && (
-            <button type="button" onClick={onClose} className="border border-border px-2 py-1 font-mono text-2xs text-muted hover:bg-hover">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex h-7 items-center justify-center border border-border-strong bg-bg px-3 text-xs font-medium text-muted hover:bg-hover hover:text-fg"
+            >
               {t("close pane")}
             </button>
           )}
-        </span>
-      )}
+        </div>
+      </div>
     </div>
   );
 }
