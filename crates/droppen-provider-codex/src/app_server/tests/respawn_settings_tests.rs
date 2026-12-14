@@ -478,3 +478,199 @@ fn effective_turn_params_filters_empty_and_null_and_respects_chat_and_model_chan
     assert!(no_effort_state.preserved_settings.is_none());
     assert_eq!(no_effort_state.settings["model"], "custom-m");
 }
+
+/// On a live session (no respawn), switching `model` without naming `effort`
+/// keeps the existing `state.settings["effort"]` (matching Codex's
+/// `CollaborationMode::with_updates`), so an active-turn steer with that effort
+/// is allowed and a subsequent MCP respawn backfills the effort Codex was
+/// actually using. By contrast, on the first post-respawn turn that switches
+/// models without `effort` (where the pre-respawn effort was withheld),
+/// `state.settings["effort"]` is cleared to `null`.
+#[tokio::test]
+async fn ack_retains_effort_on_live_model_switch_and_clears_withheld_post_respawn_effort() {
+    use super::driver_io::{apply_turn_ack_settings, PreservedSettings};
+
+    // 1. Unit check: live session (`preserved_settings == None`) keeps `effort`.
+    let mut live_state = State {
+        settings: json!({"model": "custom-m", "effort": "high", "sandboxPolicy": {"type": "workspaceWrite"}}),
+        ..State::default()
+    };
+    apply_turn_ack_settings(&mut live_state, &json!({"input": [], "model": "other-m"}), false);
+    assert_eq!(live_state.settings["model"], "other-m");
+    assert_eq!(live_state.settings["effort"], "high");
+    assert_eq!(live_state.settings["sandboxPolicy"]["type"], "workspaceWrite");
+
+    // 2. Unit check: post-respawn turn (`preserved_settings == Some`) switching
+    //    model without `effort` clears the withheld pre-respawn effort to null.
+    let mut respawned_state = State {
+        settings: json!({"model": "custom-m", "effort": "high", "sandboxPolicy": {"type": "workspaceWrite"}}),
+        preserved_settings: Some(PreservedSettings {
+            model: Some("custom-m".into()),
+            effort: Some("high".into()),
+            sandbox_policy: Some(json!({"type": "workspaceWrite"})),
+        }),
+        ..State::default()
+    };
+    apply_turn_ack_settings(&mut respawned_state, &json!({"input": [], "model": "other-m"}), false);
+    assert!(respawned_state.preserved_settings.is_none());
+    assert_eq!(respawned_state.settings["model"], "other-m");
+    assert!(respawned_state.settings["effort"].is_null(), "{}", respawned_state.settings);
+    assert_eq!(respawned_state.settings["sandboxPolicy"]["type"], "workspaceWrite");
+
+    // 3. Driver check: steering a message with the retained effort during a
+    //    live turn that switched model without naming `effort` succeeds.
+    let mut h = Harness::new().await;
+    h.driver.state.settings =
+        json!({"model": "custom-m", "effort": "high", "sandboxPolicy": {"type": "workspaceWrite"}});
+    let switch_opts = SendOptions {
+        model: Some("other-m".into()),
+        ..SendOptions::default()
+    };
+    let first = h.enqueue_with("switch model", &switch_opts).await;
+    h.driver.submit(0, false).await.unwrap();
+    let req = h.request().await;
+    assert_eq!(req["params"]["model"], "other-m");
+    assert!(req["params"].get("effort").is_none());
+    h.event(json!({"method":"turn/started","params":{"threadId":"test-thread","turn":{"id":"turn-1","status":"inProgress"}}}))
+        .await;
+    h.event(json!({"id":format!("start:{first}"),"result":{"turn":{"id":"turn-1","status":"inProgress"}}}))
+        .await;
+    assert_eq!(h.driver.state.settings["model"], "other-m");
+    assert_eq!(h.driver.state.settings["effort"], "high");
+
+    let steer_opts = SendOptions {
+        model: Some("other-m".into()),
+        effort: Some("high".into()),
+        ..SendOptions::default()
+    };
+    let steer_id = h.enqueue_with("steer same effort", &steer_opts).await;
+    let (reply, rx) = oneshot::channel();
+    h.driver
+        .command(Cmd::Queue {
+            id: steer_id.clone(),
+            steer: true,
+            reply,
+        })
+        .await
+        .unwrap();
+    let steer_req = h.request().await;
+    assert_eq!(steer_req["method"], "turn/steer");
+    h.event(json!({"id":format!("steer:{steer_id}"),"result":{"turnId":"turn-1"}}))
+        .await;
+    assert_eq!(rx.await.unwrap(), QueueOutcome::Done);
+}
+
+/// End-to-end fake-CLI test: switching `model` without `effort` on a live
+/// session retains `effort`, and a subsequent MCP refresh respawn backfills
+/// both the new model and the retained effort onto a model-less turn.
+#[tokio::test]
+async fn codex_live_model_switch_retains_effort_across_subsequent_mcp_respawn() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("work");
+    std::fs::write(
+        work.join("thread-settings.json"),
+        r#"{"model":"default-m","reasoningEffort":"low","sandbox":{"type":"readOnly"}}"#,
+    )
+    .expect("thread settings");
+
+    let deco = ExtraCodexDecoration::new();
+    let (_guard, registry) = fake_codex_registry_with_decoration(home.path(), "default", deco);
+    let providers = codex_only(&registry);
+    let runs = codex(&providers).clone();
+    runs.set_retire_graces(Duration::from_millis(200), Duration::from_millis(200));
+
+    let codex_provider = providers.provider::<Codex>().expect("Codex");
+    let initial_options = SendOptions {
+        model: Some("custom-m".into()),
+        effort: Some("high".into()),
+        permission: Some("auto".into()),
+        ..SendOptions::default()
+    };
+    let id = codex_provider
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: work.to_str().unwrap(),
+                text: "turn 1",
+                options: &initial_options,
+            },
+        )
+        .await
+        .expect("start codex");
+    wait_until_idle(&runs, &id).await;
+
+    // Turn 2 on the same live process switches model without naming effort;
+    // hold turn 2 in flight so turn 3 queues and triggers an MCP respawn.
+    std::fs::write(work.join("sleep.txt"), "1.0").expect("sleep");
+    let switch_options = SendOptions {
+        model: Some("other-m".into()),
+        ..SendOptions::default()
+    };
+    codex_provider
+        .run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &id,
+                cwd: Some(work.to_str().unwrap()),
+                text: "turn 2 live switch",
+                options: &switch_options,
+            },
+        )
+        .await
+        .expect("send turn 2");
+    for _ in 0..200 {
+        if runs
+            .codex_handle(&id)
+            .is_some_and(|h| h.state().phase == Phase::Working && h.state().queued == 0)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mid_settings = runs.codex_handle(&id).expect("live").shared.lock().unwrap().settings.clone();
+    assert_eq!(mid_settings["model"], "other-m", "{mid_settings}");
+    assert_eq!(mid_settings["effort"], "high", "live model switch must retain effort: {mid_settings}");
+
+    // Queue turn 3 without model/effort and trigger an MCP respawn.
+    codex_provider
+        .run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &id,
+                cwd: Some(work.to_str().unwrap()),
+                text: "turn 3 after respawn",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("queue turn 3");
+    let spawns_before = spawn_count(&work);
+    providers.renew_extra_mcp(&[]).await;
+    std::fs::remove_file(work.join("sleep.txt")).expect("remove sleep");
+
+    for _ in 0..300 {
+        if spawn_count(&work) == spawns_before + 1
+            && runs
+                .codex_handle(&id)
+                .is_some_and(|h| h.state().phase == Phase::Idle && h.state().queued == 0)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(spawn_count(&work), spawns_before + 1);
+
+    let requests = read_stdin_requests(&work);
+    let turn_starts: Vec<&Value> = requests.iter().filter(|r| r["method"] == "turn/start").collect();
+    assert_eq!(turn_starts.len(), 3, "{turn_starts:?}");
+    let turn3 = &turn_starts[2]["params"];
+    assert_eq!(turn3["model"], "other-m", "{turn3}");
+    assert_eq!(turn3["effort"], "high", "subsequent respawn must backfill retained effort: {turn3}");
+    assert_eq!(turn3["sandboxPolicy"]["type"], "workspaceWrite", "{turn3}");
+
+    retire_if_live(&runs, &id).await;
+}

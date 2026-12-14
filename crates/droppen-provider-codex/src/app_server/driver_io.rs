@@ -114,6 +114,14 @@ pub(super) fn apply_reopened_settings(state: &mut State, result: &Value) {
     state.preserved_settings = preserved;
 }
 
+fn is_model_changed(wanted: Option<&str>, previous: Option<&str>) -> bool {
+    match (wanted, previous) {
+        (Some(wanted), Some(previous)) => wanted != previous,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 /// Build the effective `turn/start` parameter map, stripping empty strings and
 /// `null`s and backfilling any omitted fields from `preserved` (`sandboxPolicy`
 /// only for non-chat sessions, and `effort` only when the message did not
@@ -140,11 +148,7 @@ pub(super) fn effective_turn_params(
 
     if let Some(preserved) = preserved {
         let explicit_model = non_empty_str(map.get("model"));
-        let model_changed = match (explicit_model.as_deref(), preserved.model.as_deref()) {
-            (Some(wanted), Some(previous)) => wanted != previous,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
+        let model_changed = is_model_changed(explicit_model.as_deref(), preserved.model.as_deref());
         if explicit_model.is_none() {
             if let Some(model) = preserved.model.as_deref().filter(|s| !s.trim().is_empty()) {
                 map.insert("model".into(), Value::String(model.to_owned()));
@@ -168,21 +172,25 @@ pub(super) fn effective_turn_params(
 /// Update `state.settings` after Codex acknowledges a `turn/start` and clear
 /// any one-shot `preserved_settings` now that the replacement process holds the
 /// session's settings.
+///
+/// On a live Codex thread, switching `model` without naming `effort` retains
+/// the thread's existing `reasoning_effort` (per Codex's
+/// `CollaborationMode::with_updates`), so `state.settings["effort"]` stays
+/// intact. Only on a post-respawn turn that switched models without `effort`
+/// (where `effective_turn_params` withheld the pre-respawn effort from the new
+/// process) is `state.settings["effort"]` cleared to `null`.
 pub(super) fn apply_turn_ack_settings(state: &mut State, sent_params: &Value, is_chat: bool) {
+    let post_respawn = state.preserved_settings.is_some();
     let effective = effective_turn_params(sent_params, state.preserved_settings.as_ref(), is_chat);
     let prev_model = non_empty_str(state.settings.get("model"));
     let new_model = non_empty_str(effective.get("model"));
-    let model_changed = match (new_model.as_deref(), prev_model.as_deref()) {
-        (Some(wanted), Some(previous)) => wanted != previous,
-        (Some(_), None) => true,
-        (None, _) => false,
-    };
+    let model_changed = is_model_changed(new_model.as_deref(), prev_model.as_deref());
     if let Some(model) = new_model {
         state.settings["model"] = Value::String(model);
     }
     if let Some(effort) = non_empty_str(effective.get("effort")) {
         state.settings["effort"] = Value::String(effort);
-    } else if model_changed && state.settings.get("effort").is_some() {
+    } else if post_respawn && model_changed && state.settings.get("effort").is_some() {
         state.settings["effort"] = Value::Null;
     }
     if let Some(sandbox) = non_empty_sandbox_policy(effective.get("sandboxPolicy")) {
