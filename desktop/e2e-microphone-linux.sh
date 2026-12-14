@@ -32,7 +32,7 @@
 #   2. getUserMedia({ audio }) is granted with voice input's constraints, and
 #      an AudioWorklet records it: taken to 16 kHz 16-bit PCM, the samples are
 #      neither too few nor silent;
-#   3. getUserMedia({ video }) and ({ audio, video }) are refused with
+#   3. getUserMedia({ audio, video }) and ({ video }) are refused with
 #      NotAllowedError, and so is getDisplayMedia, called from a real click
 #      (WebKit wants one), each by the app's permission handler (its log says
 #      which kind it denied);
@@ -246,8 +246,10 @@ command "js $(cat <<'JS'
     } catch (error) {
       out.audio = { granted: false, error: name(error) };
     }
-    out.video = await attempt(function () { return navigator.mediaDevices.getUserMedia({ video: true }); });
+    // Audio with video first: once the camera alone is denied, WebKit refuses
+    // any later request that wants it without asking the handler again.
     out.audioVideo = await attempt(function () { return navigator.mediaDevices.getUserMedia({ audio: true, video: true }); });
+    out.video = await attempt(function () { return navigator.mediaDevices.getUserMedia({ video: true }); });
     out.devices = await navigator.mediaDevices.enumerateDevices().then(
       function (list) { return list.map(function (device) { return device.kind; }); },
       name
@@ -293,11 +295,11 @@ check "not silent ($(get audio.nonZero) non-zero samples, peak $(get audio.peak)
 check "the page lists a microphone ($(get devices))" 'case "$(get devices)" in *audioinput*) true ;; *) false ;; esac'
 
 say "3. no camera and no screen for the page"
-check "getUserMedia({ video }): $(get video)" '[ "$(get video)" = NotAllowedError ]'
 check "getUserMedia({ audio, video }): $(get audioVideo)" '[ "$(get audioVideo)" = NotAllowedError ]'
+check "getUserMedia({ video }): $(get video)" '[ "$(get video)" = NotAllowedError ]'
 check "getDisplayMedia, from a click: $(get display)" '[ "$(get display)" = NotAllowedError ]'
-check "the handler denied the camera" '[ "$(count "denied Camera media request")" -ge 1 ]'
 check "the handler denied camera and microphone together" '[ "$(count "denied CameraAndMicrophone media request")" -ge 1 ]'
+check "the handler denied the camera" '[ "$(count "denied Camera media request")" -ge 1 ]'
 check "the handler denied the screen" '[ "$(count "denied DisplayCapture media request")" -ge 1 ]'
 
 say "4. nothing for a frame"
