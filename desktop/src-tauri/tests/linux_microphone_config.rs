@@ -9,14 +9,16 @@ use serde_json::Value;
 use tauri::webview::{PermissionKind as TauriPermissionKind, PermissionResponse};
 
 /// The audio plugins the AppImage carries, and nothing else.
-const PLUGINS: [&str; 8] = [
+const PLUGINS: [&str; 10] = [
     "libgstcoreelements.so",
     "libgstaudioconvert.so",
     "libgstaudioresample.so",
     "libgstapp.so",
     "libgstvolume.so",
+    "libgstplayback.so",
     "libgstpulseaudio.so",
     "libgstautodetect.so",
+    "libgstinterleave.so",
     "libgstalsa.so",
 ];
 
@@ -117,7 +119,7 @@ fn the_appimage_bundles_gstreamer_and_the_deb_keeps_its_found_dependencies() {
 }
 
 #[test]
-fn the_container_build_carries_the_eight_audio_plugins_and_checks_them() {
+fn the_container_build_carries_the_audio_plugins_and_checks_them() {
     let build = read_manifest_file("../linux/build-in-container.sh");
     let list = build
         .lines()

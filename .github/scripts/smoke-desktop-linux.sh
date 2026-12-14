@@ -20,7 +20,7 @@
 #   the AppImage   unpacked and run by its own runtime (APPIMAGE_EXTRACT_AND_RUN:
 #                  a container has no FUSE), with the system libraries
 #                  linuxdeploy leaves to the system installed, as a desktop has
-#                  them; and first its GStreamer plugins checked: the eight
+#                  them; and first its GStreamer plugins checked: the ten
 #                  voice input records with and the plugin scanner, each with
 #                  every library it needs found, in the AppImage or there
 # Every start is a user's, under Xvfb and a D-Bus session of its own: the app
@@ -113,13 +113,14 @@ check_gstreamer() { # os
   mkdir -p /tmp/appimage-check
   (cd /tmp/appimage-check && /in/Droppen-*.AppImage --appimage-extract >/dev/null) || die "$1: the AppImage does not unpack"
   for file in libgstcoreelements.so libgstaudioconvert.so libgstaudioresample.so libgstapp.so \
-    libgstvolume.so libgstpulseaudio.so libgstautodetect.so libgstalsa.so ../gstreamer1.0/gstreamer-1.0/gst-plugin-scanner; do
+    libgstvolume.so libgstplayback.so libgstpulseaudio.so libgstautodetect.so libgstinterleave.so libgstalsa.so \
+    ../gstreamer1.0/gstreamer-1.0/gst-plugin-scanner; do
     [ -f "$root/usr/lib/gstreamer-1.0/$file" ] || die "$1: the AppImage has no usr/lib/gstreamer-1.0/$file"
     missing=$(ldd "$root/usr/lib/gstreamer-1.0/$file" | grep 'not found' || true)
     [ -z "$missing" ] || die "$1: the AppImage's ${file##*/} needs what neither it nor the system has: $(echo $missing)"
   done
   rm -rf /tmp/appimage-check
-  echo "ok: $1: the AppImage's eight GStreamer plugins and its plugin scanner find every library they need"
+  echo "ok: $1: the AppImage's ten GStreamer plugins and its plugin scanner find every library they need"
 }
 
 # In a container, as root: what the bundle needs, a user, and one start as it.

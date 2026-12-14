@@ -194,13 +194,16 @@ export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/work/target CARGO_BUILD_BUILD_DI
 # bundleMediaFramework): what the web view's microphone and its Web Audio
 # need, and no more — the bundler's GStreamer plugin would otherwise take
 # every plugin installed here, with the codecs they link. The core's elements
-# and plugin scanner (libgstreamer1.0-0); audioconvert, audioresample, app and
-# volume (gstreamer1.0-plugins-base); pulseaudio, which also reaches PipeWire
-# through pipewire-pulse, and autodetect (gstreamer1.0-plugins-good); and alsa
-# (gstreamer1.0-alsa), for a desktop with no sound server. Copied as they are,
-# so LIBRARIES traces each to its package. The .deb carries none: its
-# libwebkit2gtk-4.1-0 depends on the distribution's plugins.
-GST_PLUGINS="coreelements audioconvert audioresample app volume pulseaudio autodetect alsa"
+# and plugin scanner (libgstreamer1.0-0); audioconvert, audioresample, app,
+# volume and playback (gstreamer1.0-plugins-base); pulseaudio, which also
+# reaches PipeWire through pipewire-pulse, autodetect and interleave
+# (gstreamer1.0-plugins-good); and alsa (gstreamer1.0-alsa), for a desktop
+# with no sound server. WebKit hands a captured track to Web Audio through
+# playback's uridecodebin3 and interleave's deinterleave: without them the
+# page records only silence. Copied as they are, so LIBRARIES traces each to
+# its package. The .deb carries none: its libwebkit2gtk-4.1-0 depends on the
+# distribution's plugins.
+GST_PLUGINS="coreelements audioconvert audioresample app volume playback pulseaudio autodetect interleave alsa"
 GST_STAGE=/work/gstreamer
 rm -rf "$GST_STAGE" && mkdir -p "$GST_STAGE/plugins" "$GST_STAGE/helpers"
 for plugin in $GST_PLUGINS; do

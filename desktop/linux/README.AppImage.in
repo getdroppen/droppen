@@ -10,13 +10,13 @@ Droppen and into the server it carries. This AppImage also carries:
 1. Libraries of Ubuntu 22.04 (GTK, WebKitGTK, GLib, GStreamer's core and what
    they need) and their data, and the GStreamer audio plugins voice input
    records with, in usr/lib/gstreamer-1.0 (core elements, audioconvert,
-   audioresample, app, volume, pulseaudio, autodetect and alsa), with
-   GStreamer's plugin scanner, from Ubuntu's packages, as Ubuntu built them
-   but for the run path linuxdeploy set in each library. Each package's
-   copyright and licence terms are in usr/share/doc/<package>/copyright, and
-   the licence texts those name in usr/share/common-licenses/. Which file
-   comes from which package, in which version, is in LIBRARIES-<arch>.txt on
-   the release above.
+   audioresample, app, volume, playback, pulseaudio, autodetect, interleave
+   and alsa), with GStreamer's plugin scanner, from Ubuntu's packages, as
+   Ubuntu built them but for the run path linuxdeploy set in each library.
+   Each package's copyright and licence terms are in
+   usr/share/doc/<package>/copyright, and the licence texts those name in
+   usr/share/common-licenses/. Which file comes from which package, in which
+   version, is in LIBRARIES-<arch>.txt on the release above.
 
 2. The AppImage runtime, the program at the head of this file: type2-runtime,
    release 20251108 (https://github.com/AppImage/type2-runtime), under the MIT
