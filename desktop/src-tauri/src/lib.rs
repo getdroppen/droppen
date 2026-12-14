@@ -37,6 +37,7 @@ pub mod i18n;
 pub mod linux_browser;
 pub mod login_item;
 pub mod opening;
+pub mod permission;
 pub mod shell;
 pub mod sign_in;
 #[cfg(feature = "e2e")]

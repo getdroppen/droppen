@@ -90,8 +90,20 @@ pub fn create_main<R: Runtime>(app: &AppHandle<R>, visible: bool) -> tauri::Resu
         .min_inner_size(720.0, 480.0)
         .center()
         .visible(visible);
-    configure(app, builder, MAIN).build()?;
+    build_window(app, builder, MAIN)?;
     Ok(())
+}
+
+/// Build a window configured with the app's navigation, download, and
+/// media-permission rules.
+fn build_window<'a, R: Runtime>(
+    app: &AppHandle<R>,
+    builder: WebviewWindowBuilder<'a, R, AppHandle<R>>,
+    label: &str,
+) -> tauri::Result<WebviewWindow<R>> {
+    let window = configure(app, builder, label).build()?;
+    crate::permission::install_macos_delegate(&window, app.state::<Arc<Shell>>().inner().clone());
+    Ok(window)
 }
 
 /// The rules every app window loads by; `label` is the window's own.
@@ -102,6 +114,7 @@ fn configure<'a, R: Runtime>(
 ) -> WebviewWindowBuilder<'a, R, AppHandle<R>> {
     let on_navigation = app.clone();
     let on_new_window = app.clone();
+    let on_permission = app.clone();
     let label = label.to_string();
     builder
         .initialization_script(init_script(app))
@@ -117,7 +130,7 @@ fn configure<'a, R: Runtime>(
                     .title("Droppen")
                     .inner_size(1100.0, 760.0)
                     .window_features(features);
-                return match configure(&on_new_window, builder, &label).build() {
+                return match build_window(&on_new_window, builder, &label) {
                     Ok(window) => NewWindowResponse::Create { window },
                     Err(error) => {
                         log::warn!("cannot open a second window: {error}");
@@ -131,6 +144,10 @@ fn configure<'a, R: Runtime>(
                 open_in_browser(&on_new_window, &url);
             }
             NewWindowResponse::Deny
+        })
+        .on_permission_request(move |webview, kind| {
+            let port = on_permission.state::<Arc<Shell>>().port();
+            crate::permission::handle_tauri_request(&webview, kind, port)
         })
         .on_document_title_changed(|window, title| title_changed(&window, &title))
         .on_download(|webview, event| download(webview.app_handle(), event))
