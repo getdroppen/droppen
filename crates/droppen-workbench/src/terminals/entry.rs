@@ -1,4 +1,4 @@
-//! Per-terminal state: the replay buffer, listener fan-out and UTF-8 carry.
+//! Per-terminal state: the replay buffer, listener fan-out, client attachments and UTF-8 carry.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -7,11 +7,10 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use droppen_pty as shim;
-use droppen_pty::proto::Frame;
+use droppen_pty::proto::{self, Frame, Resize};
 use droppen_pty::sidecar::Sidecars;
 
 use super::link::terminate_shim;
-use super::registry::Attachment;
 use super::{Chunk, ExitHook, TerminalInfo, BUFFER_CAP, EXIT_NOTE, LISTENER_QUEUE_CAP};
 #[cfg(doc)]
 use super::{CreateSpec, Registry};
@@ -26,8 +25,8 @@ pub(super) struct Replay {
 }
 
 /// One attached client's queue.
-pub(super) struct Sink {
-    pub(super) id: u64,
+struct Sink {
+    id: u64,
     tx: mpsc::UnboundedSender<Chunk>,
     /// Bytes handed to `tx` that the client has not taken off it yet.
     queued: Arc<AtomicUsize>,
@@ -53,7 +52,7 @@ impl Sink {
 #[derive(Default)]
 pub(super) struct Listeners {
     next_id: u64,
-    pub(super) sinks: Vec<Sink>,
+    sinks: Vec<Sink>,
 }
 
 /// One terminal: its shim, its replay buffer and its watchers.
@@ -229,7 +228,7 @@ impl Entry {
     }
 
     /// Whether a frame sent now has a live link on the other end to carry it.
-    pub(super) fn is_linked(&self) -> bool {
+    fn is_linked(&self) -> bool {
         *self.linked.borrow()
     }
 
@@ -294,6 +293,74 @@ impl Entry {
             shim::child::kill_shell(shell, libc::SIGKILL);
         }
         terminate_shim(self.shim_pid);
+    }
+}
+
+/// A client's handle on a terminal; dropping it detaches.
+pub struct Attachment {
+    /// Everything the terminal has produced so far, capped at [`BUFFER_CAP`].
+    pub replay: String,
+    entry: Arc<Entry>,
+    listener_id: u64,
+    /// Shared with this client's [`Sink`]: bytes queued but not yet taken.
+    queued: Arc<AtomicUsize>,
+    pub(super) rx: mpsc::UnboundedReceiver<Chunk>,
+}
+
+impl Attachment {
+    /// The next coalesced output chunk, or `None` once the terminal is finished.
+    ///
+    /// [`Chunk::TooSlow`] means this client's queue passed
+    /// [`LISTENER_QUEUE_CAP`] and the socket should say so and close.
+    pub async fn next_chunk(&mut self) -> Option<Chunk> {
+        let chunk = self.rx.recv().await?;
+        if let Chunk::Data(data) = &chunk {
+            self.queued.fetch_sub(data.len(), Ordering::SeqCst);
+        }
+        Some(chunk)
+    }
+
+    /// Send keystrokes to the process, and say whether they will get there.
+    ///
+    /// `false` is the state this handle exists to stop hiding: the terminal is
+    /// listed, the shell is alive, and the link in between is not — so the
+    /// keystroke is queued against a reconnect that may never come. A caller
+    /// that ignores the answer is a pane that looks perfectly normal and does
+    /// nothing at all.
+    pub fn write(&self, data: &str) -> bool {
+        self.entry.tell(Frame::raw(proto::INPUT, data.as_bytes().to_vec()));
+        self.entry.is_linked()
+    }
+
+    /// Whether the server can reach this terminal's shell at the moment.
+    pub fn is_linked(&self) -> bool {
+        self.entry.is_linked()
+    }
+
+    /// A handle that resolves whenever the link goes down or comes back.
+    ///
+    /// Handed out rather than awaited through `&mut self` because the socket
+    /// selects on this and [`Attachment::next_chunk`] at once, and two mutable
+    /// borrows of one `Attachment` cannot both live in a `select!`.
+    pub fn link_changes(&self) -> watch::Receiver<bool> {
+        self.entry.linked.subscribe()
+    }
+
+    /// Tell the kernel the window resized, ignoring implausible sizes — and any
+    /// size at all on a terminal whose width the server pinned (see
+    /// [`CreateSpec::size`]).
+    pub fn resize(&self, cols: u16, rows: u16) {
+        if cols == 0 || rows == 0 || cols >= 1000 || rows >= 1000 || self.entry.size_locked.load(Ordering::SeqCst) {
+            return;
+        }
+        self.entry.tell(Frame::json(proto::RESIZE, &Resize { cols, rows }));
+    }
+}
+
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        let mut listeners = self.entry.listeners.lock().expect("terminal listeners poisoned");
+        listeners.sinks.retain(|sink| sink.id != self.listener_id);
     }
 }
 

@@ -71,6 +71,7 @@ use droppen_pty::proto::{self, Frame};
 #[cfg(test)]
 use droppen_pty::sidecar::Sidecars;
 
+pub use entry::Attachment;
 #[cfg(any(test, doc))]
 use entry::Replay;
 #[cfg(test)]
@@ -79,9 +80,9 @@ use entry::{Entry, Listeners, ReplayTextExt, Utf8CarryExt};
 use link::reap_killed;
 #[cfg(test)]
 use link::{run_link, start_link, Ingested};
+pub use registry::Registry;
 #[cfg(test)]
 use registry::{default_title, terminal_env};
-pub use registry::{Attachment, Registry};
 pub use routes::TerminalsState;
 
 /// How much output a (re)connecting client is repainted with.
