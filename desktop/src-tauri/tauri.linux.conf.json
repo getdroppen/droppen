@@ -9,7 +9,7 @@
         "section": "devel"
       },
       "appimage": {
-        "bundleMediaFramework": false
+        "bundleMediaFramework": true
       }
     }
   }

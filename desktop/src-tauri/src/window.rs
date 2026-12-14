@@ -28,7 +28,11 @@
 //!   ([`download`]);
 //! * a new window the web app opens is a second app window when it is the
 //!   app's own server (it shares the login), and the browser otherwise — a
-//!   Droppen sign-in hand-off with its fragment, as [`crate::sign_in`] does.
+//!   Droppen sign-in hand-off with its fragment, as [`crate::sign_in`] does;
+//! * the microphone is the app's own page's alone, in its main frame
+//!   ([`crate::permission`]): on macOS WebKit says which frame asks; on Linux
+//!   it does not, so every frame but the page has the capture calls taken
+//!   away at its start ([`crate::permission::FRAME_MEDIA_GUARD`]).
 //!
 //! What WKWebView gives the web app (checked with the `e2e` build's probe):
 //! `localStorage`, IndexedDB, websockets, the clipboard and the service worker
@@ -103,6 +107,7 @@ fn build_window<'a, R: Runtime>(
 ) -> tauri::Result<WebviewWindow<R>> {
     let window = configure(app, builder, label).build()?;
     crate::permission::install_macos_delegate(&window, app.state::<Arc<Shell>>().inner().clone());
+    crate::permission::install_linux_handler(&window, app.state::<Arc<Shell>>().inner().clone());
     Ok(window)
 }
 
@@ -116,8 +121,12 @@ fn configure<'a, R: Runtime>(
     let on_new_window = app.clone();
     let on_permission = app.clone();
     let label = label.to_string();
+    let builder = builder.initialization_script(init_script(app));
+    // WebKitGTK does not say which frame asks for a microphone: frames are
+    // kept from asking (`crate::permission`).
+    #[cfg(target_os = "linux")]
+    let builder = builder.initialization_script_for_all_frames(crate::permission::FRAME_MEDIA_GUARD);
     builder
-        .initialization_script(init_script(app))
         .on_navigation(move |url| allow_navigation(&on_navigation, &label, url))
         .on_new_window(move |url, features| {
             let port = on_new_window.state::<Arc<Shell>>().port();

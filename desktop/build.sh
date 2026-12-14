@@ -547,7 +547,10 @@ if [ "$E2E" = 1 ]; then
 else
   [ "$HOOKS" = 0 ] || die "a release build with test hooks in it ($HOOKS found)"
   [ "$E2E_IDENTITY" = 0 ] || die "a release build with the end-to-end build's identity in it"
-  echo "ok: no test hooks (test control, keychain switch, updater test endpoint, test hub) and no end-to-end identity in the release build"
+  # The Linux web view's mock capture devices: never in a macOS e2e build
+  # either (Linux and e2e only), so not one of the hooks counted above.
+  if LC_ALL=C grep -aqF DROPPEN_DESKTOP_MOCK_MEDIA "$APP/Contents/MacOS/Droppen"; then die "a release build with the mock media switch in it"; fi
+  echo "ok: no test hooks (test control, keychain switch, updater test endpoint, test hub, mock media) and no end-to-end identity in the release build"
 fi
 # The updater trusts the key in tauri.conf.json; each architecture's program
 # must carry it.

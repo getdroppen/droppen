@@ -30,6 +30,16 @@
 //! * **framing** — the response's `Content-Security-Policy` is replaced with
 //!   `frame-ancestors 'self'` and `X-Frame-Options` removed, so the app can be
 //!   framed by our own UI and by nothing else.
+//! * **capture** — the response's `Permissions-Policy` is replaced with
+//!   `microphone=(), camera=(), display-capture=()`, so no document of the
+//!   app's, nor any frame inside one, can open a microphone, a camera or the
+//!   screen. Replaced, not added to: browsers parse every value of the header
+//!   as one, so a malformed policy of the app's would make them drop ours
+//!   with it; whatever else the app forbade itself goes too. The app shares
+//!   our origin, so it would otherwise get the microphone our UI was given
+//!   (the desktop app's Linux web view cannot tell the frames apart).
+//!   Chromium and Firefox enforce the header; WebKit enforces only our UI's
+//!   `<iframe allow>`, which says the same.
 //! * **websockets** — a byte passthrough. The client's handshake is written to
 //!   the upstream verbatim (which is what preserves `Sec-WebSocket-Protocol`
 //!   and any extension negotiation), the upstream's `101` is returned verbatim,
@@ -63,6 +73,11 @@ pub fn client() -> HttpClient {
 
 /// Only our own UI may frame an embedded app.
 const FRAME_ANCESTORS: &str = "frame-ancestors 'self'";
+/// The header that says which powerful features a document may use.
+const PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
+/// No embedded app, nor any frame in one, may capture audio, video or the
+/// screen.
+const NO_CAPTURE: &str = "microphone=(), camera=(), display-capture=()";
 /// What a client is told when the app cannot be reached.
 const UNREACHABLE: &str = "app unreachable";
 /// What a client is told for an id no instance answers to.
@@ -295,7 +310,7 @@ trait ProxyHeaders {
     /// one's.
     fn forwarded(&self) -> HeaderMap;
 
-    /// Replace the app's framing policy with ours.
+    /// Replace the app's framing and capture policies with ours.
     fn reframe(&mut self);
 }
 
@@ -333,6 +348,7 @@ impl ProxyHeaders for HeaderMap {
     fn reframe(&mut self) {
         self.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FRAME_ANCESTORS));
         self.remove(header::X_FRAME_OPTIONS);
+        self.insert(PERMISSIONS_POLICY, HeaderValue::from_static(NO_CAPTURE));
     }
 }
 
@@ -420,6 +436,9 @@ fn parse_head(head: &[u8]) -> std::io::Result<(StatusCode, HeaderMap)> {
     }
     Ok((status, headers))
 }
+
+#[cfg(test)]
+mod capture_tests;
 
 #[cfg(test)]
 mod tests {
