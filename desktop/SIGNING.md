@@ -215,7 +215,10 @@ every target (including `externalBin`) with the same entitlements file,
 `desktop/build.sh` re-seals inside-out after `cargo-tauri build` so only
 `Droppen.app` carries `Entitlements.plist` and `droppen-server` carries no
 entitlements (`desktop/notarise.sh` signs the sidecar without entitlements
-likewise). The app is not sandboxed, and
+likewise). Because macOS attributes child processes' microphone permission to
+the app bundle, once microphone access is granted, both Droppen and the agent
+sessions it starts can use the microphone (camera and screen recording remain
+unaffected). The app is not sandboxed, and
 WKWebView's JIT runs in WebKit's own processes, so no JIT or executable-memory
 entitlements are added. Under the hardened runtime macOS holds the app
 responsible for what the sessions it runs do, so if a session needs to script

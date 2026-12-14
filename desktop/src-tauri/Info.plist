@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Droppen uses the microphone for voice input. Recordings are sent only to the transcription provider you configure.</string>
+  <string>Droppen uses the microphone for voice input. Once allowed, both Droppen and the agent sessions it starts can use the microphone.</string>
 </dict>
 </plist>

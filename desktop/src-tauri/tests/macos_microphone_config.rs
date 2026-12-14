@@ -30,9 +30,14 @@ fn info_plist_declares_microphone_usage_description() {
     let end = after_key[start..].find("</string>").expect("closing </string> tag") + start;
     let value = after_key[start..end].trim();
     assert!(!value.is_empty(), "NSMicrophoneUsageDescription must not be empty");
+    let lower = value.to_ascii_lowercase();
     assert!(
-        value.to_ascii_lowercase().contains("microphone"),
-        "usage description should explain microphone usage: {value}"
+        lower.contains("microphone") && lower.contains("voice input"),
+        "usage description should state voice input and microphone usage: {value}"
+    );
+    assert!(
+        lower.contains("agent sessions"),
+        "usage description should disclose that agent sessions started by Droppen can also use the microphone: {value}"
     );
 }
 
