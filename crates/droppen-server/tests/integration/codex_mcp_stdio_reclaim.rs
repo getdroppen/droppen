@@ -344,7 +344,24 @@ async fn ten_rapid_codex_sessions_reclaim_starting_hosted_stdio_without_hitting_
         .expect("crash session request");
     assert!(!crash_resp.status().is_success(), "mid-startup crash should fail session creation");
 
-    let crash_log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    // The server stops a process on a task of its own and logs `stopped a
+    // process` once its group is gone, which can come just after the crash
+    // response. So the log is read until every `starting-*` process has
+    // stopped, for at most five seconds — far inside the reaper's thirty —
+    // and the assertions below judge what it says then.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let crash_log = loop {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let (started, stopped) = parse_stdio_lifecycle(&log);
+        let all_stopped = started
+            .iter()
+            .filter(|(_, sess)| sess.starts_with("codex/starting-"))
+            .all(|(pid, _)| stopped.contains(pid));
+        if all_stopped || Instant::now() >= deadline {
+            break log;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let (started, stopped) = parse_stdio_lifecycle(&crash_log);
     let mut starting_seen = 0usize;
     let mut formal_live: HashMap<String, String> = HashMap::new();
