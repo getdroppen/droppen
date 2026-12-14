@@ -959,7 +959,7 @@ impl droppen_provider::SpawnDecoration for RecordingMcpDecoration {
     }
 }
 
-fn fake_codex_registry_with_decoration(
+pub(super) fn fake_codex_registry_with_decoration(
     home: &std::path::Path,
     instance: &str,
     decoration: Arc<dyn droppen_provider::SpawnDecoration>,
@@ -985,7 +985,7 @@ fn fake_codex_registry_with_decoration(
     (guard, InjectionRegistry::new(paths, &dirs, accounts, quota, decoration))
 }
 
-fn list_dir_names(dir: &Path) -> Vec<String> {
+pub(super) fn list_dir_names(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };

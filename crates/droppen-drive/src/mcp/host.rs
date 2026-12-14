@@ -89,16 +89,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{mpsc, watch, OwnedMutexGuard};
+use tokio::sync::{mpsc, watch, Notify, OwnedMutexGuard};
 
 use droppen_base::process_env::{apply_env, clean_env, resolve_on_path};
 
 use super::store::{McpServer, McpTransport};
 
+mod reclaim;
+pub(crate) use reclaim::stop_lease;
+#[cfg(test)]
+use reclaim::{Record, Recorded};
 mod stdout;
 use stdout::{head, read_stdout};
 
@@ -176,6 +179,10 @@ struct Shared {
     closed: AtomicBool,
     /// This run's [`MARKER`] value.
     marker: String,
+    /// Optional test-only hook invoked right after `command.spawn()` and before
+    /// inserting the child into `table.hosted`.
+    #[cfg(test)]
+    after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// How long things may take, for the tests to shorten.
@@ -214,6 +221,14 @@ pub(crate) struct Hosted {
     state: Mutex<State>,
     /// Set once its stop began.
     stopping: AtomicBool,
+    /// Set while the proxy is running the initial `initialize` handshake before
+    /// returning an `Mcp-Session-Id` to the client.
+    initializing: AtomicBool,
+    /// Set while waiting for an already-initialized in-flight request to finish
+    /// before stopping the process.
+    draining: AtomicBool,
+    /// Wakes a drain task when `state.open` and `state.delivering` reach zero.
+    idle_notify: Notify,
     /// `true` once its stop is done, its group gone.
     stopped: watch::Sender<bool>,
 }
@@ -222,6 +237,8 @@ struct State {
     /// The client's open requests in the order they came: each one's id, and
     /// where what the process says for it goes.
     open: BTreeMap<u64, (Value, mpsc::Sender<Reply>)>,
+    /// Final responses currently being pushed into their `Answers` channels.
+    delivering: usize,
     next: u64,
     last_used: Instant,
     closed: bool,
@@ -327,21 +344,23 @@ impl StdioHosts {
         let record = instance_db.with_file_name(RECORD);
         let instance = instance_db.parent().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let marker = format!("{instance}:{}", uuid::Uuid::new_v4().simple());
-        Self {
-            shared: Arc::new(Shared {
-                table: Mutex::default(),
-                servers: Mutex::default(),
-                limits,
-                reaping: AtomicBool::new(false),
-                home,
-                instance_db,
-                record,
-                writing: Mutex::default(),
-                owner: AtomicBool::new(false),
-                closed: AtomicBool::new(false),
-                marker,
-            }),
-        }
+        let shared = Arc::new(Shared {
+            table: Mutex::default(),
+            servers: Mutex::default(),
+            limits,
+            reaping: AtomicBool::new(false),
+            home,
+            instance_db,
+            record,
+            writing: Mutex::default(),
+            owner: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            marker,
+            #[cfg(test)]
+            after_spawn: Mutex::new(None),
+        });
+        reclaim::register_hosts(&shared);
+        Self { shared }
     }
 
     /// Hold the server `server_id` still: no process of it starts until the
@@ -454,6 +473,7 @@ impl StdioHosts {
             child: tokio::sync::Mutex::new(Some(child)),
             state: Mutex::new(State {
                 open: BTreeMap::new(),
+                delivering: 0,
                 next: 0,
                 last_used: Instant::now(),
                 closed: false,
@@ -461,17 +481,38 @@ impl StdioHosts {
                 unheard: 0,
             }),
             stopping: AtomicBool::new(false),
+            initializing: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
+            idle_notify: Notify::new(),
             stopped,
         });
+        #[cfg(test)]
         {
+            let hook = lock(&self.shared.after_spawn).take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let lease_ended = {
             let mut table = lock(&self.shared.table);
             // Every process stopped meanwhile: this one goes too (the child
             // is killed as it is dropped).
             if self.shared.closed.load(Ordering::SeqCst) {
                 return Err(HostError::Gone);
             }
-            table.hosted.insert(one.sid.clone(), Arc::clone(&one));
-            place.settle(&mut table);
+            // If the lease ended while the child was spawning, never insert it
+            // into `table.hosted`; stop its process group immediately instead.
+            if !super::lease::is_live_at(&self.shared.instance_db, session_key, nonce) {
+                true
+            } else {
+                table.hosted.insert(one.sid.clone(), Arc::clone(&one));
+                place.settle(&mut table);
+                false
+            }
+        };
+        if lease_ended {
+            one.stop_in_background("the agent process that started it ended");
+            return Err(HostError::Gone);
         }
         self.shared.write_record();
         tracing::info!(server_id = %server.id, pid = ?pid, session = %session_key, "mcp stdio: started a process");
@@ -511,10 +552,7 @@ impl StdioHosts {
     }
 
     fn stop_where(&self, which: impl Fn(&Hosted) -> bool, why: &str) {
-        let gone: Vec<Arc<Hosted>> = lock(&self.shared.table).hosted.values().filter(|one| which(one)).cloned().collect();
-        for one in gone {
-            one.stop_in_background(why);
-        }
+        let _ = self.shared.stop_where(which, why);
     }
 
     /// Stop every process now, this server on its way out, the caller's
@@ -548,46 +586,6 @@ impl StdioHosts {
         all.len()
     }
 
-    /// Stop what an earlier run of this server on the instance left running
-    /// ([`RECORD`]), as it died without stopping it, in this boot of the
-    /// machine: a group whose leader is still the process that was started,
-    /// and one whose leader is gone, a member of which carries that run's
-    /// [`MARKER`]. A group whose leader is another process by now, one of an
-    /// earlier boot, and one none of whose members is marked are left alone.
-    /// For the owner of the instance, at its start, before any process of its
-    /// own; this server writes the record from then on. Blocking. How many
-    /// groups it stopped.
-    pub(crate) fn reclaim(&self) -> usize {
-        let record: Record = std::fs::read_to_string(&self.shared.record)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        let boot = droppen_base::procs::boot_token();
-        let marked = format!("{MARKER}={}", record.marker);
-        let stopped: Vec<u32> = record
-            .groups
-            .iter()
-            .filter(|group| boot.is_some() && group.boot == boot)
-            .filter(|group| {
-                if droppen_base::procs::alive(group.pgid) {
-                    droppen_base::procs::is_same_process_strict(group.pgid, group.started.as_deref())
-                } else {
-                    !record.marker.is_empty() && droppen_base::procs::group_marked(group.pgid, &marked)
-                }
-            })
-            .map(|group| group.pgid)
-            .collect();
-        #[cfg(unix)]
-        droppen_base::procs::stop_groups_now(&stopped, STOP_GRACE, || {});
-        let _ = std::fs::remove_file(&self.shared.record);
-        self.shared.owner.store(true, Ordering::SeqCst);
-        self.shared.write_record();
-        if !stopped.is_empty() {
-            tracing::info!(groups = stopped.len(), "mcp stdio: stopped the processes an earlier run of this server left");
-        }
-        stopped.len()
-    }
-
     /// How many processes run, those stopping included.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -616,7 +614,7 @@ impl StdioHosts {
                 let due: Vec<(Arc<Hosted>, &str)> = lock(&shared.table)
                     .hosted
                     .values()
-                    .filter(|one| !one.is_stopping())
+                    .filter(|one| !one.is_stopping() && !one.is_draining())
                     .filter_map(|one| {
                         if ended(one) {
                             Some((Arc::clone(one), "the agent process that started it ended"))
@@ -634,55 +632,16 @@ impl StdioHosts {
     }
 }
 
-/// What is written down for the next start ([`RECORD`]): the run's
-/// [`MARKER`] value, and its process groups.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Record {
-    marker: String,
-    groups: Vec<Recorded>,
-}
-
-/// One process group of a [`Record`].
-#[derive(Debug, Serialize, Deserialize)]
-struct Recorded {
-    pgid: u32,
-    started: Option<String>,
-    boot: Option<String>,
+impl Drop for StdioHosts {
+    fn drop(&mut self) {
+        reclaim::unregister_hosts(&self.shared);
+    }
 }
 
 impl Shared {
-    /// Write down the process groups that run, or none: the owner only, one
-    /// write at a time, each of the table as it is then.
-    fn write_record(&self) {
-        if !self.owner.load(Ordering::SeqCst) {
-            return;
-        }
-        let _writing = lock(&self.writing);
-        let boot = droppen_base::procs::boot_token();
-        let groups: Vec<Recorded> = lock(&self.table)
-            .hosted
-            .values()
-            .filter_map(|one| {
-                one.pid.map(|pgid| Recorded {
-                    pgid,
-                    started: one.started.clone(),
-                    boot: boot.clone(),
-                })
-            })
-            .collect();
-        if groups.is_empty() {
-            let _ = std::fs::remove_file(&self.record);
-            return;
-        }
-        let record = Record {
-            marker: self.marker.clone(),
-            groups,
-        };
-        let Ok(text) = serde_json::to_string(&record) else { return };
-        let temp = self.record.with_extension("json.tmp");
-        if std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, &self.record)).is_err() {
-            tracing::warn!(record = %self.record.display(), "mcp stdio: cannot write down the running processes");
-        }
+    fn stop_where(&self, which: impl Fn(&Hosted) -> bool, why: &str) -> Vec<watch::Receiver<bool>> {
+        let gone: Vec<Arc<Hosted>> = lock(&self.table).hosted.values().filter(|one| which(one)).cloned().collect();
+        gone.into_iter().map(|one| one.stop_in_background(why)).collect()
     }
 
     /// `one` is gone: out of the table, if it is still the one there.
@@ -725,6 +684,10 @@ impl Hosted {
         self.stopping.load(Ordering::SeqCst)
     }
 
+    fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
     /// Hand the process the request `message`; what it says for it, its
     /// response last.
     pub(crate) async fn exchange(self: &Arc<Self>, message: &Value) -> Result<Answers, HostError> {
@@ -732,7 +695,7 @@ impl Hosted {
         let (tx, rx) = mpsc::channel(QUEUED);
         let seq = {
             let mut state = lock(&self.state);
-            if state.closed {
+            if state.closed || self.draining.load(Ordering::SeqCst) {
                 return Err(HostError::Gone);
             }
             state.next += 1;
@@ -782,9 +745,15 @@ impl Hosted {
 
     /// The request `seq` is given up on.
     fn forget(&self, seq: u64) {
-        let mut state = lock(&self.state);
-        state.open.remove(&seq);
-        state.last_used = Instant::now();
+        let now_idle = {
+            let mut state = lock(&self.state);
+            state.open.remove(&seq);
+            state.last_used = Instant::now();
+            state.open.is_empty() && state.delivering == 0
+        };
+        if now_idle {
+            self.idle_notify.notify_waiters();
+        }
     }
 
     /// Whether it has had nothing to do for `idle`.
@@ -805,6 +774,9 @@ impl Hosted {
             } else {
                 state.open.values().next().map(|(_, tx)| (tx.clone(), false))
             };
+            if to.as_ref().is_some_and(|(_, last)| *last) {
+                state.delivering += 1;
+            }
             // Only a message a request takes is something to do: one with
             // nowhere to go is dropped, and a process that keeps talking to
             // nobody is idle all the same.
@@ -820,6 +792,16 @@ impl Hosted {
         if let Some((tx, last)) = to {
             // A client gone meanwhile took its end of the queue with it.
             let _ = tx.send(Reply { text, last }).await;
+            if last {
+                let now_idle = {
+                    let mut state = lock(&self.state);
+                    state.delivering = state.delivering.saturating_sub(1);
+                    state.open.is_empty() && state.delivering == 0
+                };
+                if now_idle {
+                    self.idle_notify.notify_waiters();
+                }
+            }
         }
     }
 
@@ -828,6 +810,8 @@ impl Hosted {
         let mut state = lock(&self.state);
         state.closed = true;
         state.open.clear();
+        drop(state);
+        self.idle_notify.notify_waiters();
     }
 
     /// Reap the process if it exited, without waiting.

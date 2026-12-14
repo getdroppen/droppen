@@ -71,6 +71,8 @@ pub(super) struct ThreadParams<'a> {
     pub(super) model_provider: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) base_instructions: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) config: Option<&'a serde_json::Map<String, Value>>,
 }
 
 /// A thread answer's settings as [`State::settings`] keeps them: what codex
@@ -391,6 +393,15 @@ impl RpcFailure {
         let lower = message.to_ascii_lowercase();
         lower.contains("excludeturns") || lower.contains("exclude_turns")
     }
+
+    /// Whether Codex rejected `thread/start` or `thread/resume` due to a
+    /// configuration load error involving `mcp_servers.*`.
+    pub(super) fn is_mcp_config_error(&self) -> bool {
+        let Self::JsonRpc { message, .. } = self else {
+            return false;
+        };
+        super::codex_config::is_mcp_config_error(message)
+    }
 }
 
 pub(super) async fn rpc_raw(
@@ -444,8 +455,4 @@ pub(super) async fn rpc_raw(
     })
     .await
     .map_err(|_| RpcFailure::Other(InjectError::message("Codex App Server handshake timed out")))?
-}
-
-pub(super) async fn rpc(runs: &CodexRuns, link: &mut shim::Link, method: &str, params: impl Serialize) -> Result<Value, InjectError> {
-    rpc_raw(runs, link, method, params).await.map_err(RpcFailure::into_inject_error)
 }

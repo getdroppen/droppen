@@ -1,7 +1,7 @@
 //! How a claude resident is started: its command line, the environment and
 //! the account it runs under, for a send, a start and a rotation.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::claude_roots;
@@ -173,7 +173,7 @@ pub(super) fn insert_mcp_config_arg(args: &mut Vec<String>, path: &Path) {
     }
 }
 
-fn claude_mcp_config_json(servers: &[StdioMcpServer]) -> serde_json::Value {
+pub(super) fn claude_mcp_config_json(servers: &[StdioMcpServer]) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for server in servers {
         let mut env = serde_json::Map::new();
@@ -625,35 +625,6 @@ impl super::ClaudeCodeRuns {
     /// bug with a very unhappy user attached.
     async fn notify_decorate(&self, id: &str, env: &mut Env) {
         self.decoration.decorate(Source::Claude, id, env).await;
-    }
-
-    /// Write a private (`0600`) `--mcp-config` file for a non-chat Claude
-    /// resident keyed by `shim_id` when the server offers injected MCP servers
-    /// (`droppen-agents`).
-    ///
-    /// Deliberately infallible like [`Self::notify_decorate`]: an MCP config
-    /// write failure degrades peer messaging rather than blocking the session.
-    pub(super) async fn claude_mcp_config(&self, id: &str, shim_id: &str, chat: bool) -> Option<PathBuf> {
-        if chat {
-            return None;
-        }
-        let servers = self.decoration.mcp_servers(Source::Claude, id).await;
-        if servers.is_empty() {
-            return None;
-        }
-        if let Err(error) = droppen_base::fsutil::ensure_private_dir(&self.mcp_configs_dir) {
-            tracing::warn!(session = %id, %error, "cannot secure MCP config directory; skipping droppen-agents");
-            return None;
-        }
-        let payload = serde_json::to_vec(&claude_mcp_config_json(&servers)).ok()?;
-        let path = self.mcp_configs_dir.join(format!("claude-{shim_id}.json"));
-        match droppen_base::fsutil::write_private_reporting_path(&path, &payload) {
-            Ok(()) => Some(path),
-            Err(error) => {
-                tracing::warn!(session = %id, %error, "cannot write Claude --mcp-config file; skipping droppen-agents");
-                None
-            }
-        }
     }
 }
 

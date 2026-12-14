@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use droppen_base::text::clip;
 
-use super::{read_bounded_response, BridgeSession, MAX_ERROR_DETAIL_BYTES};
+use super::{config, read_bounded_response, BridgeSession, MAX_ERROR_DETAIL_BYTES};
 use crate::mcp::lease::RENEWAL_GRACE;
 use crate::mcp::token::{token_lifetime, MCP_PROXY_TOKEN_SUFFIX};
 
@@ -72,11 +72,16 @@ impl RenewalFailure {
 }
 
 impl<W: Write + Send + 'static> BridgeSession<W> {
-    /// A `401` for `token`, the response here, that is the proxy refusing it
-    /// as expired (the machine slept past its renewal, which the bridge did
-    /// not make in time): the token renewed now, and the call made once more
-    /// with the new one, whose response this is. Any other `401`, or a
-    /// renewal or a call that fails, is answered on `stdout` here instead.
+    /// A `401` for `token`, the response here, that is either:
+    /// * the proxy refusing it as expired (the machine slept past its renewal):
+    ///   renew the token and retry the call once; or
+    /// * the proxy refusing it as revoked while running in file mode (for
+    ///   example Codex rebinding its temporary startup lease to the canonical
+    ///   thread id): reload the `0600` config file once and retry if a newer
+    ///   token for this server is present.
+    ///
+    /// Any other `401`, or a renewal/reload or retried call that fails, is
+    /// answered on `stdout` here instead.
     pub(super) async fn retry_after_renewal(
         &self,
         response: reqwest::Response,
@@ -87,17 +92,23 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
         request_ids: &[Value],
     ) -> Option<reqwest::Response> {
         let detail = self.read_error_body(response).await;
-        if !refuses_as_expired(&detail) {
+        if refuses_as_expired(&detail) {
+            if let Err(failure) = self.renew(token).await {
+                let message = format!(
+                    "Droppen refused this request for MCP server \"{}\" (mcp_proxy_token_expired): {}",
+                    self.config.server_name,
+                    failure.hint()
+                );
+                self.emit_errors(request_ids, -32005, &message);
+                return None;
+            }
+        } else if refuses_as_revoked(&detail) && self.config.file_source().is_some() {
+            if !self.reload_rebound_token(token).await {
+                self.handle_http_error(reqwest::StatusCode::UNAUTHORIZED, None, &detail, request_ids);
+                return None;
+            }
+        } else {
             self.handle_http_error(reqwest::StatusCode::UNAUTHORIZED, None, &detail, request_ids);
-            return None;
-        }
-        if let Err(failure) = self.renew(token).await {
-            let message = format!(
-                "Droppen refused this request for MCP server \"{}\" (mcp_proxy_token_expired): {}",
-                self.config.server_name,
-                failure.hint()
-            );
-            self.emit_errors(request_ids, -32005, &message);
             return None;
         }
         match self.post(body, sid, patience).await {
@@ -106,6 +117,32 @@ impl<W: Write + Send + 'static> BridgeSession<W> {
                 self.emit_errors(request_ids, -32004, &message);
                 None
             }
+        }
+    }
+
+    /// Reload a rebound token from the `0600` config file once, single-flight
+    /// under `self.renewing`. Returns `true` when a different, valid token for
+    /// this server's URL is now active (either loaded here or by a concurrent
+    /// caller that waited on the same lock).
+    async fn reload_rebound_token(&self, held: &str) -> bool {
+        let Some((path, server)) = self.config.file_source() else {
+            return false;
+        };
+        let _renewing = self.renewing.lock().await;
+        if self.token() != held {
+            return true;
+        }
+        let Ok((url, token, _)) = config::load_from_file(path, server) else {
+            return false;
+        };
+        if url != self.config.url || token == held {
+            return false;
+        }
+        if let Ok(mut tokens) = self.tokens.lock() {
+            tokens.push(token);
+            true
+        } else {
+            false
         }
     }
 
@@ -168,6 +205,11 @@ fn refuses_as_expired(detail: &str) -> bool {
     serde_json::from_str::<Value>(detail).is_ok_and(|answer| answer.get("error").and_then(Value::as_str) == Some("mcp_proxy_token_expired"))
 }
 
+/// Whether `detail`, what a `401` said, is the proxy refusing a revoked token.
+fn refuses_as_revoked(detail: &str) -> bool {
+    serde_json::from_str::<Value>(detail).is_ok_and(|answer| answer.get("error").and_then(Value::as_str) == Some("mcp_proxy_token_revoked"))
+}
+
 /// The wall clock, Unix milliseconds.
 pub(super) fn wall_clock() -> u64 {
     u64::try_from(droppen_base::time::now_ms()).unwrap_or(0)
@@ -195,6 +237,12 @@ pub(super) async fn keep_token_fresh<W: Write + Send + 'static>(session: Arc<Bri
         match session.renew(&held).await {
             Ok(()) => failures = 0,
             Err(failure) => {
+                if failure.code.as_deref() == Some("mcp_proxy_token_revoked")
+                    && session.reload_rebound_token(&held).await
+                {
+                    failures = 0;
+                    continue;
+                }
                 let name = &session.config.server_name;
                 let next = if failure.refused { "not trying again" } else { "trying again" };
                 eprintln!(

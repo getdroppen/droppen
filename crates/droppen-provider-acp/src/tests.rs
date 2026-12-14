@@ -2269,14 +2269,14 @@ async fn offline_permission_change_and_archive_clear_non_turbo_yolo_mode() {
     let spy = Arc::new(SpyPicks(std::sync::Mutex::new(Vec::new())));
     runs.host.attach_picks(spy.clone());
     runs.set_idle_override(Some(Some(Duration::from_millis(200))));
-    configure_fake(&state.paths, home.path(), "agy", "FAKE_AGENT_EXTRA_MODES=yolo");
+    configure_fake(&state.paths, home.path(), "fake", "FAKE_AGENT_EXTRA_MODES=yolo");
 
     let start_opts = SendOptions {
         permission: Some("yolo".into()),
         ..SendOptions::default()
     };
     let id = runs
-        .acp_start(gate, "agy", workdir.to_str().unwrap(), "hi in yolo", &start_opts)
+        .acp_start(gate, "fake", workdir.to_str().unwrap(), "hi in yolo", &start_opts)
         .await
         .expect("start yolo");
     until("yolo turn retired idle", || runs.acp_handle(&id).is_none()).await;
@@ -2315,14 +2315,14 @@ async fn acp_concurrent_sends_during_idle_exit_window_both_succeed() {
     let runs = acp_of(&state).clone();
     let gate = state.providers.gate();
     let workdir = workdirs(home.path(), &["work"]).remove(0);
-    configure_fake(&state.paths, home.path(), "agy", "");
+    configure_fake(&state.paths, home.path(), "fake", "");
 
     // Trigger retirement directly at the exit-window boundary and fire two
     // concurrent `acp_send` calls simultaneously so they race against the
     // closing handle and each other's cold-resume replacement handle.
     runs.set_idle_override(Some(Some(Duration::from_millis(80))));
     let id = runs
-        .acp_start(gate, "agy", workdir.to_str().unwrap(), "initial", &SendOptions::default())
+        .acp_start(gate, "fake", workdir.to_str().unwrap(), "initial", &SendOptions::default())
         .await
         .expect("start acp");
     until("initial turn idle", || runs.acp_handle(&id).is_some_and(|h| !h.busy())).await;
@@ -2367,12 +2367,12 @@ async fn acp_idle_exit_guards_terminal_child_pending_permission_and_queue() {
     let runs = acp_of(&state).clone();
     let gate = state.providers.gate();
     let [w_term, w_child, w_perm, w_queue]: [PathBuf; 4] = workdirs(home.path(), &["term", "child", "perm", "queue"]).try_into().unwrap();
-    configure_fake(&state.paths, home.path(), "agy", "");
+    configure_fake(&state.paths, home.path(), "fake", "");
     runs.set_idle_override(Some(Some(Duration::from_millis(180))));
 
     // 1. Running client terminal blocks idle exit.
     let term_id = runs
-        .acp_start(gate, "agy", w_term.to_str().unwrap(), "leave terminal running", &SendOptions::default())
+        .acp_start(gate, "fake", w_term.to_str().unwrap(), "leave terminal running", &SendOptions::default())
         .await
         .expect("start term");
     until("term turn idle", || runs.acp_handle(&term_id).is_some_and(|h| !h.busy())).await;
@@ -2387,7 +2387,7 @@ async fn acp_idle_exit_guards_terminal_child_pending_permission_and_queue() {
 
     // 2. Non-MCP child blocks idle exit until killed, then retires cleanly.
     let child_id = runs
-        .acp_start(gate, "agy", w_child.to_str().unwrap(), "spawn background child", &SendOptions::default())
+        .acp_start(gate, "fake", w_child.to_str().unwrap(), "spawn background child", &SendOptions::default())
         .await
         .expect("start child");
     until("child pid written", || w_child.join("acp-child-pid.txt").exists()).await;
@@ -2406,7 +2406,7 @@ async fn acp_idle_exit_guards_terminal_child_pending_permission_and_queue() {
 
     // 3. L4: Pending post-turn permission prompt blocks idle exit while idle.
     let perm_id = runs
-        .acp_start(gate, "agy", w_perm.to_str().unwrap(), "post-turn permission", &SendOptions::default())
+        .acp_start(gate, "fake", w_perm.to_str().unwrap(), "post-turn permission", &SendOptions::default())
         .await
         .expect("start perm");
     until("post-turn permission pending", || {
@@ -2425,7 +2425,7 @@ async fn acp_idle_exit_guards_terminal_child_pending_permission_and_queue() {
     // 4. N7: Queued message blocks idle exit and drains on the SAME warm
     // process PID ("terse" holds turn 1 open for 500ms > 180ms grace).
     let queue_id = runs
-        .acp_start(gate, "agy", w_queue.to_str().unwrap(), "terse", &SendOptions::default())
+        .acp_start(gate, "fake", w_queue.to_str().unwrap(), "terse", &SendOptions::default())
         .await
         .expect("start queue");
     runs.acp_send(gate, &queue_id, "queued-acp-follow-up", &SendOptions::default())
@@ -2487,11 +2487,11 @@ async fn acp_n1_lock_free_retired_alert_and_n3_startup_only_child_ceiling() {
     runs.set_child_block_cap_override(Some(Some(Duration::from_millis(350))));
 
     // 1. Turn-spawned background child MUST NEVER be retired by the 350ms ceiling.
-    configure_fake(&state.paths, home.path(), "agy", "");
+    configure_fake(&state.paths, home.path(), "fake", "");
     let turn_id = runs
         .acp_start(
             gate,
-            "agy",
+            "fake",
             w_turn_child.to_str().unwrap(),
             "spawn background child",
             &SendOptions::default(),
@@ -2520,9 +2520,9 @@ async fn acp_n1_lock_free_retired_alert_and_n3_startup_only_child_ceiling() {
 
     // 2. Startup-era child (already alive before turn 1) DOES trigger the
     //    350ms ceiling, retires cleanly, and records a visible notice.
-    configure_fake(&state.paths, home.path(), "agy", "FAKE_AGENT_SPAWN_STARTUP_CHILD=1");
+    configure_fake(&state.paths, home.path(), "fake", "FAKE_AGENT_SPAWN_STARTUP_CHILD=1");
     let startup_id = runs
-        .acp_start(gate, "agy", w_startup_child.to_str().unwrap(), "hello", &SendOptions::default())
+        .acp_start(gate, "fake", w_startup_child.to_str().unwrap(), "hello", &SendOptions::default())
         .await
         .expect("start startup-child");
     until("startup child pid written", || w_startup_child.join("acp-startup-child-pid.txt").exists()).await;
@@ -2596,7 +2596,7 @@ async fn acp_r3b_send_retries_during_leave_if_idle_window() {
     let runs = acp_of(&state).clone();
     let gate = state.providers.gate();
     let [work]: [PathBuf; 1] = workdirs(home.path(), &["r3b-window"]).try_into().unwrap();
-    configure_fake(&state.paths, home.path(), "agy", "");
+    configure_fake(&state.paths, home.path(), "fake", "");
 
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(AtomicBool::new(false));
@@ -2612,7 +2612,7 @@ async fn acp_r3b_send_retries_during_leave_if_idle_window() {
     runs.set_idle_override(Some(Some(Duration::from_millis(120))));
 
     let id = runs
-        .acp_start(gate, "agy", work.to_str().unwrap(), "initial", &SendOptions::default())
+        .acp_start(gate, "fake", work.to_str().unwrap(), "initial", &SendOptions::default())
         .await
         .expect("start");
     let old_handle = runs.acp_handle(&id).expect("initial handle");
@@ -2656,4 +2656,55 @@ async fn acp_r3b_send_retries_during_leave_if_idle_window() {
     );
     runs.set_idle_override(Some(Some(Duration::from_millis(80))));
     until("final retired", || runs.acp_handle(&id).is_none()).await;
+}
+
+#[test]
+fn acp_registry_reserves_builtin_provider_ids() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::new(home.path().to_path_buf());
+    let registry = crate::agents::AcpAgentRegistry::of(&paths);
+    let patch = crate::agents::AcpAgentUpdate {
+        name: Some("Custom".to_string()).into(),
+        command: Some("/bin/true".to_string()).into(),
+        args: Default::default(),
+        env: Default::default(),
+    };
+    for reserved in ["claude", "codex", "agy"] {
+        let err = registry.update(reserved, &patch).expect_err("new reserved id must be refused");
+        assert!(err.contains("reserved"), "{reserved}: {err}");
+    }
+    let ok = registry.update("custom-acp", &patch).expect("ordinary slug accepted");
+    assert_eq!(ok.id, "custom-acp");
+
+    // Pre-existing legacy custom ACP agent using a reserved id stays editable and removable,
+    // and once removed cannot be recreated under that reserved id.
+    let legacy_json = r#"{"name":"Legacy Custom","command":"/bin/true","args":[],"env":[]}"#;
+    registry.seed_legacy_for_test("claude", legacy_json);
+    let edited = registry
+        .update(
+            "claude",
+            &crate::agents::AcpAgentUpdate {
+                name: Some("Legacy Renamed".to_string()).into(),
+                ..Default::default()
+            },
+        )
+        .expect("existing legacy reserved id remains editable");
+    assert_eq!(edited.name, "Legacy Renamed");
+    assert!(
+        crate::agents::is_shadowed_by_custom_acp(&paths, Source::Claude, "claude"),
+        "existing legacy custom ACP agent shadows native built-in provider"
+    );
+    assert!(
+        !crate::agents::is_shadowed_by_custom_acp(&paths, Source::Acp, "claude"),
+        "legacy custom ACP agent does not shadow itself"
+    );
+    assert!(registry.remove("claude"), "legacy agent removed");
+    assert!(
+        !crate::agents::is_shadowed_by_custom_acp(&paths, Source::Claude, "claude"),
+        "removing legacy custom ACP agent lifts shadow on native provider"
+    );
+    let recreated = registry
+        .update("claude", &patch)
+        .expect_err("recreating reserved id after removal must be refused");
+    assert!(recreated.contains("reserved"), "{recreated}");
 }

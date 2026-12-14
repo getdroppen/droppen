@@ -348,6 +348,11 @@ async fn stdio_post(
                 "this server, or this session's agent with it, runs as many processes as it may; close a session or retry later",
             ),
             HostError::Unstartable(said) => ApiError::new(StatusCode::BAD_GATEWAY, Redactor::snapshot(&state.drive.injections.host).redact(&said)),
+            HostError::Gone if !super::lease::is_live(&state.drive.paths, caller) => refuse(
+                StatusCode::UNAUTHORIZED,
+                "mcp_proxy_token_revoked",
+                "the agent process this token was issued to ended",
+            ),
             HostError::Gone => refuse(StatusCode::BAD_GATEWAY, "mcp_server_exited", "the MCP server exited"),
             HostError::Changed => refuse(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -359,13 +364,30 @@ async fn stdio_post(
         let redactor = hosted_redactor(state, &hosted);
         // Its own time to start, whatever the server's timeout: a command
         // fetched on its first run takes a while.
-        let answer = match hosted.exchange(&message).await {
-            Ok(answers) => last_within(answers, STDIO_START_TIMEOUT).await,
-            Err(_) => None,
+        let answer = {
+            let _init_guard = hosted.begin_initialize();
+            match hosted.exchange(&message).await {
+                Ok(answers) => last_within(answers, STDIO_START_TIMEOUT).await,
+                Err(_) => None,
+            }
         };
         let Some(answer) = answer else {
+            if !super::lease::is_live(&state.drive.paths, caller) {
+                return Err(refuse(
+                    StatusCode::UNAUTHORIZED,
+                    "mcp_proxy_token_revoked",
+                    "the agent process this token was issued to ended",
+                ));
+            }
             return Err(refuse(StatusCode::GATEWAY_TIMEOUT, "mcp_server_silent", "the MCP server did not answer initialize"));
         };
+        if !super::lease::is_live(&state.drive.paths, caller) {
+            return Err(refuse(
+                StatusCode::UNAUTHORIZED,
+                "mcp_proxy_token_revoked",
+                "the agent process this token was issued to ended",
+            ));
+        }
         let mut out = HeaderMap::new();
         out.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         // It will not work with this client unless it accepted: its refusal
@@ -532,7 +554,10 @@ fn authorize_and_load(state: &McpState, caller: &McpProxyCaller, id: &str) -> Re
             "MCP server is currently disabled",
         ));
     }
-    if !server.agents.is_empty() && !server.agents.iter().any(|agent| agent == caller.agent_id()) {
+    if !server.agents.is_empty()
+        && (super::attach::is_shadowed_by_custom_acp(&state.drive.paths, caller.source(), caller.agent_id())
+            || !server.agents.iter().any(|agent| agent == caller.agent_id()))
+    {
         return Err(ApiError::hinted(
             StatusCode::FORBIDDEN,
             "mcp_proxy_agent_not_allowed",
