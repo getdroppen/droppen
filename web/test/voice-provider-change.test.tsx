@@ -72,7 +72,32 @@ test("the list read again while recording comes back empty: recording continues,
   await until("409 error in modal", () => voice.first((n) => n.hasAttribute("data-voice-notice"))?.getAttribute("data-voice-notice") === "voice_no_provider");
   assert.equal(sent.length, 1);
   assert.ok(voice.all().some((n) => n.nodeName === "BUTTON" && (n.textContent ?? "").includes("Settings › voice input")));
+  assert.equal(voice.first((n) => n.hasAttribute("data-voice-again")), undefined, "retry button is omitted when no provider is available");
+  assert.ok(voice.first((n) => n.hasAttribute("data-voice-close")), "close button stays available");
 
   await voice.press(voice.first((n) => n.hasAttribute("data-voice-close")));
   await until("button hides after closing modal", () => voice.button() === undefined);
+});
+
+test("when a provider is still available, a transcription failure keeps the record-again button", async (t) => {
+  const sent: Sent[] = [];
+  const mic = voice.microphone();
+  const page = await voice.mount(
+    voice.device(
+      sent,
+      () => Response.json({ error: "invalid_key", detail: "Incorrect API key provided" }, { status: 502 }),
+      () => PROVIDERS,
+    ),
+    <voice.Composer name="a" initial="" />,
+  );
+  t.after(() => page.unmount());
+  await voice.press(voice.button());
+  await until("recording", () => voice.voiceState() === "recording");
+  await React.act(async () => mic.speak(1));
+
+  await voice.press(voice.stop());
+  await until("502 error in modal", () => voice.first((n) => n.hasAttribute("data-voice-notice"))?.getAttribute("data-voice-notice") === "invalid_key");
+  const again = voice.first((n) => n.hasAttribute("data-voice-again"));
+  assert.ok(again, "record again button stays rendered when a provider is available");
+  assert.equal(again.textContent, "record again");
 });
