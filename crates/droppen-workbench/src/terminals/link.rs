@@ -1,6 +1,29 @@
+//! Shim spawning, link loop, frame ingestion, reconnection and reaping.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use droppen_base::process_env::Env;
+use droppen_pty::client::{self, Link};
+use droppen_pty::proto::{self, Frame, Meta};
+use droppen_pty::sidecar::Sidecars;
+use droppen_pty::{self as shim, gap_note};
+
+use super::entry::{Entry, Utf8CarryExt};
+use super::registry::Registry;
+use super::{
+    DataHook, EXIT_FRAME_GRACE, FLUSH_CAP, FLUSH_INTERVAL, REAP_AFTER, RECONNECT_MAX, RECONNECT_MIN,
+    SNAPSHOT_TIMEOUT, SPAWN_TIMEOUT, TOMBSTONE_GRACE,
+};
+
 /// Starting a terminal's shim from the files it will leave: the argv the shim
 /// parses is the pty crate's, the spawn is the terminals'.
-trait SpawnShimExt {
+pub(super) trait SpawnShimExt {
     async fn spawn_shim(&self, program: &str, args: &[String], workdir: &str, env: &Env, size: Option<(u16, u16)>) -> std::io::Result<u32>;
 }
 
@@ -74,7 +97,7 @@ impl SpawnShimExt for Sidecars {
 /// Killing the shim is what actually ends a terminal whose shell will not go on
 /// its own: an interactive login shell ignores `SIGTERM`, but it cannot ignore
 /// its pty master being closed by a shim that is no longer there.
-fn terminate_shim(pid: u32) {
+pub(super) fn terminate_shim(pid: u32) {
     if pid <= 1 {
         return;
     }
@@ -86,7 +109,7 @@ fn terminate_shim(pid: u32) {
 }
 
 /// Connect to a shim that may not have finished binding yet.
-async fn await_link(socket: &Path, cursor: u64) -> Result<Link, client::LinkError> {
+pub(super) async fn await_link(socket: &Path, cursor: u64) -> Result<Link, client::LinkError> {
     let deadline = Instant::now() + SPAWN_TIMEOUT;
     loop {
         match client::connect(socket, cursor).await {
@@ -98,7 +121,7 @@ async fn await_link(socket: &Path, cursor: u64) -> Result<Link, client::LinkErro
 }
 
 /// Hand a link to its task.
-fn start_link(
+pub(super) fn start_link(
     registry: Weak<Registry>,
     entry: Arc<Entry>,
     link: Link,
@@ -120,7 +143,7 @@ fn start_link(
 /// An id with no meta file is not a terminal at all. It is debris from a crash
 /// between spawning a shim and recording what it was, and is swept here rather
 /// than being handed to a handshake that has nothing to identify.
-async fn identify(dir: &Path, ids: &[String]) -> Vec<(Meta, Sidecars)> {
+pub(super) async fn identify(dir: &Path, ids: &[String]) -> Vec<(Meta, Sidecars)> {
     let mut candidates = Vec::with_capacity(ids.len());
     for id in ids {
         let sidecars = Sidecars::new(dir, id);
@@ -147,7 +170,7 @@ impl Entry {
     /// Bounded, though. A shim that will not answer must not stop the server from
     /// listening; the terminal is still adopted and simply gets its screen from the
     /// next output the shell produces.
-    async fn adopt_snapshot(self: &Arc<Self>, mut link: Link) -> (Link, Vec<u8>) {
+    pub(super) async fn adopt_snapshot(self: &Arc<Self>, mut link: Link) -> (Link, Vec<u8>) {
         let mut carry = Vec::new();
         if link.send(&Frame::empty(proto::SNAPSHOT)).await.is_err() {
             return (link, carry);
@@ -173,7 +196,7 @@ impl Entry {
 
 /// One terminal's link: frames in, frames out, and the reconnect in between.
 #[allow(clippy::too_many_arguments)]
-async fn run_link(
+pub(super) async fn run_link(
     registry: Weak<Registry>,
     id: String,
     entry: Arc<Entry>,
@@ -289,7 +312,7 @@ async fn run_link(
 }
 
 /// What one inbound frame did.
-enum Ingested {
+pub(super) enum Ingested {
     /// Nothing the browser cares about.
     Nothing,
     /// Output was buffered.
@@ -302,7 +325,7 @@ enum Ingested {
 
 impl Entry {
     /// Fold one frame from the shim into the browser-facing stream.
-    fn ingest(&self, frame: Frame, carry: &mut Vec<u8>, on_data: Option<&DataHook>) -> Ingested {
+    pub(super) fn ingest(&self, frame: Frame, carry: &mut Vec<u8>, on_data: Option<&DataHook>) -> Ingested {
         match frame.kind {
             proto::OUTPUT => {
                 self.advance(frame.payload.len() as u64);
@@ -413,7 +436,7 @@ impl Entry {
 /// for the case the frame could not be delivered at all — a link that was
 /// reconnecting when the kill arrived — where the pids the hello handed over are
 /// the only thing left to act on.
-async fn reap_killed(registry: Weak<Registry>, entry: Arc<Entry>) {
+pub(super) async fn reap_killed(registry: Weak<Registry>, entry: Arc<Entry>) {
     let deadline = Instant::now() + TOMBSTONE_GRACE;
     while Instant::now() < deadline && !entry.sidecars.tombstoned() {
         tokio::time::sleep(Duration::from_millis(25)).await;

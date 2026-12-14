@@ -1,3 +1,30 @@
+//! The terminal registry and client attachments.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+use droppen_base::process_env::{self, Env};
+use droppen_instance::instance::InstanceDirs;
+use droppen_instance::paths::Paths;
+use droppen_pty::client::{self, Link};
+use droppen_pty::proto::{self, Frame, Meta, Resize};
+use droppen_pty::sidecar::{self, Sidecars};
+
+#[cfg(doc)]
+use super::entry::Sink;
+use super::entry::{Entry, Listeners, Replay};
+use super::link::{await_link, identify, reap_killed, start_link, terminate_shim, SpawnShimExt};
+#[cfg(doc)]
+use super::{BUFFER_CAP, LISTENER_QUEUE_CAP};
+use super::{
+    Chunk, CreateSpec, ExitHook, TerminalError, TerminalInfo, CLEARED_NOTE, MAX_TERMINALS, READOPT_BUDGET, TERM,
+};
+
 /// Every live terminal.
 ///
 /// Lives in the application state rather than in a `static` — like
@@ -11,8 +38,8 @@ pub struct Registry {
     /// [`Registry::resolve_safe`] refuses to let one escape.
     paths: Arc<Paths>,
     /// The instance directory this registry owns. Every sidecar lives under it.
-    instance: Arc<InstanceDirs>,
-    entries: Mutex<HashMap<String, Arc<Entry>>>,
+    pub(super) instance: Arc<InstanceDirs>,
+    pub(super) entries: Mutex<HashMap<String, Arc<Entry>>>,
     /// Terminals that have been killed but whose shims have not confirmed it yet.
     ///
     /// A killed terminal leaves the registry at once — it is gone as far as the
@@ -21,7 +48,7 @@ pub struct Registry {
     /// finish the job synchronously if the process is about to end, which is the
     /// difference between a test binary that leaves no shells behind and one
     /// that leaves one per kill.
-    dying: Mutex<Vec<Arc<Entry>>>,
+    pub(super) dying: Mutex<Vec<Arc<Entry>>>,
     /// Hands out [`Entry::seq`]; monotonic for the life of the *terminal*, not
     /// the process — adoption restores it from the meta files.
     created: AtomicU64,
@@ -443,7 +470,7 @@ impl Registry {
     ///
     /// Split from [`start_link`] so adoption can hold the link for one exchange
     /// — the repaint — before the task takes it over.
-    fn register(
+    pub(super) fn register(
         self: &Arc<Self>,
         info: TerminalInfo,
         seq: u64,
@@ -507,11 +534,11 @@ impl Registry {
 pub struct Attachment {
     /// Everything the terminal has produced so far, capped at [`BUFFER_CAP`].
     pub replay: String,
-    entry: Arc<Entry>,
-    listener_id: u64,
+    pub(super) entry: Arc<Entry>,
+    pub(super) listener_id: u64,
     /// Shared with this client's [`Sink`]: bytes queued but not yet taken.
-    queued: Arc<AtomicUsize>,
-    rx: mpsc::UnboundedReceiver<Chunk>,
+    pub(super) queued: Arc<AtomicUsize>,
+    pub(super) rx: mpsc::UnboundedReceiver<Chunk>,
 }
 
 impl Attachment {
@@ -572,7 +599,7 @@ impl Drop for Attachment {
 }
 
 /// `terminal N`, unless the caller named it.
-fn default_title(title: Option<&str>, ordinal: usize) -> String {
+pub(super) fn default_title(title: Option<&str>, ordinal: usize) -> String {
     match title.map(str::trim) {
         Some(title) if !title.is_empty() => title.to_string(),
         _ => format!("terminal {ordinal}"),
@@ -591,6 +618,6 @@ fn login_shell() -> String {
 
 /// The scrubbed environment every terminal starts with: [`droppen_base::process_env`]'s,
 /// plus the `TERM` a pty needs and a spawned CLI does not.
-fn terminal_env() -> Env {
+pub(super) fn terminal_env() -> Env {
     process_env::clean_env([("TERM", TERM)])
 }

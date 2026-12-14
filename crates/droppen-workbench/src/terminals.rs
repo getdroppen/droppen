@@ -39,27 +39,50 @@ mod link;
 mod registry;
 mod routes;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+#[cfg(test)]
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::{Mutex, Weak};
 use std::time::Duration;
 
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use tokio::sync::{mpsc, watch};
+#[cfg(test)]
 use tokio::time::Instant;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
-use droppen_instance::instance::InstanceDirs;
 use droppen_http::openapi_ext::Optional;
+#[cfg(test)]
+use droppen_instance::instance::InstanceDirs;
+#[cfg(test)]
 use droppen_instance::paths::Paths;
-use droppen_base::process_env::{self, Env};
-use droppen_pty::client::{self, Link};
-use droppen_pty::proto::{self, Frame, Meta, Resize};
-use droppen_pty::sidecar::{self, Sidecars};
-use droppen_pty::{self as shim, gap_note};
+#[cfg(test)]
+use droppen_pty as shim;
+#[cfg(test)]
+use droppen_pty::client;
+#[cfg(test)]
+use droppen_pty::proto::{self, Frame};
+#[cfg(test)]
+use droppen_pty::sidecar::Sidecars;
 
+#[cfg(any(test, doc))]
+use entry::Replay;
+#[cfg(test)]
+use entry::{Entry, Listeners, ReplayTextExt, Utf8CarryExt};
+#[cfg(doc)]
+use link::reap_killed;
+#[cfg(test)]
+use link::{run_link, start_link, Ingested};
+#[cfg(test)]
+use registry::{default_title, terminal_env};
+pub use registry::{Attachment, Registry};
 pub use routes::TerminalsState;
 
 /// How much output a (re)connecting client is repainted with.

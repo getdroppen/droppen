@@ -1,15 +1,33 @@
+//! Per-terminal state: the replay buffer, listener fan-out and UTF-8 carry.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+use droppen_pty as shim;
+use droppen_pty::proto::Frame;
+use droppen_pty::sidecar::Sidecars;
+
+use super::link::terminate_shim;
+use super::registry::Attachment;
+#[cfg(doc)]
+use super::{CreateSpec, Registry};
+use super::{Chunk, ExitHook, TerminalInfo, BUFFER_CAP, EXIT_NOTE, LISTENER_QUEUE_CAP};
+
 /// What a terminal would replay to the next client to attach.
 #[derive(Default)]
-struct Replay {
+pub(super) struct Replay {
     /// Recent output, capped at [`BUFFER_CAP`].
-    buffer: String,
+    pub(super) buffer: String,
     /// Output collected since the last flush, not yet sent to listeners.
-    pending: String,
+    pub(super) pending: String,
 }
 
 /// One attached client's queue.
-struct Sink {
-    id: u64,
+pub(super) struct Sink {
+    pub(super) id: u64,
     tx: mpsc::UnboundedSender<Chunk>,
     /// Bytes handed to `tx` that the client has not taken off it yet.
     queued: Arc<AtomicUsize>,
@@ -33,24 +51,24 @@ impl Sink {
 
 /// Everyone currently watching one terminal.
 #[derive(Default)]
-struct Listeners {
+pub(super) struct Listeners {
     next_id: u64,
-    sinks: Vec<Sink>,
+    pub(super) sinks: Vec<Sink>,
 }
 
 /// One terminal: its shim, its replay buffer and its watchers.
-struct Entry {
+pub(super) struct Entry {
     /// Creation order. A `HashMap` iterates arbitrarily and rehashes as it
     /// grows, while the web renders `terminals` unsorted
     /// (`web/src/features/terminals/terminals-view.tsx`), so without this the
     /// user's tabs would reshuffle between polls — and after a restart, which is
     /// why it is also in the meta file.
-    seq: u64,
-    info: Mutex<TerminalInfo>,
-    replay: Mutex<Replay>,
-    listeners: Mutex<Listeners>,
+    pub(super) seq: u64,
+    pub(super) info: Mutex<TerminalInfo>,
+    pub(super) replay: Mutex<Replay>,
+    pub(super) listeners: Mutex<Listeners>,
     /// Frames for the shim, drained by the link task.
-    outbound: mpsc::UnboundedSender<Frame>,
+    pub(super) outbound: mpsc::UnboundedSender<Frame>,
     /// Whether the link task is holding a live link to the shim right now.
     ///
     /// Nothing about a send says this, and that is what makes the failure quiet:
@@ -63,25 +81,25 @@ struct Entry {
     /// A `watch` rather than a bare `AtomicBool` because a client that has been
     /// told the terminal is unreachable has to be *woken* when it stops being;
     /// see [`Attachment::link_changes`].
-    linked: watch::Sender<bool>,
+    pub(super) linked: watch::Sender<bool>,
     /// The four files this terminal owns under the instance directory.
-    sidecars: Sidecars,
+    pub(super) sidecars: Sidecars,
     /// The shim process, for the fallback kill when the link is unusable.
-    shim_pid: u32,
+    pub(super) shim_pid: u32,
     /// The shell's pid — and process group — as the shim reported it.
-    shell_pid: AtomicU32,
+    pub(super) shell_pid: AtomicU32,
     /// The link task saw the process exit: an `x` frame, a tombstone or a dead
     /// shell. From then on the two pids above are history, and either may
     /// already belong to an unrelated process.
-    exited: AtomicBool,
+    pub(super) exited: AtomicBool,
     /// Server-side exit hook; taken once so it runs exactly once.
-    on_exit: Mutex<Option<ExitHook>>,
+    pub(super) on_exit: Mutex<Option<ExitHook>>,
     /// Absolute offset of the output consumed from the shim.
-    cursor: AtomicU64,
+    pub(super) cursor: AtomicU64,
     /// The cursor value last written to disk.
-    flushed: AtomicU64,
+    pub(super) flushed: AtomicU64,
     /// Cancelling this detaches the link and leaves the shim running.
-    detach: CancellationToken,
+    pub(super) detach: CancellationToken,
     /// [`Registry::kill_terminal`] ended this terminal.
     ///
     /// What tells the two reasons for cancelling [`Entry::detach`] apart.
@@ -89,22 +107,22 @@ struct Entry {
     /// running, and has nothing to tell anyone. A kill detaches only as a
     /// backstop, once the shell is already gone, and the clients still attached
     /// are owed the same exit note a natural exit gives them. See [`Entry::cut`].
-    killed: AtomicBool,
+    pub(super) killed: AtomicBool,
     /// This terminal's width is the server's business, not a browser pane's.
     /// See [`CreateSpec::size`].
-    size_locked: AtomicBool,
+    pub(super) size_locked: AtomicBool,
 }
 
 impl Entry {
     /// Add `chunk` to the not-yet-flushed output, returning its new length.
-    fn push_pending(&self, chunk: &str) -> usize {
+    pub(super) fn push_pending(&self, chunk: &str) -> usize {
         let mut replay = self.replay.lock().expect("terminal replay poisoned");
         replay.pending.push_str(chunk);
         replay.pending.len()
     }
 
     /// Move the pending output into the replay buffer and out to every listener.
-    fn flush(&self) {
+    pub(super) fn flush(&self) {
         let mut replay = self.replay.lock().expect("terminal replay poisoned");
         self.flush_locked(&mut replay);
     }
@@ -134,7 +152,7 @@ impl Entry {
     }
 
     /// Mark the process gone and append the note every client repaints.
-    fn note_exit(&self) {
+    pub(super) fn note_exit(&self) {
         self.exited.store(true, Ordering::SeqCst);
         self.announce_exit();
     }
@@ -159,7 +177,7 @@ impl Entry {
     /// The note is announced without marking the entry [`Entry::exited`]: a cut
     /// link has not seen the process end, and the reaper and
     /// [`Registry::kill_all`] may still have to signal it.
-    fn cut(&self) {
+    pub(super) fn cut(&self) {
         self.set_linked(false);
         self.flush();
         if self.killed.load(Ordering::SeqCst) && !self.exited.load(Ordering::SeqCst) {
@@ -168,7 +186,7 @@ impl Entry {
     }
 
     /// Run the exit hook, whether the process died on its own or was killed.
-    fn finish(&self, exit_code: i32) {
+    pub(super) fn finish(&self, exit_code: i32) {
         let hook = self.on_exit.lock().expect("terminal exit hook poisoned").take();
         let Some(hook) = hook else { return };
         // A wizard's bookkeeping must not take the terminal module down with it.
@@ -178,7 +196,7 @@ impl Entry {
     }
 
     /// Advance the consumed offset, recording it if it has moved far enough.
-    fn advance(&self, bytes: u64) {
+    pub(super) fn advance(&self, bytes: u64) {
         let cursor = self.cursor.fetch_add(bytes, Ordering::SeqCst) + bytes;
         if cursor.saturating_sub(self.flushed.load(Ordering::SeqCst)) >= shim::CURSOR_FLUSH_EVERY {
             self.persist_cursor();
@@ -186,13 +204,13 @@ impl Entry {
     }
 
     /// Set the consumed offset outright — what a gap frame does.
-    fn set_cursor(&self, cursor: u64) {
+    pub(super) fn set_cursor(&self, cursor: u64) {
         self.cursor.store(cursor, Ordering::SeqCst);
         self.persist_cursor();
     }
 
     /// Write the consumed offset to disk now.
-    fn persist_cursor(&self) {
+    pub(super) fn persist_cursor(&self) {
         let cursor = self.cursor.load(Ordering::SeqCst);
         self.flushed.store(cursor, Ordering::SeqCst);
         self.sidecars.write_cursor(cursor);
@@ -206,12 +224,12 @@ impl Entry {
     /// The send's own result is not worth checking — see [`Entry::linked`] for
     /// why it is not the question — so callers who need to know whether anything
     /// will come of this ask [`Entry::is_linked`].
-    fn tell(&self, frame: Frame) {
+    pub(super) fn tell(&self, frame: Frame) {
         let _ = self.outbound.send(frame);
     }
 
     /// Whether a frame sent now has a live link on the other end to carry it.
-    fn is_linked(&self) -> bool {
+    pub(super) fn is_linked(&self) -> bool {
         *self.linked.borrow()
     }
 
@@ -219,7 +237,7 @@ impl Entry {
     ///
     /// Only a real transition notifies, so a client watching does not blink once
     /// per failed retry through a long outage.
-    fn set_linked(&self, linked: bool) {
+    pub(super) fn set_linked(&self, linked: bool) {
         self.linked.send_if_modified(|current| std::mem::replace(current, linked) != linked);
     }
 
@@ -227,7 +245,7 @@ impl Entry {
     ///
     /// Split out of [`Registry::attach`] so it can be reached with an entry and
     /// nothing else, which is what the unit tests have.
-    fn attach(self: &Arc<Self>) -> Attachment {
+    pub(super) fn attach(self: &Arc<Self>) -> Attachment {
         let (tx, rx) = mpsc::unbounded_channel();
         let queued = Arc::new(AtomicUsize::new(0));
         // The replay is read and the listener registered under one hold of the
@@ -267,7 +285,7 @@ impl Entry {
     ///
     /// Nothing at all once the exit has been seen: by then both pids may have
     /// been reused, and a `SIGKILL` to the group would land on a stranger.
-    fn signal_directly(&self) {
+    pub(super) fn signal_directly(&self) {
         if self.exited.load(Ordering::SeqCst) {
             return;
         }
@@ -285,7 +303,7 @@ impl Entry {
 /// A pty read can land anywhere, including the middle of a UTF-8 sequence, and
 /// the frames going out are text — so a naive `from_utf8_lossy` per read would
 /// permanently corrupt any character unlucky enough to straddle two reads.
-trait Utf8CarryExt {
+pub(super) trait Utf8CarryExt {
     /// Every complete character, leaving a partial one behind.
     fn take_utf8(&mut self) -> String;
 }
@@ -326,7 +344,7 @@ impl Utf8CarryExt for Vec<u8> {
 ///
 /// This slices bytes, so a buffer holding wide characters keeps somewhat fewer
 /// than `cap` of them. The cap is a memory bound, not part of the contract.
-trait ReplayTextExt {
+pub(super) trait ReplayTextExt {
     /// Keep the last `cap` bytes, cutting on a character boundary.
     fn truncate_front(&mut self, cap: usize);
 }
