@@ -260,29 +260,31 @@ test("on an insecure page the button is greyed, records nothing, and says why wh
   assert.equal(textarea()?.value, "typed");
 });
 
-test("with no provider yet the button points to Settings › Voice input", async (t) => {
+test("with no provider yet the microphone button is not rendered", async (t) => {
   const mic = microphone();
-  const page = await mount(device([], () => Response.json({ text: "never", providerId: "openai" }), { providers: [] }), "");
+  openLocalMachine(device([], () => Response.json({ text: "never", providerId: "openai" }), { providers: [] }));
+  const page = await mountTree(<Harness initial="" />);
   t.after(() => page.unmount());
-  await until("the provider list", () => controls()?.getAttribute("data-voice-state") === "unavailable-no_provider");
-  assert.ok(greyed(), "greyed, as wherever it cannot record; pressing it still leads to Settings");
-  assert.equal(button()?.getAttribute("aria-label"), "voice input unavailable");
-  await press(button());
-  assert.equal(notice()?.getAttribute("data-voice-notice"), "no_provider");
-  assert.match(notice()?.textContent ?? "", /No voice provider yet: add one first\./);
-  assert.ok(settingsLink());
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+  assert.equal(button(), undefined, "no microphone button without a provider");
+  assert.equal(controls(), undefined);
+  assert.equal(notice(), undefined);
   assert.equal(mic.state.opened, 0);
 });
 
-test("a device too old for voice input says to update it", async (t) => {
+test("a device too old for voice input (404) omits the microphone button", async (t) => {
   microphone();
   const old: Transport = {
     ...device([], () => Response.json({})),
-    fetch: async () => Response.json({ error: "not here" }, { status: 404 }),
+    fetch: async (request) => {
+      if (new URL(request.url).pathname === "/api/prefs") return Response.json(PREFS);
+      return Response.json({ error: "not here" }, { status: 404 });
+    },
   };
-  const page = await mount(old, "");
+  openLocalMachine(old);
+  const page = await mountTree(<Harness initial="" />);
   t.after(() => page.unmount());
-  await until("the old device", () => controls()?.getAttribute("data-voice-state") === "unavailable-old_device");
-  await press(button());
-  assert.match(notice()?.textContent ?? "", /update Droppen on the device/);
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+  assert.equal(button(), undefined, "no microphone button on an older device");
+  assert.equal(notice(), undefined);
 });

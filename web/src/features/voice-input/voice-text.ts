@@ -66,10 +66,10 @@ export function voiceFailureText(failure: VoiceFailure, t: TFunction): string {
 }
 
 /**
- * Why the button cannot record: where this page is, or what the device has
- * (or that its list could not be read, so it is not known).
+ * Why the button cannot record on this page when a voice provider is available:
+ * not a secure context, or the browser has no microphone capture API.
  */
-export type VoiceUnavailable = "insecure" | "unsupported" | "old_device" | "forbidden" | "no_provider" | "unreachable";
+export type VoiceUnavailable = "insecure" | "unsupported";
 
 export function voiceUnavailableText(reason: VoiceUnavailable, t: TFunction): string {
   switch (reason) {
@@ -77,14 +77,6 @@ export function voiceUnavailableText(reason: VoiceUnavailable, t: TFunction): st
       return t("Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.");
     case "unsupported":
       return t("This browser cannot record audio.");
-    case "old_device":
-      return t("The device’s Droppen version has no voice input yet: update Droppen on the device.");
-    case "forbidden":
-      return t("Voice input needs a primary account login on a full device.");
-    case "no_provider":
-      return t("No voice provider yet: add one first.");
-    case "unreachable":
-      return t("The device’s voice providers could not be read: check the connection.");
   }
 }
 
