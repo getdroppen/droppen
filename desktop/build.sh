@@ -75,9 +75,10 @@
 #   DROPPEN_BUILD_JOBS       cargo -j (default: half the cores)
 #   DROPPEN_ALLOW_NODE_MISMATCH=1  build with a Node other than .nvmrc's
 #   DROPPEN_RELEASE_REPO     where the DMG is published (getdroppen/droppen)
-#   APPLE_SIGNING_IDENTITY   sign with this identity instead of ad hoc (see
-#                            SIGNING.md); APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID
-#                            then also notarise, through Tauri
+#                            (signing and notarisation go through
+#                            desktop/notarise.sh; build.sh refuses
+#                            APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD
+#                            and APPLE_TEAM_ID)
 #   DROPPEN_RELEASE_FORBIDDEN, DROPPEN_RELEASE_NOTICE_ALLOW
 #                            the release text check's names and allowed notice
 #                            lines (scripts/release-public.sh's Environment);
@@ -173,12 +174,14 @@ fi
 for app in ${FROM_APPS[@]+"${FROM_APPS[@]}"}; do
   [ -f "$app/Contents/Info.plist" ] || die "--from-apps: $app is not an app bundle"
 done
-# Signing during the build: the identity must be in the keychain, which is
-# better found out now than after the build.
-if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && [ "$APPLE_SIGNING_IDENTITY" != - ]; then
-  security find-identity -v -p codesigning | grep -qF -e "\"$APPLE_SIGNING_IDENTITY\"" -e " $APPLE_SIGNING_IDENTITY " \
-    || die "APPLE_SIGNING_IDENTITY is \"$APPLE_SIGNING_IDENTITY\", which is not a valid signing identity in the keychain (security find-identity -v -p codesigning). desktop/notarise.sh --check says what is missing; desktop/SIGNING.md, \"What the release Mac needs\", how to restore it"
-fi
+# build.sh only makes ad-hoc-sealed builds; Developer ID signing and
+# notarisation go through desktop/notarise.sh alone. Refuse Apple signing /
+# notarisation env vars loudly rather than silently ignoring them.
+for signing_var in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+  if [ -n "${!signing_var:-}" ]; then
+    die "desktop/build.sh only makes ad-hoc-sealed builds (refusing $signing_var); sign and notarise with desktop/notarise.sh instead (desktop/SIGNING.md)"
+  fi
+done
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 if [ "$E2E" = 0 ]; then
@@ -459,21 +462,25 @@ if [ "${#FROM_APPS[@]}" -gt 0 ]; then
   lipo -create -output "$APP/Contents/MacOS/$PRODUCT" "$A64/Contents/MacOS/$PRODUCT" "$X64/Contents/MacOS/$PRODUCT"
   cp "$SIDECAR_OUT" "$APP/Contents/MacOS/$BIN_NAME"
   chmod 755 "$APP/Contents/MacOS/$PRODUCT" "$APP/Contents/MacOS/$BIN_NAME"
-  # Sealed ad hoc again, inside-out, as the builds were (desktop/notarise.sh
-  # signs the release with the Developer ID either way).
+  # Sealed ad hoc again with the hardened runtime, inside-out, as the builds
+  # were (desktop/notarise.sh signs the release with the Developer ID).
   ENTITLEMENTS=$SRC/desktop/src-tauri/Entitlements.plist
   [ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
-  codesign --force --sign - "$APP/Contents/MacOS/$BIN_NAME"
-  codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP"
+  codesign --force --options runtime --sign - "$APP/Contents/MacOS/$BIN_NAME"
+  codesign --force --options runtime --sign - --entitlements "$ENTITLEMENTS" "$APP"
 else
 say "app: $TAURI_TARGET$([ "$E2E" = 1 ] && echo ' (e2e test build)')"
-# CI=true keeps Tauri from scripting the Finder. Ad hoc signing ("-") seals the bundle consistently; it is not a Developer ID
-# signature, so Gatekeeper still treats the app as unidentified.
+# CI=true keeps Tauri from scripting the Finder. Strip Apple signing /
+# notarisation vars so cargo-tauri never signs or notarises with a Developer ID;
+# we seal ad hoc inside-out below with --options runtime and app-only entitlements.
 (
   cd "$SRC/desktop/src-tauri"
   run_watched env \
+    -u APPLE_SIGNING_IDENTITY \
+    -u APPLE_ID \
+    -u APPLE_PASSWORD \
+    -u APPLE_TEAM_ID \
     CI=true \
-    APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" \
     CARGO_TARGET_DIR="$WORK/target-desktop" \
     CARGO_BUILD_BUILD_DIR="$WORK/build-desktop" \
     CARGO_BUILD_JOBS="$JOBS" \
@@ -486,18 +493,13 @@ BUNDLE="$WORK/target-desktop/$TAURI_TARGET/release/bundle"
 APP="$BUNDLE/macos/$PRODUCT.app"
 [ -d "$APP" ] || die "no $PRODUCT.app in $BUNDLE/macos"
 # tauri-bundler signs every target, including externalBin, with the same
-# entitlements file. Re-seal inside-out so only the app bundle carries
-# Entitlements.plist and the sidecar carries none.
+# entitlements file when signing is enabled. Seal ad hoc inside-out with the
+# hardened runtime so only the app bundle carries Entitlements.plist and the
+# sidecar carries none.
 ENTITLEMENTS=$SRC/desktop/src-tauri/Entitlements.plist
 [ -f "$ENTITLEMENTS" ] || die "missing $ENTITLEMENTS"
-SIGN_ID=${APPLE_SIGNING_IDENTITY:--}
-if [ "$SIGN_ID" = - ]; then
-  codesign --force --sign - "$APP/Contents/MacOS/$BIN_NAME"
-  codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP"
-else
-  codesign --force --options runtime --timestamp --identifier remote-hand-server --sign "$SIGN_ID" "$APP/Contents/MacOS/$BIN_NAME"
-  codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP"
-fi
+codesign --force --options runtime --sign - "$APP/Contents/MacOS/$BIN_NAME"
+codesign --force --options runtime --sign - --entitlements "$ENTITLEMENTS" "$APP"
 fi
 [ -d "$APP" ] || die "no $PRODUCT.app in $BUNDLE/macos"
 

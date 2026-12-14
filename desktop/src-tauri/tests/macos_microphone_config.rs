@@ -104,12 +104,17 @@ fn notarise_and_build_scripts_apply_entitlements_to_app_only() {
         .lines()
         .filter(|line| line.contains("codesign --force") && line.ends_with("\"$APP/Contents/MacOS/$BIN_NAME\""))
         .collect();
-    assert!(
-        sidecar_resign_lines.len() >= 3,
-        "build.sh should re-seal sidecar without entitlements on both --from-apps and single-arch paths: {sidecar_resign_lines:?}"
+    assert_eq!(
+        sidecar_resign_lines.len(),
+        2,
+        "build.sh should re-seal sidecar ad-hoc with hardened runtime and no entitlements on both --from-apps and single-arch paths: {sidecar_resign_lines:?}"
     );
     for line in sidecar_resign_lines {
         assert!(!line.contains("--entitlements"), "sidecar re-seal must not pass --entitlements: {line}");
+        assert!(line.contains("--options runtime"), "sidecar re-seal must keep hardened runtime: {line}");
+    }
+    for var in ["APPLE_SIGNING_IDENTITY", "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"] {
+        assert!(build.contains(&format!("-u {var}")), "build.sh must unset {var} when calling cargo-tauri");
     }
 }
 

@@ -20,8 +20,7 @@ For a release made by hand (GitHub Actions has these as the `release`
 environment's secrets: [The release secrets in GitHub
 Actions](#the-release-secrets-in-github-actions)). Three things, all on the
 Mac that makes releases. `desktop/notarise.sh --check`
-checks the first two and says exactly what is missing; `desktop/build.sh`
-(with `APPLE_SIGNING_IDENTITY`), `desktop/notarise.sh` and
+checks the first two and says exactly what is missing; `desktop/notarise.sh` and
 `desktop/updater-artifacts.sh` refuse to go on without them and point here.
 
 1. **The Developer ID Application certificate, with its private key**, in the
@@ -227,11 +226,11 @@ terminal) and fails, add `com.apple.security.automation.apple-events` (and
 `NSAppleEventsUsageDescription`); camera access would need
 `com.apple.security.device.camera` likewise.
 
-`desktop/build.sh` can also sign during the build: with
-`APPLE_SIGNING_IDENTITY` (and `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
-to notarise the app), Tauri signs inside-out and notarises the app. A release
-does not need it: `desktop/notarise.sh` signs the app again either way, and
-only it makes and notarises the DMG.
+`desktop/build.sh` only makes ad-hoc-sealed builds (it refuses
+`APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`).
+Developer ID signing and notarisation go through `desktop/notarise.sh` alone,
+which signs inside-out, notarises and staples the app, and makes and notarises
+the DMG.
 
 ## What signing changes for users
 
