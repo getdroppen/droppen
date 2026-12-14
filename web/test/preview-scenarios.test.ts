@@ -70,6 +70,10 @@ test("every registered preview scenario builds a working mock server", async () 
   const manyInputs = getScenario("session-many-inputs").createState(clock);
   const manyRec = manyInputs.sessions.get("claude/sess-many-inputs")!;
   assert.ok(manyRec.items.filter((i) => i.role === "user").length > 1000, "many-inputs must pass a thousand prompts");
+  assert.ok(
+    manyInputs.screens.screens.some((s) => s.id === "scr-shard-sweep-split" && JSON.stringify(s.layout).includes("sess-many-inputs")),
+    "many-inputs also shows the session in a split screen",
+  );
 
   const approvals = getScenario("session-approvals").createState(clock);
   const appRec = approvals.sessions.get("claude/sess-approvals-live")!;

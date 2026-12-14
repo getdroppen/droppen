@@ -162,7 +162,7 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     id: "session-many-inputs",
     label: "Session · Many inputs (1,100)",
     group: "sessions",
-    description: "1,100 prompts: the input rail's count of earlier inputs passes a thousand (+1K)",
+    description: "1,100 prompts: the input rail's count of earlier inputs passes a thousand (+1K); also in a split screen",
     defaultRoute: "/sessions/claude/sess-many-inputs",
   },
   {

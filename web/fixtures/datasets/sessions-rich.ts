@@ -4,6 +4,7 @@
  * paginated history with search jump, and error / opening / offline-copy states.
  */
 import type { components } from "@/api/schema";
+import type { PaneNode } from "@/app/pane-tree";
 import {
   type Clock,
   createClock,
@@ -1042,6 +1043,36 @@ export function createManyInputsSessions(clock: Clock = createClock()): SessionR
   );
 
   return [createSessionRecord(summary, items), ...createCoreSessions(clock)];
+}
+
+/** A screen with the many-inputs session in its left pane: a rail with no list to its left. */
+export const MANY_INPUTS_SCREEN = "scr-shard-sweep-split";
+
+export function createManyInputsScreens(clock: Clock = createClock()): components["schemas"]["ScreenList"] {
+  const layout: PaneNode = {
+    type: "split",
+    id: "shard-sweep-split",
+    direction: "row",
+    ratio: 0.5,
+    children: [
+      { type: "leaf", id: "pane-shard-sweep", content: { kind: "session", source: "claude", id: "sess-many-inputs" } },
+      { type: "leaf", id: "pane-checkout-retry", content: { kind: "session", source: "claude", id: "sess-checkout-retry" } },
+    ],
+  };
+  return {
+    listRevision: 1,
+    screens: [
+      {
+        id: MANY_INPUTS_SCREEN,
+        title: "Shard sweep split",
+        emoji: "🧪",
+        layout,
+        revision: 1,
+        createdAt: clock.hoursAgo(1),
+        updatedAt: clock.minutesAgo(5),
+      },
+    ],
+  };
 }
 
 /**
