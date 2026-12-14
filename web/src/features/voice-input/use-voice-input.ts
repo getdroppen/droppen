@@ -25,6 +25,7 @@ import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { usePaneSeat } from "@/app/pane-seat";
 import { usePaneTreeVisible } from "@/lib/pane-visibility";
+import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 import { dismissResizeCancel, noteResizeCancel } from "./cancel-notice";
 import { VoiceLevels } from "./levels";
 import { voiceMicrophone } from "./microphone";
@@ -136,41 +137,46 @@ export function useVoiceInput(
   const recorderRef = useRef<VoiceRecorder | null>(null);
   if (!recorderRef.current) {
     const transcribe: Transcribe = async (wav, signal) => {
-      const form = new FormData();
-      form.append("audio", new Blob([wav], { type: "audio/wav" }), "recording.wav");
-      let res: Response;
+      const release = registerUnsavedState("voice-transcribing");
       try {
-        // Multipart: outside the typed client, so the bearer token and the
-        // 401 handling are repeated by hand, as for uploads.
-        res = await runtimeRef.current.transport.fetch(
-          new Request(TRANSCRIBE, { method: "POST", headers: authHeader(), body: form, signal }),
-          { class: "blob" },
-        );
-      } catch (error) {
-        if (signal.aborted) throw error;
-        throw new VoiceRefusal({ code: "unreachable" });
+        const form = new FormData();
+        form.append("audio", new Blob([wav], { type: "audio/wav" }), "recording.wav");
+        let res: Response;
+        try {
+          // Multipart: outside the typed client, so the bearer token and the
+          // 401 handling are repeated by hand, as for uploads.
+          res = await runtimeRef.current.transport.fetch(
+            new Request(TRANSCRIBE, { method: "POST", headers: authHeader(), body: form, signal }),
+            { class: "blob" },
+          );
+        } catch (error) {
+          if (signal.aborted) throw error;
+          throw new VoiceRefusal({ code: "unreachable" });
+        }
+        if (res.status === 401) noteUnauthorized(TRANSCRIBE);
+        // The body read to the end: a channel that drops after the headers is
+        // the device not answering, not a recording with no words in it.
+        let raw: string;
+        try {
+          raw = await res.text();
+        } catch (error) {
+          if (signal.aborted) throw error;
+          throw new VoiceRefusal({ code: "unreachable" });
+        }
+        let body: unknown = null;
+        try {
+          body = raw ? JSON.parse(raw) : null;
+        } catch {
+          body = null;
+        }
+        if (!res.ok) throw new VoiceRefusal(refusal(res.status, body));
+        // Only a well-formed answer's empty text means nothing was heard.
+        const text = body !== null && typeof body === "object" ? (body as { text?: unknown }).text : undefined;
+        if (typeof text !== "string") throw new VoiceRefusal({ code: "bad_response" });
+        return text;
+      } finally {
+        release();
       }
-      if (res.status === 401) noteUnauthorized(TRANSCRIBE);
-      // The body read to the end: a channel that drops after the headers is
-      // the device not answering, not a recording with no words in it.
-      let raw: string;
-      try {
-        raw = await res.text();
-      } catch (error) {
-        if (signal.aborted) throw error;
-        throw new VoiceRefusal({ code: "unreachable" });
-      }
-      let body: unknown = null;
-      try {
-        body = raw ? JSON.parse(raw) : null;
-      } catch {
-        body = null;
-      }
-      if (!res.ok) throw new VoiceRefusal(refusal(res.status, body));
-      // Only a well-formed answer's empty text means nothing was heard.
-      const text = body !== null && typeof body === "object" ? (body as { text?: unknown }).text : undefined;
-      if (typeof text !== "string") throw new VoiceRefusal({ code: "bad_response" });
-      return text;
     };
     const recorder = new VoiceRecorder({
       // What the microphone hears goes to the waveform too, as it is handed over.
@@ -235,6 +241,8 @@ export function useVoiceInput(
 
   // What the button shows: a transcript held for the input method is still on its way.
   const shownState: VoiceState = held ? { kind: "transcribing" } : state;
+  useUnsavedState("voice-recording", shownState.kind === "starting" || shownState.kind === "recording");
+  useUnsavedState("voice-transcribing", shownState.kind === "transcribing");
   // Esc throws away a recording or a transcription under way.
   const active = shownState.kind === "starting" || shownState.kind === "recording" || shownState.kind === "transcribing";
   useEffect(() => {

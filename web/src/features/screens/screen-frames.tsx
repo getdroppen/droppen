@@ -3,9 +3,11 @@ import { memo, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { LeafNode, PaneTreeApi } from "@/app/pane-tree";
 import { PaneTreeView } from "@/app/pane-tree-view";
+import { LazyViewScopeProvider } from "@/components/lazy-boundary";
 import { useScreens } from "@/app/screens";
 import { PaneLeafContent } from "@/app/secondary-pane";
 import { cn } from "@/lib/cn";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import { useVisited } from "@/lib/use-visited";
 
 /**
@@ -104,7 +106,9 @@ const ScreenFrame = memo(function ScreenFrame({
   );
   return (
     <div className={cn("absolute inset-0 z-10 flex bg-bg", !active && "hidden")}>
-      <PaneTreeView api={treeApi} active={active} renderLeaf={renderLeaf} />
+      <LazyViewScopeProvider scope="pane">
+        <PaneTreeView api={treeApi} active={active} renderLeaf={renderLeaf} />
+      </LazyViewScopeProvider>
       <ScreenSyncNotices id={id} />
     </div>
   );
@@ -122,6 +126,7 @@ export function ScreenFrames() {
 
   const known = screens?.map((s) => s.id) ?? null;
   const next = useVisited(activeScreenId && known?.includes(activeScreenId) ? activeScreenId : null, known);
+  useUnsavedState("screen-frame", next.length > 0);
 
   return (
     <>

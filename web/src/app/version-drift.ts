@@ -1,10 +1,17 @@
 /**
  * The server can replace its own binary and restart in place while the page
  * stays open, so the SPA may end up talking to a build it was never loaded
- * against. We only notice, never react: the rule below latches a flag that the
- * shell turns into a "reload when convenient" notice. Reloading is always the
- * user's call — an automatic reload would throw away composer drafts and
- * terminal state.
+ * against. Passive version drift only latches a flag that the shell turns into
+ * a "reload when convenient" notice — it never reloads while the user stays on
+ * the current view.
+ *
+ * The only automatic reload happens when navigating to a top-level lazy view
+ * whose chunk has been removed by a newer build (`components/lazy-boundary.tsx`),
+ * and ONLY when the unsaved-state registry (`lib/unsaved-state.ts`) reports no
+ * unsaved state at all (no split panes, drafts, uploads, streaming replies,
+ * voice recording/transcription, keep-alive app iframes, or keep-alive/unsaved
+ * screens). Whenever any unsaved state exists or cannot be ruled out — or in a
+ * split pane — reloading stays the user's call via an update card.
  */
 export interface VersionDriftState {
   /** First non-empty serverVersion seen this page load; the baseline. */

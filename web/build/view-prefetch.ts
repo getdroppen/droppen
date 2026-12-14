@@ -1,11 +1,11 @@
 import type { Plugin, Rollup } from "vite";
-import { staticSet } from "./local-boot";
+import { cloudCode, staticSet } from "./local-boot";
 
 /** What the app's code says in place of the list (`src/app/view-prefetch.ts`). */
 export const VIEW_FILES = "__DROPPEN_VIEW_FILES__";
 
 /** A module that calls this loads routes' views: every module it loads with `import()` is one. */
-const ROUTE_VIEWS = /\blazyRouteComponent\s*\(/;
+const ROUTE_VIEWS = /\b(?:lazyRouteComponent|lazyView)\s*\(/;
 
 /** The exceptions to "every view, in the order the code loads them": modules by their path from the web root. */
 export interface ViewPrefetchOptions {
@@ -55,15 +55,15 @@ export function viewPrefetch(options: ViewPrefetchOptions = {}): Plugin {
 
       const views: string[] = [];
       for (const id of [...this.getModuleIds()].sort()) {
-        if (id.startsWith("\0") || id.includes("/node_modules/")) continue;
+        if (id.startsWith("\0") || id.includes("/node_modules/") || cloudCode(id) !== null) continue;
         const info = this.getModuleInfo(id);
         if (!info?.code || !ROUTE_VIEWS.test(info.code)) continue;
         for (const view of info.dynamicallyImportedIds) if (!views.includes(view)) views.push(view);
       }
-      if (views.length === 0) this.error("no module loads a route's view with lazyRouteComponent(() => import(…)): there is nothing to fetch ahead");
+      if (views.length === 0) this.error("no module loads a route's view with lazyView(() => import(…)) or lazyRouteComponent(() => import(…)): there is nothing to fetch ahead");
       const view = (name: string, option: string) => {
         const id = views.find((v) => named(v, name));
-        if (!id) this.error(`${name} (\`${option}\` of PREFETCH in vite.config.ts) is not a view a route loads with lazyRouteComponent — take it off`);
+        if (!id) this.error(`${name} (\`${option}\` of PREFETCH in vite.config.ts) is not a view a route loads with lazyView — take it off`);
         return id;
       };
       const first = (options.first ?? []).map((name) => view(name, "first"));

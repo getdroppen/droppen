@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo, useReducer } from "react";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import {
   paneTreeApi,
   reducePaneTree,
@@ -34,6 +35,7 @@ const reduceRoutePanes = (state: PaneTreeState, action: PaneAction) => reducePan
 export function PanesProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(reduceRoutePanes, INITIAL);
   const api = useMemo(() => paneTreeApi(state, dispatch), [state, dispatch]);
+  useUnsavedState("split-panes", api.hasSplit);
 
   return <PanesContext.Provider value={api}>{children}</PanesContext.Provider>;
 }

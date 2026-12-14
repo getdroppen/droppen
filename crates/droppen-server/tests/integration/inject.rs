@@ -1092,7 +1092,7 @@ async fn a_new_codex_session_is_sent_its_handshake_thread_and_turn_byte_for_byte
     assert_eq!(
         lines[0],
         support::wire(
-            r#"{"id":"UUID","method":"initialize","params":{"clientInfo":{"name":"remote_hand","title":"remote-hand","version":"VERSION"}}}"#,
+            r#"{"id":"UUID","method":"initialize","params":{"clientInfo":{"name":"remote_hand","title":"remote-hand","version":"VERSION"},"capabilities":{"experimentalApi":true}}}"#,
             &[("UUID", &support::id_of(&lines[0])), ("VERSION", env!("CARGO_PKG_VERSION"))]
         )
     );
@@ -1100,7 +1100,7 @@ async fn a_new_codex_session_is_sent_its_handshake_thread_and_turn_byte_for_byte
     assert_eq!(
         lines[2],
         support::wire(
-            r#"{"id":"UUID","method":"thread/start","params":{"cwd":"CWD","approvalPolicy":"never"}}"#,
+            r#"{"id":"UUID","method":"thread/start","params":{"cwd":"CWD","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user"}}"#,
             &[("UUID", &support::id_of(&lines[2])), ("CWD", &workspace.to_string_lossy())]
         )
     );
@@ -1108,7 +1108,7 @@ async fn a_new_codex_session_is_sent_its_handshake_thread_and_turn_byte_for_byte
     assert_eq!(
         lines[3],
         support::wire(
-            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"start"}],"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"},"threadId":"THREAD","clientUserMessageId":"QID"}}"#,
+            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"start"}],"sandboxPolicy":{"type":"readOnly"},"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","clientUserMessageId":"QID"}}"#,
             &[("QID", &qid), ("THREAD", &thread)]
         )
     );
@@ -1174,7 +1174,7 @@ async fn a_resumed_codex_thread_is_sent_its_resume_turn_steer_and_interrupt_byte
     let detail = probe.get_json(path).await;
     let qid = detail["summary"]["resident"]["queuedMessages"][0]["id"].as_str().expect("the queued id").to_owned();
     let journal = codex_journal(&probe, THREAD);
-    let stored = r#","queue":[{"id":"QID","text":"native correction","params":{"input":[{"type":"text","text":"native correction"}],"approvalPolicy":"never"},"request":null,"uncertain":false}],"settings":{"model":"test-model","effort":"low","sandboxPolicy":{"type":"readOnly"}},"#
+    let stored = r#","queue":[{"id":"QID","text":"native correction","params":{"input":[{"type":"text","text":"native correction"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}}},"request":null,"uncertain":false}],"settings":{"model":"test-model","effort":"low","sandboxPolicy":{"type":"readOnly"}},"#
         .replace("QID", &qid);
     assert!(journal.contains(&stored), "{journal}");
 
@@ -1190,7 +1190,7 @@ async fn a_resumed_codex_thread_is_sent_its_resume_turn_steer_and_interrupt_byte
     assert_eq!(
         lines[0],
         support::wire(
-            r#"{"id":"UUID","method":"initialize","params":{"clientInfo":{"name":"remote_hand","title":"remote-hand","version":"VERSION"}}}"#,
+            r#"{"id":"UUID","method":"initialize","params":{"clientInfo":{"name":"remote_hand","title":"remote-hand","version":"VERSION"},"capabilities":{"experimentalApi":true}}}"#,
             &[("UUID", &support::id_of(&lines[0])), ("VERSION", env!("CARGO_PKG_VERSION"))]
         )
     );
@@ -1198,7 +1198,7 @@ async fn a_resumed_codex_thread_is_sent_its_resume_turn_steer_and_interrupt_byte
     assert_eq!(
         lines[2],
         support::wire(
-            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"CWD","approvalPolicy":"never","threadId":"THREAD","excludeTurns":true}}"#,
+            r#"{"id":"UUID","method":"thread/resume","params":{"cwd":"CWD","approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","excludeTurns":true}}"#,
             &[("UUID", &support::id_of(&lines[2])), ("CWD", &workspace.to_string_lossy()), ("THREAD", THREAD)]
         )
     );
@@ -1206,7 +1206,7 @@ async fn a_resumed_codex_thread_is_sent_its_resume_turn_steer_and_interrupt_byte
     assert_eq!(
         lines[3],
         support::wire(
-            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"one"}],"approvalPolicy":"never","threadId":"THREAD","clientUserMessageId":"QID"}}"#,
+            r#"{"id":"start:QID","method":"turn/start","params":{"input":[{"type":"text","text":"one"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"approvalsReviewer":"user","threadId":"THREAD","clientUserMessageId":"QID"}}"#,
             &[("QID", &first), ("THREAD", THREAD)]
         )
     );

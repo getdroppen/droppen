@@ -445,8 +445,21 @@ self.addEventListener("fetch", (e) => {
           // Not this build's asset, or not its bytes: never served from here.
           await cache.delete(req);
         }
-        // A file this build does not list: the network's, never kept.
-        if (!listed) return fetch(req);
+        // A file this build does not list: the network's, never kept. An SPA
+        // host answers missing asset paths with 200 text/html; normalize that
+        // to 404 no-store so stale-chunk probes and module loaders never see
+        // HTML masquerading as a script or stylesheet.
+        if (!listed) {
+          const res = await fetch(req);
+          if (res.ok && /\btext\/html\b/i.test(res.headers.get("content-type") ?? "")) {
+            return new Response("Not Found\n", {
+              status: 404,
+              statusText: "Not Found",
+              headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+            });
+          }
+          return res;
+        }
         const res = await fetchListed(req, path);
         if (res === null) return refused(path);
         if (res.ok) {
