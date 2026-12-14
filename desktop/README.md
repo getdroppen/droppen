@@ -428,8 +428,11 @@ on for it (not WebRTC, which voice input does not use). WebKitGTK does not say
 which frame asks, so there the app answers by the page's address, and keeps
 frames from asking: every frame but the page has the capture calls replaced
 at its start by ones that refuse (`src-tauri/src/frame-media-guard.js`), and
-embedded apps' frames are denied capture by their `<iframe allow>` and the
-`Permissions-Policy` their responses carry. Linux has no system prompt for
+embedded apps' frames are denied capture by their `<iframe allow>`, which
+WebKit enforces itself for every frame inside them too, whether that script
+ran there or was gone around (the `Permissions-Policy` their responses carry
+says the same to other browsers; WebKit does not enforce it). Linux has no
+system prompt for
 audio: the app and the sessions it starts can use the microphone like any
 program of the user's. The AppImage carries the GStreamer audio plugins
 recording needs (`linux/build-in-container.sh`); the .deb uses the

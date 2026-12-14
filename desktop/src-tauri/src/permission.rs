@@ -1,6 +1,7 @@
 //! Web view permission enforcement, wired to [`droppen_desktop_core::permission`].
 //!
-//! Two layers work together:
+//! Three layers: the first on every platform, the second on macOS, the third
+//! on Linux.
 //!
 //! 1. Tauri's cross-platform [`tauri::WebviewWindowBuilder::on_permission_request`]
 //!    replaces `wry`'s default handler (which otherwise grants media capture to
@@ -24,8 +25,13 @@
 //!    ([`linux_fallback`]); if installing it fails, WebKitGTK's own default,
 //!    deny, answers them, and the media stream stays off. WebKitGTK says
 //!    neither which frame asks nor its origin, so frames are kept from asking
-//!    instead: [`FRAME_MEDIA_GUARD`] in every frame, and the embedded apps'
-//!    `<iframe allow>` and `Permissions-Policy`, which WebKit enforces.
+//!    instead: [`FRAME_MEDIA_GUARD`] in every frame it reaches, and the
+//!    embedded apps' `<iframe allow>`, which WebKit enforces itself for the
+//!    frame and every frame inside it. The latter is required: the guard
+//!    replaces the calls only in the documents WebKit runs it in, and the
+//!    page's own calls, applied to a frame's `MediaDevices`, reach WebKit as
+//!    that frame's request. (Their responses' `Permissions-Policy` says the
+//!    same to other browsers; WebKit does not enforce the header.)
 
 use std::fmt;
 use std::sync::Arc;

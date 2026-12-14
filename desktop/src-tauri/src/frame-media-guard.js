@@ -7,9 +7,19 @@
 // Why: WebKitGTK asks the app about a microphone without saying which frame
 // wants it, so the app can only answer by the page's address
 // (`permission.rs`), and a frame from the app's own server — an embedded app
-// under /embed/ — would get the answer meant for the page. The embedded app's
-// <iframe> also carries `allow="microphone 'none'; …"` and its responses a
-// `Permissions-Policy`, which WebKit enforces itself, for every frame below.
+// under /embed/ — would get the answer meant for the page.
+//
+// Not enough alone. It replaces the calls only in the documents WebKit runs
+// it in (WebKitGTK's settings leave out a frame's initial empty document),
+// and the window's own page keeps the real ones: called on a frame's
+// MediaDevices, they reach WebKit as that frame's request, past this script.
+// What holds there is the `allow="microphone 'none'; camera 'none';
+// display-capture 'none'"` on the embedded app's <iframe>
+// (web/src/features/apps/app-frames.tsx), which WebKit enforces itself for
+// that frame and every frame inside it: required, not a second opinion. Any
+// other frame of our origin that runs content we did not write needs the
+// same. (The embedded app's responses also carry a Permissions-Policy header
+// saying so; WebKit does not enforce that header, other browsers do.)
 (function () {
   "use strict";
   if (window === window.top) return;

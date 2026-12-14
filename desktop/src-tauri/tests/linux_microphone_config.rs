@@ -73,6 +73,27 @@ fn the_frame_guard_leaves_the_page_alone_and_seals_every_capture_call_in_a_frame
     assert!(guard.contains("window.MediaDevices && window.MediaDevices.prototype"));
 }
 
+/// What holds where the frame guard does not is the embedded app's
+/// `<iframe allow>`; the end-to-end test frames an embedded app with the UI's,
+/// word for word.
+#[test]
+fn the_embedded_apps_frame_refuses_capture_and_the_e2e_frames_it_so() {
+    let ui = read_manifest_file("../../web/src/features/apps/app-frames.tsx");
+    let allow = ui
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("allow=\""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("the embedded app's <iframe allow>");
+    for feature in ["microphone 'none'", "camera 'none'", "display-capture 'none'"] {
+        assert!(allow.contains(feature), "the embedded app's frame does not refuse {feature}");
+    }
+    let e2e = read_manifest_file("../e2e-microphone-linux.sh");
+    assert!(
+        e2e.contains(&format!("element.allow = \"{allow}\";")),
+        "the end-to-end test does not frame the embedded app as the UI does"
+    );
+}
+
 #[test]
 fn every_window_gets_the_guard_in_all_frames_and_the_linux_handler() {
     let window = read_manifest_file("src/window.rs");

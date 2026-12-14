@@ -39,7 +39,13 @@
 #   4. in a frame of the same server under /embed/ (where embedded apps are)
 #      and in a srcdoc frame, getUserMedia, getDisplayMedia and
 #      enumerateDevices are refused with NotAllowedError, and a frame cannot
-#      put them back.
+#      put them back;
+#   5. in a frame made as our UI makes an embedded app's (its <iframe allow>),
+#      a bare frame made and called at once is refused with NotAllowedError,
+#      and so it is with the frame guard gone around (the page's own
+#      getUserMedia called on that frame's MediaDevices): by WebKit, for the
+#      allow. Without the allow that one is granted (printed, not checked):
+#      the allow is what holds there.
 set -euo pipefail
 
 APP=${1:?usage: e2e-microphone-linux.sh <app> [<log dir>]}
@@ -151,6 +157,8 @@ command "js $(cat <<'JS'
 (function () {
   "use strict";
   var out = (window.__droppenMicCase = { done: false });
+  // The refusal of frame-media-guard.js, told apart from one by WebKit.
+  var GUARD_MESSAGE = "Media capture is not allowed in a frame";
   function name(error) {
     return (error && error.name) || String(error);
   }
@@ -240,6 +248,48 @@ command "js $(cat <<'JS'
     element.remove();
     return result;
   }
+  // Who refused: the guard (its message) or WebKit (any other).
+  function refusedBy(call) {
+    try {
+      return Promise.resolve(call()).then(
+        function (value) {
+          if (value && typeof value.getTracks === "function") value.getTracks().forEach(function (track) { track.stop(); });
+          return "granted";
+        },
+        function (error) {
+          return name(error) + (error && error.message === GUARD_MESSAGE ? " (guard)" : " (WebKit)");
+        }
+      );
+    } catch (error) {
+      return Promise.resolve(name(error));
+    }
+  }
+  // A frame of our origin, made with the allow our UI gives an embedded app
+  // (web/src/features/apps/app-frames.tsx, word for word) or with none, and
+  // in it a bare frame made and called at once. getUserMedia of the page
+  // itself, which no guard replaced, called on the MediaDevices of the bare
+  // frame, leaves the guard out: what refuses it then is the allow alone.
+  async function bareFrameIn(allow) {
+    var element = document.createElement("iframe");
+    if (allow) element.allow = "clipboard-read; clipboard-write; microphone 'none'; camera 'none'; display-capture 'none'";
+    element.src = "/embed/e2e-no-such-app/";
+    await new Promise(function (resolve) {
+      element.onload = resolve;
+      document.body.appendChild(element);
+    });
+    var inner = element.contentDocument.createElement("iframe");
+    element.contentDocument.body.appendChild(inner);
+    var w = inner.contentWindow;
+    var own = Object.getOwnPropertyDescriptor(w.MediaDevices.prototype, "getUserMedia");
+    var result = {
+      sameOrigin: w.origin === location.origin,
+      guarded: !!own && own.configurable === false,
+      getUserMedia: await refusedBy(function () { return w.navigator.mediaDevices.getUserMedia({ audio: true }); }),
+      unguarded: await refusedBy(function () { return navigator.mediaDevices.getUserMedia.call(w.navigator.mediaDevices, { audio: true }); })
+    };
+    element.remove();
+    return result;
+  }
   (async function () {
     try {
       out.audio = await record();
@@ -256,6 +306,8 @@ command "js $(cat <<'JS'
     );
     out.embedFrame = await frame("embed");
     out.srcdocFrame = await frame("srcdoc");
+    out.bareInEmbed = await bareFrameIn(true);
+    out.bareInPlain = await bareFrameIn(false);
     // getDisplayMedia needs the person's click: a button over the page.
     var button = document.createElement("button");
     button.style.cssText = "position:fixed;inset:0;z-index:2147483647;opacity:0.01";
@@ -311,6 +363,14 @@ for frame in embedFrame srcdocFrame; do
   check "$frame cannot put getUserMedia back: $(get $frame.putBack), then $(get $frame.afterPutBack)" \
     '[ "$(get $frame.putBack)" != allowed ] && [ "$(get $frame.afterPutBack)" = NotAllowedError ]'
 done
+
+say "5. nothing for a frame an embedded app's frame makes"
+check "a bare frame in the embedded app's frame is of the page's origin" '[ "$(get bareInEmbed.sameOrigin)" = true ]'
+check "its getUserMedia is refused: $(get bareInEmbed.getUserMedia)" \
+  'case "$(get bareInEmbed.getUserMedia)" in NotAllowedError*) true ;; *) false ;; esac'
+check "with the frame guard gone around, the allow refuses it: $(get bareInEmbed.unguarded)" \
+  '[ "$(get bareInEmbed.unguarded)" = "NotAllowedError (WebKit)" ]'
+echo "info: the bare frame had the guard: $(get bareInEmbed.guarded); in a frame without the allow, the guard gone around: $(get bareInPlain.unguarded)"
 
 say "quit"
 command quit >/dev/null

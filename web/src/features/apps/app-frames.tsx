@@ -25,6 +25,8 @@ function AppFrame({ id, title }: { id: string; title: string }) {
         className="size-full border-0"
         // An embedded app is served from our own origin, so its frame would
         // otherwise get the microphone the page was given: never a capture device.
+        // Required in the Linux desktop app: it holds where the frame guard does not
+        // (desktop/src-tauri/src/frame-media-guard.js).
         allow="clipboard-read; clipboard-write; microphone 'none'; camera 'none'; display-capture 'none'"
       />
     </div>
