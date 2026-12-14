@@ -30,9 +30,9 @@ function walkFiltered(dir, match) {
   return out;
 }
 
-/** Count Rust production lines (stopping before top-level `#[cfg(test)] mod tests`). */
+/** Count Rust production lines (stopping before an inline top-level `#[cfg(test)] mod tests { ... }` block). */
 export function countRustProdLoc(source) {
-  const match = /^#\[cfg\(test\)\]\s*\r?\n(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\b/m.exec(source);
+  const match = /^#\[cfg\(test\)\]\s*\r?\n(?:pub(?:\([^)]*\))?\s+)?mod\s+tests\s*\{/m.exec(source);
   const prod = match ? source.slice(0, match.index) : source;
   return prod.length === 0 ? 0 : prod.replace(/\r?\n$/, "").split(/\r?\n/).length;
 }
