@@ -1002,6 +1002,49 @@ export function createLongHistorySessions(clock: Clock = createClock()): Session
 }
 
 /**
+ * A session with more than a thousand prompts, each answered: the input rail's
+ * `▲ +N` above its dots passes a thousand and shows whole thousands (`+1K`).
+ */
+export function createManyInputsSessions(clock: Clock = createClock()): SessionRecord[] {
+  const prompts = 1100;
+  const items: TranscriptItem[] = [];
+  for (let i = 0; i < prompts; i += 1) {
+    const minsAgo = prompts - i + 1;
+    items.push(
+      createTranscriptItem({
+        role: "user",
+        kind: "text",
+        text: `Check ${i + 1}: re-run synthetic shard ${(i % 40) + 1} and report the slowest test.`,
+        timestamp: clock.minutesAgo(minsAgo),
+      }),
+      createTranscriptItem({
+        role: "assistant",
+        kind: "text",
+        text: `Shard ${(i % 40) + 1} passed; the slowest test took ${120 + (i % 7) * 35}ms.`,
+        timestamp: clock.minutesAgo(minsAgo),
+      }),
+    );
+  }
+
+  const summary = createSessionSummary(
+    {
+      id: "sess-many-inputs",
+      source: "claude",
+      title: `Shard sweep (${prompts.toLocaleString("en-US")} prompts)`,
+      cwd: SYNTHETIC_PROJECTS.webApp,
+      gitBranch: "ci/shard-sweep",
+      accountId: "acct-claude-work",
+      updatedAt: clock.minutesAgo(1),
+      createdAt: clock.daysAgo(3),
+      sizeBytes: 512_000,
+    },
+    clock,
+  );
+
+  return [createSessionRecord(summary, items), ...createCoreSessions(clock)];
+}
+
+/**
  * Error, opening progress, offline read-only copy, and missing-copy session
  * states gathered into one workspace.
  */

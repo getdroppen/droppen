@@ -17,6 +17,7 @@ import {
   createCrossAgentSessions,
   createErrorSessions,
   createLongHistorySessions,
+  createManyInputsSessions,
   createStreamingSessions,
   createToolShowcaseSessions,
   createWorkspaceSessions,
@@ -150,6 +151,11 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "session-long-history": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
     return replaceSessions(state, createLongHistorySessions(clock));
+  },
+
+  "session-many-inputs": (clock) => {
+    const state = populateRichSettings(createDefaultMockState(clock), clock);
+    return replaceSessions(state, createManyInputsSessions(clock));
   },
 
   "session-errors": (clock) => {
