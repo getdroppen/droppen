@@ -1,5 +1,6 @@
 //! Unit and protocol-fixture tests for the Codex App Server driver.
 
+mod approval_tests;
 mod codex_collision_tests;
 mod fake_codex;
 mod mcp_tests;
@@ -207,6 +208,7 @@ impl Harness {
             idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
             last_subagent_warn: None,
             mcp: mcp::DriverMcp::new(None, false),
+            approvals: approval::DriverApprovals::new(false),
         };
         Self {
             driver,
@@ -408,7 +410,10 @@ fn turn_params_preserve_settings_and_attachments() {
     )
     .unwrap();
     assert_eq!(m.params["sandboxPolicy"]["type"], "workspaceWrite");
-    assert_eq!(m.params["approvalPolicy"], "never");
+    assert_eq!(
+        m.params["approvalPolicy"],
+        json!({"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}})
+    );
     assert_eq!(m.params["model"], "gpt-5");
     assert_eq!(m.params["effort"], "high");
     assert_eq!(m.params["input"][1], json!({"type":"localImage","path":"/uploads/a.png"}));
@@ -416,7 +421,7 @@ fn turn_params_preserve_settings_and_attachments() {
     // The bytes the journal keeps and every later turn/start is cloned from.
     assert_eq!(
         serde_json::to_string(&m.params).unwrap(),
-        r#"{"input":[{"type":"text","text":"hello\n\n[1 attached file(s):]\n- /uploads/a.txt"},{"type":"localImage","path":"/uploads/a.png"}],"approvalPolicy":"never","model":"gpt-5","effort":"high","sandboxPolicy":{"type":"workspaceWrite"}}"#
+        r#"{"input":[{"type":"text","text":"hello\n\n[1 attached file(s):]\n- /uploads/a.txt"},{"type":"localImage","path":"/uploads/a.png"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"model":"gpt-5","effort":"high","sandboxPolicy":{"type":"workspaceWrite"}}"#
     );
     assert!(message(
         "x",
@@ -436,9 +441,9 @@ fn turn_params_preserve_settings_and_attachments() {
 /// leaves the thread's own in force.
 #[test]
 fn turn_params_name_the_sandbox_each_permission_mode_maps_to() {
-    const UNNAMED: &str = r#"{"input":[{"type":"text","text":"hi"}],"approvalPolicy":"never"}"#;
-    const WRITE: &str = r#"{"input":[{"type":"text","text":"hi"}],"approvalPolicy":"never","sandboxPolicy":{"type":"workspaceWrite"}}"#;
-    const READ: &str = r#"{"input":[{"type":"text","text":"hi"}],"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"}}"#;
+    const UNNAMED: &str = r#"{"input":[{"type":"text","text":"hi"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}}}"#;
+    const WRITE: &str = r#"{"input":[{"type":"text","text":"hi"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"sandboxPolicy":{"type":"workspaceWrite"}}"#;
+    const READ: &str = r#"{"input":[{"type":"text","text":"hi"}],"approvalPolicy":{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}},"sandboxPolicy":{"type":"readOnly"}}"#;
     const FULL: &str = r#"{"input":[{"type":"text","text":"hi"}],"approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"}}"#;
     const REFUSED: &str = "unknown codex permission mode: invalid";
     let params = |permission: Option<&str>, chat: bool| {
@@ -1501,13 +1506,14 @@ async fn failed_turn_pauses_queue_and_other_thread_events_are_ignored() {
 #[tokio::test]
 async fn unexpected_approval_requests_are_rejected_not_approved() {
     let mut h = Harness::new().await;
+    // Command execution approvals are explicitly declined (never approved, no card)
+    // so Codex reports "rejected by user" to the model rather than "approval request failed".
     h.event(json!({"id":42,"method":"item/commandExecution/requestApproval","params":{}}))
         .await;
     let response = h.request().await;
-    assert_eq!(response["id"], 42);
-    assert_eq!(response["error"]["code"], -32601);
-    assert!(response.get("result").is_none());
-    // Byte for byte, with the request's id echoed in the type it came in.
+    assert_eq!(response, json!({"id": 42, "result": {"decision": "decline"}}));
+    // Other interactive server requests are rejected with -32601 byte for byte,
+    // with the request's id echoed in the type it came in.
     h.event(json!({"id":"req-7","method":"item/fileChange/requestApproval","params":{}}))
         .await;
     assert_eq!(
@@ -1517,7 +1523,7 @@ async fn unexpected_approval_requests_are_rejected_not_approved() {
             &[]
         )
     );
-    h.event(json!({"id":43,"method":"item/commandExecution/requestApproval","params":{}}))
+    h.event(json!({"id":43,"method":"item/tool/requestUserInput","params":{}}))
         .await;
     assert_eq!(
         h.raw().await,

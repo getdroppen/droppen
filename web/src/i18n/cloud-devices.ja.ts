@@ -21,6 +21,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "stop using compatibility mode": "互換モードをやめる",
   "Its device keys stay stored in this browser; it asks again before it uses them.": "デバイスの鍵はこのブラウザに保存されたままです。次に使う前にもう一度確認します。",
   "compatibility mode could not be loaded: connect to the internet, then reload the page": "互換モードを読み込めませんでした。インターネットに接続してから、ページを再読み込みしてください",
+  "app updated — reload the page to enable compatibility mode": "アプリが更新されました — 互換モードを有効にするにはページを再読み込みしてください",
   "WeChat": "WeChat",
   "Alipay": "Alipay",
   "Douyin": "Douyin",

@@ -80,8 +80,24 @@ test("vendor holds what the entry reaches statically, React its own chunk, and l
   assert.deepEqual(holding(chunks, "@tanstack/react-virtual"), ["vendor"]);
   assert.deepEqual(namesOf(chunks, chunk(chunks, "vendor").imports), ["vendor-react"]);
   assert.deepEqual(holding(chunks, "jsqr"), ["settings"], "a package only lazy code uses is not in vendor");
-  // Icons and their renderer stay with the code that uses them.
-  assert.deepEqual(holding(chunks, "@phosphor-icons/react"), ["entry", "settings"]);
+  // Phosphor's tiny shared base (`dist/lib/`) lives in `vendor` so lazy icons
+  // do not import the entry chunk; individual icons (`dist/csr/`) stay with the
+  // chunks that use them so adding an icon never rehashes `vendor`.
+  assert.deepEqual(holding(chunks, "@phosphor-icons/react").sort(), ["entry", "settings", "vendor"]);
+  const phosphorLibChunks = chunks
+    .filter((c) => Object.entries(c.modules).some(([id, m]) => m.renderedLength > 0 && id.includes("/node_modules/@phosphor-icons/react/dist/lib/")))
+    .map((c) => c.name);
+  assert.deepEqual(phosphorLibChunks, ["vendor"]);
+  const phosphorIconChunks = chunks
+    .filter((c) => Object.entries(c.modules).some(([id, m]) => m.renderedLength > 0 && id.includes("/node_modules/@phosphor-icons/react/dist/csr/")))
+    .map((c) => c.name)
+    .sort();
+  assert.deepEqual(phosphorIconChunks, ["entry", "settings"]);
+  assert.equal(
+    chunk(chunks, "settings").imports.includes(chunk(chunks, "entry").fileName),
+    false,
+    "lazy chunk using only a Phosphor icon must import vendor rather than entry",
+  );
 });
 
 test("the CommonJS helpers go with React, even when another CommonJS package runs first", async () => {

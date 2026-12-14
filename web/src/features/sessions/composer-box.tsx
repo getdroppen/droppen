@@ -19,6 +19,7 @@ import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
 import { isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
+import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 import { editableHere, insertAt } from "@/features/voice-input/insert";
 import { useVoiceInput } from "@/features/voice-input/use-voice-input";
 import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button";
@@ -108,6 +109,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
   };
 
   const uploadOne = async (entry: ComposerAttachment & { file: File }) => {
+    const release = registerUnsavedState("upload");
     try {
       const form = new FormData();
       form.append("file", entry.file);
@@ -132,6 +134,8 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     } catch (err) {
       const error = err instanceof Error ? err.message : "upload failed";
       update((prev) => prev.map((a) => (a.key === entry.key ? { ...a, status: "error", error } : a)));
+    } finally {
+      release();
     }
   };
 
@@ -189,6 +193,9 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     return dropped;
   };
 
+  const anyUploading = attachments.some((a) => a.status === "uploading");
+  useUnsavedState("upload", anyUploading);
+
   return {
     attachments,
     addFiles,
@@ -196,7 +203,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     clear,
     take,
     putBack,
-    anyUploading: attachments.some((a) => a.status === "uploading"),
+    anyUploading,
     anyFailed: attachments.some((a) => a.status === "error"),
   };
 }

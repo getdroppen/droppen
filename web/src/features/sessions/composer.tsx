@@ -85,6 +85,7 @@ import { sessionKey, type SessionRef } from "@/lib/machines/key";
 import { machineStorageKey, readMachineItem } from "@/lib/machines/storage";
 import { ActivityBar, AwaitingBackgroundNotice } from "@/features/sessions/activity-bar";
 import type { Source } from "@/features/sessions/use-session-feed";
+import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 
 interface SendRequest {
   message: OutgoingMessage;
@@ -200,6 +201,7 @@ function ComposerDraftBox({
   };
 }) {
   const [text, setTextState] = useState(initialText);
+  useUnsavedState("session-draft", text.trim().length > 0);
   const prevDraftKeyRef = useRef(draftKey);
 
   useEffect(() => {
@@ -410,37 +412,42 @@ export const Composer = memo(function Composer({
       return receiptId;
     },
     mutationFn: async ({ message }: SendRequest) => {
-      let res;
+      const release = registerUnsavedState("session-draft");
       try {
-        res = await api.POST("/api/sessions/{source}/{id}/message", {
-          params: { path: { source, id } },
-          body: {
-            text: message.text,
-            ...(message.images?.length ? { images: message.images } : {}),
-            ...(message.files?.length ? { files: message.files } : {}),
-            // Omitted when empty: an ACP agent may choose its own model or publish
-            // no permission modes, and refuses a message that names an unsupported value.
-            ...(activeModel.id ? { model: activeModel.id } : {}),
-            // Omitted, not null: a model with no effort ladder refuses `--effort`
-            // outright, and the flag is only built when a value is present.
-            ...(activeEffort ? { effort: activeEffort } : {}),
-            ...(activePermission ? { permission: activePermission } : {}),
-            clientMessageId: message.clientMessageId,
-          },
-          signal: timeoutSignal(),
-        });
-      } catch (error) {
-        // No answer at all. It may well have arrived; it is not a failure.
-        throw new SendUnknown(thrownFailure(error));
+        let res;
+        try {
+          res = await api.POST("/api/sessions/{source}/{id}/message", {
+            params: { path: { source, id } },
+            body: {
+              text: message.text,
+              ...(message.images?.length ? { images: message.images } : {}),
+              ...(message.files?.length ? { files: message.files } : {}),
+              // Omitted when empty: an ACP agent may choose its own model or publish
+              // no permission modes, and refuses a message that names an unsupported value.
+              ...(activeModel.id ? { model: activeModel.id } : {}),
+              // Omitted, not null: a model with no effort ladder refuses `--effort`
+              // outright, and the flag is only built when a value is present.
+              ...(activeEffort ? { effort: activeEffort } : {}),
+              ...(activePermission ? { permission: activePermission } : {}),
+              clientMessageId: message.clientMessageId,
+            },
+            signal: timeoutSignal(),
+          });
+        } catch (error) {
+          // No answer at all. It may well have arrived; it is not a failure.
+          throw new SendUnknown(thrownFailure(error));
+        }
+        if (!res.response.ok) {
+          const failure = { kind: "http" as const, status: res.response.status, body: res.error };
+          if (classifySendFailure(failure) === "unknown") throw new SendUnknown(failure);
+          // ApiError, not Error: an `external_session` refusal carries the sentence
+          // the block below shows.
+          throw new ApiError(res.error);
+        }
+        return res.data;
+      } finally {
+        release();
       }
-      if (!res.response.ok) {
-        const failure = { kind: "http" as const, status: res.response.status, body: res.error };
-        if (classifySendFailure(failure) === "unknown") throw new SendUnknown(failure);
-        // ApiError, not Error: an `external_session` refusal carries the sentence
-        // the block below shows.
-        throw new ApiError(res.error);
-      }
-      return res.data;
     },
     onSuccess: (data, request, receiptId) => {
       const outcome = sentOutcome(data);
@@ -709,6 +716,7 @@ export const Composer = memo(function Composer({
   });
 
   const { anyUploading, anyFailed } = attachmentState;
+  useUnsavedState("session-draft", attachments.length > 0 || sendQueued || send.isPending || queue.length > 0);
 
   const submit = () => {
     const submittedText = textRef.current;

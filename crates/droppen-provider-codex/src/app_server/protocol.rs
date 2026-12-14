@@ -38,8 +38,16 @@ pub(super) struct RpcError {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct InitializeCapabilities {
+    pub(super) experimental_api: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct InitializeParams {
     pub(super) client_info: ClientInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) capabilities: Option<InitializeCapabilities>,
 }
 
 #[derive(Serialize)]
@@ -49,11 +57,42 @@ pub(super) struct ClientInfo {
     pub(super) version: &'static str,
 }
 
-/// Codex never stops a headless turn to ask; see [`reject_request`].
-#[derive(Serialize)]
+/// Approval policy sent on `thread/start`, `thread/resume`, and `turn/start`.
+///
+/// `read-only` and `workspace-write` (including `auto`) use granular approval
+/// enabling only `mcp_elicitations` (keeping shell, patch, rules, skills, and
+/// `request_permissions` at `false`). `full-access`, `bypass-all`, and legacy
+/// Codex CLIs that do not support `experimentalApi` use `Never`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum ApprovalPolicy {
     Never,
+    Granular(GranularApproval),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct GranularApproval {
+    pub(super) sandbox_approval: bool,
+    pub(super) rules: bool,
+    pub(super) skill_approval: bool,
+    pub(super) request_permissions: bool,
+    pub(super) mcp_elicitations: bool,
+}
+
+impl ApprovalPolicy {
+    pub(super) fn mcp_only() -> Self {
+        Self::Granular(GranularApproval {
+            sandbox_approval: false,
+            rules: false,
+            skill_approval: false,
+            request_permissions: false,
+            mcp_elicitations: true,
+        })
+    }
+
+    pub(super) fn is_granular(&self) -> bool {
+        matches!(self, Self::Granular(_))
+    }
 }
 
 /// The params of `thread/start`, and of `thread/resume` when they name the
@@ -63,6 +102,8 @@ pub(super) enum ApprovalPolicy {
 pub(super) struct ThreadParams<'a> {
     pub(super) cwd: &'a str,
     pub(super) approval_policy: ApprovalPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) approvals_reviewer: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) thread_id: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -118,31 +159,35 @@ pub(super) enum SandboxPolicy {
     DangerFullAccess,
 }
 
-/// `turn/start`'s params as sent: a queued message's params exactly as the
-/// journal holds them, whichever build wrote them, then the thread and the
-/// message they start.
+/// `turn/start`'s params as sent: a queued message's params as the journal
+/// holds them, then the resolved `approvalPolicy`, thread id, and message id.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnStartOnThread<'a> {
     #[serde(flatten)]
     pub(super) params: StoredParams<'a>,
+    pub(super) approval_policy: ApprovalPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) approvals_reviewer: Option<&'static str>,
     pub(super) thread_id: &'a str,
     pub(super) client_user_message_id: &'a str,
 }
 
-/// A queued message's stored params, less the `threadId` and
-/// `clientUserMessageId` [`TurnStartOnThread`] writes after them: a row that
-/// holds its own must not name either twice, and the ones written now win.
+/// A queued message's stored params, less `approvalPolicy`,
+/// `approvalsReviewer`, `threadId`, and `clientUserMessageId` which
+/// [`TurnStartOnThread`] writes after them so none is duplicated and the live
+/// process capability / thread policy wins.
 pub(super) struct StoredParams<'a>(pub(super) &'a Value);
 
 impl Serialize for StoredParams<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
-            Value::Object(params) => serializer.collect_map(
-                params
-                    .iter()
-                    .filter(|(key, _)| !matches!(key.as_str(), "threadId" | "clientUserMessageId")),
-            ),
+            Value::Object(params) => serializer.collect_map(params.iter().filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "approvalPolicy" | "approvalsReviewer" | "threadId" | "clientUserMessageId"
+                )
+            })),
             other => other.serialize(serializer),
         }
     }
@@ -170,6 +215,38 @@ pub(super) struct TurnInterruptParams<'a> {
 #[serde(rename_all = "camelCase")]
 pub(super) struct ThreadArchiveParams<'a> {
     pub(super) thread_id: &'a str,
+}
+
+/// Format a non-image file path suffix for Codex sessions without naming
+/// Claude's `Read` tool.
+pub(crate) fn codex_attachment_suffix(paths: &[String]) -> String {
+    if paths.is_empty() {
+        return String::new();
+    }
+    let list = paths.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n");
+    format!("\n\n[{} attached file(s):]\n{list}", paths.len())
+}
+
+/// codex has no flag for non-image files, so point it at them in the prompt text.
+fn with_codex_files(text: &str, files: &[String]) -> String {
+    if files.is_empty() {
+        text.to_string()
+    } else {
+        format!("{text}{}", codex_attachment_suffix(files))
+    }
+}
+
+/// Mode names aligned with current Codex terminology, mapped onto what
+/// `codex exec` actually supports (approvals are always "never" headless).
+/// Raw sandbox values are kept as aliases for older stored preferences.
+pub(crate) fn codex_permission_flags(permission: &str) -> Result<Vec<&'static str>, InjectError> {
+    Ok(match permission {
+        "auto" | "workspace-write" => vec!["--sandbox", "workspace-write"],
+        "read-only" => vec!["--sandbox", "read-only"],
+        "full-access" | "danger-full-access" => vec!["--sandbox", "danger-full-access"],
+        "bypass-all" => vec!["--dangerously-bypass-approvals-and-sandbox"],
+        other => return Err(InjectError::message(format!("unknown codex permission mode: {other}"))),
+    })
 }
 
 #[cfg(test)]
@@ -299,9 +376,13 @@ fn build_message(
         }
         None => None,
     };
+    let approval_policy = match sandbox_policy {
+        Some(SandboxPolicy::DangerFullAccess) => ApprovalPolicy::Never,
+        _ => ApprovalPolicy::mcp_only(),
+    };
     let params = TurnStartParams {
         input,
-        approval_policy: ApprovalPolicy::Never,
+        approval_policy,
         model: options.model.as_deref(),
         effort: options.effort.as_deref(),
         sandbox_policy,
@@ -357,6 +438,7 @@ pub(super) enum RpcFailure {
     JsonRpc {
         code: Option<i64>,
         message: String,
+        data: Option<Box<Value>>,
         redacted: String,
     },
     Other(InjectError),
@@ -394,6 +476,36 @@ impl RpcFailure {
         lower.contains("excludeturns") || lower.contains("exclude_turns")
     }
 
+    /// Whether this failure indicates an older Codex CLI rejecting
+    /// `capabilities.experimentalApi` on `initialize`.
+    ///
+    /// Relies on JSON-RPC `-32602` (Invalid Params — schema rejection of the
+    /// added `capabilities` field) or structured `data` / capability naming on
+    /// `-32600`, rather than blindly matching any `-32600` request error.
+    pub(super) fn is_initialize_capabilities_rejection(&self) -> bool {
+        let Self::JsonRpc { code, message, data, .. } = self else {
+            return false;
+        };
+        match code {
+            Some(-32602) => true,
+            Some(-32600) => {
+                data_mentions_any(data.as_deref(), &["capabilities", "experimentalapi", "experimental_api"])
+                    || message_mentions_any(&message.to_ascii_lowercase(), &["capabilities", "experimentalapi", "experimental_api"])
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this failure indicates an older Codex CLI rejecting
+    /// `approvalPolicy: { granular: ... }` or `approvalsReviewer` on
+    /// `thread/start`, `thread/resume`, or `turn/start`.
+    pub(super) fn is_granular_approval_rejection(&self) -> bool {
+        let Self::JsonRpc { code, message, data, .. } = self else {
+            return false;
+        };
+        is_granular_approval_error(*code, message, data.as_deref())
+    }
+
     /// Whether Codex rejected `thread/start` or `thread/resume` due to a
     /// configuration load error involving `mcp_servers.*`.
     pub(super) fn is_mcp_config_error(&self) -> bool {
@@ -401,6 +513,67 @@ impl RpcFailure {
             return false;
         };
         super::codex_config::is_mcp_config_error(message)
+    }
+}
+
+fn data_mentions_any(data: Option<&Value>, needles: &[&str]) -> bool {
+    let Some(data) = data else {
+        return false;
+    };
+    let lower = data.to_string().to_ascii_lowercase();
+    needles.iter().any(|needle| lower.contains(needle))
+}
+
+fn message_mentions_any(lower: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| lower.contains(needle))
+}
+
+const APPROVAL_FIELD_NEEDLES: &[&str] = &[
+    "granular",
+    "mcp_elicitations",
+    "approvalpolicy",
+    "approval_policy",
+    "askforapproval",
+    "ask_for_approval",
+    "approvalsreviewer",
+    "approvals_reviewer",
+];
+
+/// Classify a JSON-RPC error code + structured `data` + message as a rejection
+/// of the granular `approvalPolicy` or `approvalsReviewer` parameters (for
+/// example an older Codex CLI without `granular` / `experimentalApi` gating).
+pub(super) fn is_granular_approval_error(code: Option<i64>, message: &str, data: Option<&Value>) -> bool {
+    let lower = message.to_ascii_lowercase();
+    match code {
+        // `-32600` (Invalid Request): Codex's experimentalApi gate. Require
+        // structured data or an approval field paired with an experimental /
+        // unsupported qualifier so unrelated policy errors never downgrade.
+        Some(-32600) => {
+            if data_mentions_any(data, APPROVAL_FIELD_NEEDLES) {
+                return true;
+            }
+            let names_field = message_mentions_any(&lower, APPROVAL_FIELD_NEEDLES);
+            let is_compat_gate = message_mentions_any(
+                &lower,
+                &["experimentalapi", "experimental_api", "experimental", "unsupported", "unknown"],
+            );
+            names_field && is_compat_gate
+        }
+        // `-32602` (Invalid Params): serde deserialization failure on older
+        // Codex CLIs where `AskForApproval` is a string-only enum or
+        // `approvalsReviewer` is unknown.
+        Some(-32602) => {
+            if data_mentions_any(data, APPROVAL_FIELD_NEEDLES) {
+                return true;
+            }
+            message_mentions_any(
+                &lower,
+                &["granular", "mcp_elicitations", "approvalsreviewer", "approvals_reviewer"],
+            ) || (lower.contains("invalid type: map") && lower.contains("expected"))
+                || (message_mentions_any(&lower, &["unknown field", "unknown variant"])
+                    && message_mentions_any(&lower, APPROVAL_FIELD_NEEDLES))
+        }
+        _ => false,
     }
 }
 
@@ -443,8 +616,9 @@ pub(super) async fn rpc_raw(
                         .or_else(|| error.as_str())
                         .unwrap_or_default()
                         .to_owned();
+                    let data = error.get("data").cloned().map(Box::new);
                     let redacted = runs.host.redact(&error.to_string());
-                    return Err(RpcFailure::JsonRpc { code, message, redacted });
+                    return Err(RpcFailure::JsonRpc { code, message, data, redacted });
                 }
                 return Ok(value["result"].clone());
             }

@@ -2,9 +2,9 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
-  lazyRouteComponent,
   redirect,
 } from "@tanstack/react-router";
+import { lazyView } from "@/components/lazy-boundary";
 import {
   ApiChatView,
   AppView,
@@ -32,8 +32,21 @@ import { validateWelcomeSearch } from "@/features/setup/model";
 import { loadLanguageBundle, targetLanguage } from "@/i18n";
 import { authRedirect, authStatus, clearToken, isDesktopApp, LOGIN_PATH, primeDownloadTicket } from "@/lib/auth";
 
-const ChatLayout = lazyRouteComponent(() => import("@/features/chat/chat-layout"), "ChatLayout");
-const PluginRoute = lazyRouteComponent(() => import("@/plugins/plugin-route"), "PluginRoute");
+const ChatLayout = lazyView(() => import("@/features/chat/chat-layout"), "ChatLayout");
+const PluginRoute = lazyView(() => import("@/plugins/plugin-route"), "PluginRoute");
+const SettingsView = lazyView(() => import("@/features/settings/settings-view"), "SettingsView");
+const StatsView = lazyView(() => import("@/features/stats/stats-view"), "StatsView");
+const UpdatesView = lazyView(() => import("@/features/updates/updates-view"), "UpdatesView");
+const WelcomeView = lazyView(async () => {
+  // Pass an explicit language during route preload so hovering a link to
+  // `/welcome` warms the chunk without registering `welcome` as an active
+  // bundle on the current page; `WelcomeView` activates it on mount.
+  const [mod] = await Promise.all([
+    import("@/features/setup/welcome-view"),
+    loadLanguageBundle("welcome", targetLanguage()),
+  ]);
+  return mod;
+}, "WelcomeView");
 
 /**
  * The one thing every route waits on: whether this server wants a login, or
@@ -114,16 +127,7 @@ const welcomeRoute = createRoute({
   beforeLoad: () => {
     if (!isDesktopApp()) throw redirect({ to: "/sessions", replace: true });
   },
-  component: lazyRouteComponent(async () => {
-    // Pass an explicit language during route preload so hovering a link to
-    // `/welcome` warms the chunk without registering `welcome` as an active
-    // bundle on the current page; `WelcomeView` activates it on mount.
-    const [mod] = await Promise.all([
-      import("@/features/setup/welcome-view"),
-      loadLanguageBundle("welcome", targetLanguage()),
-    ]);
-    return mod;
-  }, "WelcomeView"),
+  component: WelcomeView,
 });
 
 const indexRoute = createRoute({
@@ -252,7 +256,7 @@ const settingsRoute = createRoute({
   // code, rarely opened, and on a weak link every byte of the app chunk is
   // part of the wait on a cold start — and of the first load after a release,
   // which rehashes that chunk.
-  component: lazyRouteComponent(() => import("@/features/settings/settings-view"), "SettingsView"),
+  component: SettingsView,
 });
 
 /**
@@ -269,14 +273,14 @@ const pluginRoute = createRoute({
 const statsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "stats",
-  component: lazyRouteComponent(() => import("@/features/stats/stats-view"), "StatsView"),
+  component: StatsView,
 });
 
 /** The app's own update, its notes and the restart (`features/updates/`). */
 const updatesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "updates",
-  component: lazyRouteComponent(() => import("@/features/updates/updates-view"), "UpdatesView"),
+  component: UpdatesView,
 });
 
 const appRoute = createRoute({
@@ -396,13 +400,13 @@ const machineSettingsRoute = createRoute({
   getParentRoute: () => machineRoute,
   path: "settings",
   validateSearch: settingsRoute.options.validateSearch,
-  component: lazyRouteComponent(() => import("@/features/settings/settings-view"), "SettingsView"),
+  component: SettingsView,
 });
 
 const machineStatsRoute = createRoute({
   getParentRoute: () => machineRoute,
   path: "stats",
-  component: lazyRouteComponent(() => import("@/features/stats/stats-view"), "StatsView"),
+  component: StatsView,
 });
 
 const machinePluginRoute = createRoute({
