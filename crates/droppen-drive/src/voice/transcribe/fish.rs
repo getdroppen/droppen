@@ -62,12 +62,8 @@ pub(super) fn text(body: &Value) -> Result<String, &'static str> {
 ///
 /// Adjacent segments are joined directly without a space when the left
 /// segment's last character and the right segment's first character both
-/// belong to an unspaced script (CJK Unified Ideographs including
-/// Extension A, CJK Symbols and Punctuation `U+3000–U+303F`, Hiragana
-/// `U+3040–U+309F`, Katakana `U+30A0–U+30FF`, or Halfwidth and Fullwidth
-/// Forms `U+FF00–U+FFEF`; Hangul is excluded because Korean separates words
-/// with spaces). Otherwise segments are joined with a single ASCII space.
-/// Ordinary `<` and `|` characters in speech are left intact.
+/// satisfy [`is_unspaced_script`]; otherwise they are joined with a single
+/// ASCII space. Ordinary `<` and `|` characters in speech are left intact.
 fn strip_markers(raw: &str) -> String {
     static MARKER: OnceLock<Regex> = OnceLock::new();
     let marker = MARKER.get_or_init(|| Regex::new(r"<\|[^|\s<>]+\|>").expect("valid marker pattern"));
@@ -83,18 +79,35 @@ fn strip_markers(raw: &str) -> String {
     out
 }
 
-/// Whether `ch` belongs to a script written without inter-word spaces
-/// (CJK Unified Ideographs and Extension A, CJK Symbols and Punctuation,
-/// Hiragana, Katakana, or Halfwidth and Fullwidth Forms; Hangul excluded).
+/// Whether `ch` belongs to a script written without inter-word spaces:
+///
+/// - CJK Symbols and Punctuation (`U+3000–U+303F`)
+/// - Hiragana (`U+3040–U+309F`)
+/// - Katakana (`U+30A0–U+30FF`) and Katakana Phonetic Extensions (`U+31F0–U+31FF`)
+/// - CJK Unified Ideographs Extension A (`U+3400–U+4DBF`) and BMP (`U+4E00–U+9FFF`)
+/// - CJK Compatibility Ideographs (`U+F900–U+FAFF`)
+/// - Halfwidth and Fullwidth Forms (`U+FF00–U+FFEF`) excluding Halfwidth Hangul
+///   letters (`U+FFA0–U+FFDC`)
+/// - CJK Unified Ideographs Extension B and beyond plus Compatibility Ideographs
+///   Supplement (`U+20000–U+2FA1F`)
+/// - CJK Unified Ideographs Extensions G–I (`U+30000–U+323AF`)
+///
+/// Hangul (fullwidth and halfwidth) is excluded because Korean separates words
+/// with spaces.
 fn is_unspaced_script(ch: char) -> bool {
     matches!(
         ch,
         '\u{3000}'..='\u{303F}'
             | '\u{3040}'..='\u{309F}'
             | '\u{30A0}'..='\u{30FF}'
+            | '\u{31F0}'..='\u{31FF}'
             | '\u{3400}'..='\u{4DBF}'
             | '\u{4E00}'..='\u{9FFF}'
-            | '\u{FF00}'..='\u{FFEF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FF9F}'
+            | '\u{FFDD}'..='\u{FFEF}'
+            | '\u{20000}'..='\u{2FA1F}'
+            | '\u{30000}'..='\u{323AF}'
     )
 }
 

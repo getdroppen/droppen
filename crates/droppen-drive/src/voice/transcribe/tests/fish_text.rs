@@ -129,6 +129,42 @@ async fn fish_joins_unspaced_cjk_and_kana_turns_without_inserting_spaces() {
             }),
             "안녕하세요 반갑습니다",
         ),
+        (
+            "fullwidth punctuation joins directly",
+            json!({
+                "text": "<|speaker:0|>你好！<|speaker:1|>好的",
+                "duration": 1.6,
+                "segments": []
+            }),
+            "你好！好的",
+        ),
+        (
+            "CJK Extension A character joins directly",
+            json!({
+                "text": "<|speaker:0|>㐀<|speaker:1|>好",
+                "duration": 1.1,
+                "segments": []
+            }),
+            "㐀好",
+        ),
+        (
+            "CJK Extension B character joins directly",
+            json!({
+                "text": "<|speaker:0|>𠮷<|speaker:1|>野",
+                "duration": 1.1,
+                "segments": []
+            }),
+            "𠮷野",
+        ),
+        (
+            "halfwidth Hangul boundary keeps a space",
+            json!({
+                "text": "<|speaker:0|>\u{FFA1}<|speaker:1|>\u{FFA2}",
+                "duration": 1.1,
+                "segments": []
+            }),
+            "\u{FFA1} \u{FFA2}",
+        ),
     ];
 
     for (label, answer, expected) in cases {
