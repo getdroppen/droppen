@@ -69,6 +69,7 @@ export async function mountVoiceRecording(query: URLSearchParams): Promise<void>
   const state = stateOf(query.get("state"));
   const voice: VoiceInput = {
     state,
+    visible: true,
     unavailable: null,
     explaining: false,
     ready: true,
@@ -80,7 +81,6 @@ export async function mountVoiceRecording(query: URLSearchParams): Promise<void>
     cancel: noop,
     dropHeld: noop,
     compositionEnded: noop,
-    retry: noop,
   };
   // The failure's way to Settings navigates.
   const rootRoute = createRootRoute({

@@ -462,7 +462,7 @@ export function ComposerBox({
         placeholder={placeholder}
         className="max-h-40 min-h-11 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-[13px] leading-5 text-fg placeholder:text-faint focus:outline-none disabled:opacity-40 md:max-h-72"
       />
-      {allowVoice && <VoiceNotice voice={voice} />}
+      {allowVoice && voice.visible && <VoiceNotice voice={voice} />}
       {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
       {/* One toolbar row: attach + pickers left, send right. */}
       <div className="flex flex-wrap items-center gap-0.5 px-1.5 pb-1.5">
@@ -517,7 +517,7 @@ export function ComposerBox({
         {chips}
         {/* Voice input and send stay together, at the right. */}
         <span className="ml-auto flex shrink-0 items-center gap-0.5">
-          {allowVoice && <VoiceControls voice={voice} disabled={disabled} />}
+          {allowVoice && voice.visible && <VoiceControls voice={voice} disabled={disabled} />}
           <button
             type="button"
             onClick={onSubmit}
