@@ -145,6 +145,7 @@ fn the_container_build_carries_the_eight_audio_plugins_and_checks_them() {
 
     let dockerfile = read_manifest_file("../linux/Dockerfile");
     assert!(dockerfile.contains("gstreamer1.0-alsa"), "the image installs the ALSA plugin it bundles");
+    assert!(dockerfile.contains(" patchelf "), "the bundler's GStreamer plugin stops without patchelf");
 
     let smoke = read_manifest_file("../../.github/scripts/smoke-desktop-linux.sh");
     for plugin in PLUGINS {

@@ -31,14 +31,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 # `apt-get source` finds the exact versions bundled into the AppImage.
 # gstreamer1.0-alsa: the ALSA plugin the AppImage carries beside the other
 # audio plugins (build-in-container.sh's GST_PLUGINS), which come with
-# WebKitGTK's own dependencies.
+# WebKitGTK's own dependencies; patchelf: the bundler's GStreamer plugin sets
+# their run path with it, and stops without it.
 RUN sed -n 's/^deb /deb-src /p' /etc/apt/sources.list > /etc/apt/sources.list.d/deb-src.list \
  && n=0; until apt-get update; do n=$((n+1)); [ "$n" -lt 6 ] || exit 1; sleep 20; done \
  && n=0; until apt-get upgrade -y --no-install-recommends; do n=$((n+1)); [ "$n" -lt 6 ] || exit 1; sleep 20; apt-get update || true; done \
  && n=0; until apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl file pkg-config \
       libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
-      gstreamer1.0-alsa \
+      gstreamer1.0-alsa patchelf \
     ; do n=$((n+1)); [ "$n" -lt 6 ] || exit 1; sleep 20; apt-get update || true; done \
  && apt-get clean
 
