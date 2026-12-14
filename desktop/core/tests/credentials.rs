@@ -17,13 +17,15 @@ struct Item {
     locked: bool,
     /// Writes fail; reads go through.
     refuses_writes: bool,
+    /// Removing fails, and the item stays.
+    refuses_deletes: bool,
     /// How often the app asked to remove the item.
     deletes: usize,
 }
 
-/// A keychain the test keeps a handle on. Removing always works, even when
-/// it is locked: the worst case, where an item the app could not read is
-/// gone once it asks.
+/// A keychain the test keeps a handle on. Removing works even when it is
+/// locked, unless it `refuses_deletes`: the worst case, where an item the app
+/// could not read is gone once it asks.
 #[derive(Clone, Default)]
 struct Keychain(Arc<Mutex<Item>>);
 
@@ -72,6 +74,9 @@ impl KeyStore for Keychain {
     fn delete(&self) -> Result<(), StoreError> {
         let mut item = self.0.lock().expect("lock");
         item.deletes += 1;
+        if item.refuses_deletes {
+            return Err(StoreError("the keychain refused the removal".into()));
+        }
         item.value = None;
         Ok(())
     }
@@ -81,6 +86,8 @@ impl KeyStore for Keychain {
 enum ReadBack {
     /// Another login.
     Another,
+    /// Nothing: the file is gone.
+    Missing,
     /// An error.
     Error,
 }
@@ -99,6 +106,7 @@ impl KeyStore for Tampered {
     fn load(&self) -> Result<Option<Credential>, StoreError> {
         match self.read_back {
             ReadBack::Another => Ok(Some(login("someone-elses-password"))),
+            ReadBack::Missing => Ok(None),
             ReadBack::Error => Err(StoreError("unreadable".into())),
         }
     }
@@ -216,6 +224,47 @@ fn an_item_written_in_this_run_goes_when_a_later_write_is_refused() {
 }
 
 #[test]
+fn an_item_removed_in_this_run_is_not_removed_again() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let file = root.path().join("credentials.json");
+    let keychain = Keychain::holding(Some(login("old-password")));
+    keychain.change(|item| item.refuses_writes = true);
+    let store = layered(&keychain, &file);
+    assert_eq!(store.load(), (Some(login("old-password")), Found::Primary));
+    assert_eq!(store.save(&login("password-2")).expect("save"), "file");
+    assert_eq!(keychain.deletes(), 1);
+    // Something else puts an item there; this run neither read nor wrote it.
+    keychain.change(|item| item.value = Some(login("someone-elses-password")));
+    let lines = logged(|| assert_eq!(store.save(&login("password-3")).expect("save"), "file"));
+    assert_eq!(
+        (keychain.value(), keychain.deletes()),
+        (Some(login("someone-elses-password")), 1),
+        "not removed a second time"
+    );
+    assert!(
+        says(&lines, "INFO left any keychain credential where it is: this run knows of none there"),
+        "{lines:?}"
+    );
+    assert_quiet(&lines, &["old-password", "password-2", "password-3", "someone-elses-password"]);
+}
+
+#[test]
+fn an_item_a_later_load_finds_gone_is_not_known_any_more() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let file = root.path().join("credentials.json");
+    let keychain = Keychain::holding(Some(login("old-password")));
+    keychain.change(|item| item.refuses_writes = true);
+    let store = layered(&keychain, &file);
+    assert_eq!(store.load(), (Some(login("old-password")), Found::Primary));
+    // The item goes, then something else puts one there.
+    keychain.change(|item| item.value = None);
+    assert_eq!(store.load(), (None, Found::Nowhere));
+    keychain.change(|item| item.value = Some(login("someone-elses-password")));
+    assert_eq!(store.save(&login("new-password")).expect("save"), "file");
+    assert_eq!((keychain.value(), keychain.deletes()), (Some(login("someone-elses-password")), 0));
+}
+
+#[test]
 fn an_item_a_locked_keychain_would_not_give_up_stays() {
     let root = tempfile::tempdir().expect("tempdir");
     let file = root.path().join("credentials.json");
@@ -238,10 +287,7 @@ fn an_item_a_locked_keychain_would_not_give_up_stays() {
     keychain.change(|item| item.locked = false);
     assert_eq!(keychain.value(), Some(login("old-password")), "the item is still there");
     assert!(
-        says(
-            &lines,
-            "INFO left any keychain credential where it is: this run neither read nor wrote one there"
-        ),
+        says(&lines, "INFO left any keychain credential where it is: this run knows of none there"),
         "{lines:?}"
     );
     assert_quiet(&lines, &["old-password", "new-password", "newer-password"]);
@@ -260,7 +306,7 @@ fn an_empty_keychain_is_not_asked_to_remove_anything() {
     });
     assert_eq!(keychain.deletes(), 0);
     assert_eq!(store.load(), (Some(login("new-password")), Found::Fallback));
-    assert!(says(&lines, "this run neither read nor wrote one there"), "{lines:?}");
+    assert!(says(&lines, "this run knows of none there"), "{lines:?}");
     assert_quiet(&lines, &["new-password"]);
 }
 
@@ -301,6 +347,31 @@ fn an_item_stays_when_the_file_reads_back_another_login() {
 }
 
 #[test]
+fn an_item_stays_when_the_file_is_gone_on_reading_back() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let keychain = Keychain::holding(Some(login("old-password")));
+    keychain.change(|item| item.refuses_writes = true);
+    let file = Tampered {
+        file: FileStore::new(root.path().join("credentials.json")),
+        read_back: ReadBack::Missing,
+    };
+    let store = LayeredStore::new(Some(Box::new(keychain.clone())), Box::new(file));
+    let lines = logged(|| {
+        assert_eq!(store.load(), (Some(login("old-password")), Found::Primary));
+        assert_eq!(store.save(&login("new-password")).expect("save"), "file");
+    });
+    assert_eq!((keychain.value(), keychain.deletes()), (Some(login("old-password")), 0));
+    assert!(
+        says(
+            &lines,
+            "WARN left the old keychain credential where it is: the file does not read back as written"
+        ),
+        "{lines:?}"
+    );
+    assert_quiet(&lines, &["old-password", "new-password"]);
+}
+
+#[test]
 fn an_item_stays_when_the_file_cannot_be_read_back() {
     let root = tempfile::tempdir().expect("tempdir");
     let keychain = Keychain::holding(Some(login("old-password")));
@@ -323,6 +394,43 @@ fn an_item_stays_when_the_file_cannot_be_read_back() {
         "{lines:?}"
     );
     assert_quiet(&lines, &["old-password", "new-password"]);
+}
+
+#[test]
+fn a_removal_the_keychain_refuses_is_logged_and_tried_again() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let file = root.path().join("credentials.json");
+    let keychain = Keychain::holding(Some(login("old-password")));
+    keychain.change(|item| {
+        item.refuses_writes = true;
+        item.refuses_deletes = true;
+    });
+    let store = layered(&keychain, &file);
+    let lines = logged(|| {
+        assert_eq!(store.load(), (Some(login("old-password")), Found::Primary));
+        assert_eq!(
+            store.save(&login("new-password")).expect("save"),
+            "file",
+            "the login is kept all the same"
+        );
+    });
+    assert_eq!((keychain.value(), keychain.deletes()), (Some(login("old-password")), 1));
+    assert_eq!(FileStore::new(&file).load().expect("file"), Some(login("new-password")));
+    assert!(
+        says(
+            &lines,
+            "WARN could not remove the old keychain credential, which is read first: the keychain refused the removal"
+        ),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("old-password") || line.contains("new-password")),
+        "{lines:?}"
+    );
+    // Still the app's item, so the next save that falls back tries again.
+    keychain.change(|item| item.refuses_deletes = false);
+    assert_eq!(store.save(&login("newer-password")).expect("save"), "file");
+    assert_eq!((keychain.value(), keychain.deletes()), (None, 2));
 }
 
 #[test]

@@ -235,9 +235,9 @@ fn keychain_item(instance: &str) -> Box<dyn KeyStore> {
 pub struct LayeredStore {
     primary: Option<Box<dyn KeyStore>>,
     fallback: Box<dyn KeyStore>,
-    /// Whether this run has read a credential from `primary` or written one
-    /// there: only then is an item there known to be the app's, and one a
-    /// later load would read first.
+    /// Whether `primary` holds an item this run knows to be the app's: one it
+    /// read or wrote there, and has not removed or found gone since. Only such
+    /// an item is removed when a save falls back to the file.
     primary_known: AtomicBool,
 }
 
@@ -279,7 +279,7 @@ impl LayeredStore {
                     self.primary_known.store(true, Ordering::SeqCst);
                     return (Some(credential), Found::Primary);
                 }
-                Ok(None) => {}
+                Ok(None) => self.primary_known.store(false, Ordering::SeqCst),
                 Err(error) => log::warn!("cannot read the {} credential, trying the file: {error}", primary.kind()),
             }
         }
@@ -324,14 +324,13 @@ impl LayeredStore {
         if let Some(primary) = &self.primary {
             let (kind, file) = (primary.kind(), self.fallback.kind());
             if !self.primary_known.load(Ordering::SeqCst) {
-                log::info!("left any {kind} credential where it is: this run neither read nor wrote one there");
+                log::info!("left any {kind} credential where it is: this run knows of none there");
             } else {
                 match self.fallback.load() {
-                    Ok(Some(written)) if written == *credential => {
-                        if let Err(error) = primary.delete() {
-                            log::warn!("could not remove the old {kind} credential, which is read first: {error}");
-                        }
-                    }
+                    Ok(Some(written)) if written == *credential => match primary.delete() {
+                        Ok(()) => self.primary_known.store(false, Ordering::SeqCst),
+                        Err(error) => log::warn!("could not remove the old {kind} credential, which is read first: {error}"),
+                    },
                     Ok(_) => log::warn!("left the old {kind} credential where it is: the {file} does not read back as written"),
                     Err(error) => log::warn!("left the old {kind} credential where it is: cannot read the {file} back: {error}"),
                 }
