@@ -88,9 +88,7 @@ fn strip_markers(raw: &str) -> String {
 /// - CJK Compatibility Ideographs (`U+F900–U+FAFF`)
 /// - Halfwidth and Fullwidth Forms (`U+FF00–U+FFEF`) excluding Halfwidth Hangul
 ///   letters (`U+FFA0–U+FFDC`)
-/// - CJK Unified Ideographs Extension B and beyond plus Compatibility Ideographs
-///   Supplement (`U+20000–U+2FA1F`)
-/// - CJK Unified Ideographs Extensions G–I (`U+30000–U+323AF`)
+/// - Supplementary and Tertiary Ideographic Planes (`U+20000–U+3FFFF`)
 ///
 /// Hangul (fullwidth and halfwidth) is excluded because Korean separates words
 /// with spaces.
@@ -106,8 +104,7 @@ fn is_unspaced_script(ch: char) -> bool {
             | '\u{F900}'..='\u{FAFF}'
             | '\u{FF00}'..='\u{FF9F}'
             | '\u{FFDD}'..='\u{FFEF}'
-            | '\u{20000}'..='\u{2FA1F}'
-            | '\u{30000}'..='\u{323AF}'
+            | '\u{20000}'..='\u{3FFFF}'
     )
 }
 

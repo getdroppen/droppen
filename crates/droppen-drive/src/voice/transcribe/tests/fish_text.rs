@@ -165,6 +165,42 @@ async fn fish_joins_unspaced_cjk_and_kana_turns_without_inserting_spaces() {
             }),
             "\u{FFA1} \u{FFA2}",
         ),
+        (
+            "CJK Compatibility Ideograph joins directly",
+            json!({
+                "text": "<|speaker:0|>\u{F900}<|speaker:1|>好",
+                "duration": 1.1,
+                "segments": []
+            }),
+            "\u{F900}好",
+        ),
+        (
+            "Katakana Phonetic Extension joins directly",
+            json!({
+                "text": "<|speaker:0|>\u{31F0}<|speaker:1|>ア",
+                "duration": 1.1,
+                "segments": []
+            }),
+            "\u{31F0}ア",
+        ),
+        (
+            "Tertiary Ideographic Plane character joins directly",
+            json!({
+                "text": "<|speaker:0|>\u{30000}<|speaker:1|>好",
+                "duration": 1.1,
+                "segments": []
+            }),
+            "\u{30000}好",
+        ),
+        (
+            "fullwidth symbol in FFDD-FFEF joins directly",
+            json!({
+                "text": "<|speaker:0|>合计<|speaker:1|>\u{FFE5}",
+                "duration": 1.1,
+                "segments": []
+            }),
+            "合计\u{FFE5}",
+        ),
     ];
 
     for (label, answer, expected) in cases {
