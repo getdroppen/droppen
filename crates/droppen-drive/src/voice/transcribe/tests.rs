@@ -323,8 +323,9 @@ async fn fish_sends_the_audio_part_and_always_the_model_header() {
     assert_eq!(taken.headers["authorization"], format!("Bearer {KEY}"));
     assert_eq!(taken.headers["model"], "transcribe-2-pro");
     let parts = parts(&taken);
-    assert_eq!(parts.keys().map(String::as_str).collect::<Vec<_>>(), ["audio", "language"]);
+    assert_eq!(parts.keys().map(String::as_str).collect::<Vec<_>>(), ["audio", "diarize", "language"]);
     assert_eq!(parts["audio"], (Some("audio.wav".into()), Some("audio/wav".into()), wav));
+    assert_eq!(parts["diarize"].2, b"false");
     assert_eq!(parts["language"].2, b"zh");
 
     let stub = Stub::answering(200, r#"{"text":"ok"}"#, &[]).await;
@@ -853,5 +854,6 @@ async fn a_stored_address_on_this_computer_is_refused_without_the_test_switch() 
 
 mod codes;
 mod fake_ip;
+mod fish_text;
 mod hosts;
 mod leaks;
