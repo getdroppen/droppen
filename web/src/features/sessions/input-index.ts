@@ -337,10 +337,21 @@ export const DOT_GAP_WINDOWED = 12;
 /** Height of the rail's list button. */
 export const RAIL_CAP = 16;
 /**
- * Height an end of the rail keeps for its `▲ +N` / `▼ +N`: the caret and up to
- * five characters set upright one under the other (`+1.2K`), 11px each.
+ * Height an end of the rail keeps for its `▲ +N` / `▼ +N`. The caret and the
+ * count on one line under it take about 30px; the rest is the room the dots
+ * have always been given, so they are spaced as before.
  */
 export const RAIL_END = 74;
+
+/**
+ * What a cap says for the `n` inputs past its end, short enough for one line:
+ * `+N` under a thousand, whole thousands from there, rounded down so it never
+ * says more than there are (`+1K` for 1,049, `+999K` for 999,999). The exact
+ * number is in the cap's title and label.
+ */
+export function capCount(n: number): string {
+  return n < 1000 ? `+${n}` : `+${Math.floor(n / 1000)}K`;
+}
 
 /** Which of a rail's dots are drawn, and how far apart. */
 export interface RailLayout {

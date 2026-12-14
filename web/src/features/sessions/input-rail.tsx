@@ -19,8 +19,8 @@ import { CaretDownIcon, CaretUpIcon, CircleNotchIcon, ListBulletsIcon } from "@p
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
-import { formatCompact, formatInt, formatTime } from "@/lib/format";
-import { ordinalOf, positionAt, railLayout, RAIL_CAP, type InputList, type SessionInput } from "./input-index";
+import { formatInt, formatTime } from "@/lib/format";
+import { capCount, ordinalOf, positionAt, railLayout, RAIL_CAP, type InputList, type SessionInput } from "./input-index";
 import { attachmentsText, focusCurrentRow, InputListBody, LIST_POPUP, senderOf } from "./input-list";
 import type { InputRailView } from "./use-input-rail";
 
@@ -149,7 +149,8 @@ function Rail({ rail, list }: { rail: InputRailView; list: InputList }) {
   return (
     <nav aria-label={t("inputs in this session")} data-input-rail={list.origin} className="flex w-4 shrink-0 flex-col items-center">
       <RailListButton rail={rail} list={list} />
-      <div ref={dotsRef} onKeyDown={onKeyDown} className="flex min-h-0 w-4 flex-1 flex-col items-center justify-center overflow-hidden">
+      {/* Clipped top and bottom only: a cap's count wider than the gutter shows whole. */}
+      <div ref={dotsRef} onKeyDown={onKeyDown} className="flex min-h-0 w-4 flex-1 flex-col items-center justify-center overflow-y-clip">
         {layout.above + unloaded > 0 && (
           <Cap
             up
@@ -183,7 +184,11 @@ function firstLine(input: Pick<SessionInput, "preview">): string {
   return input.preview.split("\n", 1)[0] ?? "";
 }
 
-/** `▲ +N` / `▼ +N`: the inputs past an end of the rail, and the way to them. */
+/**
+ * `▲ +N` / `▼ +N`: the inputs past an end of the rail, and the way to them.
+ * The count is one line under the caret, centred on the gutter; wider than it
+ * (`+12K`), it reaches a little past both sides.
+ */
 function Cap({ up, n, onClick, busy = false }: { up: boolean; n: number; onClick: () => void; busy?: boolean }) {
   const { t } = useTranslation();
   const label = up ? t("{{n}} earlier inputs", { n: formatInt(n) }) : t("{{n}} later inputs", { n: formatInt(n) });
@@ -199,8 +204,8 @@ function Cap({ up, n, onClick, busy = false }: { up: boolean; n: number; onClick
       className={cn("flex w-4 shrink-0 flex-col items-center gap-0.5 py-0.5 text-faint hover:bg-hover hover:text-fg", !up && "flex-col-reverse")}
     >
       {busy ? <CircleNotchIcon aria-hidden="true" className="size-3 animate-spin" /> : <Icon aria-hidden="true" className="size-3" />}
-      <span aria-hidden="true" className="font-mono text-2xs leading-none tabular-nums [text-orientation:upright] [writing-mode:vertical-lr]">
-        +{formatCompact(n)}
+      <span aria-hidden="true" className="font-mono text-2xs leading-none whitespace-nowrap tabular-nums">
+        {capCount(n)}
       </span>
     </button>
   );
