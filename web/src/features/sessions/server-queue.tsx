@@ -4,11 +4,14 @@ import { CircleNotchIcon, ArrowClockwiseIcon, XIcon, LightningIcon } from "@phos
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
+import { userTextKind } from "@/features/sessions/cross-session";
+import { QueuedPeerLine, QueuedReceiptLine } from "@/features/sessions/peer-message";
 import {
   queuedMessagesOf,
   type QueuedMessage,
   type ResidentInfo,
 } from "@/features/sessions/session-activity";
+import { formatSessionNotice } from "@/features/sessions/session-notices";
 import { cn } from "@/lib/cn";
 import { ReceiptBadge } from "@/features/sessions/receipt-badge";
 import { receiptState, type DeliveryState, type MessageReceipt } from "@/features/sessions/send-receipts";
@@ -49,6 +52,68 @@ export function queuedRowState(
   const receipt = receipts?.find((candidate) => candidate.qid === message.id);
   if (receipt) return receiptState(receipt.status);
   return message.steered && source === "claude" ? "executed" : "delivered";
+}
+
+/**
+ * One queued message's text slot, matching the transcript's special handling
+ * for `[Droppen]` notices, Droppen status receipts, and cross-session
+ * envelopes while leaving ordinary typed messages untouched.
+ */
+function QueuedMessageText({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const classified = userTextKind(text);
+
+  if (classified.kind === "notice") {
+    const rawHeadline = classified.text.split(/\r?\n/, 1)[0] ?? "";
+    const headline = formatSessionNotice(rawHeadline, t);
+    const full =
+      classified.text.length > rawHeadline.length
+        ? `${headline}${classified.text.slice(rawHeadline.length)}`
+        : headline;
+    return (
+      <span
+        data-queue-notice=""
+        className="min-w-0 flex-1 truncate font-mono text-2xs text-faint"
+        title={full}
+      >
+        {headline}
+      </span>
+    );
+  }
+
+  if (classified.kind === "status_receipt") {
+    return <QueuedReceiptLine receipt={classified.receipt} subject={classified.subject} />;
+  }
+
+  if (classified.kind === "prose_receipt") {
+    const isError = classified.event === "error" || classified.event === "exit";
+    const signal = isError ? "danger" : undefined;
+    const rawHeadline = classified.body.split(/\r?\n/, 1)[0] ?? "";
+    const headline = formatSessionNotice(rawHeadline, t);
+    return (
+      <span
+        data-status-receipt=""
+        data-signal={signal}
+        className={cn("min-w-0 flex-1 truncate font-mono text-2xs", isError ? "text-danger" : "text-faint")}
+        title={classified.body}
+      >
+        {headline}
+      </span>
+    );
+  }
+
+  if (classified.kind === "peer") {
+    return <QueuedPeerLine message={classified.message} />;
+  }
+
+  return (
+    <span
+      className="min-w-0 flex-1 truncate font-mono text-2xs text-muted"
+      title={classified.text}
+    >
+      {classified.text}
+    </span>
+  );
 }
 
 /**
@@ -108,12 +173,7 @@ export function ServerQueueList({
         return (
           <div key={message.id} className="flex items-center gap-1.5 px-3 py-1">
             <span className="shrink-0 font-mono text-2xs text-faint">#{i + 1}</span>
-            <span
-              className="min-w-0 flex-1 truncate font-mono text-2xs text-muted"
-              title={message.text}
-            >
-              {message.text}
-            </span>
+            <QueuedMessageText text={message.text} />
             <ReceiptBadge state={queuedRowState(message, receipts, source)} />
             {message.steered ? (
               // Past the point of being taken back: it is in claude's stdin,

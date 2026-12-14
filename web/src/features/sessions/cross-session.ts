@@ -34,6 +34,7 @@ export interface SessionTarget {
 }
 
 const SESSION_REF = /^(claude|codex|acp)\/([^\s/]+)$/;
+const UUID_REF = /^([^/]+\/)([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * The session `ref` names (`claude/<id>`, `codex/<id>`, `acp/<id>`), or `null`
@@ -42,6 +43,17 @@ const SESSION_REF = /^(claude|codex|acp)\/([^\s/]+)$/;
 export function sessionTargetOf(ref: string | null | undefined): SessionTarget | null {
   const match = ref ? SESSION_REF.exec(ref) : null;
   return match ? { source: match[1] as SessionTarget["source"], id: match[2]! } : null;
+}
+
+/**
+ * Short display form of a sender ref when no session title or `from-name` is
+ * available: trims a UUID suffix (`claude/32bdf2d4-…`) down to its first eight
+ * hex digits (`claude/32bdf2d4`), leaving short or custom refs intact.
+ */
+export function shortSessionRef(ref: string): string {
+  const trimmed = ref.trim();
+  const match = UUID_REF.exec(trimmed);
+  return match ? `${match[1]}${match[2]}` : trimmed;
 }
 
 /**
@@ -230,4 +242,32 @@ export function droppenNoticeOf(text: string): string | null {
   const match = NOTICE.exec(text);
   if (!match) return null;
   return text.slice(match[0].length);
+}
+
+/**
+ * The kind of user-role text `text` carries, in the canonical classification
+ * order shared by the transcript (`transcript-rows.tsx`) and the server queue
+ * (`server-queue.tsx`).
+ */
+export type UserTextKind =
+  | { kind: "notice"; text: string }
+  | { kind: "status_receipt"; receipt: StatusReceipt; subject: { ref: string; name: string | null } | null }
+  | { kind: "prose_receipt"; event: string; body: string }
+  | { kind: "peer"; message: CrossSessionMessage }
+  | { kind: "plain"; text: string };
+
+/**
+ * Classify a user-role text once so the transcript and the server queue stay
+ * in step: `[Droppen]` notice, structured status receipt, older prose status
+ * receipt, cross-session peer message, or ordinary plain text.
+ */
+export function userTextKind(text: string): UserTextKind {
+  const notice = droppenNoticeOf(text);
+  if (notice !== null) return { kind: "notice", text: notice };
+  const cross = crossSessionOf(text);
+  if (!cross) return { kind: "plain", text };
+  if (cross.status) return { kind: "status_receipt", receipt: cross.status, subject: cross.subject };
+  const event = receiptEventOf(text);
+  if (event !== null) return { kind: "prose_receipt", event, body: cross.body };
+  return { kind: "peer", message: cross };
 }

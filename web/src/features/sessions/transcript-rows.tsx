@@ -16,7 +16,7 @@ import { asyncLaunchAckOf, latchOutcome, subagentOutcome, type AgentOutcome } fr
 import { QuestionCard } from "@/features/sessions/question-card";
 import type { SessionQuestion } from "@/features/sessions/session-questions";
 import { CommandChip, CompactDivider, McpNotice, ModelFallbackNotice, modelFallbackOf, SyntheticNotice, TurboNotice } from "@/features/sessions/transcript-notices";
-import { crossSessionOf, droppenNoticeOf, receiptEventOf } from "@/features/sessions/cross-session";
+import { userTextKind } from "@/features/sessions/cross-session";
 import { PeerMessageRow, PeerReceiptLine } from "@/features/sessions/peer-message";
 import { FOLD_MOUNTED_EVENT, OPEN_FOLD_EVENT } from "@/features/sessions/session-search";
 import { countSteps, foldClassOf, modelOf, pairToolResults, sameExternalResults } from "@/features/sessions/transcript-groups";
@@ -694,21 +694,26 @@ const ItemRow = memo(function ItemRow({
   // user role in the record, and both read as the user speaking until they are
   // drawn for what they are.
   if (item.role === "user" && item.kind === "text") {
-    const notice = droppenNoticeOf(item.text);
-    if (notice !== null) {
-      return <SystemLine item={{ ...item, text: notice }} rowClass={rowClass} />;
+    const classified = userTextKind(item.text);
+    if (classified.kind === "notice") {
+      return <SystemLine item={{ ...item, text: classified.text }} rowClass={rowClass} />;
     }
-    const cross = crossSessionOf(item.text);
     // Droppen's own receipt is a system line: no USER head, no chip, the
     // session it is about a link. One an older server wrote in prose is one
     // too, its first line the headline.
-    if (cross?.status) return <PeerReceiptLine receipt={cross.status} subject={cross.subject} rowClass={rowClass} />;
-    const receipt = cross ? receiptEventOf(item.text) : null;
-    if (cross && receipt !== null) {
-      return <SystemLine item={{ ...item, text: cross.body, isError: receipt === "error" || receipt === "exit" }} rowClass={rowClass} />;
+    if (classified.kind === "status_receipt") {
+      return <PeerReceiptLine receipt={classified.receipt} subject={classified.subject} rowClass={rowClass} />;
+    }
+    if (classified.kind === "prose_receipt") {
+      return (
+        <SystemLine
+          item={{ ...item, text: classified.body, isError: classified.event === "error" || classified.event === "exit" }}
+          rowClass={rowClass}
+        />
+      );
     }
     // Another session's message: signed by that session, not by the person.
-    if (cross) return <PeerMessageRow item={item} message={cross} inBubble={inBubble} />;
+    if (classified.kind === "peer") return <PeerMessageRow item={item} message={classified.message} inBubble={inBubble} />;
   }
   return (
     <div
