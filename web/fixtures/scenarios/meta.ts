@@ -263,9 +263,9 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     id: "voice-no-provider",
     label: "Voice input · No provider",
     group: "sessions",
-    description: "No speech-to-text provider yet: the button leads to Settings › Voice input",
+    description: "No speech-to-text provider configured: the composer omits the microphone button",
     defaultRoute: VOICE_ROUTE,
-    voice: { drive: "press" },
+    voice: {},
   },
   {
     id: "voice-split",
@@ -279,9 +279,9 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     id: "voice-unreachable",
     label: "Voice input · Providers not read",
     group: "sessions",
-    description: "The device's provider list could not be read (503, nothing cached): the button greyed, and pressing it says so, with a retry",
+    description: "The device's provider list could not be read (503, nothing cached): the composer omits the microphone button",
     defaultRoute: VOICE_ROUTE,
-    voice: { drive: "press" },
+    voice: {},
   },
 
   // --- Workspace & Chat ---

@@ -115,7 +115,7 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.equal(getScenario("voice-too-short").voice?.drive, "record-briefly");
   assert.equal(getScenario("voice-recording").voice?.drive, "listen", "recording long enough to fill the modal's waveform");
   assert.equal(getScenario("voice-unreachable").createState(clock).voiceProvidersDown, true);
-  assert.equal(getScenario("voice-unreachable").voice?.drive, "press");
+  assert.equal(getScenario("voice-unreachable").voice?.drive, undefined);
   const split = getScenario("voice-split").createState(clock);
   const panes = JSON.stringify(split.screens.screens.find((s) => s.id === "scr-voice-split")?.layout ?? null);
   for (const id of ["sess-checkout-retry", "sess-search-index"]) {

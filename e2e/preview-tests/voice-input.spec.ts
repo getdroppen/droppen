@@ -136,25 +136,21 @@ test("on an insecure page the button is greyed and says why", async ({ page }) =
   await expect(modal(page)).toHaveCount(0);
 });
 
-test("with no provider the button leads to Settings › Voice input", async ({ page }) => {
-  await open(page, "voice-no-provider");
-  await expect(state(page)).toHaveAttribute("data-voice-state", "unavailable-no_provider");
-  // Greyed, as wherever it cannot record.
-  await expect(page.locator("[data-voice-button]")).toHaveClass(/(^|\s)opacity-40(\s|$)/);
-  await expect(notice(page)).toHaveAttribute("data-voice-notice", "no_provider");
+test("with no provider the microphone button is not rendered", async ({ page }) => {
+  await page.goto("/?scenario=voice-no-provider&theme=light&lang=en&chrome=0");
+  await expect(composer(page)).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-preview-busy", /.*/, { timeout: 15_000 });
+  await expect(page.locator("[data-voice-button]")).toHaveCount(0);
+  await expect(notice(page)).toHaveCount(0);
   await expect(modal(page)).toHaveCount(0);
-  await notice(page).getByRole("button", { name: /Settings/ }).click();
-  await expect(page).toHaveURL(/\/settings\?section=voice/);
 });
 
-test("a device whose provider list cannot be read: the button records nothing and says so, with a retry", async ({ page }) => {
-  // The scenario has pressed the button by itself.
-  await open(page, "voice-unreachable");
-  await expect(state(page)).toHaveAttribute("data-voice-state", "unavailable-unreachable");
-  await expect(page.locator("[data-voice-button]")).toHaveAttribute("aria-disabled", "true");
-  await expect(notice(page)).toHaveAttribute("data-voice-notice", "unreachable");
-  await expect(notice(page)).toHaveAttribute("role", "alert");
-  await expect(notice(page).getByRole("button", { name: "retry" })).toBeVisible();
+test("a device whose provider list cannot be read omits the microphone button", async ({ page }) => {
+  await page.goto("/?scenario=voice-unreachable&theme=light&lang=en&chrome=0");
+  await expect(composer(page)).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-preview-busy", /.*/, { timeout: 15_000 });
+  await expect(page.locator("[data-voice-button]")).toHaveCount(0);
+  await expect(notice(page)).toHaveCount(0);
   await expect(modal(page)).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.dataset.previewMicrophone ?? null)).toBeNull();
 });
