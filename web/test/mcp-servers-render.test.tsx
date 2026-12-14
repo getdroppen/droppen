@@ -387,7 +387,7 @@ test("lists HTTP and stdio MCP servers with redacted targets, header/env tags, c
   assert.match(httpRow.textContent!, /https:\/\/mcp\.example\.com\/mcp\?api_key=\[redacted\]/);
   assert.match(httpRow.textContent!, /Authorization/);
   assert.match(httpRow.textContent!, /X-Workspace/);
-  assert.match(httpRow.textContent!, /all ACP & Antigravity agents/);
+  assert.match(httpRow.textContent!, /all sessions/);
   assert.match(httpRow.textContent!, /ready · 2 tools/);
   assert.match(httpRow.textContent!, /search_docs, read_page/);
 

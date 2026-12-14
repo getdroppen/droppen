@@ -7,7 +7,8 @@ export async function mountMcp(query: URLSearchParams) {
   await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
   const mode = query.get("mode");
   mountMockMachine((state, clock) => {
-    Object.assign(state, createMcpData(clock, mode === "empty" || mode === "error" ? mode : "long"));
+    const resolved = mode === "empty" || mode === "error" || mode === "mixed" ? mode : "long";
+    Object.assign(state, createMcpData(clock, resolved));
   });
   renderAuditApp(
     <div data-fixture-root="" className="@container/settings flex h-full w-full flex-col bg-bg">

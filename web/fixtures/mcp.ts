@@ -55,7 +55,7 @@ export function createMcpData(clock: Clock, mode: McpMode) {
       args: ["-y", "@example/mcp-repo-tools", "--readonly"],
       argsCount: 3,
       envNames: long ? ["REPO_API_TOKEN", "EXAMPLE_".repeat(14)] : ["REPO_API_TOKEN"],
-      agents: ["agy", "bub"],
+      agents: ["claude", "codex", "agy", "bub"],
       lastCheck: mode === "error" ? undefined : failed,
     },
     {
