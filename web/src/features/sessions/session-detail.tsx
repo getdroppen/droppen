@@ -1607,8 +1607,10 @@ export function SessionDetailInner({
           the transcript and must stay clear of the composer, so it hangs off
           the scroller's box rather than scrolling with the rows inside it. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1">
-      <InputRail rail={inputs} />
+      {/* Its own stacking context: the rail's count is drawn over the rows and
+          their sticky background tasks, and stays under everything outside. */}
+      <div className="isolate flex min-h-0 flex-1">
+      <InputRail rail={inputs} flush={paneActions !== undefined} />
       <div
         ref={scrollRef}
         onScroll={() => {

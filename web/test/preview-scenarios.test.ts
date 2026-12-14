@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 52);
+  assert.equal(PREVIEW_SCENARIOS.length, 53);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -66,6 +66,14 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.ok(longRec.items.some((i) => i.kind === "compact"));
   assert.ok(longRec.items.some((i) => i.kind === "command"));
   assert.ok(longRec.items.some((i) => i.text.includes("needle-canary-42")));
+
+  const manyInputs = getScenario("session-many-inputs").createState(clock);
+  const manyRec = manyInputs.sessions.get("claude/sess-many-inputs")!;
+  assert.ok(manyRec.items.filter((i) => i.role === "user").length > 1000, "many-inputs must pass a thousand prompts");
+  assert.ok(
+    manyInputs.screens.screens.some((s) => s.id === "scr-shard-sweep-split" && JSON.stringify(s.layout).includes("sess-many-inputs")),
+    "many-inputs also shows the session in a split screen",
+  );
 
   const approvals = getScenario("session-approvals").createState(clock);
   const appRec = approvals.sessions.get("claude/sess-approvals-live")!;
@@ -432,7 +440,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 44);
+  assert.equal(localScenarios.length, 45);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 

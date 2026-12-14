@@ -11,6 +11,7 @@ export type PreviewScenarioId =
   | "session-approvals"
   | "session-cross-agent"
   | "session-long-history"
+  | "session-many-inputs"
   | "session-errors"
   | "session-new"
   | "voice-idle"
@@ -156,6 +157,13 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     group: "sessions",
     description: "840 items with bidirectional pagination, CompactDivider, CommandChip, search jump, and interrupt",
     defaultRoute: "/sessions/claude/sess-long-history",
+  },
+  {
+    id: "session-many-inputs",
+    label: "Session · Many inputs (1,100)",
+    group: "sessions",
+    description: "1,100 prompts: the input rail's count of earlier inputs passes a thousand (+1K); also in a split screen",
+    defaultRoute: "/sessions/claude/sess-many-inputs",
   },
   {
     id: "session-errors",
