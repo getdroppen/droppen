@@ -30,6 +30,13 @@
 //! * **framing** — the response's `Content-Security-Policy` is replaced with
 //!   `frame-ancestors 'self'` and `X-Frame-Options` removed, so the app can be
 //!   framed by our own UI and by nothing else.
+//! * **capture** — a `Permissions-Policy` of `microphone=(), camera=(),
+//!   display-capture=()` is added after whatever the app sent (the last
+//!   value of a key wins), so no document of the app's, nor any frame inside
+//!   one, can open a microphone, a camera or the screen. The app shares our
+//!   origin, so it would otherwise get the microphone our UI was given (the
+//!   desktop app's Linux web view cannot tell the frames apart); our UI's
+//!   `<iframe allow>` says the same.
 //! * **websockets** — a byte passthrough. The client's handshake is written to
 //!   the upstream verbatim (which is what preserves `Sec-WebSocket-Protocol`
 //!   and any extension negotiation), the upstream's `101` is returned verbatim,
@@ -63,6 +70,11 @@ pub fn client() -> HttpClient {
 
 /// Only our own UI may frame an embedded app.
 const FRAME_ANCESTORS: &str = "frame-ancestors 'self'";
+/// The header that says which powerful features a document may use.
+const PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
+/// No embedded app, nor any frame in one, may capture audio, video or the
+/// screen.
+const NO_CAPTURE: &str = "microphone=(), camera=(), display-capture=()";
 /// What a client is told when the app cannot be reached.
 const UNREACHABLE: &str = "app unreachable";
 /// What a client is told for an id no instance answers to.
@@ -295,7 +307,8 @@ trait ProxyHeaders {
     /// one's.
     fn forwarded(&self) -> HeaderMap;
 
-    /// Replace the app's framing policy with ours.
+    /// Replace the app's framing policy with ours, and add our capture policy
+    /// after the app's own.
     fn reframe(&mut self);
 }
 
@@ -333,6 +346,7 @@ impl ProxyHeaders for HeaderMap {
     fn reframe(&mut self) {
         self.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FRAME_ANCESTORS));
         self.remove(header::X_FRAME_OPTIONS);
+        self.append(PERMISSIONS_POLICY, HeaderValue::from_static(NO_CAPTURE));
     }
 }
 
@@ -420,6 +434,9 @@ fn parse_head(head: &[u8]) -> std::io::Result<(StatusCode, HeaderMap)> {
     }
     Ok((status, headers))
 }
+
+#[cfg(test)]
+mod capture_tests;
 
 #[cfg(test)]
 mod tests {

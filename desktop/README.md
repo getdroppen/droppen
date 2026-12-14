@@ -421,6 +421,20 @@ server (or a `blob:` its pages made) into `~/Downloads`, marked with
 `com.apple.quarantine` as a browser marks them; a download from anywhere else
 goes to the browser instead.
 
+The microphone (voice input) is the app's own page's alone, in the window's
+main frame; a camera, the screen, other origins and frames are refused
+(`src-tauri/src/permission.rs`). On Linux WebKitGTK's media stream is turned
+on for it (not WebRTC, which voice input does not use). WebKitGTK does not say
+which frame asks, so there the app answers by the page's address, and keeps
+frames from asking: every frame but the page has the capture calls replaced
+at its start by ones that refuse (`src-tauri/src/frame-media-guard.js`), and
+embedded apps' frames are denied capture by their `<iframe allow>` and the
+`Permissions-Policy` their responses carry. Linux has no system prompt for
+audio: the app and the sessions it starts can use the microphone like any
+program of the user's. The AppImage carries the GStreamer audio plugins
+recording needs (`linux/build-in-container.sh`); the .deb uses the
+distribution's, which WebKitGTK's package depends on.
+
 WebKit keeps the web view's data (local storage, IndexedDB, the service
 worker's cache) under the account's real home —
 `~/Library/WebKit/app.droppen.desktop` and `~/Library/Caches/app.droppen.desktop`
@@ -547,8 +561,10 @@ quit, *Start at Login* and *Try again* and to snapshot the web view;
 updater (without them a test build never checks for updates, and its build
 allows an `http://` endpoint); `DROPPEN_DESKTOP_TEST_HUB=http://127.0.0.1:<port>`
 for the hub the server signs in to (a local hub, `cloud-dev.sh up`; the
-server's `DROPPEN_HUB_DEFAULT`, which the app otherwise never passes on); the
-web view probe; and links logged instead of opened.
+server's `DROPPEN_HUB_DEFAULT`, which the app otherwise never passes on);
+`DROPPEN_DESKTOP_MOCK_MEDIA=1` for WebKitGTK's mock microphone and camera on
+Linux (`e2e-microphone-linux.sh` records with it, headless); the web view
+probe; and links logged instead of opened.
 
 A test build is somebody else to macOS than the release, so it runs on a Mac
 whose real Droppen is running without touching it (`core/src/identity.rs`,

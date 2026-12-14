@@ -8,11 +8,15 @@ usr/lib/Droppen/THIRD_PARTY_NOTICES lists the third-party software built into
 Droppen and into the server it carries. This AppImage also carries:
 
 1. Libraries of Ubuntu 22.04 (GTK, WebKitGTK, GLib, GStreamer's core and what
-   they need) and their data, from Ubuntu's packages, as Ubuntu built them but
-   for the run path linuxdeploy set in each library. Each package's copyright
-   and licence terms are in usr/share/doc/<package>/copyright, and the licence
-   texts those name in usr/share/common-licenses/. Which file comes from which
-   package, in which version, is in LIBRARIES-<arch>.txt on the release above.
+   they need) and their data, and the GStreamer audio plugins voice input
+   records with, in usr/lib/gstreamer-1.0 (core elements, audioconvert,
+   audioresample, app, volume, pulseaudio, autodetect and alsa), with
+   GStreamer's plugin scanner, from Ubuntu's packages, as Ubuntu built them
+   but for the run path linuxdeploy set in each library. Each package's
+   copyright and licence terms are in usr/share/doc/<package>/copyright, and
+   the licence texts those name in usr/share/common-licenses/. Which file
+   comes from which package, in which version, is in LIBRARIES-<arch>.txt on
+   the release above.
 
 2. The AppImage runtime, the program at the head of this file: type2-runtime,
    release 20251108 (https://github.com/AppImage/type2-runtime), under the MIT
@@ -23,7 +27,10 @@ Droppen and into the server it carries. This AppImage also carries:
 
 3. AppRun (AppRun.wrapped), from AppImageKit, and the hook
    apprun-hooks/linuxdeploy-plugin-gtk.sh, which linuxdeploy-plugin-gtk wrote,
-   each under the MIT License below.
+   each under the MIT License below; and the hook
+   apprun-hooks/linuxdeploy-plugin-gstreamer.sh, which the copy of
+   linuxdeploy-plugin-gstreamer that tauri-bundler 2.10.3 carries wrote,
+   under tauri-bundler's MIT License below.
 
 The source code is on the same release as this AppImage, in
 Droppen-@VERSION@-linux-sources.tar: the Ubuntu source package of every
@@ -252,6 +259,34 @@ SOFTWARE.
 linuxdeploy-plugin-gtk (https://github.com/linuxdeploy/linuxdeploy-plugin-gtk)
 
 Copyright 2018-2019 TheAssassin and the linuxdeploy contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+tauri-bundler (https://github.com/tauri-apps/tauri), whose copy of
+linuxdeploy-plugin-gstreamer
+(https://github.com/linuxdeploy/linuxdeploy-plugin-gstreamer) wrote
+apprun-hooks/linuxdeploy-plugin-gstreamer.sh
+
+MIT License
+
+Copyright (c) 2017 - Present Tauri Apps Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -1,0 +1,48 @@
+// Runs at the start of every document in every frame of the app's windows on
+// Linux (`window.rs`, `initialization_script_for_all_frames`), before any of
+// the document's own scripts. In a frame — any document but the window's own
+// page — the calls that open a microphone, a camera or the screen, and the
+// one that lists them, are replaced for good by ones that refuse.
+//
+// Why: WebKitGTK asks the app about a microphone without saying which frame
+// wants it, so the app can only answer by the page's address
+// (`permission.rs`), and a frame from the app's own server — an embedded app
+// under /embed/ — would get the answer meant for the page. The embedded app's
+// <iframe> also carries `allow="microphone 'none'; …"` and its responses a
+// `Permissions-Policy`, which WebKit enforces itself, for every frame below.
+(function () {
+  "use strict";
+  if (window === window.top) return;
+
+  function refusal() {
+    return new DOMException("Media capture is not allowed in a frame", "NotAllowedError");
+  }
+  function refuse() {
+    return Promise.reject(refusal());
+  }
+  // navigator.getUserMedia(constraints, onSuccess, onError), where there is one.
+  function refuseLegacy(constraints, onSuccess, onError) {
+    if (typeof onError === "function") {
+      var error = refusal();
+      setTimeout(function () {
+        onError(error);
+      }, 0);
+    }
+  }
+  function seal(target, name, value, always) {
+    if (!target || (!always && !(name in target))) return;
+    try {
+      Object.defineProperty(target, name, { value: value, writable: false, configurable: false, enumerable: true });
+    } catch (e) {
+      // Already sealed (this script ran twice in one document): leave it.
+    }
+  }
+
+  var media = window.MediaDevices && window.MediaDevices.prototype;
+  seal(media, "getUserMedia", refuse, true);
+  seal(media, "getDisplayMedia", refuse, true);
+  seal(media, "enumerateDevices", refuse, true);
+  var navigatorPrototype = window.Navigator && window.Navigator.prototype;
+  seal(navigatorPrototype, "getUserMedia", refuseLegacy, false);
+  seal(navigatorPrototype, "webkitGetUserMedia", refuseLegacy, false);
+})();

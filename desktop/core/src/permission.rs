@@ -7,6 +7,11 @@
 //! screen capture, combined camera+microphone, unknown permissions, subframes
 //! (including external iframes, sandboxed plugin frames, and embedded app
 //! frames), and every other origin (including `localhost`) are denied.
+//!
+//! WebKitGTK (Linux) says neither which frame asks nor its origin: there the
+//! request is decided by the main frame's URL alone ([`decide`] with a
+//! [`MediaRequest`]'s kind), and the app keeps frames from asking at all by
+//! other means (`src-tauri/src/permission.rs`).
 
 use std::fmt;
 
@@ -25,6 +30,39 @@ pub enum PermissionKind {
     DisplayCapture,
     /// Any other permission kind (geolocation, notifications, clipboard, etc.).
     Other,
+}
+
+/// What a WebKitGTK `WebKitUserMediaPermissionRequest` asks for, as its three
+/// flags say: `is-for-audio-device`, `is-for-video-device` and
+/// `webkit_user_media_permission_is_for_display_device`.
+///
+/// WebKitGTK tells a screen capture apart only by the display flag: a
+/// `getDisplayMedia` request is for no camera and possibly for no microphone
+/// either, so "neither audio nor video" is not taken to mean the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct MediaRequest {
+    /// The request is for a microphone.
+    pub is_for_audio: bool,
+    /// The request is for a camera.
+    pub is_for_video: bool,
+    /// The request is for the screen, a window or a tab.
+    pub is_for_display: bool,
+}
+
+impl MediaRequest {
+    /// The kind of permission the request is for. A screen capture is
+    /// [`PermissionKind::DisplayCapture`] whatever else it asks for; a
+    /// request for neither a microphone nor a camera is
+    /// [`PermissionKind::Other`].
+    pub fn kind(&self) -> PermissionKind {
+        match (self.is_for_display, self.is_for_audio, self.is_for_video) {
+            (true, _, _) => PermissionKind::DisplayCapture,
+            (false, true, true) => PermissionKind::CameraAndMicrophone,
+            (false, true, false) => PermissionKind::Microphone,
+            (false, false, true) => PermissionKind::Camera,
+            (false, false, false) => PermissionKind::Other,
+        }
+    }
 }
 
 /// The decision returned to the web view for a permission request.

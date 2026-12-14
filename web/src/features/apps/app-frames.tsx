@@ -23,7 +23,9 @@ function AppFrame({ id, title }: { id: string; title: string }) {
         title={title}
         onLoad={() => setLoaded(true)}
         className="size-full border-0"
-        allow="clipboard-read; clipboard-write"
+        // An embedded app is served from our own origin, so its frame would
+        // otherwise get the microphone the page was given: never a capture device.
+        allow="clipboard-read; clipboard-write; microphone 'none'; camera 'none'; display-capture 'none'"
       />
     </div>
   );
