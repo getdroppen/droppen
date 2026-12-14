@@ -171,7 +171,9 @@ pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) ->
     // still running for it.
     let (can_send, send_block_reason) = match drive.providers.send_block(&summary) {
         Some(reason) => (false, Some(reason)),
-        None => drive.transcripts.sendability(source, summary.scope, summary.status, running, resident.is_some()),
+        None => drive
+            .transcripts
+            .sendability(source, summary.scope, summary.status, running, resident.is_some()),
     };
     // One binding table, both CLIs: a codex thread started under a stored key
     // is pinned exactly as a claude session is, and the payload says so in the
@@ -197,7 +199,9 @@ pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) ->
     // session's choice.
     let context_window = droppen_sessions::context::resolve_window(
         context.as_ref(),
-        running_model.as_deref().or(cli_choice.as_ref().and_then(|c| c.model.as_ref()).map(String::as_str)),
+        running_model
+            .as_deref()
+            .or(cli_choice.as_ref().and_then(|c| c.model.as_ref()).map(String::as_str)),
     );
     let context_tokens = context.as_ref().map(|usage| usage.tokens);
     // The list route reports the binding on the summary too; keep both payloads
@@ -218,14 +222,22 @@ pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) ->
     } else {
         None
     };
-    let receipts = drive.injections.host.receipts().for_session(source, id, droppen_provider::receipts::now_ms());
+    let receipts = drive
+        .injections
+        .host
+        .receipts()
+        .for_session(source, id, droppen_provider::receipts::now_ms());
     let questions = if drive.providers.capabilities(source).questions {
         drive.injections.host.questions().for_session(id, droppen_provider::questions::now_ms())
     } else {
         Vec::new()
     };
     let permissions = if drive.providers.capabilities(source).permissions {
-        drive.injections.host.permissions().for_session(id, droppen_provider::permissions::now_ms())
+        drive
+            .injections
+            .host
+            .permissions()
+            .for_session(id, droppen_provider::permissions::now_ms())
     } else {
         Vec::new()
     };
@@ -334,9 +346,7 @@ pub async fn load_session_detail_if_changed(
             let sig = file_signature(&file_path).await?;
             if sig == client_sig {
                 let state = load_session_state(drive, source, id).await?;
-                if Path::new(&state.summary.file_path) == file_path
-                    && file_signature(&file_path).await.as_deref() == Some(client_sig)
-                {
+                if Path::new(&state.summary.file_path) == file_path && file_signature(&file_path).await.as_deref() == Some(client_sig) {
                     let after = after as usize;
                     return Some(SessionDetail {
                         summary: state.summary,

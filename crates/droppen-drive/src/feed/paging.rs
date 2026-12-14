@@ -196,7 +196,11 @@ pub fn live_delta_from(sent: &[Fp], next: &[Fp]) -> Option<usize> {
 pub fn live_delta(sent: &Transcript, next: &Transcript) -> Option<usize> {
     let from = live_delta_from(sent.chain(), next.chain())?;
     let reach = next.len().saturating_sub(MAX_DELTA_ITEMS);
-    Some((reach..from).find(|&i| served_differently(&sent.items[i], &next.items[i])).unwrap_or(from))
+    Some(
+        (reach..from)
+            .find(|&i| served_differently(&sent.items[i], &next.items[i]))
+            .unwrap_or(from),
+    )
 }
 
 /// Whether two items whose fingerprints agree are sent differently. Only the

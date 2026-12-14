@@ -68,12 +68,12 @@
 //! fingerprint, nothing a resume or a delta is cut against. A client that does
 //! not know the frame type ignores it.
 
+mod frames;
 pub mod global;
 pub mod mux;
-pub mod search;
-mod frames;
 mod paging;
 mod registry;
+pub mod search;
 mod state;
 mod watch;
 
@@ -94,13 +94,13 @@ use crate::Drive;
 #[cfg(test)]
 use droppen_provider::drafts::Draft;
 #[cfg(test)]
+use droppen_sessions::file_signature;
+#[cfg(test)]
 use droppen_sessions::loader::encode_fp;
 #[cfg(any(test, doc))]
 use droppen_sessions::loader::{Transcript, RESUME_OVERLAP};
 #[cfg(test)]
 use droppen_sessions::util::TranscriptItem;
-#[cfg(test)]
-use droppen_sessions::file_signature;
 
 #[cfg(test)]
 use frames::{delta_frame, draft_frame, reset_frame, resume_frame};
@@ -111,9 +111,9 @@ pub use paging::{
 };
 #[cfg(any(test, doc))]
 use registry::Feed;
+pub use registry::{attach_session_feed, attach_session_feed_with, Attached, FeedAttachment, FeedRegistry};
 #[cfg(test)]
 use registry::{Broadcast, Latest};
-pub use registry::{attach_session_feed, attach_session_feed_with, Attached, FeedAttachment, FeedRegistry};
 pub(crate) use state::cli_choice_of;
 pub use state::{load_session_detail, load_session_detail_if_changed, load_session_state, newest_parse_holding, SessionState};
 #[cfg(test)]
