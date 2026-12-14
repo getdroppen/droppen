@@ -198,6 +198,26 @@ async fn stdio_mcp_handles_handshake_and_proxies_all_eleven_tools_over_loopback(
             "set_status_receipts",
         ]
     );
+    let read_only_whitelist = ["list_agents", "read_session", "list_pending", "list_accounts"];
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        if read_only_whitelist.contains(&name) {
+            assert_eq!(
+                tool["annotations"],
+                json!({
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "openWorldHint": false
+                }),
+                "whitelisted GET tool {name} must carry read-only annotations"
+            );
+        } else {
+            assert!(
+                tool.get("annotations").is_none(),
+                "write tool {name} must NOT carry readOnlyHint annotations: {tool}"
+            );
+        }
+    }
     // Verify list_agents exposes includeArchived, send_message exposes delivery, queuePosition & reason,
     // start_session exposes full New Session options, and archive_session exposes reason & force.
     assert!(tools[0]["inputSchema"]["properties"].get("includeArchived").is_some());
