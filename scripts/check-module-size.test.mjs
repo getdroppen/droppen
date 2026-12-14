@@ -30,6 +30,54 @@ test("countRustProdLoc keeps code after test-only constants before mod tests", (
   assert.equal(countRustProdLoc(src), 3);
 });
 
+test("countRustProdLoc stops before inline #[cfg(test)] mod tests with opening brace on next line", () => {
+  const src = [
+    "pub fn a() {}",
+    "#[cfg(test)]",
+    "mod tests",
+    "{",
+    "    #[test] fn t() {}",
+    "}",
+    "",
+  ].join("\n");
+  assert.equal(countRustProdLoc(src), 1);
+});
+
+test("countRustProdLoc does not stop at #[cfg(test)] mod tests; declaration in middle of file", () => {
+  const src = [
+    "mod sub;",
+    "#[cfg(test)]",
+    "mod tests;",
+    "",
+    "pub fn a() {}",
+    "pub fn b() {}",
+    "",
+  ].join("\n");
+  assert.equal(countRustProdLoc(src), 6);
+});
+
+test("countRustProdLoc does not stop at #[cfg(test)] mod tests; declaration at end of file", () => {
+  const src = [
+    "pub fn a() {}",
+    "pub fn b() {}",
+    "",
+    "#[cfg(test)]",
+    "mod tests;",
+    "",
+  ].join("\n");
+  assert.equal(countRustProdLoc(src), 5);
+});
+
+test("countRustProdLoc ignores visibility-qualified and commented mod tests; declarations", () => {
+  const src = [
+    "#[cfg(test)]",
+    "pub(crate) mod tests; // {",
+    "pub fn real() {}",
+    "",
+  ].join("\n");
+  assert.equal(countRustProdLoc(src), 3);
+});
+
 test("countWebLoc counts lines accurately", () => {
   assert.equal(countWebLoc(""), 0);
   assert.equal(countWebLoc("a\nb\nc\n"), 3);
