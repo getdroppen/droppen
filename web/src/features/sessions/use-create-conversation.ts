@@ -9,6 +9,7 @@ import { newClientMessageId } from "./send-receipts";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { useMachineNavigate } from "@/app/machine-route";
 import { mq } from "@/lib/machines/query";
+import { registerUnsavedState } from "@/lib/unsaved-state";
 
 type ComposerPrefs = components["schemas"]["ComposerPrefs"];
 
@@ -118,18 +119,23 @@ export function useCreateConversation(
     mutationFn: async (override: NewConversation | void) => {
       // Capture the submitted settings/text, not whatever the form shows when POST finishes.
       const submitted = override ?? input;
-      const next = creationAttempt(attempt.current, submitted, newClientMessageId);
-      if (next !== attempt.current) onAttempt.current?.(next);
-      attempt.current = next;
-      const request = creationRequest(submitted, next.clientMessageId);
-      const res = request.path === "/api/sessions/new"
-        ? await api.POST(request.path, { body: request.body })
-        : await api.POST(request.path, { body: request.body });
-      // An ApiError, so a refusal with a reason of its own (an attachment no
-      // longer on the device) reads as that reason, not as its bare token.
-      if (res.error) throw new ApiError(res.error);
-      if (!res.data.id) throw new Error("created conversation has no id");
-      return { submitted, id: res.data.id, clientMessageId: next.clientMessageId };
+      const release = registerUnsavedState(submitted.kind === "chat" ? "chat-home-draft" : "new-session-draft");
+      try {
+        const next = creationAttempt(attempt.current, submitted, newClientMessageId);
+        if (next !== attempt.current) onAttempt.current?.(next);
+        attempt.current = next;
+        const request = creationRequest(submitted, next.clientMessageId);
+        const res = request.path === "/api/sessions/new"
+          ? await api.POST(request.path, { body: request.body })
+          : await api.POST(request.path, { body: request.body });
+        // An ApiError, so a refusal with a reason of its own (an attachment no
+        // longer on the device) reads as that reason, not as its bare token.
+        if (res.error) throw new ApiError(res.error);
+        if (!res.data.id) throw new Error("created conversation has no id");
+        return { submitted, id: res.data.id, clientMessageId: next.clientMessageId };
+      } finally {
+        release();
+      }
     },
     onSuccess: (accepted) => {
       const { submitted, id } = accepted;

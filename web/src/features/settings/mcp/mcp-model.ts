@@ -192,6 +192,98 @@ export function normalizeAgents(agents: readonly string[]): string[] {
   return out;
 }
 
+export interface McpAgentOption {
+  id: string;
+  name: string;
+}
+
+export interface ResolvedMcpAgentOption {
+  id: string;
+  name: string;
+  /**
+   * True when a pre-existing custom ACP agent uses a built-in id (`claude`,
+   * `codex`, or `agy`). Server-side matching restricts that id to the custom
+   * ACP agent rather than native sessions until it is removed.
+   */
+  legacyCustomAcp: boolean;
+}
+
+/** Built-in non-chat session types supported by extra MCP servers. */
+export const BUILTIN_MCP_AGENTS: readonly McpAgentOption[] = [
+  { id: "claude", name: "Claude Code" },
+  { id: "codex", name: "Codex" },
+  { id: "agy", name: "Antigravity" },
+];
+
+/**
+ * Build the ordered list of selectable agent options for MCP scope pickers and
+ * row badges, preserving one entry per id. If a legacy custom ACP agent uses a
+ * built-in id (`claude`, `codex`, or `agy`), that entry is marked as
+ * `legacyCustomAcp: true` instead of rendering duplicate checkboxes.
+ */
+export function resolveMcpAgentOptions(
+  availableAgents: readonly McpAgentOption[],
+  selectedIds: readonly string[] = [],
+): ResolvedMcpAgentOption[] {
+  const customById = new Map<string, McpAgentOption>();
+  for (const opt of availableAgents) {
+    const id = opt.id.trim();
+    if (!id || customById.has(id)) continue;
+    customById.set(id, { id, name: opt.name.trim() || id });
+  }
+
+  const resolved: ResolvedMcpAgentOption[] = [];
+  const seen = new Set<string>();
+
+  for (const builtin of BUILTIN_MCP_AGENTS) {
+    const legacy = customById.get(builtin.id);
+    if (legacy) {
+      resolved.push({ id: builtin.id, name: legacy.name, legacyCustomAcp: true });
+    } else {
+      resolved.push({ id: builtin.id, name: builtin.name, legacyCustomAcp: false });
+    }
+    seen.add(builtin.id);
+  }
+
+  for (const opt of customById.values()) {
+    if (seen.has(opt.id)) continue;
+    resolved.push({ id: opt.id, name: opt.name, legacyCustomAcp: false });
+    seen.add(opt.id);
+  }
+
+  for (const id of normalizeAgents(selectedIds)) {
+    if (seen.has(id)) continue;
+    resolved.push({ id, name: id, legacyCustomAcp: false });
+    seen.add(id);
+  }
+
+  return resolved;
+}
+
+/** Lookup map of resolved MCP agent options keyed by id. */
+export function resolveMcpAgentMap(
+  availableAgents: readonly McpAgentOption[],
+  selectedIds: readonly string[] = [],
+): ReadonlyMap<string, ResolvedMcpAgentOption> {
+  return new Map(resolveMcpAgentOptions(availableAgents, selectedIds).map((opt) => [opt.id, opt]));
+}
+
+/** Human-readable badge text for a configured agent scope id. */
+export function formatMcpAgentLabel(
+  id: string,
+  resolvedAgents: ReadonlyMap<string, ResolvedMcpAgentOption>,
+  customAcpTag: string,
+): string {
+  const opt = resolvedAgents.get(id);
+  if (!opt) return id;
+  if (opt.legacyCustomAcp) {
+    return opt.name === opt.id
+      ? `${opt.id} (${customAcpTag})`
+      : `${opt.name} (${opt.id} · ${customAcpTag})`;
+  }
+  return opt.name;
+}
+
 function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }

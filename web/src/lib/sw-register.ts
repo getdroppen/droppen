@@ -1,4 +1,5 @@
 import { router } from "@/app/router";
+import { markFrontendVersionDrifted } from "@/lib/stale-chunk";
 import { ARRIVE_EVENT, internalNavPath } from "@/lib/sw-nav";
 
 /**
@@ -17,10 +18,29 @@ import { ARRIVE_EVENT, internalNavPath } from "@/lib/sw-nav";
 export function registerSw(): void {
   if (!("serviceWorker" in navigator) || !import.meta.env.PROD) return;
 
+  // Track whether this page already had a controlling worker so only a real
+  // replacement (not the initial first-load claim) marks frontend drift.
+  let seenController = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    const next = navigator.serviceWorker.controller;
+    if (seenController !== null && next !== seenController) {
+      markFrontendVersionDrifted();
+    }
+    seenController = next;
+  });
+
   const register = () => {
     navigator.serviceWorker
       .register("/sw.js")
       .then((reg) => {
+        if (reg.active !== null && (reg.installing !== null || reg.waiting !== null)) {
+          markFrontendVersionDrifted();
+        }
+        reg.addEventListener("updatefound", () => {
+          // Only mark drift when an active worker is already installed; on a
+          // brand-new page with no prior worker, updatefound is the first install.
+          if (reg.active !== null) markFrontendVersionDrifted();
+        });
         // The browser revalidates sw.js on its own, but only occasionally;
         // checking every time the app comes to the foreground keeps a
         // long-lived installed PWA from running weeks-old cached assets.

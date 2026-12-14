@@ -13,7 +13,7 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
-import { SettingField, SettingsNote } from "@/features/settings/layout";
+import { SettingField, SettingsHint, SettingsNote } from "@/features/settings/layout";
 import {
   buildMcpServerPatch,
   collectArgInputs,
@@ -25,9 +25,11 @@ import {
   normalizeAgents,
   parseMcpTimeout,
   RESERVED_MCP_SERVER_ID,
+  resolveMcpAgentOptions,
   slugFromMcpName,
   validateMcpServerId,
   validateMcpUrl,
+  type McpAgentOption,
   type McpFormDraft,
   type McpServerInfo,
   type McpServerUpdate,
@@ -35,10 +37,7 @@ import {
 } from "./mcp-model";
 import { makeArgRow, McpHttpFields, McpStdioFields } from "./mcp-transport-fields";
 
-export interface McpAgentOption {
-  id: string;
-  name: string;
-}
+export type { McpAgentOption };
 
 const DIALOG_WIDTH = "w-[min(34rem,calc(100vw-2rem))]";
 
@@ -89,8 +88,12 @@ export interface McpServerModalProps {
   defaultTransport?: McpTransport;
   /** Existing server ids, to catch slug collisions on create. */
   takenIds: ReadonlySet<string>;
-  /** Known ACP / Antigravity agents offered in the scope picker. */
+  /** Configured custom ACP agents offered alongside built-in agents in the scope picker. */
   availableAgents: readonly McpAgentOption[];
+  /** Loading status of `/api/acp/agents` so native names are never shown before legacy overrides are known. */
+  agentsStatus?: "loading" | "error" | "ready";
+  /** Retry callback when `/api/acp/agents` failed to load. */
+  onRetryAgents?: () => void;
   saving: boolean;
   error: string | null;
   onClose: () => void;
@@ -123,6 +126,8 @@ function McpServerForm({
   defaultTransport = "http",
   takenIds,
   availableAgents,
+  agentsStatus = "ready",
+  onRetryAgents,
   saving,
   error,
   onClose,
@@ -163,17 +168,11 @@ function McpServerForm({
     timeoutParsed.error === null &&
     (!isEdit || hasPatchChanges(patch));
 
-  const allAgentOptions: McpAgentOption[] = (() => {
-    const map = new Map<string, McpAgentOption>();
-    map.set("agy", { id: "agy", name: "Antigravity" });
-    for (const opt of availableAgents) {
-      if (!map.has(opt.id)) map.set(opt.id, opt);
-    }
-    for (const id of draft.agents) {
-      if (!map.has(id)) map.set(id, { id, name: id });
-    }
-    return [...map.values()];
-  })();
+  const allAgentOptions =
+    agentsStatus === "ready" ? resolveMcpAgentOptions(availableAgents, draft.agents) : [];
+  const legacyCollidingIds = allAgentOptions
+    .filter((opt) => opt.legacyCustomAcp)
+    .map((opt) => opt.id);
 
   const toggleAgent = (agentId: string, checked: boolean) => {
     setDraft((prev) => {
@@ -300,30 +299,75 @@ function McpServerForm({
       <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">
         <span className="text-xs text-muted">{t("agent scope")}</span>
         <CheckboxField
+          data-mcp-agent-all=""
           checked={draft.agents.length === 0}
           onCheckedChange={(checked) => {
             if (checked) setDraft((prev) => ({ ...prev, agents: [] }));
           }}
-          label={t("All ACP & Antigravity agents")}
+          label={t("All sessions")}
         />
-        <div className="flex flex-wrap gap-x-4 gap-y-1.5 pl-1">
-          {allAgentOptions.map((opt) => (
-            <CheckboxField
-              key={opt.id}
-              checked={draft.agents.includes(opt.id)}
-              onCheckedChange={(checked) => toggleAgent(opt.id, Boolean(checked))}
-              label={
-                opt.name === opt.id ? (
-                  <span className="font-mono">{opt.id}</span>
-                ) : (
-                  <span>
-                    {opt.name} <span className="font-mono text-faint">({opt.id})</span>
-                  </span>
-                )
-              }
-            />
-          ))}
-        </div>
+        {agentsStatus === "loading" ? (
+          <SettingsHint data-mcp-agents-loading="" className="pl-1">
+            {t("loading agents…")}
+          </SettingsHint>
+        ) : agentsStatus === "error" ? (
+          <div data-mcp-agents-error="" className="flex flex-wrap items-center gap-2 pl-1">
+            <SettingsNote as="p" tone="danger" mono={false} className="text-2xs">
+              {t("Could not load agents.")}
+            </SettingsNote>
+            {onRetryAgents && (
+              <Button size="sm" data-mcp-agents-retry="" onClick={onRetryAgents}>
+                {t("retry")}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-x-4 gap-y-1.5 pl-1">
+            {allAgentOptions.map((opt) => (
+              <CheckboxField
+                key={opt.id}
+                data-mcp-agent-option={opt.id}
+                data-mcp-legacy-acp={opt.legacyCustomAcp ? "true" : undefined}
+                checked={draft.agents.includes(opt.id)}
+                onCheckedChange={(checked) => toggleAgent(opt.id, Boolean(checked))}
+                label={
+                  opt.legacyCustomAcp ? (
+                    opt.name === opt.id ? (
+                      <span>
+                        <span className="font-mono">{opt.id}</span>{" "}
+                        <span className="text-faint">({t("custom ACP")})</span>
+                      </span>
+                    ) : (
+                      <span>
+                        {opt.name}{" "}
+                        <span className="text-faint">
+                          (<span className="font-mono">{opt.id}</span> · {t("custom ACP")})
+                        </span>
+                      </span>
+                    )
+                  ) : opt.name === opt.id ? (
+                    <span className="font-mono">{opt.id}</span>
+                  ) : (
+                    <span>
+                      {opt.name} <span className="font-mono text-faint">({opt.id})</span>
+                    </span>
+                  )
+                }
+              />
+            ))}
+          </div>
+        )}
+        <SettingsHint data-mcp-agent-scope-hint="">
+          {t("Leave all specific agents unchecked to attach to all sessions.")}
+        </SettingsHint>
+        {legacyCollidingIds.length > 0 && (
+          <SettingsHint data-mcp-legacy-acp-hint="">
+            {t(
+              "Custom ACP agents with built-in ids ({{ids}}) match only that custom agent until removed.",
+              { ids: legacyCollidingIds.join(", ") },
+            )}
+          </SettingsHint>
+        )}
         <div className="flex items-center gap-1.5">
           <Input
             data-mcp-custom-agent-input=""

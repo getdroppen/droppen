@@ -3,6 +3,7 @@ import { CircleNotchIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import { useApps } from "@/lib/machines/queries";
 import { useVisited } from "@/lib/use-visited";
 
@@ -48,6 +49,7 @@ export function AppFrames() {
   // created app is already in the cache (AppsRail writes it on success), so
   // pruning strictly by the list is safe.
   const next = useVisited(activeId, apps ? apps.map((a) => a.id) : null);
+  useUnsavedState("app-frame", next.length > 0);
 
   return (
     <>

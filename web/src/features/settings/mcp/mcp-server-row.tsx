@@ -21,12 +21,14 @@ import { agoKey } from "@/features/settings/agents/agents-tabs";
 import { StatusWord } from "@/features/settings/agents/status-word";
 import { SettingsHint, SettingsNote } from "@/features/settings/layout";
 import {
+  formatMcpAgentLabel,
   formatStdioTarget,
   mcpCheckFailed,
   mcpServerStatus,
   type McpServerCheck,
   type McpServerInfo,
   type McpServerStatus,
+  type ResolvedMcpAgentOption,
 } from "./mcp-model";
 
 function useAgo() {
@@ -66,11 +68,6 @@ export function McpStatusWord({ status }: { status: McpServerStatus }) {
   }
 }
 
-function agentDisplayName(id: string, agentNames: ReadonlyMap<string, string>): string {
-  if (id === "agy") return "Antigravity";
-  return agentNames.get(id) ?? id;
-}
-
 export interface McpServerRowProps {
   server: McpServerInfo;
   /** Full check detail (with redacted `error`), when fetched or just run. */
@@ -85,8 +82,8 @@ export interface McpServerRowProps {
   busy?: boolean;
   /** Inline error from a toggle or check request. */
   actionError?: string | null;
-  /** Known ACP agent id → display name map for friendly scope tags. */
-  agentNames: ReadonlyMap<string, string>;
+  /** Resolved built-in and ACP agent lookup map for friendly scope tags. */
+  resolvedAgents: ReadonlyMap<string, ResolvedMcpAgentOption>;
   onToggle: (enabled: boolean) => void;
   onCheck: () => void;
   onLoadDetail: () => void;
@@ -102,7 +99,7 @@ export function McpServerRow({
   loadingDetail = false,
   busy = false,
   actionError = null,
-  agentNames,
+  resolvedAgents,
   onToggle,
   onCheck,
   onLoadDetail,
@@ -223,8 +220,12 @@ export function McpServerRow({
           <div className="flex flex-wrap items-center gap-1">
             <span>{t("agents:")}</span>
             {server.agents.length
-              ? server.agents.map((id) => <Badge key={id} className="max-w-full whitespace-normal">{agentDisplayName(id, agentNames)}</Badge>)
-              : t("all ACP & Antigravity agents")}
+              ? server.agents.map((id) => (
+                  <Badge key={id} className="max-w-full whitespace-normal">
+                    {formatMcpAgentLabel(id, resolvedAgents, t("custom ACP"))}
+                  </Badge>
+                ))
+              : t("all sessions")}
           </div>
           {readyMeta && <div data-mcp-tools="" className="font-mono text-2xs">{readyMeta}</div>}
           {failed && effectiveCheck?.error && (

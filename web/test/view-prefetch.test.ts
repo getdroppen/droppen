@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { build, type Rollup } from "vite";
 import { VIEW_FILES, viewPrefetch, type ViewPrefetchOptions } from "../build/view-prefetch.js";
-import { fetchViews, PREFETCH_CONCURRENCY } from "../src/app/view-prefetch.js";
+import { fetchViews, isPrefetchableAssetResponse, PREFETCH_CONCURRENCY } from "../src/app/view-prefetch.js";
 
 /** A small app in a temporary directory, built with the plugin: `files` are its sources under `src/`. */
 async function buildApp(files: Record<string, string>, options: ViewPrefetchOptions = {}) {
@@ -103,10 +103,10 @@ test("an exception that names no view, or a module with nothing to fetch, fails 
 });
 
 test("a build that loads no route's view, or whose code never names the marker, fails", async () => {
-  // `import()` alone is not a route's view: nothing calls lazyRouteComponent.
+  // `import()` alone is not a route's view: nothing calls lazyView / lazyRouteComponent.
   await assert.rejects(
     buildApp({ ...APP_FILES, "routes.ts": 'export const routes = [() => import("./views/session"), () => import("./views/files")];\n' }),
-    /no module loads a route's view with lazyRouteComponent/,
+    /no module loads a route's view with lazyView/,
   );
   await assert.rejects(
     buildApp({ ...APP_FILES, "main.ts": APP_FILES["main.ts"].replace(/^const files = .*$/m, "const files = null;") }),
@@ -190,4 +190,36 @@ test("a failed file stops sibling workers from fetching remaining files in the s
   const fetchedPaths = events.filter((e) => e.startsWith("fetch "));
   assert.equal(fetchedPaths.length, PREFETCH_CONCURRENCY, `no extra files scheduled after failure (${fetchedPaths.length})`);
   assert.ok(!fetchedPaths.includes("fetch /assets/next-view.js"), "subsequent view skipped too");
+});
+
+test("viewPrefetch discovers lazyView() route loaders and skips cloud-mode modules", async () => {
+  const chunks = await buildApp({
+    ...APP_FILES,
+    "router-lib.ts": "export const lazyView = (load: () => Promise<unknown>) => ({ preload: load });\n",
+    "routes.ts": [
+      'import { lazyView } from "./router-lib";',
+      'const session = () => import("./views/session");',
+      "export const routes = [",
+      '  lazyView(() => import("./views/settings")),',
+      "  lazyView(session),",
+      '  lazyView(() => import("./views/login")),',
+      '  lazyView(() => import("./views/files")),',
+      "];",
+    ].join("\n"),
+    "features/cloud/cloud-app.ts": 'import { lazyView } from "../../router-lib";\nexport const acc = lazyView(() => import("../../terminal/pane"));\n',
+    "main.ts": `${APP_FILES["main.ts"]}\nexport const loadCloud = () => import("./features/cloud/cloud-app");\n`,
+  });
+  written(chunks, [
+    [chunkOf(chunks, "views/session.ts"), chunkOf(chunks, "composer.ts")],
+    [chunkOf(chunks, "views/settings.ts")],
+    [chunkOf(chunks, "views/login.ts")],
+    [chunkOf(chunks, "views/files.ts")],
+  ]);
+});
+
+test("isPrefetchableAssetResponse rejects 200 text/html SPA fallbacks and accepts JS/CSS assets", () => {
+  assert.equal(isPrefetchableAssetResponse(new Response("export default 1;", { status: 200, headers: { "content-type": "text/javascript; charset=utf-8" } })), true);
+  assert.equal(isPrefetchableAssetResponse(new Response("body{}", { status: 200, headers: { "content-type": "text/css" } })), true);
+  assert.equal(isPrefetchableAssetResponse(new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })), false);
+  assert.equal(isPrefetchableAssetResponse(new Response("not found", { status: 404, headers: { "content-type": "text/plain" } })), false);
 });

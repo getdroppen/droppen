@@ -1,6 +1,6 @@
 /*
  * Messages from other sessions and Droppen's receipts about them, in both
- * transcript styles (`?fixture=cross-session`, `&style=flat|bubble|both`):
+ * transcript styles (`?fixture=cross-session`, `&style=flat|bubble|queue|both`):
  * backed by the shared `web/fixtures/` mock server and dataset builders.
  *
  * 100% synthetic data.
@@ -9,6 +9,8 @@ import "@/index.css";
 import { createGlobalFeedStore, GlobalFeedContext, type ServerInfo } from "@/app/global-feed";
 import { applyLanguage, type LanguagePref } from "@/i18n";
 import { BubbleRun, PeerBubble } from "@/features/sessions/bubble-run";
+import { ServerQueueList } from "@/features/sessions/server-queue";
+import type { QueuedMessage } from "@/features/sessions/session-activity";
 import { bubbleRuns, chunkItems, firstTimestamp, type Chunk } from "@/features/sessions/transcript-groups";
 import { InBubbleContext, OpenSessionContext, type OpenSessionNav, type TranscriptItem } from "@/features/sessions/transcript-context";
 import { ItemBlock } from "@/features/sessions/transcript-rows";
@@ -209,6 +211,49 @@ function Bubbles({ chunks }: { chunks: Chunk[] }) {
   );
 }
 
+const QUEUED_MESSAGES: QueuedMessage[] = [
+  { id: "q-1", text: "Run the final contract check after both reviews land.", steered: false },
+  {
+    id: "q-2",
+    text: envelope("claude/7d1e", "@builder", "The parser fix is pushed on fix/parser-escape with 14 nested-quote cases and ready for review."),
+    steered: false,
+  },
+  {
+    id: "q-3",
+    text: '<cross-session-message from="codex/1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" hop="1">\n\nFuzz corpus finished against nested escapes with zero regressions.\n</cross-session-message>',
+    steered: false,
+  },
+  {
+    id: "q-4",
+    text: RECEIPT(
+      "turn_end",
+      "idle",
+      "claude/7d1e",
+      "@builder",
+      '<state event="turn_end" status="idle" for="5m"/>\n<last-line truncated="false">Pushed the fix and asked for review.</last-line>',
+    ),
+    steered: false,
+  },
+  {
+    id: "q-5",
+    text: RECEIPT(
+      "waiting",
+      "waiting_permission",
+      "acp/9711",
+      "agy-review",
+      '<state event="waiting" status="waiting_permission" for="6m"/>\n<waiting-on kind="permission">Bash: run the full test suite</waiting-on>',
+    ),
+    steered: false,
+  },
+  {
+    id: "q-6",
+    text: "[Droppen] This session switched from account primary to standby after a quota window.",
+    steered: false,
+  },
+];
+
+const noop = () => {};
+
 function CrossSessionFixture({ style }: { style: string }) {
   const chunks = chunkItems(ITEMS, false);
   return (
@@ -224,10 +269,26 @@ function CrossSessionFixture({ style }: { style: string }) {
         </section>
       )}
       {(style === "bubble" || style === "both") && (
-        <section data-audit-row="peer-bubble">
+        <section data-audit-row="peer-bubble" className="mb-6">
           <div className="mb-1 px-4 font-mono text-2xs text-muted">Bubble transcript</div>
           <div className="border-t border-border py-2">
             <Bubbles chunks={chunks} />
+          </div>
+        </section>
+      )}
+      {(style === "queue" || style === "both") && (
+        <section data-audit-row="peer-queue">
+          <div className="mb-1 px-4 font-mono text-2xs text-muted">Queued messages</div>
+          <div className="border-t border-border">
+            <ServerQueueList
+              source="claude"
+              messages={QUEUED_MESSAGES}
+              pendingId={null}
+              restartId={null}
+              notice={null}
+              onSteer={noop}
+              onDrop={noop}
+            />
           </div>
         </section>
       )}

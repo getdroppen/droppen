@@ -50,6 +50,7 @@ import { PROVIDER_NAME } from "@/lib/provider-name";
 import { canStartOn, DevicePicker, deviceNote } from "@/features/machines/device-picker";
 import { errorText } from "@/api/errors";
 import { cn } from "@/lib/cn";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import { safeLocalStorage } from "@/lib/storage";
 import { basename, formatRelative } from "@/lib/format";
 import { isImeKeydown } from "@/lib/ime";
@@ -399,6 +400,8 @@ export function NewSessionView({
       });
     },
   });
+
+  useUnsavedState("new-session-draft", !empty || busy || sendQueued);
 
   // What was typed goes along to the other device, unless something is
   // already typed there; the attachments stay, uploaded where they are.

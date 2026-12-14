@@ -24,6 +24,7 @@ import {
   type SentLayout,
 } from "./screen-sync";
 import { authHeader } from "@/lib/auth";
+import { useUnsavedState } from "@/lib/unsaved-state";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { mq } from "@/lib/machines/query";
@@ -426,6 +427,11 @@ export function ScreensProvider({ children }: { children: React.ReactNode }) {
   }, [cachedTreeApi]);
 
   const isScreenUnsaved = useCallback((id: string) => isUnsaved(copy.syncs[id]), [copy.syncs]);
+  const hasUnsavedScreenLayout = useMemo(
+    () => Object.values(copy.syncs).some((sync) => hasPendingEdit(sync) || isUnsaved(sync)),
+    [copy.syncs],
+  );
+  useUnsavedState("screen-layout-unsaved", hasUnsavedScreenLayout);
   const screenSaveError = useCallback((id: string) => saveError(copy.syncs[id]), [copy.syncs]);
   const conflictNoticeAt = useCallback((id: string) => notices[id] ?? null, [notices]);
 

@@ -77,12 +77,19 @@ export async function fetchViews(
   }
 }
 
+/** Whether a background prefetch response is a real asset rather than an SPA HTML fallback. */
+export function isPrefetchableAssetResponse(res: Pick<Response, "ok" | "headers">): boolean {
+  if (!res.ok) return false;
+  return !/\btext\/html\b/i.test(res.headers.get("content-type") ?? "");
+}
+
 async function fetchFile(path: string): Promise<boolean> {
   try {
     const res = await fetch(path, { priority: "low" });
+    if (!isPrefetchableAssetResponse(res)) return false;
     // Read to the end: a cache keeps only a whole response.
-    if (res.ok) await res.arrayBuffer();
-    return res.ok;
+    await res.arrayBuffer();
+    return true;
   } catch {
     return false;
   }
