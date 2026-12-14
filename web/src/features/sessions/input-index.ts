@@ -345,12 +345,15 @@ export const RAIL_END = 74;
 
 /**
  * What a cap says for the `n` inputs past its end, short enough for one line:
- * `+N` under a thousand, whole thousands from there, rounded down so it never
- * says more than there are (`+1K` for 1,049, `+999K` for 999,999). The exact
- * number is in the cap's title and label.
+ * `+N` under a thousand, whole thousands under a million, whole millions from
+ * there, each rounded down so it never says more than there are (`+1K` for
+ * 1,049, `+999K` for 999,999, `+1M` for 1,999,999). The exact number is in the
+ * cap's title and label.
  */
 export function capCount(n: number): string {
-  return n < 1000 ? `+${n}` : `+${Math.floor(n / 1000)}K`;
+  if (n < 1000) return `+${n}`;
+  if (n < 1_000_000) return `+${Math.floor(n / 1000)}K`;
+  return `+${Math.floor(n / 1_000_000)}M`;
 }
 
 /** Which of a rail's dots are drawn, and how far apart. */
