@@ -1194,10 +1194,17 @@ async function auditCrossSession(theme, view, context) {
     const visuals = await inspectVisualInvariants(page, { extraSelectors: ["[data-session-card-popup]"] });
     const details = await page.evaluate(() => {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
+      const queue = root.querySelector('[data-audit-row="peer-queue"]');
+      const transcriptPeers = [...root.querySelectorAll("[data-peer-message]")].filter((m) => !queue?.contains(m));
+      const queueDetails = queue ? [...queue.querySelectorAll("[data-receipt-details]")] : [];
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
-        userHeads: [...root.querySelectorAll("[data-peer-message]")].filter((m) => /\bUSER\b/.test(m.textContent ?? "")).length,
-        peers: root.querySelectorAll("[data-peer-message]").length,
+        userHeads: transcriptPeers.filter((m) => /\bUSER\b/.test(m.textContent ?? "")).length,
+        peers: transcriptPeers.length,
+        queuePeers: queue ? queue.querySelectorAll("[data-peer-message]").length : 0,
+        queueReceipts: queue ? queue.querySelectorAll("[data-status-receipt]").length : 0,
+        queueNotices: queue ? queue.querySelectorAll("[data-queue-notice]").length : 0,
+        queueReceiptDetailsHidden: queueDetails.filter((el) => el.getBoundingClientRect().width < 8).length,
         peerBubbles: root.querySelectorAll("[data-peer-bubble]").length,
         links: root.querySelectorAll("a[data-session-name][href]").length,
       };
@@ -1261,6 +1268,20 @@ async function auditCrossSession(theme, view, context) {
   v("overview", overview);
   if (overview.userHeads) fail("cross-session.no-user-head", overview.userHeads, "no message from another session is signed USER");
   if (overview.peers < 6 || overview.peerBubbles < 3) fail("cross-session.rows", { peers: overview.peers, peerBubbles: overview.peerBubbles }, "every message from another session drawn, in its own bubble in the bubble style");
+  if (overview.queuePeers < 2 || overview.queueReceipts < 2 || overview.queueNotices < 1) {
+    fail(
+      "cross-session.queue-rows",
+      { queuePeers: overview.queuePeers, queueReceipts: overview.queueReceipts, queueNotices: overview.queueNotices },
+      "queued cross-session messages, status receipts, and notices render in the queue section",
+    );
+  }
+  if (overview.queueReceiptDetailsHidden > 0) {
+    fail(
+      "cross-session.queue-receipt-details",
+      { hidden: overview.queueReceiptDetailsHidden },
+      "queued status receipt facts stay visible beside long session names",
+    );
+  }
 
   // The card is measured where a reader meets it: the first message, in a viewport of the device's own height.
   await page.setViewportSize({ width: view.width, height: view.height });
