@@ -336,6 +336,41 @@ async fn a_turn_that_asked_for_approvals_records_no_permission_reading() {
     );
 }
 
+#[tokio::test]
+async fn granular_mcp_only_approval_policy_round_trips_for_sandboxed_modes() {
+    const MCP_ONLY: &str =
+        r#"{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}}"#;
+    const MCP_ONLY_MINIMAL: &str = r#"{"granular":{"sandbox_approval":false,"rules":false,"mcp_elicitations":true}}"#;
+    const SANDBOX_ENABLED: &str =
+        r#"{"granular":{"sandbox_approval":true,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}}"#;
+    const RULES_ENABLED: &str =
+        r#"{"granular":{"sandbox_approval":false,"rules":true,"skill_approval":false,"request_permissions":false,"mcp_elicitations":true}}"#;
+    const MCP_DISABLED: &str =
+        r#"{"granular":{"sandbox_approval":false,"rules":false,"skill_approval":false,"request_permissions":false,"mcp_elicitations":false}}"#;
+
+    for (approval, sandbox, expected) in [
+        (MCP_ONLY, r#"{"type":"workspace-write"}"#, Some("auto")),
+        (MCP_ONLY, r#"{"type":"read-only"}"#, Some("read-only")),
+        (MCP_ONLY_MINIMAL, r#"{"type":"workspace-write"}"#, Some("auto")),
+        (MCP_ONLY_MINIMAL, r#"{"type":"read-only"}"#, Some("read-only")),
+        (MCP_ONLY, r#"{"type":"danger-full-access"}"#, None),
+        (SANDBOX_ENABLED, r#"{"type":"workspace-write"}"#, None),
+        (RULES_ENABLED, r#"{"type":"workspace-write"}"#, None),
+        (MCP_DISABLED, r#"{"type":"workspace-write"}"#, None),
+    ] {
+        let line = format!(
+            r#"{{"type":"turn_context","timestamp":"2026-05-09T17:00:00.000Z","payload":{{"model":"gpt-5.5","approval_policy":{approval},"sandbox_policy":{sandbox}}}}}"#
+        );
+        let (_dir, path) = rollout(&[&line]);
+        let choice = read_codex_cli_choice(&path).await.expect("choice");
+        assert_eq!(
+            choice.permission.as_ref().map(String::as_str),
+            expected,
+            "approval={approval}, sandbox={sandbox}"
+        );
+    }
+}
+
 /// Codex names the model once per turn, in the `turn_context` that opens it,
 /// so an item takes the newest one above it — and a downgrade is visible only
 /// as the next `turn_context` saying something else.
