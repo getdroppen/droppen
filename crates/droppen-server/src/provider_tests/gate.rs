@@ -92,7 +92,7 @@ impl Source {
                 }
             })
             .collect();
-        for module in ["feed/mod.rs", "droppen-drive/src/lib.rs"] {
+        for module in ["droppen-drive/src/feed.rs", "droppen-drive/src/lib.rs"] {
             assert!(
                 sources.iter().any(|source| source.path.ends_with(module) && !source.code.0.is_empty() && source.sees_base),
                 "the scans read {module} as code that can reach the base"

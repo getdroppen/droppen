@@ -1,3 +1,14 @@
+//! Pages of a transcript, and where a resume or a live delta starts.
+
+use std::borrow::Borrow;
+
+use serde::Serialize;
+
+use droppen_sessions::loader::{encode_fp, Fp, Transcript, RESUME_OVERLAP};
+use droppen_sessions::util::TranscriptItem;
+
+use super::{HEAD_KEEP, MAX_DELTA_ITEMS, MAX_HISTORY_BYTES, MAX_HISTORY_ITEMS, MAX_RESUME_ITEMS, SESSION_PAGE_SIZE, TAIL_KEEP};
+
 /// A window onto a transcript.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

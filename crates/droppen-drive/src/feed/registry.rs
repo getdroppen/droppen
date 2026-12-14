@@ -1,6 +1,27 @@
+//! The live feeds, and a socket's attachment to one.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::Drive;
+use droppen_sessions::loader::Transcript;
+use droppen_sessions::Source;
+
+use super::frames::{delta_frame, draft_frame, reset_frame, resume_frame, snapshot_frame, state_frame_string};
+#[cfg(doc)]
+use super::paging::resume_point;
+use super::paging::{live_delta, ResumeFrom};
+use super::state::StateAndTranscript;
+use super::watch::{watch_session, WatchTarget};
+use super::{BROADCAST_CAPACITY, SESSION_PAGE_SIZE};
+
 /// A frame as it goes out on the wire, before per-client tailoring.
 #[derive(Debug, Clone)]
-enum Broadcast {
+pub(super) enum Broadcast {
     /// The transcript changed: everyone re-derives their own delta or reset
     /// against the version they hold.
     Transcript { sig: String, transcript: Arc<Transcript> },
@@ -18,22 +39,22 @@ enum Broadcast {
 /// The broadcast alone cannot serve a client that the buffer lapped: by
 /// definition it no longer knows what it missed. This is what it resyncs from,
 /// and what a client's own `resync` request is answered from.
-type Latest = Arc<Mutex<(String, Arc<Transcript>)>>;
+pub(super) type Latest = Arc<Mutex<(String, Arc<Transcript>)>>;
 
 /// The last `draft` frame the watcher sent, for a client the broadcast lapped:
 /// the transcript it catches up from [`Latest`], and the draft from here.
-type LatestDraft = Arc<Mutex<Option<Arc<str>>>>;
+pub(super) type LatestDraft = Arc<Mutex<Option<Arc<str>>>>;
 
 /// The shared per-session watcher, alive while at least one socket is attached.
-struct Feed {
-    tx: broadcast::Sender<Broadcast>,
-    cancel: CancellationToken,
-    clients: usize,
-    latest: Latest,
-    latest_draft: LatestDraft,
+pub(super) struct Feed {
+    pub(super) tx: broadcast::Sender<Broadcast>,
+    pub(super) cancel: CancellationToken,
+    pub(super) clients: usize,
+    pub(super) latest: Latest,
+    pub(super) latest_draft: LatestDraft,
     /// Asks the watcher to push the session's state now rather than at the
     /// next poll; see [`FeedRegistry::poke`].
-    poke: Arc<tokio::sync::Notify>,
+    pub(super) poke: Arc<tokio::sync::Notify>,
 }
 
 /// Every live feed, keyed by `source/id`.
@@ -46,7 +67,7 @@ struct Feed {
 /// other's watchers.
 #[derive(Default)]
 pub struct FeedRegistry {
-    feeds: Mutex<HashMap<String, Feed>>,
+    pub(super) feeds: Mutex<HashMap<String, Feed>>,
 }
 
 impl FeedRegistry {
@@ -111,7 +132,7 @@ impl FeedRegistry {
     /// The sender identity is what makes it safe to call late: by the time a
     /// cancelled watcher notices, the key may already have been re-taken by a
     /// fresh feed, which must not be torn down in its place.
-    fn stop(&self, key: &str, tx: &broadcast::Sender<Broadcast>) {
+    pub(super) fn stop(&self, key: &str, tx: &broadcast::Sender<Broadcast>) {
         let mut feeds = self.feeds.lock().expect("feed registry poisoned");
         if feeds.get(key).is_some_and(|feed| feed.tx.same_channel(tx)) {
             feeds.remove(key);
@@ -129,13 +150,13 @@ impl droppen_provider::SessionFeeds for FeedRegistry {
 
 /// A socket's handle on a feed; dropping it detaches and may stop the watcher.
 pub struct FeedAttachment {
-    registry: Arc<FeedRegistry>,
-    key: String,
-    rx: broadcast::Receiver<Broadcast>,
+    pub(super) registry: Arc<FeedRegistry>,
+    pub(super) key: String,
+    pub(super) rx: broadcast::Receiver<Broadcast>,
     /// What the watcher last read, for resyncing after a lag.
-    latest: Latest,
+    pub(super) latest: Latest,
     /// The signature this client last received a page for.
-    sent_sig: String,
+    pub(super) sent_sig: String,
     /// The version this client holds, through the end of its window: what its
     /// next delta is cut against. The parse and not just its chain, because a
     /// chip can change where the chain does not ([`live_delta`]); it is the
@@ -143,12 +164,12 @@ pub struct FeedAttachment {
     ///
     /// Only for live tailoring. An attach does not need it — the client's own
     /// `since`/`fp` say what it holds — which is why a restart loses nothing.
-    sent: Arc<Transcript>,
+    pub(super) sent: Arc<Transcript>,
     /// The watcher's last `draft` frame, for after a lag.
-    latest_draft: LatestDraft,
+    pub(super) latest_draft: LatestDraft,
     /// A frame owed to this client before anything the broadcast has: the
     /// draft a lag skipped, which follows the catch-up that replaced it.
-    owed: Option<String>,
+    pub(super) owed: Option<String>,
 }
 
 impl Drop for FeedAttachment {

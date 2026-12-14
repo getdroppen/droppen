@@ -1,7 +1,22 @@
+//! The frames a feed sends, serialized.
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use droppen_provider::drafts::Draft;
+use droppen_sessions::loader::Transcript;
+use droppen_sessions::util::TranscriptItem;
+
+use super::paging::{resume_point, ResumeFrom};
+use super::state::SessionState;
+use super::{MAX_RESUME_BYTES, SESSION_PAGE_SIZE};
+
 /// The resume delta for a client holding `resume`, or `None` when it needs a
 /// fresh window — see [`resume_point`] for the rule, and [`MAX_RESUME_BYTES`]
 /// for the one thing it cannot see from the chain.
-fn resume_frame(sig: &str, transcript: &Transcript, resume: &ResumeFrom) -> Option<String> {
+pub(super) fn resume_frame(sig: &str, transcript: &Transcript, resume: &ResumeFrom) -> Option<String> {
     let from = resume_point(transcript.chain(), resume)?;
     let frame = delta_frame(sig, None, transcript, from);
     (frame.len() <= MAX_RESUME_BYTES).then_some(frame)
@@ -13,7 +28,7 @@ fn resume_frame(sig: &str, transcript: &Transcript, resume: &ResumeFrom) -> Opti
 /// `items` from there, which always run to the end of the transcript.
 /// `previousSig` is the signature the client was last sent, for clients that
 /// still chain on it; a resume has none to name.
-fn delta_frame(sig: &str, previous_sig: Option<&str>, transcript: &Transcript, from: usize) -> String {
+pub(super) fn delta_frame(sig: &str, previous_sig: Option<&str>, transcript: &Transcript, from: usize) -> String {
     let len = transcript.len();
     let from = from.min(len);
     #[derive(Serialize)]
@@ -76,7 +91,7 @@ fn borrowed_page_fields(transcript: &Transcript, size: usize) -> PageFields<'_> 
 /// `{"type":"snapshot", sig, ...state, ...page, omittedItems, prefixFp, startFp}`
 /// — the flattened shape `useSessionFeed` in
 /// `web/src/features/sessions/session-detail.tsx` reads.
-fn snapshot_frame(sig: &str, state: &SessionState, transcript: &Transcript, page_size: usize) -> String {
+pub(super) fn snapshot_frame(sig: &str, state: &SessionState, transcript: &Transcript, page_size: usize) -> String {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct SnapshotFrame<'a> {
@@ -98,7 +113,7 @@ fn snapshot_frame(sig: &str, state: &SessionState, transcript: &Transcript, page
 
 /// `{"type":"reset", sig, ...page, omittedItems, prefixFp, startFp}`: the
 /// client's window is replaced, whatever it held.
-fn reset_frame(sig: &str, transcript: &Transcript) -> String {
+pub(super) fn reset_frame(sig: &str, transcript: &Transcript) -> String {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct ResetFrame<'a> {
@@ -122,17 +137,17 @@ struct StateFrame<'a> {
     state: &'a SessionState,
 }
 
-fn state_frame(state: &SessionState) -> Value {
+pub(super) fn state_frame(state: &SessionState) -> Value {
     serde_json::to_value(StateFrame { r#type: "state", state }).unwrap_or(Value::Null)
 }
 
-fn state_frame_string(state: &SessionState) -> String {
+pub(super) fn state_frame_string(state: &SessionState) -> String {
     serde_json::to_string(&StateFrame { r#type: "state", state }).unwrap_or_default()
 }
 
 /// `{"type":"draft", turn, v, blocks}`. An empty `blocks` is a draft with no
 /// think in flight, which is how a page is told the count is over.
-fn draft_frame(draft: &Draft) -> String {
+pub(super) fn draft_frame(draft: &Draft) -> String {
     #[derive(Serialize)]
     struct DraftFrame<'a> {
         r#type: &'static str,

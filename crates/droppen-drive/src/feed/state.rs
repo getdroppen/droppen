@@ -1,3 +1,20 @@
+//! A session's state, alone or read together with its transcript.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Serialize;
+
+use crate::Drive;
+use droppen_instance::paths::ClaudeRoot;
+use droppen_sessions::account::AccountRef;
+use droppen_sessions::loader::Transcript;
+use droppen_sessions::{file_signature, CliChoice, Injection, SessionDetail, SessionSummary, Source, TranscriptSources};
+
+use super::paging::transcript_page;
+#[cfg(doc)]
+use super::registry::attach_session_feed_with;
+
 /// The newest parse of `file_path` there is, and the signature it was taken
 /// at, for a route that proves its answer against its client's fingerprint
 /// (`holds`): served from instead of a load at `sig`, so that a transcript that
@@ -236,9 +253,9 @@ pub async fn load_session_state(drive: &Arc<Drive>, source: Source, id: &str) ->
 const STATE_READS: usize = 3;
 
 /// A session's state and transcript, of one transcript signature.
-struct StateAndTranscript {
-    state: SessionState,
-    file_path: PathBuf,
+pub(super) struct StateAndTranscript {
+    pub(super) state: SessionState,
+    pub(super) file_path: PathBuf,
     /// The signature `transcript` is the parse at; empty when the read failed
     /// and it is the last good parse, or no items
     /// ([`TranscriptSources::load_checked`]). Empty names no version of the
@@ -246,8 +263,8 @@ struct StateAndTranscript {
     /// a client joining a watcher that has read one opens with that instead
     /// ([`attach_session_feed_with`]), and a client polling the REST detail is
     /// not told that the one on disk is the one it holds.
-    sig: String,
-    transcript: Arc<Transcript>,
+    pub(super) sig: String,
+    pub(super) transcript: Arc<Transcript>,
 }
 
 impl StateAndTranscript {
@@ -262,7 +279,7 @@ impl StateAndTranscript {
     /// than the one signed (the session moved in between) has the file
     /// looked up and read again too; the last read takes the file its state
     /// names. A transcript gone by the second signature is served as read.
-    async fn read(drive: &Arc<Drive>, source: Source, id: &str) -> Option<Self> {
+    pub(super) async fn read(drive: &Arc<Drive>, source: Source, id: &str) -> Option<Self> {
         let mut file_path = drive.transcripts.find_file(&drive.paths, source, id).await?;
         let mut sig = file_signature(&file_path).await?;
         let mut reads = 0;

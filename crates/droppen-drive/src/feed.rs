@@ -77,24 +77,47 @@ mod registry;
 mod state;
 mod watch;
 
-use std::borrow::Borrow;
-use std::collections::HashMap;
+#[cfg(test)]
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+#[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 use tokio::sync::broadcast;
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 use crate::Drive;
+#[cfg(test)]
 use droppen_provider::drafts::Draft;
-use droppen_instance::paths::{ClaudeRoot, Paths};
-use droppen_sessions::account::AccountRef;
-use droppen_sessions::loader::{encode_fp, Fp, Transcript, RESUME_OVERLAP};
+#[cfg(test)]
+use droppen_sessions::loader::encode_fp;
+#[cfg(any(test, doc))]
+use droppen_sessions::loader::{Transcript, RESUME_OVERLAP};
+#[cfg(test)]
 use droppen_sessions::util::TranscriptItem;
-use droppen_sessions::{file_signature, CliChoice, Injection, SessionDetail, SessionSummary, Source, TranscriptSources};
-use droppen_base::watch;
+#[cfg(test)]
+use droppen_sessions::file_signature;
+
+#[cfg(test)]
+use frames::{delta_frame, draft_frame, reset_frame, resume_frame};
+pub(crate) use paging::json_len;
+pub use paging::{
+    common_prefix, history_anchor_holds, live_delta, live_delta_from, resume_point, transcript_page, transcript_range, truncate_items, ResumeFrom,
+    TranscriptPage,
+};
+#[cfg(any(test, doc))]
+use registry::Feed;
+#[cfg(test)]
+use registry::{Broadcast, Latest};
+pub use registry::{attach_session_feed, attach_session_feed_with, Attached, FeedAttachment, FeedRegistry};
+pub(crate) use state::cli_choice_of;
+pub use state::{load_session_detail, load_session_detail_if_changed, load_session_state, newest_parse_holding, SessionState};
+#[cfg(test)]
+use watch::{refresh_items, Seen, FAILED_READ_MAX_DELAY, FAILED_READ_SLACK};
 
 /// How many items one page of transcript holds.
 pub const SESSION_PAGE_SIZE: usize = 200;

@@ -1,25 +1,45 @@
+//! The one task per session that watches its transcript, state and draft.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::Drive;
+use droppen_base::watch;
+use droppen_instance::paths::Paths;
+use droppen_provider::drafts::Draft;
+use droppen_sessions::{file_signature, Source, TranscriptSources};
+
+use super::frames::{draft_frame, state_frame};
+use super::registry::{Broadcast, FeedRegistry, Latest, LatestDraft};
+use super::state::load_session_state;
+use super::{DRAFT_THROTTLE, STATE_INTERVAL, WATCH_DEBOUNCE};
+
 /// Everything the watcher task needs to identify and serve one session.
-struct WatchTarget {
-    drive: Arc<Drive>,
+pub(super) struct WatchTarget {
+    pub(super) drive: Arc<Drive>,
     /// Weak so a watcher never keeps the registry (and therefore the whole
     /// application state) alive past shutdown.
-    registry: std::sync::Weak<FeedRegistry>,
-    key: String,
-    source: Source,
-    id: String,
-    file_path: PathBuf,
-    latest: Latest,
-    latest_draft: LatestDraft,
+    pub(super) registry: std::sync::Weak<FeedRegistry>,
+    pub(super) key: String,
+    pub(super) source: Source,
+    pub(super) id: String,
+    pub(super) file_path: PathBuf,
+    pub(super) latest: Latest,
+    pub(super) latest_draft: LatestDraft,
     /// The session's draft, or `None` for a session that cannot have one.
-    drafts: Option<tokio::sync::watch::Receiver<Draft>>,
+    pub(super) drafts: Option<tokio::sync::watch::Receiver<Draft>>,
     /// The `draft` frame the watcher starts out believing it has sent.
-    sent_draft: String,
+    pub(super) sent_draft: String,
     /// See [`FeedRegistry::poke`].
-    poke: Arc<tokio::sync::Notify>,
+    pub(super) poke: Arc<tokio::sync::Notify>,
 }
 
 /// The one task per session that watches the file and pushes frames.
-async fn watch_session(target: WatchTarget, last_sig: String, tx: broadcast::Sender<Broadcast>, cancel: CancellationToken) {
+pub(super) async fn watch_session(target: WatchTarget, last_sig: String, tx: broadcast::Sender<Broadcast>, cancel: CancellationToken) {
     let WatchTarget {
         drive,
         registry,
@@ -165,19 +185,19 @@ fn push_draft(draft: &Draft, tx: &broadcast::Sender<Broadcast>, latest_draft: &L
 
 /// The longest the watcher waits before reading again a version of the
 /// transcript it could not read ([`FailedRead`]).
-const FAILED_READ_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const FAILED_READ_MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How early a poll may come and still end the wait of a [`FailedRead`]:
 /// half a poll.
-const FAILED_READ_SLACK: std::time::Duration = std::time::Duration::from_millis(STATE_INTERVAL.as_millis() as u64 / 2);
+pub(super) const FAILED_READ_SLACK: std::time::Duration = std::time::Duration::from_millis(STATE_INTERVAL.as_millis() as u64 / 2);
 
 /// What the watcher has made of the transcript.
 #[derive(Debug, Default)]
-struct Seen {
+pub(super) struct Seen {
     /// The signature of the version it last sent.
-    sig: String,
+    pub(super) sig: String,
     /// A newer version it could not read, while it waits to read it again.
-    failed: Option<FailedRead>,
+    pub(super) failed: Option<FailedRead>,
 }
 
 /// A version of the transcript the watcher could not read, and when it reads
@@ -197,16 +217,16 @@ struct Seen {
 /// poll more. A version some other reader has parsed meanwhile (a REST
 /// detail, say) ends the wait at once: it is taken from the cache, no read.
 #[derive(Debug)]
-struct FailedRead {
-    sig: String,
-    delay: std::time::Duration,
-    retry_at: tokio::time::Instant,
+pub(super) struct FailedRead {
+    pub(super) sig: String,
+    pub(super) delay: std::time::Duration,
+    pub(super) retry_at: tokio::time::Instant,
 }
 
 /// Read the transcript again if it changed: `Some(true)` when it did and
 /// everyone has been told, `Some(false)` when it had not or could not be read,
 /// and `None` once it is gone and the feed should close.
-async fn refresh_items(
+pub(super) async fn refresh_items(
     paths: &Paths,
     transcripts: &TranscriptSources,
     source: Source,
