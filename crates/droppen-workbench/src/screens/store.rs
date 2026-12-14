@@ -10,9 +10,9 @@ use serde::Serialize;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
-use droppen_http::refresh::Refresh;
 use droppen_http::error::ApiError;
 use droppen_http::openapi_ext::{AnyValue, Optional};
+use droppen_http::refresh::Refresh;
 use droppen_instance::paths::Paths;
 
 use super::layout::{picker_leaf, ScreenNode};
@@ -347,7 +347,6 @@ impl ScreenStore {
     }
 }
 
-
 /// A screen write that did not happen, and what the client is told instead.
 #[derive(Debug)]
 enum Refused {
@@ -429,9 +428,6 @@ impl AnnounceScreensExt for Refresh {
         ScreensFrame::List { list_revision }.publish(self);
     }
 }
-
-
-
 
 /// `wanted` first, as far as it names screens that exist, then every screen it
 /// does not name in the order it already had.

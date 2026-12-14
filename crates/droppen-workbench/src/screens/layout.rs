@@ -3,9 +3,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{new_id, MAX_CONTENT_ID, MAX_LEAF_ID, MAX_LEAVES, MIN_RATIO};
 #[cfg(doc)]
 use super::Screen;
+use super::{new_id, MAX_CONTENT_ID, MAX_LEAF_ID, MAX_LEAVES, MIN_RATIO};
 
 /// The content of a pane showing nothing yet.
 #[cfg(test)]
@@ -92,7 +92,9 @@ pub(super) enum PaneContent {
         #[serde(skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
     },
-    Browser { id: String },
+    Browser {
+        id: String,
+    },
 }
 
 impl Node {
@@ -394,7 +396,6 @@ fn is_format(c: char) -> bool {
             | '\u{E0020}'..='\u{E007F}'
     )
 }
-
 
 /// The most a plugin pane's `state` may weigh, as JSON.
 const PLUGIN_PANE_STATE_BYTES: usize = 2048;

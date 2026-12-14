@@ -5,9 +5,9 @@ use std::sync::Arc;
 use gotcha::axum::extract::FromRef;
 use gotcha::{api, GotchaRouter, Json, State};
 
-use droppen_http::refresh::Refresh;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+use droppen_http::refresh::Refresh;
 use droppen_http::SendResult;
 use droppen_instance::paths::Paths;
 
@@ -88,7 +88,9 @@ pub async fn delete_screen(
     ApiPath(id): ApiPath<String>,
     ApiQuery(query): ApiQuery<ScreenDeleteQuery>,
 ) -> Result<Json<SendResult>, ApiError> {
-    ScreenStore::of(&state.paths).delete(&state.refresh, &id, query.base_list_revision).await?;
+    ScreenStore::of(&state.paths)
+        .delete(&state.refresh, &id, query.base_list_revision)
+        .await?;
     Ok(Json(SendResult { accepted: true }))
 }
 

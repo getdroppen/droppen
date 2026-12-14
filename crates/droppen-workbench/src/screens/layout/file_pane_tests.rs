@@ -31,7 +31,11 @@ fn a_pane_keeps_the_device_it_is_on() {
     let plain = json!({ "kind": "session", "source": "claude", "id": "s1" });
     assert_eq!(PaneContent::sanitize(Some(&plain)).to_value(), plain);
     let starting = json!({ "kind": "new-session" });
-    assert_eq!(PaneContent::sanitize(Some(&starting)).to_value(), starting, "a session being started stays one");
+    assert_eq!(
+        PaneContent::sanitize(Some(&starting)).to_value(),
+        starting,
+        "a session being started stays one"
+    );
     let mut extra = starting.clone();
     extra["id"] = json!("s1");
     assert_eq!(PaneContent::sanitize(Some(&extra)).to_value(), starting, "and carries nothing else");

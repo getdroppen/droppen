@@ -10,10 +10,18 @@ fn a_plugin_pane_keeps_its_ids_and_a_small_flat_state() {
     assert_eq!(PaneContent::sanitize(Some(&content)).to_value(), content);
     let mut extra = content.clone();
     extra["unknown"] = json!("dropped");
-    assert_eq!(PaneContent::sanitize(Some(&extra)).to_value(), content, "unknown fields go, the pane stays");
+    assert_eq!(
+        PaneContent::sanitize(Some(&extra)).to_value(),
+        content,
+        "unknown fields go, the pane stays"
+    );
     let mut on_other = content.clone();
     on_other["machine"] = json!("elsewhere");
-    assert_eq!(PaneContent::sanitize(Some(&on_other)).to_value(), on_other, "plugin panes keep their device");
+    assert_eq!(
+        PaneContent::sanitize(Some(&on_other)).to_value(),
+        on_other,
+        "plugin panes keep their device"
+    );
     let bare = json!({ "kind": "plugin", "plugin": "tasks", "pane": "c" });
     assert_eq!(PaneContent::sanitize(Some(&bare)).to_value(), bare);
     let layout = json!({ "type": "leaf", "id": "plugin-1", "content": content });
@@ -58,5 +66,8 @@ fn a_plugin_pane_with_bad_ids_is_an_empty_slot() {
 
 #[test]
 fn the_legacy_tasks_pane_is_kept_for_ever() {
-    assert_eq!(PaneContent::sanitize(Some(&json!({ "kind": "tasks" }))).to_value(), json!({ "kind": "tasks" }));
+    assert_eq!(
+        PaneContent::sanitize(Some(&json!({ "kind": "tasks" }))).to_value(),
+        json!({ "kind": "tasks" })
+    );
 }

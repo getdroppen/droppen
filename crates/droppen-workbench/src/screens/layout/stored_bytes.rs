@@ -33,7 +33,10 @@ fn a_full_tree_with_the_kinds_on_a_device() {
             "s2",
             "column",
             json!(2),
-            leaf("l1", json!({ "kind": "session", "source": "claude", "id": "sess-1", "machine": m, "x": 1 })),
+            leaf(
+                "l1",
+                json!({ "kind": "session", "source": "claude", "id": "sess-1", "machine": m, "x": 1 }),
+            ),
             leaf("l2", json!({ "kind": "chat", "chatKind": "api", "id": "chat-1", "machine": m })),
         ),
         split(
@@ -83,8 +86,11 @@ fn a_tree_with_the_other_kinds_and_degraded_content() {
             "row",
             json!(0.5),
             leaf("l1", json!({ "kind": "tasks", "machine": m })),
-            leaf("l2", json!({ "kind": "plugin", "plugin": "tasks", "pane": "checklist", "machine": m,
-                              "state": { "zeta": 1, "alpha": "a", "on": true, "none": null } })),
+            leaf(
+                "l2",
+                json!({ "kind": "plugin", "plugin": "tasks", "pane": "checklist", "machine": m,
+                              "state": { "zeta": 1, "alpha": "a", "on": true, "none": null } }),
+            ),
         ),
         split(
             "s3",
@@ -129,7 +135,19 @@ fn a_split_past_the_budget_becomes_a_leaf() {
         "row",
         json!(0.5),
         t("l1"),
-        split("s2", "row", json!(0.5), t("l2"), split("s3", "row", json!(0.5), t("l3"), split("s4", "row", json!(0.5), t("l4"), split("s5", "row", json!(0.5), t("l5"), deep)))),
+        split(
+            "s2",
+            "row",
+            json!(0.5),
+            t("l2"),
+            split(
+                "s3",
+                "row",
+                json!(0.5),
+                t("l3"),
+                split("s4", "row", json!(0.5), t("l4"), split("s5", "row", json!(0.5), t("l5"), deep)),
+            ),
+        ),
     );
     assert_eq!(
         bytes(&layout),
