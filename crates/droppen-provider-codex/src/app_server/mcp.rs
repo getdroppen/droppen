@@ -54,7 +54,6 @@ use super::approval::GRANULAR_DOWNGRADE_NOTICE;
 use super::codex_config::{discover_existing_codex_mcp, is_mcp_config_error, resolve_codex_mounts, DisableScope};
 use super::driver::Driver;
 use super::handshake::HandshakeOutcome;
-use super::protocol::ThreadSettings;
 use super::{claim_refusal, Cmd, CodexAccount, CodexRun, CodexRuns};
 
 /// Agent identifier used in MCP `agents` filters for Codex sessions.
@@ -916,12 +915,7 @@ impl Driver {
         let old_run_id = self.record.run_id.clone();
         self.state.cursor = opened.link.at();
         self.state.granular_supported = opened.granular_supported;
-        self.state.settings = serde_json::to_value(ThreadSettings {
-            model: &opened.result["model"],
-            effort: &opened.result["reasoningEffort"],
-            sandbox_policy: &opened.result["sandbox"],
-        })
-        .expect("thread settings encode");
+        super::driver_io::apply_reopened_settings(&mut self.state, &opened.result);
         self.record = runs::RunRecord {
             run_id: new_uuid(),
             source: Source::Codex,

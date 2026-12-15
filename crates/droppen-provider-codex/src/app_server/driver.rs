@@ -899,11 +899,11 @@ impl Driver {
                             }
                         }
                     }
-                    for key in ["model", "effort", "sandboxPolicy"] {
-                        if let Some(v) = sent.params.get(key) {
-                            self.state.settings[key] = v.clone();
-                        }
-                    }
+                    super::driver_io::apply_turn_ack_settings(
+                        &mut self.state,
+                        &sent.params,
+                        self.record.payload.chat == Some(true),
+                    );
                 }
                 QueueOutcome::Done
             };

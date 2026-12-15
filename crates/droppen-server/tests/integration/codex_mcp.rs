@@ -429,3 +429,111 @@ enabled = false
     assert_eq!(std::fs::read_to_string(&user_toml_path).unwrap(), user_toml);
     probe.stop().await;
 }
+
+#[tokio::test]
+async fn codex_cross_session_message_keeps_model_across_mcp_refresh_respawn() {
+    const CALLER_ID: &str = "eeeeeeee-1111-4111-8111-eeeeeeeeeeee";
+    let seen_http = Arc::new(Mutex::new(Vec::new()));
+    let upstream = start_stub_http_mcp(Arc::clone(&seen_http), HTTP_QUERY_SECRET, HTTP_HEADER_SECRET, "codex-http-ok").await;
+
+    let probe = Probe::start().await;
+    let work = probe.workspace();
+    let caller_dir = probe.home.join("caller");
+    std::fs::create_dir_all(&caller_dir).expect("caller dir");
+    probe.seed_session(&probe.managed_root(), CALLER_ID, &caller_dir);
+
+    std::fs::write(work.join("codex-rollout.txt"), "1").expect("rollout flag");
+    std::fs::write(
+        work.join("thread-settings.json"),
+        r#"{"model":"default-m","reasoningEffort":"low","sandbox":{"type":"readOnly"}}"#,
+    )
+    .expect("thread settings");
+    std::fs::write(work.join("sleep.txt"), "1.5").expect("sleep");
+
+    let (status, body) = probe
+        .send(
+            "POST",
+            "/api/sessions/new",
+            json!({
+                "source": "codex",
+                "cwd": work,
+                "text": "turn 1",
+                "model": "custom-m",
+                "effort": "high",
+                "permission": "auto"
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let session_id = body["id"].as_str().expect("id").to_string();
+
+    common::wait_for("turn 1 started on codex", Duration::from_secs(10), || {
+        crate::support::codex_stdin(&work)
+            .iter()
+            .any(|line| line.contains("\"turn/start\""))
+    })
+    .await;
+
+    // Cross-session send_message carries no model; it queues behind turn 1 on
+    // the live app-server.
+    let (status, sent) = probe
+        .send_as_agent(
+            CALLER_ID,
+            "POST",
+            "/api/agents/send",
+            json!({
+                "target": format!("codex/{session_id}"),
+                "message": "cross-session follow-up"
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{sent}");
+    assert_eq!(sent["deliveryStatus"], "queued", "{sent}");
+
+    // Trigger an extra-MCP settings update so Codex respawns between turns.
+    let (status, body) = probe
+        .send(
+            "PUT",
+            "/api/mcp-servers/codex-refresh-keep-model",
+            json!({
+                "transport": "http",
+                "url": format!("http://{upstream}/mcp?key={HTTP_QUERY_SECRET}"),
+                "headers": [{"name": "Authorization", "value": format!("Bearer {HTTP_HEADER_SECRET}")}],
+                "agents": ["codex"]
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    std::fs::remove_file(work.join("sleep.txt")).expect("remove sleep");
+
+    common::wait_for("second turn/start sent after MCP respawn", Duration::from_secs(15), || {
+        let spawns = std::fs::read_to_string(work.join("codex-calls.txt"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "spawn")
+            .count();
+        let starts = crate::support::codex_stdin(&work)
+            .iter()
+            .filter(|line| line.contains("\"turn/start\""))
+            .count();
+        spawns >= 2 && starts >= 2
+    })
+    .await;
+
+    let requests: Vec<Value> = crate::support::codex_stdin(&work)
+        .into_iter()
+        .filter_map(|line| serde_json::from_str(&line).ok())
+        .collect();
+    let turn_starts: Vec<&Value> = requests.iter().filter(|r| r["method"] == "turn/start").collect();
+    assert_eq!(turn_starts.len(), 2, "{turn_starts:?}");
+    let turn2 = &turn_starts[1]["params"];
+    assert_eq!(turn2["model"], "custom-m", "cross-session turn 2 must keep custom-m after MCP respawn: {turn2}");
+    assert_eq!(turn2["effort"], "high", "cross-session turn 2 must keep effort after MCP respawn: {turn2}");
+    assert_eq!(
+        turn2["sandboxPolicy"]["type"],
+        "workspaceWrite",
+        "cross-session turn 2 must keep sandboxPolicy after MCP respawn: {turn2}"
+    );
+
+    probe.stop().await;
+}
