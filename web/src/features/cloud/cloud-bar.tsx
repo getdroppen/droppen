@@ -29,6 +29,7 @@ import { ConnectionLogButton, openConnectionLog, useBarLog } from "./connection-
 import { AccountButton, DevicesButton, openAccount, openMyDevices, removePasskeyThere } from "./devices-nav";
 import { cityName, noticeText } from "./relays";
 import { BarMachineName } from "./machine-name";
+import { formatAlertDevice, useAccountDeviceNames } from "./device-names";
 import { storageFullText, useMe } from "./plan";
 import { CompatBadge } from "./browser-support";
 import { storageView } from "@/lib/hub/plan";
@@ -131,6 +132,7 @@ function Bar({ shell, machine }: { shell: HubShell; machine: HubMachine }) {
   const copy = useCopyView(machine.mirror);
   const keyState = useAgentKeyState(machine.key);
   const me = useMe(shell.account, shell.link);
+  const names = useAccountDeviceNames(shell.account, shell.link);
   const machines = useShellMachines();
   const linkRetryAt = useRetryAt(shell.link);
   const clockSkew = useHubClockSkew(shell.link);
@@ -175,6 +177,7 @@ function Bar({ shell, machine }: { shell: HubShell; machine: HubMachine }) {
           refusal={refusal}
           limited={shell.account.isAdmin === false}
           others={(shell.account.chain?.admins() ?? []).map((d) => d.info.id).filter((id) => id !== shell.account.deviceId)}
+          names={names}
           onDevices={() => openMyDevices()}
         />
       )}
@@ -757,8 +760,10 @@ export function BlockedNotice({ kind }: { kind: "noRelay" | "agentTooOld" }) {
  * full device is always accepted, so for one the hub's own words are all
  * there is to say), or it waits for another device of the account to vouch
  * for its newest list of devices — opening Droppen there once is enough.
+ * Each device is said as the alerts say it (`formatAlertDevice`): its name
+ * from `names` (`useAccountDeviceNames`) before its id, or the bare id.
  */
-export function RefusalNotice({ refusal, limited, others, onDevices }: { refusal: ChannelRefusal; limited: boolean; others: string[]; onDevices: () => void }) {
+export function RefusalNotice({ refusal, limited, others, names = null, onDevices }: { refusal: ChannelRefusal; limited: boolean; others: string[]; names?: ReadonlyMap<string, string> | null; onDevices: () => void }) {
   const { t } = useTranslation();
   const text =
     refusal.kind === "unsaved"
@@ -766,7 +771,7 @@ export function RefusalNotice({ refusal, limited, others, onDevices }: { refusal
       : refusal.kind === "unconfirmed"
       ? others.length > 0
         ? t("Open Droppen once on {{devices}}: that device confirms the account's devices for this one, and this browser connects by itself afterwards.", {
-            devices: others.join(", "),
+            devices: others.map((id) => formatAlertDevice(id, names, t)).join(", "),
           })
         : t("Open Droppen once on another device of the account: it confirms the account's devices for this one, and this browser connects by itself afterwards.")
       : limited
