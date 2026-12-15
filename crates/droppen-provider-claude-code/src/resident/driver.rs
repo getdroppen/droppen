@@ -365,10 +365,7 @@ impl Driver {
         // If a previous `/model` turn finished without an explicit confirmation
         // string and was awaiting the next turn's `system:init`, consume that
         // window here regardless of whether the model actually changed.
-        let awaiting_slash = self
-            .pending_slash_model
-            .as_ref()
-            .is_some_and(|pending| pending.awaiting_init);
+        let awaiting_slash = self.pending_slash_model.as_ref().is_some_and(|pending| pending.awaiting_init);
         if awaiting_slash && !self.replaying && self.ready {
             let pending = self.pending_slash_model.take();
             let (switched, named) = {
@@ -476,11 +473,7 @@ impl Driver {
         }
         if !self.ready {
             if self.idle_guard.needs_startup_capture() && !self.replaying {
-                let captured = children::capture_startup_children(
-                    &self.runs.process_cache,
-                    self.link.claude_pid(),
-                )
-                .await;
+                let captured = children::capture_startup_children(&self.runs.process_cache, self.link.claude_pid()).await;
                 self.idle_guard.record_startup_children(captured);
             }
             self.ready = true;

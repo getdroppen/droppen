@@ -37,10 +37,7 @@ impl Driver {
         // L-e: single periodic evaluation for archived residents (handles both
         // idle archived sessions and stale archived sessions stuck on a turn or
         // prompt past `stale_archived_after`, even when `DROPPEN_RESIDENT_IDLE_MS=0`).
-        if !self.replaying
-            && (self.archived_at_attach
-                || crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id))
-        {
+        if !self.replaying && (self.archived_at_attach || crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id)) {
             self.check_archived_on_settle().await;
             if self.retiring {
                 return;
@@ -117,12 +114,7 @@ impl Driver {
     /// Effective post-turn idle grace for this session right now, honoring
     /// `DROPPEN_RESIDENT_IDLE_MS`, live `scope::PREFS`, and `keepPinnedAlive`.
     fn effective_idle_grace(&self) -> Option<Duration> {
-        droppen_provider::idle_exit::effective_grace(
-            &self.runs.host.paths,
-            self.runs.resident_idle_override,
-            Source::Claude,
-            &self.id,
-        )
+        droppen_provider::idle_exit::effective_grace(&self.runs.host.paths, self.runs.resident_idle_override, Source::Claude, &self.id)
     }
 
     /// Whether any non-async driver state currently blocks idle retirement.
@@ -183,14 +175,7 @@ impl Driver {
     /// List live non-MCP descendant processes under Claude's PID using a
     /// snapshot captured at or after `min_at`.
     pub(in super::super) async fn non_mcp_children_since(&self, min_at: Instant) -> Result<Vec<children::ChildProcess>, ()> {
-        children::list_non_mcp_descendants_since(
-            &self.runs.process_cache,
-            self.link.claude_pid(),
-            self.mcp_config_files(),
-            &[],
-            min_at,
-        )
-        .await
+        children::list_non_mcp_descendants_since(&self.runs.process_cache, self.link.claude_pid(), self.mcp_config_files(), &[], min_at).await
     }
 
     /// Whether Claude's process currently owns any live non-MCP descendant
@@ -311,11 +296,7 @@ impl Driver {
         true
     }
 
-    async fn begin_retire_with_permit(
-        &mut self,
-        reason: RetireReason,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) {
+    async fn begin_retire_with_permit(&mut self, reason: RetireReason, permit: Option<tokio::sync::OwnedSemaphorePermit>) {
         if self.retiring {
             return;
         }
@@ -358,9 +339,7 @@ impl Driver {
                 self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
             }
             RetireStage::SigtermSent => {
-                let msg = format!(
-                    "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
-                );
+                let msg = format!("Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits");
                 tracing::error!(
                     session = %self.id,
                     pid,
@@ -372,12 +351,7 @@ impl Driver {
                 // starves other archived residents waiting to retire.
                 self.retire_permit = None;
                 if let Some(alerts) = self.runs.host.alerts.get() {
-                    alerts.retire_timeout(
-                        self.runs.host.paths.clone(),
-                        Source::Claude,
-                        self.id.clone(),
-                        msg.clone(),
-                    );
+                    alerts.retire_timeout(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), msg.clone());
                 }
                 for tx in self.parked_deliveries.drain(..) {
                     let _ = tx.send(LandOutcome::Rejected(msg.clone()));
@@ -454,10 +428,7 @@ impl Driver {
     /// scheduled tasks, or non-MCP children, acquire a boot slot, re-verify
     /// archived status, and only then cancel pending prompts, withdraw the
     /// ghost turn, and retire gracefully.
-    pub(in super::super) async fn maybe_retire_stale_archived_with_permit(
-        &mut self,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) -> bool {
+    pub(in super::super) async fn maybe_retire_stale_archived_with_permit(&mut self, permit: Option<tokio::sync::OwnedSemaphorePermit>) -> bool {
         if self.retiring || !crate::sessions::claude::archive::is_claude_archived(&self.runs.host.paths, &self.id) {
             return false;
         }
@@ -497,10 +468,7 @@ impl Driver {
             threshold = ?self.runs.stale_archived_after,
             "retiring stale archived resident whose transcript has been quiet past threshold"
         );
-        self.close_questions(
-            QuestionState::Cancelled,
-            "archived session has been inactive past the stale threshold",
-        );
+        self.close_questions(QuestionState::Cancelled, "archived session has been inactive past the stale threshold");
         self.pending_turn = None;
         if let Some(turn) = self.turn.take() {
             if self.published_run().is_some_and(|published| Arc::ptr_eq(&published, &turn.run)) {
@@ -512,8 +480,7 @@ impl Driver {
         self.note_progress(None);
         self.set_phase(Phase::Idle);
         self.publish();
-        self.begin_retire_with_permit(RetireReason::AdoptedArchived, Some(permit))
-            .await;
+        self.begin_retire_with_permit(RetireReason::AdoptedArchived, Some(permit)).await;
         true
     }
 

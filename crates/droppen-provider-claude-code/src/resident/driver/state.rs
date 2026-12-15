@@ -85,7 +85,15 @@ impl Driver {
         // throttle in [`droppen_notify::push`] is what keeps that from being ten lines in
         // the notification shade.
         if let Some(alerts) = self.runs.host.alerts.get() {
-            alerts.turn(self.runs.host.paths.clone(), Source::Claude, self.id.clone(), outcome, error, interrupted, driver);
+            alerts.turn(
+                self.runs.host.paths.clone(),
+                Source::Claude,
+                self.id.clone(),
+                outcome,
+                error,
+                interrupted,
+                driver,
+            );
         }
     }
 
@@ -212,7 +220,8 @@ impl Driver {
     /// them stale.
     pub(in super::super) fn note_progress(&self, turn_at: Option<u64>) {
         self.runs
-            .host.journal
+            .host
+            .journal
             .mark_progress(&self.record, turn_at, &self.backlog(Pending::recorded));
     }
 
