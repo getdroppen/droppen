@@ -1,7 +1,7 @@
 # The e2e runner: Playwright's image already carries Chromium, Firefox and
 # WebKit for this exact version, so no browser cache step is needed. The
 # repository is the build context (the web build needs `web/`).
-FROM mcr.microsoft.com/playwright:v1.64.1-noble
+FROM mcr.microsoft.com/playwright:v1.66.0-noble
 
 RUN corepack enable
 
