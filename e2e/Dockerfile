@@ -3,7 +3,9 @@
 # repository is the build context (the web build needs `web/`).
 FROM mcr.microsoft.com/playwright:v1.66.0-noble
 
-RUN corepack enable
+# This image's Node ships without corepack; pnpm is the version package.json's
+# `packageManager` names.
+RUN npm install -g pnpm@10.6.3
 
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
