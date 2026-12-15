@@ -27,14 +27,14 @@ impl droppen_provider::McpLease for TrackedLease {
     }
 }
 
-struct ExtraCodexDecoration {
+pub(super) struct ExtraCodexDecoration {
     extra_calls: Mutex<Vec<String>>,
     leases: Mutex<Vec<(String, Arc<AtomicBool>)>>,
     counter: AtomicUsize,
 }
 
 impl ExtraCodexDecoration {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             extra_calls: Mutex::new(Vec::new()),
             leases: Mutex::new(Vec::new()),
