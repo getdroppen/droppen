@@ -70,7 +70,11 @@ impl ClaudeCode {
 
     /// Shared implementation backing both [`Run::archive`] and
     /// [`Run::archive_checked`].
-    pub(super) async fn archive_inner(&self, gate: &SpawnGate, id: &str) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
+    pub(super) async fn archive_inner(
+        &self,
+        gate: &SpawnGate,
+        id: &str,
+    ) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
         let permit = gate.permit().await;
         let retiring = {
             let mut residents = self.runs.residents.lock().expect("residents poisoned");
