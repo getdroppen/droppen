@@ -1,8 +1,9 @@
 name: e2e
 
 # Deployment checks are manual and nightly while this suite is new: they are
-# not a required check on pull requests. The cluster runner (arc-hub) has
-# Docker, which is what the harness needs for its multi-host resolver.
+# not a required check on pull requests. Both jobs run on GitHub-hosted
+# runners; the browser harness needs Docker for its multi-host resolver, and
+# the hosted runner has it.
 on:
   workflow_dispatch:
     inputs:
@@ -46,8 +47,11 @@ jobs:
 
   # The browser harness: one container is the HTTPS listener and all three
   # engines; docker compose `extra_hosts` resolves api./my./www./apex/evil.
+  # A hosted runner: the harness needs only Docker and public images. On the
+  # cluster runner (arc-hub) every run waited in the queue until GitHub
+  # cancelled it, so the suite never ran.
   playwright:
-    runs-on: arc-hub
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
