@@ -162,10 +162,7 @@ impl McpServerCheck {
 
     /// Copy without `error`, as `GET /api/mcp-servers` and `PUT` responses return it.
     pub fn without_error(self) -> Self {
-        Self {
-            error: None.into(),
-            ..self
-        }
+        Self { error: None.into(), ..self }
     }
 }
 
@@ -259,20 +256,11 @@ impl McpServer {
 
     fn project(&self, include_args: bool) -> McpServerInfo {
         let (url, command, args, args_count) = match self.transport {
-            McpTransport::Http => (
-                Some(mask_url_query(&self.url)).into(),
-                None.into(),
-                None.into(),
-                None.into(),
-            ),
+            McpTransport::Http => (Some(mask_url_query(&self.url)).into(), None.into(), None.into(), None.into()),
             McpTransport::Stdio => (
                 None.into(),
                 Some(self.command.clone()).into(),
-                if include_args {
-                    Some(self.args.clone()).into()
-                } else {
-                    None.into()
-                },
+                if include_args { Some(self.args.clone()).into() } else { None.into() },
                 Some(u32::try_from(self.args.len()).unwrap_or(u32::MAX)).into(),
             ),
         };
@@ -409,18 +397,10 @@ pub struct McpServerUpdate {
     pub agents: Optional<Vec<String>>,
     /// Endpoint URL for `http` servers; required when creating an `http` server, absent leaves it alone (`null` returns 400).
     /// A query value sent as the mask `[redacted]` keeps the value saved for that parameter; one with no saved value returns 400.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Optional::is_none"
-    )]
+    #[serde(default, deserialize_with = "deserialize_non_null_optional", skip_serializing_if = "Optional::is_none")]
     pub url: Optional<String>,
     /// HTTP headers for `http` servers; replaces all stored headers, `[]` clears them, absent leaves them alone (`null` returns 400).
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Optional::is_none"
-    )]
+    #[serde(default, deserialize_with = "deserialize_non_null_optional", skip_serializing_if = "Optional::is_none")]
     pub headers: Optional<Vec<McpHeaderInput>>,
     /// Executable path or command name for `stdio` servers; required when creating a `stdio` server, absent leaves it alone.
     #[serde(default, skip_serializing_if = "Optional::is_none")]
@@ -429,11 +409,7 @@ pub struct McpServerUpdate {
     #[serde(default, skip_serializing_if = "Optional::is_none")]
     pub args: Optional<Vec<String>>,
     /// `KEY=VALUE`-per-line environment block for `stdio` servers; `""` clears them, absent leaves them alone (`null` returns 400).
-    #[serde(
-        default,
-        deserialize_with = "deserialize_non_null_optional",
-        skip_serializing_if = "Optional::is_none"
-    )]
+    #[serde(default, deserialize_with = "deserialize_non_null_optional", skip_serializing_if = "Optional::is_none")]
     pub env: Optional<String>,
     /// Per-request timeout in seconds (`1..=300`); `null` resets to default (30s), absent leaves it alone.
     #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
@@ -445,11 +421,7 @@ pub struct McpServerUpdate {
 impl fmt::Debug for McpServerUpdate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let masked_url = self.url.0.as_deref().map(mask_url_query);
-        let header_names: Option<Vec<&str>> = self
-            .headers
-            .0
-            .as_ref()
-            .map(|hs| hs.iter().map(|h| h.name.as_str()).collect());
+        let header_names: Option<Vec<&str>> = self.headers.0.as_ref().map(|hs| hs.iter().map(|h| h.name.as_str()).collect());
         let env_marker = self.env.0.as_ref().map(|_| "[redacted]");
         f.debug_struct("McpServerUpdate")
             .field("name", &self.name.0)

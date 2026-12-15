@@ -6,16 +6,14 @@ use gotcha::axum::http::header::{HeaderName, HeaderValue};
 
 use droppen_base::env_block::{parse_env_block, EnvVar};
 use droppen_base::process_env::{
-    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
-    MCP_TOKEN_ENV, MCP_URL_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
+    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV, MCP_TOKEN_ENV, MCP_URL_ENV,
+    NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
 };
 
 use crate::credential_settings::valid_slug;
 
 use super::types::{HttpHeader, McpHeaderInput};
-use super::{
-    MAX_AGENTS_FILTER, MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_HEADERS, MAX_HEADER_VALUE, MAX_SERVER_ID, RESERVED_SERVER_ID,
-};
+use super::{MAX_AGENTS_FILTER, MAX_ARG, MAX_ARGS, MAX_COMMAND, MAX_HEADERS, MAX_HEADER_VALUE, MAX_SERVER_ID, RESERVED_SERVER_ID};
 
 /// HTTP headers controlled by transport/protocol framing or Droppen's bridge,
 /// refused in user-configured `headers` (matched case-insensitively).
@@ -82,11 +80,12 @@ pub fn validate_headers(inputs: &[McpHeaderInput]) -> Result<Vec<HttpHeader>, St
         if name.is_empty() || name.contains(['\r', '\n', '\0']) {
             return Err(format!("header #{number} must have a valid HTTP header name"));
         }
-        let parsed_name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| format!("header #{number} is not a valid HTTP header name"))?;
+        let parsed_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| format!("header #{number} is not a valid HTTP header name"))?;
         let lower = parsed_name.as_str().to_string();
         if DENIED_HEADERS.contains(&lower.as_str()) {
-            return Err(format!("header \"{name}\" is managed by Droppen or HTTP framing and cannot be overridden"));
+            return Err(format!(
+                "header \"{name}\" is managed by Droppen or HTTP framing and cannot be overridden"
+            ));
         }
         if !seen.insert(lower) {
             return Err(format!("header \"{name}\" is configured more than once"));

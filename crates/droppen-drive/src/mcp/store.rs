@@ -18,8 +18,8 @@ use droppen_base::time::iso8601;
 use droppen_instance::paths::Paths;
 
 pub use types::{
-    HttpHeader, McpHeaderInput, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
-    McpServerUpdate, McpTransport, StoreError,
+    HttpHeader, McpHeaderInput, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList, McpServerUpdate, McpTransport,
+    StoreError,
 };
 use url::unmask_url_query;
 pub use url::{mask_url_query, sanitize_url_for_log, url_query_secrets, validate_url};
@@ -294,16 +294,12 @@ impl McpServerStore {
         match next.transport {
             McpTransport::Http => {
                 if patch.command.0.is_some() || patch.args.0.is_some() || patch.env.0.is_some() {
-                    return Err(StoreError::Invalid(
-                        "command, args, and env apply only to stdio MCP servers".into(),
-                    ));
+                    return Err(StoreError::Invalid("command, args, and env apply only to stdio MCP servers".into()));
                 }
             }
             McpTransport::Stdio => {
                 if patch.url.0.is_some() || patch.headers.0.is_some() {
-                    return Err(StoreError::Invalid(
-                        "url and headers apply only to http MCP servers".into(),
-                    ));
+                    return Err(StoreError::Invalid("url and headers apply only to http MCP servers".into()));
                 }
             }
         }
@@ -358,9 +354,7 @@ impl McpServerStore {
                     next.env = parse_env(block).map_err(StoreError::Invalid)?;
                 }
                 if next.command.trim().is_empty() {
-                    return Err(StoreError::Invalid(
-                        "a stdio MCP server requires an executable command".into(),
-                    ));
+                    return Err(StoreError::Invalid("a stdio MCP server requires an executable command".into()));
                 }
             }
         }
