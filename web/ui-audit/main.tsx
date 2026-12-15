@@ -350,6 +350,8 @@ const BAR_MACHINES: readonly MachineInfo[] = [
   { key: "macbook-air", name: "macbook-air", state: "online", since: 0, canManage: true, live: "copy" },
 ];
 const barMachines = constantStore(BAR_MACHINES);
+/** The account's other full devices that the "unconfirmed" refusal names: three synthetic browsers. */
+const BAR_OTHERS = ["d-k5gyb6bmvzgb2up6", "d-3mcj2oekken7z5tx", "d-fkptcaq24i4yykxb"];
 /** What the switcher reads of droppen.app's shell: the account's devices, and the account (its hints). */
 const BAR_SHELL = {
   kind: "hub" as const,
@@ -363,7 +365,7 @@ const BAR_SHELL = {
   setMain: noop,
 };
 const CLOUD_BAR_STATES: ReadonlyArray<
-  readonly [name: string, view: { label: BarLabel; step?: ConnectStep; retryAt?: number; notice?: boolean; refusal?: ChannelRefusal; slowMs?: number }]
+  readonly [name: string, view: { label: BarLabel; step?: ConnectStep; retryAt?: number; notice?: boolean; refusal?: ChannelRefusal; others?: string[]; slowMs?: number }]
 > = [
   ["hub", { label: "hub" }],
   ["hub-retry", { label: "hubRetry", retryAt: loadedAt + 12_000, notice: true }],
@@ -376,7 +378,7 @@ const CLOUD_BAR_STATES: ReadonlyArray<
   ["device-retry", { label: "deviceRetry", retryAt: loadedAt + 16_000, notice: true }],
   ["offline", { label: "offline", notice: true }],
   ["refused", { label: "refused", refusal: { kind: "notAccepted", by: "hub", why: null } }],
-  ["unconfirmed", { label: "unconfirmed", refusal: { kind: "unconfirmed" } }],
+  ["unconfirmed", { label: "unconfirmed", refusal: { kind: "unconfirmed" }, others: BAR_OTHERS }],
   ["unsaved", { label: "unsaved", refusal: { kind: "unsaved" } }],
   ["live", { label: "e2e" }],
   // A hub probe out two probe intervals while data keeps coming: slow, at its widest ("≥10 s").
@@ -475,7 +477,7 @@ function CloudBarFixture() {
             <SignOutButton onClick={noop} />
           </div>
           {view.notice && <OfflineNotice freshestMs={COPY_AS_OF} />}
-          {view.refusal && <RefusalNotice refusal={view.refusal} limited={view.refusal.kind === "notAccepted"} others={["macbook-air"]} onDevices={noop} />}
+          {view.refusal && <RefusalNotice refusal={view.refusal} limited={view.refusal.kind === "notAccepted"} others={view.others ?? []} onDevices={noop} />}
         </section>
       ))}
     </div>
