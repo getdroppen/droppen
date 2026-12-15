@@ -1005,6 +1005,10 @@ pub fn plan_auth(dir: &Path, body: &str) {
 }
 
 /// How many times the fake `claude` ran in `dir`.
+///
+/// The count goes up just before the new spawn's `spawn.done` is written, so a
+/// test that reads that spawn after waiting on the count waits for
+/// [`Spawn::read`] as well.
 pub fn call_count(dir: &Path) -> usize {
     std::fs::read_to_string(dir.join("calls.txt")).map(|raw| raw.lines().count()).unwrap_or(0)
 }
