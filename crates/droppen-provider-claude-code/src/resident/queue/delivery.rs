@@ -1,28 +1,32 @@
+//! Message delivery, turn starts, and steer absorption from the transcript for [`Driver`].
+
+use super::super::*;
+
 /// How far the driver has read the session's transcript for steered messages
 /// claude took into the turn in flight. See [`Driver::absorb`].
 #[derive(Debug, Default)]
-pub(super) struct AbsorbWatch {
+pub(in super::super) struct AbsorbWatch {
     /// Where reading starts, or `None` while no steered message is outstanding.
-    pub(super) anchor: Option<AbsorbAnchor>,
+    pub(in super::super) anchor: Option<AbsorbAnchor>,
     /// Whether a poll is already on its way, so a steer does not start a second.
-    pub(super) armed: bool,
+    pub(in super::super) armed: bool,
     /// Whether something was taken out of the queue since the session's feed
     /// was last poked about it. See [`Driver::on_absorb`].
-    pub(super) unannounced: bool,
+    pub(in super::super) unannounced: bool,
 }
 
 #[derive(Debug)]
-pub(super) struct AbsorbAnchor {
+pub(in super::super) struct AbsorbAnchor {
     /// The session id the transcript was looked up under. An `init` that moves
     /// the session — a fork — moves the file, and a fork's file opens with a
     /// copy of the history, folds and all: so the anchor is dropped and taken
     /// again at the new file's end rather than read from its start.
-    pub(super) session: String,
+    pub(in super::super) session: String,
     /// The transcript, once it exists.
-    pub(super) file: Option<PathBuf>,
+    pub(in super::super) file: Option<PathBuf>,
     /// The byte offset everything before which has been read, or predates the
     /// first steer it is watching for.
-    pub(super) offset: u64,
+    pub(in super::super) offset: u64,
 }
 
 /// What a fold read out of the transcript could be: the prompt as it went in,
@@ -31,7 +35,7 @@ pub(super) struct AbsorbAnchor {
 /// Whitespace at the ends and line endings are the only differences allowed:
 /// the CLI records the very text it was handed, and anything looser would let a
 /// short message — "继续" — match a fold of some other message.
-pub(super) fn same_prompt(written: &str, recorded: &str) -> bool {
+pub(in super::super) fn same_prompt(written: &str, recorded: &str) -> bool {
     let normal = |text: &str| {
         let stripped = droppen_sessions::chat_delivery::strip_image_markers(text.trim());
         let without_suffix = droppen_sessions::util::parse_attachment_suffix(stripped).text;
@@ -47,7 +51,7 @@ pub(super) fn same_prompt(written: &str, recorded: &str) -> bool {
 /// end on: whatever it says now cannot be told apart from what was read before.
 /// `needle` filters lines before they are parsed, so megabytes of tool output
 /// cost a byte scan and not a JSON parse.
-pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (Vec<Value>, u64) {
+pub(in super::super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (Vec<Value>, u64) {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let Ok(mut file) = tokio::fs::File::open(path).await else {
         return (Vec::new(), offset);
@@ -77,6 +81,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     (lines, offset + end as u64 + 1)
 }
 
+impl Driver {
     /// The stdin line for one message: its text plus whatever its attachments
     /// become at this moment, and the delivery to record **after** the line is
     /// written.
@@ -95,7 +100,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     ///   suffix on the wire for non-PDF files or oversized/unsupported media
     ///   so the agent can still inspect them via tools. Path escapes and
     ///   hardlinks still fail loudly.
-    async fn user_line_for(&self, pending: &Pending) -> Result<(String, Option<DeliveryRecord>), String> {
+    pub(super) async fn user_line_for(&self, pending: &Pending) -> Result<(String, Option<DeliveryRecord>), String> {
         use droppen_provider::chat_attachments::{
             is_pdf_path, read_chat_image, read_chat_pdf, read_chat_text_file, ChatAttachmentError, MAX_IMAGE_TOTAL_BYTES,
         };
@@ -224,7 +229,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     /// Called only after the line reached the CLI: a write that failed leaves
     /// no row, and a retry travels under the same queue id and replaces the
     /// row a failed attempt might have written.
-    fn record_delivery(&self, delivery: &DeliveryRecord) {
+    pub(super) fn record_delivery(&self, delivery: &DeliveryRecord) {
         droppen_sessions::chat_delivery::record(
             &self.runs.host.paths,
             Source::Claude,
@@ -237,7 +242,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     }
 
     /// Write one message to claude's stdin and open a turn for it.
-    pub(super) async fn start_turn(&mut self, pending: Pending) {
+    pub(in super::super) async fn start_turn(&mut self, pending: Pending) {
         let (message, delivery) = match self.user_line_for(&pending).await {
             Ok(prepared) => prepared,
             Err(why) => {
@@ -319,7 +324,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     /// waits for that proof: a mark is what the next boot reconstructs a turn
     /// in flight from, and a mark for a turn that was folded into a previous
     /// one would resurrect the ghost across a restart.
-    fn start_delivered_turn(&mut self, pending: &Pending) {
+    pub(super) fn start_delivered_turn(&mut self, pending: &Pending) {
         let turn = Turn {
             run: self.open_turn(),
             // Where the *turn* starts, not where the prompt was written: from
@@ -351,7 +356,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     /// the two commands are separate: this one must not touch a turn that has
     /// since been replaced, and the only thing that can say so is the sequence
     /// number it carries.
-    fn arm_settle(&self, turn: u64, after: Duration) {
+    pub(super) fn arm_settle(&self, turn: u64, after: Duration) {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
@@ -396,7 +401,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     /// the queue right sooner.
     ///
     /// Returns whether anything was taken.
-    async fn absorb(&mut self) -> bool {
+    pub(super) async fn absorb(&mut self) -> bool {
         if self.delivered_ahead.is_empty() {
             self.absorb.anchor = None;
             return false;
@@ -447,7 +452,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     }
 
     /// Whether the transcript watch is reading this session's current file.
-    fn absorb_anchored(&self) -> bool {
+    pub(super) fn absorb_anchored(&self) -> bool {
         self.absorb.anchor.as_ref().is_some_and(|anchor| anchor.session == self.id)
     }
 
@@ -457,7 +462,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     /// become is always past the anchor. The end of the file may be the middle
     /// of a line claude is still writing; that fragment fails to parse and is
     /// stepped over, and it cannot be the fold of a message not yet written.
-    async fn anchor_absorb(&mut self) {
+    pub(super) async fn anchor_absorb(&mut self) {
         let file = crate::sessions::claude::find_claude_session_file(&self.runs.host.paths, &self.id).await;
         let offset = match &file {
             Some(path) => tokio::fs::metadata(path).await.map(|meta| meta.len()).unwrap_or(0),
@@ -479,7 +484,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     /// would briefly be in neither place. The driver's own poll can read the
     /// file before the feed has, so it leaves the poke to that nudge, or to the
     /// feed's own tick for a session nobody has open.
-    pub(super) async fn on_absorb(&mut self, nudged: bool) {
+    pub(in super::super) async fn on_absorb(&mut self, nudged: bool) {
         if !nudged {
             self.absorb.armed = false;
         }
@@ -491,7 +496,7 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
     }
 
     /// Schedule the next look, unless one is coming or nothing is outstanding.
-    pub(super) fn arm_absorb(&mut self) {
+    pub(in super::super) fn arm_absorb(&mut self) {
         if self.absorb.armed || self.delivered_ahead.is_empty() {
             return;
         }
@@ -503,11 +508,12 @@ pub(super) async fn appended_lines(path: &Path, offset: u64, needle: &[u8]) -> (
             let _ = tx.send(Cmd::Absorb { nudged: false });
         });
     }
+}
 
 /// Parse a standalone `/model <id>` command sent inside a Claude session.
 ///
 /// Bare `/model` queries, multi-word prompts, and invalid model names return
 /// `None`.
-pub(super) fn parse_slash_model(text: &str) -> Option<String> {
+pub(in super::super) fn parse_slash_model(text: &str) -> Option<String> {
     droppen_provider::models::parse_slash_model(text).map(str::to_owned)
 }

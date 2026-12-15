@@ -1,3 +1,7 @@
+//! The queue pump, background-task waits, and settings-change respawns for [`Driver`].
+
+use super::super::*;
+
 /// The most recent write anywhere in a directory: its own mtime, and its
 /// entries', whichever is newest. `None` when the directory is not there.
 ///
@@ -13,7 +17,7 @@
 ///
 /// One shallow pass, no recursion: both directories this is asked about hold
 /// files, not trees.
-pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
+pub(in super::super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     let mut newest = tokio::fs::metadata(dir).await.ok()?.modified().ok();
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return newest;
@@ -29,13 +33,14 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     newest
 }
 
+impl Driver {
     // --------------------------------------------------------------- queue
 
     /// Start the next message, if the process is free and fits it.
     ///
     /// One message per call, which is what the state machine says: the turn
     /// this opens ends with a `result`, and that is what calls this again.
-    pub(super) async fn pump(&mut self) {
+    pub(in super::super) async fn pump(&mut self) {
         // Deliberately not gated on `ready`: stdin is buffered, so a message
         // written before `init` is simply the first thing claude reads — and
         // waiting for `init` to write it deadlocks a fresh session outright,
@@ -253,7 +258,7 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     /// directory per settings change is cheap, and the window is short enough
     /// that the false positives it also produces — a turn that ran a *foreground*
     /// subagent looks the same — cost seconds rather than minutes.
-    pub(super) async fn minding_background(&self) -> bool {
+    pub(in super::super) async fn minding_background(&self) -> bool {
         !self.background.is_empty() || self.subagents_recently_active().await
     }
 
@@ -265,7 +270,7 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     /// first message after the work is done, or with the next replacement the
     /// process gets for a reason of its own. See
     /// [`Fingerprint::fits_but_for_compact_window`].
-    async fn window_waits_for_background(&self, wanted: &Fingerprint) -> bool {
+    pub(super) async fn window_waits_for_background(&self, wanted: &Fingerprint) -> bool {
         self.live.as_ref().is_some_and(|live| wanted.fits_but_for_compact_window(live)) && self.minding_background().await
     }
 
@@ -311,7 +316,7 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     /// directory with one entry per project and a `stat` each, and it only runs
     /// on the rare paths — a replay boundary, a parked settings change, an idle
     /// sweep — never per line.
-    pub(super) async fn task_output_dir(&self) -> Option<PathBuf> {
+    pub(in super::super) async fn task_output_dir(&self) -> Option<PathBuf> {
         let mut entries = tokio::fs::read_dir(&self.runs.task_root).await.ok()?;
         while let Ok(Some(entry)) = entries.next_entry().await {
             let candidate = entry.path().join(&self.id).join("tasks");
@@ -345,7 +350,7 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     /// Only ever runs at the replay boundary. A `task_started` seen live is
     /// claude telling this driver, in this process' lifetime, that a task
     /// began; there is nothing provisional about that one.
-    pub(super) async fn settle_background(&mut self) {
+    pub(in super::super) async fn settle_background(&mut self) {
         if self.background.is_empty() {
             return;
         }
@@ -381,7 +386,7 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     /// Returns whether there is a process to pump the queue into: a respawn
     /// that failed set `fatal` and closed the link, and the driver's own loop
     /// is what winds the session up, with nothing written at it.
-    pub(super) async fn respawn_for(&mut self, next: Pending, wanted: &Recipe) -> bool {
+    pub(in super::super) async fn respawn_for(&mut self, next: Pending, wanted: &Recipe) -> bool {
         self.queue.push_front(next);
         // Whatever this session was waiting for, it is not waiting any more.
         self.set_awaiting(false);
@@ -397,7 +402,7 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     /// not. A replacement that cannot be started leaves the closed link in
     /// place on purpose — the driver's own `recv` sees the end immediately and
     /// winds the session up through the one path that does that properly.
-    pub(super) async fn respawn(&mut self, recipe: &Recipe) {
+    pub(in super::super) async fn respawn(&mut self, recipe: &Recipe) {
         tracing::info!(session = %self.id, "the session's settings changed; restarting claude");
         if self.link.close_stdin().await.is_err() {
             self.link.kill_claude(libc::SIGTERM);
@@ -436,7 +441,7 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
     /// the process being replaced, for every caller at once: a message that
     /// named no permission mode asked for the session as it runs, not for the
     /// CLI's default. See [`super::spawn::with_open_settings_from`].
-    pub(super) async fn relink(&mut self, recipe: &Recipe, selector: Selector) -> Result<(), InjectError> {
+    pub(in super::super) async fn relink(&mut self, recipe: &Recipe, selector: Selector) -> Result<(), InjectError> {
         let settled = match &self.live {
             Some(live) => super::spawn::with_open_settings_from(recipe, live),
             None => recipe.clone(),
@@ -524,3 +529,4 @@ pub(super) async fn newest_write(dir: &Path) -> Option<SystemTime> {
         self.publish();
         Ok(())
     }
+}

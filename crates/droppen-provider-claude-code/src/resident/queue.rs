@@ -1,9 +1,10 @@
-//! Command handling, message queue delivery, steer absorption, and process respawns.
+//! Command handling, steering, the interrupt ladder, and the settle of steered turns.
 
 mod delivery;
 mod pump;
 
 use super::*;
+pub(super) use delivery::AbsorbWatch;
 
 impl Driver {
     // ------------------------------------------------------------ commands
