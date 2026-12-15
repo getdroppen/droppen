@@ -8,24 +8,23 @@ mod types;
 mod url;
 mod validate;
 
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 
-use gotcha::axum::http::header::{HeaderName, HeaderValue};
-use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 
-use droppen_base::env_block::{parse_env_block, EnvVar};
-use droppen_base::process_env::{
-    AGENTS_CONFIG_ENV, AGENTS_TOKEN_ENV, AGENTS_URL_ENV, DESKTOP_APP_ENV, MCP_CONFIG_ENV, MCP_SERVER_ENV,
-    MCP_TOKEN_ENV, MCP_URL_ENV, NOTIFY_TOKEN_ENV, NOTIFY_URL_ENV, SHELL_READ_ENV,
-};
+use droppen_base::env_block::EnvVar;
 use droppen_base::time::iso8601;
-use droppen_http::openapi_ext::{double_option, Optional};
 use droppen_instance::paths::Paths;
 
-use crate::credential_settings::{deserialize_non_null_optional, valid_slug};
+pub use types::{
+    HttpHeader, McpHeaderInput, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList,
+    McpServerUpdate, McpTransport, StoreError,
+};
+use url::unmask_url_query;
+pub use url::{mask_url_query, sanitize_url_for_log, url_query_secrets, validate_url};
+pub(super) use validate::{parse_env, validate_agents, validate_args, validate_command, DENIED_HEADERS, DENIED_MCP_ENV_KEYS};
+pub use validate::{validate_headers, validate_server_id};
 
 /// Built-in MCP server name reserved for Droppen's local agent bus.
 pub const RESERVED_SERVER_ID: &str = "droppen-agents";

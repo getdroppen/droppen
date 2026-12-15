@@ -1,3 +1,22 @@
+//! The MCP server types: the server, its check, what a client sends and what it is shown.
+
+use std::fmt;
+
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use droppen_base::env_block::EnvVar;
+use droppen_base::time::iso8601;
+use droppen_http::openapi_ext::{double_option, Optional};
+
+use crate::credential_settings::deserialize_non_null_optional;
+
+use super::url::{mask_url_query, sanitize_url_for_log, url_query_secrets};
+use super::{RuntimeConfig, DEFAULT_TIMEOUT_SECS, MAX_CHECK_ERROR};
+
+#[cfg(doc)]
+use super::McpServerStore;
+
 /// Typed error returned by [`McpServerStore::upsert`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -304,7 +323,7 @@ impl McpServer {
 
     /// Runtime connection/execution fingerprint for comparing whether a
     /// connectivity check still describes this configuration.
-    pub(super) fn runtime_config(&self) -> RuntimeConfig<'_> {
+    pub(in crate::mcp) fn runtime_config(&self) -> RuntimeConfig<'_> {
         RuntimeConfig {
             transport: self.transport,
             url: &self.url,

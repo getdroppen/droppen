@@ -1,3 +1,9 @@
+//! MCP server URLs: validation, log-safe and masked forms, and query values as secrets.
+
+use std::collections::{HashMap, HashSet};
+
+use super::MAX_URL;
+
 /// Minimum length of a URL query parameter value included in exact-value redaction.
 const MIN_QUERY_SECRET_LEN: usize = 8;
 
@@ -94,7 +100,7 @@ fn is_masked_query_value(value: &str) -> bool {
 /// masked or not); a masked bare token, the saved bare token in the same
 /// position among the bare ones. A mask with no saved value to stand for is
 /// refused: the client cannot have seen one.
-fn unmask_url_query(raw: &str, stored: &str) -> Result<String, String> {
+pub(super) fn unmask_url_query(raw: &str, stored: &str) -> Result<String, String> {
     let raw = raw.trim();
     let (main, fragment) = match raw.split_once('#') {
         Some((main, fragment)) => (main, Some(fragment)),
