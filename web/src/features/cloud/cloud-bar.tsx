@@ -760,23 +760,10 @@ export function BlockedNotice({ kind }: { kind: "noRelay" | "agentTooOld" }) {
  * full device is always accepted, so for one the hub's own words are all
  * there is to say), or it waits for another device of the account to vouch
  * for its newest list of devices — opening Droppen there once is enough.
- * Those devices are said as the account's alerts say them
- * (`formatAlertDevice`): "Name (d-…)" for one whose name `names` holds (only
- * trusted devices have one, `useAccountDeviceNames`), the bare id otherwise.
+ * Each device is said as the alerts say it (`formatAlertDevice`): its name
+ * from `names` (`useAccountDeviceNames`) before its id, or the bare id.
  */
-export function RefusalNotice({
-  refusal,
-  limited,
-  others,
-  names = null,
-  onDevices,
-}: {
-  refusal: ChannelRefusal;
-  limited: boolean;
-  others: string[];
-  names?: ReadonlyMap<string, string> | null;
-  onDevices: () => void;
-}) {
+export function RefusalNotice({ refusal, limited, others, names = null, onDevices }: { refusal: ChannelRefusal; limited: boolean; others: string[]; names?: ReadonlyMap<string, string> | null; onDevices: () => void }) {
   const { t } = useTranslation();
   const text =
     refusal.kind === "unsaved"
