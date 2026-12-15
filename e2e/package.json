@@ -13,6 +13,6 @@
     "docker": "docker compose up --build --abort-on-container-exit --exit-code-from e2e"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1"
+    "@playwright/test": "1.66.0"
   }
 }
