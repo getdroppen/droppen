@@ -1,3 +1,7 @@
+//! Adopting a resident this server did not start: [`ClaudeCodeRuns::attached`] and the backlog it inherits from the journal.
+
+use super::*;
+
 impl ClaudeCodeRuns {
     /// Take over a resident this server did not start.
     ///
@@ -166,12 +170,12 @@ impl ClaudeCodeRuns {
 }
 
 /// The backlog an attach inherits, split by whether claude already has it.
-struct Inherited {
+pub(super) struct Inherited {
     /// Written to the running process' stdin before the last server stopped,
     /// and still sitting in its buffer.
-    delivered_ahead: VecDeque<Pending>,
+    pub(super) delivered_ahead: VecDeque<Pending>,
     /// Never written anywhere.
-    queue: VecDeque<Pending>,
+    pub(super) queue: VecDeque<Pending>,
 }
 
 /// The messages an adopted resident may still be given, out of the ones the
@@ -207,7 +211,7 @@ struct Inherited {
 /// and re-judging them with *less* information than the decision was first made
 /// with can only be wrong more often. The queue is kept whole and the first
 /// message to bring a recipe says what the process is.
-fn inherited_queue(session: &str, queued: &[Queued], live: Option<&Fingerprint>) -> Inherited {
+pub(super) fn inherited_queue(session: &str, queued: &[Queued], live: Option<&Fingerprint>) -> Inherited {
     let mut inherited = Inherited {
         delivered_ahead: VecDeque::new(),
         queue: VecDeque::new(),

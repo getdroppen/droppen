@@ -120,6 +120,10 @@ mod tests;
 mod types;
 mod wire;
 
+#[cfg(any(test, doc, feature = "test-support"))]
+use attach::inherited_queue;
+#[cfg(any(test, feature = "test-support"))]
+use attach::Inherited;
 pub use background::TASKS_ON_THE_WIRE;
 use background::{BackgroundTasks, TaskProgress, TaskSeen};
 use driver_state::{Driver, Turn};

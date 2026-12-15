@@ -1,3 +1,8 @@
+//! Archiving a session for [`ClaudeCode`]: retiring its resident through the driver, then writing the archive marker
+//! and clearing what the session left behind.
+
+use super::*;
+
 /// Wait for an accepted `Cmd::Retire { reason: Archive }` to finish tearing
 /// down the resident, then write the archive marker and clean up session state.
 async fn finish_retire_and_archive(
@@ -59,13 +64,13 @@ async fn finalize_claude_archive(runs: &ClaudeCodeRuns, gate: &SpawnGate, id: &s
 
 impl ClaudeCode {
     /// Whether this server holds a resident for session `id`.
-    fn holds(&self, id: &str) -> bool {
+    pub(super) fn holds(&self, id: &str) -> bool {
         self.runs.residents.lock().expect("residents poisoned").contains_key(id)
     }
 
     /// Shared implementation backing both [`Run::archive`] and
     /// [`Run::archive_checked`].
-    async fn archive_inner(&self, gate: &SpawnGate, id: &str) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
+    pub(super) async fn archive_inner(&self, gate: &SpawnGate, id: &str) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
         let permit = gate.permit().await;
         let retiring = {
             let mut residents = self.runs.residents.lock().expect("residents poisoned");
