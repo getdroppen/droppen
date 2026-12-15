@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { CaretLeftIcon, CpuIcon, RobotIcon, SparkleIcon, TerminalIcon } from "@phosphor-icons/react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MachineLink } from "@/app/machine-route";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
@@ -23,6 +23,8 @@ import { errorText } from "@/api/errors";
 import { PROVIDER_NAME } from "@/lib/provider-name";
 import {
   ComposerBox,
+  restoredAttachments,
+  storedAttachments,
   useComposerAttachments,
   type ComposerAttachment,
 } from "@/features/sessions/composer-box";
@@ -37,11 +39,11 @@ import { SessionHeader } from "@/features/sessions/session-header";
 import { useCreateConversation } from "@/features/sessions/use-create-conversation";
 import type { NewConversation } from "@/features/sessions/new-session-flow";
 import { cn } from "@/lib/cn";
+import { safeLocalStorage } from "@/lib/storage";
 import { useUnsavedState } from "@/lib/unsaved-state";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { mq } from "@/lib/machines/query";
-
-type Backend = "claude" | "codex" | "api";
+import { readChatHomeDraft, textAfterSend, writeChatHomeDraft, type ChatBackend as Backend } from "./chat-home-draft";
 
 /** The column the view is laid out in: the transcript's 48em measure, centred (docs/ui-spec.md §3). */
 const COLUMN = "mx-auto w-full max-w-[48rem]";
@@ -50,8 +52,11 @@ export function ChatHome() {
   const api = useApi();
   const machine = useMachine();
   const { t } = useTranslation();
-  const [backend, setBackendState] = useState<Backend>("claude");
-  const [text, setText] = useState("");
+  // The draft this device's form was left with: the form is built anew when
+  // the window crosses the phone breakpoint, and on a reload.
+  const [draft] = useState(() => readChatHomeDraft(safeLocalStorage(), machine));
+  const [backend, setBackendState] = useState<Backend>(draft.backend);
+  const [text, setText] = useState(draft.text);
   const [apiModel, setApiModel] = useState("");
 
   // CLI backends reuse the synced composer defaults (model + effort).
@@ -112,7 +117,7 @@ export function ChatHome() {
   // The same composer state a session's new-session view uses: each file is
   // uploaded the moment it is pasted, dropped or picked, and send waits for
   // the uploads rather than sending without them.
-  const attachments = useComposerAttachments();
+  const attachments = useComposerAttachments(() => restoredAttachments(draft.attachments));
   // The api backend's provider call takes text parts only, so it has no attach
   // control at all; a switch to it clears what is in the box and says so.
   const [apiCleared, setApiCleared] = useState<string[]>([]);
@@ -135,7 +140,9 @@ export function ChatHome() {
               ? { accountId: startAccount.accountId, accountFrom: "start" as const }
               : {}) });
   // What went out leaves the box; what was typed after the press stays.
-  const start = useCreateConversation(chatInput, ({ submitted }) => setText((now) => (now === submitted.text ? "" : now)));
+  const start = useCreateConversation(chatInput, ({ submitted }) => setText((now) => textAfterSend(now, submitted.text)));
+  // The text of the start on its way, as its request carries it.
+  const sent = useRef<string | null>(null);
   // What a refused start put back, kept until it is no longer needed.
   const heldBack = useRef<ComposerAttachment[]>([]);
   const recheck = useStartRecheck(startQuery);
@@ -160,6 +167,7 @@ export function ChatHome() {
       // What went out leaves the composer; what was typed or added after the
       // press stays.
       heldBack.current = held;
+      sent.current = request.text;
       attachments.take(keys);
       start.mutate(unplaced ? withoutAccount(request) : request, {
         // Refused: nothing started, so the attachments go back where they were,
@@ -171,6 +179,17 @@ export function ChatHome() {
       });
     },
   });
+  // The draft, kept as the form changes. While a start is on its way, what it
+  // took is already out of it — the attachments left the box at the press, the
+  // words are left out here — and a refusal puts both back, so the draft has
+  // them again.
+  const ready = storedAttachments(attachments.attachments);
+  const readyKey = JSON.stringify(ready);
+  const onItsWay = start.isPending ? sent.current : null;
+  useEffect(() => {
+    writeChatHomeDraft(safeLocalStorage(), machine, { text: textAfterSend(text, onItsWay), attachments: ready, backend });
+    // `ready` is read through its key: a new array every render, the same list.
+  }, [machine, text, readyKey, backend, onItsWay]);
   useUnsavedState(
     "chat-home-draft",
     text.trim().length > 0 || attachments.attachments.length > 0 || sendQueued || start.isPending,
