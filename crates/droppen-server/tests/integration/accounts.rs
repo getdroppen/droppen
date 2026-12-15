@@ -2,6 +2,9 @@
 
 use crate::support;
 
+use std::time::{Duration, SystemTime};
+
+use droppen_base::time::iso8601;
 use serde_json::{json, Value};
 use support::{common, Probe};
 
@@ -54,6 +57,14 @@ async fn an_account_round_trips_and_never_shows_its_secret() {
     assert!(!raw.contains(SECRET), "the token reached a response body: {raw}");
     assert!(!raw.contains("secretSha256"), "not even the hash: {raw}");
 
+    // The stamp is to the millisecond, and the requests above can all land in
+    // the one the account was created in: the patch goes out once the clock is
+    // past it, so an unchanged stamp can only mean the patch did not restamp.
+    let created = account["updatedAt"].as_str().expect("updatedAt").to_string();
+    common::wait_for("the clock to pass the creation stamp", Duration::from_secs(5), || {
+        iso8601(SystemTime::now()) > created
+    })
+    .await;
     let renamed = probe
         .send_ok("PATCH", &format!("/api/accounts/{id}"), json!({"label": "Home"}), 200)
         .await;
