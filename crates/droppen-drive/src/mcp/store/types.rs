@@ -324,6 +324,20 @@ impl McpServer {
     }
 }
 
+/// Borrowed view of the fields that determine runtime connection/execution
+/// behavior; used as the single source of truth for `lastCheck` invalidation
+/// and concurrent `record_check` verification.
+#[derive(PartialEq, Eq)]
+pub(super) struct RuntimeConfig<'a> {
+    transport: McpTransport,
+    url: &'a str,
+    headers: &'a [HttpHeader],
+    command: &'a str,
+    args: &'a [String],
+    env: &'a [EnvVar],
+    timeout_secs: Option<u32>,
+}
+
 /// Client-visible representation of one extra MCP server: only header and
 /// environment variable names, never values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Schematic)]

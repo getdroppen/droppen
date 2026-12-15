@@ -64,20 +64,6 @@ pub const MAX_CHECK_WORD: usize = 256;
 /// Serialize read-modify-write updates to `mcp_servers` within this process.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Borrowed view of the fields that determine runtime connection/execution
-/// behavior; used as the single source of truth for `lastCheck` invalidation
-/// and concurrent `record_check` verification.
-#[derive(PartialEq, Eq)]
-pub(super) struct RuntimeConfig<'a> {
-    transport: McpTransport,
-    url: &'a str,
-    headers: &'a [HttpHeader],
-    command: &'a str,
-    args: &'a [String],
-    env: &'a [EnvVar],
-    timeout_secs: Option<u32>,
-}
-
 /// Serialized row stored in `instance_db`'s `mcp_servers` table.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
