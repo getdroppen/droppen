@@ -63,11 +63,6 @@ async fn finalize_claude_archive(runs: &ClaudeCodeRuns, gate: &SpawnGate, id: &s
 }
 
 impl ClaudeCode {
-    /// Whether this server holds a resident for session `id`.
-    pub(super) fn holds(&self, id: &str) -> bool {
-        self.runs.residents.lock().expect("residents poisoned").contains_key(id)
-    }
-
     /// Shared implementation backing both [`Run::archive`] and
     /// [`Run::archive_checked`].
     pub(super) async fn archive_inner(

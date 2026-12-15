@@ -172,6 +172,11 @@ impl ClaudeCode {
         }
     }
 
+    /// Whether this server holds a resident for session `id`.
+    fn holds(&self, id: &str) -> bool {
+        self.runs.residents.lock().expect("residents poisoned").contains_key(id)
+    }
+
     /// Its runs, for a test that stands in for a driver or checks whose they
     /// are.
     #[cfg(any(test, feature = "test-support"))]
