@@ -88,6 +88,11 @@ pub mod common;
 /// keeps that from dropping `argv.bin` into the source tree.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 dir=$(/bin/pwd 2>/dev/null) || dir="$PWD"
+# Started in a directory that is already gone, which a respawn its test's
+# teardown outran is: `pwd` fails, a shell like dash then has no `PWD` either,
+# and the walk below would ask `dirname` for the parent of `.` for ever, never
+# reaching the read loop whose end of file would have ended it.
+case "$dir" in /*) ;; *) exit 97 ;; esac
 root="$dir"
 while [ "$root" != "/" ] && [ ! -f "$root/.rh-test-root" ]; do root=$(dirname "$root"); done
 [ -f "$root/.rh-test-root" ] || exit 97
