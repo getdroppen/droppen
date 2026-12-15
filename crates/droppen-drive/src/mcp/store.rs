@@ -17,6 +17,7 @@ use droppen_base::env_block::EnvVar;
 use droppen_base::time::iso8601;
 use droppen_instance::paths::Paths;
 
+pub(super) use types::RuntimeConfig;
 pub use types::{
     HttpHeader, McpHeaderInput, McpServer, McpServerCheck, McpServerCheckState, McpServerInfo, McpServerList, McpServerUpdate, McpTransport,
     StoreError,

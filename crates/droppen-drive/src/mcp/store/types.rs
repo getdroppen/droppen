@@ -12,7 +12,7 @@ use droppen_http::openapi_ext::{double_option, Optional};
 use crate::credential_settings::deserialize_non_null_optional;
 
 use super::url::{mask_url_query, sanitize_url_for_log, url_query_secrets};
-use super::{RuntimeConfig, DEFAULT_TIMEOUT_SECS, MAX_CHECK_ERROR};
+use super::{DEFAULT_TIMEOUT_SECS, MAX_CHECK_ERROR};
 
 #[cfg(doc)]
 use super::McpServerStore;
@@ -328,14 +328,14 @@ impl McpServer {
 /// behavior; used as the single source of truth for `lastCheck` invalidation
 /// and concurrent `record_check` verification.
 #[derive(PartialEq, Eq)]
-pub(super) struct RuntimeConfig<'a> {
-    transport: McpTransport,
-    url: &'a str,
-    headers: &'a [HttpHeader],
-    command: &'a str,
-    args: &'a [String],
-    env: &'a [EnvVar],
-    timeout_secs: Option<u32>,
+pub(in crate::mcp) struct RuntimeConfig<'a> {
+    pub(super) transport: McpTransport,
+    pub(super) url: &'a str,
+    pub(super) headers: &'a [HttpHeader],
+    pub(super) command: &'a str,
+    pub(super) args: &'a [String],
+    pub(super) env: &'a [EnvVar],
+    pub(super) timeout_secs: Option<u32>,
 }
 
 /// Client-visible representation of one extra MCP server: only header and
