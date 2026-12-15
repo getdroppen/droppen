@@ -1,3 +1,8 @@
+//! Archiving and unarchiving a Codex session, through its app server or the `codex` CLI.
+
+use super::*;
+
+impl CodexRuns {
     /// A loaded thread's writer owns its archive operation too. A separate
     /// `codex archive` cannot acquire that writer lock, even between turns.
     pub(crate) async fn archive_codex(self: &Arc<Self>, gate: &SpawnGate, id: &str) -> Result<droppen_provider::ArchiveCleanup, String> {
@@ -151,6 +156,7 @@
         self.codex_servers.lock().unwrap().remove(id);
         Ok(())
     }
+}
 
 const CODEX_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(15);
 

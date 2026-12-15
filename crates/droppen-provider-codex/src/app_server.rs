@@ -53,6 +53,11 @@ mod tests;
 #[cfg(test)]
 use mcp::{codex_mcp_args, toml_string, write_codex_mcp_config};
 pub(crate) use protocol::codex_permission_flags;
+pub(crate) use handle::{thread_settings, CodexAccount, CodexRun, ForceKillReply, Handle, RetirePhase, RetireSignal, State};
+use handle::{app_server_record, Cmd, Delivery, DeliveryRecord, Message, Stop, IDLE_CLOSE_GRACE, IDLE_TERM_GRACE, RETIRE_EXIT_WAIT, RPC_TIMEOUT};
+use lifecycle::claim_refusal;
+#[cfg(test)]
+use lifecycle::retire;
 
 use driver::Driver;
 #[cfg(test)]

@@ -1,3 +1,7 @@
+//! A session's app server from reservation to exit: delivery, start, adoption, and death.
+
+use super::*;
+
 impl CodexRuns {
     /// The state of a codex session's run: its app server's, whenever there is
     /// a handle (even one that has nothing to say yet), and otherwise the runs
@@ -306,7 +310,7 @@ impl CodexRuns {
     /// meanwhile), with the message on its way ([`Handle::starting_for`]).
     /// The session's feed and the list are told at once, not left to their
     /// next poll. Under the spawn gate.
-    fn codex_starting(self: &Arc<Self>, id: &str, account: Option<String>, message: Message) -> Result<(Starting, Delivery), InjectError> {
+    pub(super) fn codex_starting(self: &Arc<Self>, id: &str, account: Option<String>, message: Message) -> Result<(Starting, Delivery), InjectError> {
         let mut servers = self.codex_servers.lock().unwrap();
         let state = servers.get(id).map(|before| before.shared.lock().unwrap().clone()).unwrap_or_default();
         let (handle, rx, delivery) = Handle::starting_for(state, account, message)?;
@@ -434,7 +438,7 @@ impl CodexRuns {
 
     /// Drive `record`'s app server from here: on the channel `starting`
     /// reserved, with what was sent meanwhile waiting in it, or on a new one.
-    fn codex_attached(
+    pub(super) fn codex_attached(
         self: &Arc<Self>,
         record: runs::RunRecord<CodexRun>,
         link: shim::Link,
@@ -503,12 +507,12 @@ impl CodexRuns {
 /// Dropped before it is attached (the start failed), it puts back what the map
 /// held for the session before, and the messages queued on it are answered by
 /// their channel closing.
-struct Starting {
+pub(super) struct Starting {
     runs: Arc<CodexRuns>,
     id: String,
-    handle: Handle,
+    pub(super) handle: Handle,
     /// The driver's end of the channel, until it is attached.
-    rx: Option<mpsc::UnboundedReceiver<Cmd>>,
+    pub(super) rx: Option<mpsc::UnboundedReceiver<Cmd>>,
     before: Option<Handle>,
 }
 
@@ -540,7 +544,7 @@ impl Drop for Starting {
 /// The reply comes back only once the old process is gone and its claim is
 /// released, so the caller can spawn immediately; a driver that has already
 /// lost its socket answers with a refusal rather than a promise.
-async fn retire(handle: &Handle) -> Result<(), InjectError> {
+pub(super) async fn retire(handle: &Handle) -> Result<(), InjectError> {
     let (reply, rx) = oneshot::channel();
     handle
         .tx
@@ -551,7 +555,7 @@ async fn retire(handle: &Handle) -> Result<(), InjectError> {
 }
 
 /// What a send or an archive is told when its codex session cannot be claimed.
-fn claim_refusal(error: ClaimError) -> InjectError {
+pub(super) fn claim_refusal(error: ClaimError) -> InjectError {
     match error {
         ClaimError::Busy { holder } => InjectError::message(busy_message(holder)),
         ClaimError::Io(e) => InjectError::Internal(e.to_string()),

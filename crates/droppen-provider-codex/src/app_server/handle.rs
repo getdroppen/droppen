@@ -1,90 +1,96 @@
+//! The handle to a session's app server, the state it checkpoints, and its journal row.
+
+use super::*;
+#[cfg(doc)]
+use super::lifecycle::Starting;
+
 /// One codex account, resolved and ready to be spawned under.
 #[derive(Debug, Clone)]
 pub(crate) struct CodexAccount {
     /// Which account it is, so a live process can be compared against it.
-    id: String,
+    pub(super) id: String,
     /// What it contributes to the spawn.
-    launch: droppen_accounts::store::AccountLaunch,
+    pub(super) launch: droppen_accounts::store::AccountLaunch,
 }
 
-const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a retiring app-server is given to actually exit.
 ///
 /// Generous, because the only alternative to waiting is refusing the send: a
 /// replacement started beside a process that still holds the thread's writer
 /// lock is two CLIs on one transcript, billed to two different accounts.
-const RETIRE_EXIT_WAIT: Duration = Duration::from_secs(30);
+pub(super) const RETIRE_EXIT_WAIT: Duration = Duration::from_secs(30);
 /// How long idle retirement waits after closing stdin before escalating to `SIGTERM`.
-const IDLE_CLOSE_GRACE: Duration = Duration::from_secs(2);
+pub(super) const IDLE_CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// How long idle retirement waits after `SIGTERM` before giving up (never `SIGKILL`).
-const IDLE_TERM_GRACE: Duration = Duration::from_secs(5);
+pub(super) const IDLE_TERM_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct State {
-    cursor: u64,
-    active: Option<String>,
-    completed_turn: Option<String>,
+    pub(super) cursor: u64,
+    pub(super) active: Option<String>,
+    pub(super) completed_turn: Option<String>,
     /// The message whose `turn/start` started the turn running, when this
     /// driver sent it: what a Stop that names that message stops. Kept out of
     /// the journal: a Stop dies with the process it was sent to, so a process
     /// after a restart never has one to match.
     #[serde(skip)]
-    active_message: Option<String>,
-    queue: Vec<Message>,
-    settings: Value,
+    pub(super) active_message: Option<String>,
+    pub(super) queue: Vec<Message>,
+    pub(super) settings: Value,
     /// Settings captured before an MCP respawn or crash-recovery restart so the
     /// next `turn/start` backfills omitted fields instead of reverting to CLI defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    preserved_settings: Option<driver_io::PreservedSettings>,
-    paused: bool,
-    injection: Option<Injection>,
-    interrupt_requested: bool,
+    pub(super) preserved_settings: Option<driver_io::PreservedSettings>,
+    pub(super) paused: bool,
+    pub(super) injection: Option<Injection>,
+    pub(super) interrupt_requested: bool,
     // Persist before writing, so restart replay can reconcile a late archive
     // acknowledgement without resending it or starting another turn.
-    archive_request: Option<String>,
-    archived: bool,
+    pub(super) archive_request: Option<String>,
+    pub(super) archived: bool,
     /// Whether this Codex App Server accepted `experimentalApi` and granular
     /// MCP approval policy. Defaults to `false` so pre-upgrade journal rows
     /// keep sending `approvalPolicy: "never"`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    granular_supported: bool,
+    pub(super) granular_supported: bool,
     /// Open MCP tool-call approvals (`mcpServer/elicitation/request`) persisted
     /// so a server restart that adopts this app-server can re-surface or finish
     /// delivering them without losing or hanging the request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pending_permissions: Vec<approval::PendingApproval>,
+    pub(super) pending_permissions: Vec<approval::PendingApproval>,
     /// In-flight `mcpToolCall` items observed via `item/started`, used to match
     /// and source trusted server/tool/argument metadata for approval cards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    active_mcp_calls: Vec<approval::ActiveMcpToolCall>,
+    pub(super) active_mcp_calls: Vec<approval::ActiveMcpToolCall>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct DeliveryRecord {
-    text: String,
+pub(super) struct DeliveryRecord {
+    pub(super) text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    images: Vec<String>,
+    pub(super) images: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    files: Vec<String>,
+    pub(super) files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Message {
-    id: String,
-    text: String,
-    params: Value,
+pub(super) struct Message {
+    pub(super) id: String,
+    pub(super) text: String,
+    pub(super) params: Value,
     // Persisted BEFORE writing. An unanswered request is never blindly retried.
-    request: Option<String>,
+    pub(super) request: Option<String>,
     /// The old process died without acknowledging this request. Only an
     /// explicit withdrawal is safe; automatically replaying may duplicate work.
     #[serde(default)]
-    uncertain: bool,
+    pub(super) uncertain: bool,
     /// Attachment metadata recorded into `chat_deliveries` once the message is
     /// written to the app-server (used for Codex chats with inlined files and
     /// as a fallback thumbnail record for native `localImage` turns).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    delivery: Option<DeliveryRecord>,
+    pub(super) delivery: Option<DeliveryRecord>,
 }
 
 /// Lifecycle phase of a Codex app-server handle during idle retirement so
@@ -192,8 +198,8 @@ impl RetireSignal {
 
 #[derive(Clone)]
 pub(crate) struct Handle {
-    tx: mpsc::UnboundedSender<Cmd>,
-    shared: Arc<Mutex<State>>,
+    pub(super) tx: mpsc::UnboundedSender<Cmd>,
+    pub(super) shared: Arc<Mutex<State>>,
     /// The account this process was started under, or `None` for the machine's
     /// own codex login.
     ///
@@ -202,16 +208,16 @@ pub(crate) struct Handle {
     /// it another key over the socket. So the account is *part of the process*,
     /// and a message for a different one cannot be delivered into it — see
     /// [`CodexRuns::codex_deliver`].
-    account: Option<String>,
+    pub(super) account: Option<String>,
     /// Set while the app server is still starting, to the message it is
     /// starting for: the session is reserved and messages queue in the
     /// channel for the driver to take, but nothing has been asked of codex
     /// yet ([`Starting`]). Cleared by the driver once it has that message in
     /// its queue, where a Stop finds it from then on.
-    starting: Arc<Mutex<Option<String>>>,
+    pub(super) starting: Arc<Mutex<Option<String>>>,
     /// Shared retirement phase signal so callers racing with idle shutdown wait
     /// cleanly for lease release instead of dropping or failing commands.
-    retire_signal: Arc<RetireSignal>,
+    pub(super) retire_signal: Arc<RetireSignal>,
 }
 
 impl Handle {
@@ -240,7 +246,7 @@ impl Handle {
     /// takes: marked starting for the message, which is in the channel before
     /// anybody can hold the handle, so a Stop sent through it always finds the
     /// message ahead of it.
-    fn starting_for(
+    pub(super) fn starting_for(
         state: State,
         account: Option<String>,
         message: Message,
@@ -260,13 +266,13 @@ impl Handle {
     }
 
     /// Whether this session's app server is still starting.
-    fn starting(&self) -> bool {
+    pub(super) fn starting(&self) -> bool {
         self.starting.lock().unwrap().is_some()
     }
 
     /// Hand `message` to the driver, to go in its queue as `placement` says:
     /// what it will answer is the [`Delivery`].
-    fn deliver(&self, message: Message, placement: Placement) -> Result<Delivery, InjectError> {
+    pub(super) fn deliver(&self, message: Message, placement: Placement) -> Result<Delivery, InjectError> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Cmd::Deliver(message, placement, reply))
@@ -275,13 +281,13 @@ impl Handle {
     }
 
     /// Whether this process is already running under the account a send wants.
-    fn runs_as(&self, account: Option<&str>) -> bool {
+    pub(super) fn runs_as(&self, account: Option<&str>) -> bool {
         self.account.as_deref() == account
     }
 
     /// Whether anything is in flight that a shutdown would cut short; a start
     /// still under way is.
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         let state = self.shared.lock().unwrap();
         self.starting()
             || state.active.is_some()
@@ -370,7 +376,7 @@ impl Handle {
     }
 }
 
-enum Cmd {
+pub(super) enum Cmd {
     /// A message, where it goes in the queue, and where the answer goes.
     Deliver(Message, Placement, oneshot::Sender<Result<Sent, InjectError>>),
     /// End this process cleanly so a replacement can run under another account.
@@ -397,7 +403,7 @@ enum Cmd {
 /// What a Stop names ([`Handle::interrupt`]): the turn it is for, so that
 /// one read after that turn is over stops no other.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Stop {
+pub(super) enum Stop {
     /// The codex turn by this id, running when the Stop was sent.
     Turn(String),
     /// The turn this message starts: its `turn/start` was in flight when the
@@ -414,11 +420,11 @@ pub(crate) struct CodexRun {
     /// Codex run's are `null`, `null` and `[]`, kept as they were read so a
     /// Codex row is written back unchanged.
     #[serde(default)]
-    fingerprint: Option<Value>,
+    pub(super) fingerprint: Option<Value>,
     #[serde(default)]
-    turn_at: Option<Value>,
+    pub(super) turn_at: Option<Value>,
     #[serde(default)]
-    queued: Vec<Value>,
+    pub(super) queued: Vec<Value>,
     /// Codex App Server delivery state and replay checkpoint. Absent for a
     /// legacy exec run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -441,7 +447,7 @@ pub(crate) struct CodexRun {
 }
 
 /// The app-server run of the session `id` that `journal` keeps.
-fn app_server_record(journal: &runs::RunsFile, id: &str) -> Option<runs::RunRecord<CodexRun>> {
+pub(super) fn app_server_record(journal: &runs::RunsFile, id: &str) -> Option<runs::RunRecord<CodexRun>> {
     journal
         .read()
         .into_iter()
@@ -462,17 +468,17 @@ pub(crate) fn thread_settings(journal: &runs::RunsFile, id: &str) -> Option<(Opt
 /// A message handed to a driver ([`Handle::deliver`]), and the answer it will
 /// give: awaited after the gate has gone, as the driver can be slow to give it.
 #[must_use]
-struct Delivery(oneshot::Receiver<Result<Sent, InjectError>>);
+pub(super) struct Delivery(oneshot::Receiver<Result<Sent, InjectError>>);
 
 impl Delivery {
     /// What the driver answers: the message taken, or why not.
-    async fn taken(self) -> Result<Sent, InjectError> {
+    pub(super) async fn taken(self) -> Result<Sent, InjectError> {
         self.0.await.map_err(|_| InjectError::message("Codex App Server disconnected"))?
     }
 
     /// Raw receiver await so callers can distinguish a clean channel close
     /// (e.g. idle retirement) from an explicit refusal.
-    async fn taken_raw(self) -> Result<Result<Sent, InjectError>, oneshot::error::RecvError> {
+    pub(super) async fn taken_raw(self) -> Result<Result<Sent, InjectError>, oneshot::error::RecvError> {
         self.0.await
     }
 }
