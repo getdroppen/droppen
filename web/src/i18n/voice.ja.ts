@@ -85,6 +85,8 @@ export const voiceJa: Record<string, string> = {
   "Voice input needs a primary account login on a full device.": "音声入力には、フル機能のデバイスでのメインアカウントのログインが必要です。",
   "No microphone was found.": "マイクが見つかりません。",
   "The microphone could not be started.": "マイクを起動できませんでした。",
+  "The recorder could not be loaded: check the connection and try again, or reload the page.":
+    "録音コンポーネントを読み込めませんでした。接続を確認してもう一度お試しいただくか、ページを再読み込みしてください。",
   "The device did not answer: check the connection and try again.": "デバイスが応答しませんでした。接続を確認してもう一度お試しください。",
   "The device’s answer could not be read: try again.": "デバイスの応答を読み取れませんでした。もう一度お試しください。",
   "Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.":
@@ -92,4 +94,5 @@ export const voiceJa: Record<string, string> = {
   "This browser cannot record audio.": "このブラウザでは録音できません。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "マイクへのアクセスがブロックされています。ブラウザのサイト設定で許可してから、もう一度お試しください。",
   "The window size changed: voice input was cancelled.": "ウィンドウのサイズが変わったため、音声入力をキャンセルしました。",
+  "The page was reloaded: the recording or transcription under way was lost.": "ページが再読み込みされたため、進行中の録音または文字起こしは失われました。",
 };

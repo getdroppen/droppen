@@ -70,10 +70,12 @@ Press **`Alt+P`** (or **`Option+P`** on macOS; matched by physical `KeyP`) or cl
 | `voice-error-network` | Sessions | `/sessions/claude/sess-checkout-retry` | Transcription refused with `network` (provider unreachable from the device) |
 | `voice-too-short` | Sessions | `/sessions/claude/sess-checkout-retry` | A recording under half a second, refused in the browser with nothing sent |
 | `voice-mic-denied` | Sessions | `/sessions/claude/sess-checkout-retry` | The browser refused the microphone: how to allow it, in the modal, with "try again"; the button struck through |
+| `voice-recorder-unloaded` | Sessions | `/sessions/claude/sess-checkout-retry` | The recorder's own file could not be fetched (a device restarting, the connection gone): said as that in the modal, not as the microphone |
 | `voice-insecure` | Sessions | `/sessions/claude/sess-checkout-retry` | A plain http page that cannot record: the button greyed, with the reason |
 | `voice-no-provider` | Sessions | `/sessions/claude/sess-checkout-retry` | No speech-to-text provider configured: the composer omits the microphone button |
 | `voice-split` | Sessions | `/screens/scr-voice-split` | Two sessions side by side on a screen, each composer with its own microphone button; transcription held 2.5 s |
 | `voice-unreachable` | Sessions | `/sessions/claude/sess-checkout-retry` | The provider list answers 503 with nothing cached: the composer omits the microphone button |
+| `voice-reloaded` | Sessions | `/sessions/claude/sess-checkout-retry` | The page was reloaded while a transcription was under way: the line at the top of the composer says it was lost |
 | `instant-chat` | Chat & Workspace | `/chat/api/chat-api-release` | Multi-turn API chat with live `text/event-stream` SSE replies and new-chat creation |
 | `workspace-split` | Chat & Workspace | `/screens/scr-dev-workspace` | 3-pane split screen (session + interactive `MockTerminalSocket` + files with PNG preview) plus `/terminals`, `/files`, and 7/30/90d `/stats` |
 | `list-showcase` | Settings & Accounts | `/settings` | Standalone List examples. Expand rows, toggle switches, run a simulated check or use the menu. Reset restores both densities and the empty, loading and error examples. |

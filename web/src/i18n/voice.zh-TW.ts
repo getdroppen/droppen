@@ -81,6 +81,8 @@ export const voiceZhTW: Record<string, string> = {
   "Voice input needs a primary account login on a full device.": "語音輸入需要在完整裝置上用主帳號登入。",
   "No microphone was found.": "找不到麥克風。",
   "The microphone could not be started.": "麥克風無法啟動。",
+  "The recorder could not be loaded: check the connection and try again, or reload the page.":
+    "錄音元件沒有載入成功：請檢查連線後再試，或重新整理頁面。",
   "The device did not answer: check the connection and try again.": "裝置沒有回應：請檢查連線後再試。",
   "The device’s answer could not be read: try again.": "無法讀取裝置的回應：請再試一次。",
   "Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.":
@@ -88,4 +90,5 @@ export const voiceZhTW: Record<string, string> = {
   "This browser cannot record audio.": "這個瀏覽器無法錄音。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "麥克風權限被拒絕：請在瀏覽器的網站設定裡允許後再試。",
   "The window size changed: voice input was cancelled.": "視窗大小變了，語音輸入已取消。",
+  "The page was reloaded: the recording or transcription under way was lost.": "頁面重新整理了，進行中的錄音或轉寫已遺失。",
 };

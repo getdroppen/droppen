@@ -28,7 +28,7 @@ import {
 
 test("every registered preview scenario builds a working mock server", async () => {
   const clock = createClock(FIXED_NOW_MS);
-  assert.equal(PREVIEW_SCENARIOS.length, 53);
+  assert.equal(PREVIEW_SCENARIOS.length, 55);
   assert.ok(isScenarioId(DEFAULT_SCENARIO_ID));
   assert.equal(isScenarioId("nonexistent-scenario"), false);
 
@@ -115,6 +115,10 @@ test("every registered preview scenario builds a working mock server", async () 
   assert.equal(getScenario("voice-error-network").createState(clock).voiceTranscribe.answer, "network");
   assert.equal(getScenario("voice-no-provider").createState(clock).voiceProviders.providers.length, 0);
   assert.equal(getScenario("voice-mic-denied").voice?.microphone, "denied");
+  assert.equal(getScenario("voice-recorder-unloaded").voice?.microphone, "unloaded");
+  assert.equal(getScenario("voice-recorder-unloaded").voice?.drive, "press");
+  assert.equal(getScenario("voice-reloaded").voice?.reloaded, true);
+  assert.equal(getScenario("voice-reloaded").voice?.drive, undefined, "the line is up as the page loads: nothing to drive");
   assert.equal(getScenario("voice-insecure").voice?.microphone, "insecure");
   assert.equal(getScenario("voice-too-short").voice?.drive, "record-briefly");
   assert.equal(getScenario("voice-recording").voice?.drive, "listen", "recording long enough to fill the modal's waveform");
@@ -440,7 +444,7 @@ test("every registered scenario (local and cloud) loads cleanly with zero diagno
 
   const localScenarios = PREVIEW_SCENARIOS.filter((s) => !s.cloud);
   const cloudScenarios = PREVIEW_SCENARIOS.filter((s) => s.cloud);
-  assert.equal(localScenarios.length, 45);
+  assert.equal(localScenarios.length, 47);
   assert.equal(cloudScenarios.length, 8);
   assert.equal(localScenarios.length + cloudScenarios.length, PREVIEW_SCENARIOS.length);
 

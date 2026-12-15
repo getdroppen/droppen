@@ -19,7 +19,11 @@
  * composition to end. The microphone button is rendered only when the device's
  * provider list has an available default provider (or while a recording or
  * transcription is already active); if the list is absent, unconfigured, or
- * has never been read successfully, the button is omitted.
+ * has never been read successfully, the button is omitted. Once it is
+ * rendered, the microphone gets ready (the browser's fetches its worklet), so
+ * a press does not wait on the network for it. A recording or transcription
+ * under way marks the tab, so that one lost with the page (a reload) is said
+ * by the next page (`interrupted.ts`).
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { isVoiceProviderAvailable, useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
@@ -29,6 +33,7 @@ import { usePaneSeat } from "@/app/pane-seat";
 import { usePaneTreeVisible } from "@/lib/pane-visibility";
 import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 import { dismissResizeCancel, noteResizeCancel } from "./cancel-notice";
+import { holdVoiceUnderWay } from "./interrupted";
 import { VoiceLevels } from "./levels";
 import { voiceMicrophone } from "./microphone";
 import { type Transcribe, type VoiceFailure, VoiceRecorder, VoiceRefusal, type VoiceState } from "./recorder";
@@ -254,6 +259,13 @@ export function useVoiceInput(
   const providerAvailable = isVoiceProviderAvailable(providers.data, providers.isLoadingError);
   const visible = enabled && (providerAvailable || active);
   const unavailable: VoiceUnavailable | null = !visible ? null : support !== "ok" ? support : null;
+  // Offered here: ready the microphone ahead of a press.
+  useEffect(() => {
+    if (visible && support === "ok") voiceMicrophone().prepare?.();
+  }, [visible, support]);
+  // Under way: a page that goes now loses it, and the next one says so.
+  const underWay = shownState.kind === "recording" || shownState.kind === "transcribing";
+  useEffect(() => (underWay ? holdVoiceUnderWay() : undefined), [underWay]);
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
