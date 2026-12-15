@@ -120,6 +120,7 @@ mod wire;
 
 pub use background::TASKS_ON_THE_WIRE;
 use background::{BackgroundTasks, TaskProgress, TaskSeen};
+use driver_state::{Driver, Turn};
 pub(crate) use droppen_provider::rotation::Hold;
 pub(crate) use fingerprint::{Fingerprint, Recipe};
 use interactive::{OpenPermission, OpenQuestion};

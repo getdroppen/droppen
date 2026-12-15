@@ -1,20 +1,25 @@
+//! The state a resident's driver task owns: the [`Driver`] struct and the [`Turn`] in flight. Their methods are in
+//! `driver`, `queue` and the other `resident` submodules.
+
+use super::*;
+
 // ------------------------------------------------------------------ the turn
 
 /// The turn in flight: one message, and everything it produces.
-struct Turn {
+pub(super) struct Turn {
     /// What the API reports as this session's injection.
-    run: Arc<RunEntry>,
+    pub(super) run: Arc<RunEntry>,
     /// How far through claude's stdout this turn's prompt was written.
     ///
     /// The offset the journal records, kept here so that every rewrite of the
     /// record can restate it rather than having to remember whether it already
     /// had. See [`ClaudeRun::turn_at`].
-    at: u64,
+    pub(super) at: u64,
     /// Distinguishes this turn from the next, so a ladder rung that comes due
     /// after it ended cannot signal the turn that replaced it.
-    seq: u64,
+    pub(super) seq: u64,
     /// The rung the interrupt ladder is on; `None` until Stop is pressed.
-    ladder: Option<u8>,
+    pub(super) ladder: Option<u8>,
     /// Set for a turn opened for a message claude was handed early, until
     /// claude proves it opened a turn of its own for it.
     ///
@@ -25,29 +30,29 @@ struct Turn {
     /// already gone out and nothing else ever will. Cleared by the turn's own
     /// `system:init`; if that never comes, the settle closes the turn instead
     /// of leaving the session working on nothing for ever.
-    provisional: bool,
+    pub(super) provisional: bool,
     /// The [`Pending::rotation_attempt`] of the message this turn answers; `0`
     /// for a turn claude opened by itself.
-    rotation_attempt: u8,
+    pub(super) rotation_attempt: u8,
 }
 
 // ---------------------------------------------------------------- the driver
 
 /// The one task that owns a resident: its link, its queue and its state.
-struct Driver {
-    runs: Arc<ClaudeCodeRuns>,
+pub(super) struct Driver {
+    pub(super) runs: Arc<ClaudeCodeRuns>,
     /// The session id the transcript is under, which `system:init` may correct.
-    id: String,
+    pub(super) id: String,
     /// Working directory the resident runs in, used to read `<cwd>/.mcp.json`
     /// when distinguishing MCP children from non-MCP background processes.
-    cwd: Option<PathBuf>,
+    pub(super) cwd: Option<PathBuf>,
     /// Wall-clock time when this process was launched, used as a fallback
     /// stale-age reference for archived sessions that never produced a transcript.
-    started_at_wall: Option<SystemTime>,
-    sidecars: Sidecars,
-    link: Link,
+    pub(super) started_at_wall: Option<SystemTime>,
+    pub(super) sidecars: Sidecars,
+    pub(super) link: Link,
     /// This process' `runs.json` entry.
-    record: String,
+    pub(super) record: String,
     /// The settings the live process was started with, and what every message
     /// is compared against.
     ///
@@ -57,7 +62,7 @@ struct Driver {
     /// [`Driver::take_settings`] fills it in from the first message that brings
     /// a recipe and heals the record on disk at the same time, so an unknown
     /// survives at most one message rather than every restart from here on.
-    live: Option<Fingerprint>,
+    pub(super) live: Option<Fingerprint>,
     /// The whole recipe, for a process this server started.
     ///
     /// `None` after an attach. The journal records the settings but not the argv
@@ -67,14 +72,14 @@ struct Driver {
     /// fingerprint fits the running process describes a process equivalent to it,
     /// which is precisely what a respawn needs. Until then the recovery ladder
     /// has nothing to spawn and says so.
-    recipe: Option<Recipe>,
+    pub(super) recipe: Option<Recipe>,
     /// A clone of the driver's own inbox, for the ladder's timers.
-    tx: mpsc::UnboundedSender<Cmd>,
-    rx: mpsc::UnboundedReceiver<Cmd>,
-    shared: Arc<Mutex<ResidentState>>,
+    pub(super) tx: mpsc::UnboundedSender<Cmd>,
+    pub(super) rx: mpsc::UnboundedReceiver<Cmd>,
+    pub(super) shared: Arc<Mutex<ResidentState>>,
     /// The session's claim: released when the process is gone, and not before.
-    lease: SessionLease,
-    queue: VecDeque<Pending>,
+    pub(super) lease: SessionLease,
+    pub(super) queue: VecDeque<Pending>,
     /// Messages already written to claude's stdin whose turn has not opened yet.
     ///
     /// The whole of steering, in one field. claude 2.1.231 under stream-json
@@ -103,29 +108,29 @@ struct Driver {
     /// already running, which current CLIs do at the next tool boundary: the
     /// transcript then holds it, and nothing is left to wait for. See
     /// [`Driver::absorb`].
-    delivered_ahead: VecDeque<Pending>,
+    pub(super) delivered_ahead: VecDeque<Pending>,
     /// Where the driver has read the transcript up to, looking for those folds.
-    absorb: AbsorbWatch,
-    turn: Option<Turn>,
+    pub(super) absorb: AbsorbWatch,
+    pub(super) turn: Option<Turn>,
     /// False until `system:init`. Nothing may be written before it.
-    ready: bool,
+    pub(super) ready: bool,
     /// When claude last said anything at all, for the stall watchdog.
-    heard: Instant,
+    pub(super) heard: Instant,
     /// Whether what the link is handing out is still the session's history.
     ///
     /// True only for a driver built by [`ClaudeCodeRuns::attached`], and only
     /// until the replay reaches the offset the shim reported. Nothing may act
     /// while it holds — see [`Driver::replay`].
-    replaying: bool,
+    pub(super) replaying: bool,
     /// Whether the history replayed so far ends in the middle of a turn.
     ///
     /// Only meaningful while `replaying` is; settled and cleared by
     /// [`Driver::settle_replay`].
-    replay_open: bool,
+    pub(super) replay_open: bool,
     /// Whether the replay has walked past the journal's turn mark without yet
     /// meeting that turn's `result` — the window in which an `init` is the
     /// turn's own first output rather than a fresh process' preamble ending.
-    replay_marked: bool,
+    pub(super) replay_marked: bool,
     /// The stdout offset the journal says a turn was written in at.
     ///
     /// Only ever set by [`ClaudeCodeRuns::attached`], and only until the
@@ -133,17 +138,17 @@ struct Driver {
     /// stdout cannot carry — see [`ClaudeRun::turn_at`] — and it is
     /// consumed exactly like a line of the replay, in its place in the stream,
     /// so that a `result` recorded after it still ends the turn it opened.
-    pending_turn: Option<u64>,
+    pub(super) pending_turn: Option<u64>,
     /// When this resident last had nothing at all to do, for the idle shutdown.
     ///
     /// `None` whenever it does have something to do, so the clock starts from
     /// the moment the session went quiet rather than from the last tick.
-    idle_since: Option<Instant>,
-    seq: u64,
+    pub(super) idle_since: Option<Instant>,
+    pub(super) seq: u64,
     /// Set when the driver is ending for a reason the tombstone cannot explain
     /// — a respawn whose replacement would not start, or a recovery ladder that
     /// ran out of rungs.
-    fatal: Option<String>,
+    pub(super) fatal: Option<String>,
     /// The background tasks claude has started and not yet reported finished.
     ///
     /// Keyed by id rather than counted, because the authoritative event —
@@ -152,114 +157,114 @@ struct Driver {
     /// That also makes the whole mechanism replay-safe for free: re-running the
     /// history converges on the last list claude published, however many
     /// `task_started` lines went past on the way.
-    background: BackgroundTasks,
+    pub(super) background: BackgroundTasks,
     /// In-process session-only scheduled work (`CronCreate`, `/loop`,
     /// `ScheduleWakeup`) observed from the main thread's tool calls/results.
-    scheduled: ScheduledTasks,
+    pub(super) scheduled: ScheduledTasks,
     /// Set when the head of the queue is waiting for background work to finish
     /// before its settings change may restart the process.
-    awaiting_background: bool,
+    pub(super) awaiting_background: bool,
     /// When that wait began, for the ceiling on it.
     ///
     /// Separate from the flag because the flag is set and cleared on every pass
     /// through the pump — the watchdog re-pumps a parked driver once a minute —
     /// and a clock restarted by each of those would never run out.
-    awaiting_since: Option<Instant>,
+    pub(super) awaiting_since: Option<Instant>,
     /// When this resident's process died, for the crash-loop breaker.
-    deaths: VecDeque<Instant>,
+    pub(super) deaths: VecDeque<Instant>,
     /// Which rung of the recovery ladder the next respawn is on: 0 = resume,
     /// 1 = fork. Reset once a replacement gets as far as `system:init`.
-    rung: u8,
+    pub(super) rung: u8,
     /// True from a recovery respawn until its replacement says `init`: the
     /// window in which a death with no turn and no queue is still the
     /// ladder's business rather than an idle process ending.
-    recovering: bool,
+    pub(super) recovering: bool,
     /// Set when this server is ending the process on purpose and an exit is
     /// therefore not a crash (idle grace retirement, archive, or boot cleanup).
-    retiring: bool,
+    pub(super) retiring: bool,
     /// Why this resident is retiring, once `self.retiring` is set.
-    retire_reason: Option<RetireReason>,
+    pub(super) retire_reason: Option<RetireReason>,
     /// Current stage of graceful retirement (`StdinClosed` -> `SigtermSent` -> `TimedOut`).
-    retire_stage: RetireStage,
+    pub(super) retire_stage: RetireStage,
     /// Next escalation deadline for an active graceful retirement.
-    retire_deadline: Option<tokio::time::Instant>,
+    pub(super) retire_deadline: Option<tokio::time::Instant>,
     /// Semaphore permit held while retiring an already-archived resident at boot.
-    retire_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    pub(super) retire_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     /// Abort handle of the single background waiter task acquiring a boot
     /// retirement semaphore slot when all slots are busy (avoids 100 ms polling
     /// and repeated directory scans while keeping the driver loop responsive).
-    boot_retire_waiter: Option<tokio::task::AbortHandle>,
+    pub(super) boot_retire_waiter: Option<tokio::task::AbortHandle>,
     /// Shared idle-retirement child-guard state (async guard re-arm, startup
     /// children, ceiling timer, and semaphore retry backoff).
-    idle_guard: droppen_provider::idle_exit::IdleChildGuard,
+    pub(super) idle_guard: droppen_provider::idle_exit::IdleChildGuard,
     /// Side effects (cancelled scheduled tasks, terminated/surviving non-MCP
     /// children) captured when archiving a live resident, returned to
     /// `retire_waiters`.
-    retire_cleanup: droppen_provider::ArchiveCleanup,
+    pub(super) retire_cleanup: droppen_provider::ArchiveCleanup,
     /// Snapshot of non-MCP children captured at archive time; kept only in
     /// memory so `finish()` can verify `(pid, pgid, command)` before sending
     /// `SIGTERM` (N5) without ever logging or returning raw command lines (N4).
-    retire_child_targets: Vec<children::ChildProcess>,
+    pub(super) retire_child_targets: Vec<children::ChildProcess>,
     /// PID of the retiring Claude process recorded at archive time for pgid
     /// verification during post-exit child cleanup.
-    retire_claude_pid: u32,
+    pub(super) retire_claude_pid: u32,
     /// `Cmd::Deliver` `recorded` channels that arrived while `self.retiring`
     /// was already true. Held until `Driver::finish` releases `residents` and
     /// `lease` (or rejected on archive / SIGTERM timeout).
-    parked_deliveries: Vec<tokio::sync::oneshot::Sender<LandOutcome>>,
+    pub(super) parked_deliveries: Vec<tokio::sync::oneshot::Sender<LandOutcome>>,
     /// Callers waiting on `Cmd::Retire` (such as `ClaudeCode::archive`) for
     /// this driver to finish releasing `residents`, `journal`, and `lease`.
-    retire_waiters: Vec<tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>>,
+    pub(super) retire_waiters: Vec<tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>>,
     /// True when `attached()` observed the session was already archived at boot.
-    archived_at_attach: bool,
+    pub(super) archived_at_attach: bool,
     /// A refused weekly window of unknown scope, waiting a few seconds for the
     /// `result` that says whose it was. The limit log's, and nothing else's;
     /// see [`limits::WindowHint`].
-    limit_hint: limits::HintSlot,
+    pub(super) limit_hint: limits::HintSlot,
     /// The near window a move ahead of a limit last found nowhere to go for,
     /// as `account window reset`: that outcome is logged once per window
     /// crossing rather than at every quiet point. See [`Driver::rotate_ahead`].
-    ahead_noted: Option<String>,
+    pub(super) ahead_noted: Option<String>,
     /// Set when a limit ended this session's turn and no account could take
     /// the session over: nothing more goes to the exhausted account until the
     /// limit lifts or somebody acts. See [`Driver::rotate_after_limit`].
-    hold: Option<Hold>,
+    pub(super) hold: Option<Hold>,
     /// The questions claude is blocked on, oldest first: in practice one, since
     /// the turn stops at the first. While any is here the session is waiting
     /// on the user and nothing may end the process or the turn from under it —
     /// see [`Driver::ask`].
-    asked: Vec<OpenQuestion>,
+    pub(super) asked: Vec<OpenQuestion>,
     /// The tool permission prompts claude is blocked on, oldest first.
-    pending_permissions: Vec<OpenPermission>,
+    pub(super) pending_permissions: Vec<OpenPermission>,
     /// What the history replayed so far leaves open: questions and permission
     /// prompts nobody has settled yet. Only meaningful while `replaying` is;
     /// settled by [`Driver::settle_questions`].
-    replay_asked: Vec<OpenQuestion>,
-    replay_permissions: Vec<OpenPermission>,
+    pub(super) replay_asked: Vec<OpenQuestion>,
+    pub(super) replay_permissions: Vec<OpenPermission>,
     /// The other control requests the history leaves unanswered, by id: each
     /// is declined again when the replay ends, as a refusal is.
-    replay_declines: Vec<String>,
+    pub(super) replay_declines: Vec<String>,
     /// Whether the history replayed so far lost bytes to the shim's ring. A
     /// question asked inside the lost stretch is invisible to the replay, and
     /// only the record still knows claude is waiting on it — see
     /// [`Driver::recall_questions_lost_in_a_gap`].
-    replay_gapped: bool,
+    pub(super) replay_gapped: bool,
     /// The count of the think claude is in the middle of, which the
     /// transcript cannot say, for the session feed's activity bar. See
     /// [`droppen_provider::drafts`].
-    draft: droppen_provider::drafts::DraftWriter,
+    pub(super) draft: droppen_provider::drafts::DraftWriter,
     /// Set by [`Driver::set_phase`] when the phase moved, and taken by the
     /// next [`Driver::publish`], which pokes the feed again: see `set_phase`.
     /// Atomic only because the driver is shared by reference across awaits.
-    phase_moved: std::sync::atomic::AtomicBool,
+    pub(super) phase_moved: std::sync::atomic::AtomicBool,
     /// Pending in-session `/model <id>` command waiting for CLI confirmation
     /// (either via a `"Set model to …"` `result` on the same turn, or via a
     /// changed `system:init` model on the immediately following turn).
-    pending_slash_model: Option<PendingSlashModel>,
+    pub(super) pending_slash_model: Option<PendingSlashModel>,
     /// Process-scoped lease keeping this resident's extra MCP `rhm1` tokens
     /// live for as long as the process runs.
-    mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
+    pub(super) mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
     /// Set by [`Cmd::RefreshMcp`] when extra MCP servers change while this
     /// resident is busy; cleared once replaced.
-    mcp_refresh: bool,
+    pub(super) mcp_refresh: bool,
 }
