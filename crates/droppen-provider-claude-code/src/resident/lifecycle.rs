@@ -1,3 +1,7 @@
+//! Message delivery, resident spawns, and the requests the routes hand a running driver, for [`ClaudeCodeRuns`].
+
+use super::*;
+
 impl ClaudeCodeRuns {
     /// The channel claude session `id`'s draft is published on.
     ///
@@ -8,7 +12,7 @@ impl ClaudeCodeRuns {
     }
 
     /// The writer a driver for session `id` publishes its draft through.
-    fn draft_writer(&self, id: &str) -> droppen_provider::drafts::DraftWriter {
+    pub(super) fn draft_writer(&self, id: &str) -> droppen_provider::drafts::DraftWriter {
         droppen_provider::drafts::DraftWriter::new(self.draft_channel(id))
     }
 
@@ -41,7 +45,7 @@ impl ClaudeCodeRuns {
     /// was still sitting in the driver's inbox, and a `SIGKILL` in that window
     /// lost a message the user had been told was accepted.
     #[allow(clippy::too_many_arguments)]
-    async fn deliver(
+    pub(super) async fn deliver(
         self: &Arc<Self>,
         gate: &SpawnGate,
         id: &str,
@@ -60,7 +64,7 @@ impl ClaudeCodeRuns {
     /// live resident accepts the message under `gate` (including the retry pass
     /// after an exiting driver drops `recorded` unanswered).
     #[allow(clippy::too_many_arguments)]
-    async fn deliver_with_cold(
+    pub(super) async fn deliver_with_cold(
         self: &Arc<Self>,
         gate: &SpawnGate,
         id: &str,
@@ -312,7 +316,7 @@ impl ClaudeCodeRuns {
     ///
     /// Shared by the first spawn and by the driver's respawn, which is what
     /// keeps the journal record and the sidecar naming identical between them.
-    async fn spawn_link(
+    pub(super) async fn spawn_link(
         &self,
         permit: &SpawnPermit<'_>,
         id: &str,
@@ -429,7 +433,7 @@ impl ClaudeCodeRuns {
     /// which arrives once per turn per session: at most once every
     /// [`READING_RECHECK_EVERY`], because the watchdog's tick is the net under
     /// it anyway.
-    fn recheck_holds_after_reading(&self) {
+    pub(super) fn recheck_holds_after_reading(&self) {
         let mut last = self.reading_recheck.lock().expect("reading recheck poisoned");
         if last.is_some_and(|at| at.elapsed() < READING_RECHECK_EVERY) {
             return;
@@ -597,7 +601,7 @@ impl ClaudeCodeRuns {
 
 /// Which session a spawn asks claude for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selector {
+pub(super) enum Selector {
     /// `--session-id`: a session that has no transcript yet, named in advance so
     /// the id the client was told is the one claude writes under.
     Fresh,
@@ -609,11 +613,11 @@ enum Selector {
 }
 
 /// One freshly started process and the two records that name it.
-struct Spawned {
-    link: Link,
-    sidecars: Sidecars,
+pub(super) struct Spawned {
+    pub(super) link: Link,
+    pub(super) sidecars: Sidecars,
     /// The `runs.json` entry, so the driver can retire its own.
-    record: String,
+    pub(super) record: String,
     /// Process-scoped extra MCP proxy lease, dropped when replaced or exited.
-    mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
+    pub(super) mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
 }

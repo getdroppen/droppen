@@ -1,50 +1,54 @@
+//! Constants, the driver's mirror and commands, and the message types the send path and the driver share.
+
+use super::*;
+
 /// The mode flags every resident is started with.
 ///
 /// `--verbose` is not decoration. claude 2.1.231 refuses `--output-format
 /// stream-json` without it and exits before printing a line, so dropping it
 /// turns every session into a launch failure.
-const STREAM_FLAGS: [&str; 6] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+pub(super) const STREAM_FLAGS: [&str; 6] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
 
 /// How long a polite shutdown is given before escalating from stdin EOF to
 /// `SIGTERM` (on graceful retire) or `SIGKILL` (on settings respawn).
-const CLOSE_GRACE: Duration = Duration::from_secs(15);
+pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(15);
 
 /// Default idle grace period before a Claude resident retires after a turn
 /// finishes with no active background, scheduled, or descendant work.
 ///
 /// Overridable via `DROPPEN_RESIDENT_IDLE_MS` (`0` disables idle exit).
 #[cfg(test)]
-const DEFAULT_RESIDENT_IDLE: Duration = Duration::from_secs(60);
+pub(super) const DEFAULT_RESIDENT_IDLE: Duration = Duration::from_secs(60);
 
 /// How long graceful retirement waits after sending `SIGTERM` before timing
 /// out, releasing the boot semaphore, and failing parked sends (never `SIGKILL`).
 ///
 /// Overridable via `DROPPEN_RETIRE_TERM_GRACE_MS` for tests.
-const RETIRE_TERM_GRACE: Duration = Duration::from_secs(5);
+pub(super) const RETIRE_TERM_GRACE: Duration = Duration::from_secs(5);
 
 /// Short budget [`ClaudeCode::archive`] waits for a live driver to acknowledge
 /// or refuse `Cmd::Retire` before treating an unresponsive driver (for example
 /// one sleeping in crash-recovery backoff or awaiting a settings respawn) as
 /// busy and returning [`ARCHIVE_BUSY_ERR`].
-const ARCHIVE_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
+pub(super) const ARCHIVE_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Busy refusal text returned when archiving a Claude session that still has an
 /// active turn, queued messages, pending prompts, background tasks, or a driver
 /// busy inside a blocking recovery/respawn step.
-pub(super) const ARCHIVE_BUSY_ERR: &str =
+pub(in super::super) const ARCHIVE_BUSY_ERR: &str =
     "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving";
 
 /// How long an archived session's transcript must remain quiet before a stuck
 /// turn or pending prompt is treated as stale and retired gracefully.
 ///
 /// Overridable via `DROPPEN_STALE_ARCHIVED_MS` for tests.
-const DEFAULT_STALE_ARCHIVED: Duration = Duration::from_secs(10 * 60);
+pub(super) const DEFAULT_STALE_ARCHIVED: Duration = Duration::from_secs(10 * 60);
 
 /// Maximum number of archived residents retired concurrently during startup
 /// adoption so a large backlog of archived processes does not storm the host.
 ///
 /// Overridable via `DROPPEN_BOOT_RETIRE_CONCURRENCY` (clamped `>= 1`).
-const BOOT_RETIRE_CONCURRENCY: usize = 8;
+pub(super) const BOOT_RETIRE_CONCURRENCY: usize = 8;
 
 /// Optional environment override (`DROPPEN_RESIDENT_IDLE_MS`) for the
 /// post-turn idle grace period (`None` defers to live `scope::PREFS`,
@@ -58,10 +62,10 @@ pub(crate) fn parse_resident_idle(raw: Option<&str>) -> Option<Duration> {
 }
 
 /// How much of claude's last words a failed turn carries.
-const STDERR_TAIL_LINES: usize = 6;
+pub(super) const STDERR_TAIL_LINES: usize = 6;
 
 /// How much of an unparseable line is worth logging.
-const LOG_LINE_CAP: usize = 400;
+pub(super) const LOG_LINE_CAP: usize = 400;
 
 /// How much of a queued message the row carries.
 ///
@@ -69,7 +73,7 @@ const LOG_LINE_CAP: usize = 400;
 /// frame, and a queue of hundred-thousand-character messages would be sent to a
 /// phone once a second. The whole text is in the journal and, a turn later, in
 /// the transcript.
-const QUEUE_PREVIEW_CAP: usize = 200;
+pub(super) const QUEUE_PREVIEW_CAP: usize = 200;
 
 /// How long each rung of the crash-recovery ladder waits before trying again.
 ///
@@ -106,17 +110,17 @@ pub(crate) const ABSORB_POLL: Duration = Duration::from_secs(1);
 /// goes to zero as the last line approaches the deadline. A floor rather than a
 /// special case, because the thing being prevented is a spin and not a wrong
 /// answer.
-const SETTLE_RECHECK: Duration = Duration::from_millis(25);
+pub(super) const SETTLE_RECHECK: Duration = Duration::from_millis(25);
 
 /// How often a quota reading with headroom may wake the residents holding
 /// their queues after a limit; see [`ClaudeCodeRuns::recheck_holds`].
-const READING_RECHECK_EVERY: Duration = Duration::from_secs(5);
+pub(super) const READING_RECHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// How many deaths inside [`RECOVERY_WINDOW`] mean the session is not coming back.
-const RECOVERY_STRIKES: usize = 4;
+pub(super) const RECOVERY_STRIKES: usize = 4;
 
 /// The window the breaker counts deaths in.
-const RECOVERY_WINDOW: Duration = Duration::from_secs(300);
+pub(super) const RECOVERY_WINDOW: Duration = Duration::from_secs(300);
 
 /// How recently a subagent transcript must have been written for claude to be
 /// assumed still busy with background work.
@@ -127,7 +131,7 @@ const RECOVERY_WINDOW: Duration = Duration::from_secs(300);
 /// gap. Kept short deliberately, because it is also paid by the ordinary case:
 /// a turn that ran a *foreground* subagent leaves a fresh directory too, and
 /// every second of this window is a second a settings change waits for nothing.
-const SUBAGENT_QUIET: Duration = Duration::from_secs(30);
+pub(super) const SUBAGENT_QUIET: Duration = Duration::from_secs(30);
 
 /// How long a transcript must have been untouched before it may be read as
 /// evidence that no turn is in flight.
@@ -137,19 +141,19 @@ const SUBAGENT_QUIET: Duration = Duration::from_secs(30);
 /// may simply not have caught up with the turn being asked about. Inside this
 /// window [`Driver::transcript_is_between_turns`] declines to answer, and the
 /// pessimistic reading of the stream stands.
-const TRANSCRIPT_SETTLES_AFTER: Duration = Duration::from_secs(30);
+pub(super) const TRANSCRIPT_SETTLES_AFTER: Duration = Duration::from_secs(30);
 
 
 // ---------------------------------------------------------------- the mirror
 
 /// What the send path and the routes hold on to.
 pub(crate) struct Handle {
-    tx: mpsc::UnboundedSender<Cmd>,
-    shared: Arc<Mutex<ResidentState>>,
+    pub(super) tx: mpsc::UnboundedSender<Cmd>,
+    pub(super) shared: Arc<Mutex<ResidentState>>,
 }
 
 impl Handle {
-    fn state(&self) -> ResidentState {
+    pub(super) fn state(&self) -> ResidentState {
         self.shared.lock().expect("resident mirror poisoned").clone()
     }
 
@@ -160,7 +164,7 @@ impl Handle {
 }
 
 /// What the driver task accepts.
-enum Cmd {
+pub(super) enum Cmd {
     /// A message for this session, with the process it wants.
     Deliver {
         pending: Box<Pending>,
@@ -252,7 +256,7 @@ enum Cmd {
 
 /// Why a Claude resident is being retired gracefully.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RetireReason {
+pub(in super::super) enum RetireReason {
     /// Post-turn idle grace period elapsed with no blocking work.
     Idle,
     /// The session is being archived right now.
@@ -263,7 +267,7 @@ pub(super) enum RetireReason {
 
 /// Stage of an in-progress graceful retirement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RetireStage {
+pub(in super::super) enum RetireStage {
     /// Not retiring.
     None,
     /// Stdin has been closed; waiting up to `close_grace` before `SIGTERM`.
@@ -279,15 +283,15 @@ pub(super) enum RetireStage {
 ///
 /// The queue id is the row's identity, so a retry overwrites rather than adds;
 /// `text` is the exact text block written, which the transcript parser hashes.
-struct DeliveryRecord {
-    id: String,
-    text: String,
-    images: Vec<String>,
-    files: Vec<String>,
+pub(super) struct DeliveryRecord {
+    pub(super) id: String,
+    pub(super) text: String,
+    pub(super) images: Vec<String>,
+    pub(super) files: Vec<String>,
 }
 
 /// One message waiting for its turn.
-struct Pending {
+pub(super) struct Pending {
     /// What the queue routes name this message by.
     ///
     /// Minted on the way in and carried to the journal, so an id a client read
@@ -295,13 +299,13 @@ struct Pending {
     /// reused: the id of a message that has started is simply not found, which
     /// is what makes "delete the thing I just sent" fail safely rather than
     /// deleting whatever took its place.
-    id: String,
+    pub(super) id: String,
     /// The prompt as claude will see it, attachment suffix included.
-    text: String,
+    pub(super) text: String,
     /// Upload paths whose bytes become base64 image blocks in the stream-json
     /// user line. A tool-less chat's only image delivery; empty for a session,
     /// whose images are paths in [`Pending::text`] for Read.
-    images: Vec<String>,
+    pub(super) images: Vec<String>,
     /// Upload paths whose UTF-8 contents are inlined into the prompt at
     /// delivery, each under [`droppen_sessions::util::chat_file_block`]. Empty
     /// for a session, whose files are paths in [`Pending::text`] for Read.
@@ -310,9 +314,9 @@ struct Pending {
     /// the same message), and a message's images can be megabytes each. They
     /// are re-fenced and re-read at delivery, so a swept upload fails the turn
     /// instead of sending an empty block.
-    files: Vec<String>,
+    pub(super) files: Vec<String>,
     /// The process this message needs, which may not be the one that is running.
-    fingerprint: Fingerprint,
+    pub(super) fingerprint: Fingerprint,
     /// How to start that process, for a message this server was handed.
     ///
     /// `None` for a message read back out of the journal after a restart. The
@@ -320,17 +324,17 @@ struct Pending {
     /// need — that carries the account's token — so such a message can only be
     /// given to the process that is already running, which is exactly what
     /// adoption checks before it keeps one.
-    recipe: Option<Recipe>,
+    pub(super) recipe: Option<Recipe>,
     /// How many automatic account switches the chain this message belongs to
     /// has had: `0` for anything a person sent, `n` for the continuation the
     /// `n`th switch queued. The turn it opens carries it, so a limit on that
     /// turn knows how close the chain is to [`rotation::ROTATION_CAP`].
-    rotation_attempt: u8,
+    pub(super) rotation_attempt: u8,
     /// Set on the continuation a rotation queued: what is needed to say which
     /// background tasks its respawn cut short, if it had to wait for them and
     /// they did not all finish. Journalled with the message. See
     /// [`Continuation`].
-    continuation: Option<Continuation>,
+    pub(super) continuation: Option<Continuation>,
 }
 
 /// What a continuation remembers about the switch that queued it.
@@ -344,26 +348,26 @@ struct Pending {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Continuation {
     /// The rotation log entry, when one was written.
-    record: Option<i64>,
+    pub(super) record: Option<i64>,
     /// The account moved off and the one moved to, as the text names them.
-    from: String,
-    to: String,
+    pub(super) from: String,
+    pub(super) to: String,
     /// [`rotation::reason`] and [`rotation::until_text`], already worded.
-    reason: String,
-    until: Option<String>,
+    pub(super) reason: String,
+    pub(super) until: Option<String>,
 }
 
 impl Pending {
     /// A message this server has just been handed, under a fresh queue id.
     #[cfg(any(test, feature = "test-support"))]
-    fn new(text: &str, recipe: Recipe) -> Pending {
+    pub(super) fn new(text: &str, recipe: Recipe) -> Pending {
         Pending::with_id(new_uuid(), text, Vec::new(), Vec::new(), recipe)
     }
 
     /// The same, under a queue id the send path already chose — the one a
     /// client's receipt follows; see [`droppen_provider::receipts`] — with the
     /// upload paths a chat delivers as blocks or inlines at turn time.
-    fn with_id(id: String, text: &str, images: Vec<String>, files: Vec<String>, recipe: Recipe) -> Pending {
+    pub(super) fn with_id(id: String, text: &str, images: Vec<String>, files: Vec<String>, recipe: Recipe) -> Pending {
         Pending {
             id,
             text: text.to_string(),
@@ -380,7 +384,7 @@ impl Pending {
     ///
     /// `steered` is the driver's, not the message's: it says which side of the
     /// stdin write this entry was on when the record was rewritten.
-    fn recorded(&self, steered: bool) -> Queued {
+    pub(super) fn recorded(&self, steered: bool) -> Queued {
         Queued {
             id: self.id.clone(),
             text: self.text.clone(),
@@ -394,7 +398,7 @@ impl Pending {
     }
 
     /// This message as a row shows it.
-    fn preview(&self, steered: bool) -> droppen_sessions::QueuedMessage {
+    pub(super) fn preview(&self, steered: bool) -> droppen_sessions::QueuedMessage {
         droppen_sessions::QueuedMessage {
             id: self.id.clone(),
             text: clip_to(&self.text, QUEUE_PREVIEW_CAP),
@@ -447,7 +451,7 @@ const SLOW_JOURNAL: Duration = Duration::from_secs(2);
 /// accepted message from being lost to a kill) — logging it when it takes
 /// longer than [`SLOW_JOURNAL`]: once when it passes that mark, so a wait
 /// that never ends is seen too, and again with the total when it ends.
-async fn wait_recorded(
+pub(super) async fn wait_recorded(
     session: &str,
     queued: bool,
     recorded: tokio::sync::oneshot::Receiver<LandOutcome>,
@@ -477,11 +481,11 @@ async fn wait_recorded(
 
 /// An in-session `/model <target>` request awaiting confirmation from Claude CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingSlashModel {
+pub(in super::super) struct PendingSlashModel {
     /// The model argument requested by `/model <target>`.
-    pub(super) target: String,
+    pub(in super::super) target: String,
     /// `false` while the `/model` turn itself is still in flight; `true` after
     /// that turn finished without an explicit `"Set model to …"` confirmation,
     /// awaiting only the very next turn's `system:init` before expiring.
-    pub(super) awaiting_init: bool,
+    pub(in super::super) awaiting_init: bool,
 }

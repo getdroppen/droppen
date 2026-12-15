@@ -120,8 +120,20 @@ use interactive::{OpenPermission, OpenQuestion};
 pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::ClaudeRowsExt;
+use lifecycle::Selector;
 use queue::AbsorbWatch;
 use scheduled::ScheduledTasks;
+#[cfg(test)]
+pub(crate) use types::parse_resident_idle;
+pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR};
+pub(crate) use types::{Continuation, Delivery, Handle, LandOutcome, Landed, ABSORB_POLL, RECOVERY_BACKOFF, STEER_SETTLE};
+#[cfg(test)]
+use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
+use types::{
+    wait_recorded, Cmd, DeliveryRecord, Pending, ARCHIVE_ACK_TIMEOUT, BOOT_RETIRE_CONCURRENCY, CLOSE_GRACE, DEFAULT_STALE_ARCHIVED, LOG_LINE_CAP,
+    READING_RECHECK_EVERY, RECOVERY_STRIKES, RECOVERY_WINDOW, RETIRE_TERM_GRACE, SETTLE_RECHECK, STDERR_TAIL_LINES, STREAM_FLAGS, SUBAGENT_QUIET,
+    TRANSCRIPT_SETTLES_AFTER,
+};
 #[cfg(test)]
 use wire::classify;
 use wire::{answered_in, classify_value, clip, clip_to, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks, ControlRequest, DeadlineKind, Event, StdinLine, Wake};
