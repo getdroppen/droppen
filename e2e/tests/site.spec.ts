@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { devices, expect, test } from "@playwright/test";
 import { API, APP, HOSTS, HUB_WS, SITE, cspSources, indexedDbNames, waitForHub, webauthnPolicy } from "./helpers";
 
 /**
@@ -23,14 +23,21 @@ test.describe("site on www.", () => {
     expect(connect.join(" ")).not.toContain(`wss://${HOSTS.api}`);
   });
 
-  test("asks the API for the latest release, not www., which has no /v1/", async ({ page }) => {
-    const startedAt = Date.now();
-    await page.goto(`${SITE}/`);
-    const asked = await waitForHub(
-      (entry) => entry.kind === "http" && entry.ts >= startedAt && entry.path === "/v1/releases/latest" && entry.origin === SITE,
-    );
-    expect(asked.allowed, "the API must allow www.droppen.test's origin").toBe(true);
-    expect(asked.host).toBe(HOSTS.api);
+  test.describe("a Mac visitor", () => {
+    // Only a hero that offers a download asks for the release: a Windows or
+    // phone hero names no file. The Chromium and Firefox desktop devices
+    // report Windows, so every engine visits as a Mac here.
+    test.use({ userAgent: devices["Desktop Safari"].userAgent });
+
+    test("asks the API for the latest release, not www., which has no /v1/", async ({ page }) => {
+      const startedAt = Date.now();
+      await page.goto(`${SITE}/`);
+      const asked = await waitForHub(
+        (entry) => entry.kind === "http" && entry.ts >= startedAt && entry.path === "/v1/releases/latest" && entry.origin === SITE,
+      );
+      expect(asked.allowed, "the API must allow www.droppen.test's origin").toBe(true);
+      expect(asked.host).toBe(HOSTS.api);
+    });
   });
 
   test("Permissions-Policy denies WebAuthn", async ({ page, browserName }) => {
