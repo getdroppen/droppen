@@ -1238,7 +1238,7 @@ async fn real_server_schedule_cold_resume_and_boot_orphan_pruning() {
     let (status, raw) = http_agent_post(server.addr, "/api/agents/send", &token, &send_body).await;
     assert_eq!(status, 200, "cold resume scheduled: {raw}");
     common::wait_for("scheduled session second spawn", Duration::from_secs(20), || {
-        support::call_count(&sched_ws) >= 2
+        support::call_count(&sched_ws) >= 2 && support::Spawn::read(&sched_ws).is_some()
     })
     .await;
     let sched_second = support::Spawn::read(&sched_ws).expect("second scheduled spawn");
