@@ -56,6 +56,10 @@ export function voiceFailureText(failure: VoiceFailure, t: TFunction): string {
       return t("No microphone was found.");
     case "microphone_failed":
       return t("The microphone could not be started.");
+    case "capture_load_failed":
+      // The worklet's file was not fetched: the connection, a device
+      // restarting, or (after an update) a page older than the device's files.
+      return t("The recorder could not be loaded: check the connection and try again, or reload the page.");
     case "unreachable":
       return t("The device did not answer: check the connection and try again.");
     case "bad_response":

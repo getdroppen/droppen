@@ -18,12 +18,14 @@
  *
  * `#record` and `#stop` are pressed by the spec, so the microphone is asked
  * for inside a click, as the composer's button does; `#cancel` is Esc or ×,
- * and `#dispose` the composer going.
+ * and `#dispose` the composer going. `#prefetch` fetches the worklet ahead,
+ * as the composer does once its button is offered; `window.__voicePrefetched`
+ * is set when that is done (fetched or not).
  *
  * Served by `pnpm dev:preview` at `/test/playwright/voice-capture.html`;
  * in neither the production nor the preview build.
  */
-import { openBrowserMicrophone } from "@/features/voice-input/microphone";
+import { openBrowserMicrophone, prefetchCaptureWorklet } from "@/features/voice-input/microphone";
 import { VoiceRecorder, type VoiceState } from "@/features/voice-input/recorder";
 
 interface VoiceCapture {
@@ -86,6 +88,11 @@ const recorder = new VoiceRecorder({
   },
 });
 
+document.getElementById("prefetch")?.addEventListener("click", () => {
+  void prefetchCaptureWorklet().then(() => {
+    (window as unknown as { __voicePrefetched: boolean }).__voicePrefetched = true;
+  });
+});
 document.getElementById("record")?.addEventListener("click", () => recorder.press());
 document.getElementById("stop")?.addEventListener("click", () => recorder.press());
 document.getElementById("cancel")?.addEventListener("click", () => recorder.cancel());

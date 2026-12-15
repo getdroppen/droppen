@@ -23,10 +23,12 @@ export type PreviewScenarioId =
   | "voice-error-network"
   | "voice-too-short"
   | "voice-mic-denied"
+  | "voice-recorder-unloaded"
   | "voice-insecure"
   | "voice-no-provider"
   | "voice-split"
   | "voice-unreachable"
+  | "voice-reloaded"
   | "instant-chat"
   | "workspace-split"
   | "list-showcase"
@@ -78,8 +80,10 @@ export type PreviewDesktopUpdatePreset =
  * `record-briefly` does the same after 0.2 s, too short to send.
  */
 export interface PreviewVoicePreset {
-  readonly microphone?: "granted" | "denied" | "missing" | "insecure" | "unsupported";
+  readonly microphone?: "granted" | "denied" | "missing" | "unloaded" | "insecure" | "unsupported";
   readonly drive?: "press" | "listen" | "record" | "record-briefly";
+  /** The page before this one went with voice input under way: the line that says so is up. */
+  readonly reloaded?: boolean;
 }
 
 export interface PreviewScenarioMeta {
@@ -252,6 +256,14 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     voice: { microphone: "denied", drive: "press" },
   },
   {
+    id: "voice-recorder-unloaded",
+    label: "Voice input · Recorder not loaded",
+    group: "sessions",
+    description: "The recorder's file could not be fetched (the device restarting for an update, or the connection gone): said as that, not as the microphone",
+    defaultRoute: VOICE_ROUTE,
+    voice: { microphone: "unloaded", drive: "press" },
+  },
+  {
     id: "voice-insecure",
     label: "Voice input · Insecure page",
     group: "sessions",
@@ -282,6 +294,14 @@ export const PREVIEW_SCENARIO_META: readonly PreviewScenarioMeta[] = [
     description: "The device's provider list could not be read (503, nothing cached): the composer omits the microphone button",
     defaultRoute: VOICE_ROUTE,
     voice: {},
+  },
+  {
+    id: "voice-reloaded",
+    label: "Voice input · Lost with a reload",
+    group: "sessions",
+    description: "The page was reloaded while a transcription was under way: the composer's line says it was lost",
+    defaultRoute: VOICE_ROUTE,
+    voice: { reloaded: true },
   },
 
   // --- Workspace & Chat ---

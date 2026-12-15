@@ -5,6 +5,16 @@
  * offering a button that cannot work. Audio is taken by an audio worklet
  * (`capture.worklet.ts`), on the audio thread, and handed here in pieces.
  *
+ * The worklet is a file of its own, fetched when a recording opens. It is
+ * fetched ahead too, as soon as voice input is offered ({@link
+ * prefetchCaptureWorklet}), so a press later can take it from the browser's
+ * cache rather than from a device that may be restarting for an update.
+ * Chromium's `addModule` does; WebKit's fetches it again all the same. So a
+ * load that fails is tried once more after a moment, under an address of its
+ * own: Chromium keeps a failed load for the address on that audio context.
+ * When it still cannot be had, the recording fails as the recorder not
+ * loading ({@link CaptureLoadError}), not as the microphone.
+ *
  * The preview has no microphone and puts a synthetic one in its place
  * (`replaceVoiceMicrophone`); nothing else does.
  */
@@ -24,6 +34,8 @@ export function browserVoiceSupport(): VoiceSupport {
 const CAPTURE = "droppen-voice-capture";
 /** How long a stop waits for the audio thread's last piece. */
 const FLUSH_WAIT_MS = 300;
+/** How long a worklet that would not load waits before it is asked for once more. */
+export const WORKLET_RETRY_MS = 1_500;
 
 /** What the capture worklet posts: a piece of samples, or that its last piece has been sent. */
 type CaptureMessage = { samples: Float32Array; rate: number } | { flushed: true };
@@ -31,6 +43,80 @@ type CaptureMessage = { samples: Float32Array; rate: number } | { flushed: true 
 /** Thrown when the recording is thrown away while the microphone opens. */
 function abortError(): DOMException {
   return new DOMException("The recording was cancelled", "AbortError");
+}
+
+/** The capture worklet could not be loaded: its file was not fetched (the connection, or a device restarting). The microphone is not at fault. */
+export class CaptureLoadError extends Error {
+  constructor(cause: unknown) {
+    super("The capture worklet could not be loaded", { cause });
+    this.name = "CaptureLoadError";
+  }
+}
+
+/** The worklet's address: its import is a small file of its own, loaded once; one that failed is tried again. */
+let workletAddress: Promise<string> | null = null;
+function captureWorkletUrl(): Promise<string> {
+  workletAddress ??= import("./capture.worklet.ts?worker&url").then(
+    (module) => module.default,
+    (error: unknown) => {
+      workletAddress = null;
+      throw error;
+    },
+  );
+  return workletAddress;
+}
+
+let prefetched: Promise<void> | null = null;
+
+/**
+ * Fetch the capture worklet before a recording needs it: its address, and the
+ * file itself into the browser's cache (and the service worker's), where
+ * `addModule` finds it. Quiet when it fails; the next call, or the press,
+ * tries again.
+ */
+export function prefetchCaptureWorklet(): Promise<void> {
+  prefetched ??= captureWorkletUrl()
+    .then((url) => fetch(url, { credentials: "same-origin" }))
+    .then(async (response) => {
+      if (!response.ok) throw new Error(`capture worklet: ${response.status}`);
+      await response.arrayBuffer();
+    })
+    .catch(() => {
+      prefetched = null;
+    });
+  return prefetched;
+}
+
+/**
+ * The capture worklet added to `context`: asked for once more after {@link
+ * WORKLET_RETRY_MS} when it fails, as a device restarting for an update is
+ * back within seconds. A recording thrown away meanwhile stops the wait.
+ */
+async function addCaptureWorklet(context: AudioContext, signal: AbortSignal): Promise<void> {
+  let failure: unknown;
+  for (const again of [false, true]) {
+    if (again) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, WORKLET_RETRY_MS);
+        signal.addEventListener("abort", done, { once: true });
+      });
+      if (signal.aborted) throw abortError();
+    }
+    try {
+      const url = await captureWorkletUrl();
+      await context.audioWorklet.addModule(again ? `${url}${url.includes("?") ? "&" : "?"}retry` : url);
+      return;
+    } catch (error) {
+      if (signal.aborted) throw abortError();
+      failure = error;
+    }
+  }
+  throw new CaptureLoadError(failure);
 }
 
 export const openBrowserMicrophone: OpenMicrophone = (sink, signal) => {
@@ -68,9 +154,7 @@ export const openBrowserMicrophone: OpenMicrophone = (sink, signal) => {
       endedEarly = true;
     };
     for (const track of tracks) track.addEventListener("ended", onEndedEarly, { once: true });
-    // Loaded when first needed: the module is a file of its own.
-    const { default: workletUrl } = await import("./capture.worklet.ts?worker&url");
-    await context.audioWorklet.addModule(workletUrl);
+    await addCaptureWorklet(context, signal);
     if (signal.aborted) throw abortError();
     for (const track of tracks) track.removeEventListener("ended", onEndedEarly);
     if (endedEarly || tracks.length === 0 || tracks.some((track) => track.readyState === "ended")) {
@@ -131,9 +215,15 @@ export const openBrowserMicrophone: OpenMicrophone = (sink, signal) => {
 export interface VoiceMicrophone {
   support(): VoiceSupport;
   open: OpenMicrophone;
+  /** Get ready ahead of a press, once voice input is offered: the browser's fetches its worklet. */
+  prepare?(): void;
 }
 
-let active: VoiceMicrophone = { support: browserVoiceSupport, open: openBrowserMicrophone };
+let active: VoiceMicrophone = {
+  support: browserVoiceSupport,
+  open: openBrowserMicrophone,
+  prepare: () => void prefetchCaptureWorklet(),
+};
 
 export function voiceMicrophone(): VoiceMicrophone {
   return active;

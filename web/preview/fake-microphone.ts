@@ -9,15 +9,17 @@
  * sends it to the mock transcription route exactly as it would a recording.
  *
  * A scenario can have the browser refuse it (`denied`), have none at all
- * (`missing`), or be a page that cannot record (`insecure`, a plain http
- * address; `unsupported`, no microphone API).
+ * (`missing`), have the recorder's own file not load (`unloaded`, as the
+ * browser's microphone fails when its capture worklet cannot be fetched), or
+ * be a page that cannot record (`insecure`, a plain http address;
+ * `unsupported`, no microphone API).
  *
  * `<html data-preview-microphone="open|closed">` says whether it is live, so
  * a spec can see that a recording let it go.
  */
-import { replaceVoiceMicrophone } from "@/features/voice-input/microphone";
+import { CaptureLoadError, replaceVoiceMicrophone } from "@/features/voice-input/microphone";
 
-export type PreviewMicrophone = "granted" | "denied" | "missing" | "insecure" | "unsupported";
+export type PreviewMicrophone = "granted" | "denied" | "missing" | "unloaded" | "insecure" | "unsupported";
 
 const RATE = 48_000;
 /** A piece every 50 ms, as a worklet's 2048-frame pieces come about every 43 ms. */
@@ -70,6 +72,7 @@ export function installFakeMicrophone(mode: () => PreviewMicrophone): void {
       const now = mode();
       if (now === "denied") throw new DOMException("Permission denied", "NotAllowedError");
       if (now === "missing") throw new DOMException("Requested device not found", "NotFoundError");
+      if (now === "unloaded") throw new CaptureLoadError(new TypeError("Load failed"));
       if (signal.aborted) throw new DOMException("The recording was cancelled", "AbortError");
       const root = document.documentElement;
       root.dataset.previewMicrophone = "open";

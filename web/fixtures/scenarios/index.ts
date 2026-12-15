@@ -176,6 +176,7 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
   "voice-error-network": (clock) => voiceWorkspace(clock, { answer: "network", holdMs: 300 }),
   "voice-too-short": (clock) => voiceWorkspace(clock),
   "voice-mic-denied": (clock) => voiceWorkspace(clock),
+  "voice-recorder-unloaded": (clock) => voiceWorkspace(clock),
   "voice-insecure": (clock) => voiceWorkspace(clock),
   "voice-no-provider": (clock) => {
     const state = voiceWorkspace(clock);
@@ -193,6 +194,7 @@ const BUILDERS: Record<PreviewScenarioId, (clock: Clock) => MockServerState> = {
     state.voiceProvidersDown = true;
     return state;
   },
+  "voice-reloaded": (clock) => voiceWorkspace(clock),
 
   "instant-chat": (clock) => {
     const state = populateRichSettings(createDefaultMockState(clock), clock);
