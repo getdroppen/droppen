@@ -19,9 +19,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use droppen_accounts::store::AccountProvider;
 #[cfg(test)]
-use droppen_base::process_env::AGENTS_CONFIG_ENV;
-#[cfg(test)]
 use droppen_base::process_env::clean_env_bare;
+#[cfg(test)]
+use droppen_base::process_env::AGENTS_CONFIG_ENV;
 #[cfg(test)]
 use droppen_base::process_env::{AGENTS_TOKEN_ENV, AGENTS_URL_ENV};
 use droppen_base::procs;
@@ -30,12 +30,12 @@ use droppen_sessions::{Injection, InjectionRunState, Source};
 
 use droppen_provider::common::{busy_message, new_uuid, session_workdir, Phase, QueueOutcome, ResidentState, CHAT_SYSTEM_PROMPT};
 use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
-use droppen_provider::{
-    require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply,
-    Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt, WrittenAt,
-};
 #[cfg(test)]
 use droppen_provider::StdioMcpServer;
+use droppen_provider::{
+    require_provider, runs, shim, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome, PermissionReply, Placement,
+    Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnPermit, StartAt, WrittenAt,
+};
 
 mod approval;
 mod archive;
@@ -50,21 +50,19 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-use mcp::{codex_mcp_args, toml_string, write_codex_mcp_config};
-pub(crate) use protocol::codex_permission_flags;
-pub(crate) use handle::{thread_settings, CodexAccount, CodexRun, ForceKillReply, Handle, RetirePhase, RetireSignal, State};
 use handle::{app_server_record, Cmd, Delivery, DeliveryRecord, Message, Stop, IDLE_CLOSE_GRACE, IDLE_TERM_GRACE, RETIRE_EXIT_WAIT, RPC_TIMEOUT};
+pub(crate) use handle::{thread_settings, CodexAccount, CodexRun, ForceKillReply, Handle, RetirePhase, RetireSignal, State};
 use lifecycle::claim_refusal;
 #[cfg(test)]
 use lifecycle::retire;
+#[cfg(test)]
+use mcp::{codex_mcp_args, toml_string, write_codex_mcp_config};
+pub(crate) use protocol::codex_permission_flags;
 
 use driver::Driver;
 #[cfg(test)]
 use protocol::message;
-use protocol::{
-    prepare_message, write, Request, ThreadArchiveParams, TurnInterruptParams, OVERSIZED_MESSAGE_ERROR,
-};
+use protocol::{prepare_message, write, Request, ThreadArchiveParams, TurnInterruptParams, OVERSIZED_MESSAGE_ERROR};
 
 /// Codex, as the provider registry knows it.
 pub struct Codex {

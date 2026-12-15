@@ -1,8 +1,8 @@
 //! The handle to a session's app server, the state it checkpoints, and its journal row.
 
-use super::*;
 #[cfg(doc)]
 use super::lifecycle::Starting;
+use super::*;
 
 /// One codex account, resolved and ready to be spawned under.
 #[derive(Debug, Clone)]
@@ -307,10 +307,7 @@ impl Handle {
         ResidentState {
             phase: if self.starting() {
                 Phase::Starting
-            } else if state.active.is_some()
-                || !state.pending_permissions.is_empty()
-                || state.queue.iter().any(|q| q.request.is_some())
-            {
+            } else if state.active.is_some() || !state.pending_permissions.is_empty() || state.queue.iter().any(|q| q.request.is_some()) {
                 Phase::Working
             } else {
                 Phase::Idle
