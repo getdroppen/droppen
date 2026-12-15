@@ -55,7 +55,7 @@ use driver::Driver;
 #[cfg(test)]
 use protocol::message;
 use protocol::{
-    prepare_message, write, Request, ThreadArchiveParams, ThreadSettings, TurnInterruptParams, OVERSIZED_MESSAGE_ERROR,
+    prepare_message, write, Request, ThreadArchiveParams, TurnInterruptParams, OVERSIZED_MESSAGE_ERROR,
 };
 
 /// One codex account, resolved and ready to be spawned under.
@@ -93,6 +93,10 @@ pub(crate) struct State {
     active_message: Option<String>,
     queue: Vec<Message>,
     settings: Value,
+    /// Settings captured before an MCP respawn or crash-recovery restart so the
+    /// next `turn/start` backfills omitted fields instead of reverting to CLI defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preserved_settings: Option<driver_io::PreservedSettings>,
     paused: bool,
     injection: Option<Injection>,
     interrupt_requested: bool,
@@ -1499,12 +1503,7 @@ impl CodexRuns {
         // A freshly spawned app-server has no live in-progress turn on cold
         // start/resume (and `thread/resume` omits `thread.turns` via `excludeTurns`).
         state.active = None;
-        state.settings = serde_json::to_value(ThreadSettings {
-            model: &result["model"],
-            effort: &result["reasoningEffort"],
-            sandbox_policy: &result["sandbox"],
-        })
-        .expect("thread settings encode");
+        driver_io::apply_reopened_settings(&mut state, &result);
         state.paused = state.queue.iter().any(|m| m.uncertain);
         state.interrupt_requested = false;
         let record = runs::RunRecord {
