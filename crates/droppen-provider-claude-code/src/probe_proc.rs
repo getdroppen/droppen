@@ -445,9 +445,12 @@ mod tests {
         let ready = dir.path().join("ready.txt");
         let flushed = dir.path().join("flushed.txt");
         let mut command = Command::new("/bin/sh");
+        // The test polls for `flushed` and reads it the moment it appears, so
+        // the trap writes it whole under another name first: redirected in
+        // place, it would exist empty until `echo` had run.
         command.args([
             "-c",
-            r#"trap 'sleep 0.12; echo graceful-drop > "$2"; exit 0' TERM; echo ok > "$1"; while true; do sleep 0.05; done"#,
+            r#"trap 'sleep 0.12; echo graceful-drop > "$2.tmp"; mv "$2.tmp" "$2"; exit 0' TERM; echo ok > "$1"; while true; do sleep 0.05; done"#,
             "_",
             ready.to_str().expect("utf-8"),
             flushed.to_str().expect("utf-8"),

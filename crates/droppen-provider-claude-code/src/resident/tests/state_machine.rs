@@ -317,6 +317,9 @@ async fn messages_sent_during_a_turn_are_delivered_in_order_afterwards() {
     harness.send("two");
     harness.send("three");
     until("both to be queued", || harness.state().queued == 2).await;
+    // `Working` is the driver's word that the line went in; the fake claude
+    // logs it only once it has read it.
+    until("the first message to be read", || !harness.seen().is_empty()).await;
     assert_eq!(harness.seen().len(), 1, "nothing jumps the turn in flight");
 
     // One release per turn, each only once the turn before it has actually
@@ -447,6 +450,7 @@ async fn a_steered_message_runs_before_the_queue_it_jumped() {
     assert_eq!(queued[0].id, urgent, "it runs first now: {queued:?}");
     assert!(queued[0].steered, "{queued:?}");
     assert!(!queued[1].steered, "and the message it jumped is untouched: {queued:?}");
+    until("the first message to be read", || !harness.seen().is_empty()).await;
     assert_eq!(harness.seen().len(), 1, "the turn in flight was not interrupted or re-prompted");
 
     // The turn in flight ends, and claude answers what is in its stdin
@@ -527,6 +531,7 @@ async fn a_message_sent_to_the_head_runs_next_and_its_stop_ends_the_turn_it_land
     assert_eq!(jumped, LandOutcome::Landed(Landed { position: 1, interrupted: false }));
     let texts = |harness: &Harness| harness.queued().into_iter().map(|queued| queued.text).collect::<Vec<_>>();
     assert_eq!(texts(&harness), ["jumped", "first queued", "second queued"]);
+    until("the held message to be read", || !harness.seen().is_empty()).await;
     assert_eq!(harness.seen().len(), 1, "nothing was stopped");
 
     let stop = Placement { interrupt: true, ..AT_HEAD };
@@ -1053,6 +1058,7 @@ async fn a_message_that_needs_new_settings_cannot_be_steered_into_a_running_turn
     let queued = harness.queued();
     assert_eq!(queued.len(), 1, "a refused steer leaves the queue exactly as it was");
     assert!(!queued[0].steered, "{queued:?}");
+    until("the first message to be read", || !harness.seen().is_empty()).await;
     assert_eq!(harness.seen().len(), 1, "and nothing was written to the process it does not fit");
     assert!(harness.spawns().is_empty(), "nor was anything restarted under the turn");
 
