@@ -1,5 +1,5 @@
-use super::*;
 use super::delivery::parse_slash_model;
+use super::*;
 
 #[test]
 fn ladder_doubles_per_rung_and_respects_provisional_settle() {
@@ -18,7 +18,10 @@ fn ladder_doubles_per_rung_and_respects_provisional_settle() {
 #[test]
 fn parse_slash_model_accepts_only_standalone_valid_model_commands() {
     assert_eq!(parse_slash_model("/model haiku").as_deref(), Some("haiku"));
-    assert_eq!(parse_slash_model("  /model   claude-sonnet-4-6[1m]\n").as_deref(), Some("claude-sonnet-4-6[1m]"));
+    assert_eq!(
+        parse_slash_model("  /model   claude-sonnet-4-6[1m]\n").as_deref(),
+        Some("claude-sonnet-4-6[1m]")
+    );
     assert_eq!(parse_slash_model("/model"), None);
     assert_eq!(parse_slash_model("/model   "), None);
     assert_eq!(parse_slash_model("/models haiku"), None);

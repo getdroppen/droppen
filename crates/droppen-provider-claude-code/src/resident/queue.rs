@@ -11,7 +11,11 @@ impl Driver {
 
     pub(super) async fn on_command(&mut self, command: Cmd) {
         match command {
-            Cmd::Deliver { pending, placement, recorded } => {
+            Cmd::Deliver {
+                pending,
+                placement,
+                recorded,
+            } => {
                 if self.retiring {
                     // M1: a send arriving during an archive retirement must
                     // NOT cold-resume onto the archived session.
