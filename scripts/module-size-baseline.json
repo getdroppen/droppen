@@ -12,7 +12,6 @@
     "crates/droppen-provider-acp/src/driver.rs": 1225,
     "crates/droppen-provider-agy/src/driver.rs": 1152,
     "crates/droppen-provider-claude-code/src/resident.rs": 2548,
-    "crates/droppen-provider-claude-code/src/resident/driver.rs": 1565,
     "crates/droppen-provider-claude-code/src/resident/queue.rs": 1689,
     "crates/droppen-provider-claude-code/src/sessions/claude.rs": 1406,
     "crates/droppen-provider-claude-code/src/sessions/transcript.rs": 1388,
