@@ -69,537 +69,84 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use droppen_accounts::limits::{self, Verdict};
 use crate::login::ClaudeCodeLogin;
-use droppen_accounts::login::Login;
 use crate::quota::RateLimitWindows;
+use droppen_accounts::limits::{self, Verdict};
+use droppen_accounts::login::Login;
 use droppen_accounts::rest::{self, Observation};
 use droppen_accounts::rotation::{self, Wait};
 use droppen_accounts::store::AccountProvider;
-use droppen_http::openapi_ext::Optional;
 use droppen_base::procs;
+use droppen_base::time::iso8601;
+use droppen_http::openapi_ext::Optional;
 use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, RotationTrigger};
 use droppen_sessions::delivery::{PermissionOption, PermissionState, QuestionState, ReceiptStatus};
 use droppen_sessions::{Injection, InjectionRunState, SessionStatus, Source};
-use droppen_base::time::iso8601;
 
+use droppen_provider::common::{
+    busy_message, new_uuid, AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome,
+};
+use droppen_provider::drafts::Draft;
+use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
 use droppen_provider::permissions::{self, PermissionSpec, Stored as StoredPermission};
 use droppen_provider::questions::{self, PermissionRequest, Stored};
 use droppen_provider::shim::{self, Link, Output, Sidecars, Spawn};
-use droppen_provider::common::{busy_message, new_uuid, AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
-use droppen_provider::drafts::Draft;
-use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
-use droppen_provider::{runs, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunEntry, RunHost, SendTo, Sent, SpawnPermit, StartAt, WrittenAt};
+use droppen_provider::{
+    runs, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunEntry, RunHost, SendTo, Sent,
+    SpawnPermit, StartAt, WrittenAt,
+};
 mod account_rotation;
 mod background;
 use droppen_provider::children;
 mod driver;
+mod driver_state;
 mod fingerprint;
 mod interactive;
 mod journal;
+#[cfg(test)]
+mod journal_tests;
+mod lifecycle;
 mod mcp;
 mod queue;
 mod replay;
 mod scheduled;
 mod spawn;
-mod wire;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_harness;
 #[cfg(test)]
-mod journal_tests;
-#[cfg(test)]
 mod tests;
+mod types;
+mod wire;
 
-pub(crate) use droppen_provider::rotation::Hold;
 pub use background::TASKS_ON_THE_WIRE;
 use background::{BackgroundTasks, TaskProgress, TaskSeen};
+use driver_state::{Driver, Turn};
+pub(crate) use droppen_provider::rotation::Hold;
 pub(crate) use fingerprint::{Fingerprint, Recipe};
 use interactive::{OpenPermission, OpenQuestion};
-pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::ClaudeRowsExt;
+pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
+use lifecycle::Selector;
 use queue::AbsorbWatch;
 use scheduled::ScheduledTasks;
 #[cfg(test)]
+pub(crate) use types::parse_resident_idle;
+use types::{
+    wait_recorded, Cmd, DeliveryRecord, Pending, ARCHIVE_ACK_TIMEOUT, BOOT_RETIRE_CONCURRENCY, CLOSE_GRACE, DEFAULT_STALE_ARCHIVED, LOG_LINE_CAP,
+    READING_RECHECK_EVERY, RECOVERY_STRIKES, RECOVERY_WINDOW, RETIRE_TERM_GRACE, SETTLE_RECHECK, STDERR_TAIL_LINES, STREAM_FLAGS, SUBAGENT_QUIET,
+    TRANSCRIPT_SETTLES_AFTER,
+};
+pub(crate) use types::{Continuation, Delivery, Handle, LandOutcome, Landed, ABSORB_POLL, RECOVERY_BACKOFF, STEER_SETTLE};
+pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR};
+#[cfg(test)]
+use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
+#[cfg(test)]
 use wire::classify;
-use wire::{answered_in, classify_value, clip, clip_to, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks, ControlRequest, DeadlineKind, Event, StdinLine, Wake};
-
-/// The mode flags every resident is started with.
-///
-/// `--verbose` is not decoration. claude 2.1.231 refuses `--output-format
-/// stream-json` without it and exits before printing a line, so dropping it
-/// turns every session into a launch failure.
-const STREAM_FLAGS: [&str; 6] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
-
-/// How long a polite shutdown is given before escalating from stdin EOF to
-/// `SIGTERM` (on graceful retire) or `SIGKILL` (on settings respawn).
-const CLOSE_GRACE: Duration = Duration::from_secs(15);
-
-/// Default idle grace period before a Claude resident retires after a turn
-/// finishes with no active background, scheduled, or descendant work.
-///
-/// Overridable via `DROPPEN_RESIDENT_IDLE_MS` (`0` disables idle exit).
-#[cfg(test)]
-const DEFAULT_RESIDENT_IDLE: Duration = Duration::from_secs(60);
-
-/// How long graceful retirement waits after sending `SIGTERM` before timing
-/// out, releasing the boot semaphore, and failing parked sends (never `SIGKILL`).
-///
-/// Overridable via `DROPPEN_RETIRE_TERM_GRACE_MS` for tests.
-const RETIRE_TERM_GRACE: Duration = Duration::from_secs(5);
-
-/// Short budget [`ClaudeCode::archive`] waits for a live driver to acknowledge
-/// or refuse `Cmd::Retire` before treating an unresponsive driver (for example
-/// one sleeping in crash-recovery backoff or awaiting a settings respawn) as
-/// busy and returning [`ARCHIVE_BUSY_ERR`].
-const ARCHIVE_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
-
-/// Busy refusal text returned when archiving a Claude session that still has an
-/// active turn, queued messages, pending prompts, background tasks, or a driver
-/// busy inside a blocking recovery/respawn step.
-pub(super) const ARCHIVE_BUSY_ERR: &str =
-    "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving";
-
-/// How long an archived session's transcript must remain quiet before a stuck
-/// turn or pending prompt is treated as stale and retired gracefully.
-///
-/// Overridable via `DROPPEN_STALE_ARCHIVED_MS` for tests.
-const DEFAULT_STALE_ARCHIVED: Duration = Duration::from_secs(10 * 60);
-
-/// Maximum number of archived residents retired concurrently during startup
-/// adoption so a large backlog of archived processes does not storm the host.
-///
-/// Overridable via `DROPPEN_BOOT_RETIRE_CONCURRENCY` (clamped `>= 1`).
-const BOOT_RETIRE_CONCURRENCY: usize = 8;
-
-/// Optional environment override (`DROPPEN_RESIDENT_IDLE_MS`) for the
-/// post-turn idle grace period (`None` defers to live `scope::PREFS`,
-/// `Some(None)` disables, `Some(Some(d))` overrides with `d`).
-#[cfg(test)]
-pub(crate) fn parse_resident_idle(raw: Option<&str>) -> Option<Duration> {
-    match droppen_provider::idle_exit::parse_env_idle_ms(raw) {
-        Some(explicit) => explicit,
-        None => Some(DEFAULT_RESIDENT_IDLE),
-    }
-}
-
-/// How much of claude's last words a failed turn carries.
-const STDERR_TAIL_LINES: usize = 6;
-
-/// How much of an unparseable line is worth logging.
-const LOG_LINE_CAP: usize = 400;
-
-/// How much of a queued message the row carries.
-///
-/// A preview, not the prompt: this rides on every list row and every feed
-/// frame, and a queue of hundred-thousand-character messages would be sent to a
-/// phone once a second. The whole text is in the journal and, a turn later, in
-/// the transcript.
-const QUEUE_PREVIEW_CAP: usize = 200;
-
-/// How long each rung of the crash-recovery ladder waits before trying again.
-///
-/// The whole of it runs before the breaker below gives up, which is the reason
-/// the breaker counts to four and not three: with three strikes the thirty-second
-/// rung is unreachable, and a claude that is briefly unspawnable — the seconds an
-/// upgrade takes to swap the binary is the everyday case — would take the session
-/// with it.
-pub(crate) const RECOVERY_BACKOFF: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(30)];
-
-/// How long a steered message's turn waits for claude to prove it is running.
-///
-/// The one number the merged/deferred ambiguity is decided by, and the reason
-/// it can be this short: a message claude buffered is answered with a
-/// `system:init` of its own *immediately* — the CLI reads the next line of
-/// stdin the instant the previous turn's `result` goes out, and the init is the
-/// first thing it writes. Two seconds is three orders of magnitude past that
-/// and still fast enough that a queue behind an absorbed message does not look
-/// stuck. See [`Driver::settle_delivered`].
-pub(crate) const STEER_SETTLE: Duration = Duration::from_secs(2);
-
-/// How often a resident holding steered messages reads its transcript for them.
-///
-/// Only while one is outstanding, and only the bytes written since the last
-/// look. A watched session hears sooner — its feed says when the file grows —
-/// so this is the pace of the session list for a session nobody has open. See
-/// [`Driver::absorb`].
-pub(crate) const ABSORB_POLL: Duration = Duration::from_secs(1);
-
-/// The shortest a settle will ever wait before asking again.
-///
-/// Only reached by a CLI that is talking right at the edge of the window: the
-/// re-arm is otherwise "however long is left of the silence", and that figure
-/// goes to zero as the last line approaches the deadline. A floor rather than a
-/// special case, because the thing being prevented is a spin and not a wrong
-/// answer.
-const SETTLE_RECHECK: Duration = Duration::from_millis(25);
-
-/// How often a quota reading with headroom may wake the residents holding
-/// their queues after a limit; see [`ClaudeCodeRuns::recheck_holds`].
-const READING_RECHECK_EVERY: Duration = Duration::from_secs(5);
-
-/// How many deaths inside [`RECOVERY_WINDOW`] mean the session is not coming back.
-const RECOVERY_STRIKES: usize = 4;
-
-/// The window the breaker counts deaths in.
-const RECOVERY_WINDOW: Duration = Duration::from_secs(300);
-
-/// How recently a subagent transcript must have been written for claude to be
-/// assumed still busy with background work.
-///
-/// The second signal, and only a corroborating one: the event stream is the
-/// real answer — see [`Driver::background`] — and this exists for the case the
-/// events cannot cover, which is a `task_started` that fell into a shim replay
-/// gap. Kept short deliberately, because it is also paid by the ordinary case:
-/// a turn that ran a *foreground* subagent leaves a fresh directory too, and
-/// every second of this window is a second a settings change waits for nothing.
-const SUBAGENT_QUIET: Duration = Duration::from_secs(30);
-
-/// How long a transcript must have been untouched before it may be read as
-/// evidence that no turn is in flight.
-///
-/// A prompt written into claude's stdin reaches the transcript a fraction of a
-/// second later — measured at ~250 ms on 2.1.231 — so a file written moments ago
-/// may simply not have caught up with the turn being asked about. Inside this
-/// window [`Driver::transcript_is_between_turns`] declines to answer, and the
-/// pessimistic reading of the stream stands.
-const TRANSCRIPT_SETTLES_AFTER: Duration = Duration::from_secs(30);
-
-
-// ---------------------------------------------------------------- the mirror
-
-/// What the send path and the routes hold on to.
-pub(crate) struct Handle {
-    tx: mpsc::UnboundedSender<Cmd>,
-    shared: Arc<Mutex<ResidentState>>,
-}
-
-impl Handle {
-    fn state(&self) -> ResidentState {
-        self.shared.lock().expect("resident mirror poisoned").clone()
-    }
-
-    /// The mirror in the shape the API speaks in.
-    pub(crate) fn info(&self) -> droppen_sessions::ResidentInfo {
-        self.state().into()
-    }
-}
-
-/// What the driver task accepts.
-enum Cmd {
-    /// A message for this session, with the process it wants.
-    Deliver {
-        pending: Box<Pending>,
-        /// Where it goes in the queue, and whether it stops the turn in flight.
-        placement: Placement,
-        /// Answered once the message is in the journal (or rejected during
-        /// archive / stuck shutdown), which is what the send route waits for
-        /// before it says `200`; see [`ClaudeCodeRuns::deliver`].
-        recorded: tokio::sync::oneshot::Sender<LandOutcome>,
-    },
-    /// Take a message back out of the queue before it goes in.
-    Drop {
-        /// Which one, by [`Pending::id`].
-        qid: String,
-        /// Where the answer goes, because the caller is an HTTP handler.
-        reply: tokio::sync::oneshot::Sender<QueueOutcome>,
-    },
-    /// Hand a queued message to claude now, ahead of the turn in flight.
-    Steer {
-        /// Which one, by [`Pending::id`].
-        qid: String,
-        reply: tokio::sync::oneshot::Sender<QueueOutcome>,
-    },
-    /// Stop the turn in flight, politely first.
-    Interrupt,
-    /// Stop one background task, by the CLI's own `task_id`.
-    StopTask {
-        /// [`droppen_sessions::BackgroundTask::id`], which is claude's id for it.
-        task_id: String,
-    },
-    /// A rung of the interrupt ladder came due.
-    Escalate { turn: u64, rung: u8 },
-    /// Ask a held queue's question again, because something changed that
-    /// could change the answer. See [`Driver::recheck_hold`].
-    Recheck,
-    /// A steered message's turn has waited long enough to be judged.
-    Settle {
-        /// Which turn, by [`Turn::seq`]: a settle that comes due after its turn
-        /// ended must not touch the turn that replaced it.
-        turn: u64,
-    },
-    /// Look in the transcript for steered messages claude has already taken
-    /// into the turn in flight. See [`Driver::absorb`].
-    Absorb {
-        /// True when the session's feed sent it, having just put the grown
-        /// transcript on screen; false for the driver's own poll.
-        nudged: bool,
-    },
-    /// The user's answer to a question claude is blocked on, or their refusal
-    /// to give one.
-    Answer {
-        /// Which question, by the CLI's request id.
-        request_id: String,
-        reply: Reply,
-        /// Who is answering, when the server knows.
-        by: Option<String>,
-        respond: tokio::sync::oneshot::Sender<AnswerOutcome>,
-    },
-    /// The user's decision on a tool permission prompt claude is blocked on.
-    RespondPermission {
-        request_id: String,
-        reply: PermissionReply,
-        by: Option<String>,
-        respond: tokio::sync::oneshot::Sender<PermissionOutcome>,
-    },
-    /// Gracefully retire this resident process (closing stdin first, then
-    /// `SIGTERM` after [`ClaudeCodeRuns::close_grace`]; never `SIGKILL`).
-    Retire {
-        reason: RetireReason,
-        /// Answered as soon as the driver inspects the command: `Ok(())` once
-        /// retirement is accepted (or attached to an in-progress retirement),
-        /// or `Err(ArchiveRefusal)` when busy or `TimedOut`. If the receiver is
-        /// already closed (caller timed out or disconnected before driver
-        /// acceptance), the driver drops this command without starting
-        /// retirement.
-        ack: Option<tokio::sync::oneshot::Sender<Result<(), droppen_provider::ArchiveRefusal>>>,
-        /// Answered once the driver has removed itself from `residents`,
-        /// cleared its journal record, and released its session lease (or with
-        /// `Err` if `Archive` was refused when no `ack` channel was supplied).
-        done: Option<tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>>,
-    },
-    /// A boot-time retirement semaphore slot became available for an already
-    /// archived resident that previously deferred when all slots were busy.
-    BootRetirePermit(tokio::sync::OwnedSemaphorePermit),
-    /// The instance's extra MCP servers changed: retire now if idle, else
-    /// respawn between turns.
-    RefreshMcp,
-}
-
-/// Why a Claude resident is being retired gracefully.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RetireReason {
-    /// Post-turn idle grace period elapsed with no blocking work.
-    Idle,
-    /// The session is being archived right now.
-    Archive,
-    /// Boot-time adoption discovered the session is already archived.
-    AdoptedArchived,
-}
-
-/// Stage of an in-progress graceful retirement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RetireStage {
-    /// Not retiring.
-    None,
-    /// Stdin has been closed; waiting up to `close_grace` before `SIGTERM`.
-    StdinClosed,
-    /// `SIGTERM` has been sent; waiting up to `retire_term_grace` for exit.
-    SigtermSent,
-    /// `SIGTERM` grace elapsed without process exit; semaphore released and
-    /// deliveries rejected with a bounded error (never `SIGKILL`).
-    TimedOut,
-}
-
-/// What one chat delivery should record once its line has reached the CLI.
-///
-/// The queue id is the row's identity, so a retry overwrites rather than adds;
-/// `text` is the exact text block written, which the transcript parser hashes.
-struct DeliveryRecord {
-    id: String,
-    text: String,
-    images: Vec<String>,
-    files: Vec<String>,
-}
-
-/// One message waiting for its turn.
-struct Pending {
-    /// What the queue routes name this message by.
-    ///
-    /// Minted on the way in and carried to the journal, so an id a client read
-    /// off a row still names the same message after a server restart. Never
-    /// reused: the id of a message that has started is simply not found, which
-    /// is what makes "delete the thing I just sent" fail safely rather than
-    /// deleting whatever took its place.
-    id: String,
-    /// The prompt as claude will see it, attachment suffix included.
-    text: String,
-    /// Upload paths whose bytes become base64 image blocks in the stream-json
-    /// user line. A tool-less chat's only image delivery; empty for a session,
-    /// whose images are paths in [`Pending::text`] for Read.
-    images: Vec<String>,
-    /// Upload paths whose UTF-8 contents are inlined into the prompt at
-    /// delivery, each under [`droppen_sessions::util::chat_file_block`]. Empty
-    /// for a session, whose files are paths in [`Pending::text`] for Read.
-    ///
-    /// Paths rather than bytes: the journal holds these (a restart must deliver
-    /// the same message), and a message's images can be megabytes each. They
-    /// are re-fenced and re-read at delivery, so a swept upload fails the turn
-    /// instead of sending an empty block.
-    files: Vec<String>,
-    /// The process this message needs, which may not be the one that is running.
-    fingerprint: Fingerprint,
-    /// How to start that process, for a message this server was handed.
-    ///
-    /// `None` for a message read back out of the journal after a restart. The
-    /// record keeps what a message *wanted* but not the environment it would
-    /// need — that carries the account's token — so such a message can only be
-    /// given to the process that is already running, which is exactly what
-    /// adoption checks before it keeps one.
-    recipe: Option<Recipe>,
-    /// How many automatic account switches the chain this message belongs to
-    /// has had: `0` for anything a person sent, `n` for the continuation the
-    /// `n`th switch queued. The turn it opens carries it, so a limit on that
-    /// turn knows how close the chain is to [`rotation::ROTATION_CAP`].
-    rotation_attempt: u8,
-    /// Set on the continuation a rotation queued: what is needed to say which
-    /// background tasks its respawn cut short, if it had to wait for them and
-    /// they did not all finish. Journalled with the message. See
-    /// [`Continuation`].
-    continuation: Option<Continuation>,
-}
-
-/// What a continuation remembers about the switch that queued it.
-///
-/// A switch that waits for background work does not know when it is queued
-/// what the respawn will interrupt; the respawn does. So the text is kept in
-/// its parts and rewritten then, and the log entry corrected to match. Kept in
-/// the journal beside the message, so a restart in the middle of the wait
-/// loses neither.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Continuation {
-    /// The rotation log entry, when one was written.
-    record: Option<i64>,
-    /// The account moved off and the one moved to, as the text names them.
-    from: String,
-    to: String,
-    /// [`rotation::reason`] and [`rotation::until_text`], already worded.
-    reason: String,
-    until: Option<String>,
-}
-
-impl Pending {
-    /// A message this server has just been handed, under a fresh queue id.
-    #[cfg(any(test, feature = "test-support"))]
-    fn new(text: &str, recipe: Recipe) -> Pending {
-        Pending::with_id(new_uuid(), text, Vec::new(), Vec::new(), recipe)
-    }
-
-    /// The same, under a queue id the send path already chose — the one a
-    /// client's receipt follows; see [`droppen_provider::receipts`] — with the
-    /// upload paths a chat delivers as blocks or inlines at turn time.
-    fn with_id(id: String, text: &str, images: Vec<String>, files: Vec<String>, recipe: Recipe) -> Pending {
-        Pending {
-            id,
-            text: text.to_string(),
-            images,
-            files,
-            fingerprint: recipe.fingerprint.clone(),
-            recipe: Some(recipe),
-            rotation_attempt: 0,
-            continuation: None,
-        }
-    }
-
-    /// This message as the journal holds it.
-    ///
-    /// `steered` is the driver's, not the message's: it says which side of the
-    /// stdin write this entry was on when the record was rewritten.
-    fn recorded(&self, steered: bool) -> Queued {
-        Queued {
-            id: self.id.clone(),
-            text: self.text.clone(),
-            images: self.images.clone(),
-            files: self.files.clone(),
-            fingerprint: self.fingerprint.clone(),
-            steered,
-            rotation_attempt: self.rotation_attempt,
-            continuation: self.continuation.clone(),
-        }
-    }
-
-    /// This message as a row shows it.
-    fn preview(&self, steered: bool) -> droppen_sessions::QueuedMessage {
-        droppen_sessions::QueuedMessage {
-            id: self.id.clone(),
-            text: clip_to(&self.text, QUEUE_PREVIEW_CAP),
-            steered,
-        }
-    }
-}
-
-// ------------------------------------------------------------- the send path
-
-/// What a delivery did, for the caller to report.
-#[derive(Debug)]
-pub(crate) struct Delivery {
-    /// True when the message went in behind a turn that is still running.
-    pub queued: bool,
-    /// Where it landed, as [`Landed::position`] says.
-    pub position: Option<usize>,
-    /// A turn in flight was stopped for it.
-    pub interrupted: bool,
-}
-
-/// Where a driver put a message it was sent, answered once it is on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Landed {
-    /// 1-based, in the order the row lists the backlog: what claude already
-    /// has in its stdin first, then the queue.
-    pub position: usize,
-    /// The turn in flight was stopped for it.
-    pub interrupted: bool,
-}
-
-/// Outcome sent back on a `Cmd::Deliver`'s `recorded` oneshot channel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LandOutcome {
-    /// The message was journaled on the live resident.
-    Landed(Landed),
-    /// The message must NOT fall through to cold resume (for example, the
-    /// session is being archived or its previous process refused to exit after
-    /// `SIGTERM`).
-    Rejected(String),
-}
-
-/// How long a send may wait for its resident to journal the message before
-/// the wait is logged. Normally it is milliseconds; the client calls a send
-/// it heard nothing about for 30 s "unknown", so a slow journal is worth seeing.
-const SLOW_JOURNAL: Duration = Duration::from_secs(2);
-
-/// Wait for a resident's driver to say a message is on disk — exactly the
-/// wait [`ClaudeCodeRuns::deliver`] has always made (it is what keeps an
-/// accepted message from being lost to a kill) — logging it when it takes
-/// longer than [`SLOW_JOURNAL`]: once when it passes that mark, so a wait
-/// that never ends is seen too, and again with the total when it ends.
-async fn wait_recorded(
-    session: &str,
-    queued: bool,
-    recorded: tokio::sync::oneshot::Receiver<LandOutcome>,
-) -> Result<LandOutcome, tokio::sync::oneshot::error::RecvError> {
-    let started = tokio::time::Instant::now();
-    tokio::pin!(recorded);
-    tokio::select! {
-        result = &mut recorded => return result,
-        () = tokio::time::sleep(SLOW_JOURNAL) => {}
-    }
-    tracing::warn!(
-        session,
-        queued,
-        waited_ms = started.elapsed().as_millis() as u64,
-        "a send is still waiting for its resident to journal the message"
-    );
-    let result = recorded.await;
-    tracing::warn!(
-        session,
-        queued,
-        waited_ms = started.elapsed().as_millis() as u64,
-        recorded = result.is_ok(),
-        "a send waited long for its resident to journal the message"
-    );
-    result
-}
+use wire::{
+    answered_in, classify_value, clip, clip_to, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks, ControlRequest,
+    DeadlineKind, Event, StdinLine, Wake,
+};
 
 /// Claude Code, as the provider registry knows it.
 pub struct ClaudeCode {
@@ -794,7 +341,11 @@ impl ClaudeCodeRuns {
     /// None yet, on `host`, timed as the environment asks. `instance` provides
     /// per-session MCP config storage; `decoration` is what a claude spawn's
     /// environment gains before it starts.
-    pub(crate) fn new(host: Arc<RunHost>, instance: &droppen_instance::instance::InstanceDirs, decoration: Arc<dyn droppen_provider::SpawnDecoration>) -> Arc<Self> {
+    pub(crate) fn new(
+        host: Arc<RunHost>,
+        instance: &droppen_instance::instance::InstanceDirs,
+        decoration: Arc<dyn droppen_provider::SpawnDecoration>,
+    ) -> Arc<Self> {
         let mcp_configs_dir = instance.mcp_configs();
         Arc::new(Self {
             host,
@@ -806,9 +357,7 @@ impl ClaudeCodeRuns {
             // is the obvious answer, and well short of a session that is stuck.
             // Zero means "wait for ever", which is why this does not go through
             // `env_ms` either.
-            await_background: match droppen_base::env::var("DROPPEN_AWAIT_BACKGROUND_MS")
-                .and_then(|raw| raw.trim().parse::<u64>().ok())
-            {
+            await_background: match droppen_base::env::var("DROPPEN_AWAIT_BACKGROUND_MS").and_then(|raw| raw.trim().parse::<u64>().ok()) {
                 Some(0) => None,
                 Some(ms) => Some(Duration::from_millis(ms)),
                 None => Some(Duration::from_secs(30 * 60)),
@@ -845,58 +394,42 @@ impl ClaudeCodeRuns {
     }
 
     #[cfg(test)]
-    pub(super) fn install_turn_end_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_turn_end_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.turn_end)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_turn_end_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_turn_end_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.turn_end)
     }
 
     #[cfg(test)]
-    pub(super) fn install_finish_entry_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_finish_entry_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.finish_entry)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_finish_entry_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_finish_entry_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.finish_entry)
     }
 
     #[cfg(test)]
-    pub(super) fn install_finish_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_finish_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.finish)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_finish_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_finish_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.finish)
     }
 
     #[cfg(test)]
-    pub(super) fn install_archive_before_ack_close_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_archive_before_ack_close_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.archive_before_ack_close)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_archive_before_ack_close_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_archive_before_ack_close_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.archive_before_ack_close)
     }
 
@@ -992,7 +525,12 @@ impl ProviderRuns for ClaudeCodeRuns {
     }
 
     fn last_write<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<Instant>> {
-        Box::pin(async move { crate::sessions::claude::find_claude_session_file(&self.host.paths, id).await?.written_at().await })
+        Box::pin(async move {
+            crate::sessions::claude::find_claude_session_file(&self.host.paths, id)
+                .await?
+                .written_at()
+                .await
+        })
     }
 
     fn question_holders(&self) -> Vec<String> {
@@ -1010,7 +548,6 @@ impl ProviderRuns for ClaudeCodeRuns {
         names
     }
 }
-
 
 impl Provider for ClaudeCode {
     fn source(&self) -> Source {
@@ -1055,7 +592,11 @@ impl Provider for ClaudeCode {
     /// account spawn runs in this instance's: it is carried over as a copy
     /// ([`crate::sessions::claude::continuation`]).
     fn continue_on_account<'a>(&'a self, id: &'a str, new_id: &'a str) -> BoxFuture<'a, Result<std::path::PathBuf, droppen_provider::ContinueError>> {
-        Box::pin(crate::sessions::claude::continuation::copy_local_session(&self.runs.host.paths, id, new_id))
+        Box::pin(crate::sessions::claude::continuation::copy_local_session(
+            &self.runs.host.paths,
+            id,
+            new_id,
+        ))
     }
 
     fn purge_archived<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, cutoff_ms: i64) -> BoxFuture<'a, droppen_sessions::Purged> {
@@ -1063,8 +604,7 @@ impl Provider for ClaudeCode {
             let live = crate::sessions::claude::live_claude_sessions(paths).await;
             let skip = |id: &str| {
                 let state = self.resident(id);
-                droppen_provider::has_work_in_flight(state.as_ref())
-                    || (live.contains_key(id) && state.is_none())
+                droppen_provider::has_work_in_flight(state.as_ref()) || (live.contains_key(id) && state.is_none())
             };
             crate::sessions::claude::archive::purge_archived(paths, cutoff_ms, &skip).await
         })
@@ -1157,7 +697,13 @@ impl Run for ClaudeCode {
         Box::pin(self.runs.answer_question(id, request_id, reply, by))
     }
 
-    fn respond_permission<'a>(&'a self, id: &'a str, request_id: &'a str, reply: PermissionReply, by: Option<String>) -> BoxFuture<'a, PermissionOutcome> {
+    fn respond_permission<'a>(
+        &'a self,
+        id: &'a str,
+        request_id: &'a str,
+        reply: PermissionReply,
+        by: Option<String>,
+    ) -> BoxFuture<'a, PermissionOutcome> {
         Box::pin(self.runs.respond_permission(id, request_id, reply, by))
     }
 
@@ -1177,14 +723,14 @@ impl Run for ClaudeCode {
     // marker, and cleaning up run inside a detached task so a mid-retirement
     // client disconnect never leaves a retired session unarchived.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
-        Box::pin(async move {
-            self.archive_inner(gate, id)
-                .await
-                .map_err(droppen_provider::ArchiveRefusal::into_message)
-        })
+        Box::pin(async move { self.archive_inner(gate, id).await.map_err(droppen_provider::ArchiveRefusal::into_message) })
     }
 
-    fn archive_checked<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
+    fn archive_checked<'a>(
+        &'a self,
+        gate: &'a SpawnGate,
+        id: &'a str,
+    ) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
         Some(Box::pin(self.archive_inner(gate, id)))
     }
 
@@ -1278,11 +824,7 @@ impl ClaudeCode {
 
     /// Shared implementation backing both [`Run::archive`] and
     /// [`Run::archive_checked`].
-    async fn archive_inner(
-        &self,
-        gate: &SpawnGate,
-        id: &str,
-    ) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
+    async fn archive_inner(&self, gate: &SpawnGate, id: &str) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
         let permit = gate.permit().await;
         let retiring = {
             let mut residents = self.runs.residents.lock().expect("residents poisoned");
@@ -1358,9 +900,7 @@ impl ClaudeCode {
                             Err(_) => {
                                 #[cfg(any(test, feature = "test-support"))]
                                 runs.note_archive_ack_closed();
-                                let _ = result_tx.send(Err(droppen_provider::ArchiveRefusal::Busy(
-                                    ARCHIVE_BUSY_ERR.to_string(),
-                                )));
+                                let _ = result_tx.send(Err(droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string())));
                                 return;
                             }
                         }
@@ -1400,616 +940,6 @@ impl ClaudeCode {
 }
 
 impl ClaudeCodeRuns {
-    /// The channel claude session `id`'s draft is published on.
-    ///
-    /// Its driver's [`droppen_provider::drafts::DraftWriter`] is the only thing that writes to it
-    /// in a running server; a test of the feed stands in for that driver here.
-    pub fn draft_channel(&self, id: &str) -> Arc<tokio::sync::watch::Sender<droppen_provider::drafts::Draft>> {
-        self.host.drafts.channel(&self.host.key_of(Source::Claude, id))
-    }
-
-    /// The writer a driver for session `id` publishes its draft through.
-    fn draft_writer(&self, id: &str) -> droppen_provider::drafts::DraftWriter {
-        droppen_provider::drafts::DraftWriter::new(self.draft_channel(id))
-    }
-
-    /// Claude's part of the session list's snapshot ([`ProviderRuns::add_to`]): every resident.
-    pub(crate) fn claude_driver_states(&self, states: &mut DriverStatesBuilder) {
-        for (id, handle) in self.residents.lock().expect("residents poisoned").iter() {
-            states.resident(self.host.key_of(Source::Claude, id), handle.info());
-        }
-    }
-
-    /// Hand a message to this session's resident, starting one if needed.
-    ///
-    /// The spawn happens here, and only the first one: a `claude` that is
-    /// missing, unexecutable or refused by the shim is a failure of *this*
-    /// request and is reported as one. Everything afterwards is the driver's.
-    ///
-    /// `qid` is the queue id to deliver under, when the send path chose one;
-    /// `None` mints one. `placement` is where it waits in a running resident's
-    /// queue; the message that starts one is its first.
-    ///
-    /// # Returns only once the message is on disk
-    ///
-    /// The caller answers `200` the moment this returns, and a server killed
-    /// the instant after has nothing to hand the next one but the journal. A
-    /// message that starts a resident is in the record it is born with (see
-    /// [`ClaudeCodeRuns::start_resident`]). One posted to a resident that is
-    /// already running is the driver's to write down, so this waits until it
-    /// has — the same wait the queue routes and the codex send already make.
-    /// Posting and returning, as this once did, answered `200` while the message
-    /// was still sitting in the driver's inbox, and a `SIGKILL` in that window
-    /// lost a message the user had been told was accepted.
-    #[allow(clippy::too_many_arguments)]
-    async fn deliver(
-        self: &Arc<Self>,
-        gate: &SpawnGate,
-        id: &str,
-        text: &str,
-        images: Vec<String>,
-        files: Vec<String>,
-        recipe: Recipe,
-        qid: Option<String>,
-        placement: Placement,
-    ) -> Result<Delivery, InjectError> {
-        self.deliver_with_cold(gate, id, text, images, files, recipe.clone(), recipe, qid, placement)
-            .await
-    }
-
-    /// [`Self::deliver`], carrying a separate `cold_recipe` used whenever no
-    /// live resident accepts the message under `gate` (including the retry pass
-    /// after an exiting driver drops `recorded` unanswered).
-    #[allow(clippy::too_many_arguments)]
-    async fn deliver_with_cold(
-        self: &Arc<Self>,
-        gate: &SpawnGate,
-        id: &str,
-        text: &str,
-        images: Vec<String>,
-        files: Vec<String>,
-        live_recipe: Recipe,
-        cold_recipe: Recipe,
-        qid: Option<String>,
-        placement: Placement,
-    ) -> Result<Delivery, InjectError> {
-        let qid = qid.unwrap_or_else(new_uuid);
-        let mut cold_recipe = Some(cold_recipe);
-        // Up to three passes: if an exiting driver ended before recording this
-        // message (even if a sibling concurrent send already spawned its
-        // replacement), the next pass delivers cleanly to the replacement or
-        // starts a fresh cold resident.
-        for _ in 0..3 {
-            // Serialized across sessions rather than per session, because what
-            // is being protected is the gap between "no resident in the map"
-            // and "one in the map": a second send arriving inside it would start
-            // a second claude against the same transcript. Spawns are rare and
-            // take milliseconds, so a per-key lock map would cost more than it
-            // saves.
-            let mut permit = gate.permit().await;
-            let Some((queued, recorded)) = self.post_to_existing(id, &qid, text, &images, &files, &live_recipe, placement) else {
-                let spawn_recipe = cold_recipe.take().expect("start_resident runs at most once");
-                self.clone()
-                    .start_resident(id, Box::new(Pending::with_id(qid, text, images, files, spawn_recipe)), &mut permit)
-                    .await?;
-                return Ok(Delivery {
-                    queued: false,
-                    position: None,
-                    interrupted: false,
-                });
-            };
-            // The message is in a driver's inbox, so the gap the gate guards is
-            // closed. Waiting for the journal under it would hold every other
-            // session's sends behind one driver that is busy recovering.
-            drop(permit);
-            #[cfg(test)]
-            self.host.step("posted to the resident", Source::Claude, Some(id));
-            match wait_recorded(id, queued, recorded).await {
-                Ok(LandOutcome::Landed(landed)) => {
-                    return Ok(Delivery {
-                        queued,
-                        position: queued.then_some(landed.position),
-                        interrupted: landed.interrupted,
-                    });
-                }
-                Ok(LandOutcome::Rejected(reason)) => {
-                    return Err(InjectError::message(reason));
-                }
-                Err(_) => {
-                    // Dropped unanswered: the driver ended before it reached this
-                    // message, which is therefore neither queued nor written down
-                    // anywhere. Silently losing it is what used to happen here.
-                    tracing::warn!(session = %id, "a resident ended before it recorded a message sent to it; sending it again");
-                }
-            }
-        }
-        Err(InjectError::message("claude ended before this message could be recorded; send it again"))
-    }
-
-    /// Post to the resident already running, if there is one that will take it,
-    /// and say whether the message waits behind a turn and when it is on disk.
-    ///
-    /// `None` means "start one": either there was no entry, or the driver
-    /// behind it has stopped reading — which is the moment between the process
-    /// exiting and the driver clearing its own entry.
-    fn post_to_existing(
-        &self,
-        id: &str,
-        qid: &str,
-        text: &str,
-        images: &[String],
-        files: &[String],
-        recipe: &Recipe,
-        placement: Placement,
-    ) -> Option<(bool, tokio::sync::oneshot::Receiver<LandOutcome>)> {
-        let mut residents = self.residents.lock().expect("residents poisoned");
-        let handle = residents.get(id)?;
-        let pending = Box::new(Pending::with_id(qid.to_string(), text, images.to_vec(), files.to_vec(), recipe.clone()));
-        let (recorded, on_disk) = tokio::sync::oneshot::channel();
-        if handle.tx.send(Cmd::Deliver { pending, placement, recorded }).is_err() {
-            // The driver is gone and its entry is debris. Clearing it here
-            // rather than waiting for the driver's own cleanup is what saves
-            // the caller from having to retry.
-            residents.remove(id);
-            return None;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        self.note_deliver_enqueued();
-        Some((handle.state().phase != Phase::Idle, on_disk))
-    }
-
-    /// Start a resident for this session and give it the first message.
-    async fn start_resident(self: Arc<Self>, id: &str, first: Box<Pending>, permit: &mut SpawnPermit<'_>) -> Result<(), InjectError> {
-        // Never cold-start a fresh resident onto an archived session (for
-        // example if an archive completed while a send was racing retirement):
-        // `find_claude_session_file` hides archived transcripts, which would
-        // otherwise select `Selector::Fresh` (`--session-id`) and leak a live
-        // process on an archived session.
-        if crate::sessions::claude::archive::is_claude_archived(&self.host.paths, id) {
-            return Err(InjectError::message(
-                "Claude session is archived; unarchive it before sending a message",
-            ));
-        }
-
-        // The whole-machine claim, held for as long as the process lives rather
-        // than for one turn: a resident *is* the session's occupancy, and a
-        // second instance starting its own against the same transcript is the
-        // interleaving this lock exists to stop.
-        permit.claim(Source::Claude, id).map_err(|error| match error {
-            ClaimError::Busy { holder } => InjectError::message(busy_message(holder)),
-            ClaimError::Io(error) => InjectError::Internal(format!("cannot claim this session: {error}")),
-        })?;
-
-        // A session that already has a transcript is resumed; one that does not
-        // is being created, and `--session-id` is what makes the id the client
-        // was already told about the one claude writes under.
-        let selector = match crate::sessions::claude::find_claude_session_file(&self.host.paths, id).await {
-            Some(_) => Selector::Resume,
-            None => Selector::Fresh,
-        };
-        // A message this server was handed always brings a recipe; the only
-        // messages that do not are the ones read back out of the journal, and
-        // those are never the reason a process is being started.
-        let Some(recipe) = first.recipe.clone() else {
-            return Err(InjectError::Internal("a message with no recipe cannot start a resident".to_string()));
-        };
-        // The record is born holding this message, so the window in which a send
-        // has been accepted and nothing on disk knows about it is the spawn
-        // itself rather than the whole of the CLI's start-up.
-        let spawned = self.spawn_link(permit, id, &recipe, selector, None, &[first.recorded(false)]).await?;
-
-        let shared = Arc::new(Mutex::new(ResidentState {
-            phase: Phase::Starting,
-            stalled: false,
-            queued: 1,
-            queued_messages: vec![first.preview(false)],
-            background: 0,
-            tasks: Vec::new(),
-            awaiting_background: false,
-            turn_started_at: Some(iso8601(SystemTime::now())),
-            question: None,
-            permission: None,
-            model: recipe.fingerprint.running_name().map(str::to_owned),
-            turbo: None,
-        }));
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.residents.lock().expect("residents poisoned").insert(
-            id.to_string(),
-            Handle {
-                tx: tx.clone(),
-                shared: shared.clone(),
-            },
-        );
-        #[cfg(test)]
-        self.host.step("resident mapped", Source::Claude, Some(id));
-        // The turn is visible from the moment the caller is told it was
-        // accepted, and not from the moment claude gets around to saying it is
-        // listening. Nothing may be written to a process before `system:init`,
-        // so the driver cannot open the real turn yet — and a session that reads
-        // as idle for the second or two a cold CLI takes to boot is a message
-        // that, as far as the phone can tell, vanished. Replaced by the driver's
-        // own entry as soon as there is one, and by the failure if the process
-        // dies before there is.
-        self.host.publish_run(Source::Claude, id, running_turn(id));
-
-        let driver = Driver {
-            runs: self.clone(),
-            id: id.to_string(),
-            cwd: recipe.workdir.clone(),
-            started_at_wall: Some(SystemTime::now()),
-            sidecars: spawned.sidecars,
-            link: spawned.link,
-            record: spawned.record,
-            live: Some(recipe.fingerprint.clone()),
-            recipe: Some(recipe),
-            tx,
-            rx,
-            shared,
-            lease: permit.lease(),
-            queue: VecDeque::from([*first]),
-            delivered_ahead: VecDeque::new(),
-            absorb: AbsorbWatch::default(),
-            turn: None,
-            ready: false,
-            heard: Instant::now(),
-            replaying: false,
-            replay_open: false,
-            replay_marked: false,
-            pending_turn: None,
-            idle_since: None,
-            seq: 0,
-            fatal: None,
-            background: BackgroundTasks::default(),
-            scheduled: ScheduledTasks::default(),
-            awaiting_background: false,
-            awaiting_since: None,
-            deaths: VecDeque::new(),
-            rung: 0,
-            recovering: false,
-            retiring: false,
-            retire_reason: None,
-            retire_stage: RetireStage::None,
-            retire_deadline: None,
-            retire_permit: None,
-            boot_retire_waiter: None,
-            idle_guard: droppen_provider::idle_exit::IdleChildGuard::new(false),
-            retire_cleanup: droppen_provider::ArchiveCleanup::default(),
-            retire_child_targets: Vec::new(),
-            retire_claude_pid: 0,
-            parked_deliveries: Vec::new(),
-            retire_waiters: Vec::new(),
-            archived_at_attach: false,
-            limit_hint: limits::HintSlot::default(),
-            ahead_noted: None,
-            hold: None,
-            asked: Vec::new(),
-            pending_permissions: Vec::new(),
-            replay_asked: Vec::new(),
-            replay_permissions: Vec::new(),
-            replay_declines: Vec::new(),
-            replay_gapped: false,
-            draft: self.draft_writer(id),
-            phase_moved: std::sync::atomic::AtomicBool::new(false),
-            pending_slash_model: None,
-            mcp_lease: spawned.mcp_lease,
-            mcp_refresh: false,
-        };
-        driver.backfill_live_picks();
-        tokio::spawn(driver.run());
-        Ok(())
-    }
-
-    /// Best-effort cleanup of the per-resident `0600` `--mcp-config` file once
-    /// its Claude process has exited, been replaced, failed to launch, or been
-    /// archived. Keyed by shim id so a dying resident can never delete a
-    /// racing replacement's config file.
-    pub(crate) fn remove_mcp_config(&self, shim_id: Option<&str>) {
-        if let Some(shim_id) = shim_id {
-            let _ = std::fs::remove_file(self.mcp_configs_dir.join(format!("claude-{shim_id}.json")));
-        }
-    }
-
-    /// Start one shim-held claude and record it, without touching the map.
-    ///
-    /// Shared by the first spawn and by the driver's respawn, which is what
-    /// keeps the journal record and the sidecar naming identical between them.
-    async fn spawn_link(
-        &self,
-        permit: &SpawnPermit<'_>,
-        id: &str,
-        recipe: &Recipe,
-        selector: Selector,
-        retiring: Option<&str>,
-        queued: &[Queued],
-    ) -> Result<Spawned, InjectError> {
-        // On a fresh install no attachment has created this directory yet.
-        // Do not claim the capability in the journal if preparing it failed.
-        if recipe.fingerprint.uploads {
-            tokio::fs::create_dir_all(self.host.paths.uploads_dir())
-                .await
-                .map_err(|error| InjectError::message(format!("cannot prepare the uploads directory: {error}")))?;
-        }
-        // Fresh sidecars for every spawn, never reused. The outgoing shim
-        // unlinks its socket path on its way out and only checks that the path
-        // still names *a* socket, so a replacement that bound the same path
-        // would have it unlinked from under it.
-        let sidecars = Sidecars::new(self.host.shim_dir.clone(), new_uuid());
-        let mut args: Vec<String> = STREAM_FLAGS.iter().map(|flag| (*flag).to_string()).collect();
-        match selector {
-            Selector::Fresh => args.extend(["--session-id".to_string(), id.to_string()]),
-            Selector::Resume => args.extend(["--resume".to_string(), id.to_string()]),
-            // The second rung of the recovery ladder. claude answers under a new
-            // id, which arrives in `system:init` and is followed by
-            // [`Driver::adopt`] like any other fork — the one place in this file
-            // that has always had to cope with the CLI renaming a session.
-            Selector::Fork => args.extend(["--resume".to_string(), id.to_string(), "--fork-session".to_string()]),
-        }
-        args.extend(recipe.args.iter().cloned());
-        let mcp_setup = self
-            .prepare_claude_mcp(id, sidecars.id(), recipe.fingerprint.chat)
-            .await;
-        if let Some(path) = &mcp_setup.config_path {
-            spawn::insert_mcp_config_arg(&mut args, path);
-        }
-
-        // Built here rather than kept on the recipe: it is a reading of the
-        // model and account the recipe already names, and a rotation's swapped
-        // environment must be read, not a stale copy of the old one.
-        let mut env = recipe.env.clone();
-        spawn::enforce_auto_compaction(&mut env, recipe.fingerprint.running_name());
-
-        #[cfg(test)]
-        droppen_provider::testing::shims_run_as(crate::shims::SHIMS);
-        let link = match shim::spawn_via_shim(Spawn {
-            permit,
-            sidecars: &sidecars,
-            program: "claude",
-            args: &args,
-            workdir: recipe.workdir.as_deref(),
-            env: &env,
-            buffer_bytes: None,
-        })
-        .await
-        {
-            Ok(link) => link,
-            Err(error) => {
-                self.remove_mcp_config(Some(sidecars.id()));
-                return Err(InjectError::Message(format!("failed to launch claude: {error}")));
-            }
-        };
-        #[cfg(test)]
-        self.host.step("claude started", Source::Claude, Some(id));
-
-        let record = new_uuid();
-        // The outgoing record goes only once the incoming process exists, so a
-        // crash in between leaves something to clean up rather than nothing.
-        if let Some(retiring) = retiring {
-            self.host.journal.remove(retiring);
-        }
-        self.host.journal.add(runs::RunRecord {
-            run_id: record.clone(),
-            source: Source::Claude,
-            session_id: id.to_string(),
-            cwd: recipe.workdir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
-            cli_pid: link.claude_pid(),
-            started_at: iso8601(std::time::SystemTime::now()),
-            pid_token: procs::start_token(link.claude_pid()),
-            resident: true,
-            shim: Some(sidecars.id().to_string()),
-            payload: ClaudeRun {
-                fingerprint: Some(recipe.fingerprint.clone()),
-                // A process that has not been written to yet has no turn in
-                // flight, whatever the one it replaces was in the middle of.
-                turn_at: None,
-                // What it does inherit is the backlog: the messages that made
-                // this spawn happen, and that this process exists to answer.
-                queued: queued.to_vec(),
-                hold: None,
-            },
-        });
-        tracing::info!(session = %id, pid = link.claude_pid(), shim = %sidecars.id(), ?selector, "started a resident claude");
-        Ok(Spawned {
-            link,
-            sidecars,
-            record,
-            mcp_lease: mcp_setup.lease,
-        })
-    }
-
-    /// Ask every resident holding its queue after a limit to look again —
-    /// something that could free an account for it has just happened. A
-    /// resident holding nothing ignores it.
-    pub(crate) fn recheck_holds(&self) {
-        let residents = self.residents.lock().expect("residents poisoned");
-        for handle in residents.values() {
-            let _ = handle.tx.send(Cmd::Recheck);
-        }
-    }
-
-    /// [`ClaudeCodeRuns::recheck_holds`] for a quota reading with headroom,
-    /// which arrives once per turn per session: at most once every
-    /// [`READING_RECHECK_EVERY`], because the watchdog's tick is the net under
-    /// it anyway.
-    fn recheck_holds_after_reading(&self) {
-        let mut last = self.reading_recheck.lock().expect("reading recheck poisoned");
-        if last.is_some_and(|at| at.elapsed() < READING_RECHECK_EVERY) {
-            return;
-        }
-        *last = Some(Instant::now());
-        drop(last);
-        self.recheck_holds();
-    }
-
-    /// Take a message back out of a session's queue before it goes in.
-    ///
-    /// Asked of the driver rather than done to the queue directly, for the
-    /// reason every other decision in this file is the driver's: the queue is
-    /// its state, and a route that reached into it would be racing the pump
-    /// that is about to write its head to claude.
-    pub(crate) async fn drop_queued(&self, id: &str, qid: &str) -> QueueOutcome {
-        self.ask(id, |reply| Cmd::Drop { qid: qid.to_string(), reply }).await
-    }
-
-    /// Hand a queued message to claude now, ahead of the turn in flight.
-    pub(crate) async fn steer_queued(&self, id: &str, qid: &str) -> QueueOutcome {
-        self.ask(id, |reply| Cmd::Steer { qid: qid.to_string(), reply }).await
-    }
-
-    /// Put a question to a session's driver and wait for its answer.
-    ///
-    /// The sender is cloned out from under the map lock before anything is
-    /// awaited: holding the residents lock across an await would block every
-    /// send in the server behind one driver's inbox.
-    async fn ask(&self, id: &str, build: impl FnOnce(tokio::sync::oneshot::Sender<QueueOutcome>) -> Cmd) -> QueueOutcome {
-        let tx = {
-            let residents = self.residents.lock().expect("residents poisoned");
-            match residents.get(id) {
-                Some(handle) => handle.tx.clone(),
-                None => return QueueOutcome::NoResident,
-            }
-        };
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        if tx.send(build(reply)).is_err() {
-            // The driver has stopped reading, which is the moment between the
-            // process exiting and its entry being cleared. Nothing is queued
-            // there any more, whatever the map still says.
-            return QueueOutcome::NoResident;
-        }
-        answer.await.unwrap_or(QueueOutcome::NoResident)
-    }
-
-    /// Stop what a resident is doing. `false` when there is nothing to stop.
-    ///
-    /// Only posts the request: the ladder that follows is timed by the driver,
-    /// because only the driver knows whether the turn ended in between.
-    ///
-    /// `Starting` counts, and that is not a technicality. The window between a
-    /// send being accepted and `system:init` arriving is exactly the window a
-    /// cold CLI, a bad `--resume` id or a wedged launch sits in — the times a
-    /// user is *most* likely to press Stop — and refusing it there left the only
-    /// escape being to wait out a process that was never going to answer.
-    pub(crate) fn interrupt_resident(&self, id: &str) -> bool {
-        let residents = self.residents.lock().expect("residents poisoned");
-        let Some(handle) = residents.get(id) else { return false };
-        if handle.state().phase == Phase::Idle {
-            return false;
-        }
-        handle.tx.send(Cmd::Interrupt).is_ok()
-    }
-
-    /// Ask a resident to stop one background task.
-    ///
-    /// Checked against the list this server publishes rather than sent blind.
-    /// claude answers `stop_task` with success for a task it cannot find, so a
-    /// blind pass-through would report "stopped" for a typo, a stale row, or a
-    /// task that finished while the request was in flight — three different
-    /// things that all need to read as *not what you asked for*. The mirror is
-    /// the same list the client's button was drawn from, so agreeing with it is
-    /// the check that matches what the user was looking at.
-    ///
-    /// A task the mirror does not name is [`StopTaskOutcome::NoSuchTask`] even
-    /// when claude might still know it — the honest report of a race, not a
-    /// claim that the task never existed.
-    pub(crate) fn stop_resident_task(&self, id: &str, task_id: &str) -> StopTaskOutcome {
-        let residents = self.residents.lock().expect("residents poisoned");
-        let Some(handle) = residents.get(id) else {
-            return StopTaskOutcome::NoResident;
-        };
-        if !handle.state().tasks.iter().any(|task| task.id == task_id) {
-            return StopTaskOutcome::NoSuchTask;
-        }
-        if handle
-            .tx
-            .send(Cmd::StopTask {
-                task_id: task_id.to_string(),
-            })
-            .is_err()
-        {
-            // The driver has stopped reading, which is the moment between the
-            // process exiting and its entry being cleared. Its tasks went with
-            // it, whatever the mirror still says.
-            return StopTaskOutcome::NoResident;
-        }
-        StopTaskOutcome::Asked
-    }
-
-    /// The question a claude session's resident is blocked on, by request id:
-    /// the oldest, when it is somehow holding more than one.
-    ///
-    /// Read off the mirror, so it answers what was true a moment ago. Every
-    /// caller goes on to [`ClaudeCodeRuns::answer_question`], which asks the
-    /// driver and is told the truth.
-    pub(crate) fn open_question(&self, id: &str) -> Option<String> {
-        self.residents.lock().expect("residents poisoned").get(id)?.state().question
-    }
-
-    /// Answer a question claude is blocked on, or dismiss it.
-    ///
-    /// The driver does the whole of it — the compare-and-set on the record and
-    /// the write to claude's stdin — because it is the one task that knows
-    /// whether the question is still open: a question withdrawn, or a turn
-    /// stopped, in the moment the request was in flight is answered
-    /// [`AnswerOutcome::Unknown`] rather than written into a turn that has
-    /// moved on.
-    pub(crate) async fn answer_question(&self, id: &str, request_id: &str, reply: Reply, by: Option<String>) -> AnswerOutcome {
-        let tx = {
-            let residents = self.residents.lock().expect("residents poisoned");
-            match residents.get(id) {
-                Some(handle) => handle.tx.clone(),
-                None => return AnswerOutcome::NoResident,
-            }
-        };
-        let (respond, answer) = tokio::sync::oneshot::channel();
-        let command = Cmd::Answer {
-            request_id: request_id.to_string(),
-            reply,
-            by,
-            respond,
-        };
-        if tx.send(command).is_err() {
-            return AnswerOutcome::NoResident;
-        }
-        answer.await.unwrap_or(AnswerOutcome::NoResident)
-    }
-
-    /// Hand the user's decision on a tool permission prompt to the live
-    /// resident for `id`.
-    pub(crate) async fn respond_permission(&self, id: &str, request_id: &str, reply: PermissionReply, by: Option<String>) -> PermissionOutcome {
-        let tx = {
-            let residents = self.residents.lock().expect("residents poisoned");
-            match residents.get(id) {
-                Some(handle) => handle.tx.clone(),
-                None => return PermissionOutcome::NoResident,
-            }
-        };
-        let (respond, answer) = tokio::sync::oneshot::channel();
-        let command = Cmd::RespondPermission {
-            request_id: request_id.to_string(),
-            reply,
-            by,
-            respond,
-        };
-        if tx.send(command).is_err() {
-            return PermissionOutcome::NoResident;
-        }
-        answer.await.unwrap_or(PermissionOutcome::NoResident)
-    }
-}
-
-/// Which session a spawn asks claude for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selector {
-    /// `--session-id`: a session that has no transcript yet, named in advance so
-    /// the id the client was told is the one claude writes under.
-    Fresh,
-    /// `--resume`: carry on the transcript that is already there.
-    Resume,
-    /// `--resume --fork-session`: carry the history into a *new* id, for a
-    /// resume that keeps failing before it can say it is listening.
-    Fork,
-}
-
-impl ClaudeCodeRuns {
     /// Take over a resident this server did not start.
     ///
     /// The other half of [`ClaudeCodeRuns::start_resident`], for a boot that
@@ -2035,7 +965,8 @@ impl ClaudeCodeRuns {
         // The ones that did not survive are the tail past the kept prefix: a
         // client that named one is told it failed rather than left waiting.
         for lost in record.payload.queued.iter().skip(outstanding) {
-            self.host.note_receipt(Source::Claude, &record.session_id, &lost.id, ReceiptStatus::Failed);
+            self.host
+                .note_receipt(Source::Claude, &record.session_id, &lost.id, ReceiptStatus::Failed);
         }
         let shared = Arc::new(Mutex::new(ResidentState {
             // Not `Working`, whatever the replay is about to say: nothing may be
@@ -2074,7 +1005,8 @@ impl ClaudeCodeRuns {
         // the pessimistic half goes in now and the driver corrects it — the same
         // bargain [`ClaudeCodeRuns::start_resident`] makes for a cold CLI.
         if record.payload.turn_at.is_some() || outstanding > 0 {
-            self.host.publish_run(Source::Claude, &record.session_id, running_turn(&record.session_id));
+            self.host
+                .publish_run(Source::Claude, &record.session_id, running_turn(&record.session_id));
         }
         // A shim that has written nothing has nothing to replay, which is the
         // everyday shape of a resident spawned and restarted-past before it said
@@ -2258,291 +1190,4 @@ fn inherited_queue(session: &str, queued: &[Queued], live: Option<&Fingerprint>)
         }
     }
     inherited
-}
-
-/// One freshly started process and the two records that name it.
-struct Spawned {
-    link: Link,
-    sidecars: Sidecars,
-    /// The `runs.json` entry, so the driver can retire its own.
-    record: String,
-    /// Process-scoped extra MCP proxy lease, dropped when replaced or exited.
-    mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
-}
-
-// ------------------------------------------------------------------ the turn
-
-/// The turn in flight: one message, and everything it produces.
-struct Turn {
-    /// What the API reports as this session's injection.
-    run: Arc<RunEntry>,
-    /// How far through claude's stdout this turn's prompt was written.
-    ///
-    /// The offset the journal records, kept here so that every rewrite of the
-    /// record can restate it rather than having to remember whether it already
-    /// had. See [`ClaudeRun::turn_at`].
-    at: u64,
-    /// Distinguishes this turn from the next, so a ladder rung that comes due
-    /// after it ended cannot signal the turn that replaced it.
-    seq: u64,
-    /// The rung the interrupt ladder is on; `None` until Stop is pressed.
-    ladder: Option<u8>,
-    /// Set for a turn opened for a message claude was handed early, until
-    /// claude proves it opened a turn of its own for it.
-    ///
-    /// A turn this driver *wrote* is real by construction: the prompt went into
-    /// stdin, so an answer is coming. A steered message is not — see
-    /// [`Driver::settle_delivered`] — because the CLI may have folded it into
-    /// the turn that was already running, in which case its `result` has
-    /// already gone out and nothing else ever will. Cleared by the turn's own
-    /// `system:init`; if that never comes, the settle closes the turn instead
-    /// of leaving the session working on nothing for ever.
-    provisional: bool,
-    /// The [`Pending::rotation_attempt`] of the message this turn answers; `0`
-    /// for a turn claude opened by itself.
-    rotation_attempt: u8,
-}
-
-// ---------------------------------------------------------------- the driver
-
-/// The one task that owns a resident: its link, its queue and its state.
-struct Driver {
-    runs: Arc<ClaudeCodeRuns>,
-    /// The session id the transcript is under, which `system:init` may correct.
-    id: String,
-    /// Working directory the resident runs in, used to read `<cwd>/.mcp.json`
-    /// when distinguishing MCP children from non-MCP background processes.
-    cwd: Option<PathBuf>,
-    /// Wall-clock time when this process was launched, used as a fallback
-    /// stale-age reference for archived sessions that never produced a transcript.
-    started_at_wall: Option<SystemTime>,
-    sidecars: Sidecars,
-    link: Link,
-    /// This process' `runs.json` entry.
-    record: String,
-    /// The settings the live process was started with, and what every message
-    /// is compared against.
-    ///
-    /// `None` is "nobody wrote them down": a record from before the journal
-    /// carried a fingerprint, adopted by a server new enough to look for one.
-    /// Never a guess — see [`Fingerprint::accepted_by`] — and never for long:
-    /// [`Driver::take_settings`] fills it in from the first message that brings
-    /// a recipe and heals the record on disk at the same time, so an unknown
-    /// survives at most one message rather than every restart from here on.
-    live: Option<Fingerprint>,
-    /// The whole recipe, for a process this server started.
-    ///
-    /// `None` after an attach. The journal records the settings but not the argv
-    /// and emphatically not the environment — it holds an account's token — so a
-    /// resident inherited from a previous server cannot be respawned from what is
-    /// on disk. The first message to arrive fixes that: a message whose
-    /// fingerprint fits the running process describes a process equivalent to it,
-    /// which is precisely what a respawn needs. Until then the recovery ladder
-    /// has nothing to spawn and says so.
-    recipe: Option<Recipe>,
-    /// A clone of the driver's own inbox, for the ladder's timers.
-    tx: mpsc::UnboundedSender<Cmd>,
-    rx: mpsc::UnboundedReceiver<Cmd>,
-    shared: Arc<Mutex<ResidentState>>,
-    /// The session's claim: released when the process is gone, and not before.
-    lease: SessionLease,
-    queue: VecDeque<Pending>,
-    /// Messages already written to claude's stdin whose turn has not opened yet.
-    ///
-    /// The whole of steering, in one field. claude 2.1.231 under stream-json
-    /// *buffers* a `user` line written during a turn and runs it the moment
-    /// that turn's `result` goes out — verified against the real CLI, which
-    /// answers each buffered message with its own `system:init` and its own
-    /// `result` — so writing one early is a way to put it at the front of the
-    /// queue without interrupting anything.
-    ///
-    /// What it costs is a second queue to account for, because between the
-    /// write and the turn the message is in neither place the old code looked:
-    /// out of [`Driver::queue`], not yet in [`Driver::turn`]. Everything about
-    /// these entries follows from where they physically are:
-    ///
-    /// * they run **before** [`Driver::queue`], because they are already in the
-    ///   pipe and the CLI reads it in order — see [`Driver::pump`];
-    /// * their turn opens **without another write**, or the prompt would run
-    ///   twice;
-    /// * they cannot be deleted, and a Stop does not stop them: the CLI has
-    ///   them and nothing in this server can reach into its stdin buffer;
-    /// * a process that dies takes them nowhere — a closed pipe was never read
-    ///   — so they go back to the head of the queue and are delivered to the
-    ///   replacement. See [`Driver::requeue_delivered`].
-    ///
-    /// And they leave it **early** when claude folds one into the turn that is
-    /// already running, which current CLIs do at the next tool boundary: the
-    /// transcript then holds it, and nothing is left to wait for. See
-    /// [`Driver::absorb`].
-    delivered_ahead: VecDeque<Pending>,
-    /// Where the driver has read the transcript up to, looking for those folds.
-    absorb: AbsorbWatch,
-    turn: Option<Turn>,
-    /// False until `system:init`. Nothing may be written before it.
-    ready: bool,
-    /// When claude last said anything at all, for the stall watchdog.
-    heard: Instant,
-    /// Whether what the link is handing out is still the session's history.
-    ///
-    /// True only for a driver built by [`ClaudeCodeRuns::attached`], and only
-    /// until the replay reaches the offset the shim reported. Nothing may act
-    /// while it holds — see [`Driver::replay`].
-    replaying: bool,
-    /// Whether the history replayed so far ends in the middle of a turn.
-    ///
-    /// Only meaningful while `replaying` is; settled and cleared by
-    /// [`Driver::settle_replay`].
-    replay_open: bool,
-    /// Whether the replay has walked past the journal's turn mark without yet
-    /// meeting that turn's `result` — the window in which an `init` is the
-    /// turn's own first output rather than a fresh process' preamble ending.
-    replay_marked: bool,
-    /// The stdout offset the journal says a turn was written in at.
-    ///
-    /// Only ever set by [`ClaudeCodeRuns::attached`], and only until the
-    /// replay walks past it. It is the half of the session's state that claude's
-    /// stdout cannot carry — see [`ClaudeRun::turn_at`] — and it is
-    /// consumed exactly like a line of the replay, in its place in the stream,
-    /// so that a `result` recorded after it still ends the turn it opened.
-    pending_turn: Option<u64>,
-    /// When this resident last had nothing at all to do, for the idle shutdown.
-    ///
-    /// `None` whenever it does have something to do, so the clock starts from
-    /// the moment the session went quiet rather than from the last tick.
-    idle_since: Option<Instant>,
-    seq: u64,
-    /// Set when the driver is ending for a reason the tombstone cannot explain
-    /// — a respawn whose replacement would not start, or a recovery ladder that
-    /// ran out of rungs.
-    fatal: Option<String>,
-    /// The background tasks claude has started and not yet reported finished.
-    ///
-    /// Keyed by id rather than counted, because the authoritative event —
-    /// `system:background_tasks_changed` — carries the whole live list every
-    /// time it changes, so the honest thing to do with it is to replace the map.
-    /// That also makes the whole mechanism replay-safe for free: re-running the
-    /// history converges on the last list claude published, however many
-    /// `task_started` lines went past on the way.
-    background: BackgroundTasks,
-    /// In-process session-only scheduled work (`CronCreate`, `/loop`,
-    /// `ScheduleWakeup`) observed from the main thread's tool calls/results.
-    scheduled: ScheduledTasks,
-    /// Set when the head of the queue is waiting for background work to finish
-    /// before its settings change may restart the process.
-    awaiting_background: bool,
-    /// When that wait began, for the ceiling on it.
-    ///
-    /// Separate from the flag because the flag is set and cleared on every pass
-    /// through the pump — the watchdog re-pumps a parked driver once a minute —
-    /// and a clock restarted by each of those would never run out.
-    awaiting_since: Option<Instant>,
-    /// When this resident's process died, for the crash-loop breaker.
-    deaths: VecDeque<Instant>,
-    /// Which rung of the recovery ladder the next respawn is on: 0 = resume,
-    /// 1 = fork. Reset once a replacement gets as far as `system:init`.
-    rung: u8,
-    /// True from a recovery respawn until its replacement says `init`: the
-    /// window in which a death with no turn and no queue is still the
-    /// ladder's business rather than an idle process ending.
-    recovering: bool,
-    /// Set when this server is ending the process on purpose and an exit is
-    /// therefore not a crash (idle grace retirement, archive, or boot cleanup).
-    retiring: bool,
-    /// Why this resident is retiring, once `self.retiring` is set.
-    retire_reason: Option<RetireReason>,
-    /// Current stage of graceful retirement (`StdinClosed` -> `SigtermSent` -> `TimedOut`).
-    retire_stage: RetireStage,
-    /// Next escalation deadline for an active graceful retirement.
-    retire_deadline: Option<tokio::time::Instant>,
-    /// Semaphore permit held while retiring an already-archived resident at boot.
-    retire_permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    /// Abort handle of the single background waiter task acquiring a boot
-    /// retirement semaphore slot when all slots are busy (avoids 100 ms polling
-    /// and repeated directory scans while keeping the driver loop responsive).
-    boot_retire_waiter: Option<tokio::task::AbortHandle>,
-    /// Shared idle-retirement child-guard state (async guard re-arm, startup
-    /// children, ceiling timer, and semaphore retry backoff).
-    idle_guard: droppen_provider::idle_exit::IdleChildGuard,
-    /// Side effects (cancelled scheduled tasks, terminated/surviving non-MCP
-    /// children) captured when archiving a live resident, returned to
-    /// `retire_waiters`.
-    retire_cleanup: droppen_provider::ArchiveCleanup,
-    /// Snapshot of non-MCP children captured at archive time; kept only in
-    /// memory so `finish()` can verify `(pid, pgid, command)` before sending
-    /// `SIGTERM` (N5) without ever logging or returning raw command lines (N4).
-    retire_child_targets: Vec<children::ChildProcess>,
-    /// PID of the retiring Claude process recorded at archive time for pgid
-    /// verification during post-exit child cleanup.
-    retire_claude_pid: u32,
-    /// `Cmd::Deliver` `recorded` channels that arrived while `self.retiring`
-    /// was already true. Held until `Driver::finish` releases `residents` and
-    /// `lease` (or rejected on archive / SIGTERM timeout).
-    parked_deliveries: Vec<tokio::sync::oneshot::Sender<LandOutcome>>,
-    /// Callers waiting on `Cmd::Retire` (such as `ClaudeCode::archive`) for
-    /// this driver to finish releasing `residents`, `journal`, and `lease`.
-    retire_waiters: Vec<tokio::sync::oneshot::Sender<Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>>,
-    /// True when `attached()` observed the session was already archived at boot.
-    archived_at_attach: bool,
-    /// A refused weekly window of unknown scope, waiting a few seconds for the
-    /// `result` that says whose it was. The limit log's, and nothing else's;
-    /// see [`limits::WindowHint`].
-    limit_hint: limits::HintSlot,
-    /// The near window a move ahead of a limit last found nowhere to go for,
-    /// as `account window reset`: that outcome is logged once per window
-    /// crossing rather than at every quiet point. See [`Driver::rotate_ahead`].
-    ahead_noted: Option<String>,
-    /// Set when a limit ended this session's turn and no account could take
-    /// the session over: nothing more goes to the exhausted account until the
-    /// limit lifts or somebody acts. See [`Driver::rotate_after_limit`].
-    hold: Option<Hold>,
-    /// The questions claude is blocked on, oldest first: in practice one, since
-    /// the turn stops at the first. While any is here the session is waiting
-    /// on the user and nothing may end the process or the turn from under it —
-    /// see [`Driver::ask`].
-    asked: Vec<OpenQuestion>,
-    /// The tool permission prompts claude is blocked on, oldest first.
-    pending_permissions: Vec<OpenPermission>,
-    /// What the history replayed so far leaves open: questions and permission
-    /// prompts nobody has settled yet. Only meaningful while `replaying` is;
-    /// settled by [`Driver::settle_questions`].
-    replay_asked: Vec<OpenQuestion>,
-    replay_permissions: Vec<OpenPermission>,
-    /// The other control requests the history leaves unanswered, by id: each
-    /// is declined again when the replay ends, as a refusal is.
-    replay_declines: Vec<String>,
-    /// Whether the history replayed so far lost bytes to the shim's ring. A
-    /// question asked inside the lost stretch is invisible to the replay, and
-    /// only the record still knows claude is waiting on it — see
-    /// [`Driver::recall_questions_lost_in_a_gap`].
-    replay_gapped: bool,
-    /// The count of the think claude is in the middle of, which the
-    /// transcript cannot say, for the session feed's activity bar. See
-    /// [`droppen_provider::drafts`].
-    draft: droppen_provider::drafts::DraftWriter,
-    /// Set by [`Driver::set_phase`] when the phase moved, and taken by the
-    /// next [`Driver::publish`], which pokes the feed again: see `set_phase`.
-    /// Atomic only because the driver is shared by reference across awaits.
-    phase_moved: std::sync::atomic::AtomicBool,
-    /// Pending in-session `/model <id>` command waiting for CLI confirmation
-    /// (either via a `"Set model to …"` `result` on the same turn, or via a
-    /// changed `system:init` model on the immediately following turn).
-    pending_slash_model: Option<PendingSlashModel>,
-    /// Process-scoped lease keeping this resident's extra MCP `rhm1` tokens
-    /// live for as long as the process runs.
-    mcp_lease: Option<Arc<dyn droppen_provider::McpLease>>,
-    /// Set by [`Cmd::RefreshMcp`] when extra MCP servers change while this
-    /// resident is busy; cleared once replaced.
-    mcp_refresh: bool,
-}
-
-/// An in-session `/model <target>` request awaiting confirmation from Claude CLI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingSlashModel {
-    /// The model argument requested by `/model <target>`.
-    pub(super) target: String,
-    /// `false` while the `/model` turn itself is still in flight; `true` after
-    /// that turn finished without an explicit `"Set model to …"` confirmation,
-    /// awaiting only the very next turn's `system:init` before expiring.
-    pub(super) awaiting_init: bool,
 }
