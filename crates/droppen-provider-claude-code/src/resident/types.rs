@@ -143,7 +143,6 @@ pub(super) const SUBAGENT_QUIET: Duration = Duration::from_secs(30);
 /// pessimistic reading of the stream stands.
 pub(super) const TRANSCRIPT_SETTLES_AFTER: Duration = Duration::from_secs(30);
 
-
 // ---------------------------------------------------------------- the mirror
 
 /// What the send path and the routes hold on to.

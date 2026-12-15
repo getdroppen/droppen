@@ -149,7 +149,15 @@ impl ClaudeCodeRuns {
         let handle = residents.get(id)?;
         let pending = Box::new(Pending::with_id(qid.to_string(), text, images.to_vec(), files.to_vec(), recipe.clone()));
         let (recorded, on_disk) = tokio::sync::oneshot::channel();
-        if handle.tx.send(Cmd::Deliver { pending, placement, recorded }).is_err() {
+        if handle
+            .tx
+            .send(Cmd::Deliver {
+                pending,
+                placement,
+                recorded,
+            })
+            .is_err()
+        {
             // The driver is gone and its entry is debris. Clearing it here
             // rather than waiting for the driver's own cleanup is what saves
             // the caller from having to retry.
@@ -169,9 +177,7 @@ impl ClaudeCodeRuns {
         // otherwise select `Selector::Fresh` (`--session-id`) and leak a live
         // process on an archived session.
         if crate::sessions::claude::archive::is_claude_archived(&self.host.paths, id) {
-            return Err(InjectError::message(
-                "Claude session is archived; unarchive it before sending a message",
-            ));
+            return Err(InjectError::message("Claude session is archived; unarchive it before sending a message"));
         }
 
         // The whole-machine claim, held for as long as the process lives rather
@@ -348,9 +354,7 @@ impl ClaudeCodeRuns {
             Selector::Fork => args.extend(["--resume".to_string(), id.to_string(), "--fork-session".to_string()]),
         }
         args.extend(recipe.args.iter().cloned());
-        let mcp_setup = self
-            .prepare_claude_mcp(id, sidecars.id(), recipe.fingerprint.chat)
-            .await;
+        let mcp_setup = self.prepare_claude_mcp(id, sidecars.id(), recipe.fingerprint.chat).await;
         if let Some(path) = &mcp_setup.config_path {
             spawn::insert_mcp_config_arg(&mut args, path);
         }

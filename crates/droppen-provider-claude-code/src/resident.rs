@@ -69,27 +69,32 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use droppen_accounts::limits::{self, Verdict};
 use crate::login::ClaudeCodeLogin;
-use droppen_accounts::login::Login;
 use crate::quota::RateLimitWindows;
+use droppen_accounts::limits::{self, Verdict};
+use droppen_accounts::login::Login;
 use droppen_accounts::rest::{self, Observation};
 use droppen_accounts::rotation::{self, Wait};
 use droppen_accounts::store::AccountProvider;
-use droppen_http::openapi_ext::Optional;
 use droppen_base::procs;
+use droppen_base::time::iso8601;
+use droppen_http::openapi_ext::Optional;
 use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, RotationTrigger};
 use droppen_sessions::delivery::{PermissionOption, PermissionState, QuestionState, ReceiptStatus};
 use droppen_sessions::{Injection, InjectionRunState, SessionStatus, Source};
-use droppen_base::time::iso8601;
 
+use droppen_provider::common::{
+    busy_message, new_uuid, AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome,
+};
+use droppen_provider::drafts::Draft;
+use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
 use droppen_provider::permissions::{self, PermissionSpec, Stored as StoredPermission};
 use droppen_provider::questions::{self, PermissionRequest, Stored};
 use droppen_provider::shim::{self, Link, Output, Sidecars, Spawn};
-use droppen_provider::common::{busy_message, new_uuid, AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
-use droppen_provider::drafts::Draft;
-use droppen_provider::gate::{ClaimError, SessionLease, SpawnGate};
-use droppen_provider::{runs, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunEntry, RunHost, SendTo, Sent, SpawnPermit, StartAt, WrittenAt};
+use droppen_provider::{
+    runs, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, Placement, Provider, ProviderRuns, Run, RunEntry, RunHost, SendTo, Sent,
+    SpawnPermit, StartAt, WrittenAt,
+};
 mod account_rotation;
 mod background;
 use droppen_provider::children;
@@ -97,46 +102,49 @@ mod driver;
 mod fingerprint;
 mod interactive;
 mod journal;
+#[cfg(test)]
+mod journal_tests;
 mod lifecycle;
 mod mcp;
 mod queue;
 mod replay;
 mod scheduled;
 mod spawn;
-mod types;
-mod wire;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_harness;
 #[cfg(test)]
-mod journal_tests;
-#[cfg(test)]
 mod tests;
+mod types;
+mod wire;
 
-pub(crate) use droppen_provider::rotation::Hold;
 pub use background::TASKS_ON_THE_WIRE;
 use background::{BackgroundTasks, TaskProgress, TaskSeen};
+pub(crate) use droppen_provider::rotation::Hold;
 pub(crate) use fingerprint::{Fingerprint, Recipe};
 use interactive::{OpenPermission, OpenQuestion};
-pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::ClaudeRowsExt;
+pub(crate) use journal::{ClaudeJournal, ClaudeRun, Queued};
 use lifecycle::Selector;
 use queue::AbsorbWatch;
 use scheduled::ScheduledTasks;
 #[cfg(test)]
 pub(crate) use types::parse_resident_idle;
-pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR};
-pub(crate) use types::{Continuation, Delivery, Handle, LandOutcome, Landed, ABSORB_POLL, RECOVERY_BACKOFF, STEER_SETTLE};
-#[cfg(test)]
-use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
 use types::{
     wait_recorded, Cmd, DeliveryRecord, Pending, ARCHIVE_ACK_TIMEOUT, BOOT_RETIRE_CONCURRENCY, CLOSE_GRACE, DEFAULT_STALE_ARCHIVED, LOG_LINE_CAP,
     READING_RECHECK_EVERY, RECOVERY_STRIKES, RECOVERY_WINDOW, RETIRE_TERM_GRACE, SETTLE_RECHECK, STDERR_TAIL_LINES, STREAM_FLAGS, SUBAGENT_QUIET,
     TRANSCRIPT_SETTLES_AFTER,
 };
+pub(crate) use types::{Continuation, Delivery, Handle, LandOutcome, Landed, ABSORB_POLL, RECOVERY_BACKOFF, STEER_SETTLE};
+pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR};
+#[cfg(test)]
+use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
 #[cfg(test)]
 use wire::classify;
-use wire::{answered_in, classify_value, clip, clip_to, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks, ControlRequest, DeadlineKind, Event, StdinLine, Wake};
+use wire::{
+    answered_in, classify_value, clip, clip_to, last_lines, recipe_root, running_turn, user_line, user_line_with_blocks, ControlRequest,
+    DeadlineKind, Event, StdinLine, Wake,
+};
 
 /// Claude Code, as the provider registry knows it.
 pub struct ClaudeCode {
@@ -331,7 +339,11 @@ impl ClaudeCodeRuns {
     /// None yet, on `host`, timed as the environment asks. `instance` provides
     /// per-session MCP config storage; `decoration` is what a claude spawn's
     /// environment gains before it starts.
-    pub(crate) fn new(host: Arc<RunHost>, instance: &droppen_instance::instance::InstanceDirs, decoration: Arc<dyn droppen_provider::SpawnDecoration>) -> Arc<Self> {
+    pub(crate) fn new(
+        host: Arc<RunHost>,
+        instance: &droppen_instance::instance::InstanceDirs,
+        decoration: Arc<dyn droppen_provider::SpawnDecoration>,
+    ) -> Arc<Self> {
         let mcp_configs_dir = instance.mcp_configs();
         Arc::new(Self {
             host,
@@ -343,9 +355,7 @@ impl ClaudeCodeRuns {
             // is the obvious answer, and well short of a session that is stuck.
             // Zero means "wait for ever", which is why this does not go through
             // `env_ms` either.
-            await_background: match droppen_base::env::var("DROPPEN_AWAIT_BACKGROUND_MS")
-                .and_then(|raw| raw.trim().parse::<u64>().ok())
-            {
+            await_background: match droppen_base::env::var("DROPPEN_AWAIT_BACKGROUND_MS").and_then(|raw| raw.trim().parse::<u64>().ok()) {
                 Some(0) => None,
                 Some(ms) => Some(Duration::from_millis(ms)),
                 None => Some(Duration::from_secs(30 * 60)),
@@ -382,58 +392,42 @@ impl ClaudeCodeRuns {
     }
 
     #[cfg(test)]
-    pub(super) fn install_turn_end_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_turn_end_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.turn_end)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_turn_end_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_turn_end_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.turn_end)
     }
 
     #[cfg(test)]
-    pub(super) fn install_finish_entry_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_finish_entry_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.finish_entry)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_finish_entry_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_finish_entry_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.finish_entry)
     }
 
     #[cfg(test)]
-    pub(super) fn install_finish_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_finish_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.finish)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_finish_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_finish_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.finish)
     }
 
     #[cfg(test)]
-    pub(super) fn install_archive_before_ack_close_pause(
-        &self,
-    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn install_archive_before_ack_close_pause(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         TestPauses::install(&self.test_pauses.archive_before_ack_close)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_archive_before_ack_close_pause(
-        &self,
-    ) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
+    pub(super) fn take_archive_before_ack_close_pause(&self) -> Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)> {
         TestPauses::take(&self.test_pauses.archive_before_ack_close)
     }
 
@@ -529,7 +523,12 @@ impl ProviderRuns for ClaudeCodeRuns {
     }
 
     fn last_write<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<Instant>> {
-        Box::pin(async move { crate::sessions::claude::find_claude_session_file(&self.host.paths, id).await?.written_at().await })
+        Box::pin(async move {
+            crate::sessions::claude::find_claude_session_file(&self.host.paths, id)
+                .await?
+                .written_at()
+                .await
+        })
     }
 
     fn question_holders(&self) -> Vec<String> {
@@ -547,7 +546,6 @@ impl ProviderRuns for ClaudeCodeRuns {
         names
     }
 }
-
 
 impl Provider for ClaudeCode {
     fn source(&self) -> Source {
@@ -592,7 +590,11 @@ impl Provider for ClaudeCode {
     /// account spawn runs in this instance's: it is carried over as a copy
     /// ([`crate::sessions::claude::continuation`]).
     fn continue_on_account<'a>(&'a self, id: &'a str, new_id: &'a str) -> BoxFuture<'a, Result<std::path::PathBuf, droppen_provider::ContinueError>> {
-        Box::pin(crate::sessions::claude::continuation::copy_local_session(&self.runs.host.paths, id, new_id))
+        Box::pin(crate::sessions::claude::continuation::copy_local_session(
+            &self.runs.host.paths,
+            id,
+            new_id,
+        ))
     }
 
     fn purge_archived<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, cutoff_ms: i64) -> BoxFuture<'a, droppen_sessions::Purged> {
@@ -600,8 +602,7 @@ impl Provider for ClaudeCode {
             let live = crate::sessions::claude::live_claude_sessions(paths).await;
             let skip = |id: &str| {
                 let state = self.resident(id);
-                droppen_provider::has_work_in_flight(state.as_ref())
-                    || (live.contains_key(id) && state.is_none())
+                droppen_provider::has_work_in_flight(state.as_ref()) || (live.contains_key(id) && state.is_none())
             };
             crate::sessions::claude::archive::purge_archived(paths, cutoff_ms, &skip).await
         })
@@ -694,7 +695,13 @@ impl Run for ClaudeCode {
         Box::pin(self.runs.answer_question(id, request_id, reply, by))
     }
 
-    fn respond_permission<'a>(&'a self, id: &'a str, request_id: &'a str, reply: PermissionReply, by: Option<String>) -> BoxFuture<'a, PermissionOutcome> {
+    fn respond_permission<'a>(
+        &'a self,
+        id: &'a str,
+        request_id: &'a str,
+        reply: PermissionReply,
+        by: Option<String>,
+    ) -> BoxFuture<'a, PermissionOutcome> {
         Box::pin(self.runs.respond_permission(id, request_id, reply, by))
     }
 
@@ -714,14 +721,14 @@ impl Run for ClaudeCode {
     // marker, and cleaning up run inside a detached task so a mid-retirement
     // client disconnect never leaves a retired session unarchived.
     fn archive<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, String>> {
-        Box::pin(async move {
-            self.archive_inner(gate, id)
-                .await
-                .map_err(droppen_provider::ArchiveRefusal::into_message)
-        })
+        Box::pin(async move { self.archive_inner(gate, id).await.map_err(droppen_provider::ArchiveRefusal::into_message) })
     }
 
-    fn archive_checked<'a>(&'a self, gate: &'a SpawnGate, id: &'a str) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
+    fn archive_checked<'a>(
+        &'a self,
+        gate: &'a SpawnGate,
+        id: &'a str,
+    ) -> Option<BoxFuture<'a, Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal>>> {
         Some(Box::pin(self.archive_inner(gate, id)))
     }
 
@@ -815,11 +822,7 @@ impl ClaudeCode {
 
     /// Shared implementation backing both [`Run::archive`] and
     /// [`Run::archive_checked`].
-    async fn archive_inner(
-        &self,
-        gate: &SpawnGate,
-        id: &str,
-    ) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
+    async fn archive_inner(&self, gate: &SpawnGate, id: &str) -> Result<droppen_provider::ArchiveCleanup, droppen_provider::ArchiveRefusal> {
         let permit = gate.permit().await;
         let retiring = {
             let mut residents = self.runs.residents.lock().expect("residents poisoned");
@@ -895,9 +898,7 @@ impl ClaudeCode {
                             Err(_) => {
                                 #[cfg(any(test, feature = "test-support"))]
                                 runs.note_archive_ack_closed();
-                                let _ = result_tx.send(Err(droppen_provider::ArchiveRefusal::Busy(
-                                    ARCHIVE_BUSY_ERR.to_string(),
-                                )));
+                                let _ = result_tx.send(Err(droppen_provider::ArchiveRefusal::Busy(ARCHIVE_BUSY_ERR.to_string())));
                                 return;
                             }
                         }
@@ -962,7 +963,8 @@ impl ClaudeCodeRuns {
         // The ones that did not survive are the tail past the kept prefix: a
         // client that named one is told it failed rather than left waiting.
         for lost in record.payload.queued.iter().skip(outstanding) {
-            self.host.note_receipt(Source::Claude, &record.session_id, &lost.id, ReceiptStatus::Failed);
+            self.host
+                .note_receipt(Source::Claude, &record.session_id, &lost.id, ReceiptStatus::Failed);
         }
         let shared = Arc::new(Mutex::new(ResidentState {
             // Not `Working`, whatever the replay is about to say: nothing may be
@@ -1001,7 +1003,8 @@ impl ClaudeCodeRuns {
         // the pessimistic half goes in now and the driver corrects it — the same
         // bargain [`ClaudeCodeRuns::start_resident`] makes for a cold CLI.
         if record.payload.turn_at.is_some() || outstanding > 0 {
-            self.host.publish_run(Source::Claude, &record.session_id, running_turn(&record.session_id));
+            self.host
+                .publish_run(Source::Claude, &record.session_id, running_turn(&record.session_id));
         }
         // A shim that has written nothing has nothing to replay, which is the
         // everyday shape of a resident spawned and restarted-past before it said
