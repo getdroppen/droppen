@@ -99,6 +99,8 @@ function device(sent: Sent[], accounts: unknown, start?: unknown, extra: Record<
 }
 
 function reset(sent: Sent[], accounts: unknown, start?: unknown, extra: Record<string, unknown> = {}) {
+  // The new-chat form keeps its draft in this browser: one a test left unsent is not the next one's.
+  localStorage.clear();
   openLocalMachine(device(sent, accounts, start, extra));
 }
 
