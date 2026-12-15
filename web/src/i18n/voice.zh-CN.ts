@@ -81,6 +81,8 @@ export const voiceZhCN: Record<string, string> = {
   "Voice input needs a primary account login on a full device.": "语音输入需要在完整设备上用主账号登录。",
   "No microphone was found.": "没有找到麦克风。",
   "The microphone could not be started.": "麦克风无法启动。",
+  "The recorder could not be loaded: check the connection and try again, or reload the page.":
+    "录音组件没有加载成功：请检查连接后再试，或刷新页面。",
   "The device did not answer: check the connection and try again.": "设备没有响应：请检查连接后再试。",
   "The device’s answer could not be read: try again.": "无法读取设备的回应：请再试一次。",
   "Voice input needs a secure page: open Droppen over https, or at 127.0.0.1 on the device itself.":
@@ -88,4 +90,5 @@ export const voiceZhCN: Record<string, string> = {
   "This browser cannot record audio.": "这个浏览器无法录音。",
   "Microphone access is blocked: allow it in the browser’s site settings, then try again.": "麦克风权限被拒绝：请在浏览器的网站设置里允许后再试。",
   "The window size changed: voice input was cancelled.": "窗口大小变了，语音输入已取消。",
+  "The page was reloaded: the recording or transcription under way was lost.": "页面刷新了，进行中的录音或转写已丢失。",
 };

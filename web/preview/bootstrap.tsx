@@ -16,6 +16,7 @@ import { PairingScreen } from "@/features/cloud/pairing-screen";
 import { CopyWindowNotice } from "@/features/cloud/plan";
 import { goPublic, usePathname } from "@/features/landing/route";
 import { resetKnownFeedIndexes } from "@/features/sessions/feed-persist";
+import { noteReloadCancel } from "@/features/voice-input/cancel-notice";
 import i18n, {
   applyLanguage,
   loadLanguageBundle,
@@ -237,6 +238,8 @@ async function mountScenario(
 
   const scenario = getScenario(scenarioId);
   previewMicrophone = scenario.voice?.microphone ?? "granted";
+  // As a page after a reload that lost a transcription would have it: the line up.
+  if (scenario.voice?.reloaded) noteReloadCancel();
   // Busy from the start, so a screenshot cannot be taken before `driveVoice` begins.
   if (scenario.voice?.drive) document.documentElement.setAttribute("data-preview-busy", "voice");
   if (scenario.cloud && scenario.createCloudPreset) {

@@ -90,9 +90,14 @@ const SYSTEM_CLOCK: VoiceClock = {
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** What the microphone's refusal means: refused by the reader or the page's settings, missing, or broken. */
+/**
+ * What the microphone's refusal means: refused by the reader or the page's
+ * settings, missing, or broken — or the recorder itself not loading
+ * (`CaptureLoadError` in `microphone.ts`), which is no fault of the microphone.
+ */
 export function microphoneFailure(error: unknown): "denied" | VoiceFailure {
   const name = error !== null && typeof error === "object" && typeof (error as { name?: unknown }).name === "string" ? (error as { name: string }).name : "";
+  if (name === "CaptureLoadError") return { code: "capture_load_failed" };
   if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") return "denied";
   if (name === "NotFoundError" || name === "OverconstrainedError" || name === "DevicesNotFoundError") return { code: "no_microphone" };
   return { code: "microphone_failed" };

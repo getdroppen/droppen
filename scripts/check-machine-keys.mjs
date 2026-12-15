@@ -92,6 +92,8 @@ export const DEVICE_KEYS = [
   "rh.files.showHidden",
   // The download page's tab chosen in this browser tab (sessionStorage).
   "rh.download.os",
+  // Voice input under way in this tab, for its next page to say was lost (sessionStorage, `features/voice-input/interrupted.ts`).
+  "rh.voice.interrupted",
   // Not storage: the names of a machine's index and status streams.
   "rh.index",
   "rh.status",
