@@ -1,7 +1,12 @@
+//! Turn bookkeeping for [`Driver`]: published runs, phase and mirror updates, journal progress, and receipts.
+
+use super::super::*;
+
+impl Driver {
     // --------------------------------------------------------- bookkeeping
 
     /// Put a `Running` injection in the registry for the turn about to start.
-    pub(super) fn open_turn(&mut self) -> Arc<RunEntry> {
+    pub(in super::super) fn open_turn(&mut self) -> Arc<RunEntry> {
         self.seq += 1;
         let run = running_turn(&self.id);
         self.runs.host.publish_run(Source::Claude, &self.id, run.clone());
@@ -15,7 +20,7 @@
     /// idle. That is the run whoever pressed Stop is looking at, so it is the
     /// one that has to be closed — opening a second would leave the first
     /// running for ever.
-    pub(super) fn launching_turn(&mut self) -> Arc<RunEntry> {
+    pub(in super::super) fn launching_turn(&mut self) -> Arc<RunEntry> {
         match self.published_run() {
             Some(run) => {
                 self.seq += 1;
@@ -31,7 +36,7 @@
     /// claimed, and nothing else may put a run against a claimed session. It is
     /// either the one the send path published while the CLI was starting, or the
     /// one adoption published while the replay was still arriving.
-    pub(super) fn published_run(&self) -> Option<Arc<RunEntry>> {
+    pub(in super::super) fn published_run(&self) -> Option<Arc<RunEntry>> {
         self.runs.host.running_run(Source::Claude, &self.id)
     }
 
@@ -40,12 +45,12 @@
     /// Removed rather than closed: a turn that ended while this server was down
     /// needs no explanation, and a failure reported on every restart would be
     /// noise about something that went fine.
-    pub(super) fn withdraw_published_run(&self) {
+    pub(in super::super) fn withdraw_published_run(&self) {
         self.runs.host.withdraw_run(Source::Claude, &self.id);
     }
 
     /// Write a turn's outcome, tell the phone, and go back to idle.
-    pub(super) fn close_turn(&mut self, turn: &Turn, outcome: InjectionRunState, error: Option<String>) {
+    pub(in super::super) fn close_turn(&mut self, turn: &Turn, outcome: InjectionRunState, error: Option<String>) {
         // Every way a turn can end comes through here, which is why the journal
         // is cleared here rather than beside the `result` that usually does it:
         // an interrupted turn, a failed write and a dead process all have to
@@ -85,12 +90,12 @@
     }
 
     /// Record that claude is alive and talking.
-    pub(super) fn touch(&mut self) {
+    pub(in super::super) fn touch(&mut self) {
         self.heard = Instant::now();
         self.shared.lock().expect("resident mirror poisoned").stalled = false;
     }
 
-    pub(super) fn set_phase(&self, phase: Phase) {
+    pub(in super::super) fn set_phase(&self, phase: Phase) {
         let moved = {
             let mut shared = self.shared.lock().expect("resident mirror poisoned");
             let moved = shared.phase != phase;
@@ -126,7 +131,7 @@
     }
 
     /// Say — or stop saying — that a settings change is waiting on background work.
-    pub(super) fn set_awaiting(&mut self, awaiting: bool) {
+    pub(in super::super) fn set_awaiting(&mut self, awaiting: bool) {
         self.awaiting_background = awaiting;
         if !awaiting {
             self.awaiting_since = None;
@@ -149,7 +154,7 @@
     /// cannot be told to stop. It is loud in the log and on the row
     /// (`awaitingBackground`) for the whole wait, and `DROPPEN_AWAIT_BACKGROUND_MS=0`
     /// removes it for an installation that would rather wait for ever.
-    pub(super) fn waited_long_enough(&mut self) -> bool {
+    pub(in super::super) fn waited_long_enough(&mut self) -> bool {
         let Some(limit) = self.runs.await_background else { return false };
         let since = *self.awaiting_since.get_or_insert_with(Instant::now);
         if since.elapsed() < limit {
@@ -165,7 +170,7 @@
         true
     }
 
-    pub(super) fn publish(&self) {
+    pub(in super::super) fn publish(&self) {
         {
             let mut shared = self.shared.lock().expect("resident mirror poisoned");
             shared.queued = self.delivered_ahead.len() + self.queue.len();
@@ -189,7 +194,7 @@
     /// and the journal's — because the *order* is the part that has to agree,
     /// and a second hand-rolled chain is how it would stop agreeing. Steered
     /// first, then the queue, each entry told which it was.
-    pub(super) fn backlog<T>(&self, shape: impl Fn(&Pending, bool) -> T) -> Vec<T> {
+    pub(in super::super) fn backlog<T>(&self, shape: impl Fn(&Pending, bool) -> T) -> Vec<T> {
         self.delivered_ahead
             .iter()
             .map(|pending| shape(pending, true))
@@ -205,7 +210,7 @@
     /// moves, and it restates both every time rather than tracking which changed
     /// — the record is small, and a rule of "always both" cannot leave one of
     /// them stale.
-    pub(super) fn note_progress(&self, turn_at: Option<u64>) {
+    pub(in super::super) fn note_progress(&self, turn_at: Option<u64>) {
         self.runs
             .host.journal
             .mark_progress(&self.record, turn_at, &self.backlog(Pending::recorded));
@@ -218,14 +223,14 @@
     /// adopted resident is given, and the model name `system:init` resolved. A
     /// driver that still knows nothing writes nothing rather than writing the
     /// default, which is the whole distinction this change turns on.
-    pub(super) fn note_fingerprint(&self) {
+    pub(in super::super) fn note_fingerprint(&self) {
         let Some(live) = self.live.as_ref() else { return };
         self.runs.host.journal.mark_fingerprint(&self.record, live);
     }
 
     /// Tell the receipt store what became of a message — a no-op for one no
     /// client named. See [`droppen_provider::receipts`].
-    pub(super) fn receipt(&self, pending: &Pending, status: ReceiptStatus) {
+    pub(in super::super) fn receipt(&self, pending: &Pending, status: ReceiptStatus) {
         self.runs.host.note_receipt(Source::Claude, &self.id, &pending.id, status);
     }
 
@@ -234,7 +239,7 @@
     /// The message is already out of the queue; what is left is telling the
     /// person who sent it, and a failed injection is the only channel this
     /// session has for that.
-    pub(super) fn fail_message(&mut self, why: &str) {
+    pub(in super::super) fn fail_message(&mut self, why: &str) {
         let turn = Turn {
             run: self.open_turn(),
             at: self.link.at(),
@@ -245,3 +250,4 @@
         };
         self.close_turn(&turn, InjectionRunState::Failed, Some(why.to_string()));
     }
+}

@@ -1,3 +1,8 @@
+//! Watchdog, idle shutdown, non-MCP child checks, and graceful and archived-session retirement for [`Driver`].
+
+use super::super::*;
+
+impl Driver {
     // ------------------------------------------------------------ watchdog
 
     /// Notice a turn that has gone quiet, and do nothing about it.
@@ -13,7 +18,7 @@
     /// process that has not reached `system:init` counts, because a launch that
     /// never finishes is exactly as stuck. The mark is what a Stop button is
     /// offered beside; the decision stays the user's.
-    pub(super) async fn watchdog(&mut self) {
+    pub(in super::super) async fn watchdog(&mut self) {
         // A queue held after a limit asks its question again every tick: has
         // the limit lifted, or has an account freed up?
         if self.hold.is_some() {
@@ -100,7 +105,7 @@
     /// Keep `self.idle_since` synchronized with the driver's live state so the
     /// grace countdown starts the instant the session becomes genuinely idle
     /// and resets whenever any blocking condition appears.
-    pub(super) fn refresh_idle_clock(&mut self) {
+    pub(in super::super) fn refresh_idle_clock(&mut self) {
         if self.retiring || self.is_busy_for_idle() || self.scheduled.has_active(Instant::now()) {
             self.idle_since = None;
             self.idle_guard.on_busy();
@@ -121,7 +126,7 @@
     }
 
     /// Whether any non-async driver state currently blocks idle retirement.
-    pub(super) fn is_busy_for_idle(&self) -> bool {
+    pub(in super::super) fn is_busy_for_idle(&self) -> bool {
         self.replaying
             || !self.ready
             || self.turn.is_some()
@@ -134,7 +139,7 @@
     }
 
     /// Next independent timer deadline for `Driver::run`'s `tokio::select!`.
-    pub(super) fn next_deadline(&self) -> Option<(tokio::time::Instant, DeadlineKind)> {
+    pub(in super::super) fn next_deadline(&self) -> Option<(tokio::time::Instant, DeadlineKind)> {
         if self.retiring {
             return self.retire_deadline.map(|at| (at, DeadlineKind::RetireEscalate));
         }
@@ -171,13 +176,13 @@
 
     /// List live non-MCP descendant processes under Claude's PID, or `Err(())`
     /// when the process table cannot be read.
-    pub(super) async fn non_mcp_children(&self) -> Result<Vec<children::ChildProcess>, ()> {
+    pub(in super::super) async fn non_mcp_children(&self) -> Result<Vec<children::ChildProcess>, ()> {
         children::list_non_mcp_descendants(&self.runs.process_cache, self.link.claude_pid(), self.mcp_config_files(), &[]).await
     }
 
     /// List live non-MCP descendant processes under Claude's PID using a
     /// snapshot captured at or after `min_at`.
-    pub(super) async fn non_mcp_children_since(&self, min_at: Instant) -> Result<Vec<children::ChildProcess>, ()> {
+    pub(in super::super) async fn non_mcp_children_since(&self, min_at: Instant) -> Result<Vec<children::ChildProcess>, ()> {
         children::list_non_mcp_descendants_since(
             &self.runs.process_cache,
             self.link.claude_pid(),
@@ -190,7 +195,7 @@
 
     /// Whether Claude's process currently owns any live non-MCP descendant
     /// process (OS-level fallback protecting silent background work).
-    pub(super) async fn has_non_mcp_children(&self) -> bool {
+    pub(in super::super) async fn has_non_mcp_children(&self) -> bool {
         match self.non_mcp_children().await {
             Ok(list) => !list.is_empty(),
             Err(()) => true,
@@ -206,7 +211,7 @@
     /// is active. Once every blocking condition clears, the full grace period
     /// runs before graceful retirement (`close_stdin` -> `SIGTERM`, never
     /// `SIGKILL`).
-    pub(super) async fn idle_shutdown(&mut self) {
+    pub(in super::super) async fn idle_shutdown(&mut self) {
         self.idle_guard.clear_backoff();
         let Some(after) = self.effective_idle_grace() else { return };
         let now = Instant::now();
@@ -253,7 +258,7 @@
     }
 
     /// Cancel any in-flight background waiter for a boot retirement permit.
-    pub(super) fn cancel_boot_retire_waiter(&mut self) {
+    pub(in super::super) fn cancel_boot_retire_waiter(&mut self) {
         if let Some(handle) = self.boot_retire_waiter.take() {
             handle.abort();
         }
@@ -282,7 +287,7 @@
     /// For [`RetireReason::AdoptedArchived`], attempts a non-blocking acquire
     /// on `retire_semaphore`; if all boot slots are busy, queues an async
     /// waiter ([`Cmd::BootRetirePermit`]) without blocking or polling.
-    pub(super) async fn begin_retire(&mut self, reason: RetireReason) -> bool {
+    pub(in super::super) async fn begin_retire(&mut self, reason: RetireReason) -> bool {
         if self.retiring {
             return true;
         }
@@ -343,7 +348,7 @@
     /// semaphore permit, fails parked deliveries and archive waiters with a
     /// bounded error naming the wedged PID, and emits an alert — never sends
     /// `SIGKILL`.
-    pub(super) fn on_retire_escalate(&mut self) {
+    pub(in super::super) fn on_retire_escalate(&mut self) {
         let pid = self.link.claude_pid();
         match self.retire_stage {
             RetireStage::StdinClosed => {
@@ -389,13 +394,13 @@
 
     /// Evaluate an adopted session that was already archived at boot once its
     /// replay (if any) has settled (and again from the watchdog when tasks clear).
-    pub(super) async fn check_archived_on_settle(&mut self) {
+    pub(in super::super) async fn check_archived_on_settle(&mut self) {
         self.evaluate_archived_with_permit(None).await;
     }
 
     /// Handle a boot retirement permit delivered asynchronously once a slot
     /// opened on [`ClaudeCodeRuns::retire_semaphore`].
-    pub(super) async fn on_boot_retire_permit(&mut self, permit: tokio::sync::OwnedSemaphorePermit) {
+    pub(in super::super) async fn on_boot_retire_permit(&mut self, permit: tokio::sync::OwnedSemaphorePermit) {
         self.boot_retire_waiter = None;
         self.evaluate_archived_with_permit(Some(permit)).await;
     }
@@ -449,7 +454,7 @@
     /// scheduled tasks, or non-MCP children, acquire a boot slot, re-verify
     /// archived status, and only then cancel pending prompts, withdraw the
     /// ghost turn, and retire gracefully.
-    pub(super) async fn maybe_retire_stale_archived_with_permit(
+    pub(in super::super) async fn maybe_retire_stale_archived_with_permit(
         &mut self,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
@@ -529,3 +534,4 @@
             .and_then(|started| started.elapsed().ok())
             .is_some_and(|age| age >= threshold)
     }
+}

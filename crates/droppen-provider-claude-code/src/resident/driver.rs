@@ -1,4 +1,4 @@
-//! Core resident driver event loop, stdout dispatch, watchdog, exits, and bookkeeping.
+//! Core resident driver event loop, stdout dispatch, `init` and adoption, and exits.
 
 mod lifecycle;
 mod recovery;
