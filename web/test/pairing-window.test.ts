@@ -170,7 +170,7 @@ test("sign in again: the next sign-in registers this browser afresh — same key
   const { completePairing, runCodeInitiator } = await import("../src/lib/hub/pairing.js");
   const [pairing] = await a.api.pairings(a.session.token);
   const answering = until(r, (s) => s.kind === "answered" || s.kind === "failed");
-  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 0 }, pairing!, code);
+  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing!, code);
   await answering;
   await completePairing(
     {

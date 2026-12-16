@@ -11,9 +11,12 @@
 // (a new secret, no second add), and one that never pinned the account takes
 // no mailed keys at all. A new device may name the device it replaces — in a
 // v2 offer, or in a claim after a code run's answer that checks with the
-// run's secret — and the candidate carries it, read before the delivery
-// goes, without holding up the code check; a code of a newer version than
-// this page reads is said to be one, scanned or pasted.
+// run's secret — and the candidate carries it: a claim that came with the
+// answer at once, one that came while the fingerprints were compared when the
+// run's candidate is taken, and none after; the delivery never waits for it,
+// and looking for it ends at its deadline or with the run, requests and
+// pauses alike. A code of a newer version than this page reads is said to be
+// one, scanned or pasted.
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -23,6 +26,7 @@ import {
   concat,
   createClaim,
   createDelivery,
+  decodeClaim,
   decodePakeHello,
   encodeClaim,
   encodeDelivery,
@@ -30,6 +34,7 @@ import {
   encodePakeAnswer,
   fromHex,
   hex,
+  MAX_REPLACES_LEN,
   offerFromText,
   offerText,
   OFFER_PREFIX,
@@ -43,7 +48,7 @@ import {
 import { scannedOffer } from "../src/features/cloud/add-device.js";
 import { errorText } from "../src/features/cloud/ui.js";
 import type { CloudAccount } from "../src/lib/hub/account.js";
-import { MAIL_PAIRING } from "../src/lib/hub/api.js";
+import { HubApiError, MAIL_PAIRING } from "../src/lib/hub/api.js";
 import {
   abandonCandidate,
   candidateFromOffer,
@@ -52,13 +57,18 @@ import {
   PairingResponder,
   type ResponderDeps,
   type ResponderState,
+  CodeRun,
+  type InitiatorDeps,
   runCodeInitiator,
 } from "../src/lib/hub/pairing.js";
 import { createV2Genesis, FakeKeysHub, RecordingKeyStore } from "./fake-keys-hub.js";
 
 const made: PairingResponder[] = [];
+/** What each test runs by hand on the new device's side (`answerByHand`), stopped when it ends. */
+const hands: AbortController[] = [];
 test.afterEach(() => {
   for (const r of made.splice(0)) r.stop();
+  for (const h of hands.splice(0)) h.abort();
 });
 
 function responderFor(b: CloudAccount, extra: Partial<ResponderDeps> = {}): PairingResponder {
@@ -139,8 +149,8 @@ test("QR: the offer's text parses back to the same keys, and only for this accou
   const dr = text.replace(/^RHP1-/, "DRP1-");
   assert.deepEqual(offerFromText(dr.toLowerCase().replace(/(.{8})/g, "$1 ")), offer);
   const fromDr = await candidateFromOffer(dr, a.chain!);
-  assert.deepEqual({ ...fromDr, replaces: null }, { ...c, replaces: null });
-  assert.equal(await c.replaces, null, "a v1 offer names no device it replaces");
+  assert.deepEqual(fromDr, c);
+  assert.equal(c.replaces, null, "a v1 offer names no device it replaces");
   for (const other of ["RH1-", "DR1-", "RHR1-", "DRR1-", "DRP2-"]) {
     await assert.rejects(candidateFromOffer(text.replace(/^RHP1-/, other), a.chain!), { name: "PairingError" }, other);
   }
@@ -228,7 +238,7 @@ test("numeric code: one CPace run, the answer checked, paired", async () => {
   const answering = (async () => {
     await until(r, (s) => s.kind === "answered" || s.kind === "failed");
   })();
-  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 0 }, pairing!, code);
+  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing!, code);
   await answering;
   assert.equal(c.device, b.deviceId);
   assert.equal(hex(c.dhKey), hex(b.keys.dhPublic));
@@ -295,7 +305,7 @@ test("a code answered but never confirmed: the new device gives up and closes th
   const code = await r.startCode();
   const [pairing] = await a.api.pairings(a.session.token);
   const answering = until(r, (s) => s.kind === "answered");
-  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 0 }, pairing!, code);
+  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing!, code);
   await answering;
   abandonCandidate(c);
   assert.ok(c.secret.every((x) => x === 0), "its secret forgotten");
@@ -380,7 +390,7 @@ test("QR: a v2 offer names the device it replaces; the candidate carries it, and
   assert.ok(v2.startsWith(OFFER_PREFIX) && v2 !== text);
   const c = await candidateFromOffer(v2, a.chain!);
   assert.equal(c.device, b.deviceId);
-  assert.equal(await c.replaces, OLD);
+  assert.equal(c.replaces, OLD);
   assert.equal(c.fingerprint, (await candidateFromOffer(text, a.chain!)).fingerprint, "the same keys, the same fingerprint");
   await completePairing(completeDeps(a), c);
   const state = await until(r, (s) => s.kind === "paired" || s.kind === "failed");
@@ -428,14 +438,26 @@ function offerError(text: string): unknown {
   return null;
 }
 
+
 /**
  * The new device's half of a code run by hand, as a newer one runs it: its
- * answer, then — if `claim` makes one from the run's pairing secret — that
- * message, `delayMs` later. Returns once both are posted.
+ * answer (`answered` told once it is posted), then — if `claim` makes one
+ * from the run's pairing secret — that message, once `after` (when given)
+ * resolves. Gives up after 5 s without a hello, and when the test ends.
  */
-async function answerByHand(b: CloudAccount, pairing: string, code: string, claim?: (pairSecret: Bytes) => Promise<Uint8Array>, delayMs = 0): Promise<void> {
+async function answerByHand(
+  b: CloudAccount,
+  pairing: string,
+  code: string,
+  opts: { claim?: (pairSecret: Bytes) => Promise<Uint8Array>; after?: Promise<unknown>; answered?: () => void } = {},
+): Promise<void> {
+  const hand = new AbortController();
+  hands.push(hand);
+  const deadline = Date.now() + 5_000;
   let hello: PakeHello | undefined;
   while (!hello) {
+    hand.signal.throwIfAborted();
+    if (Date.now() > deadline) throw new Error("no hello came");
     const m = (await b.api.pairingMessages(b.session.token, pairing, 0)).find((x) => x.from === "initiator");
     if (m) hello = decodePakeHello(m.body);
     else await new Promise((resolve) => setTimeout(resolve, 1));
@@ -444,10 +466,24 @@ async function answerByHand(b: CloudAccount, pairing: string, code: string, clai
   const keys = await run.finish(hello.share);
   const answer = await pakeAnswer(hello, run.share, b.deviceId, b.keys.signPublic, b.noiseKeys.publicKey, keys);
   await b.api.postPairingMessage(b.session.token, pairing, "responder", encodePakeAnswer(answer));
-  if (!claim) return;
-  await new Promise((resolve) => setTimeout(resolve, delayMs));
-  await b.api.postPairingMessage(b.session.token, pairing, "responder", await claim(keys.pairSecret));
+  opts.answered?.();
+  if (!opts.claim) return;
+  await opts.after;
+  hand.signal.throwIfAborted();
+  await b.api.postPairingMessage(b.session.token, pairing, "responder", await opts.claim(keys.pairSecret));
 }
+
+/** The claim that the new device replaces `replaces`, made with the run's pairing secret. */
+const claimOf = (replaces: string) => async (pairSecret: Bytes) => encodeClaim(await createClaim(replaces, pairSecret));
+
+/** A promise, and the call that resolves it: what a test lets happen, and when. */
+function gate(): { open: () => void; opened: Promise<void> } {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, opened };
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A pairing opened by `b`, as the full device `a` lists it. */
 async function openedBy(a: CloudAccount, b: CloudAccount) {
@@ -456,104 +492,260 @@ async function openedBy(a: CloudAccount, b: CloudAccount) {
   return { id, pairing };
 }
 
-test("numeric code: the claim after the answer reaches the candidate, and the delivery waits for it", async () => {
+function initiatorDeps(a: CloudAccount, extra: Partial<InitiatorDeps> = {}): InitiatorDeps {
+  return { api: a.api, token: a.session.token, account: a.account, pollMs: 1, ...extra };
+}
+
+/**
+ * `a`'s pairing API, with `next` deciding each read of the messages once the
+ * answer was read: `"hang"` (it never returns, whatever its signal says: the
+ * signal is kept in `hung`), an error to throw, or `"pass"` to the hub. A
+ * read before that waits for `ready`, when given.
+ */
+function scriptedApi(a: CloudAccount, next: (read: number) => "hang" | "pass" | Error, ready?: Promise<unknown>) {
+  const hung: (AbortSignal | undefined)[] = [];
+  const times: number[] = [];
+  let answered = false;
+  const api: InitiatorDeps["api"] = {
+    postPairingMessage: a.api.postPairingMessage.bind(a.api),
+    pairingMessages: async (token, id, after, signal) => {
+      if (answered) {
+        times.push(Date.now());
+        const step = next(times.length);
+        if (step === "hang") {
+          hung.push(signal);
+          return new Promise<never>(() => {});
+        }
+        if (step !== "pass") throw step;
+      } else await ready;
+      const got = await a.api.pairingMessages(token, id, after, signal);
+      answered ||= got.some((m) => m.from === "responder");
+      return got;
+    },
+  };
+  return { api, hung, times };
+}
+
+/**
+ * Timers of a second or more set while `run` goes (the look's pauses and
+ * deadline; the tests' own polls are shorter), and how many are still
+ * pending once it is done.
+ */
+async function longTimersLeft(run: () => Promise<void>): Promise<{ set: number; left: number }> {
+  const pending = new Set<unknown>();
+  let set = 0;
+  const { setTimeout: setT, clearTimeout: clearT } = globalThis;
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if ((ms ?? 0) < 1_000) return setT(fn, ms, ...args);
+    set++;
+    const id = setT((...a: unknown[]) => {
+      pending.delete(id);
+      fn(...a);
+    }, ms, ...args);
+    pending.add(id);
+    return id;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: Parameters<typeof clearTimeout>[0]) => {
+    pending.delete(id);
+    clearT(id);
+  }) as typeof clearTimeout;
+  try {
+    await run();
+  } finally {
+    globalThis.setTimeout = setT;
+    globalThis.clearTimeout = clearT;
+  }
+  return { set, left: pending.size };
+}
+
+test("numeric code: a claim posted with the answer is on the candidate at once", async () => {
   const { a, b } = await twoDevices();
   const { id, pairing } = await openedBy(a, b);
   const code = "48151623";
-  // The claim comes a little after the answer: the code check does not wait for it.
-  const answering = answerByHand(b, id, code, async (secret) => encodeClaim(await createClaim(OLD, secret)), 50);
-  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing, code);
-  let read = false;
-  void c.replaces.then(() => (read = true));
-  const deps = completeDeps(a);
-  const mailedAfterRead: boolean[] = [];
-  const completing = completePairing(
-    {
-      ...deps,
-      api: {
-        mail: (...args: Parameters<CompleteDeps["api"]["mail"]>) => {
-          mailedAfterRead.push(read);
-          return deps.api.mail(...args);
-        },
-      },
+  // The existing device reads nothing until both are posted: they come in one batch.
+  const both = gate();
+  const api: InitiatorDeps["api"] = {
+    postPairingMessage: a.api.postPairingMessage.bind(a.api),
+    pairingMessages: async (...args) => {
+      await both.opened;
+      return a.api.pairingMessages(...args);
     },
-    c,
-  );
+  };
+  const answering = answerByHand(b, id, code, { claim: claimOf(OLD) }).then(both.open);
+  const c = await runCodeInitiator(initiatorDeps(a, { api }), pairing, code);
   await answering;
-  assert.equal(await c.replaces, OLD);
-  assert.equal(await completing, "delivered");
-  assert.deepEqual(mailedAfterRead, [true], "the keys went only once the claim was read: the new device closes its pairing once they arrive");
+  assert.equal(c.replaces, OLD);
+  assert.equal(await completePairing(completeDeps(a), c), "delivered");
+});
+
+test("numeric code: a claim that comes while the fingerprints are compared goes with the candidate taken", async () => {
+  const { a, b } = await twoDevices();
+  const { id, pairing } = await openedBy(a, b);
+  const code = "27182818";
+  const late = gate();
+  const run = new CodeRun(initiatorDeps(a));
+  const answering = answerByHand(b, id, code, { claim: claimOf(OLD), after: late.opened });
+  const c = await run.start(pairing, code);
+  assert.equal(c.replaces, null, "it had not come with the answer");
+  late.open();
+  await answering;
+  await settles(() => run.claimed !== null);
+  const taken = run.take(c);
+  assert.equal(taken.replaces, OLD);
+  assert.ok(run.ended, "taking the candidate ends the run");
+  assert.equal(await completePairing(completeDeps(a), taken), "delivered");
+});
+
+test("numeric code: confirmed before the claim came, the delivery goes at once with none, and nothing comes after", async () => {
+  const { hub, a, b } = await twoDevices();
+  const { id, pairing } = await openedBy(a, b);
+  const code = "31415926";
+  const late = gate();
+  // Each read after the answer hangs: taking the candidate must not wait on one.
+  const held = scriptedApi(a, () => "hang");
+  const run = new CodeRun(initiatorDeps(a, { api: held.api, claimWaitMs: 60_000 }));
+  const answering = answerByHand(b, id, code, { claim: claimOf(OLD), after: late.opened });
+  const c = await run.start(pairing, code);
+  await settles(() => held.hung.length === 1);
+  const taken = run.take(c);
+  assert.equal(taken.replaces, null, "a claim not come by then counts as none");
+  assert.equal(held.hung[0]?.aborted, true, "the read still out is aborted");
+  assert.equal(await completePairing(completeDeps(a), taken), "delivered");
+  assert.equal(hub.mail.filter((m) => m.recipient === b.deviceId).length, 1, "one delivery");
+  late.open();
+  await answering;
+  await pause(20);
+  assert.equal(held.times.length, 1, "nothing is read after the run ended");
+  assert.equal(run.claimed, null, "and the claim that came after is not taken");
+});
+
+test("numeric code: looking for the claim ends at its deadline, a read that never returns and all", async () => {
+  const { a, b } = await twoDevices();
+  const { id, pairing } = await openedBy(a, b);
+  const code = "14142135";
+  const late = gate();
+  const held = scriptedApi(a, () => "hang");
+  const found: string[] = [];
+  const answering = answerByHand(b, id, code, { claim: claimOf(OLD), after: late.opened });
+  const c = await runCodeInitiator(initiatorDeps(a, { api: held.api, claimWaitMs: 200, onClaim: (r) => found.push(r) }), pairing, code);
+  const answered = Date.now();
+  await settles(() => held.hung[0]?.aborted === true, 3_000);
+  const took = Date.now() - answered;
+  assert.equal(held.hung[0]?.aborted, true, "its read, still out, is aborted at the deadline");
+  assert.ok(took >= 150 && took < 1_500, `at the deadline (${took} ms after the answer)`);
+  late.open();
+  await answering;
+  await pause(20);
+  assert.deepEqual(found, [], "a claim after the deadline is dropped");
+  assert.equal(held.times.length, 1, "and nothing is read after it");
+  abandonCandidate(c);
+});
+
+test("numeric code: ending the run stops the look at once, in a pause or with a read out, and leaves no timer", async () => {
+  const { a, b } = await twoDevices();
+  for (const [what, step, pollMs] of [
+    ["in a pause", "pass", 60_000],
+    ["with a read out", "hang", 1],
+  ] as const) {
+    const { id, pairing } = await openedBy(a, b);
+    const code = what === "in a pause" ? "16180339" : "57721566";
+    const late = gate();
+    // The answer is there at the first read: the only long pause is the look's.
+    const answered = gate();
+    const held = scriptedApi(a, () => step, answered.opened);
+    const found: string[] = [];
+    const control = new AbortController();
+    const answering = answerByHand(b, id, code, { claim: claimOf(OLD), after: late.opened, answered: answered.open });
+    const timers = await longTimersLeft(async () => {
+      const c = await runCodeInitiator(initiatorDeps(a, { api: held.api, pollMs, claimWaitMs: 120_000, signal: control.signal, onClaim: (r) => found.push(r) }), pairing, code);
+      if (step === "hang") await settles(() => held.hung.length === 1);
+      control.abort();
+      abandonCandidate(c);
+      await pause(10);
+    });
+    assert.ok(timers.set >= 1, `${what}: the look set its deadline (${timers.set})`);
+    assert.equal(timers.left, 0, `${what}: no timer left once it ended`);
+    if (step === "hang") assert.equal(held.hung[0]?.aborted, true, `${what}: the read still out is aborted`);
+    const reads = held.times.length;
+    late.open();
+    await answering;
+    await pause(20);
+    assert.equal(held.times.length, reads, `${what}: nothing read after`);
+    assert.deepEqual(found, [], `${what}: no claim after the run ended`);
+  }
+});
+
+test("numeric code: the look follows the hub — gone or refused ends it, offline or held back asks again, never sooner than told", async () => {
+  const { a, b } = await twoDevices();
+  for (const [what, error] of [
+    ["the pairing is gone", new HubApiError(404, "not_found", "no such pairing")],
+    ["refused", new HubApiError(403, "forbidden", "not yours")],
+    ["held back past the deadline", new HubApiError(429, "rate", "slow down", { retryAfterMs: 60_000 })],
+  ] as const) {
+    const { id, pairing } = await openedBy(a, b);
+    const held = scriptedApi(a, () => error);
+    const found: string[] = [];
+    const answering = answerByHand(b, id, "11235813");
+    const c = await runCodeInitiator(initiatorDeps(a, { api: held.api, claimWaitMs: 5_000, onClaim: (r) => found.push(r) }), pairing, "11235813");
+    await answering;
+    await settles(() => held.times.length > 0);
+    await pause(30);
+    assert.equal(held.times.length, 1, `${what}: not asked again`);
+    assert.deepEqual(found, [], what);
+    abandonCandidate(c);
+  }
+  // Offline twice, then held back for 100 ms: asked again each time, the second time no sooner than told, and the claim is read.
+  const { id, pairing } = await openedBy(a, b);
+  const steps: ("pass" | Error)[] = [new TypeError("Failed to fetch"), new TypeError("Failed to fetch"), new HubApiError(429, "rate", "slow down", { retryAfterMs: 100 })];
+  const held = scriptedApi(a, (read) => steps[read - 1] ?? "pass");
+  const found: string[] = [];
+  const late = gate();
+  const answering = answerByHand(b, id, "62831853", { claim: claimOf(OLD), after: late.opened });
+  const c = await runCodeInitiator(initiatorDeps(a, { api: held.api, claimWaitMs: 5_000, onClaim: (r) => found.push(r) }), pairing, "62831853");
+  late.open();
+  await answering;
+  await settles(() => found.length > 0, 3_000);
+  assert.deepEqual(found, [OLD]);
+  assert.ok(held.times.length >= 4, `asked again through it all (${held.times.length} reads)`);
+  const waited = held.times[3]! - held.times[2]!;
+  assert.ok(waited >= 95, `no sooner than the hub said (${waited} ms)`);
+  abandonCandidate(c);
 });
 
 test("numeric code: a claim under another secret, or a delivery's MAC on a claim's bytes, is no claim", async () => {
   const { a, b } = await twoDevices();
   const { id, pairing } = await openedBy(a, b);
   const code = "27182818";
-  const answering = answerByHand(b, id, code, async (secret) => {
-    await b.api.postPairingMessage(b.session.token, id, "responder", encodeClaim(await createClaim(OLD, new Uint8Array(32).fill(7))));
-    const body = encodeClaim(await createClaim(OLD, secret)).subarray(0, -32);
-    return concat(body, await pairingTag(secret, [utf8("delivery"), body]));
+  const run = new CodeRun(initiatorDeps(a, { claimWaitMs: 300 }));
+  const answering = answerByHand(b, id, code, {
+    claim: async (secret) => {
+      await b.api.postPairingMessage(b.session.token, id, "responder", encodeClaim(await createClaim(OLD, new Uint8Array(32).fill(7))));
+      const body = encodeClaim(await createClaim(OLD, secret)).subarray(0, -32);
+      return concat(body, await pairingTag(secret, [utf8("delivery"), body]));
+    },
   });
-  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 200 }, pairing, code);
+  const c = await run.start(pairing, code);
   await answering;
-  assert.equal(await c.replaces, null);
+  await pause(400);
+  assert.equal(run.take(c).replaces, null);
   abandonCandidate(c);
 });
 
-test("numeric code: no claim settles at the wait's end, or at once when the pairing goes; the code check is not held up", async () => {
-  const { a, b } = await twoDevices();
-  // No claim: the candidate comes at once, its claim settles (to none) when the wait is over.
-  {
-    const { id, pairing } = await openedBy(a, b);
-    const answering = answerByHand(b, id, "31415926");
-    const started = Date.now();
-    const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 300 }, pairing, "31415926");
-    const answered = Date.now() - started;
-    await answering;
-    assert.equal(await c.replaces, null);
-    const settled = Date.now() - started;
-    assert.ok(settled >= 290, `waited out the bound (${settled} ms)`);
-    assert.ok(answered < settled, `the candidate came before the wait was over (${answered} < ${settled} ms)`);
-    abandonCandidate(c);
-    await b.api.closePairing(b.session.token, id);
+test("only a device id a reader takes is written as replaced, in an offer or a claim", async () => {
+  const { b } = await twoDevices();
+  const r = responderFor(b);
+  const offer = offerFromText(await r.startOffer());
+  r.stop();
+  const badReplaces = (e: unknown) => e instanceof PairingError && e.kind === "badReplaces";
+  for (const id of ["", "d".repeat(MAX_REPLACES_LEN + 1), "d".repeat(70_000), "d-7654 zyxw", "d-7654\nzyxw", "d-7654é"]) {
+    assert.throws(() => encodeOffer({ ...offer, replaces: id }), badReplaces, JSON.stringify(id.slice(0, 30)));
+    assert.throws(() => offerText({ ...offer, replaces: id }), badReplaces);
+    await assert.rejects(createClaim(id, new Uint8Array(32)), badReplaces);
+    assert.throws(() => encodeClaim({ replaces: id, tag: new Uint8Array(32) }), badReplaces);
   }
-  // A moment offline while it looks: asked again, and the claim that came meanwhile is read.
-  {
-    const { id, pairing } = await openedBy(a, b);
-    // Offline three times once the answer is read: while the claim is looked for.
-    let answered = false;
-    let drops = 0;
-    const flaky = {
-      postPairingMessage: a.api.postPairingMessage.bind(a.api),
-      pairingMessages: async (token: string, of: string, after: number) => {
-        if (answered && drops < 3) {
-          drops++;
-          throw new TypeError("Failed to fetch");
-        }
-        const got = await a.api.pairingMessages(token, of, after);
-        answered ||= got.some((m) => m.from === "responder");
-        return got;
-      },
-    };
-    const answering = answerByHand(b, id, "14142135", async (secret) => encodeClaim(await createClaim(OLD, secret)), 100);
-    const c = await runCodeInitiator({ api: flaky, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 5_000 }, pairing, "14142135");
-    await answering;
-    assert.equal(await c.replaces, OLD);
-    assert.ok(drops > 0, "it was offline for a moment");
-    abandonCandidate(c);
-    await b.api.closePairing(b.session.token, id);
-  }
-  // The new device closed its pairing (it got its keys, or gave up): no claim can come, nothing more to wait for.
-  {
-    const { id, pairing } = await openedBy(a, b);
-    const answering = answerByHand(b, id, "16180339");
-    const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 60_000 }, pairing, "16180339");
-    await answering;
-    const closed = Date.now();
-    await b.api.closePairing(b.session.token, id);
-    assert.equal(await c.replaces, null);
-    assert.ok(Date.now() - closed < 5_000, "settled once the pairing was gone, long before the wait's end");
-    abandonCandidate(c);
+  for (const id of [OLD, "d", "~".repeat(MAX_REPLACES_LEN)]) {
+    assert.equal(offerFromText(offerText({ ...offer, replaces: id })).replaces, id);
+    const claim = await createClaim(id, new Uint8Array(32));
+    assert.equal(decodeClaim(encodeClaim(claim)).replaces, id);
   }
 });
-

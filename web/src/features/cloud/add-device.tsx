@@ -4,7 +4,7 @@
  * the device a new one says it replaces. The panel (`devices.tsx`) draws it.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon, ClipboardIcon, HashIcon, WarningIcon } from "@phosphor-icons/react";
 import { type ChainState, offerFromText, PairingError } from "@/lib/e2e";
@@ -12,7 +12,7 @@ import { formatAsOf, formatRelative } from "@/lib/format";
 import { type CloudAccount, deviceFingerprint, hasRunAi, type RotationReport } from "@/lib/hub/account";
 import { type PairingSummary, type RegisteredDevice } from "@/lib/hub/api";
 import type { HubLink } from "@/lib/hub/link";
-import { abandonCandidate, type Candidate, candidateFromOffer, runCodeInitiator } from "@/lib/hub/pairing";
+import { abandonCandidate, type Candidate, candidateFromOffer, CodeRun } from "@/lib/hub/pairing";
 import { uaLabelOf } from "@/lib/hub/ua-label";
 import { cn } from "@/lib/cn";
 import { atLimit, DEVICES_KEY, type LimitHit, limitOf } from "@/lib/hub/plan";
@@ -173,6 +173,15 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
   const retire = added ? retireOffer({ chain: account.chain, devices: me?.view?.devices, added, self: account.deviceId, nowMs: Date.now() }) : null;
   const retiring = retire && !blockedByHold(account, retire.id) ? retire : null;
   const [retiredPrint, setRetiredPrint] = useState<{ id: string; print: string } | null>(null);
+  // The code run under way, held here across the code and confirm screens:
+  // ended when another starts, it fails, its candidate is added or given up,
+  // or this goes away (`CodeRun`).
+  const run = useRef<CodeRun | null>(null);
+  const endRun = () => {
+    run.current?.end();
+    run.current = null;
+  };
+  useEffect(() => () => run.current?.end(), []);
   useEffect(() => {
     const record = retiring ? account.chain?.device(retiring.id) : undefined;
     if (!record) return;
@@ -188,7 +197,9 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
   const fromText = async (text: string) => {
     setError(null);
     try {
-      setCandidate(await candidateFromOffer(text, account.chain!));
+      const read = await candidateFromOffer(text, account.chain!);
+      endRun();
+      setCandidate(read);
     } catch (err) {
       setError(errorText(err));
     }
@@ -222,8 +233,10 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
         account={account}
         me={me}
         candidate={candidate}
+        take={(c) => run.current?.take(c) ?? c}
         onAdded={() => setAdded(candidate.device)}
         onCancel={() => {
+          endRun();
           abandonCandidate(candidate);
           setCandidate(null);
         }}
@@ -247,7 +260,17 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
       />
       {mode === "paste" && <PasteOffer onText={(text) => void fromText(text)} />}
       {mode === "scan" && <QrScanner accept={scannedOffer} onText={(text) => void fromText(text)} />}
-      {mode === "code" && <EnterCode account={account} onCandidate={setCandidate} />}
+      {mode === "code" && (
+        <EnterCode
+          account={account}
+          newRun={() => {
+            endRun();
+            run.current = new CodeRun({ api: account.api, token: account.session.token, account: account.account });
+            return run.current;
+          }}
+          onCandidate={setCandidate}
+        />
+      )}
       <ErrorLine message={error} />
       <button type="button" className={quiet} onClick={onDone}>
         {t("cancel")}
@@ -315,7 +338,7 @@ function PasteOffer({ onText }: { onText: (text: string) => void }) {
   );
 }
 
-function EnterCode({ account, onCandidate }: { account: CloudAccount; onCandidate: (c: Candidate) => void }) {
+function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; newRun: () => CodeRun; onCandidate: (c: Candidate) => void }) {
   const { t } = useTranslation();
   const [pairings, setPairings] = useState<PairingSummary[] | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -353,8 +376,9 @@ function EnterCode({ account, onCandidate }: { account: CloudAccount; onCandidat
         setBusy(true);
         setError(null);
         setWrong(false);
+        const run = newRun();
         try {
-          onCandidate(await runCodeInitiator({ api: account.api, token: account.session.token, account: account.account }, pairing, digits));
+          onCandidate(await run.start(pairing, digits));
         } catch (err) {
           // One guess per code: whatever went wrong, this code is spent.
           setWrong(true);
@@ -433,12 +457,15 @@ export function ConfirmCandidate({
   account,
   me,
   candidate,
+  take = (c) => c,
   onAdded,
   onCancel,
 }: {
   account: Pick<CloudAccount, "chain" | "pairDevice"> & Partial<Pick<CloudAccount, "onChange" | "heldBack">>;
   me: ReturnType<typeof useMe>;
   candidate: Candidate;
+  /** The candidate as it goes to be added: a code run's, with the claim that came meanwhile (`CodeRun.take`). */
+  take?: (c: Candidate) => Candidate;
   onAdded: () => void;
   onCancel: () => void;
 }) {
@@ -512,7 +539,7 @@ export function ConfirmCandidate({
                 }
               }
               // Every browser or phone is a full device (a decision of 2026-10-20).
-              await account.pairDevice(candidate, { admin: true });
+              await account.pairDevice(take(candidate), { admin: true });
               onAdded();
               me?.soon();
             } catch (err) {

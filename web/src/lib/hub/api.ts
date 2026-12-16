@@ -864,9 +864,10 @@ export class HubApi {
     return r.n;
   }
 
-  async pairingMessages(token: string, id: string, after: number): Promise<PairingMessage[]> {
+  /** `signal` aborts the request (and a renewal's retry). */
+  async pairingMessages(token: string, id: string, after: number, signal?: AbortSignal): Promise<PairingMessage[]> {
     const r = await this.typed<components["schemas"]["PairingMessages"]>(
-      (headers) => this.client.GET("/v1/pairings/{id}/messages", { params: { path: { id }, query: { after } }, headers }),
+      (headers) => this.client.GET("/v1/pairings/{id}/messages", { params: { path: { id }, query: { after } }, headers, signal }),
       { token },
     );
     return r.messages.map((m) => ({ n: m.n, from: m.from as PairingRole, body: fromHex(m.body) }));

@@ -42,8 +42,9 @@
  * Messages on the hub's pairing rendezvous, as hex bodies: the initiator's
  * `encodePakeHello` (`sid ‖ share`), then the responder's `encodePakeAnswer`
  * — and, from a new device that names the device it takes the place of, its
- * `encodeClaim` right after the answer, which the existing device reads
- * before the delivery goes ({@link Candidate.replaces}).
+ * `encodeClaim` right after the answer, which the existing device takes if
+ * it came by the time the fingerprints match ({@link Candidate.replaces}):
+ * the delivery never waits for it.
  * Only the new device, which opened the pairing, closes it (`DELETE`): once
  * its delivery arrived or it gave up waiting. It answers one hello only, so a
  * code is spent on its first run either way. Before it has answered, the
@@ -474,20 +475,20 @@ export interface Candidate {
    * The device it says it takes the place of, in its own words: an offer's
    * `replaces`, or a code run's claim that checks with the run's pairing
    * secret; `null` if it names none. A code run's claim comes after its
-   * answer, so this settles once it came, the pairing went away, or
-   * {@link CLAIM_WAIT_MS} after the answer, whichever is first — and the
-   * delivery waits for that ({@link completePairing}): the new device closes
-   * its pairing once its keys arrive. Read only, for now: what is offered for
-   * removal still follows the hub's `replaces`.
+   * answer: one that came with the answer is here, one that comes while the
+   * fingerprints are compared only through {@link CodeRun.take}, and one
+   * that has not come by then counts as none — the delivery never waits for
+   * it. Read only, for now: what is offered for removal still follows the
+   * hub's `replaces`.
    */
-  replaces: Promise<string | null>;
+  replaces: string | null;
 }
 
 /**
  * How long after a code run's answer the existing device looks for the new
- * device's claim. The new device posts it right after its answer, so it is
- * there within a round trip; the person comparing fingerprints meanwhile
- * takes longer than this, so a pairing with no claim waits for nothing.
+ * device's claim, at most. The new device posts it right after its answer,
+ * so it is there within a round trip or two; nothing waits for it, this only
+ * bounds the requests made meanwhile.
  */
 export const CLAIM_WAIT_MS = 5_000;
 
@@ -510,7 +511,7 @@ export async function candidateFromOffer(text: string, chain: ChainState): Promi
     dhKey: offer.dhKey,
     secret: offer.secret,
     fingerprint: await deviceFingerprint(offer.signKey, offer.dhKey),
-    replaces: Promise.resolve(offer.replaces ?? null),
+    replaces: offer.replaces ?? null,
   };
 }
 
@@ -520,9 +521,16 @@ export interface InitiatorDeps {
   account: string;
   pollMs?: number;
   timeoutMs?: number;
+  /** Ends the run: the wait for the answer, and the look for a claim after it. */
+  signal?: AbortSignal;
+  /**
+   * Given, the run looks for a claim that did not come with the answer, from
+   * then on for at most {@link CLAIM_WAIT_MS}, and hands one that checks out
+   * here — never once `signal` aborted ({@link CodeRun} gives it).
+   */
+  onClaim?: (replaces: string) => void;
   /** {@link CLAIM_WAIT_MS}, for tests. */
   claimWaitMs?: number;
-  signal?: AbortSignal;
 }
 
 /**
@@ -541,8 +549,8 @@ export async function runCodeInitiator(deps: InitiatorDeps, pairing: PairingSumm
   const deadline = Date.now() + (deps.timeoutMs ?? 120_000);
   let after = 0;
   for (;;) {
-    if (deps.signal?.aborted) throw deps.signal.reason ?? new DOMException("aborted", "AbortError");
-    const messages = await deps.api.pairingMessages(deps.token, pairing.id, after);
+    deps.signal?.throwIfAborted();
+    const messages = await deps.api.pairingMessages(deps.token, pairing.id, after, deps.signal);
     const reply = messages.find((m) => m.from === "responder");
     for (const m of messages) after = Math.max(after, m.n);
     if (reply) {
@@ -553,65 +561,191 @@ export async function runCodeInitiator(deps: InitiatorDeps, pairing: PairingSumm
       if (answer.device !== pairing.device) throw new PairingError("badAnswer", "the answer names another device than the pairing");
       keys.confirmInitiator.fill(0);
       keys.confirmResponder.fill(0);
-      // Looked for from now, while the person compares fingerprints.
-      const replaces = claimAfter(deps, pairing.id, reply.n, messages, keys.pairSecret);
-      return {
+      const candidate: Candidate = {
         device: answer.device,
         signKey: answer.signKey,
         dhKey: answer.dhKey,
         secret: keys.pairSecret,
         fingerprint: await deviceFingerprint(answer.signKey, answer.dhKey),
-        replaces,
+        // Posted right after the answer, the claim may have come with it.
+        replaces: await claimIn(messages, reply.n, keys.pairSecret),
       };
+      if (deps.signal?.aborted) {
+        abandonCandidate(candidate);
+        deps.signal.throwIfAborted();
+      }
+      // Else looked for while the person compares fingerprints.
+      if (candidate.replaces === null && deps.onClaim) void lookForClaim(deps, pairing.id, reply.n, after, copy(keys.pairSecret), deps.onClaim);
+      return candidate;
     }
     if (Date.now() > deadline) throw new PairingError("badAnswer", "the new device did not answer");
-    await sleep(deps.pollMs ?? 1000);
+    await pause(deps.pollMs ?? 1000, deps.signal);
   }
 }
 
 /**
- * The new device's claim after its answer (numbered `answer`): the first
- * later responder message that decodes and checks with the run's pairing
- * secret — in `seen` (what came with the answer), then every `pollMs` until
- * {@link CLAIM_WAIT_MS} after the answer, asking again through a moment
- * offline. `null` once that passes or the pairing is gone. Never rejects. Checks with a
- * copy of the secret: the candidate's is zeroed once the delivery is made.
+ * One code run, as the existing device's screen holds it: from the code
+ * typed, across the confirm screen, until its candidate is added or given up.
+ * Whoever holds it ends it then, and when it starts another run, the run
+ * fails or the screen goes away. Ending it aborts what is still under way —
+ * the wait for the answer, or the look for a claim after it, requests and
+ * pauses alike — and drops a claim found after.
  */
-async function claimAfter(deps: InitiatorDeps, pairing: string, answer: number, seen: PairingMessage[], pairSecret: Bytes): Promise<string | null> {
-  const secret = copy(pairSecret);
-  const deadline = Date.now() + (deps.claimWaitMs ?? CLAIM_WAIT_MS);
-  let after = answer;
-  let messages = seen;
+export class CodeRun {
+  private readonly control = new AbortController();
+  private claim: string | null = null;
+
+  constructor(private readonly deps: Omit<InitiatorDeps, "signal" | "onClaim">) {}
+
+  get ended(): boolean {
+    return this.control.signal.aborted;
+  }
+
+  /** The claim that came after the answer so far (`null`: none, or not yet). */
+  get claimed(): string | null {
+    return this.claim;
+  }
+
+  /** {@link runCodeInitiator}, as this run: it ends here if that fails. */
+  async start(pairing: PairingSummary, code: string): Promise<Candidate> {
+    try {
+      const onClaim = (replaces: string) => {
+        this.claim = replaces;
+      };
+      return await runCodeInitiator({ ...this.deps, signal: this.control.signal, onClaim }, pairing, code);
+    } catch (error) {
+      this.end();
+      throw error;
+    }
+  }
+
+  /**
+   * `c`, this run's candidate, as it goes to be added: with the claim that
+   * came after its answer, if one did by now, else as it is — and the run
+   * ends here, so nothing waits for a claim still to come.
+   */
+  take(c: Candidate): Candidate {
+    this.end();
+    return c.replaces === null && this.claim !== null ? { ...c, replaces: this.claim } : c;
+  }
+
+  end(): void {
+    this.control.abort();
+  }
+}
+
+/**
+ * The claim in `messages`: the first responder message after the answer
+ * (numbered `answer`) that decodes and checks with the run's pairing secret,
+ * as the device it names; else `null`.
+ */
+async function claimIn(messages: PairingMessage[], answer: number, secret: Bytes): Promise<string | null> {
+  for (const m of messages) {
+    if (m.from !== "responder" || m.n <= answer) continue;
+    try {
+      const claim = decodeClaim(m.body);
+      await checkClaimTag(claim, secret);
+      return claim.replaces;
+    } catch (error) {
+      console.warn(`pairing: a message after the answer is no claim: ${messageOf(error)}`);
+    }
+  }
+  return null;
+}
+
+/**
+ * Look for the claim after the answer (numbered `answer`; messages up to
+ * `after` read): every `pollMs`, or as late as the hub asks, until
+ * {@link CLAIM_WAIT_MS} after the answer, `deps.signal` aborts, the pairing is
+ * gone (the new device closed it, or it lapsed) or the hub refuses for good.
+ * The deadline is a timer of its own and aborts a request still out or a
+ * pause under way: nothing runs past it, and nothing found after it (or
+ * after `deps.signal`) reaches `found`. `secret` is a copy of the run's
+ * pairing secret, zeroed here (the candidate's is zeroed once the delivery
+ * is made). Never rejects.
+ */
+async function lookForClaim(deps: InitiatorDeps, pairing: string, answer: number, after: number, secret: Bytes, found: (replaces: string) => void): Promise<void> {
+  const waitMs = deps.claimWaitMs ?? CLAIM_WAIT_MS;
+  const until = Date.now() + waitMs;
+  const look = new AbortController();
+  const end = () => look.abort();
+  const timer = setTimeout(end, waitMs);
+  deps.signal?.addEventListener("abort", end);
+  if (deps.signal?.aborted) end();
   try {
+    let wait = deps.pollMs ?? 1000;
     for (;;) {
-      for (const m of messages) {
-        after = Math.max(after, m.n);
-        if (m.from !== "responder" || m.n <= answer) continue;
-        try {
-          const claim = decodeClaim(m.body);
-          await checkClaimTag(claim, secret);
-          return claim.replaces;
-        } catch (error) {
-          console.warn(`pairing: a message after the answer is no claim: ${messageOf(error)}`);
-        }
-      }
-      const left = deadline - Date.now();
-      if (left <= 0 || deps.signal?.aborted) return null;
-      await sleep(Math.min(deps.pollMs ?? 1000, left));
+      // A wait that would end past the deadline is not begun.
+      if (Date.now() + wait > until) return;
+      await pause(wait, look.signal);
+      if (look.signal.aborted) return;
+      wait = deps.pollMs ?? 1000;
+      let messages: PairingMessage[] | null;
       try {
-        messages = await deps.api.pairingMessages(deps.token, pairing, after);
+        messages = await unlessEnded(deps.api.pairingMessages(deps.token, pairing, after, look.signal), look.signal);
       } catch (error) {
-        // The pairing went away (the new device closed it, or it lapsed): no claim can come.
-        if (error instanceof HubApiError && error.status === 404) return null;
-        // A moment offline, or the hub unwell: asked again until the wait is over.
-        messages = [];
+        if (look.signal.aborted) return;
+        // The pairing went away, or the hub refuses for good: no claim can come.
+        const cause = pairingCause(error);
+        if (!passing(cause)) return;
+        // A moment offline, the hub unwell or holding this device back: asked again, no sooner than it says.
+        wait = Math.max(wait, retryAfterOf(error) ?? 0);
+        continue;
+      }
+      if (messages === null) return;
+      for (const m of messages) after = Math.max(after, m.n);
+      const replaces = await claimIn(messages, answer, secret);
+      if (look.signal.aborted) return;
+      if (replaces !== null) {
+        found(replaces);
+        return;
       }
     }
-  } catch {
-    return null;
+  } catch (error) {
+    console.warn(`pairing: stopped looking for a claim: ${messageOf(error)}`);
   } finally {
+    clearTimeout(timer);
+    deps.signal?.removeEventListener("abort", end);
+    look.abort();
     secret.fill(0);
   }
+}
+
+/** Wait `ms`, or less if `signal` aborts first. Never rejects, and leaves no timer behind. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
+}
+
+/**
+ * `request`, or `null` once `signal` aborts first: a request that does not
+ * heed its signal ends there all the same, and what it brings after is
+ * dropped.
+ */
+function unlessEnded<T>(request: Promise<T>, signal: AbortSignal): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    const end = () => resolve(null);
+    if (signal.aborted) end();
+    else signal.addEventListener("abort", end);
+    request.then(
+      (value) => {
+        signal.removeEventListener("abort", end);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", end);
+        reject(error);
+      },
+    );
+  });
 }
 
 export interface CompleteDeps {
@@ -635,8 +769,7 @@ export interface CompleteDeps {
  * arrived, or it never pinned the account) nothing is added twice: the
  * delivery goes again, MAC'd with the secret of the screen it shows now.
  * A delivery that does not go out (the hub's mailbox caps among other
- * things) rejects; the new device can pair again. It goes only once the
- * candidate's claim is settled ({@link Candidate.replaces}).
+ * things) rejects; the new device can pair again.
  *
  * `opts.admin` (`joinAction`, the default): whether the device manages the
  * account — one that does not exists only on a chain that holds a v3 entry.
@@ -657,8 +790,6 @@ export async function completePairing(deps: CompleteDeps, c: Candidate, opts: { 
     const delivery = admin
       ? await deps.withUserKeys((keys) => createDelivery(deps.chain(), deps.device, deps.signPublic, deps.noise, c.device, c.dhKey, keys, c.secret))
       : await createDelivery(deps.chain(), deps.device, deps.signPublic, deps.noise, c.device, c.dhKey, [], c.secret);
-    // A code run's claim is read before the keys go: the new device closes its pairing once they arrive.
-    await c.replaces;
     await deps.api.mail(deps.token, { recipient: c.device, sender: deps.device, purpose: MAIL_PAIRING, epoch: 0, sealed: encodeDelivery(delivery) });
     return listed ? "redelivered" : "delivered";
   } finally {

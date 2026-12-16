@@ -188,7 +188,7 @@ test("…or by its 8-digit code: the PAKE run's keys are the join's", async () =
   try {
     const code = await r.startCode();
     const pairing = (await a.api.pairings(a.session.token)).find((p) => p.device === b.deviceId)!;
-    const running = runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 0 }, pairing, code);
+    const running = runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing, code);
     let c: Candidate | null = null;
     void running.then((x) => (c = x));
     for (let i = 0; i < 50 && !c; i++) {
@@ -213,7 +213,7 @@ test("a pairing whose keys are not the ones the join named approves nothing", as
   const offer = offerText({ account: a.account, device: b.deviceId, signKey: other.signPublic, dhKey: other.dhPublic, secret: new Uint8Array(32).fill(3) });
   await assert.rejects(candidateFromOffer(offer, a.chain!), (e: unknown) => e instanceof PairingError && e.kind === "badOffer");
   // A code run's answer under that id with other keys (the screen someone else holds):
-  const candidate: Candidate = { device: b.deviceId, signKey: other.signPublic, dhKey: other.dhPublic, secret: new Uint8Array(32).fill(4), fingerprint: "" };
+  const candidate: Candidate = { device: b.deviceId, signKey: other.signPublic, dhKey: other.dhPublic, secret: new Uint8Array(32).fill(4), fingerprint: "", replaces: null };
   const before = a.chain!.seq;
   await assert.rejects(a.pairDevice(candidate, { admin: true }), kindIs("joinMismatch"));
   await a.sync();
