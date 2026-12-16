@@ -36,16 +36,15 @@ use serde_json::Value;
 mod items;
 mod parse;
 pub(super) mod subagent_cache;
+mod subagent_files;
 mod subagents;
 
 pub use items::{block_text, content_blocks, user_title_candidate};
 pub(crate) use parse::absorbed_prompt;
 use parse::{run, ClaudeParse};
-use subagents::parse_agent_file_name;
-pub use subagents::{
-    find_subagent_file, list_agent_metas, list_session_agents, list_subagents, subagent_dir, subagent_path, SubagentFile, SubagentFileKind,
-    SubagentFilesExt,
-};
+use subagent_files::parse_agent_file_name;
+pub use subagent_files::{find_subagent_file, subagent_dir, subagent_path, SubagentFile, SubagentFileKind, SubagentFilesExt};
+pub use subagents::{list_agent_metas, list_session_agents, list_subagents};
 
 /// Claude Code's subagents, for [`droppen_sessions::Transcripts::subagents`]: the
 /// transcripts under each session's `subagents/` directory.
