@@ -8,6 +8,7 @@ import { formatMoment } from "@/lib/format";
 import i18next from "i18next";
 import { authErrorKind, CODE_PAIRING_WINDOW_MS, HubApiError, hubErrorKind, isNetworkError } from "@/lib/hub/api";
 import { ChainError, RULES } from "@/lib/e2e/chain";
+import { PairingError } from "@/lib/e2e/pairing";
 import { AccountError, RenewalError, renewalRefusal } from "@/lib/hub/account";
 import { ChannelIsolated, ChannelRefused } from "@/lib/hub/machine";
 import { DEVICES_KEY, HOSTS_KEY, limitOf, MACHINES_KEY, STORAGE_KEY } from "@/lib/hub/plan";
@@ -144,6 +145,11 @@ export function errorText(error: unknown): string {
   // build that reads it — nothing here is an attack.
   if (error instanceof ChainError && error.kind === "version") {
     return t("this page is older than your account: reload it to update Droppen");
+  }
+  // A pairing code of a version past the newest this page reads: the device
+  // that shows it is newer, and a reload fetches the build that reads it.
+  if (error instanceof PairingError && error.kind === "newerOffer") {
+    return t("this pairing code comes from a newer Droppen: reload this page, then read it again");
   }
   return error instanceof Error ? knownText(error.message) : String(error);
 }

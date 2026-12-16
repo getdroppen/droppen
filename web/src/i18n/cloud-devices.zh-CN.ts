@@ -140,6 +140,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "update Droppen on these devices first: {{hosts}}": "请先更新这些设备上的 Droppen：{{hosts}}",
   "this change is not available on Droppen yet": "Droppen 暂时还不支持这项更改",
   "this page is older than your account: reload it to update Droppen": "这个页面的版本比你的账号旧：刷新即可更新 Droppen",
+  "this pairing code comes from a newer Droppen: reload this page, then read it again": "这个配对码来自更新版本的 Droppen：请刷新本页，再读一次",
   "your new recovery words": "你的新恢复词",
   "your recovery words": "你的恢复词",
   "devices": "设备",

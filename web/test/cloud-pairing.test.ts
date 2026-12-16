@@ -9,10 +9,39 @@
 // aborts on both ends, and a code is never reused; only the new device closes
 // its pairing; a device already in the chain that lacks its keys pairs again
 // (a new secret, no second add), and one that never pinned the account takes
-// no mailed keys at all.
+// no mailed keys at all. A new device may name the device it replaces — in a
+// v2 offer, or in a claim after a code run's answer that checks with the
+// run's secret — and the candidate carries it, read before the delivery
+// goes, without holding up the code check; a code of a newer version than
+// this page reads is said to be one, scanned or pasted.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createDelivery, encodeDelivery, fromHex, hex, offerFromText, offerText, PairingError } from "../src/lib/e2e/index.js";
+import {
+  type Bytes,
+  Cpace,
+  channelId,
+  concat,
+  createClaim,
+  createDelivery,
+  decodePakeHello,
+  encodeClaim,
+  encodeDelivery,
+  encodeOffer,
+  encodePakeAnswer,
+  fromHex,
+  hex,
+  offerFromText,
+  offerText,
+  OFFER_PREFIX,
+  PairingError,
+  type PakeHello,
+  pairingTag,
+  pakeAnswer,
+  utf8,
+  base32,
+} from "../src/lib/e2e/index.js";
+import { scannedOffer } from "../src/features/cloud/add-device.js";
+import { errorText } from "../src/features/cloud/ui.js";
 import type { CloudAccount } from "../src/lib/hub/account.js";
 import { MAIL_PAIRING } from "../src/lib/hub/api.js";
 import {
@@ -109,7 +138,9 @@ test("QR: the offer's text parses back to the same keys, and only for this accou
   // The same offer with the newer DRP1- prefix, any case, pasted with spaces: the same candidate.
   const dr = text.replace(/^RHP1-/, "DRP1-");
   assert.deepEqual(offerFromText(dr.toLowerCase().replace(/(.{8})/g, "$1 ")), offer);
-  assert.deepEqual(await candidateFromOffer(dr, a.chain!), c);
+  const fromDr = await candidateFromOffer(dr, a.chain!);
+  assert.deepEqual({ ...fromDr, replaces: null }, { ...c, replaces: null });
+  assert.equal(await c.replaces, null, "a v1 offer names no device it replaces");
   for (const other of ["RH1-", "DR1-", "RHR1-", "DRR1-", "DRP2-"]) {
     await assert.rejects(candidateFromOffer(text.replace(/^RHP1-/, other), a.chain!), { name: "PairingError" }, other);
   }
@@ -197,7 +228,7 @@ test("numeric code: one CPace run, the answer checked, paired", async () => {
   const answering = (async () => {
     await until(r, (s) => s.kind === "answered" || s.kind === "failed");
   })();
-  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing!, code);
+  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 0 }, pairing!, code);
   await answering;
   assert.equal(c.device, b.deviceId);
   assert.equal(hex(c.dhKey), hex(b.keys.dhPublic));
@@ -264,7 +295,7 @@ test("a code answered but never confirmed: the new device gives up and closes th
   const code = await r.startCode();
   const [pairing] = await a.api.pairings(a.session.token);
   const answering = until(r, (s) => s.kind === "answered");
-  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing!, code);
+  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 0 }, pairing!, code);
   await answering;
   abandonCandidate(c);
   assert.ok(c.secret.every((x) => x === 0), "its secret forgotten");
@@ -336,3 +367,167 @@ test("an add whose delivery failed is retried by pairing again: the same keys, n
   const offer = offerFromText(text);
   await assert.rejects(candidateFromOffer(offerText({ ...offer, dhKey: a.keys.dhPublic }), a.chain!), (e: unknown) => e instanceof PairingError && e.kind === "badOffer");
 });
+
+/** A device id the new device says it takes the place of. */
+const OLD = "d-7654zyxwvutsrqpo";
+
+test("QR: a v2 offer names the device it replaces; the candidate carries it, and pairing goes as before", async () => {
+  const { a, b } = await twoDevices();
+  const r = responderFor(b);
+  const text = await r.startOffer();
+  // The same screen's offer, as a newer new device writes it when its browser lost another device's keys.
+  const v2 = offerText({ ...offerFromText(text), replaces: OLD });
+  assert.ok(v2.startsWith(OFFER_PREFIX) && v2 !== text);
+  const c = await candidateFromOffer(v2, a.chain!);
+  assert.equal(c.device, b.deviceId);
+  assert.equal(await c.replaces, OLD);
+  assert.equal(c.fingerprint, (await candidateFromOffer(text, a.chain!)).fingerprint, "the same keys, the same fingerprint");
+  await completePairing(completeDeps(a), c);
+  const state = await until(r, (s) => s.kind === "paired" || s.kind === "failed");
+  r.stop();
+  assert.deepEqual(state, { kind: "paired", epochs: [0] });
+});
+
+test("a code of a newer version than this page reads is said to be one, pasted or scanned", async () => {
+  const { a, b } = await twoDevices();
+  const r = responderFor(b);
+  const text = await r.startOffer();
+  r.stop();
+  const bytes = encodeOffer({ ...offerFromText(text), replaces: OLD });
+  const newer = OFFER_PREFIX + base32(Uint8Array.of(3, ...bytes.subarray(1)));
+  const newerError = (e: unknown) => e instanceof PairingError && e.kind === "newerOffer";
+  assert.throws(() => offerFromText(newer), newerError);
+  assert.throws(() => offerFromText(newer.replace(/^RHP1-/, "drp1-")), newerError);
+  await assert.rejects(candidateFromOffer(newer, a.chain!), newerError);
+  // Pasted, or read by the camera: the camera stops at it rather than scanning past, and the page says to reload.
+  assert.equal(scannedOffer(newer), true, "the camera stops at a newer code");
+  const { default: i18n } = await import("./i18n-all.js");
+  const said = errorText(offerError(newer));
+  assert.equal(said, "this pairing code comes from a newer Droppen: reload this page, then read it again");
+  await i18n.changeLanguage("zh-CN");
+  try {
+    assert.equal(errorText(offerError(newer)), "这个配对码来自更新版本的 Droppen：请刷新本页，再读一次");
+  } finally {
+    await i18n.changeLanguage("en");
+  }
+  // What this page reads stops the camera too; anything else it scans past, as before.
+  assert.equal(scannedOffer(text), true);
+  assert.equal(scannedOffer(offerText({ ...offerFromText(text), replaces: OLD })), true);
+  for (const other of ["RHP1-AAAA", "hello", "https://example.com", OFFER_PREFIX + base32(Uint8Array.of(0, ...bytes.subarray(1)))]) {
+    assert.equal(scannedOffer(other), false, other);
+  }
+  assert.notEqual(errorText(offerError("RHP1-AAAA")), said, "a code that is no code is not said to be newer");
+});
+
+function offerError(text: string): unknown {
+  try {
+    offerFromText(text);
+  } catch (error) {
+    return error;
+  }
+  return null;
+}
+
+/**
+ * The new device's half of a code run by hand, as a newer one runs it: its
+ * answer, then — if `claim` makes one from the run's pairing secret — that
+ * message, `delayMs` later. Returns once both are posted.
+ */
+async function answerByHand(b: CloudAccount, pairing: string, code: string, claim?: (pairSecret: Bytes) => Promise<Uint8Array>, delayMs = 0): Promise<void> {
+  let hello: PakeHello | undefined;
+  while (!hello) {
+    const m = (await b.api.pairingMessages(b.session.token, pairing, 0)).find((x) => x.from === "initiator");
+    if (m) hello = decodePakeHello(m.body);
+    else await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  const run = await Cpace.start("responder", utf8(code), channelId(b.account, b.deviceId), hello.sid);
+  const keys = await run.finish(hello.share);
+  const answer = await pakeAnswer(hello, run.share, b.deviceId, b.keys.signPublic, b.noiseKeys.publicKey, keys);
+  await b.api.postPairingMessage(b.session.token, pairing, "responder", encodePakeAnswer(answer));
+  if (!claim) return;
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  await b.api.postPairingMessage(b.session.token, pairing, "responder", await claim(keys.pairSecret));
+}
+
+/** A pairing opened by `b`, as the full device `a` lists it. */
+async function openedBy(a: CloudAccount, b: CloudAccount) {
+  const id = await b.api.openPairing(b.session.token, b.deviceId);
+  const pairing = (await a.api.pairings(a.session.token)).find((p) => p.id === id)!;
+  return { id, pairing };
+}
+
+test("numeric code: the claim after the answer reaches the candidate, and the delivery waits for it", async () => {
+  const { a, b } = await twoDevices();
+  const { id, pairing } = await openedBy(a, b);
+  const code = "48151623";
+  // The claim comes a little after the answer: the code check does not wait for it.
+  const answering = answerByHand(b, id, code, async (secret) => encodeClaim(await createClaim(OLD, secret)), 50);
+  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing, code);
+  let read = false;
+  void c.replaces.then(() => (read = true));
+  const deps = completeDeps(a);
+  const mailedAfterRead: boolean[] = [];
+  const completing = completePairing(
+    {
+      ...deps,
+      api: {
+        mail: (...args: Parameters<CompleteDeps["api"]["mail"]>) => {
+          mailedAfterRead.push(read);
+          return deps.api.mail(...args);
+        },
+      },
+    },
+    c,
+  );
+  await answering;
+  assert.equal(await c.replaces, OLD);
+  assert.equal(await completing, "delivered");
+  assert.deepEqual(mailedAfterRead, [true], "the keys went only once the claim was read: the new device closes its pairing once they arrive");
+});
+
+test("numeric code: a claim under another secret, or a delivery's MAC on a claim's bytes, is no claim", async () => {
+  const { a, b } = await twoDevices();
+  const { id, pairing } = await openedBy(a, b);
+  const code = "27182818";
+  const answering = answerByHand(b, id, code, async (secret) => {
+    await b.api.postPairingMessage(b.session.token, id, "responder", encodeClaim(await createClaim(OLD, new Uint8Array(32).fill(7))));
+    const body = encodeClaim(await createClaim(OLD, secret)).subarray(0, -32);
+    return concat(body, await pairingTag(secret, [utf8("delivery"), body]));
+  });
+  const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 200 }, pairing, code);
+  await answering;
+  assert.equal(await c.replaces, null);
+  abandonCandidate(c);
+});
+
+test("numeric code: no claim settles at the wait's end, or at once when the pairing goes; the code check is not held up", async () => {
+  const { a, b } = await twoDevices();
+  // No claim: the candidate comes at once, its claim settles (to none) when the wait is over.
+  {
+    const { id, pairing } = await openedBy(a, b);
+    const answering = answerByHand(b, id, "31415926");
+    const started = Date.now();
+    const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 300 }, pairing, "31415926");
+    const answered = Date.now() - started;
+    await answering;
+    assert.equal(await c.replaces, null);
+    const settled = Date.now() - started;
+    assert.ok(settled >= 290, `waited out the bound (${settled} ms)`);
+    assert.ok(answered < settled, `the candidate came before the wait was over (${answered} < ${settled} ms)`);
+    abandonCandidate(c);
+    await b.api.closePairing(b.session.token, id);
+  }
+  // The new device closed its pairing (it got its keys, or gave up): no claim can come, nothing more to wait for.
+  {
+    const { id, pairing } = await openedBy(a, b);
+    const answering = answerByHand(b, id, "16180339");
+    const c = await runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 60_000 }, pairing, "16180339");
+    await answering;
+    const closed = Date.now();
+    await b.api.closePairing(b.session.token, id);
+    assert.equal(await c.replaces, null);
+    assert.ok(Date.now() - closed < 5_000, "settled once the pairing was gone, long before the wait's end");
+    abandonCandidate(c);
+  }
+});
+

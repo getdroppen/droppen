@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleNotchIcon, ClipboardIcon, HashIcon, WarningIcon } from "@phosphor-icons/react";
-import { type ChainState, offerFromText } from "@/lib/e2e";
+import { type ChainState, offerFromText, PairingError } from "@/lib/e2e";
 import { formatAsOf, formatRelative } from "@/lib/format";
 import { type CloudAccount, deviceFingerprint, hasRunAi, type RotationReport } from "@/lib/hub/account";
 import { type PairingSummary, type RegisteredDevice } from "@/lib/hub/api";
@@ -246,19 +246,7 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
         ]}
       />
       {mode === "paste" && <PasteOffer onText={(text) => void fromText(text)} />}
-      {mode === "scan" && (
-        <QrScanner
-          accept={(text) => {
-            try {
-              offerFromText(text);
-              return true;
-            } catch {
-              return false;
-            }
-          }}
-          onText={(text) => void fromText(text)}
-        />
-      )}
+      {mode === "scan" && <QrScanner accept={scannedOffer} onText={(text) => void fromText(text)} />}
       {mode === "code" && <EnterCode account={account} onCandidate={setCandidate} />}
       <ErrorLine message={error} />
       <button type="button" className={quiet} onClick={onDone}>
@@ -266,6 +254,20 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
       </button>
     </div>
   );
+}
+
+/**
+ * Whether a QR code the camera read is one to stop at: a pairing code this
+ * page reads, or one of a newer Droppen — said so (`errorText`), not scanned
+ * past as if it were no pairing code at all. Exported for the tests.
+ */
+export function scannedOffer(text: string): boolean {
+  try {
+    offerFromText(text);
+    return true;
+  } catch (error) {
+    return error instanceof PairingError && error.kind === "newerOffer";
+  }
 }
 
 function PasteOffer({ onText }: { onText: (text: string) => void }) {

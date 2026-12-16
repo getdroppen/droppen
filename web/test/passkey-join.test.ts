@@ -188,7 +188,7 @@ test("…or by its 8-digit code: the PAKE run's keys are the join's", async () =
   try {
     const code = await r.startCode();
     const pairing = (await a.api.pairings(a.session.token)).find((p) => p.device === b.deviceId)!;
-    const running = runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1 }, pairing, code);
+    const running = runCodeInitiator({ api: a.api, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 0 }, pairing, code);
     let c: Candidate | null = null;
     void running.then((x) => (c = x));
     for (let i = 0; i < 50 && !c; i++) {

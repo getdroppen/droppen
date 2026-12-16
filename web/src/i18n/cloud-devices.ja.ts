@@ -140,6 +140,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "update Droppen on these devices first: {{hosts}}": "先にこれらのデバイスの Droppen を更新してください：{{hosts}}",
   "this change is not available on Droppen yet": "この変更はまだ Droppen で利用できません",
   "this page is older than your account: reload it to update Droppen": "このページはアカウントより古い版です。再読み込みして Droppen を更新してください",
+  "this pairing code comes from a newer Droppen: reload this page, then read it again": "このペアリングコードは新しい版の Droppen のものです。このページを再読み込みしてから、もう一度読み取ってください",
   "your new recovery words": "新しいリカバリーワード",
   "your recovery words": "リカバリーワード",
   "devices": "デバイス",
