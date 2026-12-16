@@ -36,9 +36,6 @@ pub use lookup::{
     archived_ids, count_claude_sessions, find_claude_session, find_claude_session_file, find_in_root, is_session_id, list_archived_claude_sessions,
     list_claude_sessions, load_claude_summary, probe_in_root, ClaudeSessionFile,
 };
-// `pub(super)` before the split, so it keeps that reach; nothing outside `claude` calls it today.
-#[allow(unused_imports)]
-pub(super) use summary::mark_owned;
 pub use summary::{scope_of, summarize_file};
 
 /// Claude Code's transcripts, for [`droppen_sessions::TranscriptSources`]: the sessions in

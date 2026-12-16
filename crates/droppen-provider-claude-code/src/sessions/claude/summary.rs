@@ -46,7 +46,7 @@ pub fn scope_of(root: ClaudeRoot) -> SessionScope {
 /// see [`SessionSummary::server`], which says why the two are different claims.
 /// So there is no early return on an empty registry any more: the rows still
 /// have to be told which server is answering for them.
-pub(in super::super) async fn mark_owned(paths: &Paths, summaries: &mut [SessionSummary]) {
+async fn mark_owned(paths: &Paths, summaries: &mut [SessionSummary]) {
     let local = droppen_instance::identity::ServerId::local(paths);
     let owned = droppen_sessions::owned_sessions::read(paths).await;
     for summary in summaries {
