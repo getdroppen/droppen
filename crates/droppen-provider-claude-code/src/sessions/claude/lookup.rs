@@ -66,11 +66,7 @@ pub async fn list_archived_claude_sessions(paths: &Paths, bindings: &BTreeMap<St
     list_claude_sessions_filtered(paths, bindings, true).await
 }
 
-async fn list_claude_sessions_filtered(
-    paths: &Paths,
-    bindings: &BTreeMap<String, String>,
-    only_archived: bool,
-) -> Vec<SessionSummary> {
+async fn list_claude_sessions_filtered(paths: &Paths, bindings: &BTreeMap<String, String>, only_archived: bool) -> Vec<SessionSummary> {
     // [`summarize_file`] takes a path and no instance, because a transcript is a
     // file on this machine and belongs to nobody here. This is where the index
     // it writes into is named — on the way past, by the caller that does hold a
@@ -195,10 +191,7 @@ pub async fn probe_in_root(paths: &Paths, root: ClaudeRoot, id: &str) -> droppen
                 let candidate = project.path().join(format!("{id}.jsonl"));
                 match tokio::fs::metadata(&candidate).await {
                     Ok(_) => return droppen_sessions::DiskPresence::Present,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::NotFound
-                            || error.kind() == std::io::ErrorKind::NotADirectory =>
-                    {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.kind() == std::io::ErrorKind::NotADirectory => {
                         // A stray regular file inside `projects/` (e.g. `.DS_Store`)
                         // produces `ENOTDIR` when stating `<file>/<id>.jsonl`; that is
                         // not a root read error.

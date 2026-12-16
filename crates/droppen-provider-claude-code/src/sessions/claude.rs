@@ -12,14 +12,14 @@ use std::sync::LazyLock;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
+use super::transcript::content_blocks;
+use crate::claude_roots;
+use droppen_base::time::mtime_ms;
+use droppen_instance::paths::{ClaudeRoot, Paths};
 use droppen_sessions::context::ContextUsage;
 use droppen_sessions::sources::{TokenUsage, UsageFile, UsageFold};
-use super::transcript::content_blocks;
 use droppen_sessions::util::{self, read_tail_lines, try_parse, FileCache};
 use droppen_sessions::{SessionStatus, SessionSummary, Source};
-use crate::claude_roots;
-use droppen_instance::paths::{ClaudeRoot, Paths};
-use droppen_base::time::mtime_ms;
 
 pub mod archive;
 pub mod continuation;
@@ -33,8 +33,8 @@ pub use activity::{claude_activity, claude_activity_status, live_claude_sessions
 use lookup::claude_disk_presence;
 pub(crate) use lookup::find_claude_session_file_including_archived;
 pub use lookup::{
-    archived_ids, count_claude_sessions, find_claude_session, find_claude_session_file, find_in_root, is_session_id,
-    list_archived_claude_sessions, list_claude_sessions, load_claude_summary, probe_in_root, ClaudeSessionFile,
+    archived_ids, count_claude_sessions, find_claude_session, find_claude_session_file, find_in_root, is_session_id, list_archived_claude_sessions,
+    list_claude_sessions, load_claude_summary, probe_in_root, ClaudeSessionFile,
 };
 // `pub(super)` before the split, so it keeps that reach; nothing outside `claude` calls it today.
 #[allow(unused_imports)]
@@ -97,17 +97,8 @@ impl ClaudeCodeSessions {
     /// transcript has not hit disk yet) and preserving any id in `keep_ids`
     /// (for example, orphans whose `composer_prefs` or `agent_names` rows were
     /// deferred to a subsequent boot pass by the prune batch cap).
-    pub async fn prune_owned_candidates(
-        &self,
-        paths: &Paths,
-        candidates: &[String],
-        keep_ids: &std::collections::HashSet<String>,
-    ) {
-        let ids: Vec<&str> = candidates
-            .iter()
-            .map(String::as_str)
-            .filter(|id| !keep_ids.contains(*id))
-            .collect();
+    pub async fn prune_owned_candidates(&self, paths: &Paths, candidates: &[String], keep_ids: &std::collections::HashSet<String>) {
+        let ids: Vec<&str> = candidates.iter().map(String::as_str).filter(|id| !keep_ids.contains(*id)).collect();
         if ids.is_empty() {
             return;
         }
@@ -145,9 +136,8 @@ impl ProjectsDirExt for Path {
             return false;
         };
         projects.flatten().any(|project| {
-            std::fs::read_dir(project.path()).is_ok_and(|mut files| {
-                files.any(|file| file.is_ok_and(|file| file.path().extension().is_some_and(|ext| ext == "jsonl")))
-            })
+            std::fs::read_dir(project.path())
+                .is_ok_and(|mut files| files.any(|file| file.is_ok_and(|file| file.path().extension().is_some_and(|ext| ext == "jsonl"))))
         })
     }
 }
@@ -168,11 +158,7 @@ impl droppen_sessions::Transcripts for ClaudeCodeSessions {
     /// Any transcript in the instance's own Claude root, without reading one.
     fn has_own_sessions<'a>(&'a self, paths: &'a Paths) -> BoxFuture<'a, bool> {
         let projects = claude_roots::ClaudeRoots::of(paths).projects_dir(ClaudeRoot::Managed);
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || projects.has_transcript())
-                .await
-                .unwrap_or(true)
-        })
+        Box::pin(async move { tokio::task::spawn_blocking(move || projects.has_transcript()).await.unwrap_or(true) })
     }
 
     fn find<'a>(&'a self, paths: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
@@ -243,7 +229,11 @@ impl droppen_sessions::Transcripts for ClaudeCodeSessions {
     // poll interval.
     fn watch_dirs<'a>(&'a self, paths: &'a Paths) -> BoxFuture<'a, Vec<PathBuf>> {
         Box::pin(async move {
-            let dirs: Vec<PathBuf> = claude_roots::ClaudeRoots::of(paths).projects_dirs().into_iter().map(|(_, dir)| dir).collect();
+            let dirs: Vec<PathBuf> = claude_roots::ClaudeRoots::of(paths)
+                .projects_dirs()
+                .into_iter()
+                .map(|(_, dir)| dir)
+                .collect();
             for dir in &dirs {
                 let _ = tokio::fs::create_dir_all(dir).await;
             }

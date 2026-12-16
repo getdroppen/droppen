@@ -311,10 +311,7 @@ static ACTIVITY_CACHE: LazyLock<FileCache<ClaudeActivity>> = LazyLock::new(|| Fi
 /// doubling chunks, and [`STATUS_SCAN_BUDGET`] is where that stops.
 pub async fn claude_activity(file_path: &Path) -> ClaudeActivity {
     let settled = |status| ClaudeActivity { status, asking: false };
-    let stamp = tokio::fs::metadata(file_path)
-        .await
-        .ok()
-        .map(|meta| (mtime_ms(&meta), meta.len()));
+    let stamp = tokio::fs::metadata(file_path).await.ok().map(|meta| (mtime_ms(&meta), meta.len()));
     if let Some((mtime, size)) = stamp {
         if let Some(cached) = ACTIVITY_CACHE.get(file_path, mtime, size) {
             return cached;
