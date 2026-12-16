@@ -1,4 +1,18 @@
-type Json = Map<String, Value>;
+//! Pure conversions from Claude JSONL blocks, envelopes, deliveries, and
+//! local-command outputs into normalized [`TranscriptItem`] values.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use droppen_http::openapi_ext::Nullable;
+use droppen_sessions::chat_delivery::DeliveredAttachments;
+use droppen_sessions::item_log::ItemLog;
+use droppen_sessions::util::{
+    clip, is_renderable_image, make_item, make_tool_item, ItemKind, PatchHunk, Role, ToolDisplay, TranscriptItem, DETAIL_LIMIT,
+};
+use serde_json::{Map, Value};
+
+pub(super) type Json = Map<String, Value>;
 
 /// Content blocks of a `message`, normalizing the string shorthand.
 pub fn content_blocks(message: Option<&Value>) -> Vec<Json> {
@@ -108,7 +122,7 @@ fn task_notification_item(text: &str, timestamp: Option<&str>) -> TranscriptItem
 /// system row, like a task notification: one line naming the sender, the
 /// report itself as `detail`, which the harness indents by two spaces under a
 /// fixed preamble that ends in "The report follows:".
-fn peer_message_item(text: &str, from: Option<&str>, timestamp: Option<&str>) -> TranscriptItem {
+pub(super) fn peer_message_item(text: &str, from: Option<&str>, timestamp: Option<&str>) -> TranscriptItem {
     static FROM: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static ENVELOPE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let from_attr = FROM.get_or_init(|| regex::Regex::new(r#"^\s*<agent-message\s+from="([^"]+)""#).expect("valid from pattern"));
@@ -160,7 +174,7 @@ fn peer_message_item(text: &str, from: Option<&str>, timestamp: Option<&str>) ->
 /// happened — the summary that follows it is an ordinary-looking `user` entry —
 /// so it becomes an item of its own and [`attach_compact_summary`] hangs the
 /// summary off it rather than letting it render as a turn the user never typed.
-fn compact_boundary_item(entry: &Json, timestamp: Option<&str>) -> TranscriptItem {
+pub(super) fn compact_boundary_item(entry: &Json, timestamp: Option<&str>) -> TranscriptItem {
     let label = entry
         .get("content")
         .and_then(Value::as_str)
@@ -195,7 +209,7 @@ fn compact_boundary_item(entry: &Json, timestamp: Option<&str>) -> TranscriptIte
 /// line 4508 is the entire record of the next hundred and five answers coming
 /// from `claude-opus-4-8` instead of the model that was asked for. A quiet
 /// system line is the smallest thing that makes it visible.
-fn model_fallback_item(block: &Json, timestamp: Option<&str>) -> TranscriptItem {
+pub(super) fn model_fallback_item(block: &Json, timestamp: Option<&str>) -> TranscriptItem {
     let model = |key: &str| {
         block
             .get(key)
@@ -225,7 +239,7 @@ fn model_fallback_item(block: &Json, timestamp: Option<&str>) -> TranscriptItem 
 ///
 /// Only compares timestamps written the same way (UTC, `Z`-suffixed), which is
 /// the only shape Claude Code writes; anything else is left exactly as it came.
-fn clamped_timestamp(items: &ItemLog, timestamp: Option<&str>) -> Option<String> {
+pub(super) fn clamped_timestamp(items: &ItemLog, timestamp: Option<&str>) -> Option<String> {
     let utc = |value: &str| value.ends_with('Z');
     let previous = items.items().iter().rev().find_map(|item| item.timestamp.as_ref()).filter(|value| utc(value));
     match (timestamp, previous) {
@@ -241,7 +255,7 @@ fn clamped_timestamp(items: &ItemLog, timestamp: Option<&str>) -> Option<String>
 /// typed — which is how a compact used to arrive as an unexplained wall of
 /// English. Falls back to a boundary of its own when the real one is not in
 /// this window, because dropping it would lose the summary entirely.
-fn attach_compact_summary(items: &mut ItemLog, summary: &str, timestamp: Option<&str>) -> Option<TranscriptItem> {
+pub(super) fn attach_compact_summary(items: &mut ItemLog, summary: &str, timestamp: Option<&str>) -> Option<TranscriptItem> {
     if items.attach_detail(ItemKind::Compact, summary) {
         return None;
     }
@@ -284,7 +298,7 @@ impl AttachDetailExt for ItemLog {
 }
 
 /// What one text block of a `user` entry turned into.
-enum UserLine {
+pub(super) enum UserLine {
     /// A finished item, ready to append. Boxed because it dwarfs the other
     /// variant, and every user text block goes through this type.
     Item(Box<TranscriptItem>),
@@ -299,7 +313,7 @@ enum UserLine {
 /// printed it; folded into the command's own chip it reads as one event.
 /// `failed` marks stderr: a `/compact` that hit a wall has to look like one,
 /// not like a command whose answer happened to be the error sentence.
-fn attach_command_output(items: &mut ItemLog, body: &str, failed: bool, timestamp: Option<&str>) -> Option<TranscriptItem> {
+pub(super) fn attach_command_output(items: &mut ItemLog, body: &str, failed: bool, timestamp: Option<&str>) -> Option<TranscriptItem> {
     if items.attach_detail(ItemKind::Command, body) {
         if failed {
             if let Some(last) = items.last_mut() {
@@ -319,7 +333,7 @@ fn attach_command_output(items: &mut ItemLog, body: &str, failed: bool, timestam
 /// The CLI answers a local command this way — `/compact` above all, whose
 /// failure it writes as `<local-command-stderr>`. stdout is the command's own
 /// answer; stderr is why it did nothing, and both belong on the command's chip.
-fn local_command_output(content: &str) -> Option<(String, bool)> {
+pub(super) fn local_command_output(content: &str) -> Option<(String, bool)> {
     static STDOUT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static STDERR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let stdout = STDOUT.get_or_init(|| {
@@ -341,7 +355,7 @@ fn local_command_output(content: &str) -> Option<(String, bool)> {
 /// Apply a matched delivery record onto a user item: strip CLI `[Image #N]`
 /// markers and inlined chat file blocks, and merge native images/files with
 /// any fallback suffix attachments already parsed from `raw_text`.
-fn apply_delivery(item: &mut TranscriptItem, delivery: &DeliveredAttachments) {
+pub(super) fn apply_delivery(item: &mut TranscriptItem, delivery: &DeliveredAttachments) {
     if !delivery.images.is_empty() {
         item.text = droppen_sessions::chat_delivery::strip_image_markers(&item.text)
             .trim()
@@ -389,7 +403,7 @@ fn apply_delivery(item: &mut TranscriptItem, delivery: &DeliveredAttachments) {
 /// User entries carry several kinds of machine chatter (slash-command metadata,
 /// task notifications, interrupt markers, attached-image suffixes). Turn them
 /// into quiet system lines / thumbnails instead of raw XML walls.
-fn claude_user_item(raw_text: &str, timestamp: Option<&str>, delivery: Option<&DeliveredAttachments>) -> Option<UserLine> {
+pub(super) fn claude_user_item(raw_text: &str, timestamp: Option<&str>, delivery: Option<&DeliveredAttachments>) -> Option<UserLine> {
     static COMMAND: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static COMMAND_STDOUT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static INTERRUPT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -453,7 +467,7 @@ fn claude_user_item(raw_text: &str, timestamp: Option<&str>, delivery: Option<&D
 /// A malformed hunk is dropped rather than failing the entry, and a `Write` that
 /// creates a file records an empty patch, which is `None` here: there is no diff
 /// to show, and an empty list would only make every renderer test for it.
-fn structured_patch(entry: &Json) -> Option<Vec<PatchHunk>> {
+pub(super) fn structured_patch(entry: &Json) -> Option<Vec<PatchHunk>> {
     let rows = entry
         .get("toolUseResult")
         .and_then(Value::as_object)?
@@ -482,14 +496,14 @@ fn structured_patch(entry: &Json) -> Option<Vec<PatchHunk>> {
 /// on it, a path outside the home directory (which the download route refuses),
 /// or a file no `<img>` can render — and the display's own `[N image]` note
 /// stays as the fallback.
-fn result_images(
+pub(super) fn result_images(
     content: Option<&Value>,
     tool_use_id: Option<&str>,
     tool_paths: &HashMap<String, String>,
     home: &Path,
     cwd: Option<&str>,
 ) -> Option<Vec<String>> {
-    if super::claude::tool_display::result_image_count(content) == 0 {
+    if super::super::claude::tool_display::result_image_count(content) == 0 {
         return None;
     }
     let named = tool_paths.get(tool_use_id?)?;

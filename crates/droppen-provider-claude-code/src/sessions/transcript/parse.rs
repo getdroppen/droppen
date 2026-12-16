@@ -1,3 +1,30 @@
+//! Resumable line-by-line state machine ([`ClaudeParse`]) and queued-command
+//! classification for Claude JSONL transcripts.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use droppen_http::openapi_ext::Nullable;
+use droppen_sessions::chat_delivery::ChatDeliveries;
+use droppen_sessions::item_log::ItemLog;
+use droppen_sessions::mentions::Mentions;
+use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
+use droppen_sessions::tool_display::{extract_questions, shorten_tool_name};
+use droppen_sessions::util::{make_item, make_tool_item, try_parse, ItemKind, Role, TranscriptItem};
+use droppen_sessions::{chats_cwd, Source};
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+
+use super::items::{
+    apply_delivery, attach_command_output, attach_compact_summary, block_text, clamped_timestamp, claude_user_item,
+    compact_boundary_item, content_blocks, local_command_output, model_fallback_item, peer_message_item, result_images,
+    structured_patch, Json, UserLine,
+};
+use super::subagents::agent_metas_for;
+use super::super::claude::tool_display::{display_claude_tool_result, display_claude_tool_use};
+
 /// The text of a message that was sitting in the CLI's input queue.
 ///
 /// `prompt` is either a bare string or the block list of a user message, and a
@@ -150,7 +177,7 @@ pub(crate) fn absorbed_prompt(entry: &Value) -> Option<String> {
 /// A parse of a Claude transcript under way: what reading one entry needs to
 /// know of the entries before it. A parse that goes on from this one takes it
 /// over whole ([`Resumed::state`]).
-struct ClaudeParse {
+pub(super) struct ClaudeParse {
     /// Whether entries marked `isSidechain` are kept (they are the subagent's
     /// own transcript, browsed separately).
     sidechain: bool,
@@ -192,7 +219,7 @@ struct ClaudeParse {
 
 impl ClaudeParse {
     /// Nothing read yet.
-    fn new(file_path: &Path, sidechain: bool) -> Self {
+    pub(super) fn new(file_path: &Path, sidechain: bool) -> Self {
         Self {
             sidechain,
             session_id: file_path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -523,7 +550,7 @@ impl ClaudeParse {
 }
 
 /// The main chain's parse, which the loader goes on from.
-impl Resumable for super::claude::ClaudeCodeSessions {
+impl Resumable for super::super::claude::ClaudeCodeSessions {
     fn read<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, file_path: &'a Path, lines: ResumableLines) -> BoxFuture<'a, std::io::Result<Resumed>> {
         Box::pin(run(paths, file_path, lines, ClaudeParse::new(file_path, false), ItemLog::new()))
     }
@@ -568,7 +595,7 @@ impl Resumable for super::claude::ClaudeCodeSessions {
 }
 
 /// Read `lines` into `items` with `parse`, and finish.
-async fn run(
+pub(super) async fn run(
     paths: &droppen_instance::paths::Paths,
     file_path: &Path,
     mut lines: ResumableLines,

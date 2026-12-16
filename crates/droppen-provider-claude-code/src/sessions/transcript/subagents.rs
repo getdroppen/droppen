@@ -1,3 +1,13 @@
+//! Discovery and metadata readers for Claude Code subagent sidecar files under
+//! each session's `subagents/` directory.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use droppen_sessions::sidecars::{AgentEntry, SubagentMeta};
+
+use super::subagent_cache;
+
 /// Subagent transcripts live next to the session file: `<dir>/<sid>/subagents/agent-<id>.jsonl`.
 pub fn subagent_dir(session_file: &Path) -> PathBuf {
     let stem = session_file.to_string_lossy();
@@ -31,7 +41,7 @@ pub struct SubagentFile {
 }
 
 /// `agent-<id>.jsonl` / `agent-<id>.meta.json` -> the id and the kind.
-fn parse_agent_file_name(name: &str) -> Option<(String, SubagentFileKind)> {
+pub(super) fn parse_agent_file_name(name: &str) -> Option<(String, SubagentFileKind)> {
     let rest = name.strip_prefix("agent-")?;
     if let Some(id) = rest.strip_suffix(".jsonl") {
         return Some((id.to_string(), SubagentFileKind::Transcript));
@@ -164,7 +174,7 @@ pub async fn list_session_agents(session_file: &Path) -> Vec<AgentEntry> {
 /// agents did this session spawn", answered by the metas under its own
 /// `subagents/` directory; for a subagent's file it is "which agents did *this
 /// agent* spawn", answered by the metas beside it that name it as their parent.
-async fn agent_metas_for(file_path: &Path, sidechain: bool) -> Vec<SubagentMeta> {
+pub(super) async fn agent_metas_for(file_path: &Path, sidechain: bool) -> Vec<SubagentMeta> {
     if !sidechain {
         return list_subagents(file_path).await;
     }

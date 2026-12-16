@@ -14,31 +14,38 @@
 //! ones a parse from the start would make; the tests in
 //! `transcript_resume_tests` hold it to that.
 
-use std::any::Any;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use serde_json::{Map, Value};
 
-use droppen_sessions::chat_delivery::{ChatDeliveries, DeliveredAttachments};
 use droppen_sessions::item_log::ItemLog;
-use droppen_sessions::mentions::Mentions;
-use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
+#[cfg(doc)]
+use droppen_sessions::resume::Resumable;
+use droppen_sessions::resume::{ResumableLines, Resumed};
 use droppen_sessions::sidecars::{AgentEntry, SubagentMeta, Subagents};
-use droppen_sessions::{chats_cwd, Source};
-use super::claude::tool_display::{display_claude_tool_result, display_claude_tool_use};
-use droppen_sessions::tool_display::{extract_questions, shorten_tool_name};
-use droppen_sessions::util::{
-    clip, is_renderable_image, make_item, make_tool_item, try_parse, ItemKind, PatchHunk, Role, ToolDisplay, TranscriptItem, DETAIL_LIMIT,
-};
-use droppen_http::openapi_ext::Nullable;
+use droppen_sessions::util::TranscriptItem;
 
-pub(super) mod subagent_cache;
+#[cfg(test)]
+use droppen_sessions::util::{ItemKind, Role};
+#[cfg(test)]
+use droppen_sessions::Source;
+#[cfg(test)]
+use serde_json::Value;
+
 mod items;
 mod parse;
+pub(super) mod subagent_cache;
 mod subagents;
+
+pub use items::{block_text, content_blocks, user_title_candidate};
+pub(crate) use parse::absorbed_prompt;
+use parse::{run, ClaudeParse};
+pub use subagents::{
+    find_subagent_file, list_agent_metas, list_session_agents, list_subagents, subagent_dir, subagent_path, SubagentFile,
+    SubagentFileKind, SubagentFilesExt,
+};
+use subagents::parse_agent_file_name;
 
 /// Claude Code's subagents, for [`droppen_sessions::Transcripts::subagents`]: the
 /// transcripts under each session's `subagents/` directory.
