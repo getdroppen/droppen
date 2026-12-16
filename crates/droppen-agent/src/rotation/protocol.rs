@@ -557,20 +557,6 @@ pub fn renewed_away(st: &AgentState, identity: &MachineIdentity) -> bool {
         .is_some_and(|d| (d.info.sign_key, d.info.dh_key) != (identity.sign_public(), identity.dh_public()))
 }
 
-/// Whether this computer's device role (and its relay connections) may sign
-/// in with the key in use now (`docs/host-identity-rotation.md` §3.5
-/// 「不拿旧钥误伤自己」): always while no staged seed is kept; while one is,
-/// only while the link is signed in with the key in use on a connection that
-/// heard from the hub within [`LIVE_MS`] by the wall clock — a renewal
-/// committed while this device slept, its chain still stale, would make
-/// that key retired, and the hub keeps a retired key's sign-in as evidence
-/// against this very device. Never once its own chain names other keys for
-/// it ([`renewed_away`]: a renewal the link has not taken yet, or one made
-/// elsewhere).
-pub(in super::super) fn device_role_may_sign_in(shared: &Shared) -> bool {
-    device_role_may_sign_in_at(shared, now_ms_u64())
-}
-
 /// [`device_role_may_sign_in`] at wall-clock time `now`.
 pub(in super::super) fn device_role_may_sign_in_at(shared: &Shared, now: u64) -> bool {
     if renewed_away(&shared.state.lock().expect("agent state"), &shared.identity) {

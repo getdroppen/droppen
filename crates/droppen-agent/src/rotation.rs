@@ -103,9 +103,8 @@ pub(super) use enroll::BETWEEN_SAVE_AND_SWAP;
 #[cfg(test)]
 use enroll::CRASH_AFTER_ARCHIVE;
 pub use enroll::{finish_re_enroll, identity_for_enrolling, re_enroll_fresh, Status};
-#[cfg(test)]
 pub(super) use protocol::device_role_may_sign_in_at;
-pub(super) use protocol::{device_role_may_sign_in, late_answer, on_chain, on_pending, rotate};
+pub(super) use protocol::{late_answer, on_chain, on_pending, rotate};
 #[cfg(test)]
 use protocol::{log_code, make_room};
 pub use protocol::{renewed_away, STAGED_KEY_UNREADABLE};
@@ -339,6 +338,20 @@ fn proof(account: &str, machine: &str, staged: &StagedSeed, old: &MachineIdentit
         &staged.nonce,
         staged.assurance,
     )
+}
+
+/// Whether this computer's device role (and its relay connections) may sign
+/// in with the key in use now (`docs/host-identity-rotation.md` §3.5
+/// 「不拿旧钥误伤自己」): always while no staged seed is kept; while one is,
+/// only while the link is signed in with the key in use on a connection that
+/// heard from the hub within [`LIVE_MS`] by the wall clock — a renewal
+/// committed while this device slept, its chain still stale, would make
+/// that key retired, and the hub keeps a retired key's sign-in as evidence
+/// against this very device. Never once its own chain names other keys for
+/// it ([`renewed_away`]: a renewal the link has not taken yet, or one made
+/// elsewhere).
+pub(super) fn device_role_may_sign_in(shared: &Shared) -> bool {
+    device_role_may_sign_in_at(shared, now_ms_u64())
 }
 
 #[cfg(test)]
