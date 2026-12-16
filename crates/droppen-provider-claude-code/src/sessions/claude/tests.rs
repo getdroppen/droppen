@@ -2,6 +2,12 @@ use super::*;
 use droppen_sessions::context::{context_window, resolve_window, DEFAULT_CONTEXT_WINDOW, LARGE_CONTEXT_WINDOW};
 use std::io::Write;
 
+use super::activity::{known_start_ms, stale, MIN_STARTED_AT_MS, START_SLACK};
+use super::summary::{LIST_CACHE, TAIL_BYTES};
+use droppen_http::openapi_ext::Nullable;
+use droppen_sessions::SessionScope;
+use std::collections::HashMap;
+
 /// A claude id is recorded *before* its spawn, so a launch that failed
 /// leaves an entry for a session that never existed — and a transcript the
 /// user deletes leaves one for a session that no longer does.
