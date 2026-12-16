@@ -517,6 +517,32 @@ test("numeric code: no claim settles at the wait's end, or at once when the pair
     abandonCandidate(c);
     await b.api.closePairing(b.session.token, id);
   }
+  // A moment offline while it looks: asked again, and the claim that came meanwhile is read.
+  {
+    const { id, pairing } = await openedBy(a, b);
+    // Offline three times once the answer is read: while the claim is looked for.
+    let answered = false;
+    let drops = 0;
+    const flaky = {
+      postPairingMessage: a.api.postPairingMessage.bind(a.api),
+      pairingMessages: async (token: string, of: string, after: number) => {
+        if (answered && drops < 3) {
+          drops++;
+          throw new TypeError("Failed to fetch");
+        }
+        const got = await a.api.pairingMessages(token, of, after);
+        answered ||= got.some((m) => m.from === "responder");
+        return got;
+      },
+    };
+    const answering = answerByHand(b, id, "14142135", async (secret) => encodeClaim(await createClaim(OLD, secret)), 100);
+    const c = await runCodeInitiator({ api: flaky, token: a.session.token, account: a.account, pollMs: 1, claimWaitMs: 5_000 }, pairing, "14142135");
+    await answering;
+    assert.equal(await c.replaces, OLD);
+    assert.ok(drops > 0, "it was offline for a moment");
+    abandonCandidate(c);
+    await b.api.closePairing(b.session.token, id);
+  }
   // The new device closed its pairing (it got its keys, or gave up): no claim can come, nothing more to wait for.
   {
     const { id, pairing } = await openedBy(a, b);

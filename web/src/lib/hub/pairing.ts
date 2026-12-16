@@ -573,8 +573,8 @@ export async function runCodeInitiator(deps: InitiatorDeps, pairing: PairingSumm
  * The new device's claim after its answer (numbered `answer`): the first
  * later responder message that decodes and checks with the run's pairing
  * secret — in `seen` (what came with the answer), then every `pollMs` until
- * {@link CLAIM_WAIT_MS} after the answer. `null` once that passes, the
- * pairing is gone, or the hub cannot be reached. Never rejects. Checks with a
+ * {@link CLAIM_WAIT_MS} after the answer, asking again through a moment
+ * offline. `null` once that passes or the pairing is gone. Never rejects. Checks with a
  * copy of the secret: the candidate's is zeroed once the delivery is made.
  */
 async function claimAfter(deps: InitiatorDeps, pairing: string, answer: number, seen: PairingMessage[], pairSecret: Bytes): Promise<string | null> {
@@ -598,10 +598,16 @@ async function claimAfter(deps: InitiatorDeps, pairing: string, answer: number, 
       const left = deadline - Date.now();
       if (left <= 0 || deps.signal?.aborted) return null;
       await sleep(Math.min(deps.pollMs ?? 1000, left));
-      messages = await deps.api.pairingMessages(deps.token, pairing, after);
+      try {
+        messages = await deps.api.pairingMessages(deps.token, pairing, after);
+      } catch (error) {
+        // The pairing went away (the new device closed it, or it lapsed): no claim can come.
+        if (error instanceof HubApiError && error.status === 404) return null;
+        // A moment offline, or the hub unwell: asked again until the wait is over.
+        messages = [];
+      }
     }
   } catch {
-    // The pairing went away (the new device closed it, or it lapsed), or the hub is out of reach: no claim.
     return null;
   } finally {
     secret.fill(0);
