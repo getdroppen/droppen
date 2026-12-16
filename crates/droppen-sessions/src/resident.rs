@@ -1,3 +1,14 @@
+//! Wire representations of a live resident CLI process, its queued messages,
+//! background tasks, and live ACP Turbo state.
+
+use droppen_http::openapi_ext::{Nullable, Optional};
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+#[cfg(doc)]
+use crate::apply_driver;
+use crate::status::SessionActivity;
+
 /// Where a resident process is in its cycle.
 ///
 /// The wire form of `provider::common::Phase`. A separate type because

@@ -1,3 +1,27 @@
+//! Session API, serde, and OpenAPI schema models: list rows, detail payloads,
+//! injection records, transcript-recorded CLI choices, and server settings.
+
+use droppen_http::openapi_ext::Nullable;
+#[cfg(doc)]
+use droppen_instance::identity::ServerId;
+use droppen_instance::paths::ClaudeRoot;
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use crate::account::{self, AccountRef};
+#[cfg(doc)]
+use crate::apply_driver;
+use crate::children;
+#[cfg(doc)]
+use crate::context;
+use crate::context::ModelIdExt;
+use crate::delivery;
+#[cfg(doc)]
+use crate::owned_sessions;
+use crate::resident::ResidentInfo;
+use crate::status::{SessionActivity, SessionScope, SessionStatus, Source};
+use crate::util::TranscriptItem;
+
 /// One row in the session list.
 #[derive(Debug, Clone, Serialize, Deserialize, Schematic)]
 #[serde(rename_all = "camelCase")]

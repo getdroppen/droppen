@@ -1,3 +1,12 @@
+//! Transcript mtime+size signatures and monotonic append/growth checks shared
+//! by the transcript cache and `?sig=` polling.
+
+use std::path::Path;
+
+use droppen_base::time::mtime_ms;
+
+use crate::compressed;
+
 /// The mtime+size signature the transcript cache and the `?sig=` poll share.
 ///
 /// Of the transcript in the form it is on disk ([`compressed`]), by the length

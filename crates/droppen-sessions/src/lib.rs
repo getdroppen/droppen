@@ -40,28 +40,25 @@ pub mod titles;
 pub mod tool_display;
 pub mod util;
 
+mod choice;
 mod models;
 mod resident;
 mod signature;
 mod status;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
-use gotcha::Schematic;
-use serde::{Deserialize, Serialize};
-
+use droppen_http::openapi_ext::Nullable;
 use droppen_instance::identity::ServerId;
-use droppen_http::openapi_ext::{Nullable, Optional};
-use droppen_instance::paths::{ClaudeRoot, Paths};
-use droppen_base::time::mtime_ms;
-pub use reference::SessionRef;
-pub use sources::{DiskPresence, TranscriptSources, Transcripts};
+use droppen_instance::paths::Paths;
 
+pub use models::{CliChoice, Injection, InjectionRunState, SessionDetail, SessionList, SessionSummary, Settings};
 pub use purge::Purged;
-use account::AccountRef;
-use context::ModelIdExt;
-use util::TranscriptItem;
+pub use reference::SessionRef;
+pub use resident::{BackgroundTask, QueuedMessage, ResidentInfo, ResidentPhase, TurboLive};
+pub use signature::{file_signature, growth, may_have_grown, Growth};
+pub use sources::{DiskPresence, TranscriptSources, Transcripts};
+pub use status::{chats_cwd, ScopeFilter, SessionActivity, SessionScope, SessionStatus, Source};
 
 /// What the driver subsystem knows about the sessions being listed.
 ///
@@ -213,8 +210,6 @@ pub fn apply_driver(summary: &mut SessionSummary, resident: Option<&ResidentInfo
     }
     summary.resident = Nullable(resident.cloned());
 }
-
-mod choice;
 
 impl TranscriptSources {
     /// Every session both CLIs know about, filtered and newest first.

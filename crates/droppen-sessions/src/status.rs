@@ -1,3 +1,17 @@
+//! Core session identity, status, activity, ownership scope, and chat
+//! exclusion-path primitives shared across this crate.
+
+use std::path::PathBuf;
+
+use droppen_instance::paths::Paths;
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+#[cfg(doc)]
+use crate::models::SessionSummary;
+#[cfg(doc)]
+use crate::resident::ResidentInfo;
+
 /// Which CLI a session belongs to.
 // Ordered as declared: `TranscriptSources` lists the sources in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Schematic)]
