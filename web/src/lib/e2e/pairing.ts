@@ -50,8 +50,11 @@ export const MAX_REPLACES_LEN = 21;
 
 export class PairingError extends Error {
   constructor(
-    /** `newerOffer`: a pairing code of a version past the newest this page reads (a reload reads it). */
-    readonly kind: "badOffer" | "newerOffer" | "badTag" | "wrongAccount" | "fingerprint" | "sender" | "notListed" | "badAnswer" | "badClaim",
+    /**
+     * `newerOffer`: a pairing code of a version past the newest this page reads (a reload reads it).
+     * `badReplaces`: a `replaces` to write that no reader takes ({@link MAX_REPLACES_LEN}).
+     */
+    readonly kind: "badOffer" | "newerOffer" | "badTag" | "wrongAccount" | "fingerprint" | "sender" | "notListed" | "badAnswer" | "badClaim" | "badReplaces",
     message: string,
   ) {
     super(message);
@@ -69,8 +72,12 @@ export interface Offer {
   replaces?: string;
 }
 
-/** v1: `u8 1 ‖ str16 account ‖ str16 device ‖ 32 sign ‖ 32 dh ‖ 32 secret`; v2: `2` first and `str16 replaces` last. */
+/**
+ * v1: `u8 1 ‖ str16 account ‖ str16 device ‖ 32 sign ‖ 32 dh ‖ 32 secret`; v2: `2` first and `str16 replaces` last.
+ * A `replaces` no reader takes is a `badReplaces`, and nothing is written.
+ */
 export function encodeOffer(o: Offer): Bytes {
+  if (o.replaces !== undefined) replacesToWrite(o.replaces);
   const w = new Writer().u8(o.replaces === undefined ? OFFER_V1 : OFFER_V2).str16(o.account).str16(o.device).raw(o.signKey).raw(o.dhKey).raw(o.secret);
   if (o.replaces !== undefined) w.str16(o.replaces);
   return w.finish();
@@ -106,10 +113,24 @@ export function offerFromText(text: string): Offer {
   }
 }
 
-/** A `replaces` field: a device id of 1 to {@link MAX_REPLACES_LEN} printable ASCII bytes, as the chain's ids are. */
+/**
+ * Whether `id` may be named as replaced, in an offer or a claim: a device id
+ * of 1 to {@link MAX_REPLACES_LEN} printable ASCII bytes, as the chain's ids
+ * are. What is read and what is written both hold to it.
+ */
+function validReplaces(id: string): boolean {
+  return id.length <= MAX_REPLACES_LEN && /^[\x21-\x7e]+$/.test(id);
+}
+
 function readReplaces(r: Reader): string {
   const id = r.str16("replaced device id", MAX_REPLACES_LEN);
-  if (!/^[\x21-\x7e]+$/.test(id)) throw new DecodeError("invalid replaced device id");
+  if (!validReplaces(id)) throw new DecodeError("invalid replaced device id");
+  return id;
+}
+
+/** `id`, to write as a `replaces`: a `badReplaces` if no reader would take it. */
+function replacesToWrite(id: string): string {
+  if (!validReplaces(id)) throw new PairingError("badReplaces", `a replaced device id is 1 to ${MAX_REPLACES_LEN} printable ASCII characters`);
   return id;
 }
 
@@ -184,8 +205,9 @@ export interface Claim {
   tag: Bytes;
 }
 
+/** A `replaces` no reader takes is a `badReplaces`: nothing is written or MAC'd. */
 function claimBody(replaces: string): Bytes {
-  return new Writer().u8(CLAIM_VERSION).str16(replaces).finish();
+  return new Writer().u8(CLAIM_VERSION).str16(replacesToWrite(replaces)).finish();
 }
 
 /** The new device's claim that it replaces `replaces`, MAC'd with the run's `pairSecret`. */

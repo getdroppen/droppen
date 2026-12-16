@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use droppen_devkit::{rpc, Device, HubUrl, Link};
-use droppen_proto::pairing::Offer;
+use droppen_proto::pairing::{Offer, Replaces};
 use droppen_proto::stream::status_stream;
 use serde_json::json;
 
@@ -89,7 +89,7 @@ impl Session {
         match words.as_slice() {
             ["offer"] | ["offer", "--replaces", _] => {
                 let offer = Offer {
-                    replaces: words.get(2).map(|r| r.to_string()),
+                    replaces: replaces_arg(&words)?,
                     ..self.device.offer()
                 };
                 println!("OFFER {}", offer.to_text());
@@ -98,6 +98,7 @@ impl Session {
                 Ok(format!("paired by offer: {n} user key epoch(s); device {}", self.device.id))
             }
             ["code"] | ["code", "--replaces", _] => {
+                let replaces = replaces_arg(&words)?;
                 let code = format!(
                     "{:08}",
                     u32::from_le_bytes(droppen_devkit::random_key()[..4].try_into().expect("4")) % 100_000_000
@@ -105,7 +106,7 @@ impl Session {
                 println!("CODE {code} DEVICE {}", self.device.id);
                 let n = self
                     .device
-                    .pair_by_code_replacing(&code, words.get(2).copied(), Duration::from_secs(600))
+                    .pair_by_code_replacing(&code, replaces.as_ref(), Duration::from_secs(600))
                     .await?;
                 self.reset_link();
                 Ok(format!("paired by code: {n} user key epoch(s); device {}", self.device.id))
@@ -341,6 +342,15 @@ impl Session {
     }
 }
 
+/// `offer`'s or `code`'s `--replaces <device>`, checked before anything is
+/// shown or opened: only a device id the other end reads goes out.
+fn replaces_arg(words: &[&str]) -> Result<Option<Replaces>> {
+    words
+        .get(2)
+        .map(|id| Replaces::new(id).map_err(|e| format!("--replaces: {e}")))
+        .transpose()
+}
+
 #[tokio::main]
 async fn main() {
     droppen_client::ensure_tls_provider();
@@ -432,6 +442,22 @@ async fn main() {
         match session.run(&line).await {
             Ok(out) => println!("ok {out}"),
             Err(e) => println!("error {e}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replaces_arg;
+
+    #[test]
+    fn replaces_is_checked_before_anything_is_shown() {
+        assert_eq!(replaces_arg(&["offer"]), Ok(None));
+        let named = replaces_arg(&["code", "--replaces", "d-7654zyxwvutsrqpo"]).unwrap();
+        assert_eq!(named.as_ref().map(|r| r.as_str()), Some("d-7654zyxwvutsrqpo"));
+        for id in ["d-7654zyxwvutsrqpo-xyz", "d-7654é"] {
+            let refused = replaces_arg(&["offer", "--replaces", id]).unwrap_err();
+            assert!(refused.starts_with("--replaces: "), "{id}: {refused}");
         }
     }
 }

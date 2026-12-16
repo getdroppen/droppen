@@ -20,6 +20,7 @@ use droppen_devkit::{hex, unhex, Device, HubUrl};
 use droppen_proto::chain::{Accept, Action, ChainClock, ChainState, Entry, VERSION_3};
 use droppen_proto::identity::{EnrollCode, MachineIdentity};
 use droppen_proto::keys::DhKeypair;
+use droppen_proto::pairing::Replaces;
 use droppen_proto::wrap::{self, Purpose, SealContext, SealedKey};
 use serde_json::{json, Value};
 
@@ -56,6 +57,8 @@ struct Hub {
     log: Vec<String>,
     /// Mail for a recipient refused once, with this message (400 `bad_request`).
     refuse_mail: BTreeMap<String, String>,
+    /// A responder's second message on a pairing (a claim after its answer) refused (503).
+    refuse_claims: bool,
 }
 
 type Shared = Arc<Mutex<Hub>>;
@@ -223,9 +226,13 @@ async fn pairings(State(hub): State<Shared>) -> Json<Value> {
 
 async fn pairing_post(State(hub): State<Shared>, Path(id): Path<String>, Json(b): Json<Value>) -> Response {
     let mut h = hub.lock().unwrap();
+    let refuse_claims = h.refuse_claims;
     let Some((_, messages)) = h.pairings.get_mut(&id) else {
         return fail(StatusCode::NOT_FOUND, "not_found", "no such pairing");
     };
+    if refuse_claims && b["from"] == "responder" && messages.iter().any(|(from, _)| from == "responder") {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "try again later");
+    }
     messages.push((b["from"].as_str().unwrap_or_default().into(), b["body"].as_str().unwrap_or_default().into()));
     Json(json!({})).into_response()
 }
@@ -499,6 +506,28 @@ fn host_mail(hub: &Shared, to: &str) -> Vec<(String, u32)> {
         .collect();
     out.sort();
     out
+}
+
+/// A new device whose claim after its answer does not go still closes its
+/// pairing: the code is spent either way, and the hub keeps none open for it.
+#[tokio::test]
+async fn a_code_run_closes_its_pairing_when_the_claim_fails() {
+    let (url, hub) = start_hub("a-v3").await;
+    let mut a = Device::sign_up(&url, "invite", EMAIL, PASSWORD).await.unwrap();
+    a.create_genesis3(true).await.unwrap();
+    hub.lock().unwrap().refuse_claims = true;
+    let mut d = Device::log_in(&url, EMAIL, PASSWORD).await.unwrap();
+    let d_id = d.id.clone();
+    let old = Replaces::new("d-7654zyxwvutsrqpo").unwrap();
+    // The existing device's side only has to get the answer out of it.
+    let (paired, _) = tokio::join!(
+        d.pair_by_code_replacing("12345678", Some(&old), SECS),
+        a.pair_with_code(&d_id, "12345678", Duration::from_secs(3))
+    );
+    let error = paired.unwrap_err().to_string();
+    assert!(error.contains("/messages: 503"), "the claim was refused: {error}");
+    let h = hub.lock().unwrap();
+    assert!(h.pairings.is_empty(), "the pairing is closed: {:?}", h.pairings.keys().collect::<Vec<_>>());
 }
 
 /// Pair a fresh device by offer, an admin or a limited one.

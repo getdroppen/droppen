@@ -3043,7 +3043,7 @@ fn key_vectors() -> Value {
 /// Recovery words, the recovery package, CPace and the pairing messages.
 fn pairing_vectors() -> Value {
     use crate::chain::{recovery_keys, recovery_seal_public, DeviceInfo};
-    use crate::pairing::{channel_id, Answer, Claim, Delivery, Hello, Offer, MAX_REPLACES_LEN, OFFER_PREFIX};
+    use crate::pairing::{channel_id, Answer, Claim, Delivery, Hello, Offer, Replaces, MAX_REPLACES_LEN, OFFER_PREFIX};
     use crate::pake::{elligator2, generator, Cpace, Role};
     let f = fixture();
     let mnemonic: Vec<Value> = [bytes32(500)[..16].to_vec(), bytes32(501)[..16].to_vec(), bytes32(502).to_vec()]
@@ -3146,11 +3146,11 @@ fn pairing_vectors() -> Value {
     // empty, too long or not an id, and versions they do not know.
     let text = |bytes: &[u8]| format!("{OFFER_PREFIX}{}", crate::codec::base32::encode(bytes));
     let offer_v2 = Offer {
-        replaces: Some("dev-1".into()),
+        replaces: Some(Replaces::new("dev-1").unwrap()),
         ..offer.clone()
     };
     let longest = Offer {
-        replaces: Some("d".repeat(MAX_REPLACES_LEN)),
+        replaces: Some(Replaces::new(&"d".repeat(MAX_REPLACES_LEN)).unwrap()),
         ..offer.clone()
     };
     let (v1, v2) = (offer.encode(), offer_v2.encode());
@@ -3170,7 +3170,7 @@ fn pairing_vectors() -> Value {
     .iter()
     .map(|(name, bytes, error)| json!({"name": name, "text": text(bytes), "error": error}))
     .collect();
-    let claim = Claim::new("dev-1", &kb.pair_secret);
+    let claim = Claim::new(Replaces::new("dev-1").unwrap(), &kb.pair_secret);
     let claim_body = &claim.encode()[..claim.encode().len() - 32];
     let claim_invalid: Vec<Value> = [
         ("trailingByte", [&claim.encode()[..], &[0]].concat()),
@@ -3202,7 +3202,7 @@ fn pairing_vectors() -> Value {
         // `offer` naming the device it replaces; `longest` names one of `MAX_REPLACES_LEN` bytes.
         "offerV2": {
             "text": offer_v2.to_text(), "textDr": offer_v2.to_text().replacen(OFFER_PREFIX, "DRP1-", 1), "replaces": "dev-1",
-            "longest": {"text": longest.to_text(), "replaces": longest.replaces},
+            "longest": {"text": longest.to_text(), "replaces": longest.replaces.as_ref().map(Replaces::as_str)},
         },
         // `error`: "newer" for a version past the newest this reader knows (a reload reads it), else "bad".
         "offerInvalid": offer_invalid,
@@ -3485,7 +3485,7 @@ fn dr_prefixed_texts_parse_to_the_same_values(v: &Value) {
     assert!(written.starts_with("RHP1-") && dr.starts_with("DRP1-") && written[5..] == dr[5..]);
     let offer = crate::pairing::Offer::from_text(written).unwrap();
     assert_eq!(crate::pairing::Offer::from_text(dr).unwrap(), offer);
-    assert_eq!(offer.replaces.as_deref(), o["replaces"].as_str());
+    assert_eq!(offer.replaces.as_ref().map(|r| r.as_str()), o["replaces"].as_str());
 }
 
 fn hexv(v: &Value) -> Vec<u8> {
@@ -3949,14 +3949,14 @@ fn ts_vectors_verify_in_rust() {
         // A TS v2 offer (naming the device it replaces) and a TS claim: read here, and written here byte for byte.
         let o2 = &p["offerV2"];
         let offer_v2 = Offer::from_text(o2["text"].as_str().unwrap()).unwrap();
-        assert_eq!(offer_v2.replaces.as_deref(), o2["replaces"].as_str());
+        assert_eq!(offer_v2.replaces.as_ref().map(|r| r.as_str()), o2["replaces"].as_str());
         assert_eq!(offer_v2.to_text(), o2["text"].as_str().unwrap());
         assert_eq!(Offer { replaces: None, ..offer_v2 }, offer, "the same offer, but for `replaces`");
         let claim = crate::pairing::Claim::decode(&hexv(&p["claim"]["hex"])).unwrap();
         claim.check_tag(&keys.pair_secret).expect("a TS claim checks with the run's secret");
-        assert_eq!(claim.replaces, p["claim"]["replaces"].as_str().unwrap());
+        assert_eq!(claim.replaces.as_str(), p["claim"]["replaces"].as_str().unwrap());
         assert_eq!(
-            crate::pairing::Claim::new(&claim.replaces, &keys.pair_secret).encode(),
+            crate::pairing::Claim::new(claim.replaces.clone(), &keys.pair_secret).encode(),
             hexv(&p["claim"]["hex"])
         );
         let d = &p["delivery"];

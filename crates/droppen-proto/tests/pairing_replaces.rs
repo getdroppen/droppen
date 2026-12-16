@@ -4,7 +4,7 @@
 //! and the delivery keep every byte they had. Public API only.
 
 use droppen_proto::codec::{base32, DecodeError};
-use droppen_proto::pairing::{Claim, Delivery, Offer, PairingError, MAX_REPLACES_LEN, OFFER_PREFIX};
+use droppen_proto::pairing::{Claim, Delivery, Offer, PairingError, Replaces, MAX_REPLACES_LEN, OFFER_PREFIX};
 use droppen_proto::wrap::{pairing_tag, verify_pairing_tag};
 
 /// Ids as the hub gives them out: a prefix and 16 base32 characters.
@@ -22,8 +22,12 @@ fn offer(replaces: Option<&str>) -> Offer {
         sign_key: [1; 32],
         dh_key: [2; 32],
         secret: [3; 32],
-        replaces: replaces.map(Into::into),
+        replaces: replaces.map(|id| Replaces::new(id).unwrap()),
     }
+}
+
+fn old() -> Replaces {
+    Replaces::new(OLD).unwrap()
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -109,6 +113,28 @@ fn replaces_must_be_a_device_id() {
 }
 
 #[test]
+fn only_a_device_id_a_reader_takes_is_written() {
+    for (name, id) in [
+        ("empty", String::new()),
+        ("one byte too long", "d".repeat(MAX_REPLACES_LEN + 1)),
+        ("longer than a str16 holds", "d".repeat(usize::from(u16::MAX) + 1)),
+        ("a space", "d-7654 zyxwvutsrq".into()),
+        ("a control character", "d-7654\nzyxwvutsrq".into()),
+        ("not ASCII", "d-7654é".into()),
+    ] {
+        assert_eq!(Replaces::new(&id), Err(PairingError::BadReplaces), "{name}");
+    }
+    // What is made is written, and read back as it was.
+    for id in [OLD, "d", &"~".repeat(MAX_REPLACES_LEN)] {
+        let written = offer(Some(id));
+        assert_eq!(Offer::from_text(&written.to_text()), Ok(written.clone()), "{id}");
+        let claim = Claim::new(Replaces::new(id).unwrap(), &[9; 32]);
+        assert_eq!(Claim::decode(&claim.encode()), Ok(claim.clone()), "{id}");
+        assert_eq!(claim.replaces.as_str(), id);
+    }
+}
+
+#[test]
 fn versions_it_does_not_know_are_refused() {
     let v2 = offer(Some(OLD)).encode();
     for version in [0u8, 3, 4, 0xff] {
@@ -175,7 +201,7 @@ fn a_delivery_keeps_its_version_and_bytes() {
 #[test]
 fn a_claim_is_its_version_its_replaces_and_a_mac_under_its_own_label() {
     let secret = [9u8; 32];
-    let claim = Claim::new(OLD, &secret);
+    let claim = Claim::new(old(), &secret);
     let body = [&[1u8][..], &str16(OLD.as_bytes())[..]].concat();
     assert_eq!(claim.tag, pairing_tag(&secret, &[b"replaces", &body]));
     assert_eq!(claim.encode(), [&body[..], &claim.tag].concat());
@@ -186,12 +212,12 @@ fn a_claim_is_its_version_its_replaces_and_a_mac_under_its_own_label() {
 #[test]
 fn a_claim_checks_only_with_the_runs_secret_and_unchanged() {
     let secret = [9u8; 32];
-    let claim = Claim::new(OLD, &secret);
+    let claim = Claim::new(old(), &secret);
     // Another run's secret (or the hub, which has none).
     assert_eq!(claim.check_tag(&[8; 32]), Err(PairingError::BadClaim));
     // Another device named under the same tag.
     let swapped = Claim {
-        replaces: "d-0000000000000000".into(),
+        replaces: Replaces::new("d-0000000000000000").unwrap(),
         ..claim.clone()
     };
     assert_eq!(swapped.check_tag(&secret), Err(PairingError::BadClaim));
@@ -203,7 +229,7 @@ fn a_claim_checks_only_with_the_runs_secret_and_unchanged() {
 #[test]
 fn a_mac_under_the_delivery_label_is_no_claim_and_back() {
     let secret = [9u8; 32];
-    let claim = Claim::new(OLD, &secret);
+    let claim = Claim::new(old(), &secret);
     let body = &claim.encode()[..claim.encode().len() - 32];
     // The same bytes under the delivery's label do not pass for a claim…
     let relabelled = Claim {
@@ -218,7 +244,7 @@ fn a_mac_under_the_delivery_label_is_no_claim_and_back() {
 
 #[test]
 fn a_claim_refuses_what_is_not_one() {
-    let claim = Claim::new(OLD, &[9; 32]).encode();
+    let claim = Claim::new(old(), &[9; 32]).encode();
     let tag = &claim[claim.len() - 32..];
     for (name, bytes) in [
         ("a trailing byte", [&claim[..], &[0]].concat()),

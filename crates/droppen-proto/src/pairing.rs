@@ -81,6 +81,8 @@ pub enum PairingError {
     BadAnswer,
     #[error("the claim was not made by the device that answered the code")]
     BadClaim,
+    #[error("a replaced device id is 1 to {} printable ASCII characters", MAX_REPLACES_LEN)]
+    BadReplaces,
     #[error(transparent)]
     Wrap(#[from] wrap::WrapError),
     #[error(transparent)]
@@ -96,9 +98,8 @@ pub struct Offer {
     pub dh_key: [u8; 32],
     pub secret: [u8; 32],
     /// The device it says it takes the place of (its browser lost that one's
-    /// keys): a device id of at most [`MAX_REPLACES_LEN`] bytes. `Some` makes
-    /// it a v2 offer; `None` a v1 one.
-    pub replaces: Option<String>,
+    /// keys). `Some` makes it a v2 offer; `None` a v1 one.
+    pub replaces: Option<Replaces>,
 }
 
 impl Offer {
@@ -112,7 +113,7 @@ impl Offer {
         out.extend_from_slice(&self.dh_key);
         out.extend_from_slice(&self.secret);
         if let Some(replaces) = &self.replaces {
-            put_str16(&mut out, replaces);
+            put_str16(&mut out, replaces.as_str());
         }
         out
     }
@@ -146,21 +147,45 @@ impl Offer {
             sign_key: r.array()?,
             dh_key: r.array()?,
             secret: r.array()?,
-            replaces: if version == OFFER_V2 { Some(read_replaces(&mut r)?) } else { None },
+            replaces: if version == OFFER_V2 { Some(Replaces::read(&mut r)?) } else { None },
         };
         r.finish()?;
         Ok(offer)
     }
 }
 
-/// A `replaces` field: a device id of 1 to [`MAX_REPLACES_LEN`] printable
-/// ASCII bytes, as the chain's ids are.
-fn read_replaces(r: &mut Reader) -> Result<String, DecodeError> {
-    let id = r.str16("replaced device id", MAX_REPLACES_LEN)?;
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(DecodeError::Invalid("replaced device id"));
+/// The device an [`Offer`] or a [`Claim`] says the new device takes the
+/// place of: a device id of 1 to [`MAX_REPLACES_LEN`] printable ASCII bytes,
+/// as the chain's ids are. Only [`Replaces::new`] makes one (reading uses it
+/// too), so whatever is written, the other end reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaces(String);
+
+impl Replaces {
+    /// `id`, if it is one an offer or a claim may name; else [`PairingError::BadReplaces`].
+    pub fn new(id: &str) -> Result<Self, PairingError> {
+        let fits = !id.is_empty() && id.len() <= MAX_REPLACES_LEN && id.bytes().all(|b| b.is_ascii_graphic());
+        if fits {
+            Ok(Self(id.into()))
+        } else {
+            Err(PairingError::BadReplaces)
+        }
     }
-    Ok(id)
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn read(r: &mut Reader) -> Result<Self, DecodeError> {
+        let id = r.str16("replaced device id", MAX_REPLACES_LEN)?;
+        Self::new(&id).map_err(|_| DecodeError::Invalid("replaced device id"))
+    }
+}
+
+impl std::fmt::Display for Replaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// The CPace channel identifier for pairing `device` into `account`.
@@ -270,21 +295,21 @@ impl Answer {
 /// anything the hub makes passes for one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
-    pub replaces: String,
+    pub replaces: Replaces,
     pub tag: [u8; 32],
 }
 
 impl Claim {
     fn body(&self) -> Vec<u8> {
         let mut out = vec![CLAIM_VERSION];
-        put_str16(&mut out, &self.replaces);
+        put_str16(&mut out, self.replaces.as_str());
         out
     }
 
     /// The new device's claim that it replaces `replaces`, MAC'd with the run's `pair_secret`.
-    pub fn new(replaces: &str, pair_secret: &[u8; 32]) -> Self {
+    pub fn new(replaces: Replaces, pair_secret: &[u8; 32]) -> Self {
         let mut claim = Self {
-            replaces: replaces.into(),
+            replaces,
             tag: [0; 32],
         };
         claim.tag = pairing_tag(pair_secret, &[b"replaces", &claim.body()]);
@@ -313,7 +338,7 @@ impl Claim {
             return Err(PairingError::Decode(DecodeError::Invalid("pairing claim version")));
         }
         let claim = Self {
-            replaces: read_replaces(&mut r)?,
+            replaces: Replaces::read(&mut r)?,
             tag: r.array()?,
         };
         r.finish()?;
