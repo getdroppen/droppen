@@ -95,8 +95,8 @@ use client::connect;
 #[cfg(any(test, feature = "test-support"))]
 pub use client::connect_in_process;
 pub use client::{attach, spawn_via_shim, Link, LinkError, Sidecars, Spawn, ATTACH_PATIENCE, SPAWN_PATIENCE};
-use protocol::{GAP, HANDSHAKE_TIMEOUT, HELLO};
 pub use protocol::{Exit, Output, CLOSE_STDIN, DEFAULT_BUFFER_BYTES, MAX_SHIM_LINE_BYTES};
+use protocol::{GAP, HANDSHAKE_TIMEOUT, HELLO};
 
 /// How much of claude's stderr is kept for the tombstone.
 const STDERR_TAIL: usize = 64 * 1024;
@@ -353,101 +353,101 @@ impl Shim {
 impl Args {
     /// Run one shim to completion: spawn claude, serve it, bury it.
     pub async fn run(self) -> Result<(), String> {
-    let args = self;
-    // The environment and working directory are this process's, inherited:
-    // whoever spawned the shim scrubbed them once, and a second copy of that
-    // policy here could disagree with it after an upgrade. Scrubbing again
-    // would also drop the session's own notify channel, which the server adds
-    // after its scrub (`notify::inject::decorate`).
-    let mut command = Command::new(&args.command);
-    command
-        .args(&args.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // claude gets a process group of its own, so the interrupt ladder can
-        // reach every process a tool call started and nothing of the shim's, and
-        // so a signal aimed at the shim never takes claude down implicitly.
-        .process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("session-shim: cannot spawn {:?}: {error}", args.command))?;
-    let claude_pid = child.id().unwrap_or(0);
-    let stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+        let args = self;
+        // The environment and working directory are this process's, inherited:
+        // whoever spawned the shim scrubbed them once, and a second copy of that
+        // policy here could disagree with it after an upgrade. Scrubbing again
+        // would also drop the session's own notify channel, which the server adds
+        // after its scrub (`notify::inject::decorate`).
+        let mut command = Command::new(&args.command);
+        command
+            .args(&args.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // claude gets a process group of its own, so the interrupt ladder can
+            // reach every process a tool call started and nothing of the shim's, and
+            // so a signal aimed at the shim never takes claude down implicitly.
+            .process_group(0);
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("session-shim: cannot spawn {:?}: {error}", args.command))?;
+        let claude_pid = child.id().unwrap_or(0);
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
 
-    // Bind before anything else can be told about this session: whoever spawned
-    // us starts dialling the moment `spawn` returns.
-    let _ = std::fs::remove_file(&args.socket);
-    let listener = bind_socket(&args.socket, args.stderr_file.parent())?;
-    // Recorded now, compared at unlink time: see `unlink_if_ours`.
-    let identity = droppen_pty::child::path_identity(&args.socket);
+        // Bind before anything else can be told about this session: whoever spawned
+        // us starts dialling the moment `spawn` returns.
+        let _ = std::fs::remove_file(&args.socket);
+        let listener = bind_socket(&args.socket, args.stderr_file.parent())?;
+        // Recorded now, compared at unlink time: see `unlink_if_ours`.
+        let identity = droppen_pty::child::path_identity(&args.socket);
 
-    let (grew, _) = watch::channel(0u64);
-    let shim = Arc::new(Shim {
-        ring: Mutex::new(Ring::new(args.buffer_bytes)),
-        grew,
-        stdin: AsyncMutex::new(Some(stdin)),
-        generation: AtomicU64::new(0),
-        drained_to: AtomicU64::new(0),
-        attached: AtomicBool::new(false),
-        claude_pid,
-    });
+        let (grew, _) = watch::channel(0u64);
+        let shim = Arc::new(Shim {
+            ring: Mutex::new(Ring::new(args.buffer_bytes)),
+            grew,
+            stdin: AsyncMutex::new(Some(stdin)),
+            generation: AtomicU64::new(0),
+            drained_to: AtomicU64::new(0),
+            attached: AtomicBool::new(false),
+            claude_pid,
+        });
 
-    let mut recording = tokio::spawn(record_stdout(stdout, shim.clone()));
-    let tail = Arc::new(Mutex::new(VecDeque::new()));
-    let keeping = tokio::spawn(keep_stderr_tail(stderr, tail.clone()));
-    // Accepting runs for the shim's whole life, the linger included: a server
-    // that connects *after* claude died still has to be told that it did.
-    let accepting = tokio::spawn(accept_loop(listener, shim.clone()));
+        let mut recording = tokio::spawn(record_stdout(stdout, shim.clone()));
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        let keeping = tokio::spawn(keep_stderr_tail(stderr, tail.clone()));
+        // Accepting runs for the shim's whole life, the linger included: a server
+        // that connects *after* claude died still has to be told that it did.
+        let accepting = tokio::spawn(accept_loop(listener, shim.clone()));
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|error| format!("session-shim: cannot wait for {:?}: {error}", args.command))?;
+        let status = child
+            .wait()
+            .await
+            .map_err(|error| format!("session-shim: cannot wait for {:?}: {error}", args.command))?;
 
-    // Order from here to the end of the function is the contract. Nothing below
-    // may be reordered without breaking a restart that lands in the middle of it.
+        // Order from here to the end of the function is the contract. Nothing below
+        // may be reordered without breaking a restart that lands in the middle of it.
 
-    // 1. Both pipes get a bounded moment to reach EOF, so `total` is final and
-    //    the stderr tail is whole before either is reported. Bounded because a
-    //    grandchild that inherited them may hold either open indefinitely.
-    let _ = tokio::time::timeout(DRAIN_GRACE, &mut recording).await;
-    let _ = tokio::time::timeout(DRAIN_GRACE, keeping).await;
+        // 1. Both pipes get a bounded moment to reach EOF, so `total` is final and
+        //    the stderr tail is whole before either is reported. Bounded because a
+        //    grandchild that inherited them may hold either open indefinitely.
+        let _ = tokio::time::timeout(DRAIN_GRACE, &mut recording).await;
+        let _ = tokio::time::timeout(DRAIN_GRACE, keeping).await;
 
-    // 2. claude's last words, which are the only account of a crash that
-    //    survives the process that crashed.
-    write_stderr_tail(&args.stderr_file, &tail);
+        // 2. claude's last words, which are the only account of a crash that
+        //    survives the process that crashed.
+        write_stderr_tail(&args.stderr_file, &tail);
 
-    // 3. The tombstone, before the stream closes, so a client that reacts to EOF
-    //    by reading it always finds it there.
-    write_tombstone(&args.exit_file, &status);
+        // 3. The tombstone, before the stream closes, so a client that reacts to EOF
+        //    by reading it always finds it there.
+        write_tombstone(&args.exit_file, &status);
 
-    // 4. And only now the half-close, which is how an attached client learns
-    //    claude is gone.
-    recording.abort();
-    shim.finish();
+        // 4. And only now the half-close, which is how an attached client learns
+        //    claude is gone.
+        recording.abort();
+        shim.finish();
 
-    // 5. Linger, so an attached client drains the tail — and so a server that
-    //    has not managed to connect yet still can.
-    let deadline = std::time::Instant::now() + LINGER;
-    while std::time::Instant::now() < deadline {
-        let total = shim.ring.lock().expect("session-shim ring poisoned").total;
-        let waiting = !shim.attached.load(Ordering::SeqCst) || shim.drained_to.load(Ordering::SeqCst) < total;
-        if !waiting {
-            break;
+        // 5. Linger, so an attached client drains the tail — and so a server that
+        //    has not managed to connect yet still can.
+        let deadline = std::time::Instant::now() + LINGER;
+        while std::time::Instant::now() < deadline {
+            let total = shim.ring.lock().expect("session-shim ring poisoned").total;
+            let waiting = !shim.attached.load(Ordering::SeqCst) || shim.drained_to.load(Ordering::SeqCst) < total;
+            if !waiting {
+                break;
+            }
+            tokio::time::sleep(LINGER_POLL).await;
         }
-        tokio::time::sleep(LINGER_POLL).await;
-    }
 
-    // 6. The socket last, and guarded: by this point a successor shim may have
-    //    bound a fresh one at the same path, and unlinking by name would strand
-    //    a session that nothing is wrong with.
-    accepting.abort();
-    droppen_pty::child::unlink_if_ours(&args.socket, identity);
-    Ok(())
-}
+        // 6. The socket last, and guarded: by this point a successor shim may have
+        //    bound a fresh one at the same path, and unlinking by name would strand
+        //    a session that nothing is wrong with.
+        accepting.abort();
+        droppen_pty::child::unlink_if_ours(&args.socket, identity);
+        Ok(())
+    }
 }
 
 /// Bind the session socket, making its directory again if it has just gone.
