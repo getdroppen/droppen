@@ -1,3 +1,17 @@
+//! Where Claude sessions are on disk: listing and counting both roots
+//! ([`list_claude_sessions`]), and finding one session's transcript by id
+//! ([`find_claude_session`], [`probe_in_root`]).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+
+use super::archive;
+use super::summary::{summarize_file, FinishExt};
+use crate::claude_roots;
+use droppen_instance::paths::{ClaudeRoot, Paths};
+use droppen_sessions::SessionSummary;
+
 /// Ids the user archived out of the list.
 pub async fn archived_ids(paths: &Paths) -> HashSet<String> {
     archive::archived_ids(paths)
@@ -221,7 +235,7 @@ pub async fn probe_in_root(paths: &Paths, root: ClaudeRoot, id: &str) -> droppen
 }
 
 /// Three-state probe across both Managed and Local Claude roots.
-async fn claude_disk_presence(paths: &Paths, id: &str) -> droppen_sessions::DiskPresence {
+pub(super) async fn claude_disk_presence(paths: &Paths, id: &str) -> droppen_sessions::DiskPresence {
     let managed = probe_in_root(paths, ClaudeRoot::Managed, id).await;
     if managed == droppen_sessions::DiskPresence::Present {
         return droppen_sessions::DiskPresence::Present;

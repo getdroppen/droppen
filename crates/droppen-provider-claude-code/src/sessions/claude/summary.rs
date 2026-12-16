@@ -1,5 +1,23 @@
+//! One transcript as a list row ([`summarize_file`]), the two cache tiers
+//! that spare a listing from reading it again, and the overlays a listing
+//! and a single-row lookup both apply ([`FinishExt`]).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use serde_json::Value;
+
+use super::activity::{claude_activity, is_verified_resident, live_claude_sessions};
+use crate::sessions::transcript::user_title_candidate;
+use droppen_base::time::{iso8601, mtime_ms};
+use droppen_http::openapi_ext::Nullable;
+use droppen_instance::paths::{ClaudeRoot, Paths};
+use droppen_sessions::util::{read_head_lines, read_tail_lines, title_line, try_parse, FileCache};
+use droppen_sessions::{SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+
 const HEAD_BYTES: usize = 128 * 1024;
-const TAIL_BYTES: u64 = 64 * 1024;
+pub(super) const TAIL_BYTES: u64 = 64 * 1024;
 
 /// Whose a claude session is, as far as the root it lives in can say.
 ///
@@ -28,7 +46,7 @@ pub fn scope_of(root: ClaudeRoot) -> SessionScope {
 /// see [`SessionSummary::server`], which says why the two are different claims.
 /// So there is no early return on an empty registry any more: the rows still
 /// have to be told which server is answering for them.
-pub(super) async fn mark_owned(paths: &Paths, summaries: &mut [SessionSummary]) {
+pub(in super::super) async fn mark_owned(paths: &Paths, summaries: &mut [SessionSummary]) {
     let local = droppen_instance::identity::ServerId::local(paths);
     let owned = droppen_sessions::owned_sessions::read(paths).await;
     for summary in summaries {
@@ -47,7 +65,7 @@ pub(super) async fn mark_owned(paths: &Paths, summaries: &mut [SessionSummary]) 
 }
 
 /// The overlays a listing and a single-row lookup both apply to Claude rows.
-trait FinishExt {
+pub(super) trait FinishExt {
     /// Apply live status and agent name, the user's own title and ownership.
     ///
     /// None of them is in the cached row, because each can change without the
@@ -156,7 +174,7 @@ const CACHE_MAX: usize = 2048;
 /// The near tier of two. This one is a `HashMap` lookup and dies with the
 /// process; behind it sits [`droppen_sessions::index`], which is what stops a restart
 /// costing 11.2 MB of head and tail parsing before the first list appears.
-static LIST_CACHE: LazyLock<FileCache<SessionSummary>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
+pub(super) static LIST_CACHE: LazyLock<FileCache<SessionSummary>> = LazyLock::new(|| FileCache::new(CACHE_MAX));
 
 /// A summary as `index.db` stored it, read with tolerance for the fields added
 /// since.

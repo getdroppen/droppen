@@ -5,22 +5,21 @@
 //! (plus the newest `custom-title` in the tail), then overlay live-process
 //! status and the agent name from `~/.claude/sessions/*.json`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use droppen_sessions::context::ContextUsage;
 use droppen_sessions::sources::{TokenUsage, UsageFile, UsageFold};
-use super::transcript::{content_blocks, user_title_candidate};
-use droppen_sessions::util::{self, read_head_lines, read_tail_lines, title_line, try_parse, FileCache};
-use droppen_sessions::{SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
+use super::transcript::content_blocks;
+use droppen_sessions::util::{self, read_tail_lines, try_parse, FileCache};
+use droppen_sessions::{SessionStatus, SessionSummary, Source};
 use crate::claude_roots;
-use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::{ClaudeRoot, Paths};
-use droppen_base::time::{iso8601, mtime_ms};
+use droppen_base::time::mtime_ms;
 
 pub mod archive;
 pub mod continuation;
@@ -29,6 +28,18 @@ pub mod tool_display;
 mod activity;
 mod lookup;
 mod summary;
+
+pub use activity::{claude_activity, claude_activity_status, live_claude_sessions, ClaudeActivity, LiveClaude};
+use lookup::claude_disk_presence;
+pub(crate) use lookup::find_claude_session_file_including_archived;
+pub use lookup::{
+    archived_ids, count_claude_sessions, find_claude_session, find_claude_session_file, find_in_root, is_session_id,
+    list_archived_claude_sessions, list_claude_sessions, load_claude_summary, probe_in_root, ClaudeSessionFile,
+};
+// `pub(super)` before the split, so it keeps that reach; nothing outside `claude` calls it today.
+#[allow(unused_imports)]
+pub(super) use summary::mark_owned;
+pub use summary::{scope_of, summarize_file};
 
 /// Claude Code's transcripts, for [`droppen_sessions::TranscriptSources`]: the sessions in
 /// both roots' projects directories, and the parser of their main chain.

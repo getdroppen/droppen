@@ -1,3 +1,20 @@
+//! Which Claude Code CLIs are running right now ([`live_claude_sessions`]),
+//! and what a live session's transcript says it is doing
+//! ([`claude_activity`]).
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::LazyLock;
+
+use serde_json::Value;
+
+use crate::claude_roots;
+use crate::sessions::transcript::content_blocks;
+use droppen_base::time::mtime_ms;
+use droppen_instance::paths::{ClaudeRoot, Paths};
+use droppen_sessions::util::{self, try_parse, FileCache};
+use droppen_sessions::SessionStatus;
+
 /// How far back [`claude_activity_status`] will look for an entry that decides
 /// the session's status before giving up and calling it `Running`.
 ///
@@ -38,14 +55,14 @@ pub struct LiveClaude {
 /// sleep and wake. The slack absorbs only the clock being set back in between.
 /// A pid handed to somebody else is dated after the registration by however
 /// long its CLI ran before it died, almost always far more than this.
-const START_SLACK: std::time::Duration = std::time::Duration::from_secs(5);
+pub(super) const START_SLACK: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The smallest `startedAt` read as milliseconds since the epoch: 2001-09-09.
 ///
 /// Anything below is a registration that counts in some other unit — seconds
 /// would put every CLI in 1970 — and is read as saying nothing, so liveness
 /// alone decides rather than every session reading as dead.
-const MIN_STARTED_AT_MS: u64 = 1_000_000_000_000;
+pub(super) const MIN_STARTED_AT_MS: u64 = 1_000_000_000_000;
 
 /// Every session a live Claude Code process is attached to right now, and that
 /// process' registration.
@@ -138,7 +155,7 @@ fn live_registration(raw: &str) -> Option<(String, LiveClaude)> {
 
 /// A registration's `startedAt` as milliseconds since the epoch, or 0 when it
 /// says nothing usable: absent, or in some other unit ([`MIN_STARTED_AT_MS`]).
-fn known_start_ms(started_at: u64) -> u64 {
+pub(super) fn known_start_ms(started_at: u64) -> u64 {
     if started_at >= MIN_STARTED_AT_MS {
         started_at
     } else {
@@ -155,7 +172,7 @@ fn known_start_ms(started_at: u64) -> u64 {
 /// unknown — no `process_start`, or a `startedAt` [`known_start_ms`] refuses —
 /// is "cannot tell", which reads as the same process, as
 /// `droppen_base::procs::is_same_process` reads it.
-fn stale(process_start: Option<std::time::SystemTime>, started_at_ms: u64) -> bool {
+pub(super) fn stale(process_start: Option<std::time::SystemTime>, started_at_ms: u64) -> bool {
     let registered = known_start_ms(started_at_ms);
     match process_start {
         Some(started) if registered > 0 => started > std::time::UNIX_EPOCH + std::time::Duration::from_millis(registered) + START_SLACK,
@@ -165,7 +182,7 @@ fn stale(process_start: Option<std::time::SystemTime>, started_at_ms: u64) -> bo
 
 /// Whether `cli`'s `<pid>.json` registration came from the exact live process
 /// Droppen spawned for this session (matching both PID and kernel start token).
-fn is_verified_resident(cli: &LiveClaude, run: Option<&(u32, Option<String>)>) -> bool {
+pub(super) fn is_verified_resident(cli: &LiveClaude, run: Option<&(u32, Option<String>)>) -> bool {
     let Some((cli_pid, pid_token)) = run else {
         return false;
     };
