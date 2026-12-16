@@ -1,10 +1,22 @@
+//! Shared wire protocol constants and message types for the session shim.
+//!
+//! Kept as a leaf module with no runtime dependency on the shim process host,
+//! the client connector, or the streaming reader.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(doc)]
+use super::{Link, Ring};
+
 // ------------------------------------------------------------------ protocol
 
 /// The first line the shim sends, keyed by this.
-const HELLO: &str = "shim_hello";
+pub(super) const HELLO: &str = "shim_hello";
 
 /// The line the shim splices in where output was lost.
-const GAP: &str = "shim_gap";
+pub(super) const GAP: &str = "shim_gap";
 
 /// The one line the shim reads rather than forwards.
 ///
@@ -42,7 +54,7 @@ pub const MAX_SHIM_LINE_BYTES: usize = 32 * 1024 * 1024;
 ///
 /// A shim that never times this out leaks a task per stalled peer, and the peers
 /// it must survive are servers being killed mid-handshake.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a session shim leaves behind when claude exits.
 ///

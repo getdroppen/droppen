@@ -69,23 +69,34 @@
 //! still answering during the linger cannot be mistaken for a live session.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
+#[cfg(test)]
+use tokio::sync::mpsc;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 
-use droppen_base::process_env::Env;
+#[cfg(test)]
 use droppen_base::procs;
-use droppen_pty::client::PeerUserExt;
+
+mod client;
+mod protocol;
+mod reader;
+
+#[cfg(test)]
+use client::connect;
+#[cfg(any(test, feature = "test-support"))]
+pub use client::connect_in_process;
+pub use client::{attach, spawn_via_shim, Link, LinkError, Sidecars, Spawn, ATTACH_PATIENCE, SPAWN_PATIENCE};
+use protocol::{GAP, HANDSHAKE_TIMEOUT, HELLO};
+pub use protocol::{Exit, Output, CLOSE_STDIN, DEFAULT_BUFFER_BYTES, MAX_SHIM_LINE_BYTES};
 
 /// How much of claude's stderr is kept for the tombstone.
 const STDERR_TAIL: usize = 64 * 1024;
@@ -680,10 +691,6 @@ pub(crate) fn parse_command_line(words: &[String]) -> Result<SessionShimArgs, cl
     use clap::Parser;
     ShimCommandLine::try_parse_from(std::iter::once("session-shim").chain(words.iter().map(String::as_str))).map(|line| line.args)
 }
-
-mod client;
-mod protocol;
-mod reader;
 
 #[cfg(test)]
 mod tests;

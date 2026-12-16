@@ -1,3 +1,26 @@
+//! Server-side client, sidecar management, spawning, and reattachment for the
+//! session shim.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::net::UnixStream;
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use droppen_base::process_env::Env;
+use droppen_base::procs;
+use droppen_pty::client::PeerUserExt;
+
+#[cfg(doc)]
+use super::protocol::DEFAULT_BUFFER_BYTES;
+use super::protocol::{Exit, Output, CLOSE_STDIN, HANDSHAKE_TIMEOUT, HELLO};
+use super::reader;
+
 /// How long a client waits between dials of a socket that is not there yet.
 const DIAL_RETRY: Duration = Duration::from_millis(50);
 
@@ -283,7 +306,7 @@ pub struct Spawn<'a> {
     /// of a driver that already holds its session. The permit need not carry
     /// the claim: a new Codex thread is claimed once the app server names it,
     /// and a respawn's claim stays with its driver's lease.
-    pub permit: &'a super::SpawnPermit<'a>,
+    pub permit: &'a super::super::SpawnPermit<'a>,
     /// Where the shim's three files go.
     pub sidecars: &'a Sidecars,
     /// The claude binary to run.
@@ -367,7 +390,7 @@ pub async fn spawn_via_shim(spawn: Spawn<'_>) -> Result<Link, LinkError> {
 /// (`crate::testing::shims_run_as`, behind `test-support`).
 fn shim_command(argv: &[OsString], env: &Env) -> Command {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(command) = super::testing::shim_command(argv, env) {
+    if let Some(command) = super::super::testing::shim_command(argv, env) {
         return command;
     }
     let mut command = Command::new(droppen_pty::shim_program());
@@ -431,7 +454,7 @@ pub async fn connect_in_process(socket: &Path) -> Result<Link, LinkError> {
 ///
 /// The cursor is always zero — see the module docs on why replaying everything
 /// is the correctness anchor rather than a cost.
-async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
+pub(super) async fn connect(socket: &Path, patience: Duration) -> Result<Link, LinkError> {
     let deadline = tokio::time::Instant::now() + patience;
     let stream = loop {
         match UnixStream::connect(socket).await {
