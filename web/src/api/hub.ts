@@ -24,7 +24,8 @@ export function createHubClient(baseUrl: string, fetchImpl: (input: string, init
       request.headers.forEach((value, name) => {
         headers[name] = value;
       });
-      const init: RequestInit = { method: request.method, headers };
+      // The caller's signal (`client.GET(…, { signal })`) follows the request: aborting it aborts the fetch underneath.
+      const init: RequestInit = { method: request.method, headers, signal: request.signal };
       if (request.method !== "GET" && request.method !== "HEAD") {
         // A DELETE has no body; sending `""` makes some in-process hubs parse
         // an empty string as JSON, and an empty body is what the old client

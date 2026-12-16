@@ -155,7 +155,7 @@ test("D4: a v2 account stays v2 even while the hub takes v3 entries — every or
   await assert.rejects(a.setHost("m-1", false, courier, { writable: true }), kindIs("notUpgraded"));
   await assert.rejects(a.setAccept("m-1", { type: "all" }), kindIs("notUpgraded"));
   const d = await hub.device("tok");
-  await assert.rejects(a.pairDevice({ device: d.deviceId, signKey: d.keys.signPublic, dhKey: d.keys.dhPublic, secret: new Uint8Array(32), fingerprint: "" }, { admin: false }), kindIs("notUpgraded"));
+  await assert.rejects(a.pairDevice({ device: d.deviceId, signKey: d.keys.signPublic, dhKey: d.keys.dhPublic, secret: new Uint8Array(32), fingerprint: "", replaces: null }, { admin: false }), kindIs("notUpgraded"));
   assert.equal(a.chain!.seq, seq, "nothing written");
   assert.equal(hub.chainPosts, posts, "nothing even posted");
   assert.equal(hub.notReady.length, 0, "no v3 entry was even tried");

@@ -140,6 +140,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "update Droppen on these devices first: {{hosts}}": "請先更新這些裝置上的 Droppen：{{hosts}}",
   "this change is not available on Droppen yet": "Droppen 暫時還不支援這項變更",
   "this page is older than your account: reload it to update Droppen": "這個頁面的版本比你的帳號舊：重新整理即可更新 Droppen",
+  "this pairing code comes from a newer Droppen: reload this page, then read it again": "這個配對碼來自較新版本的 Droppen：請重新整理本頁，再讀取一次",
   "your new recovery words": "你的新復原詞",
   "your recovery words": "你的復原詞",
   "devices": "裝置",
@@ -268,6 +269,7 @@ export const cloudDevicesZhTW: Record<string, string> = {
   "activate this device": "啟用本裝置",
   "this browser cannot use a camera here": "這個瀏覽器在此無法使用相機",
   "point the camera at the QR code on the new device": "將相機對準新裝置上的 QR 碼",
+  "scan again": "再掃一次",
   "this device was removed from the account": "本裝置已從帳號中移除",
   "Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.":
     "它的金鑰和離線副本已從這個瀏覽器清除。如需再次使用，請登入，並從仍在帳號中的裝置把它新增為新裝置。",

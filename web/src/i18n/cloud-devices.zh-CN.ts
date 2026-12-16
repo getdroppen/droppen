@@ -140,6 +140,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "update Droppen on these devices first: {{hosts}}": "请先更新这些设备上的 Droppen：{{hosts}}",
   "this change is not available on Droppen yet": "Droppen 暂时还不支持这项更改",
   "this page is older than your account: reload it to update Droppen": "这个页面的版本比你的账号旧：刷新即可更新 Droppen",
+  "this pairing code comes from a newer Droppen: reload this page, then read it again": "这个配对码来自更新版本的 Droppen：请刷新本页，再读一次",
   "your new recovery words": "你的新恢复词",
   "your recovery words": "你的恢复词",
   "devices": "设备",
@@ -268,6 +269,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "activate this device": "激活这台设备",
   "this browser cannot use a camera here": "这个浏览器在此无法使用摄像头",
   "point the camera at the QR code on the new device": "将摄像头对准新设备上的二维码",
+  "scan again": "再扫一次",
   "this device was removed from the account": "这台设备已从账号中移除",
   "Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.":
     "它的密钥和离线副本已从这个浏览器清除。如需再次使用，请登录，并从仍在账号中的设备把它作为新设备添加。",

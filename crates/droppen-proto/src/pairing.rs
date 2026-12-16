@@ -14,6 +14,12 @@
 //! keys travel in its answer under the responder's confirmation key, and the
 //! delivery is MAC'd with the run's pairing secret in place of `s`.
 //!
+//! A new device whose browser lost the keys of another device may say which
+//! one it takes the place of, in its own words rather than the hub's: in a
+//! v2 [`Offer`] (`replaces` after the v1 fields; an offer that names none is
+//! v1, byte for byte), or, for a numeric code, in a [`Claim`] it posts after
+//! its answer, MAC'd with the run's pairing secret. [`Answer`] is unchanged.
+//!
 //! Either way the new device knows nothing about the account beforehand. The
 //! MAC tells it the delivery came from whoever saw its screen (or typed its
 //! code), not from the hub; then it fetches the chain and accepts the delivery
@@ -39,11 +45,23 @@ pub const OFFER_PREFIX: &str = "RHP1-";
 /// What [`Offer::from_text`] accepts in front of the base32, in any case:
 /// [`OFFER_PREFIX`] and the newer `DRP1-` for the same version.
 pub const OFFER_PREFIXES: [&str; 2] = [OFFER_PREFIX, "DRP1-"];
-const VERSION: u8 = 1;
+/// An [`Offer`] that names no device it replaces.
+const OFFER_V1: u8 = 1;
+/// An [`Offer`] with `replaces` after the v1 fields.
+const OFFER_V2: u8 = 2;
+/// A [`Delivery`]'s version: its own, apart from the offer's.
+const DELIVERY_VERSION: u8 = 1;
+/// A [`Claim`]'s version.
+const CLAIM_VERSION: u8 = 1;
 const CI_LABEL: &[u8] = b"rh/v1 pair-ci\0";
 const ANSWER_LABEL: &[u8] = b"rh/v1 pake answer\0";
 /// The most `UK` epochs one delivery carries.
 pub const MAX_KEYS: usize = 256;
+/// The longest device id an offer or a claim may say it replaces. The hub
+/// gives out `d-` and 16 base32 characters (18 bytes); 21 is the most that
+/// keeps a v2 offer of such ids at QR version 9-M (the version v1 offers
+/// take), so naming the device never makes the code denser.
+pub const MAX_REPLACES_LEN: usize = 21;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PairingError {
@@ -61,6 +79,10 @@ pub enum PairingError {
     NotListed,
     #[error("the answer was not made with the same code")]
     BadAnswer,
+    #[error("the claim was not made by the device that answered the code")]
+    BadClaim,
+    #[error("a replaced device id is 1 to {} printable ASCII characters", MAX_REPLACES_LEN)]
+    BadReplaces,
     #[error(transparent)]
     Wrap(#[from] wrap::WrapError),
     #[error(transparent)]
@@ -75,16 +97,24 @@ pub struct Offer {
     pub sign_key: [u8; 32],
     pub dh_key: [u8; 32],
     pub secret: [u8; 32],
+    /// The device it says it takes the place of (its browser lost that one's
+    /// keys). `Some` makes it a v2 offer; `None` a v1 one.
+    pub replaces: Option<Replaces>,
 }
 
 impl Offer {
+    /// v1: `u8 1 ‖ str16 account ‖ str16 device ‖ 32 sign ‖ 32 dh ‖ 32 secret`;
+    /// v2: `2` first and `str16 replaces` last.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![VERSION];
+        let mut out = vec![if self.replaces.is_some() { OFFER_V2 } else { OFFER_V1 }];
         put_str16(&mut out, &self.account);
         put_str16(&mut out, &self.device);
         out.extend_from_slice(&self.sign_key);
         out.extend_from_slice(&self.dh_key);
         out.extend_from_slice(&self.secret);
+        if let Some(replaces) = &self.replaces {
+            put_str16(&mut out, replaces.as_str());
+        }
         out
     }
 
@@ -94,7 +124,7 @@ impl Offer {
     }
 
     /// Reads [`Offer::to_text`]'s text, whitespace anywhere and any case, with
-    /// any of [`OFFER_PREFIXES`].
+    /// any of [`OFFER_PREFIXES`]: v1 or v2, and nothing after the last field.
     pub fn from_text(text: &str) -> Result<Self, PairingError> {
         let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         let body = OFFER_PREFIXES
@@ -107,7 +137,8 @@ impl Offer {
             .and_then(base32::decode)
             .ok_or(PairingError::BadOffer)?;
         let mut r = Reader::new(&body);
-        if r.u8()? != VERSION {
+        let version = r.u8()?;
+        if version != OFFER_V1 && version != OFFER_V2 {
             return Err(PairingError::BadOffer);
         }
         let offer = Self {
@@ -116,9 +147,44 @@ impl Offer {
             sign_key: r.array()?,
             dh_key: r.array()?,
             secret: r.array()?,
+            replaces: if version == OFFER_V2 { Some(Replaces::read(&mut r)?) } else { None },
         };
         r.finish()?;
         Ok(offer)
+    }
+}
+
+/// The device an [`Offer`] or a [`Claim`] says the new device takes the
+/// place of: a device id of 1 to [`MAX_REPLACES_LEN`] printable ASCII bytes,
+/// as the chain's ids are. Only [`Replaces::new`] makes one (reading uses it
+/// too), so whatever is written, the other end reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaces(String);
+
+impl Replaces {
+    /// `id`, if it is one an offer or a claim may name; else [`PairingError::BadReplaces`].
+    pub fn new(id: &str) -> Result<Self, PairingError> {
+        let fits = !id.is_empty() && id.len() <= MAX_REPLACES_LEN && id.bytes().all(|b| b.is_ascii_graphic());
+        if fits {
+            Ok(Self(id.into()))
+        } else {
+            Err(PairingError::BadReplaces)
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn read(r: &mut Reader) -> Result<Self, DecodeError> {
+        let id = r.str16("replaced device id", MAX_REPLACES_LEN)?;
+        Self::new(&id).map_err(|_| DecodeError::Invalid("replaced device id"))
+    }
+}
+
+impl std::fmt::Display for Replaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -223,6 +289,63 @@ impl Answer {
     }
 }
 
+/// The numeric run's claim (new device → existing device, posted after its
+/// [`Answer`]): the device it takes the place of, MAC'd with the run's
+/// pairing secret under its own label, so neither a delivery's MAC nor
+/// anything the hub makes passes for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    pub replaces: Replaces,
+    pub tag: [u8; 32],
+}
+
+impl Claim {
+    fn body(&self) -> Vec<u8> {
+        let mut out = vec![CLAIM_VERSION];
+        put_str16(&mut out, self.replaces.as_str());
+        out
+    }
+
+    /// The new device's claim that it replaces `replaces`, MAC'd with the run's `pair_secret`.
+    pub fn new(replaces: Replaces, pair_secret: &[u8; 32]) -> Self {
+        let mut claim = Self {
+            replaces,
+            tag: [0; 32],
+        };
+        claim.tag = pairing_tag(pair_secret, &[b"replaces", &claim.body()]);
+        claim
+    }
+
+    /// The existing device's check: whoever made it knew the run's `pair_secret`.
+    pub fn check_tag(&self, pair_secret: &[u8; 32]) -> Result<(), PairingError> {
+        if verify_pairing_tag(pair_secret, &[b"replaces", &self.body()], &self.tag) {
+            Ok(())
+        } else {
+            Err(PairingError::BadClaim)
+        }
+    }
+
+    /// `u8 1 ‖ str16 replaces ‖ 32 tag`.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = self.body();
+        out.extend_from_slice(&self.tag);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, PairingError> {
+        let mut r = Reader::new(bytes);
+        if r.u8()? != CLAIM_VERSION {
+            return Err(PairingError::Decode(DecodeError::Invalid("pairing claim version")));
+        }
+        let claim = Self {
+            replaces: Replaces::read(&mut r)?,
+            tag: r.array()?,
+        };
+        r.finish()?;
+        Ok(claim)
+    }
+}
+
 /// `UK` epochs as a delivery opens them: `(epoch, key)`.
 pub type UserKeys = Vec<(u32, Zeroizing<Vec<u8>>)>;
 
@@ -241,7 +364,7 @@ pub struct Delivery {
 
 impl Delivery {
     fn body(&self) -> Vec<u8> {
-        let mut out = vec![VERSION];
+        let mut out = vec![DELIVERY_VERSION];
         put_str16(&mut out, &self.account);
         out.extend_from_slice(&self.fingerprint);
         put_str16(&mut out, &self.sender);
@@ -303,7 +426,7 @@ impl Delivery {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, PairingError> {
         let mut r = Reader::new(bytes);
-        if r.u8()? != VERSION {
+        if r.u8()? != DELIVERY_VERSION {
             return Err(PairingError::Decode(DecodeError::Invalid("pairing delivery version")));
         }
         let account = r.str16("account id", MAX_ID_LEN)?;
@@ -432,6 +555,7 @@ mod tests {
             sign_key: n.sign.verifying_key().to_bytes(),
             dh_key: n.dh.public(),
             secret: bytes32(402),
+            replaces: None,
         };
         let text = offer.to_text();
         assert!(text.starts_with(OFFER_PREFIX) && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-'));

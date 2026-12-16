@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { buildTsVectors, serialize, TS_VECTORS_PATH } from "../scripts/e2e-vectors.js";
-import { decodeSealedRecordBytes, decodeSignedHead, fromHex, hex, importMachineKey, LogReader } from "../src/lib/e2e/index.js";
+import { checkClaimTag, decodeClaim, decodeSealedRecordBytes, decodeSignedHead, fromHex, hex, importMachineKey, LogReader, offerFromText, offerText } from "../src/lib/e2e/index.js";
 
 test("ts.json is what the TypeScript implementation produces now", async () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -36,4 +36,16 @@ test("ts.json is what the TypeScript implementation produces now", async () => {
   for (const rec of r.records) await reader.push(decodeSealedRecordBytes(fromHex(rec.wire)));
   const released = await reader.confirm(decodeSignedHead(fromHex(r.head)));
   assert.deepEqual(released.map((o) => hex(o.body)), r.records.map((rec: { body: string }) => rec.body));
+});
+
+test("ts.json's v2 offer and claim are what this code reads and writes", async () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const p: any = JSON.parse(readFileSync(TS_VECTORS_PATH, "utf8")).pairing;
+  const v2 = offerFromText(p.offerV2.text);
+  assert.equal(v2.replaces, p.offerV2.replaces);
+  assert.equal(offerText(v2), p.offerV2.text);
+  assert.equal(offerFromText(p.offer.text).replaces, undefined);
+  const claim = decodeClaim(fromHex(p.claim.hex));
+  assert.equal(claim.replaces, p.claim.replaces);
+  await checkClaimTag(claim, fromHex(p.pake.pairSecret));
 });
