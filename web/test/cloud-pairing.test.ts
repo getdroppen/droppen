@@ -499,10 +499,11 @@ function initiatorDeps(a: CloudAccount, extra: Partial<InitiatorDeps> = {}): Ini
 /**
  * `a`'s pairing API, with `next` deciding each read of the messages once the
  * answer was read: `"hang"` (it never returns, whatever its signal says: the
- * signal is kept in `hung`), an error to throw, or `"pass"` to the hub. A
- * read before that waits for `ready`, when given.
+ * signal is kept in `hung`), an error to throw, `"pass"` to the hub, or a
+ * promise to pass to the hub once it resolves. A read before that waits for
+ * `ready`, when given.
  */
-function scriptedApi(a: CloudAccount, next: (read: number) => "hang" | "pass" | Error, ready?: Promise<unknown>) {
+function scriptedApi(a: CloudAccount, next: (read: number) => "hang" | "pass" | Error | Promise<unknown>, ready?: Promise<unknown>) {
   const hung: (AbortSignal | undefined)[] = [];
   const times: number[] = [];
   let answered = false;
@@ -516,7 +517,8 @@ function scriptedApi(a: CloudAccount, next: (read: number) => "hang" | "pass" | 
           hung.push(signal);
           return new Promise<never>(() => {});
         }
-        if (step !== "pass") throw step;
+        if (step instanceof Promise) await step;
+        else if (step !== "pass") throw step;
       } else await ready;
       const got = await a.api.pairingMessages(token, id, after, signal);
       answered ||= got.some((m) => m.from === "responder");
@@ -673,6 +675,74 @@ test("numeric code: ending the run stops the look at once, in a pause or with a 
     assert.equal(held.times.length, reads, `${what}: nothing read after`);
     assert.deepEqual(found, [], `${what}: no claim after the run ended`);
   }
+});
+
+test("numeric code: the look asks the clock again, so a deadline timer that fires late lets nothing past it", async () => {
+  const { a, b } = await twoDevices();
+  const realNow = Date.now;
+  /** The clock `ms` ahead while `during` runs: the deadline passed, its own timer not fired yet (a page put to sleep). */
+  const ahead = async (ms: number, during: () => Promise<unknown>) => {
+    Date.now = () => realNow() + ms;
+    try {
+      await during();
+    } finally {
+      Date.now = realNow;
+    }
+  };
+  // A pause that ends past the deadline: no read after it.
+  {
+    const { id, pairing } = await openedBy(a, b);
+    const answered = gate();
+    const held = scriptedApi(a, () => "pass", answered.opened);
+    const found: string[] = [];
+    const answering = answerByHand(b, id, "20202020", { answered: answered.open });
+    const c = await runCodeInitiator(initiatorDeps(a, { api: held.api, pollMs: 50, claimWaitMs: 60_000, onClaim: (r) => found.push(r) }), pairing, "20202020");
+    await answering;
+    await ahead(120_000, () => pause(200));
+    assert.equal(held.times.length, 0, "no read once the pause ended past the deadline");
+    abandonCandidate(c);
+  }
+  // A read that comes back past the deadline, the claim in it: dropped.
+  {
+    const { id, pairing } = await openedBy(a, b);
+    const answered = gate();
+    const late = gate();
+    const back = gate();
+    const held = scriptedApi(a, () => back.opened, answered.opened);
+    const found: string[] = [];
+    const answering = answerByHand(b, id, "30303030", { claim: claimOf(OLD), after: late.opened, answered: answered.open });
+    const c = await runCodeInitiator(initiatorDeps(a, { api: held.api, pollMs: 1, claimWaitMs: 60_000, onClaim: (r) => found.push(r) }), pairing, "30303030");
+    await settles(() => held.times.length === 1);
+    late.open();
+    await answering;
+    await ahead(120_000, async () => {
+      back.open();
+      await pause(100);
+    });
+    await pause(50);
+    assert.deepEqual(found, [], "a claim read past the deadline is not taken");
+    assert.equal(held.times.length, 1, "and nothing is read after");
+    abandonCandidate(c);
+  }
+});
+
+test("numeric code: a run ended before its hello goes posts nothing, and the code is not spent", async () => {
+  const { a, b } = await twoDevices();
+  const { id, pairing } = await openedBy(a, b);
+  let posts = 0;
+  const api: InitiatorDeps["api"] = {
+    postPairingMessage: async (...args) => {
+      posts++;
+      return a.api.postPairingMessage(...args);
+    },
+    pairingMessages: a.api.pairingMessages.bind(a.api),
+  };
+  const run = new CodeRun(initiatorDeps(a, { api }));
+  const started = run.start(pairing, "40404040");
+  run.end();
+  await assert.rejects(started, { name: "AbortError" });
+  assert.equal(posts, 0, "no hello");
+  assert.deepEqual(await b.api.pairingMessages(b.session.token, id, 0), [], "the pairing holds nothing: the code can still be used");
 });
 
 test("numeric code: the look follows the hub — gone or refused ends it, offline or held back asks again, never sooner than told", async () => {

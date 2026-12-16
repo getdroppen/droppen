@@ -544,6 +544,8 @@ export async function runCodeInitiator(deps: InitiatorDeps, pairing: PairingSumm
   if (!/^\d{8}$/.test(code)) throw new PairingError("badAnswer", "a pairing code is 8 digits");
   const sid = newSid();
   const run = await Cpace.start("initiator", utf8(code), channelId(deps.account, pairing.device), sid);
+  // Ended while CPace started: no hello goes, and the code is not spent.
+  deps.signal?.throwIfAborted();
   const hello: PakeHello = { sid, share: run.share };
   await deps.api.postPairingMessage(deps.token, pairing.id, "initiator", encodePakeHello(hello));
   const deadline = Date.now() + (deps.timeoutMs ?? 120_000);
@@ -659,8 +661,10 @@ async function claimIn(messages: PairingMessage[], answer: number, secret: Bytes
  * {@link CLAIM_WAIT_MS} after the answer, `deps.signal` aborts, the pairing is
  * gone (the new device closed it, or it lapsed) or the hub refuses for good.
  * The deadline is a timer of its own and aborts a request still out or a
- * pause under way: nothing runs past it, and nothing found after it (or
- * after `deps.signal`) reaches `found`. `secret` is a copy of the run's
+ * pause under way; the clock is asked again after each pause, each request
+ * and each check, so a timer that fires late (a page put to sleep) lets
+ * nothing run past it either, and nothing found after it (or after
+ * `deps.signal`) reaches `found`. `secret` is a copy of the run's
  * pairing secret, zeroed here (the candidate's is zeroed once the delivery
  * is made). Never rejects.
  */
@@ -672,19 +676,20 @@ async function lookForClaim(deps: InitiatorDeps, pairing: string, answer: number
   const timer = setTimeout(end, waitMs);
   deps.signal?.addEventListener("abort", end);
   if (deps.signal?.aborted) end();
+  const over = () => look.signal.aborted || Date.now() >= until;
   try {
     let wait = deps.pollMs ?? 1000;
     for (;;) {
       // A wait that would end past the deadline is not begun.
       if (Date.now() + wait > until) return;
       await pause(wait, look.signal);
-      if (look.signal.aborted) return;
+      if (over()) return;
       wait = deps.pollMs ?? 1000;
       let messages: PairingMessage[] | null;
       try {
         messages = await unlessEnded(deps.api.pairingMessages(deps.token, pairing, after, look.signal), look.signal);
       } catch (error) {
-        if (look.signal.aborted) return;
+        if (over()) return;
         // The pairing went away, or the hub refuses for good: no claim can come.
         const cause = pairingCause(error);
         if (!passing(cause)) return;
@@ -692,10 +697,10 @@ async function lookForClaim(deps: InitiatorDeps, pairing: string, answer: number
         wait = Math.max(wait, retryAfterOf(error) ?? 0);
         continue;
       }
-      if (messages === null) return;
+      if (messages === null || over()) return;
       for (const m of messages) after = Math.max(after, m.n);
       const replaces = await claimIn(messages, answer, secret);
-      if (look.signal.aborted) return;
+      if (over()) return;
       if (replaces !== null) {
         found(replaces);
         return;

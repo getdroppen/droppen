@@ -175,7 +175,7 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
   const [retiredPrint, setRetiredPrint] = useState<{ id: string; print: string } | null>(null);
   // The code run under way, held here across the code and confirm screens:
   // ended when another starts, it fails, its candidate is added or given up,
-  // or this goes away (`CodeRun`).
+  // the code tab is left, or this goes away (`CodeRun`).
   const run = useRef<CodeRun | null>(null);
   const endRun = () => {
     run.current?.end();
@@ -249,6 +249,8 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
       <Tabs
         value={mode}
         onChange={(m) => {
+          // Away from the code: a run still waiting for its answer ends here (the code is spent).
+          if (m !== "code") endRun();
           setMode(m);
           setError(null);
         }}
@@ -259,7 +261,7 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
         ]}
       />
       {mode === "paste" && <PasteOffer onText={(text) => void fromText(text)} />}
-      {mode === "scan" && <QrScanner accept={scannedOffer} onText={(text) => void fromText(text)} />}
+      {mode === "scan" && <QrScanner accept={scannedOffer} onText={(text) => void fromText(text)} onAgain={() => setError(null)} />}
       {mode === "code" && (
         <EnterCode
           account={account}
@@ -378,7 +380,13 @@ function EnterCode({ account, newRun, onCandidate }: { account: CloudAccount; ne
         setWrong(false);
         const run = newRun();
         try {
-          onCandidate(await run.start(pairing, digits));
+          const c = await run.start(pairing, digits);
+          // Ended meanwhile (the code tab left, the screen gone): nothing to confirm.
+          if (run.ended) {
+            abandonCandidate(c);
+            return;
+          }
+          onCandidate(c);
         } catch (err) {
           // One guess per code: whatever went wrong, this code is spent.
           setWrong(true);

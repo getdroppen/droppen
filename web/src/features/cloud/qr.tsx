@@ -111,9 +111,10 @@ async function frameReader(): Promise<(video: HTMLVideoElement) => Promise<strin
 /**
  * The camera, until it sees a QR code whose text `accept` takes: then the
  * camera goes off (whatever the text turns out to be) and "scan again"
- * turns it back on.
+ * turns it back on — and tells `onAgain`, for the page to put away what it
+ * said about the last code.
  */
-export function QrScanner({ onText, accept }: { onText: (text: string) => void; accept: (text: string) => boolean }) {
+export function QrScanner({ onText, accept, onAgain }: { onText: (text: string) => void; accept: (text: string) => boolean; onAgain?: () => void }) {
   const { t } = useTranslation();
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -189,6 +190,7 @@ export function QrScanner({ onText, accept }: { onText: (text: string) => void; 
         onClick={() => {
           setError(null);
           setRead(false);
+          onAgain?.();
         }}
       >
         <CameraIcon className="size-3.5" />
