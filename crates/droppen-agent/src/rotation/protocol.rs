@@ -15,7 +15,16 @@ use super::*;
 pub(in super::super) async fn rotate(shared: &Arc<Shared>, device: &str, body: &[u8]) -> (u16, Value) {
     let req = match Request::parse(body) {
         Ok(req) => req,
-        Err(message) => return (400, Refused { error: "bad_request", message }.body()),
+        Err(message) => {
+            return (
+                400,
+                Refused {
+                    error: "bad_request",
+                    message,
+                }
+                .body(),
+            )
+        }
     };
     let _one = shared.rotation.gate.lock().await;
     // The bridge refused already; the chain (and who vouched for it) may
@@ -79,7 +88,14 @@ pub(in super::super) async fn rotate(shared: &Arc<Shared>, device: &str, body: &
     let new = staged.identity();
     let body = proof(&account, &machine, &staged, &shared.identity, &new);
     let Some(mac) = chain::host_rotate_confirm(new.dh(), &req.eph, &body) else {
-        return (400, Refused { error: "bad_request", message: "eph is not a usable X25519 key" }.body());
+        return (
+            400,
+            Refused {
+                error: "bad_request",
+                message: "eph is not a usable X25519 key",
+            }
+            .body(),
+        );
     };
     let old_sig = sig::sign(shared.identity.signing_key(), sig::HOST_ROTATE, &body);
     let new_sig = sig::sign(new.signing_key(), sig::HOST_ROTATE, &body);
@@ -108,7 +124,14 @@ pub(in super::super) async fn rotate(shared: &Arc<Shared>, device: &str, body: &
     // this device can always finish.
     if let Err(error) = store.stage(&staged) {
         tracing::error!(%error, "cannot stage a new identity key");
-        return (500, Refused { error: "unavailable", message: "cannot store the new identity key" }.body());
+        return (
+            500,
+            Refused {
+                error: "unavailable",
+                message: "cannot store the new identity key",
+            }
+            .body(),
+        );
     }
     let hash = hex(&nonce_hash(&req.nonce));
     let (tx, rx) = oneshot::channel();
@@ -125,7 +148,14 @@ pub(in super::super) async fn rotate(shared: &Arc<Shared>, device: &str, body: &
     };
     if text.send(stage.text()).is_err() {
         shared.rotation.lock().waiting.remove(&hash);
-        return (409, Refused { error: "hub_not_ready", message: "this device's hub connection went" }.body());
+        return (
+            409,
+            Refused {
+                error: "hub_not_ready",
+                message: "this device's hub connection went",
+            }
+            .body(),
+        );
     }
     tracing::info!(%device, assurance = staged.assurance.to_byte(), "staged a new identity key; the hub is staging the renewal");
     let heard = tokio::time::timeout(STAGE_WAIT, rx).await;
@@ -200,7 +230,9 @@ pub(super) fn log_code(code: &str) {
 pub(in super::super) fn late_answer(shared: &Shared, value: &Value) {
     let hash = value["nonce_hash"].as_str().and_then(unhex32);
     let staged = hash.and_then(|hash| {
-        shared.files.staged_seeds(&shared.identity)
+        shared
+            .files
+            .staged_seeds(&shared.identity)
             .into_iter()
             .find(|s| nonce_hash(&s.nonce) == hash && s.accepted_ms.is_none())
     });
@@ -269,7 +301,16 @@ pub(super) fn make_room(store: &FileSeedStore, stagings: &[StagedSeed], since: u
 /// a current host whose chain names the keys it runs with, asked about a
 /// view on that chain.
 fn check_chain(shared: &Shared, req: &Request) -> Result<(String, String), (u16, Value)> {
-    let not_host = |message: &str| (409, Refused { error: "not_current_host", message }.body());
+    let not_host = |message: &str| {
+        (
+            409,
+            Refused {
+                error: "not_current_host",
+                message,
+            }
+            .body(),
+        )
+    };
     let st = shared.state.lock().expect("agent state");
     let Some(chain) = st.chain.as_ref() else {
         return Err(not_host("this device is not in the account yet"));
@@ -460,7 +501,10 @@ fn foreign(shared: &Arc<Shared>, seq: u64, fingerprint: &str) {
     match statement {
         Ok(Some(statement)) => {
             match shared.files.keep_dispute(&statement) {
-                Ok(true) => tracing::warn!(seq = statement.seq, "signed a dispute of that renewal with the retired key; delivering it to the hub"),
+                Ok(true) => tracing::warn!(
+                    seq = statement.seq,
+                    "signed a dispute of that renewal with the retired key; delivering it to the hub"
+                ),
                 Ok(false) => {}
                 Err(error) => tracing::error!(%error, "cannot keep the dispute statement"),
             }

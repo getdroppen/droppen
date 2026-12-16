@@ -36,10 +36,13 @@ impl AgentFiles {
     /// Whether `identity`'s seed is one [`re_enroll_fresh`] archived.
     pub(crate) fn seed_archived(&self, identity: &MachineIdentity) -> bool {
         let key = self.machine_key();
-        let Some(Ok(entries)) = key.parent().map(std::fs::read_dir) else { return false };
+        let Some(Ok(entries)) = key.parent().map(std::fs::read_dir) else {
+            return false;
+        };
         entries.filter_map(Result::ok).any(|e| {
             let name = e.file_name();
-            name.to_str().is_some_and(|n| n.starts_with("machine-key.retired-") && n.ends_with(".json"))
+            name.to_str()
+                .is_some_and(|n| n.starts_with("machine-key.retired-") && n.ends_with(".json"))
                 && FileSeedStore::at(e.path())
                     .load()
                     .ok()
@@ -108,15 +111,11 @@ pub fn re_enroll_fresh(paths: &Paths, now: u64) -> Result<MachineIdentity, Strin
     if let (Ok(Some(seed)), Ok(Some(st))) = (store.load(), AgentState::load(&files)) {
         match files.stored_verdict(&st, &MachineIdentity::from_seed(&seed.seed)) {
             Verdict::Renewed => {
-                return Err(
-                    "this device's own chain renewed it to an identity key it staged: it takes that key, and is not added again"
-                        .into(),
-                )
+                return Err("this device's own chain renewed it to an identity key it staged: it takes that key, and is not added again".into())
             }
             Verdict::Unreadable => {
                 return Err(
-                    "a staged identity key of this device does not read, and may be the one its chain renewed it to: put the file right first"
-                        .into(),
+                    "a staged identity key of this device does not read, and may be the one its chain renewed it to: put the file right first".into(),
                 )
             }
             Verdict::Unchanged | Verdict::Foreign { .. } => {}
@@ -239,7 +238,9 @@ pub(in super::super) fn promote(shared: &Arc<Shared>, signed_in: &MachineIdentit
     // tries again.
     if let Err(error) = shared.try_save() {
         shared.state.lock().expect("agent state").rotation.push_renew = push_renew;
-        return Err(format!("cannot save the agent state, so the renewed identity key is not taken yet: {error}"));
+        return Err(format!(
+            "cannot save the agent state, so the renewed identity key is not taken yet: {error}"
+        ));
     }
     #[cfg(test)]
     if let Some(between) = BETWEEN_SAVE_AND_SWAP.with(|b| b.borrow_mut().take()) {

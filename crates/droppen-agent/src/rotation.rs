@@ -72,11 +72,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rand::RngCore;
 use droppen_proto::chain::{self, Assurance};
 use droppen_proto::identity::MachineIdentity;
 use droppen_proto::sig;
 use droppen_proto::wire::agent::AgentToHub;
+use rand::RngCore;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -87,21 +87,21 @@ use super::answers::{AnswerBody, NotOnChain, Refused, RefusedWithReason, Rotated
 use super::hub::WireText;
 use super::link::Shared;
 use super::state::AgentState;
-use super::{AgentFiles, FileSeedStore, StagedSeed};
 use super::{bridge, dispute, fingerprint, link, load_or_create, sync_dir};
-use droppen_instance::paths::Paths;
+use super::{AgentFiles, FileSeedStore, StagedSeed};
 use droppen_base::text::{hex, unhex32};
 use droppen_base::time::now_ms_u64;
+use droppen_instance::paths::Paths;
 
 mod enroll;
 mod protocol;
 mod verdict;
 
+pub(super) use enroll::promote;
 #[cfg(test)]
 pub(super) use enroll::BETWEEN_SAVE_AND_SWAP;
 #[cfg(test)]
 use enroll::CRASH_AFTER_ARCHIVE;
-pub(super) use enroll::promote;
 pub use enroll::{finish_re_enroll, identity_for_enrolling, re_enroll_fresh, Status};
 #[cfg(test)]
 pub(super) use protocol::device_role_may_sign_in_at;
@@ -112,8 +112,8 @@ pub use protocol::{renewed_away, STAGED_KEY_UNREADABLE};
 #[cfg(test)]
 use verdict::kept_stagings;
 pub(crate) use verdict::named;
-pub(super) use verdict::{identities, named_keys};
 use verdict::{expiry, restore_named};
+pub(super) use verdict::{identities, named_keys};
 pub use verdict::{verdict, Verdict, FOREIGN_RENEWED_ELSEWHERE, REFUSED_ROTATED, REPLACED_ELSEWHERE, UNREADABLE_REASON};
 
 /// How long `POST /rh/rotate` waits for the hub to stage the proof.

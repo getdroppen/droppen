@@ -2,9 +2,9 @@
 //! staged seeds it is judged against: those it keeps, the one the chain
 //! names, and those set aside as expired.
 
-use super::{AgentFiles, AgentState, FileSeedStore, MachineIdentity, StagedSeed, ATTEMPT_MS, STAGED_FOR_MS};
 #[cfg(doc)]
 use super::{on_chain, rotate};
+use super::{AgentFiles, AgentState, FileSeedStore, MachineIdentity, StagedSeed, ATTEMPT_MS, STAGED_FOR_MS};
 
 /// What the chain says now about this device's own keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
