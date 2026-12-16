@@ -41,11 +41,11 @@ mod subagents;
 pub use items::{block_text, content_blocks, user_title_candidate};
 pub(crate) use parse::absorbed_prompt;
 use parse::{run, ClaudeParse};
-pub use subagents::{
-    find_subagent_file, list_agent_metas, list_session_agents, list_subagents, subagent_dir, subagent_path, SubagentFile,
-    SubagentFileKind, SubagentFilesExt,
-};
 use subagents::parse_agent_file_name;
+pub use subagents::{
+    find_subagent_file, list_agent_metas, list_session_agents, list_subagents, subagent_dir, subagent_path, SubagentFile, SubagentFileKind,
+    SubagentFilesExt,
+};
 
 /// Claude Code's subagents, for [`droppen_sessions::Transcripts::subagents`]: the
 /// transcripts under each session's `subagents/` directory.
@@ -80,7 +80,11 @@ impl Subagents for super::claude::ClaudeCodeSessions {
 /// `paths` is threaded through for the mentioned-file annotation, which resolves
 /// relative paths against the session's own `cwd` and refuses anything outside
 /// the home directory.
-pub async fn parse_claude_transcript(paths: &droppen_instance::paths::Paths, file_path: &Path, sidechain: bool) -> std::io::Result<Vec<TranscriptItem>> {
+pub async fn parse_claude_transcript(
+    paths: &droppen_instance::paths::Paths,
+    file_path: &Path,
+    sidechain: bool,
+) -> std::io::Result<Vec<TranscriptItem>> {
     let parsed = read_claude_transcript(paths, file_path, sidechain).await?;
     Ok(parsed.items.into_iter().map(Arc::unwrap_or_clone).collect())
 }

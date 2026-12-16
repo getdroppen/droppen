@@ -17,13 +17,12 @@ use droppen_sessions::{chats_cwd, Source};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
+use super::super::claude::tool_display::{display_claude_tool_result, display_claude_tool_use};
 use super::items::{
-    apply_delivery, attach_command_output, attach_compact_summary, block_text, clamped_timestamp, claude_user_item,
-    compact_boundary_item, content_blocks, local_command_output, model_fallback_item, peer_message_item, result_images,
-    structured_patch, Json, UserLine,
+    apply_delivery, attach_command_output, attach_compact_summary, block_text, clamped_timestamp, claude_user_item, compact_boundary_item,
+    content_blocks, local_command_output, model_fallback_item, peer_message_item, result_images, structured_patch, Json, UserLine,
 };
 use super::subagents::agent_metas_for;
-use super::super::claude::tool_display::{display_claude_tool_result, display_claude_tool_use};
 
 /// The text of a message that was sitting in the CLI's input queue.
 ///
@@ -51,14 +50,12 @@ fn queued_prompt_text(attachment: &Json) -> Option<String> {
 /// Whether a `queued_command` prompt block list carried native `image` or
 /// `document` blocks.
 fn queued_prompt_has_media(attachment: &Json) -> bool {
-    attachment
-        .get("prompt")
-        .and_then(Value::as_array)
-        .is_some_and(|blocks| {
-            blocks.iter().filter_map(Value::as_object).any(|block| {
-                matches!(block.get("type").and_then(Value::as_str), Some("image" | "document"))
-            })
-        })
+    attachment.get("prompt").and_then(Value::as_array).is_some_and(|blocks| {
+        blocks
+            .iter()
+            .filter_map(Value::as_object)
+            .any(|block| matches!(block.get("type").and_then(Value::as_str), Some("image" | "document")))
+    })
 }
 
 /// The message a `queued_command` attachment carries, when it is somebody's.
@@ -120,12 +117,7 @@ impl QueuedMessage {
 /// its own task-notifications through the same queue and does write attachments
 /// for them; those carry `commandMode: "task-notification"` and are the one
 /// thing here that must stay invisible.
-fn queued_command_line(
-    entry: &Json,
-    parse: &mut ClaudeParse,
-    paths: &droppen_instance::paths::Paths,
-    timestamp: Option<&str>,
-) -> Option<UserLine> {
+fn queued_command_line(entry: &Json, parse: &mut ClaudeParse, paths: &droppen_instance::paths::Paths, timestamp: Option<&str>) -> Option<UserLine> {
     let queued = QueuedMessage::from_entry(entry)?;
     // Another agent's report rides the same queue with the same mode; its
     // `origin` is what says it is not the user. See `peer_message_item`.
@@ -259,7 +251,9 @@ impl ClaudeParse {
     /// delivery after it sends the message), and one pruned since is gone
     /// from a parse from the start; either way the session is read whole.
     fn current(&self) -> bool {
-        self.deliveries.as_ref().is_none_or(|deliveries| deliveries.rows() == self.deliveries_rows)
+        self.deliveries
+            .as_ref()
+            .is_none_or(|deliveries| deliveries.rows() == self.deliveries_rows)
     }
 
     /// Read one line of the transcript into `items`.
@@ -408,9 +402,9 @@ impl ClaudeParse {
             // keyed by this exact text. Chats always check (for inlined text
             // files too); coding sessions only check when the entry actually
             // carries native `image` or `document` content blocks.
-            let has_media_blocks = blocks.iter().any(|block| {
-                matches!(block.get("type").and_then(Value::as_str), Some("image" | "document"))
-            });
+            let has_media_blocks = blocks
+                .iter()
+                .any(|block| matches!(block.get("type").and_then(Value::as_str), Some("image" | "document")));
             let joined = blocks
                 .iter()
                 .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
@@ -418,8 +412,7 @@ impl ClaudeParse {
                 .collect::<Vec<_>>()
                 .join("\n");
             let mut pending_delivery = if self.is_chat || has_media_blocks {
-                self.ensure_deliveries(paths)
-                    .and_then(|deliveries| deliveries.lookup(&joined, timestamp))
+                self.ensure_deliveries(paths).and_then(|deliveries| deliveries.lookup(&joined, timestamp))
             } else {
                 None
             };
@@ -459,7 +452,13 @@ impl ClaudeParse {
                         let mut display = display_claude_tool_result(block.get("content"), is_error);
                         display.tool_name = name;
                         let mut item = make_tool_item(Role::User, ItemKind::ToolResult, display, timestamp);
-                        item.images = result_images(block.get("content"), tool_use_id.as_deref(), &self.tool_paths, &paths.home, self.cwd.as_deref());
+                        item.images = result_images(
+                            block.get("content"),
+                            tool_use_id.as_deref(),
+                            &self.tool_paths,
+                            &paths.home,
+                            self.cwd.as_deref(),
+                        );
                         if let Some(id) = &tool_use_id {
                             self.result_items.insert(id.clone(), items.len());
                         }
@@ -518,7 +517,10 @@ impl ClaudeParse {
         let mut tags: HashMap<usize, String> = HashMap::new();
         for meta in agent_metas_for(file_path, self.sidechain).await {
             let Some(tool_use_id) = meta.tool_use_id else { continue };
-            for index in [self.tool_items.get(&tool_use_id), self.result_items.get(&tool_use_id)].into_iter().flatten() {
+            for index in [self.tool_items.get(&tool_use_id), self.result_items.get(&tool_use_id)]
+                .into_iter()
+                .flatten()
+            {
                 tags.insert(*index, meta.agent_id.clone());
             }
         }
@@ -551,7 +553,12 @@ impl ClaudeParse {
 
 /// The main chain's parse, which the loader goes on from.
 impl Resumable for super::super::claude::ClaudeCodeSessions {
-    fn read<'a>(&'a self, paths: &'a droppen_instance::paths::Paths, file_path: &'a Path, lines: ResumableLines) -> BoxFuture<'a, std::io::Result<Resumed>> {
+    fn read<'a>(
+        &'a self,
+        paths: &'a droppen_instance::paths::Paths,
+        file_path: &'a Path,
+        lines: ResumableLines,
+    ) -> BoxFuture<'a, std::io::Result<Resumed>> {
         Box::pin(run(paths, file_path, lines, ClaudeParse::new(file_path, false), ItemLog::new()))
     }
 
@@ -583,8 +590,11 @@ impl Resumable for super::super::claude::ClaudeCodeSessions {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             // Sorted: the metas come in the order a directory lists them.
-            let mut metas: Vec<(String, Option<String>)> =
-                agent_metas_for(file_path, false).await.into_iter().map(|meta| (meta.agent_id, meta.tool_use_id)).collect();
+            let mut metas: Vec<(String, Option<String>)> = agent_metas_for(file_path, false)
+                .await
+                .into_iter()
+                .map(|meta| (meta.agent_id, meta.tool_use_id))
+                .collect();
             metas.sort();
             metas.hash(&mut hasher);
             let session = file_path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();

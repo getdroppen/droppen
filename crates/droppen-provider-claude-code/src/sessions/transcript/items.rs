@@ -241,7 +241,12 @@ pub(super) fn model_fallback_item(block: &Json, timestamp: Option<&str>) -> Tran
 /// the only shape Claude Code writes; anything else is left exactly as it came.
 pub(super) fn clamped_timestamp(items: &ItemLog, timestamp: Option<&str>) -> Option<String> {
     let utc = |value: &str| value.ends_with('Z');
-    let previous = items.items().iter().rev().find_map(|item| item.timestamp.as_ref()).filter(|value| utc(value));
+    let previous = items
+        .items()
+        .iter()
+        .rev()
+        .find_map(|item| item.timestamp.as_ref())
+        .filter(|value| utc(value));
     match (timestamp, previous) {
         (Some(now), Some(before)) if utc(now) && now < before.as_str() => Some(before.clone()),
         (now, _) => now.map(str::to_owned),
@@ -336,12 +341,10 @@ pub(super) fn attach_command_output(items: &mut ItemLog, body: &str, failed: boo
 pub(super) fn local_command_output(content: &str) -> Option<(String, bool)> {
     static STDOUT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static STDERR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let stdout = STDOUT.get_or_init(|| {
-        regex::Regex::new(r"(?s)^<local-command-stdout>(.*?)</local-command-stdout>\s*$").expect("valid stdout pattern")
-    });
-    let stderr = STDERR.get_or_init(|| {
-        regex::Regex::new(r"(?s)^<local-command-stderr>(.*?)</local-command-stderr>\s*$").expect("valid stderr pattern")
-    });
+    let stdout =
+        STDOUT.get_or_init(|| regex::Regex::new(r"(?s)^<local-command-stdout>(.*?)</local-command-stdout>\s*$").expect("valid stdout pattern"));
+    let stderr =
+        STDERR.get_or_init(|| regex::Regex::new(r"(?s)^<local-command-stderr>(.*?)</local-command-stderr>\s*$").expect("valid stderr pattern"));
     let text = content.trim();
     if let Some(caps) = stdout.captures(text) {
         let body = caps[1].trim();
@@ -357,9 +360,7 @@ pub(super) fn local_command_output(content: &str) -> Option<(String, bool)> {
 /// any fallback suffix attachments already parsed from `raw_text`.
 pub(super) fn apply_delivery(item: &mut TranscriptItem, delivery: &DeliveredAttachments) {
     if !delivery.images.is_empty() {
-        item.text = droppen_sessions::chat_delivery::strip_image_markers(&item.text)
-            .trim()
-            .to_string();
+        item.text = droppen_sessions::chat_delivery::strip_image_markers(&item.text).trim().to_string();
     }
     if !delivery.files.is_empty() {
         item.text = droppen_sessions::util::strip_chat_file_blocks(&item.text, &delivery.files)

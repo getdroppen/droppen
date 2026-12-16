@@ -79,7 +79,9 @@ impl SubagentFilesExt for Path {
             let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let Some((agent_id, kind)) = parse_agent_file_name(&name) else { continue };
+                let Some((agent_id, kind)) = parse_agent_file_name(&name) else {
+                    continue;
+                };
                 files.push(SubagentFile {
                     agent_id,
                     kind,
@@ -145,7 +147,9 @@ pub async fn list_session_agents(session_file: &Path) -> Vec<AgentEntry> {
     for SubagentFile { agent_id, kind, path } in session_file.subagent_files().await {
         match kind {
             SubagentFileKind::Meta => {
-                let Some(meta) = subagent_cache::read_meta(&path, agent_id).await else { continue };
+                let Some(meta) = subagent_cache::read_meta(&path, agent_id).await else {
+                    continue;
+                };
                 let entry = found.entry(meta.agent_id.clone()).or_insert_with(|| AgentEntry::new(&meta.agent_id));
                 entry.absorb(meta);
             }
