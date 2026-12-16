@@ -26,6 +26,7 @@ async function add(account: CloudAccount, other: CloudAccount): Promise<void> {
     dhKey: other.keys.dhPublic,
     secret: crypto.getRandomValues(new Uint8Array(32)),
     fingerprint: "",
+    replaces: null,
   };
   await account.pairDevice(candidate, { admin: true });
 }

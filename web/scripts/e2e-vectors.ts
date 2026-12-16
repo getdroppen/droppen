@@ -77,6 +77,8 @@ import {
   Cpace,
   cpaceGenerator,
   createDelivery,
+  createClaim,
+  encodeClaim,
   encodeDelivery,
   encodePakeAnswer,
   encodePakeHello,
@@ -1313,6 +1315,9 @@ async function pairingVectors() {
   const hello = { sid, share: a.share };
   const answer = await pakeAnswer(hello, b.share, "ts-dev-n", newInfo.signKey, newInfo.dhKey, keys);
   const offer = offerText({ account, device: "ts-dev-n", signKey: newInfo.signKey, dhKey: newInfo.dhKey, secret });
+  // The same offer naming the device it replaces (v2), and a code run's claim after its answer.
+  const offerV2 = offerText({ account, device: "ts-dev-n", signKey: newInfo.signKey, dhKey: newInfo.dhKey, secret, replaces: "ts-dev-1" });
+  const claim = await createClaim("ts-dev-1", keys.pairSecret);
   const sealed = await sealForRecovery(dev0.dh, "ts-dev-0", account, rkeys.signingPublic, 2, recoveryUk);
   const mnemonic = [];
   for (const e of [(await seed(142)).slice(0, 16), await seed(143)]) mnemonic.push({ entropy: hex(e), words: (await mnemonicFromEntropy(e)).join(" ") });
@@ -1332,8 +1337,10 @@ async function pairingVectors() {
     },
     hello: hex(encodePakeHello(hello)),
     answer: hex(encodePakeAnswer(answer)),
+    claim: { replaces: claim.replaces, hex: hex(encodeClaim(claim)) },
     // `textDr`: the same offer with the newer prefix, which readers accept too (nothing writes it yet).
     offer: { text: offer, textDr: offer.replace(/^RHP1-/, "DRP1-") },
+    offerV2: { text: offerV2, replaces: "ts-dev-1" },
     delivery: { hex: hex(encodeDelivery(delivery)), recipient: "ts-dev-n", recipientDhSecret: hex(newDhSecret), uk: hex(uk), chain: chainEntries.map((e) => hex(encodeEntry(e))) },
     recovery: { rk: hex(rk), sealPublic: hex(rkeys.seal.publicKey), sender: "ts-dev-0", epoch: 2, sealed: hex(sealed), uk: hex(recoveryUk) },
   };

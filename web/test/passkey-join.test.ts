@@ -213,7 +213,7 @@ test("a pairing whose keys are not the ones the join named approves nothing", as
   const offer = offerText({ account: a.account, device: b.deviceId, signKey: other.signPublic, dhKey: other.dhPublic, secret: new Uint8Array(32).fill(3) });
   await assert.rejects(candidateFromOffer(offer, a.chain!), (e: unknown) => e instanceof PairingError && e.kind === "badOffer");
   // A code run's answer under that id with other keys (the screen someone else holds):
-  const candidate: Candidate = { device: b.deviceId, signKey: other.signPublic, dhKey: other.dhPublic, secret: new Uint8Array(32).fill(4), fingerprint: "" };
+  const candidate: Candidate = { device: b.deviceId, signKey: other.signPublic, dhKey: other.dhPublic, secret: new Uint8Array(32).fill(4), fingerprint: "", replaces: null };
   const before = a.chain!.seq;
   await assert.rejects(a.pairDevice(candidate, { admin: true }), kindIs("joinMismatch"));
   await a.sync();

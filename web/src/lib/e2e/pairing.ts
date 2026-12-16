@@ -11,6 +11,11 @@
  *   {@link Delivery}: every `UK` epoch sealed to the new device, MAC'd with `s`
  *   (or the run's pairing secret). The new device opens it only against a
  *   verified chain that lists both of them ({@link openDelivery}).
+ *
+ * A new device whose browser lost another device's keys may say which one it
+ * takes the place of, in its own words: in a v2 offer (`replaces` after the
+ * v1 fields; one that names none is v1, byte for byte), or after a code run's
+ * answer in a {@link Claim} MAC'd with the run's pairing secret.
  */
 import { type Bytes, base32, concat, copy, DecodeError, equal, fromBase32, Reader, utf8, Writer } from "./bytes";
 import { type ChainState, MAX_ID_LEN } from "./chain";
@@ -23,15 +28,33 @@ import { openFrom, pairingTag, requireCommitted, type SealContext, sealTo, verif
 export const OFFER_PREFIX = "RHP1-";
 /** What {@link offerFromText} reads, in any case: {@link OFFER_PREFIX} and the newer `DRP1-`. */
 export const OFFER_PREFIXES: readonly string[] = [OFFER_PREFIX, "DRP1-"];
-const VERSION = 1;
+/** An {@link Offer} that names no device it replaces. */
+const OFFER_V1 = 1;
+/** An {@link Offer} with `replaces` after the v1 fields: the newest this page reads. */
+const OFFER_V2 = 2;
+/** A {@link Delivery}'s version: its own, apart from the offer's. */
+const DELIVERY_VERSION = 1;
+/** A {@link Claim}'s version. */
+const CLAIM_VERSION = 1;
 const CI_LABEL = utf8("rh/v1 pair-ci\0");
 const ANSWER_LABEL = utf8("rh/v1 pake answer\0");
 const DELIVERY = utf8("delivery");
+const REPLACES = utf8("replaces");
 export const MAX_KEYS = 256;
+/**
+ * The longest device id an offer or a claim may say it replaces: the hub's
+ * ids are 18 bytes, and 21 is the most that keeps a v2 offer of such ids at
+ * QR version 9-M, as v1 offers are (`droppen-proto` `pairing::MAX_REPLACES_LEN`).
+ */
+export const MAX_REPLACES_LEN = 21;
 
 export class PairingError extends Error {
   constructor(
-    readonly kind: "badOffer" | "badTag" | "wrongAccount" | "fingerprint" | "sender" | "notListed" | "badAnswer",
+    /**
+     * `newerOffer`: a pairing code of a version past the newest this page reads (a reload reads it).
+     * `badReplaces`: a `replaces` to write that no reader takes ({@link MAX_REPLACES_LEN}).
+     */
+    readonly kind: "badOffer" | "newerOffer" | "badTag" | "wrongAccount" | "fingerprint" | "sender" | "notListed" | "badAnswer" | "badClaim" | "badReplaces",
     message: string,
   ) {
     super(message);
@@ -45,16 +68,31 @@ export interface Offer {
   signKey: Bytes;
   dhKey: Bytes;
   secret: Bytes;
+  /** The device it says it takes the place of (its browser lost that one's keys): set, a v2 offer; absent, a v1 one. */
+  replaces?: string;
 }
 
+/**
+ * v1: `u8 1 ‖ str16 account ‖ str16 device ‖ 32 sign ‖ 32 dh ‖ 32 secret`; v2: `2` first and `str16 replaces` last.
+ * A `replaces` no reader takes is a `badReplaces`, and nothing is written.
+ */
 export function encodeOffer(o: Offer): Bytes {
-  return new Writer().u8(VERSION).str16(o.account).str16(o.device).raw(o.signKey).raw(o.dhKey).raw(o.secret).finish();
+  if (o.replaces !== undefined) replacesToWrite(o.replaces);
+  const w = new Writer().u8(o.replaces === undefined ? OFFER_V1 : OFFER_V2).str16(o.account).str16(o.device).raw(o.signKey).raw(o.dhKey).raw(o.secret);
+  if (o.replaces !== undefined) w.str16(o.replaces);
+  return w.finish();
 }
 
 export function offerText(o: Offer): string {
   return OFFER_PREFIX + base32(encodeOffer(o));
 }
 
+/**
+ * {@link offerText}'s text, whitespace anywhere and any case, with any of
+ * {@link OFFER_PREFIXES}: v1 or v2, and nothing after the last field. A
+ * version past v2 is a `newerOffer`, not a `badOffer`: the code is fine, this
+ * page is older than the device that showed it.
+ */
 export function offerFromText(text: string): Offer {
   const t = text.replace(/\s+/g, "");
   const prefix = OFFER_PREFIXES.find((p) => t.slice(0, p.length).toUpperCase() === p);
@@ -62,14 +100,38 @@ export function offerFromText(text: string): Offer {
   if (!body) throw new PairingError("badOffer", "not a pairing code");
   try {
     const r = new Reader(body);
-    if (r.u8() !== VERSION) throw new PairingError("badOffer", "not a pairing code");
-    const offer = { account: r.str16("account id", MAX_ID_LEN), device: r.str16("device id", MAX_ID_LEN), signKey: r.bytes(32), dhKey: r.bytes(32), secret: r.bytes(32) };
+    const version = r.u8();
+    if (version > OFFER_V2) throw new PairingError("newerOffer", "a pairing code of a newer Droppen than this page");
+    if (version !== OFFER_V1 && version !== OFFER_V2) throw new PairingError("badOffer", "not a pairing code");
+    const offer: Offer = { account: r.str16("account id", MAX_ID_LEN), device: r.str16("device id", MAX_ID_LEN), signKey: r.bytes(32), dhKey: r.bytes(32), secret: r.bytes(32) };
+    if (version === OFFER_V2) offer.replaces = readReplaces(r);
     r.finish();
     return offer;
   } catch (error) {
     if (error instanceof PairingError) throw error;
     throw new PairingError("badOffer", "not a pairing code");
   }
+}
+
+/**
+ * Whether `id` may be named as replaced, in an offer or a claim: a device id
+ * of 1 to {@link MAX_REPLACES_LEN} printable ASCII bytes, as the chain's ids
+ * are. What is read and what is written both hold to it.
+ */
+function validReplaces(id: string): boolean {
+  return id.length <= MAX_REPLACES_LEN && /^[\x21-\x7e]+$/.test(id);
+}
+
+function readReplaces(r: Reader): string {
+  const id = r.str16("replaced device id", MAX_REPLACES_LEN);
+  if (!validReplaces(id)) throw new DecodeError("invalid replaced device id");
+  return id;
+}
+
+/** `id`, to write as a `replaces`: a `badReplaces` if no reader would take it. */
+function replacesToWrite(id: string): string {
+  if (!validReplaces(id)) throw new PairingError("badReplaces", `a replaced device id is 1 to ${MAX_REPLACES_LEN} printable ASCII characters`);
+  return id;
 }
 
 /** The CPace channel identifier for pairing `device` into `account`. */
@@ -132,6 +194,44 @@ export function decodePakeAnswer(data: Uint8Array): PakeAnswer {
   return a;
 }
 
+/**
+ * The numeric run's claim (new device → existing device, posted after its
+ * answer): the device it takes the place of, MAC'd with the run's pairing
+ * secret under its own label, so neither a delivery's MAC nor anything the
+ * hub makes passes for one. `u8 1 ‖ str16 replaces ‖ 32 tag`.
+ */
+export interface Claim {
+  replaces: string;
+  tag: Bytes;
+}
+
+/** A `replaces` no reader takes is a `badReplaces`: nothing is written or MAC'd. */
+function claimBody(replaces: string): Bytes {
+  return new Writer().u8(CLAIM_VERSION).str16(replacesToWrite(replaces)).finish();
+}
+
+/** The new device's claim that it replaces `replaces`, MAC'd with the run's `pairSecret`. */
+export async function createClaim(replaces: string, pairSecret: Uint8Array): Promise<Claim> {
+  return { replaces, tag: await pairingTag(pairSecret, [REPLACES, claimBody(replaces)]) };
+}
+
+export function encodeClaim(c: Claim): Bytes {
+  return concat(claimBody(c.replaces), c.tag);
+}
+
+export function decodeClaim(data: Uint8Array): Claim {
+  const r = new Reader(data);
+  if (r.u8() !== CLAIM_VERSION) throw new DecodeError("pairing claim version");
+  const claim = { replaces: readReplaces(r), tag: r.bytes(32) };
+  r.finish();
+  return claim;
+}
+
+/** The existing device's check: whoever made it knew the run's `pairSecret`. */
+export async function checkClaimTag(c: Claim, pairSecret: Uint8Array): Promise<void> {
+  if (!(await verifyPairingTag(pairSecret, [REPLACES, claimBody(c.replaces)], c.tag))) throw new PairingError("badClaim", "the claim was not made by the device that answered the code");
+}
+
 export interface Delivery {
   account: string;
   fingerprint: Bytes;
@@ -144,7 +244,7 @@ export interface Delivery {
 
 function deliveryBody(d: Omit<Delivery, "tag">): Bytes {
   if (d.keys.length > MAX_KEYS) throw new DecodeError("too many delivered keys");
-  const w = new Writer().u8(VERSION).str16(d.account).raw(d.fingerprint).str16(d.sender).raw(d.senderSign).raw(d.senderDh).u16(d.keys.length);
+  const w = new Writer().u8(DELIVERY_VERSION).str16(d.account).raw(d.fingerprint).str16(d.sender).raw(d.senderSign).raw(d.senderDh).u16(d.keys.length);
   for (const k of d.keys) w.u32(k.epoch).u16(k.sealed.length).raw(k.sealed);
   return w.finish();
 }
@@ -179,7 +279,7 @@ export function encodeDelivery(d: Delivery): Bytes {
 
 export function decodeDelivery(data: Uint8Array): Delivery {
   const r = new Reader(data);
-  if (r.u8() !== VERSION) throw new DecodeError("pairing delivery version");
+  if (r.u8() !== DELIVERY_VERSION) throw new DecodeError("pairing delivery version");
   const account = r.str16("account id", MAX_ID_LEN);
   const fp = r.bytes(16);
   const sender = r.str16("device id", MAX_ID_LEN);

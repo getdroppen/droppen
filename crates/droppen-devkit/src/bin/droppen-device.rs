@@ -22,9 +22,13 @@
 //! Commands (one per line; each prints `ok ...` or `error ...`):
 //!
 //! ```text
-//! offer                 print this device's QR offer text and wait for the pairing delivery
-//! code                  show a fresh 8-digit code (new-device side) and wait for a run and the delivery
-//! accept <RHP1-...>     add the device behind a pasted offer as an admin and deliver the user keys (existing device)
+//! offer [--replaces <device>]
+//!                       print this device's QR offer text and wait for the pairing delivery;
+//!                       with --replaces, a v2 offer that says this device takes <device>'s place
+//! code [--replaces <device>]
+//!                       show a fresh 8-digit code (new-device side) and wait for a run and the delivery;
+//!                       with --replaces, a claim after the answer that says the same
+//! accept <RHP1-...>     add the device behind a pasted offer (v1 or v2) as an admin and deliver the user keys (existing device)
 //! enter <device> <code> run CPace for the code a new device shows, add it and deliver (existing device)
 //! approve <device>      approve a pending recovered device
 //! enroll                issue a machine enrollment code (prints `CODE RH1-...`), then wait for
@@ -45,7 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use droppen_devkit::{rpc, Device, HubUrl, Link};
-use droppen_proto::pairing::Offer;
+use droppen_proto::pairing::{Offer, Replaces};
 use droppen_proto::stream::status_stream;
 use serde_json::json;
 
@@ -83,20 +87,27 @@ impl Session {
     async fn run(&mut self, line: &str) -> Result<String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
-            ["offer"] => {
-                let offer = self.device.offer();
+            ["offer"] | ["offer", "--replaces", _] => {
+                let offer = Offer {
+                    replaces: replaces_arg(&words)?,
+                    ..self.device.offer()
+                };
                 println!("OFFER {}", offer.to_text());
                 let n = self.device.await_delivery(&offer.secret, Duration::from_secs(600)).await?;
                 self.reset_link();
                 Ok(format!("paired by offer: {n} user key epoch(s); device {}", self.device.id))
             }
-            ["code"] => {
+            ["code"] | ["code", "--replaces", _] => {
+                let replaces = replaces_arg(&words)?;
                 let code = format!(
                     "{:08}",
                     u32::from_le_bytes(droppen_devkit::random_key()[..4].try_into().expect("4")) % 100_000_000
                 );
                 println!("CODE {code} DEVICE {}", self.device.id);
-                let n = self.device.pair_by_code(&code, Duration::from_secs(600)).await?;
+                let n = self
+                    .device
+                    .pair_by_code_replacing(&code, replaces.as_ref(), Duration::from_secs(600))
+                    .await?;
                 self.reset_link();
                 Ok(format!("paired by code: {n} user key epoch(s); device {}", self.device.id))
             }
@@ -110,7 +121,8 @@ impl Session {
                     .add_and_deliver3(&offer.device, offer.sign_key, offer.dh_key, &offer.secret, true)
                     .await?;
                 self.attest_now().await?;
-                Ok(format!("added {} and delivered the user keys", offer.device))
+                let says = offer.replaces.map(|r| format!(" (it says it replaces {r})")).unwrap_or_default();
+                Ok(format!("added {} and delivered the user keys{says}", offer.device))
             }
             ["enter", device, code] => {
                 self.device.pair_with_code(device, code, Duration::from_secs(120)).await?;
@@ -330,6 +342,15 @@ impl Session {
     }
 }
 
+/// `offer`'s or `code`'s `--replaces <device>`, checked before anything is
+/// shown or opened: only a device id the other end reads goes out.
+fn replaces_arg(words: &[&str]) -> Result<Option<Replaces>> {
+    words
+        .get(2)
+        .map(|id| Replaces::new(id).map_err(|e| format!("--replaces: {e}")))
+        .transpose()
+}
+
 #[tokio::main]
 async fn main() {
     droppen_client::ensure_tls_provider();
@@ -424,3 +445,8 @@ async fn main() {
         }
     }
 }
+
+// The bin is its own crate root: its tests sit in a directory of its name.
+#[cfg(test)]
+#[path = "droppen-device/tests.rs"]
+mod tests;

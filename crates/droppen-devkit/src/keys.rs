@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 
 use crate::{err, get, hex, now_ms, post, unhex, Device, HubUrl, Result};
 
+mod pairing_code;
+
 /// Mailbox purposes.
 pub use droppen_proto::wrap::{MAIL_MACHINE_KEY, MAIL_PAIRING, MAIL_USER_KEY};
 
@@ -336,6 +338,7 @@ impl Device {
             sign_key: self.sign.verifying_key().to_bytes(),
             dh_key: self.dh.public(),
             secret,
+            replaces: None,
         }
     }
 
@@ -446,26 +449,7 @@ impl Device {
     /// answer one run for `code`, then wait for the delivery MAC'd with the
     /// run's secret. The code is spent whatever happens.
     pub async fn pair_by_code(&mut self, code: &str, timeout: Duration) -> Result<usize> {
-        let v: Value = post(
-            &self.http,
-            &format!("{}/v1/pairings", self.hub.http),
-            Some(&self.token),
-            &json!({"device": self.id}),
-        )
-        .await?;
-        let id = v["id"].as_str().ok_or("no pairing id")?.to_string();
-        let hello = Hello::decode(&self.pairing_wait(&id, "initiator", timeout).await?).map_err(err("hello"))?;
-        let ci = channel_id(&self.account, &self.id);
-        let (run, share) = Cpace::start(Role::Responder, code.as_bytes(), &ci, &hello.sid, &mut OsRng).map_err(err("cpace"))?;
-        let keys = run.finish(&hello.share).map_err(err("cpace"))?;
-        let answer = Answer::new(&hello, share, &self.id, self.sign.verifying_key().to_bytes(), self.dh.public(), &keys);
-        self.pairing_post(&id, "responder", &answer.encode()).await?;
-        // One run per code: whatever comes next is not answered, and the
-        // rendezvous goes once the delivery is in (or never came).
-        let secret = *keys.pair_secret;
-        let got = self.await_delivery(&secret, timeout).await;
-        self.pairing_close(&id).await;
-        got
+        self.pair_by_code_replacing(code, None, timeout).await
     }
 
     async fn pairing_close(&self, id: &str) {

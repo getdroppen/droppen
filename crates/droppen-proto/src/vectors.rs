@@ -3043,7 +3043,7 @@ fn key_vectors() -> Value {
 /// Recovery words, the recovery package, CPace and the pairing messages.
 fn pairing_vectors() -> Value {
     use crate::chain::{recovery_keys, recovery_seal_public, DeviceInfo};
-    use crate::pairing::{channel_id, Answer, Delivery, Hello, Offer};
+    use crate::pairing::{channel_id, Answer, Claim, Delivery, Hello, Offer, Replaces, MAX_REPLACES_LEN, OFFER_PREFIX};
     use crate::pake::{elligator2, generator, Cpace, Role};
     let f = fixture();
     let mnemonic: Vec<Value> = [bytes32(500)[..16].to_vec(), bytes32(501)[..16].to_vec(), bytes32(502).to_vec()]
@@ -3106,6 +3106,7 @@ fn pairing_vectors() -> Value {
         sign_key: new_sign.verifying_key().to_bytes(),
         dh_key: new_dh.public(),
         secret: bytes32(522),
+        replaces: None,
     };
     let hello = Hello {
         sid: sid.clone().try_into().unwrap(),
@@ -3138,6 +3139,50 @@ fn pairing_vectors() -> Value {
         &mut rng(525),
     )
     .unwrap();
+
+    // The same new device naming the device it replaces: a v2 offer, and
+    // the claim a numeric run carries after the answer. Then what readers
+    // refuse: each version with a byte after its last field, a `replaces`
+    // empty, too long or not an id, and versions they do not know.
+    let text = |bytes: &[u8]| format!("{OFFER_PREFIX}{}", crate::codec::base32::encode(bytes));
+    let offer_v2 = Offer {
+        replaces: Some(Replaces::new("dev-1").unwrap()),
+        ..offer.clone()
+    };
+    let longest = Offer {
+        replaces: Some(Replaces::new(&"d".repeat(MAX_REPLACES_LEN)).unwrap()),
+        ..offer.clone()
+    };
+    let (v1, v2) = (offer.encode(), offer_v2.encode());
+    let versioned = |bytes: &[u8], version: u8| [&[version][..], &bytes[1..]].concat();
+    let v2_naming = |replaces: &[u8]| [&versioned(&v1, 2)[..], &(replaces.len() as u16).to_be_bytes(), replaces].concat();
+    let offer_invalid: Vec<Value> = [
+        ("v1TrailingByte", [&v1[..], &[0]].concat(), "bad"),
+        ("v2TrailingByte", [&v2[..], &[0]].concat(), "bad"),
+        ("v2WithoutReplaces", versioned(&v1, 2), "bad"),
+        ("v1WithReplaces", versioned(&v2, 1), "bad"),
+        ("v2EmptyReplaces", v2_naming(b""), "bad"),
+        ("v2ReplacesTooLong", v2_naming(&[b'd'; MAX_REPLACES_LEN + 1]), "bad"),
+        ("v2ReplacesNotAnId", v2_naming(b"dev 1"), "bad"),
+        ("v0", versioned(&v1, 0), "bad"),
+        ("v3", versioned(&v2, 3), "newer"),
+    ]
+    .iter()
+    .map(|(name, bytes, error)| json!({"name": name, "text": text(bytes), "error": error}))
+    .collect();
+    let claim = Claim::new(Replaces::new("dev-1").unwrap(), &kb.pair_secret);
+    let claim_body = &claim.encode()[..claim.encode().len() - 32];
+    let claim_invalid: Vec<Value> = [
+        ("trailingByte", [&claim.encode()[..], &[0]].concat()),
+        ("v2", versioned(&claim.encode(), 2)),
+        ("emptyReplaces", [&[1u8, 0, 0][..], &claim.tag].concat()),
+        ("replacesTooLong", [&[1u8, 0, MAX_REPLACES_LEN as u8 + 1][..], &[b'd'; MAX_REPLACES_LEN + 1], &claim.tag].concat()),
+        ("replacesNotAnId", [&[1u8, 0, 5][..], b"dev 1", &claim.tag].concat()),
+        ("noTag", claim_body.to_vec()),
+    ]
+    .iter()
+    .map(|(name, bytes)| json!({"name": name, "hex": h(bytes)}))
+    .collect();
     json!({
         "mnemonic": mnemonic,
         "recovery": recovery,
@@ -3154,8 +3199,22 @@ fn pairing_vectors() -> Value {
             "textDr": offer.to_text().replacen(crate::pairing::OFFER_PREFIX, "DRP1-", 1),
             "account": account, "device": device, "signKey": h(&offer.sign_key), "dhKey": h(&offer.dh_key), "secret": h(&offer.secret),
         },
+        // `offer` naming the device it replaces; `longest` names one of `MAX_REPLACES_LEN` bytes.
+        "offerV2": {
+            "text": offer_v2.to_text(), "textDr": offer_v2.to_text().replacen(OFFER_PREFIX, "DRP1-", 1), "replaces": "dev-1",
+            "longest": {"text": longest.to_text(), "replaces": longest.replaces.as_ref().map(Replaces::as_str)},
+        },
+        // `error`: "newer" for a version past the newest this reader knows (a reload reads it), else "bad".
+        "offerInvalid": offer_invalid,
         "hello": h(&hello.encode()),
         "answer": h(&answer.encode()),
+        // The claim after the answer, MAC'd with the run's pairing secret (`pake.pairSecret`);
+        // `deliveryTagged`: its body under the delivery's label, which is no claim.
+        "claim": {
+            "replaces": "dev-1", "hex": h(&claim.encode()),
+            "deliveryTagged": h(&[claim_body, &wrap::pairing_tag(&kb.pair_secret, &[b"delivery", claim_body])].concat()),
+            "invalid": claim_invalid,
+        },
         "delivery": {
             "hex": h(&delivery.encode()), "secret": h(&offer.secret), "recipient": device, "recipientSignSeed": h(&bytes32(520)),
             "recipientDhSecret": h(&bytes32(521)), "uks": [[0, h(&uk0)], [1, h(&uk1)]], "chain": entries_json(with_n.entries()),
@@ -3342,6 +3401,7 @@ fn the_vectors_are_current_and_labelled() {
 
 /// The negative cases really fail, with the error they are labelled with.
 fn negative_cases_fail_as_labelled(v: &Value) {
+    use crate::pairing::{Claim, Offer, PairingError};
     for case in v["chain"]["invalid"].as_array().unwrap() {
         let entries: Vec<Entry> = case["entries"]
             .as_array()
@@ -3363,6 +3423,18 @@ fn negative_cases_fail_as_labelled(v: &Value) {
         assert_eq!(name, case["error"].as_str().unwrap(), "{}", case["name"]);
     }
     assert!(v["keys"]["ed25519Weak"].as_array().unwrap().len() >= 8);
+    let p = &v["pairing"];
+    for case in p["offerInvalid"].as_array().unwrap() {
+        assert!(Offer::from_text(case["text"].as_str().unwrap()).is_err(), "{}", case["name"]);
+    }
+    let secret = arr32(&p["pake"]["pairSecret"]);
+    let claim = Claim::decode(&hexv(&p["claim"]["hex"])).unwrap();
+    assert_eq!((claim.replaces.as_str(), claim.check_tag(&secret)), ("dev-1", Ok(())));
+    let relabelled = Claim::decode(&hexv(&p["claim"]["deliveryTagged"])).unwrap();
+    assert_eq!(relabelled.check_tag(&secret), Err(PairingError::BadClaim), "a delivery's MAC is no claim's");
+    for case in p["claim"]["invalid"].as_array().unwrap() {
+        assert!(Claim::decode(&hexv(&case["hex"])).is_err(), "{}", case["name"]);
+    }
 }
 
 /// The `utf8` vectors read here as labelled (the web tests replay them):
@@ -3408,6 +3480,12 @@ fn dr_prefixed_texts_parse_to_the_same_values(v: &Value) {
     let offer = crate::pairing::Offer::from_text(written).unwrap();
     assert_eq!(crate::pairing::Offer::from_text(dr).unwrap(), offer);
     assert_eq!(hex::encode(&offer.secret), o["secret"].as_str().unwrap());
+    let o = &v["pairing"]["offerV2"];
+    let (written, dr) = (o["text"].as_str().unwrap(), o["textDr"].as_str().unwrap());
+    assert!(written.starts_with("RHP1-") && dr.starts_with("DRP1-") && written[5..] == dr[5..]);
+    let offer = crate::pairing::Offer::from_text(written).unwrap();
+    assert_eq!(crate::pairing::Offer::from_text(dr).unwrap(), offer);
+    assert_eq!(offer.replaces.as_ref().map(|r| r.as_str()), o["replaces"].as_str());
 }
 
 fn hexv(v: &Value) -> Vec<u8> {
@@ -3867,6 +3945,19 @@ fn ts_vectors_verify_in_rust() {
             Offer::from_text(p["offer"]["textDr"].as_str().unwrap()).unwrap(),
             offer,
             "a TS DRP1- offer reads the same"
+        );
+        // A TS v2 offer (naming the device it replaces) and a TS claim: read here, and written here byte for byte.
+        let o2 = &p["offerV2"];
+        let offer_v2 = Offer::from_text(o2["text"].as_str().unwrap()).unwrap();
+        assert_eq!(offer_v2.replaces.as_ref().map(|r| r.as_str()), o2["replaces"].as_str());
+        assert_eq!(offer_v2.to_text(), o2["text"].as_str().unwrap());
+        assert_eq!(Offer { replaces: None, ..offer_v2 }, offer, "the same offer, but for `replaces`");
+        let claim = crate::pairing::Claim::decode(&hexv(&p["claim"]["hex"])).unwrap();
+        claim.check_tag(&keys.pair_secret).expect("a TS claim checks with the run's secret");
+        assert_eq!(claim.replaces.as_str(), p["claim"]["replaces"].as_str().unwrap());
+        assert_eq!(
+            crate::pairing::Claim::new(claim.replaces.clone(), &keys.pair_secret).encode(),
+            hexv(&p["claim"]["hex"])
         );
         let d = &p["delivery"];
         let entries: Vec<Entry> = d["chain"].as_array().unwrap().iter().map(|e| Entry::decode(&hexv(e)).unwrap()).collect();
