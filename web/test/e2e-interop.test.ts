@@ -101,6 +101,11 @@ import {
   Cpace,
   cpaceGenerator,
   decodeDelivery,
+  checkClaimTag,
+  createClaim,
+  decodeClaim,
+  encodeClaim,
+  MAX_REPLACES_LEN,
   decodePakeAnswer,
   decodePakeHello,
   edwardsToMontgomery,
@@ -881,6 +886,40 @@ test("Rust's recovery words, recovery package, CPace run and pairing delivery ag
   for (const [epoch, key] of d.uks) await withN.checkUserKey(epoch, h(key));
   await assert.rejects(openDelivery(delivery, new Uint8Array(32), withN, d.recipient, meSign, meDh), (e: unknown) => e instanceof PairingError && e.kind === "badTag");
   await assert.rejects(openDelivery(delivery, offer.secret, chain, d.recipient, meSign, meDh), (e: unknown) => e instanceof PairingError && e.kind === "notListed");
+});
+
+test("Rust's v2 offer, the claim after a code run's answer, and what both refuse agree here", async () => {
+  const p = V.pairing;
+  // A v2 offer: the v1 fields, then the device it replaces; written back byte for byte, with the same prefix.
+  const o2 = p.offerV2;
+  const offer = offerFromText(p.offer.text);
+  assert.equal(offer.replaces, undefined, "a v1 offer names no device");
+  const v2 = offerFromText(o2.text);
+  assert.equal(v2.replaces, o2.replaces);
+  assert.equal(offerText(v2), o2.text);
+  assert.deepEqual({ ...v2, replaces: undefined }, { ...offer, replaces: undefined }, "the same offer, but for replaces");
+  assert.ok(o2.textDr.startsWith("DRP1-") && o2.textDr.slice(5) === o2.text.slice(5));
+  assert.deepEqual(offerFromText(o2.textDr.toLowerCase()), v2);
+  assert.equal(o2.longest.replaces.length, MAX_REPLACES_LEN);
+  assert.equal(offerFromText(o2.longest.text).replaces, o2.longest.replaces);
+  assert.equal(offerText(offerFromText(o2.longest.text)), o2.longest.text);
+  // What Rust refuses is refused here; a version past v2 as a newer code, the rest as none.
+  for (const c of p.offerInvalid) {
+    assert.throws(() => offerFromText(c.text), (e: unknown) => e instanceof PairingError && e.kind === (c.error === "newer" ? "newerOffer" : "badOffer"), c.name);
+  }
+
+  // The claim, MAC'd with the run's pairing secret under its own label: the same bytes from the same secret.
+  const secret = h(p.pake.pairSecret);
+  const claim = decodeClaim(h(p.claim.hex));
+  assert.equal(claim.replaces, p.claim.replaces);
+  await checkClaimTag(claim, secret);
+  assert.equal(hex(encodeClaim(claim)), p.claim.hex);
+  assert.equal(hex(encodeClaim(await createClaim(p.claim.replaces, secret))), p.claim.hex);
+  await assert.rejects(checkClaimTag(claim, new Uint8Array(32)), (e: unknown) => e instanceof PairingError && e.kind === "badClaim");
+  await assert.rejects(checkClaimTag({ ...claim, replaces: "dev-2" }, secret), (e: unknown) => e instanceof PairingError && e.kind === "badClaim");
+  // Its body under the delivery's label is no claim.
+  await assert.rejects(checkClaimTag(decodeClaim(h(p.claim.deliveryTagged)), secret), (e: unknown) => e instanceof PairingError && e.kind === "badClaim");
+  for (const c of p.claim.invalid) assert.throws(() => decodeClaim(h(c.hex)), c.name);
 });
 
 test("a reader refused by a head rolls back like Rust's, and heartbeats are held to the confirmed link", async () => {
