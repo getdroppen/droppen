@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CircleNotchIcon } from "@phosphor-icons/react";
+import { CameraIcon, CircleNotchIcon } from "@phosphor-icons/react";
+import { secondary } from "./ui";
 
 /*
  * QR codes for pairing a device (`lib/hub/pairing.ts`): drawing the new
@@ -107,22 +108,33 @@ async function frameReader(): Promise<(video: HTMLVideoElement) => Promise<strin
   };
 }
 
-/** The camera, until it sees a QR code whose text `accept` takes. */
+/**
+ * The camera, until it sees a QR code whose text `accept` takes: then the
+ * camera goes off (whatever the text turns out to be) and "scan again"
+ * turns it back on.
+ */
 export function QrScanner({ onText, accept }: { onText: (text: string) => void; accept: (text: string) => boolean }) {
   const { t } = useTranslation();
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
-  const done = useRef(false);
+  const [read, setRead] = useState(false);
   const onTextRef = useRef(onText);
   const acceptRef = useRef(accept);
   onTextRef.current = onText;
   acceptRef.current = accept;
   useEffect(() => {
+    if (read) return;
     let stream: MediaStream | null = null;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stopTracks = (s: MediaStream | null) => {
       for (const track of s?.getTracks() ?? []) track.stop();
+    };
+    const stop = () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      stopTracks(stream);
+      stream = null;
     };
     void (async () => {
       try {
@@ -142,35 +154,48 @@ export function QrScanner({ onText, accept }: { onText: (text: string) => void; 
         el.srcObject = stream;
         await el.play().catch(() => undefined);
         if (stopped) return;
-        const read = await frameReader();
+        const reader = await frameReader();
         if (stopped) return;
         const scan = async () => {
-          if (stopped || done.current) return;
+          if (stopped) return;
           try {
-            const text = await read(el);
+            const text = await reader(el);
             if (!stopped && text && acceptRef.current(text)) {
-              done.current = true;
+              // Read: the camera goes off at once, not once the page moves on.
+              stop();
+              setRead(true);
               onTextRef.current(text);
               return;
             }
           } catch {
             // a frame it could not read
           }
-          if (!stopped && !done.current) timer = setTimeout(() => void scan(), 200);
+          if (!stopped) timer = setTimeout(() => void scan(), 200);
         };
         void scan();
       } catch (err) {
         if (!stopped) setError(err instanceof Error ? err.message : String(err));
       }
     })();
-    return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      stopTracks(stream);
-      stream = null;
-    };
-    // Once per mount: a new code means a new scanner.
-  }, []);
+    return stop;
+    // Once per look: "scan again" is a new one.
+  }, [read]);
+  if (read) {
+    return (
+      <button
+        type="button"
+        data-testid="qr-scan-again"
+        className={secondary}
+        onClick={() => {
+          setError(null);
+          setRead(false);
+        }}
+      >
+        <CameraIcon className="size-3.5" />
+        {t("scan again")}
+      </button>
+    );
+  }
   return (
     <div className="flex flex-col gap-2">
       <video ref={video} muted playsInline className="aspect-square w-full max-w-64 self-center border border-border bg-black object-cover" />

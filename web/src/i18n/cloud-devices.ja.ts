@@ -269,6 +269,7 @@ export const cloudDevicesJa: Record<string, string> = {
   "activate this device": "このデバイスを有効化",
   "this browser cannot use a camera here": "このブラウザではここでカメラを使えません",
   "point the camera at the QR code on the new device": "新しいデバイスの QR コードにカメラを向けてください",
+  "scan again": "もう一度スキャン",
   "this device was removed from the account": "このデバイスはアカウントから削除されました",
   "Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.":
     "鍵とオフラインコピーはこのブラウザから消去されました。再び使うには、サインインして、アカウントに残っているデバイスから新しいデバイスとして追加してください。",

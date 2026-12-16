@@ -269,6 +269,7 @@ export const cloudDevicesZhCN: Record<string, string> = {
   "activate this device": "激活这台设备",
   "this browser cannot use a camera here": "这个浏览器在此无法使用摄像头",
   "point the camera at the QR code on the new device": "将摄像头对准新设备上的二维码",
+  "scan again": "再扫一次",
   "this device was removed from the account": "这台设备已从账号中移除",
   "Its keys and its offline copies are gone from this browser. To use it again, sign in and add it as a new device from one that is still in the account.":
     "它的密钥和离线副本已从这个浏览器清除。如需再次使用，请登录，并从仍在账号中的设备把它作为新设备添加。",
