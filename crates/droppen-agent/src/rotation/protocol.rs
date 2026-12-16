@@ -1,3 +1,9 @@
+//! A renewal as the page and the hub drive it: `POST /rh/rotate` ([`rotate`]),
+//! the hub's answers to a staging, `rotation_pending` ([`on_pending`]), what the
+//! chain says acted on ([`on_chain`]), and when the device role may sign in.
+
+use super::*;
+
 /// `POST /rh/rotate` (see the module docs). 200 `{signKey, dhKey, oldSig,
 /// newSig, mac, stagedSeq, stagedHead, readyMs}`; 400 `bad_request`; 403
 /// `forbidden`/`limited_device`; 412 `stale`; 409 `not_current_host`,
@@ -6,7 +12,7 @@
 /// `hub_timeout` (the hub said nothing in [`STAGE_WAIT`]: the new seed is
 /// kept, unshown, for the attempt's ten minutes in case the hub staged it
 /// after all — [`late_answer`]).
-pub(super) async fn rotate(shared: &Arc<Shared>, device: &str, body: &[u8]) -> (u16, Value) {
+pub(in super::super) async fn rotate(shared: &Arc<Shared>, device: &str, body: &[u8]) -> (u16, Value) {
     let req = match Request::parse(body) {
         Ok(req) => req,
         Err(message) => return (400, Refused { error: "bad_request", message }.body()),
@@ -180,7 +186,7 @@ pub(super) async fn rotate(shared: &Arc<Shared>, device: &str, body: &[u8]) -> (
 /// device: said at WARN without the code — the code is in the local settings
 /// and `droppen agent status` ([`AgentFiles::rotation_status`]) — and the code itself at DEBUG at
 /// most: logs are kept, and read by more than the person here.
-fn log_code(code: &str) {
+pub(super) fn log_code(code: &str) {
     tracing::warn!(
         "an admin device renews this device's identity key and asks you to confirm it: its code is in this computer's Droppen settings (and `droppen agent status`) for 10 minutes"
     );
@@ -191,7 +197,7 @@ fn log_code(code: &str) {
 /// answer to a staging whose wait timed out. Taken: the staging is kept as
 /// one the hub took (it may be committed); refused: forgotten. An answer
 /// for a staging no longer kept is ignored.
-pub(super) fn late_answer(shared: &Shared, value: &Value) {
+pub(in super::super) fn late_answer(shared: &Shared, value: &Value) {
     let hash = value["nonce_hash"].as_str().and_then(unhex32);
     let staged = hash.and_then(|hash| {
         shared.files.staged_seeds(&shared.identity)
@@ -231,7 +237,7 @@ pub(super) fn late_answer(shared: &Shared, value: &Value) {
 /// committed it — and beyond [`MAX_STAGINGS`] the oldest the hub took goes.
 /// "Goes" is set aside, never deleted ([`AgentFiles::set_aside_expired_stagings`]): only asked
 /// while the chain names the key in use, so it names none of them.
-fn make_room(store: &FileSeedStore, stagings: &[StagedSeed], since: u64, now: u64) {
+pub(super) fn make_room(store: &FileSeedStore, stagings: &[StagedSeed], since: u64, now: u64) {
     let mut kept: Vec<&StagedSeed> = Vec::new();
     for staged in stagings {
         let expired = match staged.accepted_ms {
@@ -346,7 +352,7 @@ impl Request {
 /// the new key's signature over this connection's own challenge nonce —
 /// else `rotation_unknown`. Nothing at all on a connection whose `welcome`
 /// did not offer `rotate/1`.
-pub(super) fn on_pending(shared: &Shared, value: &Value, text: &mpsc::UnboundedSender<String>) {
+pub(in super::super) fn on_pending(shared: &Shared, value: &Value, text: &mpsc::UnboundedSender<String>) {
     let Some(session) = shared.rotation.session().filter(|s| s.offered && !s.staged_key) else {
         return;
     };
@@ -386,7 +392,7 @@ pub(super) fn on_pending(shared: &Shared, value: &Value, text: &mpsc::UnboundedS
 /// to its staged seed — the connection signed in with the old key ends and
 /// the next signs in with the new one, to promote; renewed to keys it does
 /// not hold — [`foreign`].
-pub(super) fn on_chain(shared: &Arc<Shared>) -> Verdict {
+pub(in super::super) fn on_chain(shared: &Arc<Shared>) -> Verdict {
     let store = FileSeedStore::for_instance(&shared.files);
     // One set aside as expired that the chain names after all: back among
     // the stagings first, to be signed in with and promoted.
@@ -517,12 +523,12 @@ pub fn renewed_away(st: &AgentState, identity: &MachineIdentity) -> bool {
 /// against this very device. Never once its own chain names other keys for
 /// it ([`renewed_away`]: a renewal the link has not taken yet, or one made
 /// elsewhere).
-pub(super) fn device_role_may_sign_in(shared: &Shared) -> bool {
+pub(in super::super) fn device_role_may_sign_in(shared: &Shared) -> bool {
     device_role_may_sign_in_at(shared, now_ms_u64())
 }
 
 /// [`device_role_may_sign_in`] at wall-clock time `now`.
-pub(super) fn device_role_may_sign_in_at(shared: &Shared, now: u64) -> bool {
+pub(in super::super) fn device_role_may_sign_in_at(shared: &Shared, now: u64) -> bool {
     if renewed_away(&shared.state.lock().expect("agent state"), &shared.identity) {
         return false;
     }

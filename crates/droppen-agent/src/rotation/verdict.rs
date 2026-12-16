@@ -1,3 +1,11 @@
+//! What this device's chain says about its own keys ([`Verdict`]), and the
+//! staged seeds it is judged against: those it keeps, the one the chain
+//! names, and those set aside as expired.
+
+use super::{AgentFiles, AgentState, FileSeedStore, MachineIdentity, StagedSeed, ATTEMPT_MS, STAGED_FOR_MS};
+#[cfg(doc)]
+use super::{on_chain, rotate};
+
 /// What the chain says now about this device's own keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -52,7 +60,7 @@ pub fn verdict(st: &AgentState, current: &MachineIdentity, staged: &[MachineIden
 /// Every staging of this instance this device keeps — waiting, and set aside
 /// as expired — but the key in use; read only, nothing forgotten (another
 /// process may call it).
-fn kept_stagings(store: &FileSeedStore, current: &MachineIdentity) -> Vec<StagedSeed> {
+pub(super) fn kept_stagings(store: &FileSeedStore, current: &MachineIdentity) -> Vec<StagedSeed> {
     let uuid = store.load().ok().flatten().map(|s| s.uuid);
     store
         .stagings()
@@ -66,7 +74,7 @@ fn kept_stagings(store: &FileSeedStore, current: &MachineIdentity) -> Vec<Staged
 impl AgentFiles {
     /// [`verdict`] from this instance's files, changing none: every staging it
     /// keeps, waiting or set aside as expired.
-    fn stored_verdict(&self, st: &AgentState, current: &MachineIdentity) -> Verdict {
+    pub(super) fn stored_verdict(&self, st: &AgentState, current: &MachineIdentity) -> Verdict {
         let store = FileSeedStore::for_instance(self);
         let kept = kept_stagings(&store, current);
         verdict(st, current, &identities(&kept), !store.unreadable().is_empty())
@@ -74,7 +82,7 @@ impl AgentFiles {
 }
 
 /// The keys `st`'s chain names for this device now, if it names it.
-pub(super) fn named_keys(st: &AgentState) -> Option<([u8; 32], [u8; 32])> {
+pub(in super::super) fn named_keys(st: &AgentState) -> Option<([u8; 32], [u8; 32])> {
     let record = st.chain.as_ref()?.device_record(&st.machine)?;
     Some((record.info.sign_key, record.info.dh_key))
 }
@@ -83,7 +91,7 @@ pub(super) fn named_keys(st: &AgentState) -> Option<([u8; 32], [u8; 32])> {
 /// (`keys`) after all — a renewal committed later than this device judged
 /// possible: taken back among the stagings, to be signed in with and
 /// promoted.
-fn restore_named(store: &FileSeedStore, keys: ([u8; 32], [u8; 32]), current: &MachineIdentity) {
+pub(super) fn restore_named(store: &FileSeedStore, keys: ([u8; 32], [u8; 32]), current: &MachineIdentity) {
     let uuid = store.load().ok().flatten().map(|s| s.uuid);
     let staged = store.expired().into_iter().find(|s| {
         let k = s.identity();
@@ -128,7 +136,7 @@ impl AgentFiles {
     /// not the key in use (any other is forgotten here). Whether one expired is
     /// judged only where that is safe (the hub's `drop_expired`, and [`rotate`]): a renewal
     /// committed while this device was away may name any staging the hub took.
-    pub(super) fn staged_seeds(&self, current: &MachineIdentity) -> Vec<StagedSeed> {
+    pub(in super::super) fn staged_seeds(&self, current: &MachineIdentity) -> Vec<StagedSeed> {
         let store = FileSeedStore::for_instance(self);
         let uuid = store.load().ok().flatten().map(|s| s.uuid);
         let mut out = Vec::new();
@@ -155,14 +163,14 @@ impl AgentFiles {
 }
 
 /// The keys of `stagings`.
-pub(super) fn identities(stagings: &[StagedSeed]) -> Vec<MachineIdentity> {
+pub(in super::super) fn identities(stagings: &[StagedSeed]) -> Vec<MachineIdentity> {
     stagings.iter().map(StagedSeed::identity).collect()
 }
 
 /// When no renewal can name `staged` any more: 24 h after the hub took it
 /// (the hub's staging expires) — or, for one the hub never confirmed, once
 /// the attempt it was made for is over ([`ATTEMPT_MS`]).
-fn expiry(staged: &StagedSeed) -> u64 {
+pub(super) fn expiry(staged: &StagedSeed) -> u64 {
     match staged.accepted_ms {
         Some(at) => at.saturating_add(STAGED_FOR_MS),
         None => staged.created_ms.saturating_add(ATTEMPT_MS),
@@ -177,7 +185,7 @@ impl AgentFiles {
     /// deleted: never tried at sign-in again, and taken back if
     /// this device's own verified chain names one after all ([`on_chain`]). One
     /// whose keys that chain names now (`named`, [`named_keys`]) is never set aside.
-    pub(super) fn set_aside_expired_stagings(&self, named: Option<([u8; 32], [u8; 32])>, current: &MachineIdentity, since: u64) {
+    pub(in super::super) fn set_aside_expired_stagings(&self, named: Option<([u8; 32], [u8; 32])>, current: &MachineIdentity, since: u64) {
         let store = FileSeedStore::for_instance(self);
         for staged in &self.staged_seeds(current) {
             let keys = staged.identity();

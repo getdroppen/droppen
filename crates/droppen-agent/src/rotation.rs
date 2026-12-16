@@ -88,6 +88,7 @@ use super::hub::WireText;
 use super::link::Shared;
 use super::state::AgentState;
 use super::{AgentFiles, FileSeedStore, StagedSeed};
+use super::{bridge, dispute, fingerprint, link, load_or_create, sync_dir};
 use droppen_instance::paths::Paths;
 use droppen_base::text::{hex, unhex32};
 use droppen_base::time::now_ms_u64;
@@ -95,6 +96,25 @@ use droppen_base::time::now_ms_u64;
 mod enroll;
 mod protocol;
 mod verdict;
+
+#[cfg(test)]
+pub(super) use enroll::BETWEEN_SAVE_AND_SWAP;
+#[cfg(test)]
+use enroll::CRASH_AFTER_ARCHIVE;
+pub(super) use enroll::promote;
+pub use enroll::{finish_re_enroll, identity_for_enrolling, re_enroll_fresh, Status};
+#[cfg(test)]
+pub(super) use protocol::device_role_may_sign_in_at;
+pub(super) use protocol::{device_role_may_sign_in, late_answer, on_chain, on_pending, rotate};
+#[cfg(test)]
+use protocol::{log_code, make_room};
+pub use protocol::{renewed_away, STAGED_KEY_UNREADABLE};
+#[cfg(test)]
+use verdict::kept_stagings;
+pub(crate) use verdict::named;
+pub(super) use verdict::{identities, named_keys};
+use verdict::{expiry, restore_named};
+pub use verdict::{verdict, Verdict, FOREIGN_RENEWED_ELSEWHERE, REFUSED_ROTATED, REPLACED_ELSEWHERE, UNREADABLE_REASON};
 
 /// How long `POST /rh/rotate` waits for the hub to stage the proof.
 #[cfg(not(test))]

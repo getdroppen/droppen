@@ -1,3 +1,9 @@
+//! Taking a renewed key ([`promote`]); a seed this device must never use again,
+//! and adding it again under a fresh identity ([`re_enroll_fresh`]); and where
+//! it stands with renewing ([`Status`]).
+
+use super::*;
+
 impl AgentFiles {
     /// Whether the seed in use is one this device must never use again
     /// ([`AgentFiles::seed_retired`]); `false` when there is none. The seed is
@@ -67,7 +73,7 @@ impl AgentFiles {
     /// `<instance dir>/agent/re-enroll-fresh.json`: [`re_enroll_fresh`] began and
     /// has not finished: whatever start comes next finishes it
     /// ([`finish_re_enroll`]).
-    fn re_enroll_marker(&self) -> std::path::PathBuf {
+    pub(super) fn re_enroll_marker(&self) -> std::path::PathBuf {
         self.machine_key().with_file_name("re-enroll-fresh.json")
     }
 }
@@ -137,7 +143,7 @@ pub fn finish_re_enroll(paths: &Paths) -> Result<Option<MachineIdentity>, String
 thread_local! {
     /// Tests: [`forget_for_a_fresh_identity`] stops right after archiving, as
     /// a crash there would.
-    static CRASH_AFTER_ARCHIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static CRASH_AFTER_ARCHIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// [`re_enroll_fresh`]'s steps after its marker; each may run again.
@@ -200,7 +206,7 @@ impl AgentFiles {
 thread_local! {
     /// Tests: what happens in [`promote`] between saving the state and
     /// renaming the staged seed into place.
-    pub(super) static BETWEEN_SAVE_AND_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(in super::super) static BETWEEN_SAVE_AND_SWAP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Take the staged seed the chain names (see the module docs): only once
@@ -208,7 +214,7 @@ thread_local! {
 /// that just signed in to the hub (`signed_in`). Renamed into place
 /// atomically — the other stagings go — noted for the local settings, and
 /// the link restarted with it.
-pub(super) fn promote(shared: &Arc<Shared>, signed_in: &MachineIdentity) -> Result<(), String> {
+pub(in super::super) fn promote(shared: &Arc<Shared>, signed_in: &MachineIdentity) -> Result<(), String> {
     let store = FileSeedStore::for_instance(&shared.files);
     let stagings = shared.files.staged_seeds(&shared.identity);
     let new = {
