@@ -1,0 +1,395 @@
+/// How long a tool's one-line summary may be.
+const LINE: usize = 180;
+
+/// Human-readable display name for an ACP tool kind.
+pub fn tool_name(kind: &str) -> &'static str {
+    match kind {
+        "execute" => "shell",
+        "read" => "read",
+        "edit" => "edit",
+        "delete" => "delete",
+        "move" => "move",
+        "search" => "search",
+        "fetch" => "fetch",
+        "think" => "think",
+        _ => "tool",
+    }
+}
+
+struct AcpToolDisplay {
+    text: Option<String>,
+    meta: Option<String>,
+    detail: Option<String>,
+    from_input: bool,
+}
+
+fn acp_tool_fields(name: &str, title: &str, input: Option<&Value>) -> AcpToolDisplay {
+    let obj = input.and_then(Value::as_object);
+    let non_empty = |key: &str| {
+        obj.and_then(|map| map.get(key))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+    };
+    let tool_summary = non_empty("toolSummary");
+
+    if name == "edit" {
+        if let (Some(path), Some(target), Some(replacement)) = (
+            non_empty("Path"),
+            obj.and_then(|map| map.get("Target")).and_then(Value::as_str),
+            obj.and_then(|map| map.get("Replacement")).and_then(Value::as_str),
+        ) {
+            if !target.is_empty() || !replacement.is_empty() {
+                let text = Some(first_line_of(path, LINE));
+                let meta = tool_summary
+                    .filter(|summary| *summary != path)
+                    .map(|summary| first_line_of(summary, LINE));
+                let detail = Some(diff_of(target, replacement));
+                return AcpToolDisplay {
+                    text,
+                    meta,
+                    detail,
+                    from_input: true,
+                };
+            }
+        }
+    }
+
+    let (text, from_input) = if let Some(summary) = tool_summary {
+        (Some(first_line_of(summary, LINE)), true)
+    } else if !title.trim().is_empty() {
+        (Some(first_line_of(title, LINE)), false)
+    } else {
+        (None, false)
+    };
+
+    let detail = input
+        .map(|input| match input {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string_pretty(other).unwrap_or_default(),
+        })
+        .filter(|detail| !detail.is_empty());
+
+    AcpToolDisplay {
+        text,
+        meta: None,
+        detail,
+        from_input,
+    }
+}
+
+/// Stateful incremental parser for ACP JSONL transcripts, shared by both
+/// whole-file parsing ([`parse_lines`]) and resumable parsing ([`AcpResumable`]).
+#[derive(Default)]
+struct AcpParser {
+    run: Option<(String, String, Option<String>)>,
+    /// Whether an in-progress `run` has been materialized as a provisional tail
+    /// item at the end of the [`ItemLog`] at EOF. Popped before resuming so
+    /// subsequent deltas or closing records continue the exact same run.
+    run_item_pushed: bool,
+    tools: HashMap<String, String>,
+    drawn: HashMap<String, usize>,
+    structured_headlines: HashSet<usize>,
+}
+
+impl AcpParser {
+    fn close_run(&mut self, items: &mut ItemLog) {
+        if let Some((kind, text, at)) = self.run.take() {
+            items.push(agent_item(&kind, &text, at.as_deref()));
+        }
+    }
+
+    fn prepare_resume(&mut self, items: &mut ItemLog) {
+        if self.run_item_pushed {
+            let _ = items.pop();
+            self.run_item_pushed = false;
+        }
+    }
+
+    fn materialize_open_run(&mut self, items: &mut ItemLog) {
+        if let Some((kind, text, at)) = &self.run {
+            items.push(agent_item(kind, text, at.as_deref()));
+            self.run_item_pushed = true;
+        }
+    }
+
+    fn feed_line(&mut self, items: &mut ItemLog, line: &str) {
+        let Some(entry) = try_parse(line) else { return };
+        let at = entry.get("timestamp").and_then(Value::as_str);
+        let field = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
+        match field("type") {
+            "delta" => {
+                let kind = if field("kind") == "thinking" { "thinking" } else { "text" };
+                if self.run.as_ref().is_some_and(|(running, _, _)| running != kind) {
+                    self.close_run(items);
+                }
+                self.run
+                    .get_or_insert_with(|| (kind.to_string(), String::new(), at.map(str::to_owned)))
+                    .1
+                    .push_str(field("text"));
+            }
+            kind @ ("assistant" | "thinking") => {
+                let kind = if kind == "assistant" { "text" } else { "thinking" };
+                let started = match self.run.take() {
+                    Some((running, _, started)) if running == kind => started,
+                    other => {
+                        self.run = other;
+                        self.close_run(items);
+                        None
+                    }
+                };
+                items.push(agent_item(kind, field("text"), started.as_deref().or(at)));
+            }
+            "session" | "session_switch" | "usage" | "config" => {}
+            other => {
+                self.close_run(items);
+                match other {
+                    "user" => items.push(user_item(&entry, at)),
+                    "tool_call" => {
+                        let id = field("id").to_string();
+                        let name = tool_name(field("kind"));
+                        let input = entry.get("input").filter(|input| !input.is_null());
+                        let title = field("title");
+                        let refine = entry.get("refine").and_then(Value::as_bool).unwrap_or(false);
+                        if let Some(&index) = self.drawn.get(&id).filter(|_| refine && !id.is_empty()) {
+                            if let Some(item) = items.get_mut(index) {
+                                let effective_name = if name != "tool" {
+                                    name
+                                } else {
+                                    item.tool_name.0.as_deref().unwrap_or("tool")
+                                };
+                                let display = acp_tool_fields(effective_name, title, input);
+                                if let Some(text) = display.text {
+                                    if display.from_input || !self.structured_headlines.contains(&index) {
+                                        item.text = text;
+                                    }
+                                }
+                                if display.from_input {
+                                    self.structured_headlines.insert(index);
+                                }
+                                if let Some(meta) = display.meta {
+                                    item.meta = Nullable(Some(meta));
+                                }
+                                if let Some(detail) = display.detail {
+                                    item.detail = Nullable(Some(detail));
+                                }
+                                if name != "tool" {
+                                    item.tool_name = Nullable(Some(name.to_string()));
+                                    self.tools.insert(id, name.to_string());
+                                }
+                            }
+                            return;
+                        }
+                        let display = acp_tool_fields(name, title, input);
+                        self.tools.insert(id.clone(), name.to_string());
+                        let mut item = make_tool_item(
+                            Role::Assistant,
+                            ItemKind::ToolUse,
+                            ToolDisplay {
+                                tool_name: Some(name.to_string()),
+                                text: display.text.unwrap_or_else(|| name.to_string()),
+                                meta: display.meta,
+                                detail: display.detail,
+                                ..ToolDisplay::default()
+                            },
+                            at,
+                        );
+                        item.tool_use_id = Some(id.clone()).filter(|id| !id.is_empty());
+                        let index = items.len();
+                        if display.from_input {
+                            self.structured_headlines.insert(index);
+                        }
+                        self.drawn.insert(id, index);
+                        items.push(item);
+                    }
+                    "tool_result" => {
+                        let id = field("id").to_string();
+                        let output = field("output").replace("\r\n", "\n");
+                        let output = output.trim();
+                        let headline = first_line_of(output, LINE);
+                        let mut item = make_tool_item(
+                            Role::User,
+                            ItemKind::ToolResult,
+                            ToolDisplay {
+                                tool_name: self.tools.get(&id).cloned(),
+                                text: if headline.is_empty() { "no output".to_string() } else { headline },
+                                detail: (!output.is_empty()).then(|| output.to_string()),
+                                is_error: field("status") == "failed",
+                                ..ToolDisplay::default()
+                            },
+                            at,
+                        );
+                        item.result_of = Some(id).filter(|id| !id.is_empty());
+                        items.push(item);
+                    }
+                    "compact" => items.push(make_item(Role::System, ItemKind::Compact, "Context compacted", at)),
+                    "turn_end" => match field("stopReason") {
+                        "cancelled" => items.push(make_item(Role::System, ItemKind::Text, "Interrupted", at)),
+                        "max_tokens" => items.push(make_item(Role::System, ItemKind::Text, "Stopped: the model's output limit was reached", at)),
+                        "max_turn_requests" => items.push(make_item(
+                            Role::System,
+                            ItemKind::Text,
+                            "Stopped: too many model requests in one turn",
+                            at,
+                        )),
+                        "refusal" => items.push(make_item(Role::System, ItemKind::Text, "The agent refused to continue", at)),
+                        _ => {}
+                    },
+                    "error" => {
+                        let mut item = make_item(Role::System, ItemKind::Text, field("message"), at);
+                        item.is_error = true;
+                        items.push(item);
+                    }
+                    "notice" => {
+                        let text = field("message");
+                        if !text.is_empty() {
+                            items.push(make_item(Role::System, ItemKind::Text, text, at));
+                        }
+                    }
+                    "turbo" => {
+                        let on = entry.get("on").and_then(Value::as_bool).unwrap_or(false);
+                        let flag = field("flag");
+                        let mode = Some(field("mode")).filter(|mode| !mode.is_empty());
+                        let text = match (on, mode) {
+                            (true, Some(mode)) => format!("Turbo on: this session's agent runs with {flag} + mode {mode}"),
+                            (true, None) => format!("Turbo on: this session's agent runs with {flag}"),
+                            (false, _) => format!("Turbo off: this session's agent runs without {flag}"),
+                        };
+                        let mut item = make_item(Role::System, ItemKind::Text, &text, at);
+                        item.turbo = Some(TurboChange {
+                            on,
+                            flag: flag.to_string(),
+                            mode: mode.map(str::to_owned),
+                        });
+                        items.push(item);
+                    }
+                    "mcp_notice" => McpNotice::item(&entry, at).into_iter().for_each(|item| items.push(item)),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Resumable incremental reader for ACP/AGY transcripts.
+pub struct AcpResumable;
+
+impl Resumable for AcpResumable {
+    fn read<'a>(&'a self, _paths: &'a Paths, _file_path: &'a Path, mut lines: ResumableLines) -> BoxFuture<'a, std::io::Result<Resumed>> {
+        Box::pin(async move {
+            let mut parser = AcpParser::default();
+            let mut log = ItemLog::new();
+            while let Some(line) = lines.next_line().await? {
+                parser.feed_line(&mut log, &line);
+            }
+            parser.materialize_open_run(&mut log);
+            let point = lines.point();
+            let (items, changed_from) = log.into_parts();
+            Ok(Resumed {
+                items,
+                changed_from,
+                point,
+                state: Box::new(parser),
+            })
+        })
+    }
+
+    fn resume<'a>(
+        &'a self,
+        _paths: &'a Paths,
+        _file_path: &'a Path,
+        mut lines: ResumableLines,
+        items: Vec<Arc<TranscriptItem>>,
+        state: Box<dyn Any + Send>,
+    ) -> BoxFuture<'a, std::io::Result<Option<Resumed>>> {
+        Box::pin(async move {
+            let Ok(mut parser) = state.downcast::<AcpParser>() else {
+                return Ok(None);
+            };
+            let mut log = ItemLog::resume(items);
+            parser.prepare_resume(&mut log);
+            while let Some(line) = lines.next_line().await? {
+                parser.feed_line(&mut log, &line);
+            }
+            parser.materialize_open_run(&mut log);
+            let point = lines.point();
+            let (items, changed_from) = log.into_parts();
+            Ok(Some(Resumed {
+                items,
+                changed_from,
+                point,
+                state: parser,
+            }))
+        })
+    }
+}
+
+/// Read a transcript into the items the session view draws.
+pub async fn parse_transcript(file_path: &Path) -> std::io::Result<Vec<TranscriptItem>> {
+    let text = tokio::fs::read(file_path).await?;
+    Ok(parse_lines(String::from_utf8_lossy(&text).lines()))
+}
+
+/// [`parse_transcript`] over lines already read.
+pub fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<TranscriptItem> {
+    let mut parser = AcpParser::default();
+    let mut log = ItemLog::new();
+    for line in lines {
+        parser.feed_line(&mut log, line);
+    }
+    parser.materialize_open_run(&mut log);
+    let (items, _) = log.into_parts();
+    items.into_iter().map(Arc::unwrap_or_clone).collect()
+}
+
+fn agent_item(kind: &str, text: &str, at: Option<&str>) -> TranscriptItem {
+    make_item(
+        Role::Assistant,
+        if kind == "thinking" { ItemKind::Thinking } else { ItemKind::Text },
+        text,
+        at,
+    )
+}
+
+fn user_item(entry: &Map<String, Value>, at: Option<&str>) -> TranscriptItem {
+    let mut item = make_item(
+        Role::User,
+        ItemKind::Text,
+        entry.get("text").and_then(Value::as_str).unwrap_or_default(),
+        at,
+    );
+    let paths = |key: &str| -> Vec<String> {
+        entry
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|paths| paths.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default()
+    };
+    let images = paths("images");
+    let files: Vec<FileRef> = paths("files")
+        .into_iter()
+        .map(|path| FileRef {
+            name: Path::new(&path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone()),
+            path,
+        })
+        .collect();
+    item.images = (!images.is_empty()).then_some(images);
+    item.files = (!files.is_empty()).then_some(files);
+    item
+}
+
+/// The texts in one transcript line that are the agent speaking to the user.
+pub fn spoken_texts(entry: &Map<String, Value>) -> Vec<String> {
+    if entry.get("type").and_then(Value::as_str) != Some("assistant") {
+        return Vec::new();
+    }
+    entry
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| vec![text.to_string()])
+        .unwrap_or_default()
+}
