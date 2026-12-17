@@ -25,6 +25,7 @@ use droppen_acp::transcript::{Record, Translator};
 use droppen_base::time::iso8601;
 use droppen_provider::models::TURBO_PERMISSION;
 use droppen_provider::{InjectError, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent};
+use droppen_sessions::delivery::ReceiptStatus;
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -77,6 +78,9 @@ pub(crate) struct Driver {
     on_exit: Box<dyn FnOnce() + Send + Sync>,
     pending_permissions: PermissionQueue,
     in_flight: Option<Message>,
+    pub(super) interrupted: bool,
+    pub(super) interrupt_since: Option<Instant>,
+    pub(super) runtime_gen: u64,
     rotation: RotationState,
     idle: IdleState,
     mcp: McpRenewal,
@@ -101,6 +105,9 @@ impl Driver {
             on_exit: init.on_exit,
             pending_permissions: PermissionQueue::default(),
             in_flight: None,
+            interrupted: false,
+            interrupt_since: None,
+            runtime_gen: 0,
             rotation: RotationState::default(),
             idle: IdleState::new(),
             mcp: McpRenewal::new(init.mcp_lease, init.mcp_refresh),
@@ -123,6 +130,7 @@ impl Driver {
                 break;
             }
             let idle_deadline = self.next_idle_deadline();
+            let interrupt_deadline = self.interrupt_since.map(|at| at + self.host.interrupt_step);
 
             tokio::select! {
                 cmd = self.cmds.recv() => {
@@ -135,7 +143,11 @@ impl Driver {
                                 break;
                             }
                         }
-                        Some(other) => self.handle_cmd(other).await,
+                        Some(other) => {
+                            if !self.handle_cmd(other).await {
+                                break;
+                            }
+                        }
                         None => break,
                     }
                 }
@@ -148,23 +160,37 @@ impl Driver {
                     match event {
                         Some(Event::Update(note)) => {
                             let records = self.translator.update(&note.update);
-                            self.append_records(&records).await;
-                            self.apply_config_update(&note.update);
+                            let wrote = !records.is_empty();
+                            if wrote {
+                                self.append_records(&records).await;
+                            }
+                            let changed = self.apply_config_update(&note.update);
+                            if wrote || changed {
+                                self.host.poke_feed(Source::Agy, &self.session_id);
+                            }
                         }
                         Some(Event::Prompted(result)) => {
                             self.handle_turn_end(result).await;
                         }
                         Some(Event::Closed) | None => {
-                            if self.in_flight.is_some() {
+                            let prev_gen = self.runtime_gen;
+                            let was_in_flight = self.in_flight.is_some();
+                            let reason = if was_in_flight {
                                 let err = self.runtime.stderr.text();
                                 let msg = if err.is_empty() {
                                     "Antigravity exited during the turn".to_string()
                                 } else {
                                     self.host.redact(&err)
                                 };
-                                self.handle_turn_end(Err(msg)).await;
-                            }
-                            if self.in_flight.is_none() && self.queue_is_empty() && self.rotation.hold.is_none() {
+                                self.handle_turn_end_inner(Err(msg.clone()), false).await;
+                                msg
+                            } else {
+                                "Antigravity exited".to_string()
+                            };
+                            if self.runtime_gen == prev_gen {
+                                self.rotation.hold = None;
+                                self.set_holding(false);
+                                self.fail_remaining_queue_inner(&reason, !was_in_flight).await;
                                 break;
                             }
                         }
@@ -181,12 +207,23 @@ impl Driver {
                         break;
                     }
                 }
+                _ = async {
+                    if let Some(deadline) = interrupt_deadline {
+                        tokio::time::sleep_until(deadline.into()).await;
+                    }
+                }, if self.in_flight.is_some() && interrupt_deadline.is_some() => {
+                    self.died("Antigravity did not stop after cancel; terminated").await;
+                    break;
+                }
                 _ = hold_tick.tick(), if self.rotation.hold.is_some() => {
                     self.try_release_hold().await;
                 }
             }
         }
 
+        if !self.queue_is_empty() {
+            self.fail_remaining_queue("Antigravity stopped").await;
+        }
         self.teardown_runtime().await;
         (self.on_exit)();
         self.host.announce(Source::Agy, &self.session_id);
@@ -199,11 +236,11 @@ impl Driver {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.is_empty()
     }
 
-    async fn handle_cmd(&mut self, cmd: Cmd) {
+    async fn handle_cmd(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Send { message, placement, reply } => {
-                if placement.interrupt && self.in_flight.is_some() {
-                    let _ = self.runtime.conn.cancel(&self.agent_session_id).await;
+                if placement.interrupt && self.in_flight.is_some() && !self.interrupted {
+                    self.cancel_turn().await;
                 }
                 // A user sending a message on a different account lifts a hold.
                 if let Some(hold) = &self.rotation.hold {
@@ -219,6 +256,7 @@ impl Driver {
                     guard.queue.insert(idx, message);
                     (busy, busy.then_some(idx + 1))
                 };
+                self.host.poke_feed(Source::Agy, &self.session_id);
                 let _ = reply.send(Ok(Sent {
                     queued,
                     position,
@@ -229,49 +267,40 @@ impl Driver {
                 }
             }
             Cmd::DropQueued { qid, reply } => {
-                let outcome = {
+                let dropped = {
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(pos) = guard.queue.iter().position(|m| m.id == qid) {
-                        guard.queue.remove(pos);
-                        QueueOutcome::Done
-                    } else {
-                        QueueOutcome::Unknown
+                    guard.queue.iter().position(|m| m.id == qid).and_then(|pos| guard.queue.remove(pos))
+                };
+                let outcome = if let Some(msg) = dropped {
+                    if !msg.is_continuation {
+                        self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
                     }
+                    self.host.poke_feed(Source::Agy, &self.session_id);
+                    QueueOutcome::Done
+                } else {
+                    QueueOutcome::Unknown
                 };
                 let _ = reply.send(outcome);
             }
             Cmd::SteerQueued { qid, reply } => {
-                let found = {
-                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(pos) = guard.queue.iter().position(|m| m.id == qid) {
-                        if let Some(msg) = guard.queue.remove(pos) {
-                            guard.queue.push_front(msg);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
+                let exists = self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.iter().any(|m| m.id == qid);
+                let outcome = if exists {
+                    QueueOutcome::Refused {
+                        reason: "Antigravity takes the next message when the turn in flight ends".to_string(),
                     }
-                };
-                if found {
-                    if self.rotation.hold.is_some() {
-                        self.rotation.hold = None;
-                        self.set_holding(false);
-                    }
-                    if self.in_flight.is_some() {
-                        let _ = self.runtime.conn.cancel(&self.agent_session_id).await;
-                    } else {
-                        self.pump().await;
-                    }
-                    let _ = reply.send(QueueOutcome::Done);
                 } else {
-                    let _ = reply.send(QueueOutcome::Unknown);
-                }
+                    QueueOutcome::Unknown
+                };
+                let _ = reply.send(outcome);
             }
             Cmd::Interrupt => {
                 if self.in_flight.is_some() {
-                    let _ = self.runtime.conn.cancel(&self.agent_session_id).await;
+                    if !self.interrupted {
+                        self.cancel_turn().await;
+                    } else {
+                        self.died("Antigravity stopped by force").await;
+                        return false;
+                    }
                 }
             }
             Cmd::PermissionPicked { permission } => {
@@ -300,6 +329,17 @@ impl Driver {
             Cmd::Woken => {}
             Cmd::Shutdown { .. } => {}
         }
+        true
+    }
+
+    /// Ask `agy acp` to cancel the in-flight turn and arm the escalation deadline.
+    async fn cancel_turn(&mut self) {
+        self.interrupted = true;
+        self.interrupt_since = Some(Instant::now());
+        // ACP requires cancelling pending permission requests alongside
+        // `session/cancel` so the agent unblocks promptly.
+        self.cancel_all_permissions().await;
+        let _ = self.runtime.conn.cancel(&self.agent_session_id).await;
     }
 
     async fn pump(&mut self) {
@@ -314,6 +354,7 @@ impl Driver {
             guard.preparing = true;
             msg
         };
+        self.host.poke_feed(Source::Agy, &self.session_id);
 
         // Check if session account binding, Turbo flag, or extra MCP servers
         // changed (or proxy lease expired). Loop to catch any MCP config change
@@ -378,6 +419,8 @@ impl Driver {
         };
 
         let started_at = iso8601(SystemTime::now());
+        self.interrupted = false;
+        self.interrupt_since = None;
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.preparing = false;
@@ -388,11 +431,18 @@ impl Driver {
         }
 
         if let Err(error) = self.runtime.conn.prompt(&self.agent_session_id, content).await {
+            if !next.is_continuation {
+                self.host.note_receipt(Source::Agy, &self.session_id, &next.id, ReceiptStatus::Failed);
+            }
             self.in_flight = Some(next);
             Box::pin(self.handle_turn_end(Err(error.to_string()))).await;
             return;
         }
+        if !next.is_continuation {
+            self.host.note_receipt(Source::Agy, &self.session_id, &next.id, ReceiptStatus::Sent);
+        }
         self.in_flight = Some(next);
+        self.host.poke_feed(Source::Agy, &self.session_id);
     }
 
     pub(super) async fn set_category_option(&mut self, cat: &str, label: &str, wanted: &str) -> Result<bool, InjectError> {
@@ -451,10 +501,23 @@ impl Driver {
     }
 
     async fn handle_turn_end(&mut self, result: Result<droppen_acp::protocol::PromptResponse, String>) {
-        let flushed = self.translator.flush();
-        self.append_records(&flushed).await;
+        self.handle_turn_end_inner(result, true).await;
+    }
 
-        let finished_msg = self.in_flight.take();
+    async fn handle_turn_end_inner(&mut self, result: Result<droppen_acp::protocol::PromptResponse, String>, allow_pump: bool) {
+        let Some(finished_msg) = self.in_flight.take() else {
+            return;
+        };
+        let was_interrupted = self.interrupted;
+        self.interrupted = false;
+        self.interrupt_since = None;
+        self.cancel_all_permissions().await;
+
+        let flushed = self.translator.flush();
+        if !flushed.is_empty() {
+            self.append_records(&flushed).await;
+        }
+
         let current_model = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model();
         let finished_at = iso8601(SystemTime::now());
         self.idle.since = Instant::now();
@@ -468,9 +531,10 @@ impl Driver {
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     guard.active = false;
                     guard.preparing = false;
-                    let started_at = guard.turn_started_at.clone().unwrap_or_else(|| finished_at.clone());
+                    let started_at = guard.turn_started_at.take().unwrap_or_else(|| finished_at.clone());
                     guard.injection = Some(Injection::finished(started_at, finished_at, None, interrupted));
                 }
+                self.host.poke_feed(Source::Agy, &self.session_id);
                 if let Some(account_id) = self.account_id.as_deref() {
                     self.host.credential_accepted(account_id, &self.session_id);
                 }
@@ -478,14 +542,14 @@ impl Driver {
                 if !interrupted {
                     self.maybe_rotate_ahead(current_model.as_deref()).await;
                 }
-                if self.fatal.is_none() {
-                    self.pump().await;
+                if allow_pump && self.fatal.is_none() {
+                    Box::pin(self.pump()).await;
                 }
             }
             Err(raw_error) => {
                 let error = self.host.redact(&raw_error);
                 let verdict = classify_agy_error(&error, current_model.as_deref());
-                let switches = finished_msg.as_ref().map_or(0, |m| m.switches);
+                let switches = finished_msg.switches;
 
                 // Record limit observation (both stored accounts and local:agy).
                 if let Some(verdict) = &verdict {
@@ -506,7 +570,7 @@ impl Driver {
                 // on a pooled AGY account.
                 if let Some(verdict) = &verdict {
                     if self
-                        .try_rotate_after_limit(verdict, current_model.as_deref(), switches, finished_msg.as_ref())
+                        .try_rotate_after_limit(verdict, current_model.as_deref(), switches, Some(&finished_msg))
                         .await
                     {
                         return;
@@ -518,12 +582,13 @@ impl Driver {
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     guard.active = false;
                     guard.preparing = false;
-                    let started_at = guard.turn_started_at.clone().unwrap_or_else(|| finished_at.clone());
-                    guard.injection = Some(Injection::finished(started_at, finished_at, Some(error.clone()), false));
+                    let started_at = guard.turn_started_at.take().unwrap_or_else(|| finished_at.clone());
+                    guard.injection = Some(Injection::finished(started_at, finished_at, Some(error.clone()), was_interrupted));
                 }
-                self.notify_turn(InjectionRunState::Failed, Some(error), false);
-                if self.fatal.is_none() {
-                    self.pump().await;
+                self.host.poke_feed(Source::Agy, &self.session_id);
+                self.notify_turn(InjectionRunState::Failed, Some(error), was_interrupted);
+                if allow_pump && self.fatal.is_none() {
+                    Box::pin(self.pump()).await;
                 }
             }
         }
@@ -531,23 +596,70 @@ impl Driver {
 
     async fn finish_failed(&mut self, msg: &Message, error: &str) {
         let error = self.host.redact(error);
-        self.host
-            .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+        if !msg.is_continuation {
+            self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
+        }
         self.append_records(&[Record::Error { message: &error }.stamped()]).await;
         let finished_at = iso8601(SystemTime::now());
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
+            guard.turn_started_at = None;
             guard.injection = Some(Injection::finished(finished_at.clone(), finished_at, Some(error.clone()), false));
         }
+        self.host.poke_feed(Source::Agy, &self.session_id);
         self.notify_turn(InjectionRunState::Failed, Some(error), false);
+        if self.fatal.is_none() && self.rotation.hold.is_none() {
+            Box::pin(self.pump()).await;
+        }
     }
 
-    fn apply_config_update(&mut self, update: &droppen_acp::protocol::SessionUpdate) {
+    /// Force-terminate the child process after an unacknowledged cancel or
+    /// second interrupt, finishing the active turn and failing any remaining
+    /// queued messages.
+    async fn died(&mut self, reason: &str) {
+        self.teardown_runtime().await;
+        let tail = self.runtime.stderr.settled().await;
+        let raw = if tail.is_empty() {
+            reason.to_string()
+        } else {
+            format!("{reason}\n{tail}")
+        };
+        let message = self.host.redact(&raw);
+        let flushed = self.translator.flush();
+        if !flushed.is_empty() {
+            self.append_records(&flushed).await;
+        }
+        let was_in_flight = self.in_flight.take().is_some();
+        let was_interrupted = self.interrupted;
+        self.interrupted = false;
+        self.interrupt_since = None;
+        self.rotation.hold = None;
+        self.set_holding(false);
+
+        if was_in_flight {
+            self.append_records(&[Record::Error { message: &message }.stamped()]).await;
+            let finished_at = iso8601(SystemTime::now());
+            {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.active = false;
+                guard.preparing = false;
+                let started_at = guard.turn_started_at.take().unwrap_or_else(|| finished_at.clone());
+                guard.injection = Some(Injection::finished(started_at, finished_at, Some(message.clone()), was_interrupted));
+            }
+            self.notify_turn(InjectionRunState::Failed, Some(message.clone()), was_interrupted);
+            self.host.poke_feed(Source::Agy, &self.session_id);
+        }
+
+        self.fail_remaining_queue_inner(&message, !was_in_flight).await;
+        self.cmds.close();
+    }
+
+    fn apply_config_update(&mut self, update: &droppen_acp::protocol::SessionUpdate) -> bool {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let State { options, modes, .. } = &mut *guard;
-        droppen_acp::options::apply_config_session_update(options, modes, update);
+        droppen_acp::options::apply_config_session_update(options, modes, update)
     }
 
     async fn handle_incoming_permission(&mut self, incoming: IncomingPermission) {
@@ -602,3 +714,6 @@ impl Driver {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

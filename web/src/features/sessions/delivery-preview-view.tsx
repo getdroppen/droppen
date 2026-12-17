@@ -161,7 +161,7 @@ export function DeliveryPreviews({
               </span>
             )}
           </div>
-          <div className="mt-0.5 text-xs whitespace-pre-wrap break-words text-fg">{message.text}{message.truncated ? "…" : ""}</div>
+          <div className="mt-0.5 text-xs whitespace-pre-wrap break-words text-fg">{message.text}{message.truncated && !message.text.endsWith("…") ? "…" : ""}</div>
           {/* The pictures it carries, as the transcript will show them once it is echoed. */}
           {!!message.resend?.images?.length && (
             <div data-preview-images="" className="mt-1 flex flex-wrap gap-1.5">

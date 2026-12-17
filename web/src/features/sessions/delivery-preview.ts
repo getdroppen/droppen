@@ -15,6 +15,7 @@ type ReceiptStatus = components["schemas"]["ReceiptStatus"];
  * has said everything it can.
  */
 export const ECHO_GRACE_ITEMS = 3;
+const QUEUE_PREVIEW_CHARS = 200;
 let receiptSequence = 0;
 /** Display-only identity, including on non-secure LAN HTTP origins. */
 export const nextDeliveryId = (): string => `local:${++receiptSequence}`;
@@ -51,6 +52,10 @@ export interface DeliveryPreview {
   receipt?: ReceiptStatus;
   /** The transcript length when it was handed to the agent and left the queue. */
   sentAt?: number;
+  /** Whether this entry has been observed in `frame.queue`. */
+  seenInQueue?: boolean;
+  /** The transcript length when a previously queued entry left `frame.queue`. */
+  leftQueueAt?: number;
   /** The whole message, for putting it back in the queue if the server drops it. */
   resend?: { text: string; images?: string[]; files?: string[] };
 }
@@ -61,9 +66,29 @@ export interface DeliveryState {
 }
 export const emptyDeliveryState = (total: number): DeliveryState => ({ entries: [], claimed: [], total });
 
+function stripTrailingEllipsis(text: string): string {
+  return text.endsWith("…") ? text.slice(0, -1) : text;
+}
+
+function queuedMatchesLocal(localText: string, queuedText: string): boolean {
+  const localChars = Array.from(localText);
+  if (localChars.slice(0, QUEUE_PREVIEW_CHARS).join("") === queuedText) return true;
+  if (!queuedText.endsWith("…")) return false;
+  const prefix = Array.from(stripTrailingEllipsis(queuedText));
+  if (prefix.length < QUEUE_PREVIEW_CHARS - 1 || prefix.length > QUEUE_PREVIEW_CHARS) return false;
+  return localChars.length > prefix.length && localChars.slice(0, prefix.length).join("") === prefix.join("");
+}
+
 function matches(entry: DeliveryPreview, text: string): boolean {
+  const actual = text.trim();
   const expected = entry.text.trim();
-  return entry.truncated ? text.trim().startsWith(expected) : text.trim() === expected;
+  if (!entry.truncated) return actual === expected;
+  if (actual.startsWith(expected)) return true;
+  if (expected.endsWith("…")) {
+    const stem = stripTrailingEllipsis(expected);
+    if (stem.length > 0 && actual.startsWith(stem)) return true;
+  }
+  return false;
 }
 
 /** One transcript row can acknowledge only one send, and never a send made later. */
@@ -89,11 +114,18 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     if (receipt.status === "failed" && !entry.resend) entry.dropped = true;
   }
   for (const queued of frame.queue) {
-    if (entries.some((entry) => entry.queueId === queued.id)) continue;
+    const existing = entries.find((entry) => entry.queueId === queued.id);
+    if (existing) {
+      existing.seenInQueue = true;
+      existing.leftQueueAt = undefined;
+      continue;
+    }
     const local = entries.find((entry) => !entry.queueId && !entry.echoed && !entry.dropped
-      && Array.from(entry.text).slice(0, 200).join("") === queued.text);
+      && queuedMatchesLocal(entry.text, queued.text));
     if (local) {
       local.queueId = queued.id;
+      local.seenInQueue = true;
+      local.leftQueueAt = undefined;
       continue;
     }
     // A row this tab did not send is taken on only with a receipt to follow.
@@ -103,7 +135,20 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     // queue shows it while it waits, the transcript once it runs.
     const named = frame.receipts?.find((receipt) => receipt.qid === queued.id);
     if (named && frame.adoptQueue !== false) entries.push({ id: `queue:${queued.id}`, queueId: queued.id, text: queued.text,
-      truncated: Array.from(queued.text).length === 200, after: state.total, sending: false, receipt: named.status });
+      truncated: Array.from(queued.text).length >= QUEUE_PREVIEW_CHARS, after: state.total, sending: false, receipt: named.status,
+      seenInQueue: true });
+  }
+  // Track when any previously queued entry leaves `frame.queue` so it cannot
+  // linger forever if its receipt stays `"queued"` or expires (for example
+  // after a server restart or against an older server).
+  for (const entry of entries) {
+    if (entry.echoed || entry.dropped) continue;
+    if (listed(entry.queueId)) {
+      entry.seenInQueue = true;
+      entry.leftQueueAt = undefined;
+    } else if (entry.seenInQueue && entry.leftQueueAt === undefined && !entry.sending && entry.receipt !== "failed") {
+      entry.leftQueueAt = frame.totalItems;
+    }
   }
   for (const entry of entries) {
     if (entry.echoed || entry.dropped) continue;
@@ -116,13 +161,17 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
       claimed.add(frame.startIndex + found);
     }
   }
-  // Handed to the agent, out of the queue, and either the turn has moved on
-  // without ever echoing it (folded into somebody else's turn) or the window
-  // no longer reaches back to where its echo would be (cut while this view was
-  // away). Nothing more will come into view.
+  // Handed to the agent or departed from the server queue, and either the turn
+  // has moved on without ever echoing it or the window no longer reaches back
+  // to where its echo would be. Never clears entries still queued, still
+  // sending, or explicitly marked failed (which offer retry/dismiss).
   for (const entry of entries) {
-    if (entry.echoed || entry.dropped || entry.receipt !== "sent" || entry.sentAt === undefined || listed(entry.queueId)) continue;
-    if (frame.totalItems - entry.sentAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.after) entry.echoed = true;
+    if (entry.echoed || entry.dropped || entry.sending || entry.receipt === "failed" || listed(entry.queueId)) continue;
+    const departedAt = entry.receipt === "sent" && entry.sentAt !== undefined
+      ? entry.sentAt
+      : entry.leftQueueAt;
+    if (departedAt === undefined) continue;
+    if (frame.totalItems - departedAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.after) entry.echoed = true;
   }
   // Keep a tombstone while an old queue frame still lists the message. Otherwise
   // a fast transcript / slow state frame would resurrect an already shown send.

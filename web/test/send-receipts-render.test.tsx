@@ -106,3 +106,33 @@ test("the preview says delivered or executed, and offers a way back only for a d
   assert.match(dropped, /放回待发队列/);
   assert.match(dropped, /<button/);
 });
+
+test("ServerQueueList hides steer button for agy and acp while keeping it for claude and codex", () => {
+  const messages = [{ id: "q1", text: "queued follow-up", steered: false }];
+  const renderFor = (source: "claude" | "codex" | "agy" | "acp") =>
+    renderToStaticMarkup(
+      <ServerQueueList
+        source={source}
+        messages={messages}
+        pendingId={null}
+        restartId={null}
+        notice={null}
+        onSteer={noop}
+        onDrop={noop}
+      />,
+    );
+
+  const agyHtml = renderFor("agy");
+  assert.doesNotMatch(agyHtml, /插队递送|立即将这条消息递送到当前 Codex 回合/, "agy hides steer button");
+  assert.match(agyHtml, /title="从队列移除"/, "agy keeps remove-from-queue button");
+
+  const acpHtml = renderFor("acp");
+  assert.doesNotMatch(acpHtml, /插队递送|立即将这条消息递送到当前 Codex 回合/, "acp hides steer button");
+  assert.match(acpHtml, /title="从队列移除"/, "acp keeps remove-from-queue button");
+
+  const claudeHtml = renderFor("claude");
+  assert.match(claudeHtml, /title="插队递送：/, "claude keeps steer button");
+
+  const codexHtml = renderFor("codex");
+  assert.match(codexHtml, /title="立即将这条消息递送到当前 Codex 回合"/, "codex keeps steer button");
+});

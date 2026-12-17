@@ -144,10 +144,12 @@ impl Driver {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
+            guard.turn_started_at = None;
             for queued in &mut guard.queue {
                 queued.account = Some(to.id.clone());
             }
         }
+        self.host.poke_feed(Source::Agy, &self.session_id);
 
         // For a limit hit, push a continuation carrying recent context so the
         // new account finishes the interrupted turn seamlessly.
@@ -187,8 +189,10 @@ impl Driver {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
+            guard.turn_started_at = None;
             guard.holding = true;
         }
+        self.host.poke_feed(Source::Agy, &self.session_id);
         let (decision, notice) = build_hold_decision(&self.session_id, &from, hit, outcome);
         self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice);

@@ -290,3 +290,93 @@ test("createDeliveryStore tracks total internally without notifying listeners on
 
   unsub();
 });
+
+test("truncated queue previews with or without trailing ellipsis match echoes, hand off locally, and avoid double ellipsis", () => {
+  const full = "🧭".repeat(215);
+  const oldClip = `${"🧭".repeat(199)}…`;
+  const claudeClip = `${"🧭".repeat(200)}…`;
+
+  // Adopted from an older server whose 200-codepoint preview embeds `…`:
+  // renders a single ellipsis and matches the full transcript echo.
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({
+    queue: [queued("q-old", oldClip)],
+    receipts: [receipt("c-old", "q-old", "queued")],
+  }));
+  state = reconcileDeliveries(state, frame({ receipts: [receipt("c-old", "q-old", "queued")] }));
+  const rendered = renderToStaticMarkup(<DeliveryPreviews messages={visibleDeliveries(state, [])} />);
+  assert.doesNotMatch(rendered, /……/, "must not double up trailing ellipsis");
+  assert.match(rendered, /🧭…/, "keeps a single trailing ellipsis");
+  state = reconcileDeliveries(state, frame({ items: [user(full)], totalItems: 11 }));
+  assert.equal(state.entries.length, 0, "echo clears adopted ellipsis-terminated preview");
+
+  // Local send matches both 199+`…` (old clip) and 200+`…` (claude clip_to) without duplicating.
+  for (const clipped of [oldClip, claudeClip]) {
+    let local = start(emptyDeliveryState(10), "loc", full);
+    local = reconcileDeliveries(local, frame({ queue: [queued("q-loc", clipped)] }));
+    assert.equal(local.entries.length, 1, "local send binds to clipped queue row");
+    assert.equal(local.entries[0]?.queueId, "q-loc");
+    local = reconcileDeliveries(local, frame({ items: [user(full)], totalItems: 11 }));
+    assert.equal(local.entries.length, 0);
+  }
+});
+
+test("departed queue previews converge via leftQueueAt even if receipt stays queued or expires", () => {
+  // Receipt stuck at "queued" (older server) clears after ECHO_GRACE_ITEMS items.
+  const q1 = [queued("q-stuck", "pending check")];
+  const r1 = [receipt("c-stuck", "q-stuck", "queued")];
+  let state = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: q1, receipts: r1 }));
+  state = reconcileDeliveries(state, frame({ receipts: r1, totalItems: 10 }));
+  assert.deepEqual(shown(state), ["pending check"], "visible right after leaving queue");
+  state = reconcileDeliveries(state, frame({ items: [assistant("a1"), assistant("a2")], totalItems: 12, receipts: r1 }));
+  assert.deepEqual(shown(state), ["pending check"], "still within ECHO_GRACE_ITEMS");
+  state = reconcileDeliveries(state, frame({ items: [assistant("a1"), assistant("a2"), assistant("a3")], totalItems: 13, receipts: r1 }));
+  assert.deepEqual(shown(state), [], "cleared once ECHO_GRACE_ITEMS reached");
+  assert.equal(state.entries.length, 0);
+
+  // Receipt missing (e.g. 2h expiry or server restart) clears when the transcript window moves past `after`.
+  let expired = reconcileDeliveries(emptyDeliveryState(10), frame({
+    queue: [queued("q-exp", "after restart")],
+    receipts: [receipt("c-exp", "q-exp", "queued")],
+  }));
+  expired = reconcileDeliveries(expired, frame({ startIndex: 50, totalItems: 60, receipts: [] }));
+  assert.deepEqual(shown(expired), []);
+  assert.equal(expired.entries.length, 0);
+
+  // An entry without a receipt that was previously observed in `frame.queue` also converges on departure.
+  let noReceipt: DeliveryState = {
+    entries: [{ id: "queue:q-nr", queueId: "q-nr", text: "adopted without receipt", after: 10, sending: false, seenInQueue: true }],
+    claimed: [],
+    total: 10,
+  };
+  noReceipt = reconcileDeliveries(noReceipt, frame({ totalItems: 10 }));
+  assert.deepEqual(shown(noReceipt), ["adopted without receipt"]);
+  noReceipt = reconcileDeliveries(noReceipt, frame({ items: [assistant("1"), assistant("2"), assistant("3")], totalItems: 13 }));
+  assert.deepEqual(shown(noReceipt), []);
+  assert.equal(noReceipt.entries.length, 0);
+});
+
+test("leftQueueAt fallback never clears still-queued, sending, or failed entries", () => {
+  // 1. Entry still in `frame.queue` survives arbitrary transcript growth.
+  const q = [queued("q-live", "waiting patiently")];
+  const r = [receipt("c-live", "q-live", "queued")];
+  let live = reconcileDeliveries(emptyDeliveryState(10), frame({ queue: q, receipts: r }));
+  live = reconcileDeliveries(live, frame({ queue: q, receipts: r, startIndex: 100, totalItems: 200 }));
+  assert.equal(live.entries.length, 1, "still-queued entry stays tracked");
+  assert.equal(live.entries[0]?.leftQueueAt, undefined);
+
+  // 2. Entry with `sending: true` is never cleared early.
+  let sending = start(emptyDeliveryState(10), "s1", "still posting");
+  sending = reconcileDeliveries(sending, frame({ startIndex: 100, totalItems: 200 }));
+  assert.deepEqual(shown(sending), ["still posting"]);
+
+  // 3. Failed entry with `resend` stays visible for user retry/dismiss even after leaving queue.
+  let failed = changeDelivery(emptyDeliveryState(10), {
+    type: "start",
+    entry: { id: "f1", text: "retry me", after: 10, sending: true, clientMessageId: "c-fail", resend: { text: "retry me" } },
+  });
+  failed = changeDelivery(failed, { type: "accepted", id: "f1", queueId: "q-fail" });
+  failed = reconcileDeliveries(failed, frame({ queue: [queued("q-fail", "retry me")], receipts: [receipt("c-fail", "q-fail", "queued")] }));
+  failed = reconcileDeliveries(failed, frame({ receipts: [receipt("c-fail", "q-fail", "failed")], startIndex: 100, totalItems: 200 }));
+  assert.deepEqual(shown(failed), ["retry me"], "failed entry stays for retry/dismiss");
+  assert.equal(failed.entries[0]?.receipt, "failed");
+});

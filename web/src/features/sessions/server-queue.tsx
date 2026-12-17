@@ -187,8 +187,8 @@ export function ServerQueueList({
               </span>
             ) : (
               <>
-                {/* An ACP agent takes the next message only when the turn in flight ends. */}
-                {source !== "acp" && <button
+                {/* ACP agents (including Antigravity) take the next message only when the turn in flight ends. */}
+                {source !== "acp" && source !== "agy" && <button
                   type="button"
                   disabled={busy}
                   title={
