@@ -1,0 +1,256 @@
+const HANDOFF_CONTEXT_CHARS: usize = 6_000;
+
+/// Rate-limit hold and ahead-of-limit rotation bookkeeping.
+#[derive(Default)]
+struct RotationState {
+    hold: Option<Hold>,
+    ahead_noted: Option<String>,
+}
+
+impl Driver {
+    async fn try_rotate_after_limit(
+        &mut self,
+        verdict: &droppen_accounts::limits::Verdict,
+        current_model: Option<&str>,
+        switches: u8,
+        failed_msg: Option<&Message>,
+    ) -> bool {
+        let Some(from_id) = self.account_id.clone() else {
+            return false;
+        };
+        // Already holding against this account: suppress duplicate hold decisions,
+        // keeping only a later reset time if reported.
+        if let Some(hold) = self.rotation.hold.as_mut().filter(|hold| hold.account == from_id) {
+            if verdict.until_ms.is_some_and(|until| hold.until_ms.is_none_or(|held| until > held)) {
+                hold.until_ms = verdict.until_ms;
+            }
+            return false;
+        }
+        let family = agy_model_family(current_model);
+        let Some((from_ref, hit, choice)) = plan_after_limit(
+            &self.host,
+            AccountProvider::Agy,
+            &self.session_id,
+            &from_id,
+            verdict,
+            family,
+            switches,
+            rest::now_ms(),
+        )
+        .await
+        else {
+            return false;
+        };
+        let outcome = match choice {
+            Choice::Switch(to_ref) => {
+                if self
+                    .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, switches, failed_msg)
+                    .await
+                {
+                    return true;
+                }
+                if self.fatal.is_some() {
+                    return false;
+                }
+                RotationOutcome::NoCandidate
+            }
+            Choice::Nowhere(outcome) => outcome,
+        };
+        self.enter_hold(from_ref, &hit, switches, outcome).await;
+        true
+    }
+
+    async fn maybe_rotate_ahead(&mut self, current_model: Option<&str>) {
+        let Some(from_id) = self.account_id.clone() else { return };
+        let Some(threshold) = rotation::ahead_threshold_from_env() else { return };
+        if self.rotation.hold.is_some() || self.runtime.client.has_running_terminals() {
+            return;
+        }
+        let family = agy_model_family(current_model);
+        let Some((from_ref, to_ref, near)) = plan_ahead_switch(
+            &self.host,
+            AccountProvider::Agy,
+            &self.session_id,
+            &from_id,
+            family,
+            threshold,
+            false,
+            &mut self.rotation.ahead_noted,
+            rest::now_ms(),
+        )
+        .await
+        else {
+            return;
+        };
+        let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
+        let _ = self
+            .execute_account_switch(
+                &from_ref,
+                &to_ref,
+                &hit,
+                RotationTrigger::Ahead,
+                Some(&near),
+                0,
+                None,
+            )
+            .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_account_switch(
+        &mut self,
+        from: &AccountRef,
+        to: &AccountRef,
+        hit: &LimitHit,
+        trigger: RotationTrigger,
+        ahead: Option<&Near>,
+        switches: u8,
+        failed_msg: Option<&Message>,
+    ) -> bool {
+        if let Err(error) = self
+            .host
+            .accounts
+            .bind_session_account(&self.session_id, Some(&to.id), AccountProvider::Agy)
+            .await
+        {
+            tracing::warn!(session = %self.session_id, %error, "cannot rebind AGY session during rotation");
+            return false;
+        }
+        if let Err(error) = self.respawn(Some(to.id.clone()), self.turbo, true, false).await {
+            tracing::warn!(session = %self.session_id, %error, "cannot respawn AGY process on target account");
+            let _ = self
+                .host
+                .accounts
+                .bind_session_account(&self.session_id, Some(&from.id), AccountProvider::Agy)
+                .await;
+            return false;
+        }
+
+        let (decision, notice_text) = build_switch_decision(&self.session_id, from, to, hit, 0, trigger, ahead);
+        self.append_records(&[Record::Notice { message: &notice_text }.stamped()]).await;
+        record_decision_and_alert(&self.host, Source::Agy, &decision, &notice_text);
+
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active = false;
+            guard.preparing = false;
+            for queued in &mut guard.queue {
+                queued.account = Some(to.id.clone());
+            }
+        }
+
+        // For a limit hit, push a continuation carrying recent context so the
+        // new account finishes the interrupted turn seamlessly.
+        if trigger == RotationTrigger::Limit {
+            let mut prompt = rotation::continuation_prompt(&from.label, &to.label, &hit.reason, hit.until.as_deref(), &[]);
+            if let Some(recap) = recent_handoff_context(self.transcript.path(), HANDOFF_CONTEXT_CHARS).await {
+                prompt.push_str("\n\nRecent conversation context before account switch:\n");
+                prompt.push_str(&recap);
+            }
+            if let Some(failed) = failed_msg {
+                if !failed.is_continuation && !failed.text.trim().is_empty() {
+                    prompt.push_str("\n\nLast user request to complete:\n");
+                    prompt.push_str(failed.text.trim());
+                }
+            }
+            let cont = Message {
+                id: droppen_provider::common::new_uuid(),
+                text: prompt,
+                images: Vec::new(),
+                files: Vec::new(),
+                model: failed_msg.and_then(|m| m.model.clone()),
+                effort: failed_msg.and_then(|m| m.effort.clone()),
+                permission: failed_msg.and_then(|m| m.permission.clone()),
+                account: Some(to.id.clone()),
+                switches: switches.saturating_add(1),
+                is_continuation: true,
+            };
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.push_front(cont);
+            self.pump().await;
+        }
+        true
+    }
+
+    async fn enter_hold(
+        &mut self,
+        from: AccountRef,
+        hit: &LimitHit,
+        switches: u8,
+        outcome: RotationOutcome,
+    ) {
+        self.rotation.hold = Some(Hold::from_limit(&from, hit, switches));
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active = false;
+            guard.preparing = false;
+            guard.holding = true;
+        }
+        let (decision, notice) = build_hold_decision(&self.session_id, &from, hit, outcome);
+        self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
+        record_decision_and_alert(&self.host, Source::Agy, &decision, &notice);
+    }
+
+    async fn try_release_hold(&mut self) {
+        let Some(hold) = self.rotation.hold.clone() else { return };
+        let current_model = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model();
+        let family = agy_model_family(current_model.as_deref());
+        match evaluate_hold(
+            &self.host,
+            AccountProvider::Agy,
+            &self.session_id,
+            self.account_id.as_deref(),
+            &hold,
+            family,
+            rest::now_ms(),
+        )
+        .await
+        {
+            HoldCheck::StillHolding => {}
+            HoldCheck::AccountChanged => {
+                self.rotation.hold = None;
+                self.set_holding(false);
+                self.pump().await;
+            }
+            HoldCheck::Lift => {
+                self.rotation.hold = None;
+                self.set_holding(false);
+                if hold.continue_failed {
+                    let cont = Message {
+                        id: droppen_provider::common::new_uuid(),
+                        text: rotation::resumed_prompt(&hold.label),
+                        images: Vec::new(),
+                        files: Vec::new(),
+                        model: None,
+                        effort: None,
+                        permission: None,
+                        account: Some(hold.account.clone()),
+                        switches: hold.switches,
+                        is_continuation: true,
+                    };
+                    self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.push_front(cont);
+                }
+                self.pump().await;
+            }
+            HoldCheck::Switch(to_ref, hit) => {
+                let from_ref = AccountRef {
+                    id: hold.account.clone(),
+                    label: hold.label.clone(),
+                };
+                self.rotation.hold = None;
+                self.set_holding(false);
+                if !self
+                    .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, hold.switches, None)
+                    .await
+                    && self.fatal.is_none()
+                {
+                    self.rotation.hold = Some(hold);
+                    self.set_holding(true);
+                }
+            }
+        }
+    }
+
+    fn set_holding(&self, holding: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).holding = holding;
+    }
+}
