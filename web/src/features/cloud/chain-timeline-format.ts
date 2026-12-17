@@ -13,6 +13,7 @@
  *   test doubles never throw.
  */
 import {
+  type Accept,
   ASSURANCE_ON_DEVICE,
   type ChainState,
   type Entry,
@@ -24,6 +25,7 @@ import {
   type Signer,
 } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
+import type { AgentKeyState } from "@/lib/hub/deliver";
 import type { StatusState } from "@/lib/hub/streams";
 import { formatAlertDevice } from "./device-names";
 
@@ -59,18 +61,34 @@ export interface KeyStateSummaryData {
     lastSeq: number | null;
     headShort: string | null;
     heldBackSeq: number | null;
+    /** Global key rotation due across the account (read-only visible to non-admins too). */
+    rotationDue: boolean;
   };
   accountKey: {
     epoch: number | null;
     isAdmin: boolean;
+    /** Admin on a chain with no committed user key epoch yet and no missing-key gap. */
+    notCreated: boolean;
     missing: boolean;
-    rotationDue: boolean;
+    /** Newest committed user key is still one a departed admin/full device held. */
+    stale: boolean;
   };
   contentKeys: {
     activeHosts: number;
+    /** Active hosts whose reported or checked key epoch is confirmed >= committed. */
+    current: number;
+    /** Active hosts whose status/check has not reported a key epoch yet. */
+    unknown: number;
+    /** Active hosts known behind (`status.mkEpoch < committed` or `agentKeyState === "behind"`). */
     lagging: number;
+    /** Active hosts whose newest content key this limited device does not hold yet. */
     missing: number;
+    /** Active hosts with no committed content key epoch yet. */
     uncommitted: number;
+    /** Active hosts still awaiting a new content key after the last user-key holder loss. */
+    needsRotation: number;
+    /** Fallback rotation warning when `rotationDue` is set without `allEntries` to count hosts. */
+    rotationDue: boolean;
     minEpoch: number | null;
     maxEpoch: number | null;
   };
@@ -81,11 +99,72 @@ export interface KeyStateSummaryData {
   };
 }
 
+/** Whether `id` ever held the user key according to `entries` (mirrors `chain-policy.ts:heldUserKey`). */
+function heldUserKeyInEntries(entries: readonly Entry[], id: string): boolean {
+  for (const e of entries) {
+    const a = e.draft.action;
+    switch (a.type) {
+      case "genesis":
+      case "addDevice":
+        if (a.device.id === id && a.device.full) return true;
+        break;
+      case "genesis3":
+      case "addDevice3":
+        if (a.device.id === id && a.device.flags.admin) return true;
+        break;
+      case "recoveryJoin":
+      case "recoveryJoin3":
+        if (a.device.id === id) return true;
+        break;
+      case "setAdmin":
+        if (a.id === id && a.admin) return true;
+        break;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+/**
+ * Derive per-host rotation status and user-key staleness from `entries`
+ * (mirrors `chain-policy.ts:lastUserKeyLoss`, `userKeyStale`, `rotationDueIn`).
+ */
+function rotationBreakdown(
+  entries: readonly Entry[],
+  activeHostIds: readonly string[],
+): { hasLoss: boolean; userKeyStale: boolean; hostsNeedingRotation: number } {
+  let lossIndex = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const a = entries[i]!.draft.action;
+    if ((a.type === "removeDevice" || a.type === "removeDevice3") && heldUserKeyInEntries(entries, a.id)) {
+      lossIndex = i;
+      break;
+    }
+    if (a.type === "setAdmin" && !a.admin) {
+      lossIndex = i;
+      break;
+    }
+  }
+  if (lossIndex < 0) return { hasLoss: false, userKeyStale: false, hostsNeedingRotation: 0 };
+  let fresh = false;
+  const rotated = new Set<string>();
+  for (let i = lossIndex + 1; i < entries.length; i++) {
+    const a = entries[i]!.draft.action;
+    if (a.type !== "keyEpochs") continue;
+    if (a.user) fresh = true;
+    if (fresh) for (const m of a.machines) rotated.add(m.machine);
+  }
+  const hostsNeedingRotation = activeHostIds.filter((id) => !rotated.has(id)).length;
+  return { hasLoss: true, userKeyStale: !fresh, hostsNeedingRotation };
+}
+
 /** Derive the 4-cell key state summary synchronously from verified chain and account state. */
 export function deriveKeyStateSummary(
   account: SummaryAccount,
   chain: TimelineChain,
   statuses?: ReadonlyMap<string, StatusState | null> | null,
+  agentKeyStates?: ReadonlyMap<string, AgentKeyState | undefined> | ((id: string) => AgentKeyState | undefined) | null,
 ): KeyStateSummaryData {
   const entries = chain.allEntries?.() ?? [];
   const seqNum = typeof chain.seq === "number" && Number.isFinite(chain.seq) ? chain.seq : null;
@@ -95,13 +174,25 @@ export function deriveKeyStateSummary(
   const headShort = chain.head instanceof Uint8Array && chain.head.length > 0 ? hex(chain.head).slice(0, 8) : null;
   const heldBackSeq = account.heldBack ? account.heldBack.seq : null;
 
+  const activeHosts = (chain.hosts?.() ?? []).filter((d) => d.status.type === "active");
+  const activeHostIds = activeHosts.map((d) => d.info.id);
+  const activeHostSet = new Set(activeHostIds);
+
+  const breakdown = entries.length > 0 ? rotationBreakdown(entries, activeHostIds) : null;
+  const globalRotationDue = Boolean(account.rotationDue);
+  const userKeyStale =
+    typeof account.userKeyStale === "boolean" ? account.userKeyStale : (breakdown?.userKeyStale ?? false);
+
   const latestUk = chain.latestUserEpoch?.() ?? null;
   const isAdmin = Boolean(account.isAdmin);
   const missingUk = isAdmin && account.missingUserKey !== null && account.missingUserKey !== undefined;
-  const rotationDue = isAdmin && Boolean(account.rotationDue || account.userKeyStale);
+  const notCreated = isAdmin && latestUk === null && !missingUk;
 
-  const activeHosts = (chain.hosts?.() ?? []).filter((d) => d.status.type === "active");
-  const activeHostIds = new Set(activeHosts.map((d) => d.info.id));
+  const getChecked = (id: string): AgentKeyState | undefined =>
+    typeof agentKeyStates === "function" ? agentKeyStates(id) : agentKeyStates?.get(id);
+
+  let current = 0;
+  let unknown = 0;
   let lagging = 0;
   let uncommitted = 0;
   let minEpoch: number | null = null;
@@ -116,27 +207,157 @@ export function deriveKeyStateSummary(
     minEpoch = minEpoch === null ? committed : Math.min(minEpoch, committed);
     maxEpoch = maxEpoch === null ? committed : Math.max(maxEpoch, committed);
     const reported = statuses?.get(id)?.mkEpoch;
-    if (typeof reported === "number" && reported < committed) lagging += 1;
+    const checked = getChecked(id);
+    if ((typeof reported === "number" && reported < committed) || checked === "behind") {
+      lagging += 1;
+    } else if ((typeof reported === "number" && reported >= committed) || checked === "current" || checked === "updated") {
+      current += 1;
+    } else {
+      unknown += 1;
+    }
   }
-  const missingHosts = (account.missingHostKeys ?? []).filter((id) => activeHostIds.has(id)).length;
+  const missingHosts = (account.missingHostKeys ?? []).filter((id) => activeHostSet.has(id)).length;
+  const needsRotation = globalRotationDue && breakdown ? breakdown.hostsNeedingRotation : 0;
+  const contentRotationDue =
+    needsRotation > 0 || (globalRotationDue && !breakdown && !userKeyStale && activeHosts.length > 0);
 
   const hasRecoveryKey = Boolean(chain.currentRecoveryKey);
   const activePasskeySlots = (chain.allSlots?.() ?? []).filter((s) => !s.removed).length;
   const openPauses = (chain.openPauses?.() ?? []).length;
 
   return {
-    chain: { version, entryCount, lastSeq, headShort, heldBackSeq },
-    accountKey: { epoch: latestUk, isAdmin, missing: missingUk, rotationDue },
+    chain: { version, entryCount, lastSeq, headShort, heldBackSeq, rotationDue: globalRotationDue },
+    accountKey: { epoch: latestUk, isAdmin, notCreated, missing: missingUk, stale: userKeyStale },
     contentKeys: {
       activeHosts: activeHosts.length,
+      current,
+      unknown,
       lagging,
       missing: missingHosts,
       uncommitted,
+      needsRotation,
+      rotationDue: contentRotationDue,
       minEpoch,
       maxEpoch,
     },
     recovery: { hasRecoveryKey, activePasskeySlots, openPauses },
   };
+}
+
+/** Whether `policy` names `id` (mirrors `chain-policy.ts:acceptNames`). */
+function acceptPolicyNames(policy: Accept, id: string): boolean {
+  return policy.type === "all" || (policy.type === "devices" && policy.ids.includes(id));
+}
+
+/**
+ * Replay `entries` in sequence order to determine, for every `PAUSE_COMPLETED`
+ * entry, the exact subset of paused `(host, id)` edges that actually resumed at
+ * that `seq` (excluding edges whose host/device was removed, host stopped
+ * running AI, base `setAccept` was narrowed, or another open pause still held).
+ */
+export function computePauseResumedMap(entries: readonly Entry[]): Map<number, PauseRemoval[]> {
+  const resumedBySeq = new Map<number, PauseRemoval[]>();
+  const devs = new Map<string, { active: boolean; host: boolean; admin: boolean }>();
+  const accept = new Map<string, Accept>();
+  const openPauses = new Map<string, PauseRemoval[]>();
+
+  const heldElsewhere = (host: string, id: string): boolean => {
+    for (const removals of openPauses.values()) {
+      for (const r of removals) {
+        if (r.host === host && r.ids.includes(id)) return true;
+      }
+    }
+    return false;
+  };
+
+  for (const e of entries) {
+    const a = e.draft.action;
+    const signer = e.draft.signer;
+    switch (a.type) {
+      case "genesis":
+      case "addDevice":
+        devs.set(a.device.id, { active: true, host: false, admin: a.device.full });
+        break;
+      case "genesis3":
+        devs.set(a.device.id, { active: true, host: a.device.flags.host, admin: a.device.flags.admin });
+        break;
+      case "addDevice3":
+        devs.set(a.device.id, {
+          active: signer.type !== "passkey",
+          host: a.device.flags.host,
+          admin: a.device.flags.admin,
+        });
+        break;
+      case "addMachine":
+        devs.set(a.machine.id, { active: true, host: true, admin: false });
+        break;
+      case "recoveryJoin":
+        devs.set(a.device.id, { active: false, host: false, admin: true });
+        break;
+      case "recoveryJoin3":
+        devs.set(a.device.id, { active: false, host: a.device.flags.host, admin: a.device.flags.admin });
+        break;
+      case "approveDevice":
+      case "activateRecovered":
+      case "passkeyActivate": {
+        const rec = devs.get(a.id);
+        if (rec) rec.active = true;
+        break;
+      }
+      case "setAdmin": {
+        const rec = devs.get(a.id);
+        if (rec) rec.admin = a.admin;
+        break;
+      }
+      case "setHost": {
+        const rec = devs.get(a.id);
+        if (rec) rec.host = a.host;
+        if (!a.host) accept.delete(a.id);
+        break;
+      }
+      case "setAccept":
+        if (a.from.type === "admins") accept.delete(a.host);
+        else accept.set(a.host, a.from);
+        break;
+      case "removeDevice":
+      case "removeMachine":
+      case "removeDevice3": {
+        const rec = devs.get(a.id);
+        if (rec) rec.active = false;
+        break;
+      }
+      case "renewalPause": {
+        const opHex = hex(a.op);
+        if (a.phase === PAUSE_START) {
+          openPauses.set(opHex, a.removals);
+        } else {
+          const started = openPauses.get(opHex) ?? [];
+          openPauses.delete(opHex);
+          if (a.phase === PAUSE_COMPLETED) {
+            const resumed: PauseRemoval[] = [];
+            for (const r of started) {
+              const hostRec = devs.get(r.host);
+              if (!hostRec || !hostRec.active || !hostRec.host) continue;
+              const base = accept.get(r.host) ?? { type: "admins" };
+              const ids = r.ids.filter((id) => {
+                if (id === r.host) return false;
+                const devRec = devs.get(id);
+                if (!devRec || !devRec.active) return false;
+                if (!devRec.admin && !acceptPolicyNames(base, id)) return false;
+                return !heldElsewhere(r.host, id);
+              });
+              if (ids.length > 0) resumed.push({ host: r.host, ids });
+            }
+            resumedBySeq.set(e.draft.seq, resumed);
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return resumedBySeq;
 }
 
 /** Return an ISO timestamp for valid positive `createdMs`, or `null` to omit 1970/missing times. */
@@ -186,13 +407,14 @@ function formatPauseEdges(
 export function formatChainEntry(
   entry: Entry,
   opts: {
-    chain?: Pick<TimelineChain, "v3From" | "pause"> | null;
+    chain?: Pick<TimelineChain, "v3From" | "pause" | "allEntries"> | null;
+    resumedPauseRemovals?: ReadonlyMap<number, readonly PauseRemoval[]> | null;
     names?: ReadonlyMap<string, string> | null;
     fingerprint?: string;
     t: TimelineT;
   },
 ): string {
-  const { chain, names, fingerprint, t } = opts;
+  const { chain, resumedPauseRemovals, names, fingerprint, t } = opts;
   const { seq, signer, action } = entry.draft;
   const fmt = (id: string) => formatAlertDevice(id, names, t);
   const by = formatTimelineSigner(signer, names, t);
@@ -299,16 +521,24 @@ export function formatChainEntry(
         ? t("identity key renewals must now be confirmed on the device (set by {{by}})", { by })
         : t("identity key renewals may now be automatic (set by {{by}})", { by });
     case "renewalPause": {
-      const removals = action.phase === PAUSE_START ? action.removals : (chain?.pause?.(action.op)?.removals ?? []);
-      const edges = formatPauseEdges(removals, names, t);
       if (action.phase === PAUSE_COMPLETED) {
+        const resumed =
+          resumedPauseRemovals?.get(seq) ??
+          (chain?.allEntries ? computePauseResumedMap(chain.allEntries()).get(seq) : undefined);
+        if (resumed === undefined) {
+          return t("a renewal pause was completed (by {{by}})", { by });
+        }
+        const edges = formatPauseEdges(resumed, names, t);
         if (!edges) return t("a renewal pause was completed; none of the control it paused comes back (by {{by}})", { by });
         return t("control by {{edges}} resumes (by {{by}})", { edges, by });
       }
       if (action.phase === PAUSE_CANCELLED) {
+        const removals = chain?.pause?.(action.op)?.removals ?? [];
+        const edges = formatPauseEdges(removals, names, t);
         if (!edges) return t("a renewal pause was ended (by {{by}})", { by });
         return t("the pause of control by {{edges}} was ended (by {{by}})", { edges, by });
       }
+      const edges = formatPauseEdges(action.removals, names, t);
       return t("control by {{edges}} is paused while identity keys are renewed (by {{by}})", { edges: edges || "?", by });
     }
     default: {

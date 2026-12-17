@@ -40,7 +40,7 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { useAccountVersion } from "./context";
 import { AddDevice, blockedByHold } from "./add-device";
 import { HostControl } from "./host-control";
-import { KeyStateAndTimeline, SecuritySettingsSection } from "./key-state-timeline";
+import { DisclosureOpenContext, KeyStateAndTimeline, SecuritySettingsSection } from "./key-state-timeline";
 import { ReportLines } from "./rotation-report";
 import { RelayStandbySetting, ThisDeviceSection } from "./this-device";
 import { RotateKeys } from "./account-alerts";
@@ -814,7 +814,7 @@ export function MoreSettings({ children }: { children: ReactNode }) {
         <span className="text-[13px] leading-5 font-medium">{t("more settings")}</span>
         <span className="min-w-0 truncate text-xs">{t("connections, relays and keys")}</span>
       </summary>
-      {children}
+      <DisclosureOpenContext.Provider value={open}>{children}</DisclosureOpenContext.Provider>
     </details>
   );
 }

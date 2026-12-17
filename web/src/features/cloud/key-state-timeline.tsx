@@ -6,17 +6,19 @@
  * device with a verified `account.chain`, including limited non-admin devices
  * and `rotationDue` states; write controls remain admin-only in the caller.
  */
-import { type ReactNode, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { CaretRightIcon } from "@phosphor-icons/react";
 import { CapsLabel } from "@/components/ui/caps-label";
 import { cn } from "@/lib/cn";
-import { hex } from "@/lib/e2e";
+import { hex, PAUSE_COMPLETED } from "@/lib/e2e";
 import { formatExactTime, formatRelative } from "@/lib/format";
 import { type CloudAccount, deviceFingerprint } from "@/lib/hub/account";
+import { agentKeyState, onAgentKeyState } from "@/lib/hub/deliver";
 import type { HubLink } from "@/lib/hub/link";
 import type { StatusState } from "@/lib/hub/streams";
 import {
+  computePauseResumedMap,
   deriveKeyStateSummary,
   entryTimestampIso,
   formatChainEntry,
@@ -28,12 +30,40 @@ import { useAccountDeviceNames } from "./device-names";
 /** Default number of newest chain entries rendered before expanding the full log. */
 export const TIMELINE_DEFAULT_LIMIT = 10;
 
-interface KeyStateAndTimelineProps {
+/** Tracks whether an enclosing `<details>` disclosure is open (defaults to `true` when mounted standalone). */
+export const DisclosureOpenContext = createContext<boolean>(true);
+
+let agentKeyVersion = 0;
+function subscribeAgentKeys(notify: () => void): () => void {
+  return onAgentKeyState(() => {
+    agentKeyVersion += 1;
+    notify();
+  });
+}
+function getAgentKeyVersion(): number {
+  return agentKeyVersion;
+}
+
+/** Unique cache key isolating every `rotateHostKey` fingerprint by account, seq, and full key pair. */
+export function fingerprintCacheKey(
+  accountId: string,
+  seq: number,
+  signKey: Uint8Array,
+  dhKey: Uint8Array,
+): string {
+  return `${accountId}:${seq}:${hex(signKey)}:${hex(dhKey)}`;
+}
+
+export interface KeyStateAndTimelineProps {
   account: CloudAccount;
   link: HubLink;
   statuses?: ReadonlyMap<string, StatusState | null> | null;
   /** Optional override for trusted device names (tests). */
   names?: ReadonlyMap<string, string> | null;
+  /** Whether the section is currently visible (overrides `DisclosureOpenContext`). */
+  active?: boolean;
+  /** Optional override for async fingerprint calculation (tests). */
+  computeFingerprint?: (signKey: Uint8Array, dhKey: Uint8Array) => Promise<string>;
 }
 
 /** One square, hairline-separated cell of the 4-cell key state summary grid. */
@@ -47,51 +77,95 @@ function SummaryCell({ testId, label, children }: { testId: string; label: strin
 }
 
 /** Read-only 4-cell key state summary and reverse-chronological device chain timeline. */
-export function KeyStateAndTimeline({ account, link, statuses, names: givenNames }: KeyStateAndTimelineProps) {
+export function KeyStateAndTimeline({
+  account,
+  link,
+  statuses,
+  names: givenNames,
+  active,
+  computeFingerprint = deviceFingerprint,
+}: KeyStateAndTimelineProps) {
   const { t } = useTranslation();
   useAccountVersion(typeof account?.onChange === "function" ? account : null);
+  useSyncExternalStore(subscribeAgentKeys, getAgentKeyVersion, getAgentKeyVersion);
+  const disclosureOpen = useContext(DisclosureOpenContext);
+  const isOpen = active ?? disclosureOpen;
+
+  const accountId = account.account ?? "";
   const chain = (account.chain ?? null) as TimelineChain | null;
   const resolvedNames = useAccountDeviceNames(account, link);
   const names = givenNames ?? resolvedNames;
   const [showAll, setShowAll] = useState(false);
 
-  const summary = chain ? deriveKeyStateSummary(account, chain, statuses) : null;
-  const entries = chain ? [...(chain.allEntries?.() ?? [])].reverse() : [];
+  const summary = chain ? deriveKeyStateSummary(account, chain, statuses, agentKeyState) : null;
+  const rawEntries = chain ? (chain.allEntries?.() ?? []) : [];
+  const entries = [...rawEntries].reverse();
   const visible = showAll ? entries : entries.slice(0, TIMELINE_DEFAULT_LIMIT);
 
-  // Compute new identity-key fingerprints asynchronously only for currently visible `rotateHostKey` rows.
-  const visibleRotations = visible.flatMap((e) =>
-    e.draft.action.type === "rotateHostKey"
-      ? [{ seq: e.draft.seq, signKey: e.draft.action.rotation.signKey, dhKey: e.draft.action.rotation.dhKey }]
-      : [],
+  // Only replay pause-resumption edges if at least one visible row is a completed renewal pause.
+  const hasVisiblePauseComplete = visible.some(
+    (e) => e.draft.action.type === "renewalPause" && e.draft.action.phase === PAUSE_COMPLETED,
   );
-  const rotateKey = `${account.account ?? ""}:${visibleRotations.map((r) => `${r.seq}:${hex(r.signKey.slice(0, 4))}`).join(",")}`;
-  const [prints, setPrints] = useState<ReadonlyMap<number, string>>(new Map());
+  const resumedPauseRemovals = hasVisiblePauseComplete ? computePauseResumedMap(rawEntries) : null;
+
+  // Track visible `rotateHostKey` rows ONLY while the disclosure is open, keyed by account + seq + full keys.
+  const visibleRotations = isOpen
+    ? visible.flatMap((e) =>
+        e.draft.action.type === "rotateHostKey"
+          ? [
+              {
+                cacheKey: fingerprintCacheKey(
+                  accountId,
+                  e.draft.seq,
+                  e.draft.action.rotation.signKey,
+                  e.draft.action.rotation.dhKey,
+                ),
+                signKey: e.draft.action.rotation.signKey,
+                dhKey: e.draft.action.rotation.dhKey,
+              },
+            ]
+          : [],
+      )
+    : [];
+  const [prints, setPrints] = useState<ReadonlyMap<string, string>>(new Map());
+  const pendingRotations = visibleRotations.filter((r) => !prints.has(r.cacheKey));
+  const pendingKey = pendingRotations.map((r) => r.cacheKey).join("|");
   useEffect(() => {
     setPrints(new Map());
-  }, [account.account]);
+  }, [accountId]);
   useEffect(() => {
-    if (!visibleRotations.length) return;
+    if (!isOpen || !pendingRotations.length) return;
     let live = true;
-    void Promise.all(
-      visibleRotations.map(async (r) => [r.seq, await deviceFingerprint(r.signKey, r.dhKey)] as const),
-    ).then((list) => {
+    void Promise.allSettled(
+      pendingRotations.map(async (r) => [r.cacheKey, await computeFingerprint(r.signKey, r.dhKey)] as const),
+    ).then((settled) => {
       if (!live) return;
+      const updates: (readonly [string, string])[] = [];
+      for (const item of settled) {
+        if (item.status === "fulfilled" && item.value[1]) updates.push(item.value);
+      }
+      if (!updates.length) return;
       setPrints((prev) => {
         const next = new Map(prev);
-        for (const [seq, fp] of list) next.set(seq, fp);
+        for (const [k, fp] of updates) next.set(k, fp);
         return next;
       });
     });
     return () => {
       live = false;
     };
-  }, [rotateKey]);
+  }, [isOpen, pendingKey, computeFingerprint]);
 
   if (!chain || !summary) return null;
 
   const { chain: chainInfo, accountKey, contentKeys, recovery } = summary;
-  const contentOk = contentKeys.lagging === 0 && contentKeys.missing === 0 && contentKeys.uncommitted === 0;
+  const contentHasWarn =
+    contentKeys.lagging > 0 ||
+    contentKeys.missing > 0 ||
+    contentKeys.uncommitted > 0 ||
+    contentKeys.needsRotation > 0 ||
+    contentKeys.rotationDue;
+  const contentAllConfirmedCurrent = !contentHasWarn && contentKeys.unknown === 0;
   const contentGenLine =
     contentKeys.minEpoch === null || contentKeys.maxEpoch === null
       ? t("all current")
@@ -111,12 +185,17 @@ export function KeyStateAndTimeline({ account, link, statuses, names: givenNames
             <span className="font-mono text-xs font-medium text-fg tabular-nums">
               {chainInfo.version ?? "—"}
               <span className="text-faint"> · </span>
-              {t("{{n}} entries", { n: chainInfo.entryCount })}
+              {chainInfo.entryCount === 1 ? t("1 entry") : t("{{n}} entries", { n: chainInfo.entryCount })}
             </span>
             <span className="break-words font-mono text-2xs text-muted tabular-nums">
               {chainInfo.lastSeq !== null ? `#0..#${chainInfo.lastSeq}` : "—"}
               {chainInfo.headShort ? ` · ${t("head {{hash}}", { hash: chainInfo.headShort })}` : ""}
             </span>
+            {chainInfo.rotationDue && (
+              <span data-testid="key-state-rotation-due" data-signal="warn" className="text-2xs leading-4 text-warn-fg">
+                {t("key rotation due")}
+              </span>
+            )}
             {chainInfo.heldBackSeq !== null && (
               <span data-testid="key-state-held-back" data-signal="warn" className="text-2xs leading-4 text-warn-fg">
                 {t("delayed entry waiting (#{{seq}})", { seq: chainInfo.heldBackSeq })}
@@ -128,24 +207,27 @@ export function KeyStateAndTimeline({ account, link, statuses, names: givenNames
             <span className="font-mono text-xs font-medium text-fg tabular-nums">
               {accountKey.epoch !== null ? t("generation {{n}}", { n: accountKey.epoch }) : "—"}
             </span>
-            {!accountKey.isAdmin ? (
-              <span className="text-2xs leading-4 text-muted">{t("limited device (not held)")}</span>
-            ) : !accountKey.missing && !accountKey.rotationDue ? (
-              <span className="text-2xs leading-4 text-muted">{t("normal")}</span>
-            ) : (
-              <span className="flex flex-col gap-0.5">
-                {accountKey.missing && (
-                  <span data-signal="warn" className="text-2xs leading-4 text-warn-fg">
-                    {t("missing on this device")}
-                  </span>
-                )}
-                {accountKey.rotationDue && (
-                  <span data-signal="warn" className="text-2xs leading-4 text-warn-fg">
-                    {t("rotation due")}
-                  </span>
-                )}
-              </span>
-            )}
+            <span className="flex flex-col gap-0.5">
+              {!accountKey.isAdmin && (
+                <span className="text-2xs leading-4 text-muted">{t("limited device (not held)")}</span>
+              )}
+              {accountKey.notCreated && (
+                <span className="text-2xs leading-4 text-muted">{t("not created yet")}</span>
+              )}
+              {accountKey.missing && (
+                <span data-signal="warn" className="text-2xs leading-4 text-warn-fg">
+                  {t("missing on this device")}
+                </span>
+              )}
+              {accountKey.stale && (
+                <span data-signal="warn" className="text-2xs leading-4 text-warn-fg">
+                  {t("stale — rotation due")}
+                </span>
+              )}
+              {accountKey.isAdmin && !accountKey.notCreated && !accountKey.missing && !accountKey.stale && (
+                <span className="text-2xs leading-4 text-muted">{t("normal")}</span>
+              )}
+            </span>
           </SummaryCell>
 
           <SummaryCell testId="key-state-content" label={t("content keys")}>
@@ -159,10 +241,21 @@ export function KeyStateAndTimeline({ account, link, statuses, names: givenNames
                 <span className="font-mono text-xs font-medium text-fg tabular-nums">
                   {t("{{n}} active", { n: contentKeys.activeHosts })}
                 </span>
-                {contentOk ? (
+                {contentAllConfirmedCurrent ? (
                   <span className="font-mono text-2xs leading-4 text-muted tabular-nums">{contentGenLine}</span>
                 ) : (
                   <span className="flex flex-col gap-0.5">
+                    {contentKeys.needsRotation > 0 ? (
+                      <span data-signal="warn" className="text-2xs leading-4 text-warn-fg tabular-nums">
+                        {contentKeys.needsRotation === 1
+                          ? t("1 needs key rotation")
+                          : t("{{n}} need key rotation", { n: contentKeys.needsRotation })}
+                      </span>
+                    ) : contentKeys.rotationDue ? (
+                      <span data-signal="warn" className="text-2xs leading-4 text-warn-fg">
+                        {t("rotation due")}
+                      </span>
+                    ) : null}
                     {contentKeys.lagging > 0 && (
                       <span data-signal="warn" className="text-2xs leading-4 text-warn-fg tabular-nums">
                         {t("{{n}} behind on content key", { n: contentKeys.lagging })}
@@ -176,6 +269,16 @@ export function KeyStateAndTimeline({ account, link, statuses, names: givenNames
                     {contentKeys.uncommitted > 0 && (
                       <span data-signal="warn" className="text-2xs leading-4 text-warn-fg tabular-nums">
                         {t("{{n}} awaiting key", { n: contentKeys.uncommitted })}
+                      </span>
+                    )}
+                    {contentKeys.unknown > 0 && (
+                      <span className="font-mono text-2xs leading-4 text-muted tabular-nums">
+                        {contentKeys.current > 0
+                          ? t("{{current}} current · {{unknown}} not reported", {
+                              current: contentKeys.current,
+                              unknown: contentKeys.unknown,
+                            })
+                          : t("{{n}} not reported yet", { n: contentKeys.unknown })}
                       </span>
                     )}
                   </span>
@@ -218,10 +321,22 @@ export function KeyStateAndTimeline({ account, link, statuses, names: givenNames
               {visible.map((entry) => {
                 const seq = entry.draft.seq;
                 const iso = entryTimestampIso(entry.draft.createdMs);
+                const fp =
+                  entry.draft.action.type === "rotateHostKey"
+                    ? prints.get(
+                        fingerprintCacheKey(
+                          accountId,
+                          seq,
+                          entry.draft.action.rotation.signKey,
+                          entry.draft.action.rotation.dhKey,
+                        ),
+                      )
+                    : undefined;
                 const text = formatChainEntry(entry, {
                   chain,
+                  resumedPauseRemovals,
                   names,
-                  fingerprint: prints.get(seq),
+                  fingerprint: fp,
                   t,
                 });
                 return (
@@ -275,21 +390,39 @@ export function SecuritySettingsSection({
   account,
   link,
   statuses,
+  names,
+  computeFingerprint,
   alwaysConfirm,
   rotateKeys,
-}: KeyStateAndTimelineProps & {
+}: Omit<KeyStateAndTimelineProps, "active"> & {
   alwaysConfirm: ReactNode;
   rotateKeys: ReactNode;
 }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
   return (
-    <details data-testid="security-settings" className="group/sec">
+    <details
+      data-testid="security-settings"
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      className="group/sec"
+    >
       <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-6 text-muted select-none hover:text-fg max-md:px-4 [&::-webkit-details-marker]:hidden">
         <CaretRightIcon aria-hidden="true" className="size-3 transition-transform group-open/sec:rotate-90" />
         <span className="text-ui font-medium">{t("security & keys")}</span>
         <span className="min-w-0 truncate text-xs">{t("key state, device chain and rotation")}</span>
       </summary>
-      {account.chain != null && <KeyStateAndTimeline account={account} link={link} statuses={statuses} />}
+      <DisclosureOpenContext.Provider value={open}>
+        {account.chain != null && (
+          <KeyStateAndTimeline
+            account={account}
+            link={link}
+            statuses={statuses}
+            names={names}
+            computeFingerprint={computeFingerprint}
+          />
+        )}
+      </DisclosureOpenContext.Provider>
       {alwaysConfirm}
       {rotateKeys && <div className="flex max-w-xl flex-col gap-3 px-6 pt-3 pb-4 max-md:px-4">{rotateKeys}</div>}
     </details>

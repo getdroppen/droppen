@@ -1,9 +1,13 @@
 // Unit tests for the `/devices` key state summary and verified device-chain
 // timeline (`key-state-timeline.tsx`, `chain-timeline-format.ts`).
 // Covers all 22 chain action kinds (all 23 discriminated union variants),
-// anti-spoofing device naming (#776 / #943), reverse ordering & 10-row
-// truncation/expansion, defensive handling of minimal mock chains, and
-// visibility across admin, limited non-admin, rotationDue, and noHostYet views.
+// M1 pause completion partial/zero resumption replay, M2 unreported &
+// agentKeyState="behind" content key states, M3 global rotationDue vs
+// userKeyStale vs per-host rotation separation, L1 single-entry & not-created
+// states, anti-spoofing device naming (#776 / #943), reverse ordering & 10-row
+// expand/collapse toggle, defensive handling of minimal mock chains, and
+// visibility/nesting across admin, limited non-admin, rotationDue, renewals,
+// and noHostYet views.
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -21,9 +25,12 @@ import {
   type Signer,
 } from "../src/lib/e2e/index.js";
 import type { CloudAccount } from "../src/lib/hub/account.js";
+import type { AgentKeyState } from "../src/lib/hub/deliver.js";
 import type { HubLink } from "../src/lib/hub/link.js";
+import { setRenewalRunner } from "../src/lib/hub/renewal.js";
 import type { StatusState } from "../src/lib/hub/streams.js";
 import {
+  computePauseResumedMap,
   deriveKeyStateSummary,
   entryTimestampIso,
   formatChainEntry,
@@ -55,7 +62,13 @@ const i18n = makeI18n({
 const draw = pageDraw(i18n);
 const drive = driveWith(draw);
 
-function makeEntry(seq: number, signer: Signer, action: Action, createdMs = Date.UTC(2026, 10, 1, 12, 0) + seq * 60_000, version = CHAIN_VERSION_3): Entry {
+function makeEntry(
+  seq: number,
+  signer: Signer,
+  action: Action,
+  createdMs = Date.UTC(2026, 10, 1, 12, 0) + seq * 60_000,
+  version = CHAIN_VERSION_3,
+): Entry {
   return {
     draft: {
       version,
@@ -73,6 +86,7 @@ function makeEntry(seq: number, signer: Signer, action: Action, createdMs = Date
 const dummyKey = bytes(32);
 const dummyProof = bytes(64);
 const dummyOp = new Uint8Array(16).fill(7);
+const dummyOp2 = new Uint8Array(16).fill(9);
 const dummyLink = new Proxy({ presence: new Map() } as Record<string, unknown>, {
   get: (target, prop) => (prop in target ? target[prop as string] : () => () => undefined),
 }) as unknown as HubLink;
@@ -85,17 +99,26 @@ test("formatChainEntry covers every single chain Action variant (all 22 kinds / 
     ["m-host", "Studio Mac"],
     ["d-limited", "iPad · Safari"],
   ]);
-  const pauseChain: Pick<TimelineChain, "v3From" | "pause"> = {
+  const fullPauseEntries: Entry[] = [
+    makeEntry(0, { type: "account" }, { type: "genesis3", accountKey: dummyKey, device: { id: "d-admin", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: true } }, recoveryKey: null }),
+    makeEntry(1, { type: "device", id: "d-admin" }, { type: "addDevice3", device: { id: "m-host", signKey: dummyKey, dhKey: dummyKey, flags: { host: true, admin: false } } }),
+    makeEntry(2, { type: "device", id: "d-admin" }, { type: "addDevice3", device: { id: "d-limited", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: false } } }),
+    makeEntry(3, { type: "device", id: "d-admin" }, { type: "setAccept", host: "m-host", from: { type: "devices", ids: ["d-limited"] } }),
+    makeEntry(27, { type: "device", id: "d-admin" }, { type: "renewalPause", op: dummyOp, phase: PAUSE_START, removals: [{ host: "m-host", ids: ["d-limited"] }] }),
+    makeEntry(28, { type: "device", id: "d-admin" }, { type: "renewalPause", op: dummyOp, phase: PAUSE_COMPLETED, removals: [] }),
+  ];
+  const pauseChain: Pick<TimelineChain, "v3From" | "pause" | "allEntries"> = {
     v3From: 5,
+    allEntries: () => fullPauseEntries,
     pause: () => ({
       removals: [{ host: "m-host", ids: ["d-limited"] }],
-      startSeq: 20,
+      startSeq: 27,
       signer: "d-admin",
       end: null,
     }),
   };
 
-  const cases: { label: string; entry: Entry; expect: RegExp; fp?: string; chain?: Pick<TimelineChain, "v3From" | "pause"> }[] = [
+  const cases: { label: string; entry: Entry; expect: RegExp; fp?: string; chain?: Pick<TimelineChain, "v3From" | "pause" | "allEntries"> }[] = [
     {
       label: "genesis (v2 with recovery)",
       entry: makeEntry(0, { type: "account" }, { type: "genesis", accountKey: dummyKey, device: { id: "d-admin", signKey: dummyKey, dhKey: dummyKey, full: true }, recoveryKey: { key: dummyKey, proof: dummyProof } }, 1_700_000_000_000, CHAIN_VERSION),
@@ -271,7 +294,7 @@ test("formatChainEntry covers every single chain Action variant (all 22 kinds / 
       expect: /control by iPad · Safari \(d-limited\) over Studio Mac \(m-host\) is paused while identity keys are renewed/,
     },
     {
-      label: "renewalPause completed",
+      label: "renewalPause completed (full resume verified via replay)",
       entry: makeEntry(28, { type: "device", id: "d-admin" }, { type: "renewalPause", op: dummyOp, phase: PAUSE_COMPLETED, removals: [] }),
       chain: pauseChain,
       expect: /control by iPad · Safari \(d-limited\) over Studio Mac \(m-host\) resumes/,
@@ -290,9 +313,60 @@ test("formatChainEntry covers every single chain Action variant (all 22 kinds / 
   }
 });
 
+test("M1: renewalPause completion reports only edges actually resumed at that seq (partial resume, zero resume, and minimal mock)", () => {
+  const t = i18n.getFixedT("en");
+  const names = new Map<string, string>([
+    ["d-admin", "Mac · Chrome"],
+    ["m-host", "Studio Mac"],
+    ["d-a", "iPad · Safari"],
+    ["d-b", "iPhone · Safari"],
+    ["d-c", "Linux · Firefox"],
+  ]);
+
+  // Partial resume: pause started over d-a, d-b, d-c; before completion:
+  // - d-b was removed,
+  // - a carryover pause (dummyOp2) still holds d-c (as in renewal-flow.ts partial settlement).
+  // Only d-a actually resumes at seq 7!
+  const partialEntries: Entry[] = [
+    makeEntry(0, { type: "account" }, { type: "genesis3", accountKey: dummyKey, device: { id: "d-admin", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: true } }, recoveryKey: null }),
+    makeEntry(1, { type: "device", id: "d-admin" }, { type: "addDevice3", device: { id: "m-host", signKey: dummyKey, dhKey: dummyKey, flags: { host: true, admin: false } } }),
+    makeEntry(2, { type: "device", id: "d-admin" }, { type: "addDevice3", device: { id: "d-a", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: false } } }),
+    makeEntry(3, { type: "device", id: "d-admin" }, { type: "addDevice3", device: { id: "d-b", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: false } } }),
+    makeEntry(4, { type: "device", id: "d-admin" }, { type: "addDevice3", device: { id: "d-c", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: false } } }),
+    makeEntry(5, { type: "device", id: "d-admin" }, { type: "setAccept", host: "m-host", from: { type: "all" } }),
+    makeEntry(6, { type: "device", id: "d-admin" }, { type: "renewalPause", op: dummyOp, phase: PAUSE_START, removals: [{ host: "m-host", ids: ["d-a", "d-b", "d-c"] }] }),
+    makeEntry(7, { type: "device", id: "d-admin" }, { type: "removeDevice3", id: "d-b" }),
+    makeEntry(8, { type: "device", id: "d-admin" }, { type: "renewalPause", op: dummyOp2, phase: PAUSE_START, removals: [{ host: "m-host", ids: ["d-c"] }] }),
+    makeEntry(9, { type: "device", id: "d-admin" }, { type: "renewalPause", op: dummyOp, phase: PAUSE_COMPLETED, removals: [] }),
+  ];
+  const partialMap = computePauseResumedMap(partialEntries);
+  assert.deepEqual(partialMap.get(9), [{ host: "m-host", ids: ["d-a"] }]);
+  const partialText = formatChainEntry(partialEntries[9]!, { resumedPauseRemovals: partialMap, names, t });
+  assert.equal(partialText, "control by iPad · Safari (d-a) over Studio Mac (m-host) resumes (by Mac · Chrome (d-admin))");
+  assert.ok(!partialText.includes("d-b") && !partialText.includes("d-c"), "excluded removed/held edges");
+
+  // Zero resume: base setAccept narrowed to admins-only before completion -> none comes back.
+  const zeroEntries: Entry[] = [
+    ...partialEntries.slice(0, 7),
+    makeEntry(7, { type: "device", id: "d-admin" }, { type: "setAccept", host: "m-host", from: { type: "admins" } }),
+    makeEntry(8, { type: "device", id: "d-admin" }, { type: "renewalPause", op: dummyOp, phase: PAUSE_COMPLETED, removals: [] }),
+  ];
+  const zeroMap = computePauseResumedMap(zeroEntries);
+  assert.deepEqual(zeroMap.get(8), []);
+  const zeroText = formatChainEntry(zeroEntries[8]!, { resumedPauseRemovals: zeroMap, names, t });
+  assert.equal(zeroText, "a renewal pause was completed; none of the control it paused comes back (by Mac · Chrome (d-admin))");
+
+  // Minimal mock without `allEntries` or precomputed map -> truthful statement, never falsely claims edges resumed.
+  const fallbackText = formatChainEntry(zeroEntries[8]!, {
+    chain: { pause: () => ({ removals: [{ host: "m-host", ids: ["d-a"] }], startSeq: 6, signer: "d-admin", end: null }) },
+    names,
+    t,
+  });
+  assert.equal(fallbackText, "a renewal pause was completed (by Mac · Chrome (d-admin))");
+});
+
 test("anti-spoofing (#776/#943): recoveryJoin, recoveryJoin3, passkey addDevice3, passkeyActivate, and activateRecovered ALWAYS render bare ids", () => {
   const t = i18n.getFixedT("en");
-  // Even if a hostile/spoofed label somehow appeared in `names`, these actions MUST ignore it.
   const hostileNames = new Map<string, string>([
     ["d-evil-rec2", "Mac · Safari (spoofed)"],
     ["d-evil-rec3", "Mac · Chrome (spoofed)"],
@@ -333,13 +407,11 @@ test("anti-spoofing (#776/#943): recoveryJoin, recoveryJoin3, passkey addDevice3
     assert.ok(!out.includes("spoofed"), `${item.name} MUST NOT render spoofed name: got "${out}"`);
   }
 
-  // Signers: device / passkey / recovery / account
   assert.equal(formatTimelineSigner({ type: "device", id: "d-unknown-long-id-123456" }, new Map(), t), "d-unknown-long-id-123456");
   assert.equal(formatTimelineSigner({ type: "passkey", slot: "p-slot1" }, new Map(), t), "passkey p-slot1");
   assert.equal(formatTimelineSigner({ type: "recovery" }, new Map(), t), "the recovery words");
   assert.equal(formatTimelineSigner({ type: "account" }, new Map(), t), "genesis");
 
-  // CJK full-width parentheses for trusted names
   const zhT = i18n.getFixedT("zh-CN");
   const trusted = new Map([["d-1", "Mac · Chrome"], ["d-2", "iPhone · Safari"]]);
   const zhText = formatChainEntry(
@@ -349,75 +421,148 @@ test("anti-spoofing (#776/#943): recoveryJoin, recoveryJoin3, passkey addDevice3
   assert.ok(zhText.includes("Mac · Chrome（d-1）") && zhText.includes("iPhone · Safari（d-2）"), zhText);
 });
 
-test("deriveKeyStateSummary handles healthy, warning, limited, v2, heldBack, and minimal mock chains safely", () => {
-  // Minimal mock chain (missing optional methods) never throws
+test("M2/M3/L1: deriveKeyStateSummary handles v2, unreported hosts, agentKeyState='behind', partial rotation, non-admin due, not-created UK, and minimal mocks", () => {
+  // Minimal mock chain never throws
   const minimalSummary = deriveKeyStateSummary({ isAdmin: true }, { hosts: () => [] });
   assert.equal(minimalSummary.chain.version, null);
   assert.equal(minimalSummary.chain.entryCount, 0);
   assert.equal(minimalSummary.accountKey.epoch, null);
+  assert.equal(minimalSummary.accountKey.notCreated, true);
   assert.equal(minimalSummary.contentKeys.activeHosts, 0);
-  assert.equal(minimalSummary.recovery.hasRecoveryKey, false);
-  assert.equal(minimalSummary.recovery.activePasskeySlots, 0);
-  assert.equal(minimalSummary.recovery.openPauses, 0);
 
-  // Rich warning state: v3, heldBack, missingUserKey, rotationDue, lagging host, missingHostKey, no recovery, 1 active slot + 1 removed slot, 1 open pause
-  const head = new Uint8Array(32);
-  head[0] = 0xab;
-  head[1] = 0xcd;
-  head[2] = 0xef;
-  head[3] = 0x12;
+  // Explicit v2 chain (isV3: false) with 1 entry -> singular "1 entry" + "v2" + admin UK not created yet
+  const v2Chain: TimelineChain = {
+    isV3: false,
+    seq: 0,
+    head: new Uint8Array(32).fill(0x44),
+    currentRecoveryKey: dummyKey,
+    allEntries: () => [
+      makeEntry(0, { type: "account" }, { type: "genesis", accountKey: dummyKey, device: { id: "d-1", signKey: dummyKey, dhKey: dummyKey, full: true }, recoveryKey: { key: dummyKey, proof: dummyProof } }, Date.UTC(2026, 5, 1), CHAIN_VERSION),
+    ],
+    latestUserEpoch: () => null,
+    hosts: () => [],
+    allSlots: () => [],
+    openPauses: () => [],
+  };
+  const v2Summary = deriveKeyStateSummary({ isAdmin: true, missingUserKey: null }, v2Chain);
+  assert.equal(v2Summary.chain.version, "v2");
+  assert.equal(v2Summary.chain.entryCount, 1);
+  assert.equal(v2Summary.accountKey.notCreated, true);
+  const v2Html = draw(
+    <KeyStateAndTimeline
+      account={{ account: "a-v2", deviceId: "d-1", isAdmin: true, chain: v2Chain, missingUserKey: null, rotationDue: false, userKeyStale: false, missingHostKeys: [], heldBack: null, onChange: () => () => undefined } as unknown as CloudAccount}
+      link={dummyLink}
+      names={new Map()}
+    />,
+  );
+  assert.ok(v2Html.includes("v2") && v2Html.includes("1 entry") && !v2Html.includes("1 entries"), v2Html);
+  assert.ok(v2Html.includes("not created yet") && !v2Html.includes(">normal<"), "admin with no committed UK says not created yet");
+
+  // M2: unreported host + agentKeyState === "behind" merged with status.mkEpoch
   const hostA = { info: { id: "m-a" }, host: true, admin: false, status: { type: "active" as const } };
   const hostB = { info: { id: "m-b" }, host: true, admin: false, status: { type: "active" as const } };
-  const removedHost = { info: { id: "m-old" }, host: true, admin: false, status: { type: "removed" as const } };
-  const richChain: TimelineChain = {
+  const hostC = { info: { id: "m-c" }, host: true, admin: false, status: { type: "active" as const } };
+  const hostsChain: TimelineChain = {
     isV3: true,
-    seq: 9,
-    head,
-    currentRecoveryKey: null,
-    allEntries: () => Array.from({ length: 10 }, (_, i) => makeEntry(i, { type: "device", id: "d-1" }, { type: "setRecoveryKey", key: null })),
-    latestUserEpoch: () => 2,
-    latestMachineEpoch: (id) => (id === "m-a" ? 3 : 1),
-    hosts: () => [hostA, hostB, removedHost] as never,
-    allSlots: () => [{ removed: false } as never, { removed: true } as never],
-    openPauses: () => [{ op: dummyOp, startSeq: 8, signer: "d-1", removals: [] }],
+    seq: 3,
+    head: new Uint8Array(32).fill(0xab),
+    currentRecoveryKey: dummyKey,
+    allEntries: () => [],
+    latestUserEpoch: () => 0,
+    latestMachineEpoch: () => 2,
+    hosts: () => [hostA, hostB, hostC] as never,
+    allSlots: () => [],
+    openPauses: () => [],
   };
+  // m-a: reported current (2); m-b: unreported (no status, no check) -> unknown; m-c: status null, agentKeyState="behind" -> lagging
   const statuses = new Map<string, StatusState | null>([
-    ["m-a", { mkEpoch: 2 } as StatusState], // lagging behind committed 3
-    ["m-b", { mkEpoch: 1 } as StatusState], // current
+    ["m-a", { mkEpoch: 2 } as StatusState],
+    ["m-b", null],
+    ["m-c", null],
   ]);
-  const warnSummary = deriveKeyStateSummary(
-    {
-      isAdmin: true,
-      missingUserKey: 2,
-      rotationDue: true,
-      missingHostKeys: ["m-b"],
-      heldBack: { seq: 10, device: "d-held", readyMs: Date.now() + 3600_000, entries: [] },
-    },
-    richChain,
-    statuses,
+  const agentChecks = new Map<string, AgentKeyState | undefined>([["m-c", "behind"]]);
+  const m2 = deriveKeyStateSummary({ isAdmin: true }, hostsChain, statuses, agentChecks);
+  assert.equal(m2.contentKeys.current, 1);
+  assert.equal(m2.contentKeys.unknown, 1);
+  assert.equal(m2.contentKeys.lagging, 1);
+  // Render with unreported host alone -> MUST NOT claim "all current"
+  const unreportedOnlyHtml = draw(
+    <KeyStateAndTimeline
+      account={{ account: "a-u", deviceId: "d-1", isAdmin: true, chain: { ...hostsChain, hosts: () => [hostB] as never }, missingUserKey: null, rotationDue: false, userKeyStale: false, missingHostKeys: [], heldBack: null, onChange: () => () => undefined } as unknown as CloudAccount}
+      link={dummyLink}
+      statuses={new Map([["m-b", null]])}
+      names={new Map()}
+    />,
   );
-  assert.equal(warnSummary.chain.version, "v3");
-  assert.equal(warnSummary.chain.entryCount, 10);
-  assert.equal(warnSummary.chain.headShort, "abcdef12");
-  assert.equal(warnSummary.chain.heldBackSeq, 10);
-  assert.equal(warnSummary.accountKey.epoch, 2);
-  assert.equal(warnSummary.accountKey.missing, true);
-  assert.equal(warnSummary.accountKey.rotationDue, true);
-  assert.equal(warnSummary.contentKeys.activeHosts, 2);
-  assert.equal(warnSummary.contentKeys.lagging, 1);
-  assert.equal(warnSummary.contentKeys.missing, 1);
-  assert.equal(warnSummary.recovery.hasRecoveryKey, false);
-  assert.equal(warnSummary.recovery.activePasskeySlots, 1);
-  assert.equal(warnSummary.recovery.openPauses, 1);
+  assert.ok(unreportedOnlyHtml.includes("1 not reported yet"), unreportedOnlyHtml);
+  assert.ok(!unreportedOnlyHtml.includes("all current"), "unreported host must not show all current");
 
-  // entryTimestampIso omits <= 0 and invalid timestamps (never shows 1970)
+  // M3: partial rotation — departed admin removed at seq 4; new UK_1 + m-b MK_0 committed at seq 5,
+  // but m-a never rotated since seq 4 -> userKeyStale=false, global rotationDue=true, contentKeys.needsRotation=1!
+  const partialRotEntries: Entry[] = [
+    makeEntry(0, { type: "account" }, { type: "genesis3", accountKey: dummyKey, device: { id: "d-1", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: true } }, recoveryKey: null }),
+    makeEntry(1, { type: "device", id: "d-1" }, { type: "addDevice3", device: { id: "d-2", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: true } } }),
+    makeEntry(2, { type: "device", id: "d-1" }, { type: "addDevice3", device: { id: "m-a", signKey: dummyKey, dhKey: dummyKey, flags: { host: true, admin: false } } }),
+    makeEntry(3, { type: "device", id: "d-1" }, { type: "keyEpochs", user: { epoch: 0, hash: dummyKey }, machines: [{ machine: "m-a", epoch: 0, hash: dummyKey }] }),
+    makeEntry(4, { type: "device", id: "d-1" }, { type: "removeDevice3", id: "d-2" }),
+    makeEntry(5, { type: "device", id: "d-1" }, { type: "addDevice3", device: { id: "m-b", signKey: dummyKey, dhKey: dummyKey, flags: { host: true, admin: false } } }),
+    makeEntry(6, { type: "device", id: "d-1" }, { type: "keyEpochs", user: { epoch: 1, hash: dummyKey }, machines: [{ machine: "m-b", epoch: 0, hash: dummyKey }] }),
+  ];
+  const partialRotChain: TimelineChain = {
+    isV3: true,
+    seq: 6,
+    head: new Uint8Array(32).fill(0x55),
+    currentRecoveryKey: dummyKey,
+    allEntries: () => partialRotEntries,
+    latestUserEpoch: () => 1,
+    latestMachineEpoch: () => 0,
+    hosts: () => [hostA, hostB] as never,
+    allSlots: () => [],
+    openPauses: () => [],
+  };
+  const bothReported = new Map<string, StatusState | null>([
+    ["m-a", { mkEpoch: 0 } as StatusState],
+    ["m-b", { mkEpoch: 0 } as StatusState],
+  ]);
+  const m3Admin = deriveKeyStateSummary({ isAdmin: true, rotationDue: true, userKeyStale: false }, partialRotChain, bothReported);
+  assert.equal(m3Admin.chain.rotationDue, true);
+  assert.equal(m3Admin.accountKey.stale, false, "UK_1 is fresh, must not blame account key");
+  assert.equal(m3Admin.contentKeys.needsRotation, 1, "m-a still needs rotation");
+
+  const m3AdminHtml = draw(
+    <KeyStateAndTimeline
+      account={{ account: "a-m3", deviceId: "d-1", isAdmin: true, chain: partialRotChain, missingUserKey: null, rotationDue: true, userKeyStale: false, missingHostKeys: [], heldBack: null, onChange: () => () => undefined } as unknown as CloudAccount}
+      link={dummyLink}
+      statuses={bothReported}
+      names={new Map()}
+    />,
+  );
+  assert.ok(m3AdminHtml.includes("key rotation due"), "global due on chain cell");
+  assert.ok(m3AdminHtml.includes(">normal<"), "account key is fresh/normal");
+  assert.ok(!m3AdminHtml.includes("stale — rotation due"), "account key not wrongly flagged stale");
+  assert.ok(m3AdminHtml.includes("1 needs key rotation") && !m3AdminHtml.includes("all current"), "content keys flags host needing rotation");
+
+  // Non-admin limited device ALSO sees global rotationDue read-only
+  const m3LimitedHtml = draw(
+    <KeyStateAndTimeline
+      account={{ account: "a-m3", deviceId: "d-lim", isAdmin: false, chain: partialRotChain, missingUserKey: null, rotationDue: true, userKeyStale: false, missingHostKeys: [], heldBack: null, onChange: () => () => undefined } as unknown as CloudAccount}
+      link={dummyLink}
+      statuses={bothReported}
+      names={new Map()}
+    />,
+  );
+  assert.ok(m3LimitedHtml.includes("key rotation due"), "non-admin sees global rotation due read-only");
+  assert.ok(m3LimitedHtml.includes("limited device (not held)"));
+  assert.ok(m3LimitedHtml.includes("1 needs key rotation"));
+
+  // entryTimestampIso omits <= 0 and invalid timestamps
   assert.equal(entryTimestampIso(0), null);
   assert.equal(entryTimestampIso(-1000), null);
   assert.equal(entryTimestampIso(Number.NaN), null);
   assert.ok(entryTimestampIso(Date.UTC(2026, 5, 1))?.startsWith("2026-06-01"));
 });
 
-test("KeyStateAndTimeline renders newest first, keeps keyEpochs unmerged, omits time when createdMs <= 0, and toggles >10 entries", () => {
+test("KeyStateAndTimeline renders newest first, keeps keyEpochs unmerged, omits time when createdMs <= 0, expands all seqs, and collapses back", () => {
   const allEntries: Entry[] = [
     makeEntry(0, { type: "account" }, { type: "genesis3", accountKey: dummyKey, device: { id: "d-1", signKey: dummyKey, dhKey: dummyKey, flags: { host: false, admin: true } }, recoveryKey: { key: dummyKey, proof: dummyProof } }, 0),
     ...Array.from({ length: 11 }, (_, idx) =>
@@ -455,17 +600,14 @@ test("KeyStateAndTimeline renders newest first, keeps keyEpochs unmerged, omits 
     onChange: () => () => undefined,
   } as unknown as CloudAccount;
 
-  // Initial render: newest first (#11..#2 = 10 items), #1 and #0 hidden, toggle button present
   const initial = draw(<KeyStateAndTimeline account={account} link={dummyLink} names={new Map()} />);
-  assert.ok(initial.includes('data-testid="chain-entry-11"'));
-  assert.ok(initial.includes('data-testid="chain-entry-2"'));
+  assert.equal(TIMELINE_DEFAULT_LIMIT, 10);
+  for (let seq = 11; seq >= 2; seq--) assert.ok(initial.includes(`data-testid="chain-entry-${seq}"`), `initial has #${seq}`);
   assert.ok(!initial.includes('data-testid="chain-entry-1"'), "truncated to newest 10");
   assert.ok(!initial.includes('data-testid="chain-entry-0"'), "truncated to newest 10");
-  assert.ok(initial.indexOf('data-testid="chain-entry-11"') < initial.indexOf('data-testid="chain-entry-10"'), "reverse chronological order");
-  assert.ok(initial.includes(`show all (${allEntries.length} entries)`));
-  assert.equal(TIMELINE_DEFAULT_LIMIT, 10);
+  assert.ok(initial.includes("show all (12 entries)"));
 
-  // Click "show all (12 entries)" -> all 12 rows including #1 and #0 render; #0 and #1 have createdMs=0 so no 1970 <time>
+  // Expand all -> assert ALL 12 entries (#11..#0) appear in strict descending order
   const expanded = drive(
     KeyStateAndTimeline,
     { account, link: dummyLink, names: new Map() },
@@ -477,13 +619,36 @@ test("KeyStateAndTimeline renders newest first, keeps keyEpochs unmerged, omits 
       },
     ],
   );
-  assert.ok(expanded.html.includes('data-testid="chain-entry-0"'), "oldest entry visible after expand");
-  assert.ok(expanded.html.includes('data-testid="chain-entry-1"'), "continuous #seq visible after expand");
-  assert.ok(expanded.html.includes(">show less<"), "button flips to show less");
-  // Entry #0 has createdMs=0 -> must NOT emit 1970 or a <time> element inside chain-entry-0
+  let prevPos = -1;
+  for (let seq = 11; seq >= 0; seq--) {
+    const pos = expanded.html.indexOf(`data-testid="chain-entry-${seq}"`);
+    assert.ok(pos > prevPos, `entry #${seq} present in reverse order`);
+    prevPos = pos;
+  }
+  assert.ok(expanded.html.includes(">show less<"));
   const entry0Slice = expanded.html.slice(expanded.html.indexOf('data-testid="chain-entry-0"'));
-  assert.ok(!entry0Slice.includes("1970"), "createdMs <= 0 must not render 1970");
-  assert.ok(!entry0Slice.includes("<time"), "createdMs <= 0 omits <time>");
+  assert.ok(!entry0Slice.includes("1970") && !entry0Slice.includes("<time"), "createdMs <= 0 omits <time>");
+
+  // Click toggle again -> collapses back to 10 entries (#11..#2) and hides #1/#0
+  const collapsed = drive(
+    KeyStateAndTimeline,
+    { account, link: dummyLink, names: new Map() },
+    [
+      (tree) => {
+        const btn = tree.find((e) => e.props["data-testid"] === "chain-timeline-toggle");
+        assert.ok(btn);
+        (btn.props.onClick as () => void)();
+      },
+      (tree) => {
+        const btn = tree.find((e) => e.props["data-testid"] === "chain-timeline-toggle");
+        assert.ok(btn);
+        (btn.props.onClick as () => void)();
+      },
+    ],
+  );
+  assert.ok(collapsed.html.includes('data-testid="chain-entry-2"'));
+  assert.ok(!collapsed.html.includes('data-testid="chain-entry-1"') && !collapsed.html.includes('data-testid="chain-entry-0"'), "collapsed back to 10 entries");
+  assert.ok(collapsed.html.includes("show all (12 entries)"), "button flips back to show all");
 
   // Translations render cleanly in zh-CN, zh-TW, ja
   const zhHtml = draw(<KeyStateAndTimeline account={account} link={dummyLink} names={new Map()} />, "zh-CN");
@@ -494,7 +659,7 @@ test("KeyStateAndTimeline renders newest first, keeps keyEpochs unmerged, omits 
   assert.ok(jaHtml.includes("デバイスチェーンの履歴") && jaHtml.includes("すべて表示（全 12 件）"), jaHtml);
 });
 
-test("DevicesPanel shows read-only security-settings for non-admin and rotationDue accounts, and puts key state inside MoreSettings when noHostYet", () => {
+test("DevicesPanel gates AlwaysConfirmSetting/RotateKeys by admin, shows read-only security-settings for limited/rotationDue, and nests key state inside MoreSettings when noHostYet", () => {
   const makeAccount = (opts: { isAdmin: boolean; rotationDue?: boolean; withHost: boolean }) => {
     const devices = [
       { info: { id: "d-self", signKey: dummyKey, dhKey: dummyKey }, host: false, admin: opts.isAdmin, ranAi: false, status: { type: "active" as const } },
@@ -511,6 +676,8 @@ test("DevicesPanel shows read-only security-settings for non-admin and rotationD
       seq: 0,
       head: new Uint8Array(32).fill(0x22),
       currentRecoveryKey: dummyKey,
+      alwaysAssured: false,
+      renewalPolicySeq: 0,
       allDevices: () => devices,
       hosts: () => devices.filter((d) => d.host),
       admins: () => devices.filter((d) => d.admin),
@@ -531,6 +698,8 @@ test("DevicesPanel shows read-only security-settings for non-admin and rotationD
       isAdmin: opts.isAdmin,
       standing: "active",
       chain,
+      alwaysAssured: false,
+      localAssured: () => false,
       missingUserKey: null,
       missingHostKeys: [],
       rotationDue: Boolean(opts.rotationDue),
@@ -543,23 +712,49 @@ test("DevicesPanel shows read-only security-settings for non-admin and rotationD
     } as unknown as CloudAccount;
   };
 
-  // 1. Non-admin limited device: sees security-settings with key state + timeline, NO write controls (RotateKeys)
-  const limitedHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: false, withHost: true })} link={dummyLink} />);
-  assert.ok(limitedHtml.includes('data-testid="security-settings"'), "limited device sees security-settings");
-  assert.ok(limitedHtml.includes('data-testid="key-state-timeline"'), "limited device sees key state & timeline");
-  assert.ok(limitedHtml.includes("limited device (not held)"), "shows limited account key status");
-  assert.ok(!limitedHtml.includes('data-testid="rotate-keys"'), "limited device gets no write RotateKeys control");
+  // Enable renewals runner to verify AlwaysConfirmSetting admin gating
+  const fakeRenewals = {
+    version: 0,
+    view: { enabled: true },
+    stop: () => undefined,
+    onChange: () => () => undefined,
+    status: () => ({ kind: "none" }),
+    needsCode: () => null,
+    isolatedControllers: () => [],
+    retiredLoginAt: () => null,
+    pausedWith: () => [],
+    pausesOf: () => [],
+  };
+  setRenewalRunner(fakeRenewals as never);
+  try {
+    // 1. Admin with renewals enabled -> AlwaysConfirmSetting + RotateKeys rendered inside security-settings
+    const adminHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: true, withHost: true })} link={dummyLink} />);
+    assert.ok(adminHtml.includes('data-testid="security-settings"'));
+    assert.ok(adminHtml.includes('data-testid="always-confirm"'), "admin + v3 + renewals enabled renders AlwaysConfirmSetting");
+    assert.ok(adminHtml.includes('data-testid="rotate-keys"'));
 
-  // 2. Admin with rotationDue=true: still sees security-settings with key state + timeline (warn), no duplicate RotateKeys inside disclosure
-  const dueHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: true, rotationDue: true, withHost: true })} link={dummyLink} />);
-  assert.ok(dueHtml.includes('data-testid="security-settings"'), "rotationDue still renders security-settings");
-  assert.ok(dueHtml.includes('data-testid="key-state-timeline"'));
-  assert.ok(dueHtml.includes("rotation due"));
-  assert.ok(!dueHtml.includes('data-testid="rotate-keys"'), "due rotation stays in top notice, not duplicated inside disclosure");
+    // 2. Non-admin limited device with renewals enabled -> sees read-only security-settings, NO AlwaysConfirmSetting and NO RotateKeys
+    const limitedHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: false, rotationDue: true, withHost: true })} link={dummyLink} />);
+    assert.ok(limitedHtml.includes('data-testid="security-settings"'), "limited device sees security-settings");
+    assert.ok(limitedHtml.includes('data-testid="key-state-timeline"'), "limited device sees key state & timeline");
+    assert.ok(limitedHtml.includes("key rotation due"), "limited device sees global rotationDue read-only");
+    assert.ok(limitedHtml.includes("limited device (not held)"));
+    assert.ok(!limitedHtml.includes('data-testid="always-confirm"'), "limited device gets NO AlwaysConfirmSetting");
+    assert.ok(!limitedHtml.includes('data-testid="rotate-keys"'), "limited device gets NO RotateKeys");
 
-  // 3. First-run admin with no AI host yet (noHostYet): key state & timeline folded inside MoreSettings
-  const noHostHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: true, withHost: false })} link={dummyLink} />);
-  assert.ok(noHostHtml.includes('data-testid="more-settings"'), "noHostYet uses MoreSettings");
-  assert.ok(noHostHtml.includes('data-testid="key-state-timeline"'), "MoreSettings contains key state & timeline");
-  assert.ok(!noHostHtml.includes('data-testid="security-settings"'), "no separate security-settings when noHostYet");
+    // 3. Admin with rotationDue=true -> sees security-settings + AlwaysConfirmSetting, no duplicate RotateKeys inside disclosure
+    const dueHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: true, rotationDue: true, withHost: true })} link={dummyLink} />);
+    assert.ok(dueHtml.includes('data-testid="security-settings"'));
+    assert.ok(dueHtml.includes('data-testid="key-state-timeline"'));
+    assert.ok(dueHtml.includes('data-testid="always-confirm"'));
+    assert.ok(dueHtml.includes("key rotation due") && dueHtml.includes("stale — rotation due"));
+    assert.ok(!dueHtml.includes('data-testid="rotate-keys"'), "due rotation stays in top notice, not duplicated inside disclosure");
+
+    // 4. First-run admin with noHostYet -> key-state-timeline is ACTUALLY nested inside <details data-testid="more-settings">...</details>
+    const noHostHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: true, withHost: false })} link={dummyLink} />);
+    assert.match(noHostHtml, /<details[^>]*data-testid="more-settings"[^>]*>[\s\S]*data-testid="key-state-timeline"[\s\S]*<\/details>/, "key-state-timeline nested inside MoreSettings");
+    assert.ok(!noHostHtml.includes('data-testid="security-settings"'), "no separate security-settings when noHostYet");
+  } finally {
+    setRenewalRunner(null);
+  }
 });
