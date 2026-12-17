@@ -70,25 +70,34 @@ function stripTrailingEllipsis(text: string): string {
   return text.endsWith("…") ? text.slice(0, -1) : text;
 }
 
-function queuedMatchesLocal(localText: string, queuedText: string): boolean {
-  const localChars = Array.from(localText);
-  if (localChars.slice(0, QUEUE_PREVIEW_CHARS).join("") === queuedText) return true;
+function queuedMatchesLocalExact(localText: string, queuedText: string): boolean {
+  return Array.from(localText).slice(0, QUEUE_PREVIEW_CHARS).join("") === queuedText;
+}
+
+function queuedMatchesLocalFallback(localText: string, queuedText: string): boolean {
   if (!queuedText.endsWith("…")) return false;
   const prefix = Array.from(stripTrailingEllipsis(queuedText));
   if (prefix.length < QUEUE_PREVIEW_CHARS - 1 || prefix.length > QUEUE_PREVIEW_CHARS) return false;
+  const localChars = Array.from(localText);
   return localChars.length > prefix.length && localChars.slice(0, prefix.length).join("") === prefix.join("");
 }
 
-function matches(entry: DeliveryPreview, text: string): boolean {
+function matchesExact(entry: DeliveryPreview, text: string): boolean {
   const actual = text.trim();
   const expected = entry.text.trim();
-  if (!entry.truncated) return actual === expected;
-  if (actual.startsWith(expected)) return true;
-  if (expected.endsWith("…")) {
-    const stem = stripTrailingEllipsis(expected);
-    if (stem.length > 0 && actual.startsWith(stem)) return true;
-  }
-  return false;
+  return entry.truncated ? actual.startsWith(expected) : actual === expected;
+}
+
+function matchesEllipsisFallback(entry: DeliveryPreview, text: string): boolean {
+  if (!entry.truncated) return false;
+  const actual = text.trim();
+  const expected = entry.text.trim();
+  if (!expected.endsWith("…")) return false;
+  const stem = stripTrailingEllipsis(expected);
+  if (!stem.length) return false;
+  // Only match when the full transcript text is strictly longer than the
+  // stripped prefix so a shorter prompt cannot consume a clipped preview.
+  return Array.from(actual).length > Array.from(stem).length && actual.startsWith(stem);
 }
 
 /** One transcript row can acknowledge only one send, and never a send made later. */
@@ -113,15 +122,37 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     // put back in the queue: whoever sent it is told, and here it is gone.
     if (receipt.status === "failed" && !entry.resend) entry.dropped = true;
   }
+  // Two-phase queue binding: match by existing `queueId` or exact 200-char
+  // prefix first so a message whose real 200th char is `…` is never stolen by
+  // another send sharing the first 199 chars; only unmatched rows fall back to
+  // ellipsis-stripped matching or adoption.
+  const handledQueued = new Set<string>();
+  const clientCompatible = (entry: DeliveryPreview, named: Receipt | undefined) =>
+    !named || !entry.clientMessageId || named.clientMessageId === entry.clientMessageId;
+
   for (const queued of frame.queue) {
     const existing = entries.find((entry) => entry.queueId === queued.id);
     if (existing) {
       existing.seenInQueue = true;
       existing.leftQueueAt = undefined;
+      handledQueued.add(queued.id);
       continue;
     }
+    const named = frame.receipts?.find((receipt) => receipt.qid === queued.id);
     const local = entries.find((entry) => !entry.queueId && !entry.echoed && !entry.dropped
-      && queuedMatchesLocal(entry.text, queued.text));
+      && clientCompatible(entry, named) && queuedMatchesLocalExact(entry.text, queued.text));
+    if (local) {
+      local.queueId = queued.id;
+      local.seenInQueue = true;
+      local.leftQueueAt = undefined;
+      handledQueued.add(queued.id);
+    }
+  }
+  for (const queued of frame.queue) {
+    if (handledQueued.has(queued.id)) continue;
+    const named = frame.receipts?.find((receipt) => receipt.qid === queued.id);
+    const local = entries.find((entry) => !entry.queueId && !entry.echoed && !entry.dropped
+      && clientCompatible(entry, named) && queuedMatchesLocalFallback(entry.text, queued.text));
     if (local) {
       local.queueId = queued.id;
       local.seenInQueue = true;
@@ -133,7 +164,6 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     // the queue the same way whether the agent took it or its sender withdrew
     // it, and a preview of it would wait for an echo that may never come. The
     // queue shows it while it waits, the transcript once it runs.
-    const named = frame.receipts?.find((receipt) => receipt.qid === queued.id);
     if (named && frame.adoptQueue !== false) entries.push({ id: `queue:${queued.id}`, queueId: queued.id, text: queued.text,
       truncated: Array.from(queued.text).length >= QUEUE_PREVIEW_CHARS, after: state.total, sending: false, receipt: named.status,
       seenInQueue: true });
@@ -150,28 +180,39 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
       entry.leftQueueAt = frame.totalItems;
     }
   }
-  for (const entry of entries) {
-    if (entry.echoed || entry.dropped) continue;
-    const found = frame.items.findIndex((item, offset) => {
-      const index = frame.startIndex + offset;
-      return index >= entry.after && !claimed.has(index) && item.role === "user" && item.kind === "text" && matches(entry, item.text);
-    });
-    if (found >= 0) {
-      entry.echoed = true;
-      claimed.add(frame.startIndex + found);
+  // Two-phase transcript echo matching: exact matches claim first so a
+  // truncated entry ending in a literal 200th-char `…` cannot steal the echo
+  // of another send that shares only the first 199 chars.
+  for (const matcher of [matchesExact, matchesEllipsisFallback]) {
+    for (const entry of entries) {
+      if (entry.echoed || entry.dropped) continue;
+      const found = frame.items.findIndex((item, offset) => {
+        const index = frame.startIndex + offset;
+        return index >= entry.after && !claimed.has(index) && item.role === "user" && item.kind === "text" && matcher(entry, item.text);
+      });
+      if (found >= 0) {
+        entry.echoed = true;
+        claimed.add(frame.startIndex + found);
+      }
     }
   }
   // Handed to the agent or departed from the server queue, and either the turn
   // has moved on without ever echoing it or the window no longer reaches back
   // to where its echo would be. Never clears entries still queued, still
   // sending, or explicitly marked failed (which offer retry/dismiss).
+  // When falling back via `leftQueueAt` (receipt never reached `"sent"`), gate
+  // window eviction on `frame.startIndex > entry.leftQueueAt` rather than
+  // `entry.after` so a long wait in the queue never evicts a just-departed
+  // local send before a late `"failed"` receipt can restore its retry card.
   for (const entry of entries) {
     if (entry.echoed || entry.dropped || entry.sending || entry.receipt === "failed" || listed(entry.queueId)) continue;
-    const departedAt = entry.receipt === "sent" && entry.sentAt !== undefined
-      ? entry.sentAt
-      : entry.leftQueueAt;
-    if (departedAt === undefined) continue;
-    if (frame.totalItems - departedAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.after) entry.echoed = true;
+    if (entry.receipt === "sent" && entry.sentAt !== undefined) {
+      if (frame.totalItems - entry.sentAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.after) entry.echoed = true;
+      continue;
+    }
+    if (entry.leftQueueAt !== undefined) {
+      if (frame.totalItems - entry.leftQueueAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.leftQueueAt) entry.echoed = true;
+    }
   }
   // Keep a tombstone while an old queue frame still lists the message. Otherwise
   // a fast transcript / slow state frame would resurrect an already shown send.

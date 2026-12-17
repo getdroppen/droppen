@@ -1,6 +1,7 @@
 //! Unit and driver-lifecycle tests for the Antigravity (`agy`) session driver:
 //! queue preview truncation, receipt transitions, queue continuation after
-//! `finish_failed`, `Event::Closed` cleanup, `SteerQueued` refusal, and
+//! `finish_failed`, `Event::Closed` cleanup & rate-limit rotation, `SteerQueued`
+//! refusal, turn-bound `Cmd::Interrupt`, config-timeout cache invalidation, and
 //! `interrupt_deadline` escalation.
 
 use std::os::unix::fs::PermissionsExt;
@@ -10,34 +11,46 @@ use std::time::Duration;
 
 use droppen_accounts::login::Logins;
 use droppen_accounts::quota::QuotaCache;
-use droppen_accounts::store::AccountsStore;
+use droppen_accounts::store::{AccountProvider, AccountsStore, Credential};
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
 use droppen_provider::receipts::{now_ms, Claim, Kind};
-use droppen_provider::{Phase, Provider, ProviderRegistry, QueueOutcome, SendOptions, SendTo, StartAt};
+use droppen_provider::testing::TurnAlerts;
+use droppen_provider::{AccountChoice, Phase, Provider, ProviderRegistry, QueueOutcome, SendOptions, SendTo, StartAt};
 use droppen_sessions::delivery::ReceiptStatus;
-use droppen_sessions::Source;
+use droppen_sessions::{InjectionRunState, Source};
 use tokio::sync::mpsc;
 
-use super::{Handle, Message, State};
+use super::{Cmd, Handle, Message, State};
 use crate::login::AgyLogin;
 use crate::sessions::store as agy_store;
 use crate::Agy;
 
 /// Write a fake `agy` ACP binary supporting synthetic test triggers:
-/// - `HOLD_TURN`: stays in `session/prompt` until `release_turn` file appears
+/// - `HOLD_TURN` / `HOLD_B`: waits for `release_turn` / `release_b` file
 /// - `IGNORE_CANCEL`: stays in `session/prompt` and ignores `session/cancel`
-/// - `CRASH_ON_MARKER`: polls for `crash_now` file and exits immediately with code 9
+/// - `CRASH_ON_MARKER`: waits for `crash_now` file and exits immediately with code 9
+/// - `LIMIT_EOF_NOW`: writes a capacity-exhausted stderr message and exits with EOF
+/// - `LIMIT_EOF_ON_MARKER`: waits for `crash_limit_now`, writes capacity-exhausted
+///   stderr, and exits with EOF (only when `limit_marker` matches `--gemini-dir`)
+/// - `LIMIT_PROMPT_HOLD`: returns JSON-RPC capacity error so driver enters hold;
+///   a watcher thread exits the process once `exit_hold_now` appears
 /// - `model == "broken-model"`: fails `session/set_config_option` with JSON-RPC error
-/// - `model == "exit-after-config"`: answers `session/set_config_option` and exits so
-///   the subsequent `session/prompt` write fails or hits EOF
-fn install_driver_fake_agy(bin_dir: &Path, log_file: &Path) -> PathBuf {
+/// - `model == "slow-model"`: applies `"slow-model"` internally and drops the RPC
+///   reply so the driver hits `CONFIG_TIMEOUT`
+/// - `model == "exit-after-config"`: closes stdin before replying and exits
+fn install_driver_fake_agy(bin_dir: &Path, log_file: &Path, limit_marker: Option<&str>) -> PathBuf {
     let log_json = serde_json::to_string(&log_file.display().to_string()).expect("log path json");
+    let marker_py = match limit_marker {
+        Some(m) => serde_json::to_string(m).expect("marker json"),
+        None => "None".to_string(),
+    };
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, sys, threading, time
 
 LOG_FILE = {log_json}
+LIMIT_MARKER = {marker_py}
 
 def log(entry):
     with open(LOG_FILE, "a", encoding="utf-8") as fh:
@@ -47,7 +60,23 @@ args = sys.argv[1:]
 if not args or args[0] != "acp":
     sys.exit(2)
 
+gemini_dir = ""
+if "--gemini-dir" in args:
+    idx = args.index("--gemini-dir")
+    if idx + 1 < len(args):
+        gemini_dir = args[idx + 1]
+
+def watch_exit_hold():
+    marker = os.path.join(os.getcwd(), "exit_hold_now")
+    while True:
+        if os.path.exists(marker):
+            os._exit(11)
+        time.sleep(0.02)
+
+threading.Thread(target=watch_exit_hold, daemon=True).start()
+
 session_counter = 0
+active_model = "synth-model-a"
 for raw in sys.stdin:
     raw = raw.strip()
     if not raw:
@@ -73,10 +102,11 @@ for raw in sys.stdin:
                         "name": "Model",
                         "category": "model",
                         "type": "select",
-                        "currentValue": "synth-model-a",
+                        "currentValue": active_model,
                         "options": [
                             {{"value": "synth-model-a", "name": "Synth Model A"}},
                             {{"value": "broken-model", "name": "Broken Model"}},
+                            {{"value": "slow-model", "name": "Slow Model"}},
                             {{"value": "exit-after-config", "name": "Exit After Config"}}
                         ]
                     }}
@@ -94,6 +124,12 @@ for raw in sys.stdin:
             sys.stdout.write(json.dumps(err) + "\n")
             sys.stdout.flush()
             continue
+        if value == "slow-model":
+            # Silently apply the new model on the CLI side while dropping the
+            # response so the driver times out with a stale cached model.
+            active_model = value
+            continue
+        active_model = value
         resp = {{
             "jsonrpc": "2.0",
             "id": req_id,
@@ -104,10 +140,11 @@ for raw in sys.stdin:
                         "name": "Model",
                         "category": "model",
                         "type": "select",
-                        "currentValue": value,
+                        "currentValue": active_model,
                         "options": [
                             {{"value": "synth-model-a", "name": "Synth Model A"}},
                             {{"value": "broken-model", "name": "Broken Model"}},
+                            {{"value": "slow-model", "name": "Slow Model"}},
                             {{"value": "exit-after-config", "name": "Exit After Config"}}
                         ]
                     }}
@@ -132,7 +169,32 @@ for raw in sys.stdin:
         for block in params.get("prompt", []):
             if isinstance(block, dict) and block.get("type") == "text":
                 prompt_text += block.get("text", "")
-        log({{"cmd": "prompt", "sid": sid, "text": prompt_text}})
+        log({{"cmd": "prompt", "sid": sid, "text": prompt_text, "model": active_model, "gemini_dir": gemini_dir}})
+        is_limited = LIMIT_MARKER is None or (LIMIT_MARKER in gemini_dir)
+        if "LIMIT_EOF_NOW" in prompt_text and is_limited:
+            sys.stderr.write("You have exhausted your capacity on this model. Your quota will reset after 2h 15m.\n")
+            sys.stderr.flush()
+            sys.exit(12)
+        if "LIMIT_EOF_ON_MARKER" in prompt_text and is_limited:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                if os.path.exists(os.path.join(os.getcwd(), "crash_limit_now")):
+                    sys.stderr.write("You have exhausted your capacity on this model. Your quota will reset after 2h 15m.\n")
+                    sys.stderr.flush()
+                    sys.exit(12)
+                time.sleep(0.02)
+        if "LIMIT_PROMPT_HOLD" in prompt_text and is_limited:
+            err = {{
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {{
+                    "code": -32000,
+                    "message": "You have exhausted your capacity on this model. Your quota will reset after 2h 15m."
+                }}
+            }}
+            sys.stdout.write(json.dumps(err) + "\n")
+            sys.stdout.flush()
+            continue
         if "IGNORE_CANCEL" in prompt_text:
             # Stay busy and ignore any session/cancel until killed by interrupt_deadline.
             time.sleep(30.0)
@@ -148,6 +210,10 @@ for raw in sys.stdin:
         if "HOLD_TURN" in prompt_text:
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline and not os.path.exists(os.path.join(os.getcwd(), "release_turn")):
+                time.sleep(0.02)
+        if "HOLD_B" in prompt_text:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and not os.path.exists(os.path.join(os.getcwd(), "release_b")):
                 time.sleep(0.02)
         notif = {{
             "jsonrpc": "2.0",
@@ -179,7 +245,7 @@ sys.exit(0)
     agy_bin
 }
 
-fn setup_providers(home: &Path, interrupt_step: Duration) -> (Arc<Paths>, Arc<ProviderRegistry>) {
+fn setup_providers(home: &Path, interrupt_step: Duration) -> (Arc<Paths>, Arc<AccountsStore>, Arc<ProviderRegistry>, Arc<TurnAlerts>) {
     let paths = Arc::new(Paths::new(home.to_path_buf()));
     let dirs = InstanceDirs::new(&paths.data_dir(), "agy-drv-test").expect("valid instance");
     dirs.create().expect("dirs");
@@ -192,17 +258,19 @@ fn setup_providers(home: &Path, interrupt_step: Duration) -> (Arc<Paths>, Arc<Pr
     let host = droppen_provider::testing::host(
         paths.clone(),
         &dirs,
-        accounts,
+        accounts.clone(),
         quota,
         Duration::from_secs(60),
         interrupt_step,
         Duration::from_secs(60),
     );
+    let alerts = Arc::new(TurnAlerts::default());
+    let _ = host.alerts.set(alerts.clone());
     let injections = droppen_provider::testing::injection_registry_on(host, dirs, droppen_provider::testing::no_decoration());
     let providers = ProviderRegistry::new(injections, |reg, inj| {
         reg.register(Arc::new(Agy::new(inj.clone())));
     });
-    (paths, providers)
+    (paths, accounts, providers, alerts)
 }
 
 fn claim_receipt(providers: &ProviderRegistry, client_id: &str, session_id: Option<&str>) -> String {
@@ -229,7 +297,7 @@ fn receipt_status(providers: &ProviderRegistry, session_id: &str, client_id: &st
 }
 
 async fn wait_for<F: Fn() -> bool>(label: &str, cond: F) {
-    for _ in 0..300 {
+    for _ in 0..450 {
         if cond() {
             return;
         }
@@ -290,6 +358,7 @@ fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
     assert!(!snap.queued_messages[0].text.ends_with('…'), "preview must not embed ellipsis");
     assert_eq!(snap.queued_messages[1].id, "q-short");
     assert_eq!(snap.queued_messages[1].text, "follow up");
+    assert!(!handle.interrupt(), "interrupt on idle driver must return false");
 }
 
 #[tokio::test]
@@ -300,10 +369,10 @@ async fn receipts_sent_drop_failed_steer_refused_and_turn_started_at_cleared() {
     std::fs::create_dir_all(&bin).expect("bin");
     std::fs::create_dir_all(&work).expect("work");
     let log = home.path().join("agy-log.jsonl");
-    let agy_bin = install_driver_fake_agy(&bin, &log);
+    let agy_bin = install_driver_fake_agy(&bin, &log, None);
     let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
 
-    let (_paths, providers) = setup_providers(home.path(), Duration::from_secs(1));
+    let (_paths, _accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
     let agy = providers.provider::<Agy>().expect("agy");
     let work_str = work.to_string_lossy().into_owned();
 
@@ -380,8 +449,6 @@ async fn receipts_sent_drop_failed_steer_refused_and_turn_started_at_cleared() {
     assert!(matches!(refused, QueueOutcome::Refused { .. }), "expected Refused, got {refused:?}");
     let unknown = agy.run().steer_queued(&session_id, "does-not-exist").await;
     assert_eq!(unknown, QueueOutcome::Unknown);
-    let log_before_drop = std::fs::read_to_string(&log).unwrap_or_default();
-    assert!(!log_before_drop.contains("\"cmd\": \"cancel\""), "refused steer must not send cancel");
 
     // DropQueued removes the queued message and marks its receipt Failed.
     let dropped = agy.run().drop_queued(&session_id, &qid_drop).await;
@@ -389,7 +456,9 @@ async fn receipts_sent_drop_failed_steer_refused_and_turn_started_at_cleared() {
     assert_eq!(receipt_status(&providers, &session_id, "client-drop"), Some(ReceiptStatus::Failed));
     assert_eq!(agy.run().resident(&session_id).expect("resident").queued, 1);
 
-    // Release turn 1 so `client-long` pumps and runs to completion.
+    // Release turn 1 so `client-long` pumps and runs to completion; only after
+    // the fake process has drained stdin up through turn 2 do we assert no
+    // `session/cancel` was ever sent.
     std::fs::write(work.join("release_turn"), "1").expect("release");
     wait_for("long queued prompt delivered and settled", || {
         receipt_status(&providers, &session_id, "client-long") == Some(ReceiptStatus::Sent)
@@ -397,11 +466,126 @@ async fn receipts_sent_drop_failed_steer_refused_and_turn_started_at_cleared() {
     })
     .await;
 
+    let log_after_second = std::fs::read_to_string(&log).expect("log");
+    assert!(log_after_second.contains("synthetic-long-"), "second turn reached fake agent");
+    assert!(
+        !log_after_second.contains("\"cmd\": \"cancel\""),
+        "refused steer must never send session/cancel: {log_after_second}"
+    );
+
     let idle_snap = agy.run().resident(&session_id).expect("idle resident");
     assert_eq!(idle_snap.queued, 0);
     assert_eq!(idle_snap.turn_started_at, None, "turn_started_at must clear on turn end");
+    assert!(!agy.run().interrupt(&session_id), "interrupt while idle returns false");
 
     agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+}
+
+#[tokio::test]
+async fn stale_double_stop_from_previous_turn_does_not_cancel_next_turn_or_drop_queue() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+    let agy_bin = install_driver_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let (_paths, _accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_millis(250));
+    let agy = providers.provider::<Agy>().expect("agy");
+    let work_str = work.to_string_lossy().into_owned();
+
+    // Start turn 1 (A), wait until working, then queue turn 2 (B) and turn 3 (C).
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "HOLD_TURN turn A",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("start");
+    wait_for("turn A working", || {
+        agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Working)
+    })
+    .await;
+
+    let qid_b = claim_receipt(&providers, "client-b", Some(&session_id));
+    let qid_c = claim_receipt(&providers, "client-c", Some(&session_id));
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "HOLD_B turn B",
+                cwd: None,
+                options: &SendOptions {
+                    message_id: Some(qid_b),
+                    ..SendOptions::default()
+                },
+            },
+        )
+        .await
+        .expect("queue B");
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "turn C follow-up",
+                cwd: None,
+                options: &SendOptions {
+                    message_id: Some(qid_c),
+                    ..SendOptions::default()
+                },
+            },
+        )
+        .await
+        .expect("queue C");
+
+    // Release turn A so the driver finishes A and starts B (turn 2).
+    std::fs::write(work.join("release_turn"), "1").expect("release A");
+    wait_for("turn B running", || {
+        std::fs::read_to_string(&log).unwrap_or_default().contains("HOLD_B turn B")
+            && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Working)
+    })
+    .await;
+
+    // Deliver two stale interrupts targeting turn 1 (A) after B (turn 2) is already in flight.
+    let handle = agy.agy_runs().handle_for_test(&session_id).expect("handle");
+    handle.tx.send(Cmd::Interrupt(1)).expect("stale stop 1");
+    handle.tx.send(Cmd::Interrupt(1)).expect("stale stop 2");
+
+    // Give the driver loop plenty of time to consume both stale stops and exceed interrupt_step.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        agy.run()
+            .resident(&session_id)
+            .is_some_and(|s| s.phase == Phase::Working && s.queued == 1),
+        "stale stops for turn 1 must neither cancel turn 2 nor drop turn 3"
+    );
+
+    // Release turn B and verify both B and C complete cleanly with zero cancels sent.
+    std::fs::write(work.join("release_b"), "1").expect("release B");
+    wait_for("turns B and C settled", || {
+        receipt_status(&providers, &session_id, "client-b") == Some(ReceiptStatus::Sent)
+            && receipt_status(&providers, &session_id, "client-c") == Some(ReceiptStatus::Sent)
+            && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+
+    let log_raw = std::fs::read_to_string(&log).expect("log");
+    assert!(log_raw.contains("turn C follow-up"));
+    assert!(
+        !log_raw.contains("\"cmd\": \"cancel\""),
+        "turn B must never have received session/cancel: {log_raw}"
+    );
+
+    handle.shutdown().await;
 }
 
 #[tokio::test]
@@ -412,10 +596,10 @@ async fn configure_turn_failure_marks_failed_and_pumps_next_queued_message() {
     std::fs::create_dir_all(&bin).expect("bin");
     std::fs::create_dir_all(&work).expect("work");
     let log = home.path().join("agy-log.jsonl");
-    let agy_bin = install_driver_fake_agy(&bin, &log);
+    let agy_bin = install_driver_fake_agy(&bin, &log, None);
     let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
 
-    let (_paths, providers) = setup_providers(home.path(), Duration::from_secs(1));
+    let (_paths, _accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
     let agy = providers.provider::<Agy>().expect("agy");
     let work_str = work.to_string_lossy().into_owned();
 
@@ -489,6 +673,110 @@ async fn configure_turn_failure_marks_failed_and_pumps_next_queued_message() {
 }
 
 #[tokio::test]
+async fn config_timeout_invalidates_cache_and_reconfirms_model_on_next_turn() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+    let agy_bin = install_driver_fake_agy(&bin, &log, None);
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let (_paths, _accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
+    let agy = providers.provider::<Agy>().expect("agy");
+    let work_str = work.to_string_lossy().into_owned();
+
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "HOLD_TURN initial on synth-model-a",
+                options: &SendOptions::default(),
+            },
+        )
+        .await
+        .expect("start");
+    wait_for("initial working", || {
+        agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Working)
+    })
+    .await;
+
+    // Queue A asking for `slow-model` (CLI applies it silently and drops the RPC
+    // response -> CONFIG_TIMEOUT), followed by B asking for the original model
+    // `synth-model-a`. Without cache invalidation, B would skip set_config_option
+    // and silently run on `slow-model`!
+    let qid_timeout = claim_receipt(&providers, "client-cfg-timeout", Some(&session_id));
+    let qid_reconfirm = claim_receipt(&providers, "client-reconfirm", Some(&session_id));
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "timed out model switch",
+                cwd: None,
+                options: &SendOptions {
+                    model: Some("slow-model".into()),
+                    message_id: Some(qid_timeout),
+                    ..SendOptions::default()
+                },
+            },
+        )
+        .await
+        .expect("queue timeout");
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "must run on synth-model-a",
+                cwd: None,
+                options: &SendOptions {
+                    model: Some("synth-model-a".into()),
+                    message_id: Some(qid_reconfirm),
+                    ..SendOptions::default()
+                },
+            },
+        )
+        .await
+        .expect("queue reconfirm");
+
+    std::fs::write(work.join("release_turn"), "1").expect("release");
+
+    wait_for("timeout failed and reconfirm ran", || {
+        receipt_status(&providers, &session_id, "client-cfg-timeout") == Some(ReceiptStatus::Failed)
+            && receipt_status(&providers, &session_id, "client-reconfirm") == Some(ReceiptStatus::Sent)
+            && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+
+    let entries: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .expect("log")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json"))
+        .collect();
+    let cfg_values: Vec<&str> = entries
+        .iter()
+        .filter(|e| e["cmd"] == "set_config_option")
+        .filter_map(|e| e["value"].as_str())
+        .collect();
+    assert_eq!(
+        cfg_values,
+        vec!["slow-model", "synth-model-a"],
+        "next turn must re-send set_config_option after timeout instead of trusting stale cache"
+    );
+    let b_prompt = entries
+        .iter()
+        .find(|e| e["cmd"] == "prompt" && e["text"] == "must run on synth-model-a")
+        .expect("B prompt logged");
+    assert_eq!(b_prompt["model"], "synth-model-a", "B must run on synth-model-a, not leaked slow-model");
+
+    agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+}
+
+#[tokio::test]
 async fn closed_event_and_prompt_failure_fail_remaining_queue_and_exit_cleanly() {
     let home = tempfile::tempdir().expect("tempdir");
     let bin = home.path().join("bin");
@@ -496,10 +784,10 @@ async fn closed_event_and_prompt_failure_fail_remaining_queue_and_exit_cleanly()
     std::fs::create_dir_all(&bin).expect("bin");
     std::fs::create_dir_all(&work).expect("work");
     let log = home.path().join("agy-log.jsonl");
-    let agy_bin = install_driver_fake_agy(&bin, &log);
+    let agy_bin = install_driver_fake_agy(&bin, &log, None);
     let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
 
-    let (_paths, providers) = setup_providers(home.path(), Duration::from_secs(1));
+    let (_paths, _accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
     let agy = providers.provider::<Agy>().expect("agy");
     let work_str = work.to_string_lossy().into_owned();
 
@@ -591,18 +879,274 @@ async fn closed_event_and_prompt_failure_fail_remaining_queue_and_exit_cleanly()
 }
 
 #[tokio::test]
-async fn interrupt_deadline_terminates_unresponsive_agent_and_fails_queue() {
+async fn closed_rate_limit_without_candidate_records_final_failure_with_and_without_queue() {
     let home = tempfile::tempdir().expect("tempdir");
     let bin = home.path().join("bin");
     let work = home.path().join("work");
     std::fs::create_dir_all(&bin).expect("bin");
     std::fs::create_dir_all(&work).expect("work");
     let log = home.path().join("agy-log.jsonl");
-    let agy_bin = install_driver_fake_agy(&bin, &log);
+
+    let (paths, accounts, providers, alerts) = setup_providers(home.path(), Duration::from_secs(1));
+    let acct_a = accounts
+        .create("Solo AGY", AccountProvider::Agy, Credential::NativeLogin)
+        .await
+        .expect("create solo account");
+    let agy_bin = install_driver_fake_agy(&bin, &log, Some(&acct_a.id));
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy");
+    let work_str = work.to_string_lossy().into_owned();
+    let acct_opts = |message_id: Option<String>| SendOptions {
+        account: AccountChoice::Account(acct_a.id.clone()),
+        message_id,
+        ..SendOptions::default()
+    };
+
+    // Subcase 1: EOF with capacity-exhausted stderr and NO queued messages.
+    let sid_empty = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "LIMIT_EOF_NOW solo no queue",
+                options: &acct_opts(None),
+            },
+        )
+        .await
+        .expect("start solo");
+    wait_for("solo driver exits on rate-limit EOF", || agy.run().resident(&sid_empty).is_none()).await;
+
+    let raw_empty = std::fs::read_to_string(agy_store(&paths).locate_flat(&sid_empty).await.expect("transcript")).expect("read");
+    assert!(
+        raw_empty.contains("exhausted your capacity"),
+        "transcript must record turn error: {raw_empty}"
+    );
+    let ends_after_1 = alerts.ends();
+    assert_eq!(
+        ends_after_1.len(),
+        1,
+        "notify_turn must fire on rate-limit EOF without candidate: {ends_after_1:?}"
+    );
+    assert_eq!(ends_after_1[0].0, InjectionRunState::Failed);
+
+    // Subcase 2: EOF with capacity-exhausted stderr WITH a queued message behind it.
+    let sid_queued = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "warm up for queued limit EOF",
+                options: &acct_opts(None),
+            },
+        )
+        .await
+        .expect("start warm");
+    // Reset limit rests by testing on a fresh account so start succeeds cleanly.
+    wait_for("warm idle", || agy.run().resident(&sid_queued).is_some_and(|s| s.phase == Phase::Idle)).await;
+    let qid_in_flight = claim_receipt(&providers, "client-eof-in-flight", Some(&sid_queued));
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &sid_queued,
+                text: "LIMIT_EOF_ON_MARKER turn",
+                cwd: None,
+                options: &acct_opts(Some(qid_in_flight)),
+            },
+        )
+        .await
+        .expect("send in-flight");
+    wait_for("in-flight sent", || {
+        receipt_status(&providers, &sid_queued, "client-eof-in-flight") == Some(ReceiptStatus::Sent)
+    })
+    .await;
+
+    let qid_waiting = claim_receipt(&providers, "client-eof-queued", Some(&sid_queued));
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &sid_queued,
+                text: "queued behind limit EOF",
+                cwd: None,
+                options: &acct_opts(Some(qid_waiting)),
+            },
+        )
+        .await
+        .expect("queue behind");
+
+    let seen_before = alerts.seen().len();
+    std::fs::write(work.join("crash_limit_now"), "1").expect("trigger limit EOF");
+    wait_for("queued driver exits on rate-limit EOF", || agy.run().resident(&sid_queued).is_none()).await;
+
+    // In-flight receipt stays Sent; queued receipt becomes Failed; notify_turn saw queued == 0.
+    assert_eq!(receipt_status(&providers, &sid_queued, "client-eof-in-flight"), Some(ReceiptStatus::Sent));
+    assert_eq!(receipt_status(&providers, &sid_queued, "client-eof-queued"), Some(ReceiptStatus::Failed));
+    let new_seen = &alerts.seen()[seen_before..];
+    assert_eq!(new_seen.len(), 1, "exactly one failure alert emitted: {new_seen:?}");
+    assert_eq!(new_seen[0].2.as_ref().map(|r| r.queued), Some(0), "notify_turn must see queued == 0");
+
+    // Subcase 3: already paused in hold via Prompted, then child exits (EOF) with empty queue.
+    let _ = std::fs::remove_file(work.join("crash_limit_now"));
+    let sid_hold = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "LIMIT_PROMPT_HOLD turn",
+                options: &acct_opts(None),
+            },
+        )
+        .await
+        .expect("start hold");
+    wait_for("driver entered hold", || {
+        agy.run().resident(&sid_hold).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+    let ends_before_hold_eof = alerts.ends().len();
+    std::fs::write(work.join("exit_hold_now"), "1").expect("trigger hold EOF");
+    wait_for("held driver exits cleanly on EOF", || agy.run().resident(&sid_hold).is_none()).await;
+    let ends_after_hold_eof = alerts.ends();
+    assert_eq!(
+        ends_after_hold_eof.len(),
+        ends_before_hold_eof + 1,
+        "EOF while holding must emit final Failed turn notification"
+    );
+    assert_eq!(ends_after_hold_eof.last().unwrap().0, InjectionRunState::Failed);
+    let raw_hold = std::fs::read_to_string(agy_store(&paths).locate_flat(&sid_hold).await.expect("transcript")).expect("read");
+    assert!(
+        raw_hold.contains("paused on rate limit"),
+        "transcript must record hold-EOF error: {raw_hold}"
+    );
+}
+
+#[tokio::test]
+async fn closed_rate_limit_with_candidate_switches_and_runs_queued_messages() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+
+    let (_paths, accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
+    let acct_a = accounts
+        .create("Pool A", AccountProvider::Agy, Credential::NativeLogin)
+        .await
+        .expect("create A");
+    let acct_b = accounts
+        .create("Pool B", AccountProvider::Agy, Credential::NativeLogin)
+        .await
+        .expect("create B");
+    let agy_bin = install_driver_fake_agy(&bin, &log, Some(&acct_a.id));
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+    let agy = providers.provider::<Agy>().expect("agy");
+    let work_str = work.to_string_lossy().into_owned();
+    let opts_a = SendOptions {
+        account: AccountChoice::Account(acct_a.id.clone()),
+        ..SendOptions::default()
+    };
+
+    // Subcase 1: rate-limit EOF on A with NO queued messages switches to B and completes cleanly.
+    let sid_solo_switch = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "LIMIT_EOF_NOW switch without queue",
+                options: &opts_a,
+            },
+        )
+        .await
+        .expect("start solo switch on A");
+    wait_for("solo switch rotated to B and settled", || {
+        agy.run().resident(&sid_solo_switch).is_some_and(|s| s.phase == Phase::Idle)
+            && std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("LIMIT_EOF_NOW switch without queue")
+    })
+    .await;
+    assert_eq!(
+        accounts.session_account_id_for(&sid_solo_switch, AccountProvider::Agy).await.as_deref(),
+        Some(acct_b.id.as_str()),
+        "no-queue rate-limit EOF rotated session to Pool B"
+    );
+    agy.agy_runs().handle_for_test(&sid_solo_switch).expect("handle").shutdown().await;
+
+    // Subcase 2: rate-limit EOF on A WITH a queued follow-up switches to B and runs both.
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "LIMIT_EOF_ON_MARKER switch test",
+                options: &opts_a,
+            },
+        )
+        .await
+        .expect("start on A");
+    wait_for("turn on A working", || {
+        agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Working)
+    })
+    .await;
+
+    let qid_after = claim_receipt(&providers, "client-after-switch", Some(&session_id));
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "queued follow-up runs on B",
+                cwd: None,
+                options: &SendOptions {
+                    message_id: Some(qid_after),
+                    ..SendOptions::default()
+                },
+            },
+        )
+        .await
+        .expect("queue follow-up");
+
+    std::fs::write(work.join("crash_limit_now"), "1").expect("trigger limit EOF on A");
+
+    // Driver must stay alive, rotate to B, run continuation, AND run the queued follow-up on B.
+    wait_for("rotated to B and drained follow-up", || {
+        receipt_status(&providers, &session_id, "client-after-switch") == Some(ReceiptStatus::Sent)
+            && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+
+    assert_eq!(
+        accounts.session_account_id_for(&session_id, AccountProvider::Agy).await.as_deref(),
+        Some(acct_b.id.as_str()),
+        "session rebound to Pool B"
+    );
+    let log_raw = std::fs::read_to_string(&log).expect("log");
+    assert!(log_raw.contains("queued follow-up runs on B"));
+
+    agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+}
+
+#[tokio::test]
+async fn interrupt_deadline_terminates_unresponsive_agent_and_notifies_with_empty_queue() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let bin = home.path().join("bin");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let log = home.path().join("agy-log.jsonl");
+    let agy_bin = install_driver_fake_agy(&bin, &log, None);
     let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
 
     // Short interrupt escalation step so the test finishes quickly.
-    let (paths, providers) = setup_providers(home.path(), Duration::from_millis(250));
+    let (paths, _accounts, providers, alerts) = setup_providers(home.path(), Duration::from_millis(250));
     let agy = providers.provider::<Agy>().expect("agy");
     let work_str = work.to_string_lossy().into_owned();
 
@@ -651,6 +1195,18 @@ async fn interrupt_deadline_terminates_unresponsive_agent_and_fails_queue() {
         receipt_status(&providers, &session_id, "client-behind-stuck"),
         Some(ReceiptStatus::Failed)
     );
+
+    // MEDIUM 4: when `notify_turn` fired inside `died()`, the queue must already have been drained (`queued == 0`).
+    let seen = alerts.seen();
+    let ends = alerts.ends();
+    assert_eq!(seen.len(), 1, "expected one turn alert from died(): {seen:?}");
+    assert_eq!(
+        seen[0].2.as_ref().map(|r| r.queued),
+        Some(0),
+        "notify_turn inside died() must observe queued == 0"
+    );
+    assert_eq!(ends[0].0, InjectionRunState::Failed);
+    assert!(ends[0].2, "interrupted flag preserved on escalated cancel");
 
     let transcript_path = agy_store(&paths).locate_flat(&session_id).await.expect("transcript");
     let raw = std::fs::read_to_string(&transcript_path).expect("read transcript");

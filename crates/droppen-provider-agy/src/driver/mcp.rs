@@ -206,9 +206,7 @@ impl Driver {
     fn adopt_respawned(&mut self, started: StartedAcp, opened: Opened, next_account: Option<String>, next_turbo: bool) -> (Vec<String>, bool) {
         let turbo_changed = next_turbo != self.turbo;
         self.runtime = AgyRuntime::from_started(started);
-        self.runtime_gen = self.runtime_gen.wrapping_add(1);
-        self.interrupted = false;
-        self.interrupt_since = None;
+        self.turn.clear_interrupt();
         self.agent_session_id = opened.id;
         self.account_id = next_account.clone();
         self.turbo = next_turbo;
@@ -219,6 +217,7 @@ impl Driver {
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.options = opened.options;
+            guard.dirty_options.clear();
             guard.modes = opened.modes;
             guard.available_models = opened.available_models;
             guard.turbo = next_turbo;
@@ -257,16 +256,22 @@ impl Driver {
         if current_legacy.as_deref() == Some(mode) {
             return false;
         }
-        if matches!(
-            tokio::time::timeout(CONFIG_TIMEOUT, self.runtime.conn.set_mode(&self.agent_session_id, mode)).await,
-            Ok(Ok(()))
-        ) {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let super::State { options, modes, .. } = &mut *guard;
-            droppen_acp::options::apply_current_mode_change(options, modes, mode);
-            true
-        } else {
-            false
+        match tokio::time::timeout(CONFIG_TIMEOUT, self.runtime.conn.set_mode(&self.agent_session_id, mode)).await {
+            Ok(Ok(())) => {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let super::State { options, modes, .. } = &mut *guard;
+                droppen_acp::options::apply_current_mode_change(options, modes, mode);
+                true
+            }
+            Err(_) => {
+                // Mode switch timed out; clear cached current_mode_id so the
+                // next turn never skips re-confirming its requested mode.
+                if let Some(modes) = self.state.lock().unwrap_or_else(|e| e.into_inner()).modes.as_mut() {
+                    modes.current_mode_id.clear();
+                }
+                false
+            }
+            Ok(Err(_)) => false,
         }
     }
 
@@ -299,42 +304,54 @@ impl Driver {
         }
     }
 
+    /// Drain any remaining queued messages from `state`, mark non-continuation
+    /// receipts as `Failed`, and return the drained entries.
+    pub(super) fn drain_queued_messages(&mut self) -> Vec<Message> {
+        let dropped: Vec<Message> = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.holding = false;
+            std::mem::take(&mut guard.queue).into_iter().collect()
+        };
+        for msg in &dropped {
+            if !msg.is_continuation {
+                self.host
+                    .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+            }
+        }
+        dropped
+    }
+
+    /// Record a transcript error summarizing any queued messages dropped on exit.
+    pub(super) async fn append_dropped_queue_error(&mut self, dropped: &[Message], reason: &str) -> Option<String> {
+        if dropped.is_empty() {
+            return None;
+        }
+        let user_count = dropped.iter().filter(|m| !m.is_continuation).count().max(1);
+        let summary = self.host.redact(&format!(
+            "{user_count} queued message(s) were not sent because Antigravity stopped: {reason}"
+        ));
+        self.append_records(&[Record::Error { message: &summary }.stamped()]).await;
+        Some(summary)
+    }
+
     /// Report and drain any queued messages left behind on fatal exit (e.g.
     /// after a failed post-kill respawn), aligned with ACP's `Driver::died`.
     pub(super) async fn fail_remaining_queue(&mut self, reason: &str) {
-        self.fail_remaining_queue_inner(reason, true).await;
-    }
-
-    pub(super) async fn fail_remaining_queue_inner(&mut self, reason: &str, update_injection: bool) {
-        let dropped: Vec<Message> = {
+        let dropped = self.drain_queued_messages();
+        {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
             guard.turn_started_at = None;
-            guard.holding = false;
-            std::mem::take(&mut guard.queue).into_iter().collect()
-        };
-        if !dropped.is_empty() {
-            for msg in &dropped {
-                if !msg.is_continuation {
-                    self.host
-                        .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
-                }
-            }
-            let user_count = dropped.iter().filter(|m| !m.is_continuation).count().max(1);
-            let summary = self.host.redact(&format!(
-                "{user_count} queued message(s) were not sent because Antigravity stopped: {reason}"
-            ));
-            self.append_records(&[Record::Error { message: &summary }.stamped()]).await;
-            if update_injection {
-                let finished_at = iso8601(SystemTime::now());
-                {
-                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.injection = Some(Injection::finished(finished_at.clone(), finished_at, Some(summary.clone()), false));
-                }
-                self.notify_turn(InjectionRunState::Failed, Some(summary), false);
+        }
+        if let Some(summary) = self.append_dropped_queue_error(&dropped, reason).await {
+            let finished_at = iso8601(SystemTime::now());
+            {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.injection = Some(Injection::finished(finished_at.clone(), finished_at, Some(summary.clone()), false));
             }
             self.host.poke_feed(Source::Agy, &self.session_id);
+            self.notify_turn(InjectionRunState::Failed, Some(summary), false);
         }
         self.cmds.close();
     }

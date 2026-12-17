@@ -333,12 +333,14 @@ test("departed queue previews converge via leftQueueAt even if receipt stays que
   assert.deepEqual(shown(state), [], "cleared once ECHO_GRACE_ITEMS reached");
   assert.equal(state.entries.length, 0);
 
-  // Receipt missing (e.g. 2h expiry or server restart) clears when the transcript window moves past `after`.
+  // Receipt missing (e.g. 2h expiry or server restart) clears once the transcript window moves past `leftQueueAt`.
   let expired = reconcileDeliveries(emptyDeliveryState(10), frame({
     queue: [queued("q-exp", "after restart")],
     receipts: [receipt("c-exp", "q-exp", "queued")],
   }));
   expired = reconcileDeliveries(expired, frame({ startIndex: 50, totalItems: 60, receipts: [] }));
+  assert.deepEqual(shown(expired), ["after restart"], "kept on the departure frame so a late failed receipt is not lost");
+  expired = reconcileDeliveries(expired, frame({ startIndex: 61, totalItems: 261, receipts: [] }));
   assert.deepEqual(shown(expired), []);
   assert.equal(expired.entries.length, 0);
 
@@ -379,4 +381,102 @@ test("leftQueueAt fallback never clears still-queued, sending, or failed entries
   failed = reconcileDeliveries(failed, frame({ receipts: [receipt("c-fail", "q-fail", "failed")], startIndex: 100, totalItems: 200 }));
   assert.deepEqual(shown(failed), ["retry me"], "failed entry stays for retry/dismiss");
   assert.equal(failed.entries[0]?.receipt, "failed");
+});
+
+test("window sliding past `after` while queued preserves a local send for a late failed receipt, yet still converges afterward", () => {
+  const text = "local resend candidate";
+  let state = changeDelivery(emptyDeliveryState(10), {
+    type: "start",
+    entry: { id: "loc", text, after: 10, sending: true, clientMessageId: "c-late-fail", resend: { text } },
+  });
+  state = changeDelivery(state, { type: "accepted", id: "loc", queueId: "q-late-fail" });
+  const q = [queued("q-late-fail", text)];
+  const rQueued = [receipt("c-late-fail", "q-late-fail", "queued")];
+  // Message waits in queue while a long turn slides `startIndex` past `entry.after (10)`.
+  state = reconcileDeliveries(state, frame({ queue: q, receipts: rQueued, startIndex: 60, totalItems: 260 }));
+  assert.deepEqual(visibleDeliveries(state, q), []);
+
+  // Leaves queue while receipt is still `"queued"` (failed receipt lands one tick later): must NOT evict immediately!
+  const departed = reconcileDeliveries(state, frame({ queue: [], receipts: rQueued, startIndex: 60, totalItems: 260 }));
+  assert.deepEqual(shown(departed), [text], "kept on departure frame despite startIndex > after");
+  assert.equal(departed.entries[0]?.leftQueueAt, 260);
+
+  // Branch A: late `"failed"` receipt arrives on the next frame -> retry card with `resend` is preserved!
+  const failedState = reconcileDeliveries(departed, frame({
+    queue: [],
+    receipts: [receipt("c-late-fail", "q-late-fail", "failed")],
+    startIndex: 60,
+    totalItems: 260,
+  }));
+  assert.deepEqual(shown(failedState), [text]);
+  assert.equal(failedState.entries[0]?.receipt, "failed");
+  assert.deepEqual(failedState.entries[0]?.resend, { text });
+
+  // Branch B: if no failed receipt ever arrives, advancing ECHO_GRACE_ITEMS or sliding past `leftQueueAt` converges.
+  const byGrace = reconcileDeliveries(departed, frame({
+    queue: [],
+    receipts: rQueued,
+    items: [assistant("1"), assistant("2"), assistant("3")],
+    startIndex: 60,
+    totalItems: 263,
+  }));
+  assert.deepEqual(shown(byGrace), []);
+  assert.equal(byGrace.entries.length, 0);
+
+  const byWindow = reconcileDeliveries(departed, frame({
+    queue: [],
+    receipts: rQueued,
+    startIndex: 261,
+    totalItems: 461,
+  }));
+  assert.deepEqual(shown(byWindow), []);
+  assert.equal(byWindow.entries.length, 0);
+});
+
+test("a literal 200th-char ellipsis never lets a 199-char twin steal queue binding or transcript echo", () => {
+  const prefix199 = "k".repeat(199);
+  const otherMsg = `${prefix199}XYZ`; // 202 chars, 200th char is 'X'
+  const realEllipsisMsg = `${prefix199}…`; // 200 chars, literal 200th char is '…'
+
+  // 1. Queue binding: `otherMsg` was sent earlier than `realEllipsisMsg`, but
+  // the server queue row is `realEllipsisMsg` (exact 200-char match). Exact
+  // pass must bind `q-ellipsis` to `realEllipsisMsg`, NOT `otherMsg`.
+  let bindState = start(emptyDeliveryState(10), "loc-other", otherMsg);
+  bindState = start(bindState, "loc-ellipsis", realEllipsisMsg);
+  bindState = reconcileDeliveries(bindState, frame({ queue: [queued("q-ellipsis", realEllipsisMsg)] }));
+  assert.equal(bindState.entries.find((e) => e.id === "loc-ellipsis")?.queueId, "q-ellipsis");
+  assert.equal(bindState.entries.find((e) => e.id === "loc-other")?.queueId, undefined, "199-char twin must not steal exact ellipsis queue row");
+
+  // 2. Echo matching: adopted preview ending in literal `…` appears before
+  // `otherMsg` in `entries`, and `otherMsg` echoes first in the transcript.
+  // Exact pass must match `otherMsg` so the literal-`…` entry cannot steal it.
+  let echoState = reconcileDeliveries(emptyDeliveryState(10), frame({
+    queue: [queued("q-e", realEllipsisMsg)],
+    receipts: [receipt("c-e", "q-e", "queued")],
+  }));
+  echoState = changeDelivery(echoState, {
+    type: "start",
+    entry: { id: "loc-o", text: otherMsg, after: 10, sending: false },
+  });
+  echoState = reconcileDeliveries(echoState, frame({
+    queue: [],
+    items: [user(otherMsg)],
+    totalItems: 11,
+    receipts: [receipt("c-e", "q-e", "queued")],
+  }));
+  assert.deepEqual(shown(echoState), [realEllipsisMsg], "otherMsg claimed its own exact echo; literal-ellipsis entry remains waiting");
+
+  // 3. A 199-char prompt (not strictly longer than the 199-char stem) must NOT
+  // consume a 199+`…` truncated preview.
+  let shortEcho = reconcileDeliveries(emptyDeliveryState(10), frame({
+    queue: [queued("q-clip", `${prefix199}…`)],
+    receipts: [receipt("c-clip", "q-clip", "queued")],
+  }));
+  shortEcho = reconcileDeliveries(shortEcho, frame({
+    queue: [],
+    items: [user(prefix199)],
+    totalItems: 11,
+    receipts: [receipt("c-clip", "q-clip", "queued")],
+  }));
+  assert.deepEqual(shown(shortEcho), [`${prefix199}…`], "exact 199-char prompt cannot match a 199+ellipsis clipped preview");
 });

@@ -37,6 +37,9 @@ pub(crate) struct State {
     pub(crate) queue: VecDeque<Message>,
     pub(crate) injection: Option<Injection>,
     pub(crate) options: Vec<ConfigOption>,
+    /// Categories whose `set_config_option` timed out, mapping category ->
+    /// prior known-good value to re-confirm if the next turn does not override it.
+    pub(crate) dirty_options: Vec<(String, String)>,
     pub(crate) modes: Option<SessionModes>,
     pub(crate) available_models: Vec<String>,
     pub(crate) permission: Option<String>,
@@ -93,7 +96,9 @@ pub(crate) enum Cmd {
         qid: String,
         reply: oneshot::Sender<QueueOutcome>,
     },
-    Interrupt,
+    /// Stop the turn identified by [`State::turns`]; stale interrupts targeting
+    /// an earlier turn are ignored so they never cancel or kill a later turn.
+    Interrupt(u64),
     PermissionPicked {
         permission: String,
     },
@@ -218,7 +223,11 @@ impl Handle {
     }
 
     pub(crate) fn interrupt(&self) -> bool {
-        self.tx.send(Cmd::Interrupt).is_ok()
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.active && !state.preparing {
+            return false;
+        }
+        self.tx.send(Cmd::Interrupt(state.turns)).is_ok()
     }
 
     pub(crate) fn permission_picked(&self, permission: &str) {
