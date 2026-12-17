@@ -40,6 +40,7 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { useAccountVersion } from "./context";
 import { AddDevice, blockedByHold } from "./add-device";
 import { HostControl } from "./host-control";
+import { KeyStateAndTimeline, SecuritySettingsSection } from "./key-state-timeline";
 import { ReportLines } from "./rotation-report";
 import { RelayStandbySetting, ThisDeviceSection } from "./this-device";
 import { RotateKeys } from "./account-alerts";
@@ -703,20 +704,13 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         )}
         <ErrorLine message={error} />
       </div>
-      {!noHostYet && (alwaysConfirm || rotateKeys) && (
-        <details data-testid="security-settings" className="group/sec">
-          <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-6 text-muted select-none hover:text-fg max-md:px-4 [&::-webkit-details-marker]:hidden">
-            <CaretRightIcon aria-hidden="true" className="size-3 transition-transform group-open/sec:rotate-90" />
-            <span className="text-[13px] leading-5 font-medium">{t("security & keys")}</span>
-            <span className="min-w-0 truncate text-xs">{t("identity key renewal and rotation")}</span>
-          </summary>
-          {alwaysConfirm}
-          {rotateKeys && <div className="flex max-w-xl flex-col gap-3 px-6 pt-3 pb-4 max-md:px-4">{rotateKeys}</div>}
-        </details>
+      {!noHostYet && (chain != null || alwaysConfirm || rotateKeys) && (
+        <SecuritySettingsSection account={account} link={link} statuses={statuses} alwaysConfirm={alwaysConfirm} rotateKeys={rotateKeys} />
       )}
       {noHostYet && (
         <MoreSettings>
           {thisDevice}
+          {chain != null && <KeyStateAndTimeline account={account} link={link} statuses={statuses} />}
           {alwaysConfirm}
           {rotateKeys && <div className="flex max-w-xl flex-col gap-3 px-6 pb-6 max-md:px-4">{rotateKeys}</div>}
         </MoreSettings>
