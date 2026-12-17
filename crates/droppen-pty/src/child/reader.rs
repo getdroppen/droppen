@@ -40,7 +40,9 @@ impl Reader {
         let _ = self.join.join();
     }
 
-    /// Wait for the reader thread's ending report, or `None` if it vanished without one.
+    /// Wait for the reader thread's ending report, or `None` once the channel
+    /// is closed with no remaining report (either the single report was already
+    /// received, or the reader thread exited without sending one).
     pub(super) async fn recv_ended(&mut self) -> Option<ReaderEnd> {
         self.ended.recv().await
     }
