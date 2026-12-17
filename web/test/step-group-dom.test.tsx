@@ -176,6 +176,11 @@ test("hovering causes zero re-renders and toggling thinking and tool rows stays 
   assert.equal(groupRenderCount, commitsBeforeHover, "hovering step rows must not trigger React re-renders");
 
   // Open thinking #2 and verify ONLY thinking #2 is open and mounts its body; StepGroup stays open
+  assert.equal(
+    thinkingRows().every((d) => d.querySelector("summary [title]") === null),
+    true,
+    "thinking row summaries must not attach native title attributes",
+  );
   assert.equal(thinkingRows()[1]!.children.length, 1, "collapsed thinking row defers body mount");
   await toggleDetails(thinkingRows()[1]!, true);
   assert.equal(groupDetails.open, true);
@@ -183,6 +188,10 @@ test("hovering causes zero re-renders and toggling thinking and tool rows stays 
   assert.equal(thinkingRows()[0]!.children.length, 1, "sibling collapsed thinking row stays lazy");
   assert.equal(thinkingRows()[1]!.open, true);
   assert.equal(thinkingRows()[1]!.children.length, 2, "opened thinking row mounts its body");
+  assert.ok(
+    (thinkingRows()[1]!.children[1]?.textContent ?? "").includes("Second thought"),
+    "expanding thinking row reveals its full text body",
+  );
   assert.equal(thinkingRows()[2]!.open, false);
   assert.equal(toolRows().some((d) => d.open), false);
 

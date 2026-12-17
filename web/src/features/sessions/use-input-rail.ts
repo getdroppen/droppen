@@ -76,6 +76,12 @@ export interface InputRailHost {
   ready: boolean;
   scrollRef: RefObject<HTMLDivElement | null>;
   rowsRef: RefObject<HTMLDivElement | null>;
+  /**
+   * Outer row containing both `<InputRail>` and the transcript column, so
+   * measuring pane width is unaffected by the rail's own width. Falls back to
+   * `scrollRef.current?.parentElement` when omitted.
+   */
+  paneRef?: RefObject<HTMLDivElement | null>;
   /** The in-session search's jump (`useSessionSearch`). */
   search: {
     jumpToItem: (index: number, onSettled?: (outcome: JumpOutcome) => void) => void;
@@ -134,7 +140,7 @@ const NO_COUNTS: InputCounts = { person: 0, peer: 0 };
 export function useInputRail(host: InputRailHost): InputRailView {
   const api = useApi();
   const machine = useMachine();
-  const { source, id, window: held, ready, scrollRef, rowsRef } = host;
+  const { source, id, window: held, ready, scrollRef, rowsRef, paneRef } = host;
   const { jumpToItem, cancelJump, itemPaging } = host.search;
   const key = sessionKey({ machine, source, id });
   const paneVisible = usePaneVisible();
@@ -340,18 +346,18 @@ export function useInputRail(host: InputRailHost): InputRailView {
     return heldWindow ? windowList(origin, heldWindow) : null;
   }, [page, known.failure, origin, heldWindow]);
 
-  // The width of the view the rail would stand in: the box around the
-  // scroller, whose width the rail does not change.
+  // The width of the view the rail would stand in: the outer row enclosing
+  // both the rail and the transcript column, whose width the rail does not change.
   const hasWindow = held !== null;
   useEffect(() => {
-    const box = scrollRef.current?.parentElement;
+    const box = paneRef?.current ?? scrollRef.current?.parentElement;
     if (!box) return;
     const measureWidth = () => setWide(box.clientWidth >= RAIL_MIN_WIDTH);
     measureWidth();
     const observer = new ResizeObserver(measureWidth);
     observer.observe(box);
     return () => observer.disconnect();
-  }, [scrollRef, hasWindow]);
+  }, [paneRef, scrollRef, hasWindow]);
 
   const enough = (list?.total ?? 0) >= MIN_SHOWN;
   const railShown = enough && !coarse && wide;

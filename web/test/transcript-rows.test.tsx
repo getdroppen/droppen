@@ -715,12 +715,17 @@ test("a bubble the transcript named no model for reads as it always has", () => 
 
 /* ── folds a reader can see into ───────────────────────────────────────── */
 
-test("a thinking row wears the caret a step fold does", () => {
-  const html = draw(<ItemBlock item={item({ kind: "thinking", text: "the table will say which DCs still run 6.0.0" })} />);
+test("a thinking row wears the caret a step fold does and emits no native title attribute", () => {
+  const longText = "line 1: inspect retry policy\nline 2: verify backoff clamp\nline 3: run tests";
+  const html = draw(<ItemBlock item={item({ kind: "thinking", text: longText })} />);
   const summary = /<summary\b[^>]*>([\s\S]*?)<\/summary>/.exec(html);
   assert.ok(summary, "the thinking stays expandable");
   assert.match(summary[1]!, /<svg/, "the caret says it opens rather than ending in an ellipsis");
-  assert.equal(visibleText(summary[1]!), "∴ thinkingthe table will say which DCs still run 6.0.0…");
+  assert.doesNotMatch(summary[0]!, /\btitle=/, "thinking summary must not attach full thinking text to a native title tooltip");
+  assert.equal(
+    visibleText(summary[1]!),
+    "∴ thinkingline 1: inspect retry policy line 2: verify backoff clamp line 3: run tests…",
+  );
 });
 
 const step = (i: number) => call({ toolUseId: `t${i}`, text: `step ${i}` });

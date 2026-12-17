@@ -75,11 +75,39 @@ const inputRequests = () => asked.filter((a) => a.path.endsWith("/inputs"));
 
 let paneWidth = 1000;
 let railHeight = 600;
+const resizeObservers = new Set<{ cb: ResizeObserverCallback; targets: Set<Element> }>();
+(globalThis as Record<string, unknown>).ResizeObserver = class {
+  private entry: { cb: ResizeObserverCallback; targets: Set<Element> };
+  constructor(cb: ResizeObserverCallback) {
+    this.entry = { cb, targets: new Set() };
+    resizeObservers.add(this.entry);
+  }
+  observe(target: Element) {
+    this.entry.targets.add(target);
+  }
+  unobserve(target: Element) {
+    this.entry.targets.delete(target);
+  }
+  disconnect() {
+    this.entry.targets.clear();
+    resizeObservers.delete(this.entry);
+  }
+};
+function triggerResize() {
+  for (const entry of [...resizeObservers]) {
+    if (entry.targets.size > 0) entry.cb([], {} as ResizeObserver);
+  }
+}
 const proto = window.HTMLElement.prototype;
 Object.defineProperty(proto, "clientWidth", {
   configurable: true,
   get(this: HTMLElement) {
-    return this.hasAttribute("data-pane") ? paneWidth : 0;
+    if (this.hasAttribute("data-pane")) return paneWidth;
+    if (this.hasAttribute("data-transcript-column")) {
+      const railShown = Boolean(this.parentElement?.querySelector("nav[data-input-rail]"));
+      return Math.max(0, paneWidth - (railShown ? 16 : 0));
+    }
+    return 0;
   },
 });
 Object.defineProperty(proto, "clientHeight", {
@@ -154,6 +182,7 @@ function View({ id, initial, source }: { id: string; initial: HostState; source:
   setHost = (next) => setState((prev) => ({ ...prev, ...next }));
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const rowsRef = React.useRef<HTMLDivElement>(null);
+  const railRowRef = React.useRef<HTMLDivElement>(null);
   const search = React.useMemo(
     () => ({
       jumpToItem: (index: number, onSettled?: (outcome: JumpOutcome) => void) => {
@@ -165,16 +194,18 @@ function View({ id, initial, source }: { id: string; initial: HostState; source:
     }),
     [],
   );
-  const rail = useInputRail({ source, id, window: state.window, ready: state.ready, scrollRef, rowsRef, search });
+  const rail = useInputRail({ source, id, window: state.window, ready: state.ready, scrollRef, rowsRef, paneRef: railRowRef, search });
   return (
     <div>
       <header data-header="">
         <InputListButton rail={rail} />
       </header>
-      <div data-pane="">
+      <div ref={railRowRef} data-pane="">
         <InputRail rail={rail} />
-        <div ref={scrollRef} className="transcript-scroll">
-          <div ref={rowsRef} />
+        <div data-transcript-column="">
+          <div ref={scrollRef} className="transcript-scroll">
+            <div ref={rowsRef} />
+          </div>
         </div>
       </div>
     </div>
@@ -431,6 +462,44 @@ test("a narrow view with a mouse: the header's button opens the list as a popove
   await settle();
   assert.ok(!document.querySelector("[data-bottom-sheet]"));
   assert.equal(document.querySelectorAll("[data-input-list] [data-input-row]").length, 4);
+});
+
+test("rail stays stable without oscillating across 479/480/488/495/496px when wrapped in the transcript column", async () => {
+  const all = turns(4);
+  serve(all);
+  paneWidth = 479;
+  await mount("threshold-stability", { ready: true, window: windowOf(all) });
+
+  const col = document.querySelector<HTMLElement>("[data-transcript-column]")!;
+  assert.ok(col, "transcript column wrapper is mounted inside the outer rail row");
+
+  for (const [width, expectedShown] of [
+    [479, false],
+    [480, true],
+    [488, true],
+    [495, true],
+    [496, true],
+  ] as const) {
+    paneWidth = width;
+    for (let tick = 0; tick < 4; tick++) {
+      await React.act(async () => triggerResize());
+      assert.equal(
+        Boolean(rail()),
+        expectedShown,
+        `paneWidth=${width}px (tick ${tick}) keeps railShown=${expectedShown} without oscillating`,
+      );
+      assert.equal(
+        Boolean(document.querySelector("[data-input-list-button]")),
+        !expectedShown,
+        `paneWidth=${width}px (tick ${tick}) keeps header button complementary`,
+      );
+      assert.equal(
+        col.clientWidth,
+        expectedShown ? width - 16 : width,
+        `paneWidth=${width}px inner transcript column reflects the 16px rail without feeding back into railShown`,
+      );
+    }
+  }
 });
 
 test("the rail's list opens on the input the reader is in, focused there, not on its first row", async () => {

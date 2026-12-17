@@ -509,6 +509,14 @@ body {
   overflow-anchor: none;
 }
 
+/* Disable vertical rubber-band overscroll on the transcript scroller while
+   keeping horizontal overscroll containment from `.overflow-y-auto`: macOS
+   WKWebView elastic bounce at the bottom edge can race with programmatic
+   stick-to-bottom writes and leave a stale composited scroll offset. */
+.transcript-scroll {
+  overscroll-behavior-y: none;
+}
+
 /* Selected text is inverted ink, as on paper proofs. */
 ::selection {
   background: var(--color-fg);

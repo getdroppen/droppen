@@ -1,5 +1,5 @@
 import { CaretRightIcon, CircleNotchIcon, SquareIcon } from "@phosphor-icons/react";
-import { useState, type Ref } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useInterval } from "usehooks-ts";
 import { usePaneVisible } from "@/lib/pane-visibility";
@@ -23,9 +23,9 @@ const TICK = 30_000;
 const ROW = "flex items-baseline gap-1.5 px-2.5 py-1 font-mono text-2xs";
 
 /**
- * The list of live children that floats over the transcript.
+ * The list of live children pinned above the transcript scroller.
  *
- * # Why it floats
+ * # Why it sits above the transcript
  *
  * Background work has no transcript. A subagent writes into its own file and a
  * `run_in_background` Bash writes nowhere until it finishes, so from the main
@@ -35,8 +35,9 @@ const ROW = "flex items-baseline gap-1.5 px-2.5 py-1 font-mono text-2xs";
  * is what you do while waiting, moves the composer's own strip off screen and
  * takes the only remaining evidence with it.
  *
- * So this is `sticky`: it rides the top of the scroll area, over the messages
- * rather than above them, and stays there wherever the history is scrolled to.
+ * Placing this as a non-scrolling strip above `.transcript-scroll` keeps it
+ * visible wherever the history is scrolled to without covering top messages
+ * or coupling a `position: sticky` layer to the scroller's height.
  * It is also the *only* place background work is drawn — the strip above the
  * composer says nothing about it, because a count there and a list here were
  * the same fact twice on one screen.
@@ -101,7 +102,6 @@ export function BackgroundTaskPanel({
   now,
   onStop,
   stopping,
-  panelRef,
   defaultTasksOpen = false,
 }: {
   panel: BackgroundPanel | null;
@@ -115,8 +115,6 @@ export function BackgroundTaskPanel({
   onStop?: (subtask: LiveSubtask) => void;
   /** The `taskId`s with a stop already in flight. */
   stopping?: ReadonlySet<string>;
-  /** Ref attached directly to the sticky root so the transcript scroller can observe height changes. */
-  panelRef?: Ref<HTMLDivElement>;
   /** Initial disclosure state for per-task prompt folds (collapsed by default). */
   defaultTasksOpen?: boolean;
 }) {
@@ -149,13 +147,17 @@ export function BackgroundTaskPanel({
   };
 
   return (
-    // `sticky` keeps the card's own space in the flow and pins it once the
-    // scroll passes it, so the transcript slides *under* it — which is the
-    // whole effect. The padding is on the wrapper and made click-through, so
-    // the gap either side of the card does not swallow clicks on the messages
-    // scrolling behind it.
-    <div ref={panelRef} className="pointer-events-none sticky top-0 z-20 px-2 py-2">
-      <div className="pointer-events-auto overflow-hidden border border-border-strong bg-bg">
+    // Non-scrolling sibling strip above `.transcript-scroll`: stays pinned at
+    // the top of the pane without overlapping messages or entering WebKit's
+    // sticky composited scroll tree. Capped to at most `min(18rem, 45%)` of
+    // the transcript column and scrollable as one container so even an extreme
+    // short split pane (~80px) preserves >55% height for `.transcript-scroll`
+    // while keeping every expanded task row and its Stop button reachable.
+    <div
+      data-background-panel=""
+      className="max-h-[min(18rem,45%)] shrink-0 overflow-x-hidden overflow-y-auto border-b border-border bg-bg px-2 py-1.5"
+    >
+      <div className="border border-border-strong bg-bg">
         {foldable && (
           // The summary is the fold control rather than sitting beside one: on
           // a phone the whole line is the target, and a 12px chevron is not.
@@ -185,12 +187,7 @@ export function BackgroundTaskPanel({
           </div>
         ) : (
           open && (
-            // Capped and scrollable: a fan-out of ten, or one open prompt, must
-            // not push the transcript off the screen it is floating over. The
-            // cap is on the list rather than the card so that the summary above
-            // it — the one line that says work is still out — cannot be scrolled
-            // out of a folded-open panel.
-            <div className="max-h-64 overflow-y-auto">
+            <div>
               {panel.subtasks.map((subtask, i) => (
                 // Position is the fallback key because a transcript entry can
                 // reach us with no tool_use id, and two of those must still be

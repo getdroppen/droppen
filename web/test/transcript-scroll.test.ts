@@ -6,14 +6,18 @@ import {
   BOTTOM_SLACK_PX,
   ROW_SNAP_MAX_CUT_PX,
   bottomGap,
+  clampScrollToBottomIfDrifted,
+  createBottomClampGuard,
   holdBottomEdge,
   isAtBottom,
   isDeliberateHistoryBrowse,
   lastContentBottom,
+  maxScrollTop,
   NO_UNREAD,
   pinAfterScroll,
   pinOnSettle,
   rowStartAtTop,
+  scrollToBottom,
   scrollTopForGap,
   shouldRestoreSavedScroll,
   shouldTopUpHistory,
@@ -494,4 +498,130 @@ test("shouldRestoreSavedScroll rejects stale offsets once new items arrive and k
   // Legacy SavedScroll without explicit totalItems falls back to endIndex.
   assert.equal(shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1000 }, 1000), true);
   assert.equal(shouldRestoreSavedScroll({ stickToBottom: false, endIndex: 1000 }, 1001), false);
+});
+
+test("maxScrollTop and scrollToBottom clamp to maxTop, skip redundant writes, and pass maxTop in smooth mode", () => {
+  assert.equal(maxScrollTop({ scrollHeight: 5000, clientHeight: 800 }), 4200);
+  assert.equal(maxScrollTop({ scrollHeight: 800, clientHeight: 800 }), 0);
+  assert.equal(maxScrollTop({ scrollHeight: 300, clientHeight: 800 }), 0);
+
+  let top = 100;
+  let writes = 0;
+  const smoothCalls: { top: number; behavior?: ScrollBehavior }[] = [];
+  const el = {
+    scrollHeight: 5000,
+    clientHeight: 800,
+    get scrollTop() {
+      return top;
+    },
+    set scrollTop(v: number) {
+      writes++;
+      top = v;
+    },
+    scrollTo(opts: { top: number; behavior?: ScrollBehavior }) {
+      smoothCalls.push(opts);
+    },
+  };
+
+  // Instant mode writes clamped maxTop (4200), never out-of-bounds scrollHeight (5000).
+  assert.equal(scrollToBottom(el), 4200);
+  assert.equal(top, 4200);
+  assert.equal(writes, 1);
+
+  // Already within ±0.5px of maxTop: skip redundant write.
+  top = 4199.6;
+  assert.equal(scrollToBottom(el), 4200);
+  assert.equal(writes, 1, "within 0.5px of maxTop skips write");
+
+  top = 4200.4;
+  assert.equal(scrollToBottom(el), 4200);
+  assert.equal(writes, 1, "within +0.5px of maxTop skips write");
+
+  // Drifted past 0.5px below or above: clamps back to maxTop.
+  top = 4199.0;
+  assert.equal(scrollToBottom(el), 4200);
+  assert.equal(top, 4200);
+  assert.equal(writes, 2);
+
+  top = 4500;
+  assert.equal(scrollToBottom(el), 4200);
+  assert.equal(top, 4200);
+  assert.equal(writes, 3);
+
+  // Smooth mode passes clamped maxTop to scrollTo, never scrollHeight.
+  top = 200;
+  assert.equal(scrollToBottom(el, { smooth: true }), 4200);
+  assert.deepEqual(smoothCalls, [{ top: 4200, behavior: "smooth" }]);
+  assert.equal(writes, 3, "smooth scroll uses scrollTo instead of direct scrollTop write");
+
+  // Custom opts.scrollTo overrides el.scrollTo when supplied.
+  const customCalls: { top: number; behavior?: ScrollBehavior }[] = [];
+  assert.equal(
+    scrollToBottom(el, { smooth: true, scrollTo: (opts) => customCalls.push(opts) }),
+    4200,
+  );
+  assert.deepEqual(customCalls, [{ top: 4200, behavior: "smooth" }]);
+
+  // Short transcript clamps to 0 and is idempotent at 0.
+  el.scrollHeight = 400;
+  top = 0;
+  assert.equal(scrollToBottom(el), 0);
+  assert.equal(writes, 3);
+});
+
+test("clampScrollToBottomIfDrifted clamps any overshoot past maxTop and drift > 0.5px", () => {
+  const el = { scrollTop: 4199.7, scrollHeight: 5000, clientHeight: 800 };
+  assert.equal(clampScrollToBottomIfDrifted(el), false);
+  assert.equal(el.scrollTop, 4199.7);
+
+  // Even sub-pixel overshoot past maxTop is clamped.
+  el.scrollTop = 4200.2;
+  assert.equal(clampScrollToBottomIfDrifted(el), true);
+  assert.equal(el.scrollTop, 4200);
+
+  // Drift below maxTop - 0.5px is clamped.
+  el.scrollTop = 4198;
+  assert.equal(clampScrollToBottomIfDrifted(el), true);
+  assert.equal(el.scrollTop, 4200);
+});
+
+test("createBottomClampGuard schedules a single cancellable rAF and replaces prior pending frames", () => {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  let nextId = 1;
+  const pending = new Map<number, FrameRequestCallback>();
+  const cancelled: number[] = [];
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    pending.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelled.push(id);
+    pending.delete(id);
+  };
+  try {
+    const guard = createBottomClampGuard();
+    const calls: string[] = [];
+    guard.schedule(() => calls.push("first"));
+    guard.schedule(() => calls.push("second"));
+    assert.deepEqual(cancelled, [1], "scheduling again cancels the prior pending frame");
+    assert.equal(pending.size, 1);
+
+    // Fire the active frame.
+    for (const [id, cb] of [...pending.entries()]) {
+      pending.delete(id);
+      cb(16);
+    }
+    assert.deepEqual(calls, ["second"]);
+
+    // Scheduling then cancelling before the frame runs never invokes the callback.
+    guard.schedule(() => calls.push("third"));
+    guard.cancel();
+    assert.equal(pending.size, 0);
+    assert.deepEqual(calls, ["second"]);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+  }
 });

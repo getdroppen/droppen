@@ -787,7 +787,74 @@ test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messa
     await flush();
   });
   assert.ok((container.textContent ?? "").includes("message-10"), "new message rendered on pinned return");
-  assert.equal(scroller.scrollTop, 2400, "stickToBottom snaps scrollTop to updated scrollHeight on return");
+  assert.equal(scroller.scrollTop, 1900, "stickToBottom clamps scrollTop to maxScrollTop (2400 - 500) on return");
+
+  // Returning from display:none schedules a next-frame rAF clamp guard that fixes stale overshoot,
+  // and cancels cleanly if the pane is hidden again before the frame fires.
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  let nextRaf = 1;
+  const pendingRafs = new Map<number, FrameRequestCallback>();
+  const cancelledRafs: number[] = [];
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRaf++;
+    pendingRafs.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelledRafs.push(id);
+    pendingRafs.delete(id);
+  };
+  try {
+    await React.act(async () => {
+      setVisibleFn(false);
+      await flush();
+    });
+    pendingRafs.clear();
+    cancelledRafs.length = 0;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 0 });
+    scroller.scrollTop = 0;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
+    await React.act(async () => {
+      setVisibleFn(true);
+      await flush();
+    });
+    assert.ok(pendingRafs.size >= 1, "returning from display:none schedules a next-frame clamp guard");
+    scroller.scrollTop = 2156;
+    await React.act(async () => {
+      for (const [id, cb] of [...pendingRafs.entries()]) {
+        pendingRafs.delete(id);
+        cb(16);
+      }
+    });
+    assert.equal(scroller.scrollTop, 1900, "next-frame clamp guard clamps stale overshoot on display:none return");
+
+    await React.act(async () => {
+      setVisibleFn(false);
+      await flush();
+    });
+    pendingRafs.clear();
+    cancelledRafs.length = 0;
+    await React.act(async () => {
+      setVisibleFn(true);
+      await flush();
+    });
+    const scheduledIds = [...pendingRafs.keys()];
+    assert.ok(scheduledIds.length >= 1, "second display:none return schedules a next-frame clamp guard");
+    await React.act(async () => {
+      setVisibleFn(false);
+      await flush();
+    });
+    assert.ok(
+      scheduledIds.some((id) => cancelledRafs.includes(id)),
+      "hiding pane again cancels pending return clamp rAF",
+    );
+    assert.equal(pendingRafs.size, 0);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+  }
 
   // Draft persistence across session keys stays intact.
   const draftKey = sessionDraftKey({ machine, source: "claude", id: sessionId });
