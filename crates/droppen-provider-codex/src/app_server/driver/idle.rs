@@ -1,6 +1,19 @@
+//! Idle-exit clock, grace deadline, and graceful retirement for [`super::Driver`].
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use droppen_base::procs;
+use droppen_provider::common::QueueOutcome;
+use droppen_provider::PermissionOutcome;
+use droppen_sessions::Source;
+
+use super::super::{Cmd, RetirePhase};
+use super::Driver;
+
 impl Driver {
     /// Whether any synchronous driver state currently prevents idle exit.
-    pub(super) fn is_busy_for_idle(&self) -> bool {
+    pub(in crate::app_server) fn is_busy_for_idle(&self) -> bool {
         self.retiring
             || self.state.archived
             || self.state.archive_request.is_some()
@@ -13,7 +26,7 @@ impl Driver {
     }
 
     /// Keep `idle_since` aligned with the driver's synchronous busy state.
-    fn refresh_idle_clock(&mut self) {
+    pub(super) fn refresh_idle_clock(&mut self) {
         if self.is_busy_for_idle() {
             self.idle_since = None;
             self.idle_guard.on_busy();
@@ -28,7 +41,7 @@ impl Driver {
     /// Wakes immediately on `policy_rx.changed()`, and caps idle sleeps at 30s
     /// when no env override is active so cross-process `config.db` edits take
     /// effect within ~30–60s without per-session SQLite polling (N5 + R3-E).
-    fn next_idle_deadline(&self) -> Option<tokio::time::Instant> {
+    pub(super) fn next_idle_deadline(&self) -> Option<tokio::time::Instant> {
         if self.is_busy_for_idle() {
             return None;
         }
@@ -39,7 +52,7 @@ impl Driver {
     /// period (or immediately when an extra MCP refresh is due), unless active
     /// subagent threads (fail-closed) or non-MCP descendant processes are still
     /// running.
-    async fn idle_shutdown(&mut self) {
+    pub(super) async fn idle_shutdown(&mut self) {
         self.idle_guard.clear_backoff();
         if self.is_busy_for_idle() {
             self.idle_since = None;
@@ -172,7 +185,7 @@ impl Driver {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
-        let mut force_kill_waiters: Vec<super::ForceKillReply> = Vec::new();
+        let mut force_kill_waiters: Vec<super::super::ForceKillReply> = Vec::new();
         let mut force_kill_cleanup: Option<droppen_provider::ArchiveCleanup> = None;
         if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
             // Release the shared idle-retirement slot before parking in the

@@ -1,5 +1,20 @@
+//! Command and shim output dispatch for [`super::Driver`].
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use droppen_base::procs;
+use droppen_provider::common::{new_uuid, QueueOutcome};
+use droppen_provider::{shim, InjectError, Sent};
+use droppen_sessions::{InjectionRunState, Source};
+
+use super::super::{write, Cmd, Request, Stop, ThreadArchiveParams, OVERSIZED_MESSAGE_ERROR, RPC_TIMEOUT};
+use super::Driver;
+
 impl Driver {
-    pub(super) async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
+    pub(in crate::app_server) async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
             Cmd::Archive(reply) => {
                 if self.state.active.is_some()
@@ -234,7 +249,7 @@ impl Driver {
         Ok(())
     }
 
-    pub(super) async fn output(&mut self, output: shim::Output) -> Result<(), InjectError> {
+    pub(in crate::app_server) async fn output(&mut self, output: shim::Output) -> Result<(), InjectError> {
         if self.link.at() <= self.state.cursor {
             return Ok(());
         }
@@ -324,7 +339,7 @@ impl Driver {
                             }
                         }
                     }
-                    super::driver_io::apply_turn_ack_settings(
+                    super::super::driver_io::apply_turn_ack_settings(
                         &mut self.state,
                         &sent.params,
                         self.record.payload.chat == Some(true),
