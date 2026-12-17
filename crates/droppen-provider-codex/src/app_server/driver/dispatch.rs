@@ -17,10 +17,7 @@ impl Driver {
     pub(in crate::app_server) async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
             Cmd::Archive(reply) => {
-                if self.state.active.is_some()
-                    || !self.state.queue.is_empty()
-                    || !self.state.pending_permissions.is_empty()
-                {
+                if self.state.active.is_some() || !self.state.queue.is_empty() || !self.state.pending_permissions.is_empty() {
                     let _ = reply.send(Err(InjectError::message(
                         "Codex is running or has queued messages; stop it and clear the queue before archiving",
                     )));
@@ -142,7 +139,10 @@ impl Driver {
                 // session's next app server, still starting, in its place.
                 {
                     let mut servers = self.runs.codex_servers.lock().unwrap_or_else(|e| e.into_inner());
-                    if servers.get(&self.record.session_id).is_some_and(|handle| Arc::ptr_eq(&handle.shared, &self.shared)) {
+                    if servers
+                        .get(&self.record.session_id)
+                        .is_some_and(|handle| Arc::ptr_eq(&handle.shared, &self.shared))
+                    {
                         servers.remove(&self.record.session_id);
                     }
                 }
@@ -326,8 +326,12 @@ impl Driver {
                 let sent = self.state.queue.remove(index);
                 // Acknowledged: a turn started with it, or it was steered into
                 // the one running. Either way codex has it.
-                self.runs
-                    .host.note_receipt(Source::Codex, &self.record.session_id, &sent.id, droppen_sessions::delivery::ReceiptStatus::Sent);
+                self.runs.host.note_receipt(
+                    Source::Codex,
+                    &self.record.session_id,
+                    &sent.id,
+                    droppen_sessions::delivery::ReceiptStatus::Sent,
+                );
                 if request.starts_with("start:") {
                     if let Some(turn) = value["result"]["turn"]["id"].as_str() {
                         // A response may follow turn/completed; do not resurrect it.
@@ -339,11 +343,7 @@ impl Driver {
                             }
                         }
                     }
-                    super::super::driver_io::apply_turn_ack_settings(
-                        &mut self.state,
-                        &sent.params,
-                        self.record.payload.chat == Some(true),
-                    );
+                    super::super::driver_io::apply_turn_ack_settings(&mut self.state, &sent.params, self.record.payload.chat == Some(true));
                 }
                 QueueOutcome::Done
             };

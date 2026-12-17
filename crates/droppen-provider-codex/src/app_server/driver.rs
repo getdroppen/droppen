@@ -99,11 +99,7 @@ impl Driver {
     pub(super) async fn submit(&mut self, index: usize, steer: bool) -> Result<(), InjectError> {
         if !steer && self.idle_guard.needs_startup_capture() {
             let process_cache = self.runs.process_cache();
-            let captured = droppen_provider::children::capture_startup_children(
-                &process_cache,
-                self.record.cli_pid,
-            )
-            .await;
+            let captured = droppen_provider::children::capture_startup_children(&process_cache, self.record.cli_pid).await;
             self.idle_guard.record_startup_children(captured);
         }
         let id = format!("{}:{}", if steer { "steer" } else { "start" }, self.state.queue[index].id);

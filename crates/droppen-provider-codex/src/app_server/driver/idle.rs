@@ -84,9 +84,7 @@ impl Driver {
             }
             Err(error) => {
                 // H1: fail closed whenever Codex's state DB cannot be read or parsed.
-                let should_warn = self
-                    .last_subagent_warn
-                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+                let should_warn = self.last_subagent_warn.is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
                 if should_warn {
                     self.last_subagent_warn = Some(Instant::now());
                     tracing::warn!(
@@ -171,17 +169,13 @@ impl Driver {
             );
         }
         let close_deadline = Instant::now() + self.runs.close_grace();
-        while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref())
-            && Instant::now() < close_deadline
-        {
+        while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) && Instant::now() < close_deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         if procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) {
             self.link.kill_claude(libc::SIGTERM);
             let term_deadline = Instant::now() + self.runs.retire_term_grace();
-            while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref())
-                && Instant::now() < term_deadline
-            {
+            while procs::is_same_process(self.record.cli_pid, self.record.pid_token.as_deref()) && Instant::now() < term_deadline {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
@@ -219,11 +213,7 @@ impl Driver {
             // (never used to authorize SIGKILL — `is_same_process_strict` still
             // checks `self.record.pid_token`) so subsequent PID reuse breaks
             // out of the watch loop cleanly instead of wedging forever.
-            let watch_token = self
-                .record
-                .pid_token
-                .clone()
-                .or_else(|| procs::start_token(self.record.cli_pid));
+            let watch_token = self.record.pid_token.clone().or_else(|| procs::start_token(self.record.cli_pid));
             while procs::is_same_process(self.record.cli_pid, watch_token.as_deref()) {
                 tokio::select! {
                     maybe_reply = async {
