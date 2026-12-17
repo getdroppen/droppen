@@ -592,7 +592,7 @@ const ThinkingRow = memo(function ThinkingRow({
             </span>
           )}
           <span className="shrink-0 whitespace-nowrap">∴ {t("thinking")}</span>
-          <span className="min-w-0 flex-1 truncate not-italic text-faint/70" title={item.text}>
+          <span className="min-w-0 flex-1 truncate not-italic text-faint/70">
             {item.text.slice(0, 90).replace(/\s+/g, " ")}…
           </span>
         </span>

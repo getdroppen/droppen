@@ -442,7 +442,7 @@ export function createToolShowcaseSessions(clock: Clock = createClock()): Sessio
       detail: "Checked **588** files across `web/src`, `web/fixtures`, and `web/preview` with `0` warnings.",
       timestamp: clock.minutesAgo(3),
     }),
-    // Running background task (appears in sticky BackgroundTaskPanel with Stop button)
+    // Running background task (appears in BackgroundTaskPanel with Stop button)
     createTranscriptItem({
       role: "assistant",
       kind: "tool_use",

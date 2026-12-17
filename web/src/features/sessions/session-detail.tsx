@@ -41,16 +41,20 @@ import {
   anchorScrollDelta,
   bottomGap,
   captureViewportAnchor,
+  clampScrollToBottomIfDrifted,
+  createBottomClampGuard,
   isDeliberateHistoryBrowse,
   lastContentBottom,
   pinAfterScroll,
   pinOnSettle,
   rowStartAtTop,
+  scrollToBottom,
   shouldRestoreSavedScroll,
   shouldTopUpHistory,
   showJumpToBottom,
   trackUnread,
   unreadLabel,
+  type BottomClampGuard,
   type ScrollBox,
   type UnreadCursor,
   type ViewportAnchor,
@@ -182,11 +186,7 @@ const LANDING_MS = 1200;
 
 /** The three numbers the scroll decisions are made from, off a live element. */
 function boxOf(el: HTMLElement): ScrollBox {
-  return {
-    scrollTop: el.scrollTop,
-    scrollHeight: el.scrollHeight,
-    clientHeight: el.clientHeight,
-  };
+  return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
 }
 
 /**
@@ -399,23 +399,14 @@ export function SessionDetailInner({
   // And this session looked at: shown from the copy, its copy comes first.
   useViewSession(machine, source, id);
   const scrollRef = useRef<HTMLDivElement>(null);
-  // The one box that holds every transcript row inside the scroller; the
-  // `ResizeObserver` below watches the scroller, this box, and the sticky
-  // panel root so height changes in any of the three re-stick a pinned view.
+  // Watches the scroller and row container so viewport or row height changes
+  // (including the sibling `BackgroundTaskPanel` resizing) keep a pinned view at the bottom.
   const rowsRef = useRef<HTMLDivElement>(null);
-  // Sticky `BackgroundTaskPanel` sits inside the scroller outside `rowsRef` and
-  // occupies flow height; observe its root directly so state-frame height changes
-  // still chase the bottom without wrapping it (a wrapper would break `sticky`).
-  const panelNodeRef = useRef<HTMLDivElement | null>(null);
-  const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const topUpIfShortRef = useRef<((box: ScrollBox) => void) | null>(null);
-  const attachPanelRef = useCallback((node: HTMLDivElement | null) => {
-    const prev = panelNodeRef.current;
-    if (prev === node) return;
-    if (prev) resizeObserverRef.current?.unobserve(prev);
-    panelNodeRef.current = node;
-    if (node) resizeObserverRef.current?.observe(node);
-  }, []);
+  const lastScrollHeightRef = useRef(0);
+  const clampGuardRef = useRef<BottomClampGuard | null>(null);
+  clampGuardRef.current ??= createBottomClampGuard();
+  const cancelBottomClamp = useCallback(() => clampGuardRef.current?.cancel(), []);
   const prependAnchor = useRef<ViewportAnchor | null>(null);
   const appendAnchor = useRef<ViewportAnchor | null>(null);
   // Most recent visible row in an unpinned viewport, captured lazily (on demand
@@ -788,6 +779,7 @@ export function SessionDetailInner({
     const moreAfter = windowHasMoreAfterRef.current;
     const effectivePinned = moreAfter ? false : pinned;
     stickToBottom.current = effectivePinned;
+    if (!effectivePinned) cancelBottomClamp();
     // Mirrored into state only on a change, so the steady stream of pinned
     // publishes while a turn streams in costs no render.
     if (effectivePinned !== atBottomRef.current) {
@@ -820,13 +812,40 @@ export function SessionDetailInner({
       unreadCursor.current = { ...unreadCursor.current, count: 0 };
       setUnread(0);
     }
-  }, []);
+  }, [cancelBottomClamp]);
 
+  /** Next-frame clamp guard after a pinned shrink or `display: none` return. */
+  const scheduleBottomClamp = useCallback(() => {
+    const { source: reqSource, id: reqId } = latestSessionPropsRef.current;
+    clampGuardRef.current?.schedule(() => {
+      const el = scrollRef.current;
+      if (!el || !paneVisibleRef.current || el.clientHeight === 0 || !stickToBottom.current || windowHasMoreAfterRef.current) return;
+      if (latestSessionPropsRef.current.source !== reqSource || latestSessionPropsRef.current.id !== reqId) return;
+      if (clampScrollToBottomIfDrifted(el)) {
+        lastScrollTop.current = el.scrollTop;
+        publishPin(true, boxOf(el));
+      }
+    });
+  }, [publishPin]);
+
+  /** Stick `el` to the clamped bottom, respecting the open landing window and scheduling a post-shrink rAF clamp. */
+  const stickAtBottom = useCallback((el: HTMLElement, prevHeight: number) => {
+    const shrank = prevHeight > 0 && el.scrollHeight < prevHeight;
+    scrollToBottom(el);
+    if (performance.now() < landingUntil.current) {
+      const up = rowStartAtTop(el);
+      if (up !== null) el.scrollTop = up;
+    } else if (shrank) {
+      scheduleBottomClamp();
+    }
+    lastScrollTop.current = el.scrollTop;
+  }, [scheduleBottomClamp]);
   /** Put the view back on the newest row and follow it again. */
   const glueToBottom = useCallback(
     (smooth: boolean) => {
       const el = scrollRef.current;
       if (!el) return;
+      cancelBottomClamp();
       openedForLatestRef.current = true;
       if (windowHasMoreAfterRef.current) {
         prependAnchor.current = null;
@@ -835,14 +854,13 @@ export function SessionDetailInner({
         void jumpToTail();
         return;
       }
-      if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      else el.scrollTop = el.scrollHeight;
+      const maxTop = scrollToBottom(el, { smooth });
       lastScrollTop.current = el.scrollTop;
       // Pinned from this instant, not when the animation lands: the height can
       // change while it runs, and the observer below has to keep chasing it.
-      publishPin(true, { ...boxOf(el), scrollTop: el.scrollHeight });
+      publishPin(true, { ...boxOf(el), scrollTop: maxTop });
     },
-    [jumpToTail, publishPin],
+    [cancelBottomClamp, jumpToTail, publishPin],
   );
 
   const beginLoadEarlier = useCallback(
@@ -932,6 +950,7 @@ export function SessionDetailInner({
     unpin: unpinForSearch,
   });
   const rootRef = useRef<HTMLDivElement>(null);
+  const railRowRef = useRef<HTMLDivElement>(null);
   // The find chord opens the bar, not from behind the recording modal.
   useFindShortcut(rootRef, () => viewHeld() || search.openBar(), !!data);
   // The way back to where the unread messages begin for a reader arriving at
@@ -949,7 +968,7 @@ export function SessionDetailInner({
     window: data,
   });
   // The way back to any input of the session's (`input-rail.tsx`): asked for only once live, never marks anything seen.
-  const inputs = useInputRail({ source, id, window: data, ready: connection === "live" && !awaitingLive, scrollRef, rowsRef, search });
+  const inputs = useInputRail({ source, id, window: data, ready: connection === "live" && !awaitingLive, scrollRef, rowsRef, paneRef: railRowRef, search });
   useReportSeen(session, {
     attentive: paneVisible && (seat?.attentive ?? true),
     atBottom: !windowHasMoreAfter && atBottom,
@@ -1000,6 +1019,8 @@ export function SessionDetailInner({
     prependAnchor.current = null;
     appendAnchor.current = null;
     lastVisibleAnchor.current = null;
+    cancelBottomClamp();
+    lastScrollHeightRef.current = 0;
     if (scrollAnchorTimer.current) {
       clearTimeout(scrollAnchorTimer.current);
       scrollAnchorTimer.current = null;
@@ -1046,6 +1067,7 @@ export function SessionDetailInner({
       landingUntil.current = performance.now() + LANDING_MS;
     }
     return () => {
+      cancelBottomClamp();
       const hadPendingScrollAnchor = scrollAnchorTimer.current !== null;
       if (scrollAnchorTimer.current) {
         clearTimeout(scrollAnchorTimer.current);
@@ -1078,12 +1100,12 @@ export function SessionDetailInner({
           : null,
       });
     };
-  }, [source, id, saveScroll, getSavedScroll, jumpToTail, readAnchorIndex]);
+  }, [source, id, saveScroll, getSavedScroll, jumpToTail, readAnchorIndex, cancelBottomClamp]);
 
   /**
    * Chase the bottom while the height under it is still settling.
    *
-   * A transcript is pinned by assigning `scrollHeight` to `scrollTop`, and the
+   * A transcript is pinned by clamping `scrollTop` to `maxScrollTop`, and the
    * height that lands there is only as good as the moment it was read: an image
    * decodes, a fold opens, a web font swaps, the phone keyboard shortens the
    * box. Each one leaves the view halfway up — and an idle session gets no
@@ -1108,45 +1130,37 @@ export function SessionDetailInner({
       // A hidden keep-alive screen (`display: none`) reports 0×0 boxes: ignore
       // until it is visible again so scroll position and pin state stay intact.
       if (!paneVisibleRef.current || el.clientHeight === 0) return;
-      if (stickToBottom.current && !windowHasMoreAfterRef.current) {
-        el.scrollTop = el.scrollHeight;
-        // An image decoding during the open is a re-landing too — see the
-        // landing window in the layout effect.
-        if (performance.now() < landingUntil.current) {
-          const up = rowStartAtTop(el);
-          if (up !== null) el.scrollTop = up;
-        }
-        lastScrollTop.current = el.scrollTop;
-      }
+      const prevHeight = lastScrollHeightRef.current;
+      lastScrollHeightRef.current = el.scrollHeight;
+      if (stickToBottom.current && !windowHasMoreAfterRef.current) stickAtBottom(el, prevHeight);
       const box = boxOf(el);
       publishPin(stickToBottom.current, box);
       topUpIfShortRef.current?.(box);
     });
-    // The viewport, the transcript rows, and the sticky background-task panel
-    // (when mounted): a phone keyboard opening, the composer growing, or a state
-    // frame resizing the sticky panel all shift the distance to the bottom.
-    resizeObserverRef.current = observer;
+    // The viewport and the transcript rows: a phone keyboard opening, the
+    // composer growing, or the sibling background-task strip resizing all
+    // change the scroller's `clientHeight` or row height.
     observer.observe(el);
     observer.observe(rows);
-    if (panelNodeRef.current) observer.observe(panelNodeRef.current);
-    // A hand on the transcript ends the landing window; programmatic scrolls
-    // (the opening stick, a jump, the fixture's own) do not.
+    // A hand on the transcript ends the landing window and cancels any pending
+    // post-shrink clamp; programmatic scrolls do not.
     const stopLanding = () => {
       landingUntil.current = 0;
       pendingJumpToTail.current = false;
+      cancelBottomClamp();
     };
     el.addEventListener("wheel", stopLanding, { passive: true });
     el.addEventListener("touchmove", stopLanding, { passive: true });
     el.addEventListener("pointerdown", stopLanding);
     return () => {
-      resizeObserverRef.current = null;
+      cancelBottomClamp();
       topUpIfShortRef.current = null;
       observer.disconnect();
       el.removeEventListener("wheel", stopLanding);
       el.removeEventListener("touchmove", stopLanding);
       el.removeEventListener("pointerdown", stopLanding);
     };
-  }, [hasFeed, publishPin]);
+  }, [hasFeed, publishPin, cancelBottomClamp, stickAtBottom]);
 
   const bgPanel = data
     ? backgroundPanel({
@@ -1220,6 +1234,7 @@ export function SessionDetailInner({
       landingUntil.current = performance.now() + LANDING_MS;
     }
 
+    const prevHeight = lastScrollHeightRef.current;
     const pAnchor = prependAnchor.current;
     const aAnchor = appendAnchor.current;
     const saved = pendingRestore.current;
@@ -1236,7 +1251,7 @@ export function SessionDetailInner({
         } else {
           stickToBottom.current = true;
           openedForLatestRef.current = true;
-          el.scrollTop = el.scrollHeight;
+          scrollToBottom(el);
         }
         lastScrollTop.current = el.scrollTop;
       } else {
@@ -1264,25 +1279,14 @@ export function SessionDetailInner({
         if (!restored && !windowHasMoreAfter) {
           stickToBottom.current = true;
           openedForLatestRef.current = true;
-          el.scrollTop = el.scrollHeight;
+          scrollToBottom(el);
         }
         lastScrollTop.current = el.scrollTop;
       }
     } else if (stickToBottom.current) {
       prependAnchor.current = null;
       appendAnchor.current = null;
-      el.scrollTop = el.scrollHeight;
-      // A landing is brought to a row's start, so the top line is not a
-      // sentence continued from above the fold. Only while the open is still
-      // settling: later landings are the stream's, and lining those up too
-      // would shift the view under a reader watching it. Taken into
-      // `lastScrollTop` straight away, so the scroll event this queues reads
-      // as our own and the view stays pinned to what comes next.
-      if (performance.now() < landingUntil.current) {
-        const up = rowStartAtTop(el);
-        if (up !== null) el.scrollTop = up;
-      }
-      lastScrollTop.current = el.scrollTop;
+      stickAtBottom(el, prevHeight);
     } else if (pAnchor) {
       if (windowStart < pAnchor.startIndex) {
         const delta = anchorScrollDelta(el, rowsRef.current, pAnchor);
@@ -1325,7 +1329,7 @@ export function SessionDetailInner({
       } else if (!windowHasMoreAfter && !search.jumping) {
         stickToBottom.current = true;
         openedForLatestRef.current = true;
-        el.scrollTop = el.scrollHeight;
+        scrollToBottom(el);
       }
       lastScrollTop.current = el.scrollTop;
     }
@@ -1346,6 +1350,7 @@ export function SessionDetailInner({
     const cursor = trackUnread(unreadCursor.current, windowTotal, stickToBottom.current && !windowHasMoreAfter);
     if (cursor.count !== unreadCursor.current.count) setUnread(cursor.count);
     unreadCursor.current = cursor;
+    if (el.clientHeight > 0) lastScrollHeightRef.current = el.scrollHeight;
     const box = boxOf(el);
     publishPin(stickToBottom.current, box);
     // A page of history that has settled in — or a request that came back with
@@ -1363,26 +1368,29 @@ export function SessionDetailInner({
     // A transcript too short to scroll never fires a scroll event, and its
     // first unread message may be on screen from the start.
     firstUnread.check();
-  }, [source, id, hasFeed, hasPanel, connection, awaitingLive, windowItems, windowStart, windowEnd, windowTotal, windowHasMore, windowHasMoreAfter, isLoadingEarlier, isLoadingLater, isResyncing, historyError, search.jumping, beginLoadEarlier, cancelLoadEarlier, saveScroll, jumpToTail, publishPin, settlePin, firstUnread.check]);
+  }, [source, id, hasFeed, hasPanel, connection, awaitingLive, windowItems, windowStart, windowEnd, windowTotal, windowHasMore, windowHasMoreAfter, isLoadingEarlier, isLoadingLater, isResyncing, historyError, search.jumping, beginLoadEarlier, cancelLoadEarlier, saveScroll, jumpToTail, publishPin, settlePin, stickAtBottom, firstUnread.check]);
 
   const wasVisible = useRef(paneVisible);
   useLayoutEffect(() => {
     const returned = paneVisible && !wasVisible.current;
     wasVisible.current = paneVisible;
+    if (!paneVisible) cancelBottomClamp();
     if (!returned || !hasFeed) return;
     const el = scrollRef.current;
     if (!el || el.clientHeight === 0) return;
     // Toggling `display: none` on a keep-alive screen resets browser `scrollTop`
     // to 0; restore the pinned bottom or the reader's saved scroll offset.
-    if (stickToBottom.current) {
-      el.scrollTop = el.scrollHeight;
+    if (stickToBottom.current && !windowHasMoreAfterRef.current) {
+      scrollToBottom(el);
       lastScrollTop.current = el.scrollTop;
+      scheduleBottomClamp();
     } else if (el.scrollTop !== lastScrollTop.current) {
       el.scrollTop = lastScrollTop.current;
     }
+    lastScrollHeightRef.current = el.scrollHeight;
     publishPin(stickToBottom.current, boxOf(el));
     firstUnread.check();
-  }, [paneVisible, hasFeed, publishPin, firstUnread.check]);
+  }, [paneVisible, hasFeed, publishPin, firstUnread.check, cancelBottomClamp, scheduleBottomClamp]);
 
   if (isPending || isError || !data) {
     return (
@@ -1608,9 +1616,23 @@ export function SessionDetailInner({
           the scroller's box rather than scrolling with the rows inside it. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Its own stacking context: the rail's count is drawn over the rows and
-          their sticky background tasks, and stays under everything outside. */}
-      <div className="isolate flex min-h-0 flex-1">
+          the background-task strip, and stays under everything outside. */}
+      <div ref={railRowRef} className="isolate flex min-h-0 flex-1">
       <InputRail rail={inputs} flush={paneActions !== undefined} />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <BackgroundTaskPanel
+        panel={bgPanel}
+        stopping={stoppingTasks}
+        onStop={(subtask) => {
+          const taskId = subtask.taskId;
+          if (taskId === undefined) return;
+          if (!window.confirm(t("Stop the background task \"{{name}}\"? It cannot be resumed.", { name: subtask.text }))) {
+            return;
+          }
+          setStoppingTasks((prev) => new Set(prev).add(taskId));
+          stopTask.mutate({ source: summary.source, taskId });
+        }}
+      />
       <div
         ref={scrollRef}
         onScroll={() => {
@@ -1690,29 +1712,6 @@ export function SessionDetailInner({
         // transcript's vertical scroll.
         className="transcript-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
       >
-        {/* First child of the scroll container, so `sticky top-0` pins it to
-            the top of the transcript wherever the history is scrolled to —
-            which is the point: a session minding background work writes
-            nothing, so scrolling up to read while you wait would otherwise
-            take away the only evidence that anything is still happening. */}
-        <BackgroundTaskPanel
-          panel={bgPanel}
-          panelRef={attachPanelRef}
-          stopping={stoppingTasks}
-          onStop={(subtask) => {
-            const taskId = subtask.taskId;
-            if (taskId === undefined) return;
-            // Asked before it is done, because it cannot be undone: a stopped
-            // subagent's work is gone, and a stopped shell leaves whatever it
-            // had half-written on disk. The question names the child rather
-            // than the count, so a mis-tap on a phone is caught by reading it.
-            if (!window.confirm(t("Stop the background task \"{{name}}\"? It cannot be resumed.", { name: subtask.text }))) {
-              return;
-            }
-            setStoppingTasks((prev) => new Set(prev).add(taskId));
-            stopTask.mutate({ source: summary.source, taskId });
-          }}
-        />
         {/* The top of an offline copy the plan's retention trimmed: the rest is on the computer (cloud mode only). */}
         {!data.hasMoreBefore && CopyWindowNotice && <CopyWindowNotice source={summary.source} id={id} />}
         {data.hasMoreBefore && (
@@ -1775,9 +1774,8 @@ export function SessionDetailInner({
             <span className="text-faint/70">{t("send a message below to start the session")}</span>
           </div>
         ))}
-        {/* One box around every row, observed alongside the scroller and sticky
-            panel root so height changes in any of them keep a pinned view at the
-            bottom. Deliberately not a virtual list — dynamic heights,
+        {/* One box around every row, observed alongside the scroller so height
+            changes in either keep a pinned view at the bottom. Deliberately not a virtual list — dynamic heights,
             stick-to-bottom and prepend anchoring all fight it, and taking
             message rows out of the DOM breaks visible text selection and
             in-page find. Collapsed `<details>` bodies mount lazily on open to
@@ -1834,6 +1832,7 @@ export function SessionDetailInner({
         </RunningTasksContext.Provider>
         </PairingContext.Provider>
         </OpenSessionContext.Provider>
+      </div>
       </div>
       </div>
       {/* A strip between the transcript and the composer, not a layer over the

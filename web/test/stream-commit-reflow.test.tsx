@@ -419,7 +419,7 @@ test("streaming deltas commit once, skip lastContentBottom while pinned, and sta
   assert.equal(view.commits.length, 5, "each delta must produce exactly one React commit (no DeliveryStore second commit)");
   assert.equal(qsaDataTi, 0, "lastContentBottom must not query [data-ti] while pinned=true");
   assert.equal(scrollTopWrites, 5, "pinned stream must still stick to bottom on each delta");
-  assert.equal(scrollTop, scrollHeight, "scrollTop follows new scrollHeight");
+  assert.equal(scrollTop, scrollHeight - 800, "scrollTop follows clamped maxScrollTop");
 
   // 2. Five state frames (only sizeBytes/updatedAt change): layoutEffect skipped completely (0 scrollTop writes, 0 qsa).
   view.commits.length = 0;
@@ -546,9 +546,10 @@ test("state frames that mount or resize BackgroundTaskPanel keep a pinned transc
 
   const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
   let scrollHeight = 5000;
+  let clientHeight = 800;
   let scrollTop = 4200;
   Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
-  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => clientHeight, configurable: true });
   Object.defineProperty(scroller, "scrollTop", {
     get: () => scrollTop,
     set: (v: number) => { scrollTop = v; },
@@ -557,9 +558,9 @@ test("state frames that mount or resize BackgroundTaskPanel keep a pinned transc
 
   await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
 
-  // 1. State frame causes BackgroundTaskPanel to appear (background: 0 -> 1) and pushes scrollHeight down by 80px.
+  // 1. State frame mounts BackgroundTaskPanel above `.transcript-scroll`, shrinking its clientHeight by 80px.
   const baseSummary = summaryOf(sessionId, true, 12_000, "2026-12-01T00:12:00Z");
-  scrollHeight = 5080;
+  clientHeight = 720;
   await React.act(async () => {
     view.mux.frame({
       sub: view.subId,
@@ -593,17 +594,19 @@ test("state frames that mount or resize BackgroundTaskPanel keep a pinned transc
       questions: [],
     });
   });
-  assert.equal(scrollTop, 5080, "sticky BackgroundTaskPanel appearing on a state frame re-sticks scrollTop to scrollHeight");
+  assert.equal(scrollTop, 4280, "BackgroundTaskPanel appearing re-sticks scrollTop to clamped maxScrollTop (5000 - 720)");
 
-  // Verify the sticky panel root (first child of scroller) is observed by ResizeObserver without an extra wrapper.
-  const stickyPanel = scroller.firstElementChild as HTMLElement;
-  assert.ok(stickyPanel?.className.includes("sticky"), "BackgroundTaskPanel keeps sticky directly on the scroller child");
+  // Verify BackgroundTaskPanel sits outside `.transcript-scroll` as a non-sticky preceding sibling.
+  const panel = view.host.querySelector<HTMLElement>("[data-background-panel]")!;
+  assert.ok(panel, "BackgroundTaskPanel root is mounted");
+  assert.equal(scroller.contains(panel), false, "BackgroundTaskPanel must render outside .transcript-scroll");
+  assert.equal(panel.nextElementSibling, scroller, "BackgroundTaskPanel sits directly above .transcript-scroll");
+  assert.equal(panel.className.includes("sticky"), false, "BackgroundTaskPanel must not use position: sticky");
   const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller));
   assert.ok(ro, "scroller ResizeObserver is active");
-  assert.ok(ro.observed.has(stickyPanel), "ResizeObserver observes BackgroundTaskPanel's sticky root");
 
-  // 2. A second state frame adds another task row, growing the mounted sticky panel by 40px.
-  scrollHeight = 5120;
+  // 2. A second state frame adds another task row, growing the sibling panel by 40px -> scroller clientHeight shrinks by 40px.
+  clientHeight = 680;
   await React.act(async () => {
     view.mux.frame({
       sub: view.subId,
@@ -644,11 +647,12 @@ test("state frames that mount or resize BackgroundTaskPanel keep a pinned transc
       receipts: [],
       questions: [],
     });
-    ro.trigger(stickyPanel);
+    ro.trigger(scroller);
   });
-  assert.equal(scrollTop, 5120, "ResizeObserver on sticky BackgroundTaskPanel re-sticks scrollTop when mounted panel grows");
+  assert.equal(scrollTop, 4320, "ResizeObserver on scroller re-sticks scrollTop when sibling panel shrinks clientHeight");
 
-  // 3. Clearing background tasks unmounts the panel and unobserves the old sticky element.
+  // 3. Clearing background tasks unmounts the panel and restores scroller clientHeight to 800.
+  clientHeight = 800;
   await React.act(async () => {
     view.mux.frame({
       sub: view.subId,
@@ -667,7 +671,8 @@ test("state frames that mount or resize BackgroundTaskPanel keep a pinned transc
       questions: [],
     });
   });
-  assert.ok(ro.unobserved.includes(stickyPanel), "unmounting BackgroundTaskPanel unobserves its sticky root");
+  assert.equal(view.host.querySelector("[data-background-panel]"), null, "clearing tasks unmounts BackgroundTaskPanel");
+  assert.equal(scrollTop, 4200, "unmounting panel clamps scrollTop back to 5000 - 800");
 });
 
 test("shrinking a mounted BackgroundTaskPanel on a short transcript triggers automatic history top-up", async (t) => {
@@ -691,9 +696,10 @@ test("shrinking a mounted BackgroundTaskPanel on a short transcript triggers aut
 
   const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
   let scrollHeight = 950;
-  let scrollTop = 150;
+  let clientHeight = 720;
+  let scrollTop = 230;
   Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
-  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => clientHeight, configurable: true });
   Object.defineProperty(scroller, "scrollTop", {
     get: () => scrollTop,
     set: (v: number) => { scrollTop = v; },
@@ -715,7 +721,7 @@ test("shrinking a mounted BackgroundTaskPanel on a short transcript triggers aut
   });
 
   const baseSummary = summaryOf(sessionId, true, 12_000, "2026-12-01T00:12:00Z");
-  // Mount the sticky panel with two tasks; transcript + panel fills the viewport (> 880px), so no top-up yet.
+  // Mount the panel with two tasks; scroller fills its 720px viewport (950 > 720 + 80), so no top-up yet.
   await React.act(async () => {
     view.mux.frame({
       sub: view.subId,
@@ -746,13 +752,12 @@ test("shrinking a mounted BackgroundTaskPanel on a short transcript triggers aut
   });
   assert.equal(historyRequests, 0, "no top-up while viewport is full");
 
-  const stickyPanel = scroller.firstElementChild as HTMLElement;
-  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(stickyPanel));
-  assert.ok(ro, "ResizeObserver is observing the mounted sticky panel");
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller));
+  assert.ok(ro, "ResizeObserver is observing the scroller");
 
-  // State frame drops one task while keeping the panel mounted (`hasPanel` stays true),
-  // shortening the scroller under `clientHeight + slack`; RO triggers top-up immediately.
-  scrollHeight = 720;
+  // State frame drops one task, shrinking the sibling panel so the scroller's clientHeight grows
+  // to 900px (950 <= 900 + 80); RO on scroller triggers top-up immediately.
+  clientHeight = 900;
   await React.act(async () => {
     view.mux.frame({
       sub: view.subId,
@@ -780,10 +785,10 @@ test("shrinking a mounted BackgroundTaskPanel on a short transcript triggers aut
       receipts: [],
       questions: [],
     });
-    ro.trigger(stickyPanel);
+    ro.trigger(scroller);
     await new Promise((r) => setTimeout(r, 30));
   });
-  assert.equal(historyRequests, 1, "shrinking the mounted sticky panel triggers automatic history top-up");
+  assert.equal(historyRequests, 1, "shrinking the sibling panel grows scroller clientHeight and triggers history top-up");
 });
 
 test("bubble mode skips historical bubble re-renders, commits once per delta, and updates on cross-run results and live flip", async (t) => {
@@ -1466,9 +1471,9 @@ test("switching between two instant-chat sessions without remounting preserves e
     configurable: true,
   });
 
-  // Switch B -> A (lands pinned at 5000), then scroll A UP to scrollTop = 320 (unpinned).
+  // Switch B -> A (lands pinned at clamped maxScrollTop 4200), then scroll A UP to scrollTop = 320 (unpinned).
   await React.act(async () => setActiveId(idA));
-  assert.equal(scrollTop, 5000, "A starts pinned at bottom before scrolling up");
+  assert.equal(scrollTop, 4200, "A starts pinned at clamped bottom before scrolling up");
   await React.act(async () => {
     scrollTop = 320;
     scroller.dispatchEvent(new window.Event("scroll"));
@@ -1476,18 +1481,18 @@ test("switching between two instant-chat sessions without remounting preserves e
   assert.equal(scrollTop, 320);
 
   // Now switch the SAME SessionDetailInner instance from A -> cached B:
-  // B must land pinned at the bottom (scrollHeight = 5000), NOT inherit A's 320!
+  // B must land pinned at clamped maxScrollTop (4200), NOT inherit A's 320!
   await React.act(async () => setActiveId(idB));
-  assert.equal(scrollTop, 5000, "cached session B opens pinned at bottom instead of inheriting A's scrollTop");
+  assert.equal(scrollTop, 4200, "cached session B opens pinned at clamped bottom instead of inheriting A's scrollTop");
 
   // Switching back to A while unchanged restores its saved unpinned scrollTop (320).
   await React.act(async () => setActiveId(idA));
   assert.equal(scrollTop, 320, "returning to unchanged A restores its own unpinned scrollTop");
 
   // Leave A again, then deliver a new live message to A while viewing B:
-  // new items invalidate stale SavedScroll so returning to A opens at the newest bottom (5000).
+  // new items invalidate stale SavedScroll so returning to A opens at clamped bottom (4200).
   await React.act(async () => setActiveId(idB));
-  assert.equal(scrollTop, 5000, "cached session B still opens pinned at bottom");
+  assert.equal(scrollTop, 4200, "cached session B still opens pinned at clamped bottom");
   await React.act(async () => {
     mux.frame({
       sub: subA,
@@ -1502,7 +1507,41 @@ test("switching between two instant-chat sessions without remounting preserves e
   });
 
   await React.act(async () => setActiveId(idA));
-  assert.equal(scrollTop, 5000, "returning to A after new items arrived discards stale SavedScroll and pins to bottom");
+  assert.equal(scrollTop, 4200, "returning to A after new items arrived discards stale SavedScroll and pins to clamped bottom");
+
+  // Pending shrink rAF on session A must be cancelled when switching to session B.
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  let nextRafId = 1;
+  const pendingRafs = new Map<number, FrameRequestCallback>();
+  const cancelledRafs: number[] = [];
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    pendingRafs.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelledRafs.push(id);
+    pendingRafs.delete(id);
+  };
+  t.after(() => {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+  });
+
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller))!;
+  assert.ok(ro, "scroller ResizeObserver is active for session switch rAF test");
+  await React.act(async () => ro.trigger(scroller));
+  pendingRafs.clear();
+
+  scrollHeight = 4600;
+  await React.act(async () => ro.trigger(scroller));
+  assert.equal(pendingRafs.size, 1, "shrink on session A schedules a clamp rAF");
+  const rafFromSessionA = [...pendingRafs.keys()][0]!;
+  await React.act(async () => setActiveId(idB));
+  assert.ok(cancelledRafs.includes(rafFromSessionA), "switching sessions cancels pending clamp rAF from departing session");
+  assert.equal(pendingRafs.has(rafFromSessionA), false, "departing session's clamp rAF is no longer pending");
 });
 
 test("unpinned head-trim from live deltas compensates scrollTop so the anchored row stays at the same viewport offset", async (t) => {
@@ -1900,4 +1939,202 @@ test("touch devices render the non-shortcut boundary hint on the very first rend
     observedBoundaryTexts.every((text) => !/Ctrl\+F|⌘F/.test(text)),
     "touch device must never flash keyboard shortcut text on any frame",
   );
+});
+
+test("pinned shrink schedules a next-frame rAF clamp and cancels cleanly on user interaction or unmount", async (t) => {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  let nextRafId = 1;
+  const pendingRafs = new Map<number, FrameRequestCallback>();
+  const cancelledRafs: number[] = [];
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    pendingRafs.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelledRafs.push(id);
+    pendingRafs.delete(id);
+  };
+  t.after(() => {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+  });
+
+  const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const sessionId = "90000000-0000-0000-0000-000000000009";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 5000;
+  let scrollTop = 4200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller))!;
+  assert.ok(ro, "scroller ResizeObserver is active");
+
+  // Seed lastScrollHeightRef at 5000.
+  await React.act(async () => {
+    ro.trigger(scroller);
+  });
+  pendingRafs.clear();
+
+  // 1. Pinned height shrink (e.g. StepGroup collapse): clamps synchronously AND schedules 1 rAF.
+  scrollHeight = 4600;
+  await React.act(async () => {
+    ro.trigger(scroller);
+  });
+  assert.equal(scrollTop, 3800, "shrink clamps synchronously to 4600 - 800");
+  assert.equal(pendingRafs.size, 1, "pinned shrink schedules one next-frame clamp guard");
+
+  // Simulate compositor/browser leaving stale overshoot before the rAF runs; rAF clamps it back.
+  scrollTop = 4056;
+  await React.act(async () => {
+    for (const [id, cb] of [...pendingRafs.entries()]) {
+      pendingRafs.delete(id);
+      cb(16);
+    }
+  });
+  assert.equal(scrollTop, 3800, "rAF clamp guard corrects stale overshoot back to maxTop");
+
+  // 2a. Wheel alone (WITHOUT unpinning / changing scrollTop) cancels a pending shrink rAF immediately.
+  scrollHeight = 4300;
+  await React.act(async () => {
+    ro.trigger(scroller);
+  });
+  assert.equal(scrollTop, 3500);
+  assert.equal(pendingRafs.size, 1, "second shrink schedules rAF");
+  const pendingBeforeWheel = [...pendingRafs.keys()][0]!;
+
+  await React.act(async () => {
+    scroller.dispatchEvent(new window.Event("wheel"));
+  });
+  assert.ok(cancelledRafs.includes(pendingBeforeWheel), "wheel alone cancels pending rAF clamp even while still pinned");
+  assert.equal(pendingRafs.size, 0, "no pending rAF remains after wheel");
+
+  // 2b. Unpinning via upward scroll (WITHOUT wheel) also cancels a pending shrink rAF and preserves scrollTop.
+  scrollHeight = 4150;
+  await React.act(async () => {
+    ro.trigger(scroller);
+  });
+  assert.equal(scrollTop, 3350);
+  assert.equal(pendingRafs.size, 1, "third shrink schedules rAF");
+  const pendingBeforeUnpin = [...pendingRafs.keys()][0]!;
+
+  await React.act(async () => {
+    scrollTop = 2000;
+    propsOf(scroller).onScroll?.();
+  });
+  assert.ok(cancelledRafs.includes(pendingBeforeUnpin), "unpinning via scroll-up cancels pending rAF clamp");
+  assert.equal(pendingRafs.size, 0, "no pending rAF remains after scroll-up unpin");
+  assert.equal(scrollTop, 2000, "user scroll position is preserved");
+
+  // 3. Re-pin, trigger a shrink, then unmount before rAF fires -> cleanup cancels the rAF cleanly.
+  scrollTop = 3350;
+  await React.act(async () => {
+    propsOf(scroller).onScroll?.();
+  });
+  scrollHeight = 4000;
+  await React.act(async () => {
+    ro.trigger(scroller);
+  });
+  assert.equal(pendingRafs.size, 1, "fourth shrink schedules rAF");
+  const pendingBeforeUnmount = [...pendingRafs.keys()][0]!;
+  await view.unmount();
+  assert.ok(cancelledRafs.includes(pendingBeforeUnmount), "unmounting cancels pending rAF clamp");
+  assert.equal(pendingRafs.size, 0);
+});
+
+test("expanding and collapsing a foldable BackgroundTaskPanel re-clamps pinned scrollTop via ResizeObserver", async (t) => {
+  const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const sessionId = "90000000-0000-0000-0000-000000000010";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let clientHeight = 200;
+  let scrollTop = 1800;
+  const scrollHeight = 2000;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => clientHeight, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller))!;
+  assert.ok(ro, "scroller ResizeObserver is active");
+
+  // 1. Mount 4 background tasks (folded by default -> panel takes 40px, scroller shrinks to 160px).
+  const tasks = Array.from({ length: 4 }, (_, i) => ({
+    id: `short-task-${i}`,
+    toolUseId: `tu-short-${i}`,
+    description: `Background worker ${i}`,
+    startedAt: "2026-12-01T00:12:00Z",
+    taskType: "local_bash",
+  }));
+  clientHeight = 160;
+  const baseSummary = summaryOf(sessionId, true, 12_000, "2026-12-01T00:12:00Z");
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: {
+        ...baseSummary,
+        resident: { ...baseSummary.resident!, background: tasks.length, tasks },
+      },
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 2000,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+
+  const panel = view.host.querySelector<HTMLElement>("[data-background-panel]")!;
+  assert.ok(panel, "BackgroundTaskPanel mounts above .transcript-scroll");
+  assert.ok(panel.className.includes("max-h-[min(18rem,45%)]"), "outer panel caps height to min(18rem, 45%)");
+  assert.ok(panel.className.includes("overflow-y-auto"), "outer panel is scrollable so short panes never trap expanded rows");
+  assert.equal(scrollTop, 1840, "folded panel re-clamps pinned scrollTop to 2000 - 160");
+
+  // 2. Expand the folded panel: all 4 task rows and stop buttons render, panel grows to 90px (scroller shrinks to 110px).
+  const toggleBtn = panel.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false", "4-task panel starts folded");
+  clientHeight = 110;
+  await React.act(async () => {
+    toggleBtn.click();
+    ro.trigger(scroller);
+  });
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true", "clicking summary expands panel");
+  assert.equal(
+    panel.querySelectorAll('button[aria-label="stop this background task"]').length,
+    4,
+    "all 4 background tasks render stop buttons inside the scrollable panel",
+  );
+  assert.equal(scrollTop, 1890, "expanding panel triggers ResizeObserver re-clamp to 2000 - 110");
+
+  // 3. Collapse the panel again: scroller regains height (160px) and re-clamps scrollTop back down to 1840.
+  clientHeight = 160;
+  await React.act(async () => {
+    toggleBtn.click();
+    ro.trigger(scroller);
+  });
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false", "clicking summary again folds panel");
+  assert.equal(scrollTop, 1840, "collapsing panel triggers ResizeObserver re-clamp back to 2000 - 160");
 });

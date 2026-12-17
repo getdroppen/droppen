@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { BackgroundTaskPanel } from "../src/features/sessions/background-panel.js";
+import { writeBackgroundPanelOpen } from "../src/features/sessions/background-prefs.js";
 import {
   ServerQueueList,
   parkedHead,
@@ -59,7 +60,7 @@ function subtask(over: Partial<LiveSubtask> = {}): LiveSubtask {
   };
 }
 
-/* ── the panel floating over the transcript ─────────────────────────────── */
+/* ── the panel pinned above the transcript ──────────────────────────────── */
 
 test("nothing running draws no panel at all", () => {
   assert.equal(draw(<BackgroundTaskPanel panel={null} />), "");
@@ -72,7 +73,56 @@ test("a count is drawn only when there is no list to draw instead", () => {
   const html = draw(<BackgroundTaskPanel panel={{ kind: "background", count: 2, subtasks: [] }} />);
   assert.match(html, /2 background tasks running/);
   assert.doesNotMatch(html, /<details/, "nothing to expand into");
-  assert.match(html, /sticky/, "it still rides the top of the scroll area");
+  const rootTag = /^<div\b[^>]*data-background-panel=""[^>]*>/.exec(html);
+  assert.ok(rootTag, "outer root carries data-background-panel");
+  assert.match(rootTag[0], /\bshrink-0\b/, "outer panel root is a non-shrinking strip above the scroller");
+  assert.match(
+    rootTag[0],
+    /(?:^|[\s"])max-h-\[min\(18rem,45%\)\](?=[\s"])/,
+    "outer panel root caps height relative to the transcript column for short viewports",
+  );
+  assert.match(rootTag[0], /\boverflow-y-auto\b/, "outer panel root scrolls vertically instead of clipping rows in short splits");
+  assert.match(rootTag[0], /\boverflow-x-hidden\b/, "outer panel root prevents horizontal overflow");
+  assert.doesNotMatch(rootTag[0], /\boverflow-hidden\b/, "outer panel root must not clip expanded tasks with overflow-hidden");
+  assert.doesNotMatch(rootTag[0], /\bsticky\b/, "outer panel root is not sticky inside the scroll container");
+  assert.doesNotMatch(html, /\bsticky\b/, "no element in the panel uses sticky positioning");
+});
+
+test("expanded multi-task panel shares one bounded scroll container so extreme short panes stay reachable", () => {
+  const many = Array.from({ length: 12 }, (_, i) =>
+    subtask({ id: `u${i}`, taskId: `bg-${i}`, text: `task ${i}`, startedAt: "2026-08-30T03:50:00Z", detail: `prompt ${i}` }),
+  );
+  const prevStorage = globalThis.localStorage;
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+  };
+  writeBackgroundPanelOpen(storage, true);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: storage,
+  });
+  let html: string;
+  try {
+    html = draw(
+      <BackgroundTaskPanel
+        now={NOW}
+        panel={{ kind: "background", count: 12, subtasks: many }}
+        onStop={() => {}}
+      />,
+    );
+  } finally {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+  }
+  const rootTag = /^<div\b[^>]*data-background-panel=""[^>]*>/.exec(html);
+  assert.ok(rootTag, "outer root carries data-background-panel");
+  assert.match(rootTag[0], /\bshrink-0\b/, "outer root keeps sibling strip sizing");
+  assert.match(rootTag[0], /(?:^|[\s"])max-h-\[min\(18rem,45%\)\](?=[\s"])/, "outer root caps height to min(18rem, 45%)");
+  assert.match(rootTag[0], /\boverflow-y-auto\b/, "outer root scrolls summary and tasks together without clipping");
+  assert.doesNotMatch(html, /\boverflow-hidden\b/, "no overflow-hidden wrapper traps expanded rows at 0px height");
+  assert.match(html, /<button\b[^>]*aria-expanded="true"/, "fold summary button is expanded");
+  assert.equal(html.match(/aria-label="stop this background task"/g)?.length, 12, "all 12 stop buttons render in the scrollable panel");
 });
 
 test("every child is a row, with no count and no fold in front of them", () => {
