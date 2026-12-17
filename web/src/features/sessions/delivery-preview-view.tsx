@@ -53,7 +53,7 @@ export function useDeliveryPreviews(key: string, frame: DeliveryFrame, enabled: 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const previews = useMemo(() => {
     if (!enabled) return EMPTY_PREVIEWS;
-    if (state.entries.length === 0 && state.claimed.length === 0 && frame.queue.length === 0) return EMPTY_PREVIEWS;
+    if (state.entries.length === 0 && !state.retryBag?.length && state.claimed.length === 0 && frame.queue.length === 0) return EMPTY_PREVIEWS;
     // Reading `store.total()` outside the subscribed snapshot is intentional:
     // `seenTotal` is only used inside `reconcileDeliveries` as the `after`
     // watermark for newly adopted queue rows (never rendered directly), only
@@ -96,7 +96,7 @@ export function usePendingDeliveries(key: string): number {
   }, [key]);
   const read = useCallback(() => {
     const state = stores.get(key)?.getSnapshot();
-    return state ? state.entries.filter((entry) => !entry.echoed && !entry.dropped && !entry.hidden).length : 0;
+    return state ? state.entries.filter((entry) => !entry.echoed && !entry.dropped).length : 0;
   }, [key]);
   return useSyncExternalStore(subscribe, read, read);
 }

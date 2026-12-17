@@ -34,32 +34,13 @@ use crate::limits::classify_agy_error;
 
 pub(crate) use handle::{Cmd, Handle, Message, State};
 use idle::IdleState;
-use mcp::{AgyRuntime, McpRenewal, RespawnError};
+use mcp::{AgyRuntime, McpRenewal};
 use rotation::{RotationAction, RotationState};
 
-const CONFIG_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(60) };
+const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const TURBO_FLAG: &str = "--dangerously-skip-permissions";
 const TURBO_MODE: &str = "auto";
 const MAX_RESPAWNS_PER_TURN: usize = 4;
-
-/// Failure returned by a per-turn or post-respawn configuration RPC.
-enum ConfigError {
-    /// Explicit agent rejection or transport error; child config state is known.
-    Rejected(InjectError),
-    /// Config RPC exceeded `CONFIG_TIMEOUT`; the child may have applied the
-    /// change or queued stale `config_option_update` notifications on its old
-    /// connection, so the child process must be replaced before another turn.
-    TimedOut(String),
-}
-
-impl ConfigError {
-    fn message(&self) -> String {
-        match self {
-            Self::Rejected(err) => err.to_string(),
-            Self::TimedOut(reason) => reason.clone(),
-        }
-    }
-}
 
 /// Per-turn in-flight message, monotonic turn id, and cancel-escalation clock.
 #[derive(Default)]
@@ -401,12 +382,9 @@ impl Driver {
                 let want_turbo = permission == TURBO_PERMISSION;
                 if want_turbo != self.turbo && self.turn.in_flight.is_none() {
                     if let Err(error) = self.respawn(self.account_id.clone(), want_turbo, false, false).await {
-                        let msg = self.host.redact(&error.message());
+                        let msg = self.host.redact(&error.to_string());
                         self.append_records(&[Record::Error { message: &msg }.stamped()]).await;
                         self.host.poke_feed(Source::Agy, &self.session_id);
-                        if matches!(error, RespawnError::RestoreConfig { .. }) && self.fatal.is_none() {
-                            self.fatal = Some(msg);
-                        }
                     }
                 }
             }
@@ -474,22 +452,7 @@ impl Driver {
                 break;
             }
             if let Err(error) = self.respawn(desired_account.clone(), desired_turbo, account_changed, true).await {
-                match error {
-                    RespawnError::Open(err) => {
-                        self.finish_failed(&next, &err.to_string(), self.fatal.is_none()).await;
-                    }
-                    RespawnError::RestoreConfig { err, prior_mode } => {
-                        let reason = err.message();
-                        self.finish_failed(&next, &reason, false).await;
-                        if matches!(err, ConfigError::TimedOut(_)) {
-                            if self.isolate_and_respawn(prior_mode).await && self.fatal.is_none() && self.rotation.hold.is_none() {
-                                Box::pin(self.pump()).await;
-                            }
-                        } else if self.fatal.is_none() {
-                            self.fatal = Some(self.host.redact(&reason));
-                        }
-                    }
-                }
+                self.finish_failed(&next, &error.to_string()).await;
                 return;
             }
         }
@@ -505,18 +468,7 @@ impl Driver {
 
         // Apply model, effort, and permission mode if requested.
         if let Err(error) = self.configure_turn(&next).await {
-            match error {
-                ConfigError::Rejected(err) => {
-                    self.finish_failed(&next, &err.to_string(), true).await;
-                }
-                ConfigError::TimedOut(reason) => {
-                    let prior_mode = self.prior_non_turbo_mode(self.turbo);
-                    self.finish_failed(&next, &reason, false).await;
-                    if self.isolate_and_respawn(prior_mode).await && self.fatal.is_none() && self.rotation.hold.is_none() {
-                        Box::pin(self.pump()).await;
-                    }
-                }
-            }
+            self.finish_failed(&next, &error.to_string()).await;
             return;
         }
 
@@ -536,7 +488,7 @@ impl Driver {
         let content = match build_prompt_blocks(&self.host.paths, &next.text, &next.images, &next.files, &caps).await {
             Ok(content) => content,
             Err(reason) => {
-                self.finish_failed(&next, &reason, true).await;
+                self.finish_failed(&next, &reason).await;
                 return;
             }
         };
@@ -565,7 +517,7 @@ impl Driver {
         self.host.poke_feed(Source::Agy, &self.session_id);
     }
 
-    async fn set_category_option(&mut self, cat: &str, label: &str, wanted: &str) -> Result<bool, ConfigError> {
+    async fn set_category_option(&mut self, cat: &str, label: &str, wanted: &str) -> Result<bool, InjectError> {
         let (cfg_id, current) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             option_for(&guard.options, cat)
@@ -575,16 +527,12 @@ impl Driver {
         if cfg_id.is_empty() || current.as_deref() == Some(wanted) {
             return Ok(false);
         }
-        let updated = match tokio::time::timeout(
+        let updated = tokio::time::timeout(
             CONFIG_TIMEOUT,
             self.runtime.conn.set_config_option(&self.agent_session_id, &cfg_id, wanted),
         )
         .await
-        {
-            Ok(Ok(updated)) => updated,
-            Ok(Err(err)) => return Err(ConfigError::Rejected(err)),
-            Err(_) => return Err(ConfigError::TimedOut(format!("timed out switching Antigravity {label}"))),
-        };
+        .map_err(|_| InjectError::message(format!("timed out switching Antigravity {label}")))??;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let State { options, modes, .. } = &mut *guard;
         *options = updated;
@@ -592,7 +540,7 @@ impl Driver {
         Ok(true)
     }
 
-    async fn configure_turn(&mut self, msg: &Message) -> Result<(), ConfigError> {
+    async fn configure_turn(&mut self, msg: &Message) -> Result<(), InjectError> {
         let mut changed = false;
         if let Some(model) = msg.model.as_deref() {
             changed |= self.set_category_option(category::MODEL, "model", model).await?;
@@ -605,7 +553,7 @@ impl Driver {
             if has_mode_option {
                 changed |= self.set_category_option(category::MODE, "permission mode", permission).await?;
             } else {
-                changed |= self.set_legacy_mode(permission).await?;
+                changed |= self.set_legacy_mode(permission).await;
             }
         }
         if changed {
@@ -731,7 +679,7 @@ impl Driver {
         }
     }
 
-    async fn finish_failed(&mut self, msg: &Message, error: &str, allow_pump: bool) {
+    async fn finish_failed(&mut self, msg: &Message, error: &str) {
         let error = self.host.redact(error);
         if !msg.is_continuation {
             self.host.note_receipt(Source::Agy, &self.session_id, &msg.id, ReceiptStatus::Failed);
@@ -747,9 +695,6 @@ impl Driver {
         }
         self.host.poke_feed(Source::Agy, &self.session_id);
         self.notify_turn(InjectionRunState::Failed, Some(error), false);
-        if allow_pump && self.fatal.is_none() && self.rotation.hold.is_none() {
-            Box::pin(self.pump()).await;
-        }
     }
 
     /// Force-terminate the child process after an unacknowledged cancel or

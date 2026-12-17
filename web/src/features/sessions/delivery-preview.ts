@@ -15,6 +15,8 @@ type ReceiptStatus = components["schemas"]["ReceiptStatus"];
  * has said everything it can.
  */
 export const ECHO_GRACE_ITEMS = 3;
+export const MAX_RETRY_BAG = 20;
+export const RETRY_BAG_MAX_ITEMS = 50;
 const QUEUE_PREVIEW_CHARS = 200;
 let receiptSequence = 0;
 /** Display-only identity, including on non-secure LAN HTTP origins. */
@@ -45,12 +47,6 @@ export interface DeliveryPreview {
   truncated?: boolean;
   echoed?: boolean;
   dropped?: boolean;
-  /**
-   * Visually hidden from pending previews after leaving the queue past grace
-   * without `"sent"`, while retaining `resend` so a late `"failed"` receipt can
-   * restore the retry card.
-   */
-  hidden?: boolean;
   attachments?: number;
   /** The id this tab sent it under; what its server receipt is found by. */
   clientMessageId?: string;
@@ -65,8 +61,25 @@ export interface DeliveryPreview {
   /** The whole message, for putting it back in the queue if the server drops it. */
   resend?: { text: string; images?: string[]; files?: string[] };
 }
+/**
+ * Bounded off-list retry payload retained after a local queued send leaves the
+ * queue past grace without `"sent"`. Excluded from `entries[]`, echo matching,
+ * `claimed` watermarks, and `store.idle()`, so it only resurfaces when a late
+ * `"failed"` receipt matches its `clientMessageId`.
+ */
+export interface HiddenRetry {
+  id: string;
+  clientMessageId: string;
+  queueId?: string;
+  text: string;
+  truncated?: boolean;
+  attachments?: number;
+  leftQueueAt: number;
+  resend: { text: string; images?: string[]; files?: string[] };
+}
 export interface DeliveryState {
   entries: DeliveryPreview[];
+  retryBag?: HiddenRetry[];
   claimed: number[];
   total: number;
 }
@@ -113,6 +126,7 @@ function matchesEllipsisFallback(entry: DeliveryPreview, text: string): boolean 
 /** One transcript row can acknowledge only one send, and never a send made later. */
 export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame): DeliveryState {
   const entries = state.entries.map((entry) => ({ ...entry }));
+  const retryBag = state.retryBag ? state.retryBag.map((item) => ({ ...item })) : [];
   const claimed = new Set(state.claimed);
   const listed = (queueId: string | undefined) => queueId !== undefined && frame.queue.some((queued) => queued.id === queueId);
   // A receipt is the server's word, so it outranks every guess below: it names
@@ -155,10 +169,40 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     }
     if (receipt.status === "sent" && entry.sentAt === undefined && !listed(entry.queueId)) entry.sentAt = frame.totalItems;
     // Withdrawn from another tab's queue panel, or lost: drop adopted rows
-    // with no resend payload, and unhide local rows so the retry card shows.
-    if (receipt.status === "failed") {
-      if (!entry.resend) entry.dropped = true;
-      else entry.hidden = false;
+    // with no resend payload; local rows stay visible as retry cards.
+    if (receipt.status === "failed" && !entry.resend) entry.dropped = true;
+  }
+  // Check off-list retry payloads against authoritative receipts by
+  // `clientMessageId`: `"failed"` restores the retry card into `entries[]`,
+  // while `"sent"` or advancing past `RETRY_BAG_MAX_ITEMS` retires the payload.
+  for (let i = retryBag.length - 1; i >= 0; i--) {
+    const item = retryBag[i];
+    if (!item) continue;
+    const receipt = frame.receipts?.find((candidate) => candidate.clientMessageId === item.clientMessageId);
+    if (receipt?.status === "failed") {
+      retryBag.splice(i, 1);
+      if (receipt.qid) {
+        for (const other of entries) {
+          if (!other.clientMessageId && other.id === `queue:${receipt.qid}`) other.dropped = true;
+        }
+      }
+      if (!entries.some((entry) => entry.clientMessageId === item.clientMessageId)) {
+        const queueId = receipt.qid ?? item.queueId;
+        entries.push({
+          id: item.id,
+          clientMessageId: item.clientMessageId,
+          ...(queueId ? { queueId } : {}),
+          text: item.text,
+          ...(item.truncated ? { truncated: true } : {}),
+          ...(item.attachments ? { attachments: item.attachments } : {}),
+          after: frame.totalItems,
+          sending: false,
+          receipt: "failed",
+          resend: item.resend,
+        });
+      }
+    } else if (receipt?.status === "sent" || frame.totalItems - item.leftQueueAt >= RETRY_BAG_MAX_ITEMS) {
+      retryBag.splice(i, 1);
     }
   }
   // Two-phase queue binding: match by existing `queueId` or exact 200-char
@@ -215,17 +259,17 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     if (listed(entry.queueId)) {
       entry.seenInQueue = true;
       entry.leftQueueAt = undefined;
-      entry.hidden = false;
     } else if (entry.seenInQueue && entry.leftQueueAt === undefined && !entry.sending && entry.receipt !== "failed") {
       entry.leftQueueAt = frame.totalItems;
     }
   }
   // Two-phase transcript echo matching: exact matches claim first so a
   // truncated entry ending in a literal 200th-char `…` cannot steal the echo
-  // of another send that shares only the first 199 chars.
+  // of another send that shares only the first 199 chars. Failed entries never
+  // consume echoes so a same-text user line cannot swallow a retry card.
   for (const matcher of [matchesExact, matchesEllipsisFallback]) {
     for (const entry of entries) {
-      if (entry.echoed || entry.dropped) continue;
+      if (entry.echoed || entry.dropped || entry.receipt === "failed") continue;
       const found = frame.items.findIndex((item, offset) => {
         const index = frame.startIndex + offset;
         return index >= entry.after && !claimed.has(index) && item.role === "user" && item.kind === "text" && matcher(entry, item.text);
@@ -242,8 +286,8 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
   // sending, or explicitly marked failed (which offer retry/dismiss).
   // When falling back via `leftQueueAt` (receipt never reached `"sent"`), gate
   // window eviction on `frame.startIndex > entry.leftQueueAt` rather than
-  // `entry.after` so a long wait in the queue never evicts a just-departed
-  // local send before a late `"failed"` receipt can restore its retry card.
+  // `entry.after`; local entries with `resend` move into bounded `retryBag` so
+  // they exit `entries[]`, echo matching, and `claimed` watermarks immediately.
   for (const entry of entries) {
     if (entry.echoed || entry.dropped || entry.sending || entry.receipt === "failed" || listed(entry.queueId)) continue;
     if (entry.receipt === "sent" && entry.sentAt !== undefined) {
@@ -252,21 +296,40 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     }
     if (entry.leftQueueAt !== undefined) {
       if (frame.totalItems - entry.leftQueueAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.leftQueueAt) {
-        if (entry.resend) entry.hidden = true;
-        else entry.echoed = true;
+        if (entry.resend && entry.clientMessageId && frame.totalItems - entry.leftQueueAt < RETRY_BAG_MAX_ITEMS) {
+          const existingIdx = retryBag.findIndex((item) => item.clientMessageId === entry.clientMessageId);
+          if (existingIdx >= 0) retryBag.splice(existingIdx, 1);
+          retryBag.push({
+            id: entry.id,
+            clientMessageId: entry.clientMessageId,
+            ...(entry.queueId ? { queueId: entry.queueId } : {}),
+            text: entry.text,
+            ...(entry.truncated ? { truncated: true } : {}),
+            ...(entry.attachments ? { attachments: entry.attachments } : {}),
+            leftQueueAt: entry.leftQueueAt,
+            resend: entry.resend,
+          });
+        }
+        entry.echoed = true;
       }
     }
   }
+  const boundedRetryBag = retryBag.length > MAX_RETRY_BAG ? retryBag.slice(-MAX_RETRY_BAG) : retryBag;
   // Keep a tombstone while an old queue frame still lists the message. Otherwise
   // a fast transcript / slow state frame would resurrect an already shown send.
   const remaining = entries.filter((entry) => !(entry.echoed || entry.dropped)
     || frame.queue.some((queued) => queued.id === entry.queueId));
   const earliest = Math.min(frame.totalItems, ...remaining.map((entry) => entry.after));
-  return { entries: remaining, claimed: [...claimed].filter((index) => index >= earliest), total: Math.max(state.total, frame.totalItems) };
+  return {
+    entries: remaining,
+    ...(boundedRetryBag.length ? { retryBag: boundedRetryBag } : {}),
+    claimed: [...claimed].filter((index) => index >= earliest),
+    total: Math.max(state.total, frame.totalItems),
+  };
 }
 
 export function visibleDeliveries(state: DeliveryState, queue: readonly Queued[]): DeliveryPreview[] {
-  return state.entries.filter((entry) => !entry.echoed && !entry.dropped && !entry.hidden
+  return state.entries.filter((entry) => !entry.echoed && !entry.dropped
     && !queue.some((queued) => queued.id === entry.queueId));
 }
 
@@ -277,17 +340,27 @@ export type DeliveryAction =
   | { type: "drop"; queueId: string };
 
 export function changeDelivery(state: DeliveryState, action: DeliveryAction): DeliveryState {
+  const nextRetryBag = state.retryBag
+    ? state.retryBag.filter((item) => {
+      if (action.type === "start") return !action.entry.clientMessageId || item.clientMessageId !== action.entry.clientMessageId;
+      if (action.type === "dismiss") return item.id !== action.id;
+      if (action.type === "drop") return item.queueId !== action.queueId;
+      return true;
+    })
+    : undefined;
+  const bagField = nextRetryBag?.length ? { retryBag: nextRetryBag } : {};
+  const { retryBag: _ignored, ...baseState } = state;
   if (action.type === "start") {
     // One preview per named message: a send whose answer was lost and that the
     // server later turned out to have is the same message, not a second one.
     const named = action.entry.clientMessageId;
     if (named && state.entries.some((entry) => entry.clientMessageId === named)) {
-      return { ...state, entries: state.entries.map((entry) =>
+      return { ...baseState, ...bagField, entries: state.entries.map((entry) =>
         entry.clientMessageId === named ? { ...entry, ...action.entry, id: entry.id } : entry) };
     }
-    return { ...state, entries: [...state.entries, action.entry] };
+    return { ...baseState, ...bagField, entries: [...state.entries, action.entry] };
   }
-  return { ...state, entries: state.entries.flatMap((entry) => {
+  return { ...baseState, ...bagField, entries: state.entries.flatMap((entry) => {
     if (action.type === "drop") return [{ ...entry, dropped: entry.dropped || entry.queueId === action.queueId }];
     if (entry.id !== action.id) return [entry];
     if (action.type === "dismiss") return [];
@@ -311,15 +384,18 @@ function sameClaimed(a: readonly number[], b: readonly number[]): boolean {
 }
 
 /**
- * Whether two delivery states hold the same previews and claimed echoes,
- * ignoring `total`. `total` advances on every transcript delta, so including
- * it in the subscribed snapshot would notify listeners — and force a second
- * synchronous commit before paint — on every frame even with no pending sends.
+ * Whether two delivery states hold the same previews, retry payloads, and
+ * claimed echoes, ignoring `total`. `total` advances on every transcript delta,
+ * so including it in the subscribed snapshot would notify listeners — and force
+ * a second synchronous commit before paint — on every frame even with no
+ * pending sends.
  */
 function sameDeliveryVisible(a: DeliveryState, b: DeliveryState): boolean {
-  if (a.entries.length !== b.entries.length || !sameClaimed(a.claimed, b.claimed)) return false;
-  if (a.entries.length === 0) return true;
-  return JSON.stringify(a.entries) === JSON.stringify(b.entries);
+  const aBag = a.retryBag ?? [];
+  const bBag = b.retryBag ?? [];
+  if (a.entries.length !== b.entries.length || aBag.length !== bBag.length || !sameClaimed(a.claimed, b.claimed)) return false;
+  if (a.entries.length === 0 && aBag.length === 0) return true;
+  return JSON.stringify(a.entries) === JSON.stringify(b.entries) && JSON.stringify(aBag) === JSON.stringify(bBag);
 }
 
 /** Shared by multiple panes and kept through a layout/route remount. Never sends. */
@@ -339,7 +415,7 @@ export function createDeliveryStore(total: number) {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     change: (action: DeliveryAction) => publish(changeDelivery({ ...state, total: seenTotal }, action)),
     reconcile: (frame: DeliveryFrame) => {
-      if (state.entries.length === 0 && state.claimed.length === 0 && frame.queue.length === 0) {
+      if (state.entries.length === 0 && !state.retryBag?.length && state.claimed.length === 0 && frame.queue.length === 0) {
         seenTotal = Math.max(seenTotal, frame.totalItems);
         return;
       }

@@ -5,8 +5,8 @@ import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-  changeDelivery, createDeliveryStore, emptyDeliveryState, nextDeliveryId, reconcileDeliveries, visibleDeliveries,
-  type DeliveryFrame, type DeliveryState,
+  changeDelivery, createDeliveryStore, emptyDeliveryState, MAX_RETRY_BAG, nextDeliveryId, reconcileDeliveries,
+  RETRY_BAG_MAX_ITEMS, visibleDeliveries, type DeliveryFrame, type DeliveryState,
 } from "../src/features/sessions/delivery-preview.js";
 import { DeliveryPreviews } from "../src/features/sessions/delivery-preview-view.js";
 
@@ -413,8 +413,8 @@ test("window sliding past `after` while queued preserves a local send for a late
   assert.deepEqual(failedState.entries[0]?.resend, { text });
 
   // Branch B: if no failed receipt has arrived yet, advancing ECHO_GRACE_ITEMS
-  // hides the pending preview card while keeping `resend` in state so a late
-  // `"failed"` receipt still restores the retry card.
+  // removes the entry from `entries[]` and moves its `resend` payload into
+  // bounded `retryBag` so a late `"failed"` receipt still restores the retry card.
   const byGrace = reconcileDeliveries(departed, frame({
     queue: [],
     receipts: rQueued,
@@ -423,8 +423,9 @@ test("window sliding past `after` while queued preserves a local send for a late
     totalItems: 263,
   }));
   assert.deepEqual(shown(byGrace), [], "pending preview hides after ECHO_GRACE_ITEMS");
-  assert.equal(byGrace.entries.length, 1, "local resend payload stays retained while receipt is unconfirmed");
-  assert.equal(byGrace.entries[0]?.hidden, true);
+  assert.equal(byGrace.entries.length, 0, "entry leaves entries[] once moved to retryBag");
+  assert.equal(byGrace.retryBag?.length, 1, "local resend payload moves into retryBag");
+  assert.equal(byGrace.retryBag?.[0]?.clientMessageId, "c-late-fail");
 
   const lateFailedAfterGrace = reconcileDeliveries(byGrace, frame({
     queue: [],
@@ -435,24 +436,20 @@ test("window sliding past `after` while queued preserves a local send for a late
   assert.deepEqual(shown(lateFailedAfterGrace), [text], "late failed receipt restores the hidden retry card");
   assert.equal(lateFailedAfterGrace.entries[0]?.receipt, "failed");
   assert.deepEqual(lateFailedAfterGrace.entries[0]?.resend, { text });
+  assert.equal(lateFailedAfterGrace.retryBag, undefined, "restored item leaves retryBag");
 
-  // Once the server confirms `"sent"` past grace (or echoes it), the hidden entry is pruned.
-  let sentAfterHidden = reconcileDeliveries(byGrace, frame({
+  // Once the server confirms `"sent"`, the item is retired from `retryBag` immediately.
+  const sentAfterHidden = reconcileDeliveries(byGrace, frame({
     queue: [],
     receipts: [receipt("c-late-fail", "q-late-fail", "sent")],
     startIndex: 60,
     totalItems: 263,
   }));
-  sentAfterHidden = reconcileDeliveries(sentAfterHidden, frame({
-    queue: [],
-    receipts: [receipt("c-late-fail", "q-late-fail", "sent")],
-    startIndex: 60,
-    totalItems: 266,
-  }));
-  assert.equal(sentAfterHidden.entries.length, 0, "confirmed sent past grace prunes the entry");
+  assert.equal(sentAfterHidden.entries.length, 0);
+  assert.equal(sentAfterHidden.retryBag, undefined, "confirmed sent retires the retryBag payload");
 
   // Branch C: window sliding past `leftQueueAt` alone (delta 262 - 260 = 2 < ECHO_GRACE_ITEMS)
-  // independently hides the pending preview without relying on ECHO_GRACE_ITEMS.
+  // independently moves the entry to `retryBag` without relying on ECHO_GRACE_ITEMS.
   const byWindow = reconcileDeliveries(departed, frame({
     queue: [],
     receipts: rQueued,
@@ -460,7 +457,192 @@ test("window sliding past `after` while queued preserves a local send for a late
     totalItems: 262,
   }));
   assert.deepEqual(shown(byWindow), [], "window sliding past leftQueueAt independently hides pending preview");
-  assert.equal(byWindow.entries[0]?.hidden, true);
+  assert.equal(byWindow.entries.length, 0);
+  assert.equal(byWindow.retryBag?.length, 1);
+});
+
+test("retryBag never steals a same-text echo from a later send, and failed retry cards never consume user echoes", () => {
+  const sameText = "deploy staging now";
+
+  // Helper: put send A into `retryBag` after leaving queue past grace.
+  const makeHiddenA = () => {
+    let s = changeDelivery(emptyDeliveryState(10), {
+      type: "start",
+      entry: { id: "a", text: sameText, after: 10, sending: true, clientMessageId: "c-a", resend: { text: sameText, images: ["img-a.png"] } },
+    });
+    s = changeDelivery(s, { type: "accepted", id: "a", queueId: "q-a" });
+    s = reconcileDeliveries(s, frame({ queue: [queued("q-a", sameText)], receipts: [receipt("c-a", "q-a", "queued")], startIndex: 10, totalItems: 10 }));
+    s = reconcileDeliveries(s, frame({ queue: [], receipts: [receipt("c-a", "q-a", "queued")], startIndex: 10, totalItems: 10 }));
+    s = reconcileDeliveries(s, frame({
+      queue: [],
+      receipts: [receipt("c-a", "q-a", "queued")],
+      items: [assistant("1"), assistant("2"), assistant("3")],
+      startIndex: 10,
+      totalItems: 13,
+    }));
+    assert.equal(s.entries.length, 0);
+    assert.equal(s.retryBag?.length, 1);
+    return s;
+  };
+
+  // Variant 1: A in retryBag + same-text B succeeds with one user echo + A fails in the SAME frame.
+  let sameFrame = makeHiddenA();
+  sameFrame = changeDelivery(sameFrame, {
+    type: "start",
+    entry: { id: "b", text: sameText, after: 13, sending: true, clientMessageId: "c-b", resend: { text: sameText } },
+  });
+  sameFrame = changeDelivery(sameFrame, { type: "accepted", id: "b", queueId: "q-b" });
+  sameFrame = reconcileDeliveries(sameFrame, frame({
+    items: [user(sameText)],
+    startIndex: 13,
+    totalItems: 14,
+    receipts: [receipt("c-a", "q-a", "failed"), receipt("c-b", "q-b", "sent")],
+  }));
+  assert.equal(sameFrame.entries.length, 1, "B consumed the echo and cleared; only failed A remains");
+  assert.equal(sameFrame.entries[0]?.clientMessageId, "c-a");
+  assert.equal(sameFrame.entries[0]?.receipt, "failed");
+  assert.deepEqual(sameFrame.entries[0]?.resend, { text: sameText, images: ["img-a.png"] });
+  assert.equal(sameFrame.retryBag, undefined);
+
+  // Variant 2: A in retryBag + B consumes echo on frame N + A's failed receipt arrives on frame N+1.
+  let nextFrame = makeHiddenA();
+  nextFrame = changeDelivery(nextFrame, {
+    type: "start",
+    entry: { id: "b", text: sameText, after: 13, sending: true, clientMessageId: "c-b", resend: { text: sameText } },
+  });
+  nextFrame = changeDelivery(nextFrame, { type: "accepted", id: "b", queueId: "q-b" });
+  nextFrame = reconcileDeliveries(nextFrame, frame({
+    items: [user(sameText)],
+    startIndex: 13,
+    totalItems: 14,
+    receipts: [receipt("c-b", "q-b", "sent")],
+  }));
+  assert.equal(nextFrame.entries.length, 0, "B consumed its own echo without interference from retryBag A");
+  assert.equal(nextFrame.retryBag?.length, 1, "A stays in retryBag awaiting terminal receipt");
+  nextFrame = reconcileDeliveries(nextFrame, frame({
+    items: [user(sameText)],
+    startIndex: 13,
+    totalItems: 14,
+    receipts: [receipt("c-a", "q-a", "failed")],
+  }));
+  assert.equal(nextFrame.entries.length, 1);
+  assert.equal(nextFrame.entries[0]?.clientMessageId, "c-a");
+  assert.equal(nextFrame.entries[0]?.receipt, "failed");
+  assert.deepEqual(nextFrame.entries[0]?.resend, { text: sameText, images: ["img-a.png"] });
+
+  // Variant 3: an already-visible failed retry card is NEVER swallowed by a same-text user echo
+  // (e.g. a backend wrote Record::User before prompt() failed, or the user re-sent identical text).
+  const afterEcho = reconcileDeliveries(nextFrame, frame({
+    items: [user(sameText)],
+    startIndex: 14,
+    totalItems: 15,
+    receipts: [receipt("c-a", "q-a", "failed")],
+  }));
+  assert.equal(afterEcho.entries.length, 1, "failed retry card must not consume transcript echo");
+  assert.equal(afterEcho.entries[0]?.receipt, "failed");
+  assert.deepEqual(afterEcho.entries[0]?.resend, { text: sameText, images: ["img-a.png"] });
+});
+
+test("retryBag exits claimed watermarks, enforces item/size bounds, and allows store idle cleanup on unmount", () => {
+  // 1. Moving an unconfirmed send into retryBag lets old `claimed` indices prune normally.
+  let state = changeDelivery(emptyDeliveryState(10), {
+    type: "start",
+    entry: { id: "a", text: "first", after: 10, sending: true, clientMessageId: "c-a", resend: { text: "first" } },
+  });
+  state = changeDelivery(state, { type: "accepted", id: "a", queueId: "q-a" });
+  state = reconcileDeliveries(state, frame({ queue: [queued("q-a", "first")], receipts: [receipt("c-a", "q-a", "queued")], startIndex: 10, totalItems: 10 }));
+  // Another send echoes at index 10 while A is still queued -> claimed holds [10].
+  state = start(state, "other", "other msg");
+  state = reconcileDeliveries(state, frame({
+    queue: [queued("q-a", "first")],
+    receipts: [receipt("c-a", "q-a", "queued")],
+    items: [user("other msg")],
+    startIndex: 10,
+    totalItems: 11,
+  }));
+  assert.deepEqual(state.claimed, [10], "claimed pinned while A is still in entries[]");
+  // A leaves queue and passes grace -> moves to retryBag; entries[] is now empty, so claimed prunes!
+  state = reconcileDeliveries(state, frame({ queue: [], receipts: [receipt("c-a", "q-a", "queued")], startIndex: 11, totalItems: 11 }));
+  state = reconcileDeliveries(state, frame({
+    queue: [],
+    receipts: [receipt("c-a", "q-a", "queued")],
+    items: [assistant("1"), assistant("2"), assistant("3")],
+    startIndex: 11,
+    totalItems: 14,
+  }));
+  assert.equal(state.entries.length, 0);
+  assert.equal(state.retryBag?.length, 1);
+  assert.deepEqual(state.claimed, [], "retryBag must not pin claimed watermark");
+
+  // 2. Watermark expiry: once `totalItems - leftQueueAt >= RETRY_BAG_MAX_ITEMS`, item is auto-evicted.
+  const expired = reconcileDeliveries(state, frame({
+    queue: [],
+    receipts: [],
+    startIndex: 11 + RETRY_BAG_MAX_ITEMS,
+    totalItems: 11 + RETRY_BAG_MAX_ITEMS,
+  }));
+  assert.equal(expired.retryBag, undefined, "stale retryBag entry expires after RETRY_BAG_MAX_ITEMS");
+
+  // 3. FIFO cap: pushing more than MAX_RETRY_BAG entries drops the oldest payloads.
+  let capped = emptyDeliveryState(100);
+  for (let i = 0; i < MAX_RETRY_BAG + 5; i++) {
+    const cid = `c-cap-${i}`;
+    const qid = `q-cap-${i}`;
+    capped = changeDelivery(capped, {
+      type: "start",
+      entry: { id: `loc-${i}`, text: `msg-${i}`, after: 100, sending: true, clientMessageId: cid, resend: { text: `msg-${i}` } },
+    });
+    capped = changeDelivery(capped, { type: "accepted", id: `loc-${i}`, queueId: qid });
+    capped = reconcileDeliveries(capped, frame({ queue: [queued(qid, `msg-${i}`)], receipts: [receipt(cid, qid, "queued")], startIndex: 100, totalItems: 100 }));
+    capped = reconcileDeliveries(capped, frame({ queue: [], receipts: [receipt(cid, qid, "queued")], startIndex: 100, totalItems: 100 }));
+    capped = reconcileDeliveries(capped, frame({
+      queue: [],
+      receipts: [receipt(cid, qid, "queued")],
+      startIndex: 101,
+      totalItems: 101,
+    }));
+  }
+  assert.equal(capped.retryBag?.length, MAX_RETRY_BAG, "retryBag is bounded by MAX_RETRY_BAG");
+  assert.equal(capped.retryBag?.[0]?.clientMessageId, "c-cap-5", "oldest entries evicted FIFO");
+  assert.equal(capped.retryBag?.[MAX_RETRY_BAG - 1]?.clientMessageId, `c-cap-${MAX_RETRY_BAG + 4}`);
+
+  // 4. Unmount / session switch cleanup: `store.idle()` ignores retryBag once listeners unmount,
+  //    while a mounted store still wakes on a late failed receipt for a retryBag item.
+  const store = createDeliveryStore(10);
+  let notifications = 0;
+  const unsub = store.subscribe(() => notifications++);
+  store.change({
+    type: "start",
+    entry: { id: "u1", text: "pending payload", after: 10, sending: true, clientMessageId: "c-u1", resend: { text: "pending payload", files: ["/tmp/a.txt"] } },
+  });
+  store.change({ type: "accepted", id: "u1", queueId: "q-u1" });
+  store.reconcile(frame({ queue: [queued("q-u1", "pending payload")], receipts: [receipt("c-u1", "q-u1", "queued")], startIndex: 10, totalItems: 10 }));
+  store.reconcile(frame({ queue: [], receipts: [receipt("c-u1", "q-u1", "queued")], startIndex: 10, totalItems: 10 }));
+  store.reconcile(frame({ queue: [], receipts: [receipt("c-u1", "q-u1", "queued")], startIndex: 11, totalItems: 13 }));
+  assert.equal(store.getSnapshot().entries.length, 0);
+  assert.equal(store.getSnapshot().retryBag?.length, 1);
+  assert.equal(store.idle(), false, "mounted listener keeps store active");
+
+  // While mounted, a late failed receipt still reconciles and wakes subscribers.
+  const beforeFail = notifications;
+  store.reconcile(frame({ queue: [], receipts: [receipt("c-u1", "q-u1", "failed")], startIndex: 11, totalItems: 13 }));
+  assert.equal(notifications, beforeFail + 1);
+  assert.equal(store.getSnapshot().entries[0]?.receipt, "failed");
+
+  // Put another item into retryBag and unmount: idle() becomes true immediately so module Map can drop it.
+  store.change({ type: "dismiss", id: "u1" });
+  store.change({
+    type: "start",
+    entry: { id: "u2", text: "second payload", after: 13, sending: true, clientMessageId: "c-u2", resend: { text: "second payload" } },
+  });
+  store.change({ type: "accepted", id: "u2", queueId: "q-u2" });
+  store.reconcile(frame({ queue: [queued("q-u2", "second payload")], receipts: [receipt("c-u2", "q-u2", "queued")], startIndex: 13, totalItems: 13 }));
+  store.reconcile(frame({ queue: [], receipts: [receipt("c-u2", "q-u2", "queued")], startIndex: 13, totalItems: 13 }));
+  store.reconcile(frame({ queue: [], receipts: [receipt("c-u2", "q-u2", "queued")], startIndex: 14, totalItems: 16 }));
+  assert.equal(store.getSnapshot().entries.length, 0);
+  assert.equal(store.getSnapshot().retryBag?.length, 1);
+  unsub();
+  assert.equal(store.idle(), true, "unmounted store with empty entries is idle even with retryBag items");
 });
 
 test("a literal 200th-char ellipsis never lets a 199-char twin steal queue binding or transcript echo", () => {

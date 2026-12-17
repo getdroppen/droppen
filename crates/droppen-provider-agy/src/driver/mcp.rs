@@ -16,24 +16,8 @@ use droppen_provider::{InjectError, McpLease};
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use tokio::sync::mpsc;
 
-use super::{Cmd, ConfigError, Driver, Handle, Message, CONFIG_TIMEOUT, TURBO_FLAG, TURBO_MODE};
+use super::{Cmd, Driver, Handle, Message, CONFIG_TIMEOUT, TURBO_FLAG, TURBO_MODE};
 use crate::{launch_agy, AgyLaunchSpec, AgyRuns};
-
-/// Failure returned by [`Driver::respawn`] distinguishing process-open failures
-/// from post-open permission-mode restoration failures.
-pub(super) enum RespawnError {
-    Open(InjectError),
-    RestoreConfig { err: ConfigError, prior_mode: Option<String> },
-}
-
-impl RespawnError {
-    pub(super) fn message(&self) -> String {
-        match self {
-            Self::Open(err) => err.to_string(),
-            Self::RestoreConfig { err, .. } => err.message(),
-        }
-    }
-}
 
 /// Live child-process handles replaced as one unit on every [`Driver::respawn`].
 pub(super) struct AgyRuntime {
@@ -145,26 +129,12 @@ impl Driver {
         next_turbo: bool,
         new_native_session: bool,
         keep_preparing: bool,
-    ) -> Result<(), RespawnError> {
-        let prior_mode = self.prior_non_turbo_mode(next_turbo);
-        self.respawn_with_prior_mode(next_account, next_turbo, new_native_session, keep_preparing, prior_mode)
-            .await
-    }
-
-    pub(super) async fn respawn_with_prior_mode(
-        &mut self,
-        next_account: Option<String>,
-        next_turbo: bool,
-        new_native_session: bool,
-        keep_preparing: bool,
-        prior_mode: Option<String>,
-    ) -> Result<(), RespawnError> {
+    ) -> Result<(), InjectError> {
         let Some(runs) = self.runs.upgrade() else {
-            return Err(RespawnError::Open(InjectError::message("Antigravity provider shut down")));
+            return Err(InjectError::message("Antigravity provider shut down"));
         };
-        let launch_spec = AgyLaunchSpec::resolve(&self.host, next_account.as_deref(), next_turbo)
-            .await
-            .map_err(RespawnError::Open)?;
+        let prior_mode = self.prior_non_turbo_mode(next_turbo);
+        let launch_spec = AgyLaunchSpec::resolve(&self.host, next_account.as_deref(), next_turbo).await?;
 
         // Clear refresh flag only after `resolve` succeeds and before reading
         // `open_request` so concurrent config changes during respawn re-arm it.
@@ -193,17 +163,12 @@ impl Driver {
                 if !keep_preparing {
                     self.state.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
                 }
-                return Err(RespawnError::Open(error));
+                return Err(error);
             }
         };
 
         let (dropped, turbo_changed) = self.adopt_respawned(started, opened, next_account, next_turbo);
-        if let Err(err) = self.restore_permission_mode(next_turbo, prior_mode.as_deref()).await {
-            if !keep_preparing {
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
-            }
-            return Err(RespawnError::RestoreConfig { err, prior_mode });
-        }
+        self.restore_permission_mode(next_turbo, prior_mode).await;
         self.append_respawn_records(&runs, new_native_session, turbo_changed, &dropped).await;
 
         if !keep_preparing {
@@ -214,27 +179,7 @@ impl Driver {
         Ok(())
     }
 
-    /// Tear down an untrusted child process after a config RPC timeout and
-    /// respawn a clean replacement restoring `prior_mode`. Returns `true` when
-    /// the replacement is ready to serve queued turns, or sets `self.fatal` and
-    /// returns `false` so the driver fails remaining queued messages and exits.
-    pub(super) async fn isolate_and_respawn(&mut self, prior_mode: Option<String>) -> bool {
-        match self
-            .respawn_with_prior_mode(self.account_id.clone(), self.turbo, false, false, prior_mode)
-            .await
-        {
-            Ok(()) => true,
-            Err(err) => {
-                let reason = self.host.redact(&err.message());
-                if self.fatal.is_none() {
-                    self.fatal = Some(reason);
-                }
-                false
-            }
-        }
-    }
-
-    pub(super) fn prior_non_turbo_mode(&self, next_turbo: bool) -> Option<String> {
+    fn prior_non_turbo_mode(&self, next_turbo: bool) -> Option<String> {
         if next_turbo || self.turbo {
             return None;
         }
@@ -287,26 +232,26 @@ impl Driver {
         (opened.dropped, turbo_changed)
     }
 
-    async fn restore_permission_mode(&mut self, next_turbo: bool, prior_mode: Option<&str>) -> Result<(), ConfigError> {
+    async fn restore_permission_mode(&mut self, next_turbo: bool, prior_mode: Option<String>) {
         if next_turbo {
-            return match tokio::time::timeout(CONFIG_TIMEOUT, self.runtime.conn.set_mode(&self.agent_session_id, TURBO_MODE)).await {
-                Ok(_) => Ok(()),
-                Err(_) => Err(ConfigError::TimedOut("timed out switching Antigravity permission mode".to_string())),
-            };
+            let _ = tokio::time::timeout(CONFIG_TIMEOUT, self.runtime.conn.set_mode(&self.agent_session_id, TURBO_MODE)).await;
+            return;
         }
         let Some(mode) = prior_mode else {
-            return Ok(());
+            return;
         };
         let has_mode_option = option_for(&self.state.lock().unwrap_or_else(|e| e.into_inner()).options, category::MODE).is_some();
         if has_mode_option {
-            self.set_category_option(category::MODE, "permission mode", mode).await?;
-            return Ok(());
+            if let Err(error) = self.set_category_option(category::MODE, "permission mode", &mode).await {
+                let said = self.host.redact(&error.to_string());
+                self.append_records(&[Record::Error { message: &said }.stamped()]).await;
+            }
+            return;
         }
-        self.set_legacy_mode(mode).await?;
-        Ok(())
+        let _ = self.set_legacy_mode(&mode).await;
     }
 
-    pub(super) async fn set_legacy_mode(&mut self, mode: &str) -> Result<bool, ConfigError> {
+    pub(super) async fn set_legacy_mode(&mut self, mode: &str) -> bool {
         let current_legacy = self
             .state
             .lock()
@@ -315,17 +260,18 @@ impl Driver {
             .as_ref()
             .map(|modes| modes.current_mode_id.clone());
         if current_legacy.as_deref() == Some(mode) {
-            return Ok(false);
+            return false;
         }
-        match tokio::time::timeout(CONFIG_TIMEOUT, self.runtime.conn.set_mode(&self.agent_session_id, mode)).await {
-            Ok(Ok(())) => {
-                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let super::State { options, modes, .. } = &mut *guard;
-                droppen_acp::options::apply_current_mode_change(options, modes, mode);
-                Ok(true)
-            }
-            Ok(Err(err)) => Err(ConfigError::Rejected(err)),
-            Err(_) => Err(ConfigError::TimedOut("timed out switching Antigravity permission mode".to_string())),
+        if matches!(
+            tokio::time::timeout(CONFIG_TIMEOUT, self.runtime.conn.set_mode(&self.agent_session_id, mode)).await,
+            Ok(Ok(()))
+        ) {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let super::State { options, modes, .. } = &mut *guard;
+            droppen_acp::options::apply_current_mode_change(options, modes, mode);
+            true
+        } else {
+            false
         }
     }
 
