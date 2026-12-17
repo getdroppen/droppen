@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::proto::Tombstone;
 #[cfg(doc)]
 use super::Shim;
+use crate::proto::Tombstone;
 
 /// The [`Shim::exit_code`] sentinel for "still running".
 pub(super) const NOT_EXITED: i64 = i64::MIN;
@@ -132,7 +132,9 @@ pub(super) fn is_fallback_socket_dir(path: &Path) -> bool {
     if path.parent() != Some(Path::new("/tmp")) {
         return false;
     }
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
     let Some(rest) = name.strip_prefix("droppen-").or_else(|| name.strip_prefix("remote-hand-")) else {
         return false;
     };

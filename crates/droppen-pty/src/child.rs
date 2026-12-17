@@ -44,9 +44,9 @@ pub use os::{kill_shell, path_identity, unlink_if_ours};
 use os::is_fallback_socket_dir;
 use os::{terminate_shell, write_tombstone, NOT_EXITED};
 use reader::{spawn_writer, start_reader, Reader, ReaderEnd};
+use supervise::{keep_serving, Ending, Faults, FrameSink};
 #[cfg(test)]
 use supervise::{snapshot_frames, ACCEPT_RESTARTS, MAX_SNAPSHOT_FRAME};
-use supervise::{keep_serving, Ending, Faults, FrameSink};
 
 /// How long the shim waits for clients to hang up after announcing the exit.
 const LINGER: Duration = Duration::from_secs(15);
@@ -201,151 +201,151 @@ impl Shim {
 impl Args {
     /// Run the shim: bind, spawn the command, serve its clients.
     pub async fn run(self) -> Result<(), String> {
-    let args = self;
-    let (cols, rows) = args.size.unwrap_or((DEFAULT_COLS, DEFAULT_ROWS));
-    let PtyPair { slave, master } = native_pty_system()
-        .openpty(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|error| format!("pty-shim: cannot open a pty: {error}"))?;
+        let args = self;
+        let (cols, rows) = args.size.unwrap_or((DEFAULT_COLS, DEFAULT_ROWS));
+        let PtyPair { slave, master } = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| format!("pty-shim: cannot open a pty: {error}"))?;
 
-    // The environment and working directory are the server's, inherited: it
-    // scrubbed them once, and a second copy of that policy here could disagree
-    // with it after an upgrade.
-    let mut command = CommandBuilder::new(&args.command);
-    command.args(&args.args);
-    if let Ok(cwd) = std::env::current_dir() {
-        command.cwd(cwd);
-    }
-    let mut child = slave
-        .spawn_command(command)
-        .map_err(|error| format!("pty-shim: cannot spawn {:?}: {error}", args.command))?;
-    // `portable-pty` puts the child in a session of its own, so its pid is also
-    // its process group id — which is what `k` signals.
-    let shell_pid = child.process_id().unwrap_or(0);
-    // The master only reaches EOF once every slave handle is closed, and this
-    // process holding one would mean it never does.
-    drop(slave);
-
-    let master_fd = master.as_raw_fd().ok_or_else(|| "pty-shim: the master has no descriptor".to_string())?;
-    let writer = master
-        .take_writer()
-        .map_err(|error| format!("pty-shim: cannot write to the pty: {error}"))?;
-
-    // Bind before anything else can be told about this terminal: the server
-    // connects the moment it returns from spawning us.
-    let _ = std::fs::remove_file(&args.socket);
-    let listener = UnixListener::bind(&args.socket).map_err(|error| format!("pty-shim: cannot bind {}: {error}", args.socket.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&args.socket, std::fs::Permissions::from_mode(0o600));
-    }
-    // Recorded now, compared at unlink time: see `unlink_if_ours`.
-    let identity = path_identity(&args.socket);
-
-    let (input, input_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let (total, _) = watch::channel(0u64);
-    let shim = Arc::new(Shim {
-        recorder: Arc::new(Mutex::new(Recorder::new(rows, cols))),
-        master: Arc::new(Mutex::new(master)),
-        input,
-        shell_pid,
-        total,
-        clients: Arc::new(Mutex::new(Vec::new())),
-        live: Arc::new(AtomicUsize::new(0)),
-        attached: Arc::new(AtomicBool::new(false)),
-        exit_code: Arc::new(AtomicI64::new(NOT_EXITED)),
-        faults: Faults::beside(&args.exit_file),
-    });
-
-    spawn_writer(writer, input_rx);
-    let mut reader = spawn_reader(master_fd, shim.clone())?;
-
-    let (exited_tx, exited_rx) = tokio::sync::oneshot::channel::<i32>();
-    std::thread::spawn(move || {
-        let code = child.wait().map(|status| status.exit_code() as i32).unwrap_or(-1);
-        let _ = exited_tx.send(code);
-    });
-
-    // Accepting runs for the shim's whole life, the linger included: a server
-    // that connects *after* the shell died still has to be told that it did.
-    // And it is *watched* for the shim's whole life, along with the reader,
-    // because a shim that has stopped doing either looks exactly like one that
-    // has not — see [`keep_serving`].
-    let listener = Arc::new(listener);
-    let mut accepting = tokio::spawn(accept_loop(listener.clone(), shim.clone()));
-    // The id the server knows this terminal by. The tombstone is named after
-    // it, so it is what turns the log lines below into something anybody can
-    // match against a terminal that misbehaved.
-    let id = args.exit_file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let respawn_accept = {
-        let listener = listener.clone();
-        let shim = shim.clone();
-        move || tokio::spawn(accept_loop(listener.clone(), shim.clone()))
-    };
-    let respawn_reader = {
-        let shim = shim.clone();
-        // The master outlives every reader — it is owned by `shim` — so a fresh
-        // `dup` of it is all a new thread needs.
-        move || spawn_reader(master_fd, shim.clone())
-    };
-    let code = match keep_serving(exited_rx, &mut accepting, respawn_accept, &mut reader, respawn_reader, &shim.faults, &id).await {
-        Ending::Shell(code) => code,
-        // The shim can no longer do the one thing it exists for, so it stops
-        // claiming to be a terminal: the exit path below writes the tombstone,
-        // which is what makes the next boot sweep it (`Registry::readopt_one`)
-        // instead of adopting a socket that will never answer, or a screen that
-        // will never change again. The status is the one a shell whose end was
-        // never observed already gets.
-        //
-        // The shell may still be alive, and it is deliberately not signalled:
-        // when this process exits, the pty master closes with it and the kernel
-        // hangs up the session, which is the same death a closed terminal
-        // window is. Losing an unreachable shell that way is the cheaper half
-        // of the trade. The other half is what a shim that stays up around an
-        // idle shell shows the browser: a snapshot from its last adoption and
-        // every keystroke swallowed, with no way out but killing it by hand.
-        Ending::Deaf | Ending::Blind => -1,
-    };
-
-    // Order from here to the end of the function is the contract. Nothing below
-    // may be reordered without breaking a restart that lands in the middle of it.
-
-    // 1. The tombstone, first, because it is the only record a server that is
-    //    not attached — or that dies mid-frame — will ever see.
-    write_tombstone(&args.exit_file, code);
-
-    // 2. Then, once the reader has recorded the shell's last output, the
-    //    status a late client is told at hello and the exit every attached
-    //    one is told through its mixer. See [`announce_exit`].
-    shim.announce_exit(&mut reader, code, DRAIN_GRACE).await;
-
-    // 3. The reader is the one thread that can outlive the shell: it sits in
-    //    `poll(2)` on a master a grandchild may still hold open. It has had its
-    //    grace already, inside the announcement.
-    let _ = tokio::task::spawn_blocking(move || reader.stop()).await;
-
-    // 4. Linger, so a client that is mid-read gets the exit frame — and so a
-    //    server that has not managed to connect yet still can.
-    let deadline = std::time::Instant::now() + LINGER;
-    while std::time::Instant::now() < deadline {
-        let waiting = shim.live.load(Ordering::SeqCst) > 0 || !shim.attached.load(Ordering::SeqCst);
-        if !waiting {
-            break;
+        // The environment and working directory are the server's, inherited: it
+        // scrubbed them once, and a second copy of that policy here could disagree
+        // with it after an upgrade.
+        let mut command = CommandBuilder::new(&args.command);
+        command.args(&args.args);
+        if let Ok(cwd) = std::env::current_dir() {
+            command.cwd(cwd);
         }
-        tokio::time::sleep(LINGER_POLL).await;
-    }
+        let mut child = slave
+            .spawn_command(command)
+            .map_err(|error| format!("pty-shim: cannot spawn {:?}: {error}", args.command))?;
+        // `portable-pty` puts the child in a session of its own, so its pid is also
+        // its process group id — which is what `k` signals.
+        let shell_pid = child.process_id().unwrap_or(0);
+        // The master only reaches EOF once every slave handle is closed, and this
+        // process holding one would mean it never does.
+        drop(slave);
 
-    // 5. And only now the socket — guarded, because by this point a successor
-    //    terminal may have bound a fresh one at the same path.
-    accepting.abort();
-    drop(listener);
-    unlink_if_ours(&args.socket, identity);
-    Ok(())
+        let master_fd = master.as_raw_fd().ok_or_else(|| "pty-shim: the master has no descriptor".to_string())?;
+        let writer = master
+            .take_writer()
+            .map_err(|error| format!("pty-shim: cannot write to the pty: {error}"))?;
+
+        // Bind before anything else can be told about this terminal: the server
+        // connects the moment it returns from spawning us.
+        let _ = std::fs::remove_file(&args.socket);
+        let listener = UnixListener::bind(&args.socket).map_err(|error| format!("pty-shim: cannot bind {}: {error}", args.socket.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&args.socket, std::fs::Permissions::from_mode(0o600));
+        }
+        // Recorded now, compared at unlink time: see `unlink_if_ours`.
+        let identity = path_identity(&args.socket);
+
+        let (input, input_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (total, _) = watch::channel(0u64);
+        let shim = Arc::new(Shim {
+            recorder: Arc::new(Mutex::new(Recorder::new(rows, cols))),
+            master: Arc::new(Mutex::new(master)),
+            input,
+            shell_pid,
+            total,
+            clients: Arc::new(Mutex::new(Vec::new())),
+            live: Arc::new(AtomicUsize::new(0)),
+            attached: Arc::new(AtomicBool::new(false)),
+            exit_code: Arc::new(AtomicI64::new(NOT_EXITED)),
+            faults: Faults::beside(&args.exit_file),
+        });
+
+        spawn_writer(writer, input_rx);
+        let mut reader = spawn_reader(master_fd, shim.clone())?;
+
+        let (exited_tx, exited_rx) = tokio::sync::oneshot::channel::<i32>();
+        std::thread::spawn(move || {
+            let code = child.wait().map(|status| status.exit_code() as i32).unwrap_or(-1);
+            let _ = exited_tx.send(code);
+        });
+
+        // Accepting runs for the shim's whole life, the linger included: a server
+        // that connects *after* the shell died still has to be told that it did.
+        // And it is *watched* for the shim's whole life, along with the reader,
+        // because a shim that has stopped doing either looks exactly like one that
+        // has not — see [`keep_serving`].
+        let listener = Arc::new(listener);
+        let mut accepting = tokio::spawn(accept_loop(listener.clone(), shim.clone()));
+        // The id the server knows this terminal by. The tombstone is named after
+        // it, so it is what turns the log lines below into something anybody can
+        // match against a terminal that misbehaved.
+        let id = args.exit_file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let respawn_accept = {
+            let listener = listener.clone();
+            let shim = shim.clone();
+            move || tokio::spawn(accept_loop(listener.clone(), shim.clone()))
+        };
+        let respawn_reader = {
+            let shim = shim.clone();
+            // The master outlives every reader — it is owned by `shim` — so a fresh
+            // `dup` of it is all a new thread needs.
+            move || spawn_reader(master_fd, shim.clone())
+        };
+        let code = match keep_serving(exited_rx, &mut accepting, respawn_accept, &mut reader, respawn_reader, &shim.faults, &id).await {
+            Ending::Shell(code) => code,
+            // The shim can no longer do the one thing it exists for, so it stops
+            // claiming to be a terminal: the exit path below writes the tombstone,
+            // which is what makes the next boot sweep it (`Registry::readopt_one`)
+            // instead of adopting a socket that will never answer, or a screen that
+            // will never change again. The status is the one a shell whose end was
+            // never observed already gets.
+            //
+            // The shell may still be alive, and it is deliberately not signalled:
+            // when this process exits, the pty master closes with it and the kernel
+            // hangs up the session, which is the same death a closed terminal
+            // window is. Losing an unreachable shell that way is the cheaper half
+            // of the trade. The other half is what a shim that stays up around an
+            // idle shell shows the browser: a snapshot from its last adoption and
+            // every keystroke swallowed, with no way out but killing it by hand.
+            Ending::Deaf | Ending::Blind => -1,
+        };
+
+        // Order from here to the end of the function is the contract. Nothing below
+        // may be reordered without breaking a restart that lands in the middle of it.
+
+        // 1. The tombstone, first, because it is the only record a server that is
+        //    not attached — or that dies mid-frame — will ever see.
+        write_tombstone(&args.exit_file, code);
+
+        // 2. Then, once the reader has recorded the shell's last output, the
+        //    status a late client is told at hello and the exit every attached
+        //    one is told through its mixer. See [`announce_exit`].
+        shim.announce_exit(&mut reader, code, DRAIN_GRACE).await;
+
+        // 3. The reader is the one thread that can outlive the shell: it sits in
+        //    `poll(2)` on a master a grandchild may still hold open. It has had its
+        //    grace already, inside the announcement.
+        let _ = tokio::task::spawn_blocking(move || reader.stop()).await;
+
+        // 4. Linger, so a client that is mid-read gets the exit frame — and so a
+        //    server that has not managed to connect yet still can.
+        let deadline = std::time::Instant::now() + LINGER;
+        while std::time::Instant::now() < deadline {
+            let waiting = shim.live.load(Ordering::SeqCst) > 0 || !shim.attached.load(Ordering::SeqCst);
+            if !waiting {
+                break;
+            }
+            tokio::time::sleep(LINGER_POLL).await;
+        }
+
+        // 5. And only now the socket — guarded, because by this point a successor
+        //    terminal may have bound a fresh one at the same path.
+        accepting.abort();
+        drop(listener);
+        unlink_if_ours(&args.socket, identity);
+        Ok(())
     }
 }
 
@@ -424,10 +424,7 @@ fn serve_client(stream: UnixStream, shim: Arc<Shim>) {
     // What the lock guards
     // is a list of senders with no invariant a panic could have left half
     // built, so taking it back is both safe and better than dying.
-    let mut clients = shim
-        .clients
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut clients = shim.clients.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     clients.retain(|tx| !tx.is_closed());
     clients.push(commands.clone());
     drop(clients);

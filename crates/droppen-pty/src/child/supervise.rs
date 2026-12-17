@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::proto::{self, Frame};
 use super::reader::{Reader, ReaderEnd};
 #[cfg(doc)]
 use super::{accept_loop, read_pty};
+use crate::proto::{self, Frame};
 
 /// How many times a dead accept loop — or a dead reader thread — is restarted
 /// before the shim gives up. One budget shape for both, because they fail the
