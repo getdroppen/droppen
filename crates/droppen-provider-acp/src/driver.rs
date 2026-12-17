@@ -24,7 +24,7 @@ mod idle;
 mod mcp;
 
 use config::Unset;
-pub(crate) use handle::{Cmd, Handle, InFlight};
+pub(crate) use handle::{Cmd, Handle};
 pub(super) use handle::{Delivery, Message, State};
 
 pub(super) struct Driver {
