@@ -2053,24 +2053,18 @@ test("pinned shrink schedules a next-frame rAF clamp and cancels cleanly on user
   assert.equal(pendingRafs.size, 0);
 });
 
-test("short 200px transcript column caps expanded BackgroundTaskPanel height and keeps .transcript-scroll positive", async (t) => {
+test("expanding and collapsing a foldable BackgroundTaskPanel re-clamps pinned scrollTop via ResizeObserver", async (t) => {
   const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
   const sessionId = "90000000-0000-0000-0000-000000000010";
   const view = await mountSession(sessionId, "flat", initial, 0);
   t.after(view.unmount);
 
   const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
-  const column = scroller.parentElement!;
-  const colHeight = 200;
-  // Simulate a 200px column where max-h-[min(18rem,45%)] caps the panel to 90px
-  // so .transcript-scroll keeps the remaining 110px (> 0) even with many open tasks.
-  const panelCap = Math.min(288, Math.floor(colHeight * 0.45));
-  let panelHeight = 0;
-  let scrollTop = 0;
+  let clientHeight = 200;
+  let scrollTop = 1800;
   const scrollHeight = 2000;
-  Object.defineProperty(column, "clientHeight", { get: () => colHeight, configurable: true });
   Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
-  Object.defineProperty(scroller, "clientHeight", { get: () => Math.max(0, colHeight - panelHeight), configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => clientHeight, configurable: true });
   Object.defineProperty(scroller, "scrollTop", {
     get: () => scrollTop,
     set: (v: number) => { scrollTop = v; },
@@ -2078,7 +2072,10 @@ test("short 200px transcript column caps expanded BackgroundTaskPanel height and
   });
 
   await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller))!;
+  assert.ok(ro, "scroller ResizeObserver is active");
 
+  // 1. Mount 4 background tasks (folded by default -> panel takes 40px, scroller shrinks to 160px).
   const tasks = Array.from({ length: 4 }, (_, i) => ({
     id: `short-task-${i}`,
     toolUseId: `tu-short-${i}`,
@@ -2086,7 +2083,7 @@ test("short 200px transcript column caps expanded BackgroundTaskPanel height and
     startedAt: "2026-12-01T00:12:00Z",
     taskType: "local_bash",
   }));
-  panelHeight = panelCap;
+  clientHeight = 160;
   const baseSummary = summaryOf(sessionId, true, 12_000, "2026-12-01T00:12:00Z");
   await React.act(async () => {
     view.mux.frame({
@@ -2111,20 +2108,33 @@ test("short 200px transcript column caps expanded BackgroundTaskPanel height and
   });
 
   const panel = view.host.querySelector<HTMLElement>("[data-background-panel]")!;
-  assert.ok(panel, "BackgroundTaskPanel mounts in the 200px column");
+  assert.ok(panel, "BackgroundTaskPanel mounts above .transcript-scroll");
   assert.ok(panel.className.includes("max-h-[min(18rem,45%)]"), "outer panel caps height to min(18rem, 45%)");
-  assert.ok(panel.className.includes("overflow-hidden"), "outer panel prevents overflow over sibling panes");
-  // Expand the folded summary button so the full multi-task list is rendered inside the 200px column.
-  const toggleBtn = panel.querySelector<HTMLButtonElement>("button[aria-expanded]");
-  if (toggleBtn && toggleBtn.getAttribute("aria-expanded") === "false") {
-    await React.act(async () => {
-      toggleBtn.click();
-    });
-  }
-  const listEl = panel.querySelector<HTMLElement>(".overflow-y-auto")!;
-  assert.ok(listEl, "panel task list scrolls internally");
-  assert.ok(listEl.className.includes("min-h-0") && listEl.className.includes("flex-1"), "task list flex-scrolls within cap");
-  assert.ok(panelCap <= colHeight * 0.45, "panel height stays within 45% of 200px column");
-  assert.ok(scroller.clientHeight >= 110, "transcript scroller keeps positive height (> half the 200px column)");
-  assert.equal(scrollTop, scrollHeight - scroller.clientHeight, "pinned transcript clamps cleanly to 2000 - 110");
+  assert.ok(panel.className.includes("overflow-y-auto"), "outer panel is scrollable so short panes never trap expanded rows");
+  assert.equal(scrollTop, 1840, "folded panel re-clamps pinned scrollTop to 2000 - 160");
+
+  // 2. Expand the folded panel: all 4 task rows and stop buttons render, panel grows to 90px (scroller shrinks to 110px).
+  const toggleBtn = panel.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false", "4-task panel starts folded");
+  clientHeight = 110;
+  await React.act(async () => {
+    toggleBtn.click();
+    ro.trigger(scroller);
+  });
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true", "clicking summary expands panel");
+  assert.equal(
+    panel.querySelectorAll('button[aria-label="stop this background task"]').length,
+    4,
+    "all 4 background tasks render stop buttons inside the scrollable panel",
+  );
+  assert.equal(scrollTop, 1890, "expanding panel triggers ResizeObserver re-clamp to 2000 - 110");
+
+  // 3. Collapse the panel again: scroller regains height (160px) and re-clamps scrollTop back down to 1840.
+  clientHeight = 160;
+  await React.act(async () => {
+    toggleBtn.click();
+    ro.trigger(scroller);
+  });
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false", "clicking summary again folds panel");
+  assert.equal(scrollTop, 1840, "collapsing panel triggers ResizeObserver re-clamp back to 2000 - 160");
 });

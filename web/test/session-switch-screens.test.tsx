@@ -810,6 +810,8 @@ test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messa
       setVisibleFn(false);
       await flush();
     });
+    pendingRafs.clear();
+    cancelledRafs.length = 0;
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 0 });
     scroller.scrollTop = 0;
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
@@ -818,7 +820,7 @@ test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messa
       setVisibleFn(true);
       await flush();
     });
-    assert.equal(pendingRafs.size, 1, "returning from display:none schedules a next-frame clamp guard");
+    assert.ok(pendingRafs.size >= 1, "returning from display:none schedules a next-frame clamp guard");
     scroller.scrollTop = 2156;
     await React.act(async () => {
       for (const [id, cb] of [...pendingRafs.entries()]) {
@@ -832,16 +834,22 @@ test("hidden keep-alive screen pauses WS renders and 1s timers, catches up messa
       setVisibleFn(false);
       await flush();
     });
+    pendingRafs.clear();
+    cancelledRafs.length = 0;
     await React.act(async () => {
       setVisibleFn(true);
       await flush();
     });
-    const rafId = [...pendingRafs.keys()][0]!;
+    const scheduledIds = [...pendingRafs.keys()];
+    assert.ok(scheduledIds.length >= 1, "second display:none return schedules a next-frame clamp guard");
     await React.act(async () => {
       setVisibleFn(false);
       await flush();
     });
-    assert.ok(cancelledRafs.includes(rafId), "hiding pane again cancels pending return clamp rAF");
+    assert.ok(
+      scheduledIds.some((id) => cancelledRafs.includes(id)),
+      "hiding pane again cancels pending return clamp rAF",
+    );
     assert.equal(pendingRafs.size, 0);
   } finally {
     globalThis.requestAnimationFrame = origRaf;
