@@ -67,11 +67,7 @@ pub async fn read_latest_header(file_path: &Path) -> Option<Header> {
             }
             if let Some(entry) = try_parse(line) {
                 if entry.get("type").and_then(Value::as_str) == Some("session_switch") {
-                    if let Some(next_id) = entry
-                        .get("agentSessionId")
-                        .and_then(Value::as_str)
-                        .filter(|id| valid_id(id))
-                    {
+                    if let Some(next_id) = entry.get("agentSessionId").and_then(Value::as_str).filter(|id| valid_id(id)) {
                         header.agent_session_id = Some(next_id.to_owned());
                         break;
                     }
@@ -297,12 +293,7 @@ pub async fn recent_handoff_context(file_path: &Path, max_chars: usize) -> Optio
 /// Delete archived `.jsonl` transcripts inside `dir` whose file mtime is at or
 /// before `cutoff_ms`, skipping any session id for which `skip(id)` is true,
 /// and accumulating removed files into `purged`.
-pub async fn purge_archived_dir(
-    dir: &Path,
-    cutoff_ms: i64,
-    skip: &(dyn Fn(&str) -> bool + Sync),
-    purged: &mut Purged,
-) {
+pub async fn purge_archived_dir(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str) -> bool + Sync), purged: &mut Purged) {
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };

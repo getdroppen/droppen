@@ -242,7 +242,12 @@ impl AcpParser {
                     "compact" => items.push(make_item(Role::System, ItemKind::Compact, "Context compacted", at)),
                     "turn_end" => match field("stopReason") {
                         "cancelled" => items.push(make_item(Role::System, ItemKind::Text, "Interrupted", at)),
-                        "max_tokens" => items.push(make_item(Role::System, ItemKind::Text, "Stopped: the model's output limit was reached", at)),
+                        "max_tokens" => items.push(make_item(
+                            Role::System,
+                            ItemKind::Text,
+                            "Stopped: the model's output limit was reached",
+                            at,
+                        )),
                         "max_turn_requests" => items.push(make_item(
                             Role::System,
                             ItemKind::Text,

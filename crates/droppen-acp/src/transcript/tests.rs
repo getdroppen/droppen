@@ -49,10 +49,7 @@ async fn resumable_parse_matches_whole_parse_across_deltas_and_refines() {
         };
         let whole = parse_transcript(&path).await.expect("whole parse");
         let resumed_items: Vec<TranscriptItem> = resumed.items.iter().map(|i| (**i).clone()).collect();
-        assert_eq!(
-            serde_json::to_value(&resumed_items).unwrap(),
-            serde_json::to_value(&whole).unwrap()
-        );
+        assert_eq!(serde_json::to_value(&resumed_items).unwrap(), serde_json::to_value(&whole).unwrap());
         prev = Some(resumed);
     }
 
