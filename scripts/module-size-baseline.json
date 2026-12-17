@@ -13,7 +13,6 @@
     "crates/droppen-provider-claude-code/src/setup_token.rs": 1138,
     "crates/droppen-provider-codex/src/app_server/driver.rs": 1194,
     "crates/droppen-provider/src/children.rs": 1004,
-    "crates/droppen-pty/src/child.rs": 1202,
     "crates/droppen-sessions/src/loader.rs": 1130,
     "crates/droppen-workbench/src/apps/mod.rs": 1076,
     "crates/droppen-workbench/src/files/mod.rs": 1127,
