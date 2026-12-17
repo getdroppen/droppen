@@ -1,5 +1,16 @@
+//! Process-group signalling, tombstones, and safe socket cleanup for the pty shim.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::proto::Tombstone;
+#[cfg(doc)]
+use super::Shim;
+
 /// The [`Shim::exit_code`] sentinel for "still running".
-const NOT_EXITED: i64 = i64::MIN;
+pub(super) const NOT_EXITED: i64 = i64::MIN;
 
 /// How long a shell is given to take the hint before it is killed outright.
 const KILL_ESCALATION: Duration = Duration::from_millis(750);
@@ -36,7 +47,7 @@ pub fn kill_shell(shell_pid: u32, signal: libc::c_int) {
 /// (`portable_pty`'s killer is `Child::kill`), so escalating is the behaviour
 /// that was already there, with a chance to shut down cleanly added in front of
 /// it.
-fn terminate_shell(shell_pid: u32, exit_code: Arc<AtomicI64>) {
+pub(super) fn terminate_shell(shell_pid: u32, exit_code: Arc<AtomicI64>) {
     if exit_code.load(Ordering::Acquire) != NOT_EXITED {
         return;
     }
@@ -53,7 +64,7 @@ fn terminate_shell(shell_pid: u32, exit_code: Arc<AtomicI64>) {
 }
 
 /// Write the tombstone, the one record that outlives everything else.
-fn write_tombstone(path: &Path, code: i32) {
+pub(super) fn write_tombstone(path: &Path, code: i32) {
     let tombstone = Tombstone {
         exit_code: code,
         at: droppen_base::time::iso8601(std::time::SystemTime::now()),
@@ -117,7 +128,7 @@ pub fn unlink_if_ours(path: &Path, identity: Option<(u64, u64, i64, i64)>) {
 /// The exact shape matters. A prefix test also takes every scratch directory
 /// that merely starts the same way — `/tmp/droppen-e2e.*` is a real example —
 /// and this function's answer is what allows the removal to go ahead.
-fn is_fallback_socket_dir(path: &Path) -> bool {
+pub(super) fn is_fallback_socket_dir(path: &Path) -> bool {
     if path.parent() != Some(Path::new("/tmp")) {
         return false;
     }

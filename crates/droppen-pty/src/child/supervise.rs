@@ -1,7 +1,20 @@
+//! Fault ledger, restart-budget supervision loop, and client frame chunking.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use crate::proto::{self, Frame};
+use super::reader::{Reader, ReaderEnd};
+#[cfg(doc)]
+use super::{accept_loop, read_pty};
+
 /// How many times a dead accept loop — or a dead reader thread — is restarted
 /// before the shim gives up. One budget shape for both, because they fail the
 /// same way and cost the same thing: see [`keep_serving`].
-const ACCEPT_RESTARTS: u32 = 3;
+pub(super) const ACCEPT_RESTARTS: u32 = 3;
 /// How long a restarted accept loop or reader must survive to count as recovered
 /// rather than as one more turn of a spin. One that dies instantly, forever, must
 /// not keep this process alive at full tilt doing nothing.
@@ -20,7 +33,7 @@ const MAX_OUTPUT_FRAME: usize = 256 * 1024;
 /// but a permanent one: the receiver refuses the length prefix, the link drops,
 /// the client dials again and meets the same wall for as long as the window is
 /// that size. So a repaint is split, and [`snapshot_frames`] does the splitting.
-const MAX_SNAPSHOT_FRAME: usize = MAX_OUTPUT_FRAME;
+pub(super) const MAX_SNAPSHOT_FRAME: usize = MAX_OUTPUT_FRAME;
 
 /// Where the shim writes down something that should never have happened.
 ///
@@ -39,14 +52,14 @@ const MAX_SNAPSHOT_FRAME: usize = MAX_OUTPUT_FRAME;
 ///   either: `sidecar::scan` matches three suffixes and this is not one;
 /// * it is bounded to [`MAX_FAULT_NOTES`] lines, so a fault that repeats
 ///   forever cannot become the largest file in the instance directory.
-struct Faults {
+pub(super) struct Faults {
     path: PathBuf,
     written: AtomicUsize,
 }
 
 impl Faults {
     /// The fault file beside a terminal's tombstone: `<id>.exit` → `<id>.fault`.
-    fn beside(exit_file: &Path) -> Self {
+    pub(super) fn beside(exit_file: &Path) -> Self {
         Self {
             path: exit_file.with_extension("fault"),
             written: AtomicUsize::new(0),
@@ -58,7 +71,7 @@ impl Faults {
     /// Failures are dropped rather than reported: this is already the error
     /// path, and a shim that could not describe its own fault still has a
     /// tombstone to write and clients to hang up on.
-    fn note(&self, what: &str) {
+    pub(super) fn note(&self, what: &str) {
         if self.written.fetch_add(1, Ordering::SeqCst) >= MAX_FAULT_NOTES {
             return;
         }
@@ -80,7 +93,7 @@ impl Faults {
 }
 
 /// Which of the things the shim waits on happened first.
-enum Ending {
+pub(super) enum Ending {
     /// The shell exited, with this status.
     Shell(i32),
     /// The accept loop would not stay up. Nothing can reach this shim again.
@@ -144,7 +157,7 @@ impl Budget {
 /// the next occurrence will leave behind. The restarts are bounded so that
 /// something which dies instantly cannot spin here forever; past the bound the
 /// caller takes the exit path, which is honest about what the shim has become.
-async fn keep_serving(
+pub(super) async fn keep_serving(
     mut exited: tokio::sync::oneshot::Receiver<i32>,
     accepting: &mut tokio::task::JoinHandle<()>,
     mut respawn_accept: impl FnMut() -> tokio::task::JoinHandle<()>,
@@ -175,7 +188,7 @@ async fn keep_serving(
                 faults.note(&format!("restart {restarts}: {what} (outcome {ended:?})"));
                 *accepting = respawn_accept();
             }
-            end = reader.ended.recv(), if reading => {
+            end = reader.recv_ended(), if reading => {
                 if end == Some(ReaderEnd::Closed) {
                     reading = false;
                     continue;
@@ -210,7 +223,7 @@ async fn keep_serving(
 }
 
 /// Sending frames to one client.
-trait FrameSink {
+pub(super) trait FrameSink {
     /// Frame output, chunked so one enormous backlog is not one enormous
     /// allocation on the far side.
     fn send_output(&self, bytes: Vec<u8>) -> bool;
@@ -255,7 +268,7 @@ impl FrameSink for mpsc::UnboundedSender<Option<Frame>> {
 /// Always at least one frame, including for an empty repaint: the server folds
 /// output into the browser's stream until a repaint arrives, and a repaint that
 /// is never sent is one it waits out its whole timeout for.
-fn snapshot_frames(snapshot: &[u8], limit: usize) -> Vec<Frame> {
+pub(super) fn snapshot_frames(snapshot: &[u8], limit: usize) -> Vec<Frame> {
     let mut frames = Vec::new();
     let mut rest = snapshot;
     while rest.len() > limit {

@@ -20,7 +20,9 @@
 //! screens; deciding what the browser sees is the server's job.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,12 +31,22 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtyPair, PtySiz
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 
-use super::proto::{self, Exit, Frame, Hello, Hello2, Resize, Tombstone};
+use super::proto::{self, Exit, Frame, Hello, Hello2, Resize};
 use super::ring::{Parsed, Recorder, DEFAULT_COLS, DEFAULT_ROWS};
 
 mod os;
 mod reader;
 mod supervise;
+
+pub use os::{kill_shell, path_identity, unlink_if_ours};
+
+#[cfg(test)]
+use os::is_fallback_socket_dir;
+use os::{terminate_shell, write_tombstone, NOT_EXITED};
+use reader::{spawn_writer, start_reader, Reader, ReaderEnd};
+#[cfg(test)]
+use supervise::{snapshot_frames, ACCEPT_RESTARTS, MAX_SNAPSHOT_FRAME};
+use supervise::{keep_serving, Ending, Faults, FrameSink};
 
 /// How long the shim waits for clients to hang up after announcing the exit.
 const LINGER: Duration = Duration::from_secs(15);
@@ -364,7 +376,7 @@ impl Shim {
     async fn announce_exit(&self, reader: &mut Reader, code: i32, grace: Duration) {
         // A reader that already ended has dropped its report sender, so this
         // returns at once whether or not `keep_serving` took the report.
-        let _ = tokio::time::timeout(grace, reader.ended.recv()).await;
+        let _ = tokio::time::timeout(grace, reader.recv_ended()).await;
         self.exit_code.store(i64::from(code), Ordering::SeqCst);
         self.broadcast(|| Command::Exit(code));
     }

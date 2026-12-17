@@ -1,5 +1,16 @@
+//! Pty writer thread, wake-piped reader handle, and exit-report channel.
+
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+use tokio::sync::mpsc;
+
+#[cfg(doc)]
+use super::spawn_reader;
+#[cfg(doc)]
+use super::supervise::keep_serving;
+
 /// Write keystrokes to the master fd, in order, off the runtime.
-fn spawn_writer(mut writer: Box<dyn std::io::Write + Send>, input: std::sync::mpsc::Receiver<Vec<u8>>) {
+pub(super) fn spawn_writer(mut writer: Box<dyn std::io::Write + Send>, input: std::sync::mpsc::Receiver<Vec<u8>>) {
     std::thread::spawn(move || {
         while let Ok(bytes) = input.recv() {
             if writer.write_all(&bytes).is_err() {
@@ -11,7 +22,7 @@ fn spawn_writer(mut writer: Box<dyn std::io::Write + Send>, input: std::sync::mp
 }
 
 /// The pty reader thread, the pipe that ends it, and how it says it ended.
-struct Reader {
+pub(super) struct Reader {
     wake: OwnedFd,
     join: std::thread::JoinHandle<()>,
     /// Exactly one [`ReaderEnd`], sent from the thread's own stack. Watched by
@@ -22,17 +33,22 @@ struct Reader {
 
 impl Reader {
     /// Wake the thread and wait for it. Blocking, so call it off the runtime.
-    fn stop(self) {
+    pub(super) fn stop(self) {
         // SAFETY: `wake` is an owned, open descriptor and one byte is written
         // from a pointer valid for that byte.
         let _ = unsafe { libc::write(self.wake.as_raw_fd(), [0u8].as_ptr().cast(), 1) };
         let _ = self.join.join();
     }
+
+    /// Wait for the reader thread's ending report, or `None` if it vanished without one.
+    pub(super) async fn recv_ended(&mut self) -> Option<ReaderEnd> {
+        self.ended.recv().await
+    }
 }
 
 /// Why a reader thread stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReaderEnd {
+pub(super) enum ReaderEnd {
     /// The pty is finished with: EOF or `EIO` on the master, which means every
     /// handle on the slave is closed, or the wake pipe, which means
     /// [`Reader::stop`]. Both are ends somebody asked for.
@@ -63,7 +79,7 @@ impl Drop for ReaderReport {
 ///
 /// Split from [`spawn_reader`] so the supervision can be tested against a thread
 /// that does exactly what a broken one does, without a pty and without a shell.
-fn start_reader(body: impl FnOnce(&OwnedFd) -> ReaderEnd + Send + 'static) -> Result<Reader, String> {
+pub(super) fn start_reader(body: impl FnOnce(&OwnedFd) -> ReaderEnd + Send + 'static) -> Result<Reader, String> {
     let mut ends = [0 as libc::c_int; 2];
     // SAFETY: `pipe` writes exactly the two descriptors this array holds.
     if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
