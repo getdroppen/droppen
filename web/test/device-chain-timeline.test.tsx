@@ -606,7 +606,11 @@ test("M2/M3/L1: deriveKeyStateSummary handles v2, unreported hosts, agentKeyStat
     />,
   );
   assert.ok(richHtml.includes('data-testid="key-state-held-back"') && richHtml.includes("delayed entry waiting (#10)"), richHtml);
-  assert.ok(richHtml.includes("missing on this device") && richHtml.includes("1 missing on this device"), richHtml);
+  assert.ok(richHtml.includes(">missing on this device<") && richHtml.includes(">1 missing on this device<"), richHtml);
+  assert.match(
+    richHtml,
+    /data-testid="key-state-account"[\s\S]*?>missing on this device<[\s\S]*?data-testid="key-state-content"[\s\S]*?>1 missing on this device</,
+  );
   assert.ok(richHtml.includes("recovery words: not set") && richHtml.includes("passkey slots: 1"), richHtml);
   assert.ok(richHtml.includes('data-testid="key-state-open-pauses"') && richHtml.includes("renewal pauses: 1 open"), richHtml);
 
