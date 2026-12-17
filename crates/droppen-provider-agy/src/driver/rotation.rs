@@ -1,14 +1,32 @@
+//! Rate-limit hold queue and automatic / ahead-of-limit account rotation for
+//! Antigravity (`agy`) session drivers.
+
+use droppen_accounts::rest;
+use droppen_accounts::rotation::{self, Near};
+use droppen_accounts::store::AccountProvider;
+use droppen_acp::transcript::{recent_handoff_context, Record};
+use droppen_provider::rotation::{
+    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch,
+    record_decision_and_alert, Choice, Hold, HoldCheck, LimitHit,
+};
+use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
+use droppen_sessions::Source;
+
+use crate::login::agy_model_family;
+
+use super::{Driver, Message};
+
 const HANDOFF_CONTEXT_CHARS: usize = 6_000;
 
 /// Rate-limit hold and ahead-of-limit rotation bookkeeping.
 #[derive(Default)]
-struct RotationState {
-    hold: Option<Hold>,
+pub(super) struct RotationState {
+    pub(super) hold: Option<Hold>,
     ahead_noted: Option<String>,
 }
 
 impl Driver {
-    async fn try_rotate_after_limit(
+    pub(super) async fn try_rotate_after_limit(
         &mut self,
         verdict: &droppen_accounts::limits::Verdict,
         current_model: Option<&str>,
@@ -60,7 +78,7 @@ impl Driver {
         true
     }
 
-    async fn maybe_rotate_ahead(&mut self, current_model: Option<&str>) {
+    pub(super) async fn maybe_rotate_ahead(&mut self, current_model: Option<&str>) {
         let Some(from_id) = self.account_id.clone() else { return };
         let Some(threshold) = rotation::ahead_threshold_from_env() else { return };
         if self.rotation.hold.is_some() || self.runtime.client.has_running_terminals() {
@@ -190,7 +208,7 @@ impl Driver {
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice);
     }
 
-    async fn try_release_hold(&mut self) {
+    pub(super) async fn try_release_hold(&mut self) {
         let Some(hold) = self.rotation.hold.clone() else { return };
         let current_model = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model();
         let family = agy_model_family(current_model.as_deref());
@@ -250,7 +268,7 @@ impl Driver {
         }
     }
 
-    fn set_holding(&self, holding: bool) {
+    pub(super) fn set_holding(&self, holding: bool) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).holding = holding;
     }
 }

@@ -3,7 +3,6 @@
 //! rate-limit detection, hold queue, and automatic / ahead-of-limit account
 //! rotation.
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -15,35 +14,29 @@ mod mcp;
 mod rotation;
 
 use droppen_accounts::rest::{self, Observation};
-use droppen_accounts::rotation::{self, Near};
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::client::IncomingPermission;
 use droppen_acp::conn::Event;
 use droppen_acp::launch::StartedAcp;
 use droppen_acp::permissions::PermissionQueue;
-use droppen_acp::protocol::{category, option_for, ConfigOption, SessionModes};
+use droppen_acp::protocol::{category, option_for};
 use droppen_acp::runtime::{build_prompt_blocks, Transcript};
-use droppen_acp::transcript::{recent_handoff_context, Record, Translator};
+use droppen_acp::transcript::{Record, Translator};
 use droppen_base::time::iso8601;
-use droppen_http::openapi_ext::Nullable;
 use droppen_provider::models::TURBO_PERMISSION;
-use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch,
-    record_decision_and_alert, Choice, Hold, HoldCheck, LimitHit,
-};
 use droppen_provider::{
-    InjectError, McpLease, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, RunHost, Sent,
+    InjectError, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent,
 };
-use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
-use droppen_sessions::{Injection, InjectionRunState, Source, TurboLive};
+use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::limits::classify_agy_error;
-use crate::login::agy_model_family;
 
+pub(crate) use handle::{Cmd, Handle, Message, State};
 use idle::IdleState;
 use mcp::{AgyRuntime, McpRenewal};
+use rotation::RotationState;
 
 pub(super) const CONFIG_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(60) };
 pub(super) const TURBO_FLAG: &str = "--dangerously-skip-permissions";

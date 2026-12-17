@@ -1,3 +1,19 @@
+//! Queued messages, shared state snapshot, driver commands, and [`Handle`] for
+//! Antigravity (`agy`) sessions.
+
+use std::collections::VecDeque;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use droppen_acp::protocol::{category, option_for, ConfigOption, SessionModes};
+use droppen_http::openapi_ext::Nullable;
+use droppen_provider::models::TURBO_PERMISSION;
+use droppen_provider::{
+    InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent,
+};
+use droppen_sessions::{Injection, TurboLive};
+use tokio::sync::{mpsc, oneshot};
+
 /// One queued user message or internal rotation continuation.
 #[derive(Clone, Debug)]
 pub(crate) struct Message {
@@ -104,9 +120,9 @@ pub(crate) struct SendStopped;
 /// Handle held by [`crate::AgyRuns`] to talk to a live session driver.
 #[derive(Clone)]
 pub(crate) struct Handle {
-    tx: mpsc::UnboundedSender<Cmd>,
+    pub(super) tx: mpsc::UnboundedSender<Cmd>,
     state: Arc<Mutex<State>>,
-    mcp_refresh: Arc<AtomicBool>,
+    pub(super) mcp_refresh: Arc<AtomicBool>,
 }
 
 impl Handle {
