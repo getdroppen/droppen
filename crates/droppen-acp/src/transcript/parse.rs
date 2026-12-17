@@ -1,3 +1,21 @@
+//! Incremental and whole-file parsing of ACP JSONL transcripts into [`TranscriptItem`]s.
+
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use droppen_http::openapi_ext::Nullable;
+use droppen_instance::paths::Paths;
+use droppen_sessions::item_log::ItemLog;
+use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
+use droppen_sessions::tool_display::diff_of;
+use droppen_sessions::util::{
+    first_line_of, make_item, make_tool_item, try_parse, FileRef, ItemKind, McpNotice, Role, ToolDisplay, TranscriptItem, TurboChange,
+};
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value};
+
 /// How long a tool's one-line summary may be.
 const LINE: usize = 180;
 

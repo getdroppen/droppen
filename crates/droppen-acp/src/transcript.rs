@@ -1,32 +1,26 @@
 //! Shared ACP JSONL transcript format: records, translation of ACP updates,
 //! parsing into [`TranscriptItem`]s, and header/choice/context reading.
 
-use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use droppen_base::time::{iso8601, mtime_ms};
 use droppen_http::openapi_ext::Nullable;
 use droppen_instance::identity::ServerId;
 use droppen_instance::paths::Paths;
 use droppen_sessions::context::ContextUsage;
-use droppen_sessions::item_log::ItemLog;
-use droppen_sessions::resume::{Resumable, ResumableLines, Resumed};
-use droppen_sessions::tool_display::diff_of;
-use droppen_sessions::util::{
-    first_line_of, make_item, make_tool_item, read_head_lines, read_tail_lines, title_line, try_parse, FileCache, FileRef, ItemKind,
-    McpNotice, Role, ToolDisplay, TranscriptItem, TurboChange,
-};
+#[cfg(doc)]
+use droppen_sessions::util::TranscriptItem;
+use droppen_sessions::util::{read_head_lines, read_tail_lines, title_line, try_parse, FileCache, ItemKind, Role};
 use droppen_sessions::{Purged, SessionActivity, SessionScope, SessionStatus, SessionSummary, Source};
-use futures_util::future::BoxFuture;
-use serde::Serialize;
 use serde_json::{Map, Value};
-
-use crate::protocol::{ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind};
 
 mod parse;
 mod translate;
+
+pub use parse::{parse_lines, parse_transcript, spoken_texts, tool_name, AcpResumable};
+pub use translate::{Record, Translator};
 
 /// How much of a transcript's start is read for its working directory and title.
 pub const HEAD_BYTES: usize = 64 * 1024;

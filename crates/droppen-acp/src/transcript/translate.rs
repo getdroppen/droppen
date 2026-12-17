@@ -1,9 +1,21 @@
+//! ACP `session/update` translation and JSONL [`Record`] encoding.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use droppen_base::time::iso8601;
+use droppen_sessions::util::McpNotice;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::protocol::{ContentBlock, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind};
+
 /// A record's own fields, one variant per record, as [`Record::stamped`]
 /// writes them.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum Record<'a> {
-    /// `session`, the first line, which [`read_header`] reads back.
+    /// `session`, the first line, which [`super::read_header`] reads back.
     Session {
         /// This server's session id.
         id: &'a str,
