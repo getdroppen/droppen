@@ -731,3 +731,149 @@ test("a literal 200th-char ellipsis never lets a 199-char twin steal queue bindi
   assert.equal(guessed.entries.find((e) => e.clientMessageId === "c-mine")?.queueId, "q-mine", "authoritative receipt corrects guessed queueId");
   assert.ok(guessed.entries.some((e) => e.id === "queue:q-other"), "released queue row is adopted under its own receipt");
 });
+
+test("queued echoed tombstones and early-echoed local sends recover retry cards on failed receipts while respecting dismiss/drop", () => {
+  const sameText = "run release check";
+
+  // 1. Three-frame same-text A+B with distinct attachments (`a.png` / `b.png`):
+  //    Frame 1: A leaves queue with `failed`, B remains queued -> only A retry card shown.
+  //    Frame 2: A's user text arrives while B is still `queued` -> A keeps retry card, B becomes echoed tombstone with no duplicate preview.
+  //    Frame 3: B leaves queue with `failed` -> both A and B retry cards are visible with intact ids and attachments.
+  let ab = changeDelivery(emptyDeliveryState(10), {
+    type: "start",
+    entry: { id: "a", text: sameText, after: 10, sending: true, clientMessageId: "c-a", attachments: 1, resend: { text: sameText, images: ["a.png"] } },
+  });
+  ab = changeDelivery(ab, { type: "accepted", id: "a", queueId: "q-a" });
+  ab = changeDelivery(ab, {
+    type: "start",
+    entry: { id: "b", text: sameText, after: 10, sending: true, clientMessageId: "c-b", attachments: 1, resend: { text: sameText, images: ["b.png"] } },
+  });
+  ab = changeDelivery(ab, { type: "accepted", id: "b", queueId: "q-b" });
+  ab = reconcileDeliveries(ab, frame({
+    queue: [queued("q-a", sameText), queued("q-b", sameText)],
+    receipts: [receipt("c-a", "q-a", "queued"), receipt("c-b", "q-b", "queued")],
+    startIndex: 10,
+    totalItems: 10,
+  }));
+
+  // Frame 1: A fails and leaves queue; B remains queued.
+  const qB = [queued("q-b", sameText)];
+  ab = reconcileDeliveries(ab, frame({
+    queue: qB,
+    receipts: [receipt("c-a", "q-a", "failed"), receipt("c-b", "q-b", "queued")],
+    startIndex: 10,
+    totalItems: 10,
+  }));
+  const vis1 = visibleDeliveries(ab, qB);
+  assert.deepEqual(vis1.map((e) => e.id), ["a"], "Frame 1 shows only A retry card");
+
+  // Frame 2: A's user line appears while B is still queued.
+  ab = reconcileDeliveries(ab, frame({
+    queue: qB,
+    items: [user(sameText)],
+    receipts: [receipt("c-a", "q-a", "failed"), receipt("c-b", "q-b", "queued")],
+    startIndex: 10,
+    totalItems: 11,
+  }));
+  const vis2 = visibleDeliveries(ab, qB);
+  assert.deepEqual(vis2.map((e) => e.id), ["a"], "Frame 2 keeps A retry card with zero duplicate preview for B");
+  assert.equal(ab.entries.find((e) => e.id === "b")?.echoed, true, "B holds queued echoed tombstone");
+
+  // Frame 3: B leaves queue and receives authoritative `failed`.
+  ab = reconcileDeliveries(ab, frame({
+    queue: [],
+    items: [user(sameText)],
+    receipts: [receipt("c-a", "q-a", "failed"), receipt("c-b", "q-b", "failed")],
+    startIndex: 10,
+    totalItems: 11,
+  }));
+  const vis3 = visibleDeliveries(ab, []);
+  assert.deepEqual(vis3.map((e) => e.id), ["a", "b"], "Frame 3 shows both A and B retry cards");
+  assert.deepEqual(vis3.find((e) => e.id === "a")?.resend, { text: sameText, images: ["a.png"] });
+  assert.deepEqual(vis3.find((e) => e.id === "b")?.resend, { text: sameText, images: ["b.png"] });
+  assert.equal(vis3.find((e) => e.id === "a")?.clientMessageId, "c-a");
+  assert.equal(vis3.find((e) => e.id === "b")?.clientMessageId, "c-b");
+
+  // 2. Single entry echoed BEFORE `failed`: hides immediately with 0 duplicate preview and stashes into retryBag,
+  //    then restores full retry card (id + attachments) on late `failed`.
+  let single = changeDelivery(emptyDeliveryState(20), {
+    type: "start",
+    entry: { id: "s1", text: sameText, after: 20, sending: true, clientMessageId: "c-s1", attachments: 1, resend: { text: sameText, images: ["s1.png"] } },
+  });
+  single = changeDelivery(single, { type: "accepted", id: "s1", queueId: "q-s1" });
+  single = reconcileDeliveries(single, frame({
+    queue: [queued("q-s1", sameText)],
+    receipts: [receipt("c-s1", "q-s1", "queued")],
+    startIndex: 20,
+    totalItems: 20,
+  }));
+  // Frame 1: leaves queue and echoes while receipt is still `"queued"`.
+  const echoedQueued = reconcileDeliveries(single, frame({
+    queue: [],
+    items: [user(sameText)],
+    receipts: [receipt("c-s1", "q-s1", "queued")],
+    startIndex: 20,
+    totalItems: 21,
+  }));
+  assert.deepEqual(visibleDeliveries(echoedQueued, []), [], "echo hides preview immediately");
+  assert.equal(echoedQueued.entries.length, 0);
+  assert.equal(echoedQueued.retryBag?.length, 1, "unconfirmed echoed send stashes into retryBag");
+  assert.equal(echoedQueued.retryBag?.[0]?.clientMessageId, "c-s1");
+
+  // Frame 2a: late `failed` restores retry card with intact id and attachments.
+  const recovered = reconcileDeliveries(echoedQueued, frame({
+    queue: [],
+    items: [user(sameText)],
+    receipts: [receipt("c-s1", "q-s1", "failed")],
+    startIndex: 20,
+    totalItems: 21,
+  }));
+  const visRecovered = visibleDeliveries(recovered, []);
+  assert.deepEqual(visRecovered.map((e) => e.id), ["s1"]);
+  assert.equal(visRecovered[0]?.receipt, "failed");
+  assert.equal(visRecovered[0]?.attachments, 1);
+  assert.deepEqual(visRecovered[0]?.resend, { text: sameText, images: ["s1.png"] });
+  assert.equal(recovered.retryBag, undefined);
+
+  // 3. Control: late `sent` retires the stashed retryBag entry and leaves visibleDeliveries empty.
+  const confirmed = reconcileDeliveries(echoedQueued, frame({
+    queue: [],
+    items: [user(sameText)],
+    receipts: [receipt("c-s1", "q-s1", "sent")],
+    startIndex: 20,
+    totalItems: 21,
+  }));
+  assert.equal(confirmed.retryBag, undefined, "sent receipt retires retryBag entry");
+  assert.deepEqual(visibleDeliveries(confirmed, []), []);
+
+  // 4. Explicit dismiss / drop protection: never stashes into retryBag and never revives on later `failed`.
+  let dismissed = changeDelivery(recovered, { type: "dismiss", id: "s1" });
+  dismissed = reconcileDeliveries(dismissed, frame({
+    queue: [],
+    items: [user(sameText)],
+    receipts: [receipt("c-s1", "q-s1", "failed")],
+    startIndex: 20,
+    totalItems: 21,
+  }));
+  assert.equal(dismissed.entries.length, 0, "dismissed retry card is never revived by failed receipt");
+  assert.equal(dismissed.retryBag, undefined);
+
+  let dropped = changeDelivery(single, { type: "drop", queueId: "q-s1" });
+  // Even if an echo arrives while the dropped row is still in an older queue frame, it must not revive on `failed`.
+  dropped = reconcileDeliveries(dropped, frame({
+    queue: [queued("q-s1", sameText)],
+    items: [user(sameText)],
+    receipts: [receipt("c-s1", "q-s1", "queued")],
+    startIndex: 20,
+    totalItems: 21,
+  }));
+  dropped = reconcileDeliveries(dropped, frame({
+    queue: [],
+    items: [user(sameText)],
+    receipts: [receipt("c-s1", "q-s1", "failed")],
+    startIndex: 20,
+    totalItems: 21,
+  }));
+  assert.equal(dropped.entries.length, 0, "dropped entry is never revived by failed receipt");
+  assert.equal(dropped.retryBag, undefined, "dropped entry never enters retryBag");
+});

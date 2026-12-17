@@ -169,8 +169,13 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     }
     if (receipt.status === "sent" && entry.sentAt === undefined && !listed(entry.queueId)) entry.sentAt = frame.totalItems;
     // Withdrawn from another tab's queue panel, or lost: drop adopted rows
-    // with no resend payload; local rows stay visible as retry cards.
-    if (receipt.status === "failed" && !entry.resend) entry.dropped = true;
+    // with no resend payload; local rows stay visible as retry cards, including
+    // queued tombstones whose `echoed` flag was set before `"failed"` arrived
+    // (never reviving explicitly `dropped` rows).
+    if (receipt.status === "failed") {
+      if (!entry.resend) entry.dropped = true;
+      else if (entry.echoed && !entry.dropped) entry.echoed = false;
+    }
   }
   // Check off-list retry payloads against authoritative receipts by
   // `clientMessageId`: `"failed"` restores the retry card into `entries[]`,
@@ -296,29 +301,41 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     }
     if (entry.leftQueueAt !== undefined) {
       if (frame.totalItems - entry.leftQueueAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.leftQueueAt) {
-        if (entry.resend && entry.clientMessageId && frame.totalItems - entry.leftQueueAt < RETRY_BAG_MAX_ITEMS) {
-          const existingIdx = retryBag.findIndex((item) => item.clientMessageId === entry.clientMessageId);
-          if (existingIdx >= 0) retryBag.splice(existingIdx, 1);
-          retryBag.push({
-            id: entry.id,
-            clientMessageId: entry.clientMessageId,
-            ...(entry.queueId ? { queueId: entry.queueId } : {}),
-            text: entry.text,
-            ...(entry.truncated ? { truncated: true } : {}),
-            ...(entry.attachments ? { attachments: entry.attachments } : {}),
-            leftQueueAt: entry.leftQueueAt,
-            resend: entry.resend,
-          });
-        }
         entry.echoed = true;
       }
     }
   }
-  const boundedRetryBag = retryBag.length > MAX_RETRY_BAG ? retryBag.slice(-MAX_RETRY_BAG) : retryBag;
+  const stashForRetry = (entry: DeliveryPreview, watermark: number) => {
+    if (!entry.resend || !entry.clientMessageId) return;
+    if (frame.totalItems - watermark >= RETRY_BAG_MAX_ITEMS) return;
+    const existingIdx = retryBag.findIndex((item) => item.clientMessageId === entry.clientMessageId);
+    if (existingIdx >= 0) retryBag.splice(existingIdx, 1);
+    retryBag.push({
+      id: entry.id,
+      clientMessageId: entry.clientMessageId,
+      ...(entry.queueId ? { queueId: entry.queueId } : {}),
+      text: entry.text,
+      ...(entry.truncated ? { truncated: true } : {}),
+      ...(entry.attachments ? { attachments: entry.attachments } : {}),
+      leftQueueAt: watermark,
+      resend: entry.resend,
+    });
+  };
   // Keep a tombstone while an old queue frame still lists the message. Otherwise
   // a fast transcript / slow state frame would resurrect an already shown send.
-  const remaining = entries.filter((entry) => !(entry.echoed || entry.dropped)
-    || frame.queue.some((queued) => queued.id === entry.queueId));
+  // Any unconfirmed local `resend` entry leaving `entries[]` via `echoed` (not
+  // explicitly `dropped`) moves into `retryBag` so a late `"failed"` receipt
+  // can still restore its retry card, while `"sent"` retires it cleanly.
+  const remaining: DeliveryPreview[] = [];
+  for (const entry of entries) {
+    const keepTombstone = listed(entry.queueId);
+    if (!(entry.echoed || entry.dropped) || keepTombstone) {
+      remaining.push(entry);
+    } else if (entry.echoed && !entry.dropped && entry.resend && entry.clientMessageId && entry.receipt !== "sent") {
+      stashForRetry(entry, entry.leftQueueAt ?? frame.totalItems);
+    }
+  }
+  const boundedRetryBag = retryBag.length > MAX_RETRY_BAG ? retryBag.slice(-MAX_RETRY_BAG) : retryBag;
   const earliest = Math.min(frame.totalItems, ...remaining.map((entry) => entry.after));
   return {
     entries: remaining,
