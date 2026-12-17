@@ -9,7 +9,6 @@
     "crates/droppen-proto/src/path.rs": 1008,
     "crates/droppen-provider-agy/src/driver.rs": 1152,
     "crates/droppen-provider-claude-code/src/setup_token.rs": 1138,
-    "crates/droppen-provider-codex/src/app_server/driver.rs": 1194,
     "crates/droppen-provider/src/children.rs": 1004,
     "crates/droppen-sessions/src/loader.rs": 1130,
     "crates/droppen-workbench/src/apps/mod.rs": 1076,
