@@ -8,15 +8,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::mpsc;
 
+use crate::agents::AcpAgent;
+use crate::sessions::{Record, Translator};
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
 use droppen_acp::permissions::PermissionQueue;
 use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript};
-use crate::agents::AcpAgent;
-use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, QueueOutcome, Sent};
-use crate::sessions::{Record, Translator};
-use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_base::time::iso8601;
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, QueueOutcome, Sent};
+use droppen_sessions::{Injection, InjectionRunState, Source};
 
 mod config;
 mod handle;
@@ -83,10 +83,7 @@ impl Driver {
 
     /// Nothing to do: no turn, no queue, no message on its way, and no pending permission.
     fn idle(&self) -> bool {
-        !self.state.active
-            && self.state.queue.is_empty()
-            && self.in_flight.load(Ordering::Acquire) == 0
-            && self.pending_permissions.is_empty()
+        !self.state.active && self.state.queue.is_empty() && self.in_flight.load(Ordering::Acquire) == 0 && self.pending_permissions.is_empty()
     }
 
     /// Atomically notify status tracking (`Alerts::retired`), remove this
@@ -102,11 +99,7 @@ impl Driver {
         // `acp_servers` to avoid lock-order inversion with `agent_status.tracker()` (N1).
         let claimed = {
             let servers = self.runs.acp_servers.lock().unwrap_or_else(|e| e.into_inner());
-            if !self.idle()
-                || !self.rx.is_empty()
-                || !self.perm_rx.is_empty()
-                || !self.conn.events.is_empty()
-            {
+            if !self.idle() || !self.rx.is_empty() || !self.perm_rx.is_empty() || !self.conn.events.is_empty() {
                 false
             } else {
                 if let Some(handle) = servers.get(&key).filter(|h| h.shares(&self.shared)) {
@@ -300,7 +293,8 @@ impl Driver {
                 let dropped = self.state.queue.remove(index).expect("an index the queue just gave");
                 self.publish();
                 self.runs
-                    .host.note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                    .host
+                    .note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
                 let _ = reply.send(QueueOutcome::Done);
             }
             // Acted on at the top of the loop.
@@ -340,7 +334,8 @@ impl Driver {
             // The turn never starts: the session would have run on a model or
             // at an effort nobody asked for.
             self.runs
-                .host.note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                .host
+                .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Failed);
             return match unset {
                 Unset::Refused(reason) => {
                     let said = self.redact(&reason);
@@ -359,15 +354,7 @@ impl Driver {
         }
         self.record_choice().await;
         let caps = self.conn.prompt_capabilities();
-        let content = match build_prompt_blocks(
-            &self.runs.host.paths,
-            &message.text,
-            &message.images,
-            &message.files,
-            &caps,
-        )
-        .await
-        {
+        let content = match build_prompt_blocks(&self.runs.host.paths, &message.text, &message.images, &message.files, &caps).await {
             Ok(content) => content,
             Err(reason) => {
                 self.runs
@@ -391,7 +378,8 @@ impl Driver {
             return Err(error);
         }
         self.runs
-            .host.note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Sent);
+            .host
+            .note_receipt(Source::Acp, &self.id, &message.id, droppen_sessions::delivery::ReceiptStatus::Sent);
         self.start_turn();
         Ok(())
     }
@@ -500,7 +488,8 @@ impl Driver {
         self.transcript.append(&records).await;
         for dropped in std::mem::take(&mut self.state.queue) {
             self.runs
-                .host.note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+                .host
+                .note_receipt(Source::Acp, &self.id, &dropped.id, droppen_sessions::delivery::ReceiptStatus::Failed);
         }
         if self.state.active {
             let interrupted = self.interrupted;
@@ -547,32 +536,21 @@ impl Driver {
     fn respond_permission(&mut self, request_id: &str, reply: PermissionReply, by: Option<String>) -> PermissionOutcome {
         let state = &mut self.state;
         let shared = &self.shared;
-        self.pending_permissions.resolve_and_announce(
-            &self.runs.host,
-            Source::Acp,
-            &self.id,
-            request_id,
-            reply,
-            by,
-            |next| {
+        self.pending_permissions
+            .resolve_and_announce(&self.runs.host, Source::Acp, &self.id, request_id, reply, by, |next| {
                 state.permission = next;
                 *shared.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
-            },
-        )
+            })
     }
 
     fn cancel_permissions(&mut self) {
         let state = &mut self.state;
         let shared = &self.shared;
-        self.pending_permissions.cancel_all_and_announce(
-            &self.runs.host,
-            Source::Acp,
-            &self.id,
-            |next| {
+        self.pending_permissions
+            .cancel_all_and_announce(&self.runs.host, Source::Acp, &self.id, |next| {
                 state.permission = next;
                 *shared.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
-            },
-        );
+            });
     }
 }
 

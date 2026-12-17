@@ -140,11 +140,7 @@ impl Driver {
         let switched = tokio::time::timeout(CONFIG_TIMEOUT, self.conn.set_mode(&self.agent_session, wanted)).await;
         match switched {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                return Err(Unset::Refused(format!(
-                    "{name} did not switch its permission mode to {wanted}: {error}"
-                )))
-            }
+            Ok(Err(error)) => return Err(Unset::Refused(format!("{name} did not switch its permission mode to {wanted}: {error}"))),
             Err(_) => {
                 return Err(Unset::Silent(format!(
                     "{name} did not answer a switch of its permission mode to {wanted} within {}s; it was stopped",

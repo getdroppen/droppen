@@ -13,11 +13,7 @@ fn current_mode_updates_and_config_options_stay_in_sync() {
             "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]
         }
     });
-    let mut state = State::opened(
-        crate::protocol::config_options(&answer),
-        crate::protocol::session_modes(&answer),
-        None,
-    );
+    let mut state = State::opened(crate::protocol::config_options(&answer), crate::protocol::session_modes(&answer), None);
     state.current_mode_changed("default");
     assert_eq!(state.modes.as_ref().map(|m| m.current_mode_id.as_str()), Some("default"));
     assert_eq!(
