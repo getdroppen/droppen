@@ -73,13 +73,13 @@ use gotcha::axum::extract::FromRef;
 use gotcha::{api, GotchaRouter, State, WithStatus};
 use tokio::sync::mpsc;
 
+use droppen_base::process_env::{claude_env, clean_env_bare, resolve_on_path};
+use droppen_http::app_window::AppWindow;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath};
-use droppen_http::app_window::AppWindow;
 use droppen_http::SendResult;
-use droppen_base::process_env::{claude_env, clean_env_bare, resolve_on_path};
-use droppen_workbench::terminals::{CreateSpec, Registry};
 use droppen_instance::paths::Paths;
+use droppen_workbench::terminals::{CreateSpec, Registry};
 
 use droppen_accounts::store::{AccountError, AccountKind, AccountPatch, AccountProvider, AccountsStore, Credential};
 use droppen_accounts::verify::Verdict;
@@ -89,9 +89,7 @@ mod scanner;
 mod state;
 
 pub use scanner::{find_auth_url, TokenMatch, TokenScanner};
-pub use state::{
-    Captures, SetupTokenCode, SetupTokenError, SetupTokenStart, SetupTokenStarted, SetupTokenState, SetupTokenStatus, Target,
-};
+pub use state::{Captures, SetupTokenCode, SetupTokenError, SetupTokenStart, SetupTokenStarted, SetupTokenState, SetupTokenStatus, Target};
 
 /// How long a finished capture stays pollable.
 const EXPIRY: Duration = Duration::from_secs(60 * 60);
