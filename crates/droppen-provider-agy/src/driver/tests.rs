@@ -77,6 +77,47 @@ threading.Thread(target=watch_exit_hold, daemon=True).start()
 
 session_counter = 0
 active_model = "synth-model-a"
+active_mode = "auto"
+
+def build_config_options():
+    opts = [
+        {{
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": active_model,
+            "options": [
+                {{"value": "synth-model-a", "name": "Synth Model A"}},
+                {{"value": "broken-model", "name": "Broken Model"}},
+                {{"value": "slow-model", "name": "Slow Model"}},
+                {{"value": "exit-after-config", "name": "Exit After Config"}}
+            ]
+        }}
+    ]
+    if os.path.exists(os.path.join(os.getcwd(), "mode_as_option")):
+        opts.append({{
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": active_mode,
+            "options": [
+                {{"value": "auto", "name": "Auto"}},
+                {{"value": "plan", "name": "Plan"}}
+            ]
+        }})
+    return opts
+
+def build_modes():
+    return {{
+        "currentModeId": active_mode,
+        "availableModes": [
+            {{"id": "auto", "name": "Auto"}},
+            {{"id": "plan", "name": "Plan"}}
+        ]
+    }}
+
 for raw in sys.stdin:
     raw = raw.strip()
     if not raw:
@@ -96,61 +137,94 @@ for raw in sys.stdin:
             "id": req_id,
             "result": {{
                 "sessionId": sid,
-                "configOptions": [
-                    {{
-                        "id": "model",
-                        "name": "Model",
-                        "category": "model",
-                        "type": "select",
-                        "currentValue": active_model,
-                        "options": [
-                            {{"value": "synth-model-a", "name": "Synth Model A"}},
-                            {{"value": "broken-model", "name": "Broken Model"}},
-                            {{"value": "slow-model", "name": "Slow Model"}},
-                            {{"value": "exit-after-config", "name": "Exit After Config"}}
-                        ]
-                    }}
-                ]
+                "configOptions": build_config_options(),
+                "modes": build_modes()
             }}
         }}
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
+    elif method == "session/load":
+        params = msg.get("params", {{}})
+        sid = params.get("sessionId", "")
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "configOptions": build_config_options(),
+                "modes": build_modes()
+            }}
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "session/set_mode":
+        params = msg.get("params", {{}})
+        mode_id = params.get("modeId", "")
+        log({{"cmd": "set_mode", "mode": mode_id, "pid": os.getpid()}})
+        timeout_marker = os.path.join(os.getcwd(), "timeout_next_mode")
+        if os.path.exists(timeout_marker):
+            try:
+                os.remove(timeout_marker)
+            except FileNotFoundError:
+                pass
+            active_mode = mode_id
+            continue
+        active_mode = mode_id
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}}) + "\n")
+        sys.stdout.flush()
     elif method == "session/set_config_option":
         params = msg.get("params", {{}})
+        cfg_id = params.get("configId", "")
         value = params.get("value", "")
-        log({{"cmd": "set_config_option", "value": value}})
+        log({{"cmd": "set_config_option", "configId": cfg_id, "value": value, "pid": os.getpid()}})
         if value == "broken-model":
             err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "model switch rejected"}}}}
             sys.stdout.write(json.dumps(err) + "\n")
             sys.stdout.flush()
             continue
-        if value == "slow-model":
-            # Silently apply the new model on the CLI side while dropping the
-            # response so the driver times out with a stale cached model.
-            active_model = value
+        if cfg_id == "mode":
+            timeout_marker = os.path.join(os.getcwd(), "timeout_next_mode")
+            if os.path.exists(timeout_marker):
+                try:
+                    os.remove(timeout_marker)
+                except FileNotFoundError:
+                    pass
+                active_mode = value
+                continue
+            active_mode = value
+            resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"configOptions": build_config_options()}}}}
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
             continue
-        active_model = value
-        resp = {{
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {{
-                "configOptions": [
-                    {{
-                        "id": "model",
-                        "name": "Model",
-                        "category": "model",
-                        "type": "select",
-                        "currentValue": active_model,
-                        "options": [
-                            {{"value": "synth-model-a", "name": "Synth Model A"}},
-                            {{"value": "broken-model", "name": "Broken Model"}},
-                            {{"value": "slow-model", "name": "Slow Model"}},
-                            {{"value": "exit-after-config", "name": "Exit After Config"}}
-                        ]
+        if value == "slow-model":
+            once_marker = os.path.join(os.getcwd(), "timeout_slow_once")
+            should_timeout = True
+            if os.path.exists(once_marker):
+                try:
+                    os.remove(once_marker)
+                except FileNotFoundError:
+                    pass
+                should_timeout = True
+            elif os.path.exists(os.path.join(os.getcwd(), "allow_slow_model_after_once")):
+                should_timeout = False
+            if should_timeout:
+                active_model = value
+                if os.path.exists(os.path.join(os.getcwd(), "emit_update_before_timeout")):
+                    notif = {{
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {{
+                            "sessionId": params.get("sessionId", ""),
+                            "update": {{
+                                "sessionUpdate": "config_option_update",
+                                "configOptions": build_config_options()
+                            }}
+                        }}
                     }}
-                ]
-            }}
-        }}
+                    sys.stdout.write(json.dumps(notif) + "\n")
+                    sys.stdout.flush()
+                continue
+        active_model = value
+        resp = {{"jsonrpc": "2.0", "id": req_id, "result": {{"configOptions": build_config_options()}}}}
         if value == "exit-after-config":
             # Close stdin before answering so the subsequent `session/prompt`
             # write deterministically hits EPIPE on the parent side.
@@ -169,7 +243,7 @@ for raw in sys.stdin:
         for block in params.get("prompt", []):
             if isinstance(block, dict) and block.get("type") == "text":
                 prompt_text += block.get("text", "")
-        log({{"cmd": "prompt", "sid": sid, "text": prompt_text, "model": active_model, "gemini_dir": gemini_dir}})
+        log({{"cmd": "prompt", "sid": sid, "text": prompt_text, "model": active_model, "mode": active_mode, "pid": os.getpid(), "gemini_dir": gemini_dir}})
         is_limited = LIMIT_MARKER is None or (LIMIT_MARKER in gemini_dir)
         if "LIMIT_EOF_NOW" in prompt_text and is_limited:
             sys.stderr.write("You have exhausted your capacity on this model. Your quota will reset after 2h 15m.\n")
@@ -297,7 +371,7 @@ fn receipt_status(providers: &ProviderRegistry, session_id: &str, client_id: &st
 }
 
 async fn wait_for<F: Fn() -> bool>(label: &str, cond: F) {
-    for _ in 0..450 {
+    for _ in 0..600 {
         if cond() {
             return;
         }
@@ -673,7 +747,7 @@ async fn configure_turn_failure_marks_failed_and_pumps_next_queued_message() {
 }
 
 #[tokio::test]
-async fn config_timeout_invalidates_cache_and_reconfirms_model_on_next_turn() {
+async fn config_timeout_with_stale_update_isolates_child_for_b_and_c() {
     let home = tempfile::tempdir().expect("tempdir");
     let bin = home.path().join("bin");
     let work = home.path().join("work");
@@ -687,6 +761,7 @@ async fn config_timeout_invalidates_cache_and_reconfirms_model_on_next_turn() {
     let agy = providers.provider::<Agy>().expect("agy");
     let work_str = work.to_string_lossy().into_owned();
 
+    // Turn 1 runs on initial model X (`synth-model-a`).
     let session_id = agy
         .run()
         .start(
@@ -704,50 +779,80 @@ async fn config_timeout_invalidates_cache_and_reconfirms_model_on_next_turn() {
     })
     .await;
 
-    // Queue A asking for `slow-model` (CLI applies it silently and drops the RPC
-    // response -> CONFIG_TIMEOUT), followed by B asking for the original model
-    // `synth-model-a`. Without cache invalidation, B would skip set_config_option
-    // and silently run on `slow-model`!
-    let qid_timeout = claim_receipt(&providers, "client-cfg-timeout", Some(&session_id));
-    let qid_reconfirm = claim_receipt(&providers, "client-reconfirm", Some(&session_id));
+    // Arm fake CLI so A (`slow-model`) emits a `config_option_update(slow-model)`
+    // notification on the old connection and drops the RPC reply (CONFIG_TIMEOUT),
+    // while later explicit `slow-model` on the fresh child succeeds.
+    std::fs::write(work.join("emit_update_before_timeout"), "1").expect("emit_update");
+    std::fs::write(work.join("timeout_slow_once"), "1").expect("timeout_slow_once");
+    std::fs::write(work.join("allow_slow_model_after_once"), "1").expect("allow_slow");
+
+    let qid_a = claim_receipt(&providers, "client-a-timeout", Some(&session_id));
+    let qid_b = claim_receipt(&providers, "client-b-on-x", Some(&session_id));
     agy.run()
         .send(
             providers.gate(),
             SendTo {
                 id: &session_id,
-                text: "timed out model switch",
+                text: "turn A timed out switch",
                 cwd: None,
                 options: &SendOptions {
                     model: Some("slow-model".into()),
-                    message_id: Some(qid_timeout),
+                    message_id: Some(qid_a),
                     ..SendOptions::default()
                 },
             },
         )
         .await
-        .expect("queue timeout");
+        .expect("queue A");
     agy.run()
         .send(
             providers.gate(),
             SendTo {
                 id: &session_id,
-                text: "must run on synth-model-a",
+                text: "turn B must run on synth-model-a",
                 cwd: None,
                 options: &SendOptions {
                     model: Some("synth-model-a".into()),
-                    message_id: Some(qid_reconfirm),
+                    message_id: Some(qid_b),
                     ..SendOptions::default()
                 },
             },
         )
         .await
-        .expect("queue reconfirm");
+        .expect("queue B");
 
     std::fs::write(work.join("release_turn"), "1").expect("release");
 
-    wait_for("timeout failed and reconfirm ran", || {
-        receipt_status(&providers, &session_id, "client-cfg-timeout") == Some(ReceiptStatus::Failed)
-            && receipt_status(&providers, &session_id, "client-reconfirm") == Some(ReceiptStatus::Sent)
+    wait_for("A failed, isolated child respawned, and B ran on X", || {
+        receipt_status(&providers, &session_id, "client-a-timeout") == Some(ReceiptStatus::Failed)
+            && receipt_status(&providers, &session_id, "client-b-on-x") == Some(ReceiptStatus::Sent)
+            && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+
+    // Now send C explicitly requesting Y (`slow-model`): because the stale
+    // `config_option_update(Y)` from child #1 was discarded with the old runtime,
+    // child #2's cache is accurately X and MUST send `set_config_option(Y)` so C
+    // actually runs on Y.
+    let qid_c = claim_receipt(&providers, "client-c-on-y", Some(&session_id));
+    agy.run()
+        .send(
+            providers.gate(),
+            SendTo {
+                id: &session_id,
+                text: "turn C must run on slow-model",
+                cwd: None,
+                options: &SendOptions {
+                    model: Some("slow-model".into()),
+                    message_id: Some(qid_c),
+                    ..SendOptions::default()
+                },
+            },
+        )
+        .await
+        .expect("send C");
+    wait_for("C ran on Y", || {
+        receipt_status(&providers, &session_id, "client-c-on-y") == Some(ReceiptStatus::Sent)
             && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
     })
     .await;
@@ -757,23 +862,151 @@ async fn config_timeout_invalidates_cache_and_reconfirms_model_on_next_turn() {
         .lines()
         .map(|l| serde_json::from_str(l).expect("json"))
         .collect();
-    let cfg_values: Vec<&str> = entries
+    let initial_prompt = entries
         .iter()
-        .filter(|e| e["cmd"] == "set_config_option")
-        .filter_map(|e| e["value"].as_str())
-        .collect();
-    assert_eq!(
-        cfg_values,
-        vec!["slow-model", "synth-model-a"],
-        "next turn must re-send set_config_option after timeout instead of trusting stale cache"
-    );
+        .find(|e| e["cmd"] == "prompt" && e["text"] == "HOLD_TURN initial on synth-model-a")
+        .expect("initial prompt");
     let b_prompt = entries
         .iter()
-        .find(|e| e["cmd"] == "prompt" && e["text"] == "must run on synth-model-a")
-        .expect("B prompt logged");
-    assert_eq!(b_prompt["model"], "synth-model-a", "B must run on synth-model-a, not leaked slow-model");
+        .find(|e| e["cmd"] == "prompt" && e["text"] == "turn B must run on synth-model-a")
+        .expect("B prompt");
+    let c_prompt = entries
+        .iter()
+        .find(|e| e["cmd"] == "prompt" && e["text"] == "turn C must run on slow-model")
+        .expect("C prompt");
+    assert!(
+        !entries.iter().any(|e| e["cmd"] == "prompt" && e["text"] == "turn A timed out switch"),
+        "timed-out turn A must never send prompt"
+    );
+    assert_ne!(
+        initial_prompt["pid"], b_prompt["pid"],
+        "config timeout must isolate and respawn a fresh child process"
+    );
+    assert_eq!(b_prompt["model"], "synth-model-a", "B must run on X");
+    assert_eq!(c_prompt["pid"], b_prompt["pid"], "C reuses the clean respawned child");
+    assert_eq!(c_prompt["model"], "slow-model", "C must actually run on Y, not stale X");
 
     agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_restore_permission_timeout_blocks_prompt_and_preserves_plan_mode() {
+    for use_mode_option in [true, false] {
+        let home = tempfile::tempdir().expect("tempdir");
+        let bin = home.path().join("bin");
+        let work = home.path().join("work");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::fs::create_dir_all(&work).expect("work");
+        if use_mode_option {
+            std::fs::write(work.join("mode_as_option"), "1").expect("mode_as_option");
+        }
+        let log = home.path().join("agy-log.jsonl");
+        let agy_bin = install_driver_fake_agy(&bin, &log, None);
+        let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+
+        let (_paths, _accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
+        let agy = providers.provider::<Agy>().expect("agy");
+        let work_str = work.to_string_lossy().into_owned();
+
+        // Start turn 1 in `plan` mode and hold it while arming MCP refresh + mode-restore timeout.
+        let session_id = agy
+            .run()
+            .start(
+                providers.gate(),
+                StartAt {
+                    cwd: &work_str,
+                    text: "HOLD_TURN initial in plan",
+                    options: &SendOptions {
+                        permission: Some("plan".into()),
+                        ..SendOptions::default()
+                    },
+                },
+            )
+            .await
+            .expect("start in plan");
+        wait_for("initial plan turn working", || {
+            agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Working)
+        })
+        .await;
+
+        providers.renew_extra_mcp(&["agy".to_string()]).await;
+        std::fs::write(work.join("timeout_next_mode"), "1").expect("timeout_next_mode");
+
+        // Queue A (triggers MCP respawn whose `plan` restore times out -> must NOT
+        // send `prompt` and must NOT send `auto`) and B (no explicit permission;
+        // inherits `plan` on the isolated recovery child).
+        let qid_a = claim_receipt(&providers, "client-restore-timeout", Some(&session_id));
+        let qid_b = claim_receipt(&providers, "client-after-restore", Some(&session_id));
+        agy.run()
+            .send(
+                providers.gate(),
+                SendTo {
+                    id: &session_id,
+                    text: "blocked by restore timeout",
+                    cwd: None,
+                    options: &SendOptions {
+                        message_id: Some(qid_a),
+                        ..SendOptions::default()
+                    },
+                },
+            )
+            .await
+            .expect("queue A");
+        agy.run()
+            .send(
+                providers.gate(),
+                SendTo {
+                    id: &session_id,
+                    text: "inherits plan after recovery",
+                    cwd: None,
+                    options: &SendOptions {
+                        message_id: Some(qid_b),
+                        ..SendOptions::default()
+                    },
+                },
+            )
+            .await
+            .expect("queue B");
+
+        std::fs::write(work.join("release_turn"), "1").expect("release");
+
+        wait_for("restore timeout failed A, isolated child restored plan, and B ran", || {
+            receipt_status(&providers, &session_id, "client-restore-timeout") == Some(ReceiptStatus::Failed)
+                && receipt_status(&providers, &session_id, "client-after-restore") == Some(ReceiptStatus::Sent)
+                && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+        })
+        .await;
+
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .expect("log")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        // Never sent `auto` on either `set_config_option(mode)` or legacy `set_mode`.
+        assert!(
+            !entries.iter().any(|e| {
+                (e["cmd"] == "set_config_option" && e["configId"] == "mode" && e["value"] == "auto")
+                    || (e["cmd"] == "set_mode" && e["mode"] == "auto")
+            }),
+            "must never overwrite inherited plan mode with auto (use_mode_option={use_mode_option}): {entries:#?}"
+        );
+        // Never sent prompt for A whose mode restoration timed out.
+        assert!(
+            !entries.iter().any(|e| e["cmd"] == "prompt" && e["text"] == "blocked by restore timeout"),
+            "must not send prompt when permission restore timed out (use_mode_option={use_mode_option})"
+        );
+        // B ran on a fresh child process in `plan` mode.
+        let b_prompt = entries
+            .iter()
+            .find(|e| e["cmd"] == "prompt" && e["text"] == "inherits plan after recovery")
+            .expect("B prompt logged");
+        assert_eq!(
+            b_prompt["mode"], "plan",
+            "recovered follow-up must run in plan mode (use_mode_option={use_mode_option})"
+        );
+
+        agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -1007,6 +1240,9 @@ async fn closed_rate_limit_without_candidate_records_final_failure_with_and_with
         agy.run().resident(&sid_hold).is_some_and(|s| s.phase == Phase::Idle)
     })
     .await;
+    let hold_handle = agy.agy_runs().handle_for_test(&sid_hold).expect("hold handle");
+    let original_started_at = hold_handle.injection().expect("running injection while holding").started_at;
+    tokio::time::sleep(Duration::from_millis(40)).await;
     let ends_before_hold_eof = alerts.ends().len();
     std::fs::write(work.join("exit_hold_now"), "1").expect("trigger hold EOF");
     wait_for("held driver exits cleanly on EOF", || agy.run().resident(&sid_hold).is_none()).await;
@@ -1017,6 +1253,17 @@ async fn closed_rate_limit_without_candidate_records_final_failure_with_and_with
         "EOF while holding must emit final Failed turn notification"
     );
     assert_eq!(ends_after_hold_eof.last().unwrap().0, InjectionRunState::Failed);
+    let final_inj = hold_handle.injection().expect("final injection after hold-EOF");
+    assert_eq!(final_inj.state, InjectionRunState::Failed);
+    assert_eq!(
+        final_inj.started_at, original_started_at,
+        "hold-EOF must preserve original started_at rather than overwriting with finished_at"
+    );
+    assert_ne!(
+        final_inj.finished_at.0.as_deref(),
+        Some(original_started_at.as_str()),
+        "finished_at must record exit time after original started_at"
+    );
     let raw_hold = std::fs::read_to_string(agy_store(&paths).locate_flat(&sid_hold).await.expect("transcript")).expect("read");
     assert!(
         raw_hold.contains("paused on rate limit"),
@@ -1128,8 +1375,38 @@ async fn closed_rate_limit_with_candidate_switches_and_runs_queued_messages() {
         Some(acct_b.id.as_str()),
         "session rebound to Pool B"
     );
-    let log_raw = std::fs::read_to_string(&log).expect("log");
-    assert!(log_raw.contains("queued follow-up runs on B"));
+
+    // Parse fake agent JSONL log by `gemini_dir` and verify exact prompt count
+    // and continuation ordering on Pool B across both subcases.
+    let entries: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .expect("log")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json"))
+        .collect();
+    let pool_b_prompts: Vec<&str> = entries
+        .iter()
+        .filter(|e| e["cmd"] == "prompt" && e["gemini_dir"].as_str().unwrap_or("").contains(&acct_b.id))
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert_eq!(
+        pool_b_prompts.len(),
+        3,
+        "Pool B must receive 1 continuation for subcase 1 + 1 continuation then 1 queued follow-up for subcase 2: {pool_b_prompts:#?}"
+    );
+    assert!(
+        pool_b_prompts[0].contains("LIMIT_EOF_NOW switch without queue"),
+        "first Pool B prompt is subcase 1 continuation: {}",
+        pool_b_prompts[0]
+    );
+    assert!(
+        pool_b_prompts[1].contains("LIMIT_EOF_ON_MARKER switch test"),
+        "second Pool B prompt is subcase 2 continuation before queued follow-up: {}",
+        pool_b_prompts[1]
+    );
+    assert_eq!(
+        pool_b_prompts[2], "queued follow-up runs on B",
+        "third Pool B prompt is the queued follow-up in order"
+    );
 
     agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
 }

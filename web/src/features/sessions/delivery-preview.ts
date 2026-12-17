@@ -45,6 +45,12 @@ export interface DeliveryPreview {
   truncated?: boolean;
   echoed?: boolean;
   dropped?: boolean;
+  /**
+   * Visually hidden from pending previews after leaving the queue past grace
+   * without `"sent"`, while retaining `resend` so a late `"failed"` receipt can
+   * restore the retry card.
+   */
+  hidden?: boolean;
   attachments?: number;
   /** The id this tab sent it under; what its server receipt is found by. */
   clientMessageId?: string;
@@ -79,7 +85,9 @@ function queuedMatchesLocalFallback(localText: string, queuedText: string): bool
   const prefix = Array.from(stripTrailingEllipsis(queuedText));
   if (prefix.length < QUEUE_PREVIEW_CHARS - 1 || prefix.length > QUEUE_PREVIEW_CHARS) return false;
   const localChars = Array.from(localText);
-  return localChars.length > prefix.length && localChars.slice(0, prefix.length).join("") === prefix.join("");
+  // Legacy `clip(200)` and `clip_to(200)` only append `…` when the original
+  // message strictly exceeds 200 Unicode code points.
+  return localChars.length > QUEUE_PREVIEW_CHARS && localChars.slice(0, prefix.length).join("") === prefix.join("");
 }
 
 function matchesExact(entry: DeliveryPreview, text: string): boolean {
@@ -93,11 +101,13 @@ function matchesEllipsisFallback(entry: DeliveryPreview, text: string): boolean 
   const actual = text.trim();
   const expected = entry.text.trim();
   if (!expected.endsWith("…")) return false;
+  const rawStemLen = Array.from(stripTrailingEllipsis(entry.text)).length;
+  if (rawStemLen < QUEUE_PREVIEW_CHARS - 1 || rawStemLen > QUEUE_PREVIEW_CHARS) return false;
   const stem = stripTrailingEllipsis(expected);
   if (!stem.length) return false;
-  // Only match when the full transcript text is strictly longer than the
-  // stripped prefix so a shorter prompt cannot consume a clipped preview.
-  return Array.from(actual).length > Array.from(stem).length && actual.startsWith(stem);
+  // Legacy `clip(200)` and `clip_to(200)` only append `…` when the original
+  // message strictly exceeds 200 Unicode code points.
+  return Array.from(actual).length > QUEUE_PREVIEW_CHARS && actual.startsWith(stem);
 }
 
 /** One transcript row can acknowledge only one send, and never a send made later. */
@@ -110,17 +120,46 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
   // This tab's own are found by the id it sent them under, a row it took on
   // by the queue id.
   for (const entry of entries) {
+    // Release an earlier guessed `queueId` if a delayed receipt proves it
+    // belongs to a different `clientMessageId`.
+    if (entry.clientMessageId && entry.queueId) {
+      const owner = frame.receipts?.find((candidate) => candidate.qid === entry.queueId);
+      if (owner && owner.clientMessageId !== entry.clientMessageId) {
+        entry.queueId = undefined;
+        entry.seenInQueue = undefined;
+        entry.leftQueueAt = undefined;
+      }
+    }
     const receipt = frame.receipts?.find((candidate) => entry.clientMessageId
       ? candidate.clientMessageId === entry.clientMessageId
       : entry.queueId !== undefined && candidate.qid === entry.queueId);
     if (!receipt) continue;
     entry.receipt = receipt.status;
     entry.sending = false;
-    if (receipt.qid && !entry.queueId) entry.queueId = receipt.qid;
+    if (receipt.qid && entry.clientMessageId && entry.queueId !== receipt.qid) {
+      for (const other of entries) {
+        if (other === entry || other.queueId !== receipt.qid) continue;
+        if (!other.clientMessageId && other.id === `queue:${receipt.qid}`) {
+          other.dropped = true;
+        } else {
+          other.queueId = undefined;
+          other.seenInQueue = undefined;
+          other.leftQueueAt = undefined;
+        }
+      }
+      entry.queueId = receipt.qid;
+      entry.seenInQueue = listed(receipt.qid) ? true : undefined;
+      entry.leftQueueAt = undefined;
+    } else if (receipt.qid && !entry.queueId) {
+      entry.queueId = receipt.qid;
+    }
     if (receipt.status === "sent" && entry.sentAt === undefined && !listed(entry.queueId)) entry.sentAt = frame.totalItems;
-    // Withdrawn from another tab's queue panel, or lost, and nothing here to
-    // put back in the queue: whoever sent it is told, and here it is gone.
-    if (receipt.status === "failed" && !entry.resend) entry.dropped = true;
+    // Withdrawn from another tab's queue panel, or lost: drop adopted rows
+    // with no resend payload, and unhide local rows so the retry card shows.
+    if (receipt.status === "failed") {
+      if (!entry.resend) entry.dropped = true;
+      else entry.hidden = false;
+    }
   }
   // Two-phase queue binding: match by existing `queueId` or exact 200-char
   // prefix first so a message whose real 200th char is `…` is never stolen by
@@ -176,6 +215,7 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
     if (listed(entry.queueId)) {
       entry.seenInQueue = true;
       entry.leftQueueAt = undefined;
+      entry.hidden = false;
     } else if (entry.seenInQueue && entry.leftQueueAt === undefined && !entry.sending && entry.receipt !== "failed") {
       entry.leftQueueAt = frame.totalItems;
     }
@@ -211,7 +251,10 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
       continue;
     }
     if (entry.leftQueueAt !== undefined) {
-      if (frame.totalItems - entry.leftQueueAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.leftQueueAt) entry.echoed = true;
+      if (frame.totalItems - entry.leftQueueAt >= ECHO_GRACE_ITEMS || frame.startIndex > entry.leftQueueAt) {
+        if (entry.resend) entry.hidden = true;
+        else entry.echoed = true;
+      }
     }
   }
   // Keep a tombstone while an old queue frame still lists the message. Otherwise
@@ -223,7 +266,7 @@ export function reconcileDeliveries(state: DeliveryState, frame: DeliveryFrame):
 }
 
 export function visibleDeliveries(state: DeliveryState, queue: readonly Queued[]): DeliveryPreview[] {
-  return state.entries.filter((entry) => !entry.echoed && !entry.dropped
+  return state.entries.filter((entry) => !entry.echoed && !entry.dropped && !entry.hidden
     && !queue.some((queued) => queued.id === entry.queueId));
 }
 

@@ -412,7 +412,9 @@ test("window sliding past `after` while queued preserves a local send for a late
   assert.equal(failedState.entries[0]?.receipt, "failed");
   assert.deepEqual(failedState.entries[0]?.resend, { text });
 
-  // Branch B: if no failed receipt ever arrives, advancing ECHO_GRACE_ITEMS or sliding past `leftQueueAt` converges.
+  // Branch B: if no failed receipt has arrived yet, advancing ECHO_GRACE_ITEMS
+  // hides the pending preview card while keeping `resend` in state so a late
+  // `"failed"` receipt still restores the retry card.
   const byGrace = reconcileDeliveries(departed, frame({
     queue: [],
     receipts: rQueued,
@@ -420,63 +422,130 @@ test("window sliding past `after` while queued preserves a local send for a late
     startIndex: 60,
     totalItems: 263,
   }));
-  assert.deepEqual(shown(byGrace), []);
-  assert.equal(byGrace.entries.length, 0);
+  assert.deepEqual(shown(byGrace), [], "pending preview hides after ECHO_GRACE_ITEMS");
+  assert.equal(byGrace.entries.length, 1, "local resend payload stays retained while receipt is unconfirmed");
+  assert.equal(byGrace.entries[0]?.hidden, true);
 
+  const lateFailedAfterGrace = reconcileDeliveries(byGrace, frame({
+    queue: [],
+    receipts: [receipt("c-late-fail", "q-late-fail", "failed")],
+    startIndex: 60,
+    totalItems: 263,
+  }));
+  assert.deepEqual(shown(lateFailedAfterGrace), [text], "late failed receipt restores the hidden retry card");
+  assert.equal(lateFailedAfterGrace.entries[0]?.receipt, "failed");
+  assert.deepEqual(lateFailedAfterGrace.entries[0]?.resend, { text });
+
+  // Once the server confirms `"sent"` past grace (or echoes it), the hidden entry is pruned.
+  let sentAfterHidden = reconcileDeliveries(byGrace, frame({
+    queue: [],
+    receipts: [receipt("c-late-fail", "q-late-fail", "sent")],
+    startIndex: 60,
+    totalItems: 263,
+  }));
+  sentAfterHidden = reconcileDeliveries(sentAfterHidden, frame({
+    queue: [],
+    receipts: [receipt("c-late-fail", "q-late-fail", "sent")],
+    startIndex: 60,
+    totalItems: 266,
+  }));
+  assert.equal(sentAfterHidden.entries.length, 0, "confirmed sent past grace prunes the entry");
+
+  // Branch C: window sliding past `leftQueueAt` alone (delta 262 - 260 = 2 < ECHO_GRACE_ITEMS)
+  // independently hides the pending preview without relying on ECHO_GRACE_ITEMS.
   const byWindow = reconcileDeliveries(departed, frame({
     queue: [],
     receipts: rQueued,
     startIndex: 261,
-    totalItems: 461,
+    totalItems: 262,
   }));
-  assert.deepEqual(shown(byWindow), []);
-  assert.equal(byWindow.entries.length, 0);
+  assert.deepEqual(shown(byWindow), [], "window sliding past leftQueueAt independently hides pending preview");
+  assert.equal(byWindow.entries[0]?.hidden, true);
 });
 
 test("a literal 200th-char ellipsis never lets a 199-char twin steal queue binding or transcript echo", () => {
   const prefix199 = "k".repeat(199);
-  const otherMsg = `${prefix199}XYZ`; // 202 chars, 200th char is 'X'
-  const realEllipsisMsg = `${prefix199}…`; // 200 chars, literal 200th char is '…'
+  const msg199 = prefix199; // 199 chars
+  const msg200Other = `${prefix199}X`; // 200 chars, 200th char is 'X'
+  const msg200Ellipsis = `${prefix199}…`; // 200 chars, literal 200th char is '…'
+  const msg201Long = `${prefix199}XY`; // 201 chars (>200: eligible for legacy clip fallback)
 
-  // 1. Queue binding: `otherMsg` was sent earlier than `realEllipsisMsg`, but
-  // the server queue row is `realEllipsisMsg` (exact 200-char match). Exact
-  // pass must bind `q-ellipsis` to `realEllipsisMsg`, NOT `otherMsg`.
-  let bindState = start(emptyDeliveryState(10), "loc-other", otherMsg);
-  bindState = start(bindState, "loc-ellipsis", realEllipsisMsg);
-  bindState = reconcileDeliveries(bindState, frame({ queue: [queued("q-ellipsis", realEllipsisMsg)] }));
+  // 1. Two-candidate queue binding: exact 200-char match wins over 199-char twin.
+  let bindState = start(emptyDeliveryState(10), "loc-other", msg201Long);
+  bindState = start(bindState, "loc-ellipsis", msg200Ellipsis);
+  bindState = reconcileDeliveries(bindState, frame({ queue: [queued("q-ellipsis", msg200Ellipsis)] }));
   assert.equal(bindState.entries.find((e) => e.id === "loc-ellipsis")?.queueId, "q-ellipsis");
   assert.equal(bindState.entries.find((e) => e.id === "loc-other")?.queueId, undefined, "199-char twin must not steal exact ellipsis queue row");
 
-  // 2. Echo matching: adopted preview ending in literal `…` appears before
-  // `otherMsg` in `entries`, and `otherMsg` echoes first in the transcript.
-  // Exact pass must match `otherMsg` so the literal-`…` entry cannot steal it.
+  // 2. Single-candidate queue binding boundary (199 / 200 / 201 chars):
+  //    only >200-char local sends may match a 199+`…` queue preview via fallback.
+  for (const exactOrShort of [msg199, msg200Other]) {
+    let singleBind = start(emptyDeliveryState(10), "loc-single", exactOrShort);
+    singleBind = reconcileDeliveries(singleBind, frame({ queue: [queued("q-a", msg200Ellipsis)] }));
+    assert.equal(singleBind.entries[0]?.queueId, undefined, `len ${Array.from(exactOrShort).length} must not bind to 199+ellipsis queue row`);
+  }
+  let longSingleBind = start(emptyDeliveryState(10), "loc-201", msg201Long);
+  longSingleBind = reconcileDeliveries(longSingleBind, frame({ queue: [queued("q-clip", msg200Ellipsis)] }));
+  assert.equal(longSingleBind.entries[0]?.queueId, "q-clip", "201-char local send binds to legacy 199+ellipsis preview");
+
+  // 3. Single-candidate echo matching boundary (199 / 200 / 201 chars):
+  //    adopted 200-char literal-`…` row must NOT be cleared by a 199-char or 200-char non-matching echo.
+  for (const nonLongEcho of [msg199, msg200Other]) {
+    let singleEcho = reconcileDeliveries(emptyDeliveryState(10), frame({
+      queue: [queued("q-e", msg200Ellipsis)],
+      receipts: [receipt("c-e", "q-e", "queued")],
+    }));
+    singleEcho = reconcileDeliveries(singleEcho, frame({
+      queue: [],
+      items: [user(nonLongEcho)],
+      totalItems: 11,
+      receipts: [receipt("c-e", "q-e", "queued")],
+    }));
+    assert.deepEqual(shown(singleEcho), [msg200Ellipsis], `len ${Array.from(nonLongEcho).length} echo must not clear 200-char literal-ellipsis preview`);
+  }
+  // A 201-char echo (>200) still clears a legacy clipped 199+`…` preview when no exact competitor exists.
+  let longEcho = reconcileDeliveries(emptyDeliveryState(10), frame({
+    queue: [queued("q-clip-echo", msg200Ellipsis)],
+    receipts: [receipt("c-clip-echo", "q-clip-echo", "queued")],
+  }));
+  longEcho = reconcileDeliveries(longEcho, frame({
+    queue: [],
+    items: [user(msg201Long)],
+    totalItems: 11,
+    receipts: [receipt("c-clip-echo", "q-clip-echo", "queued")],
+  }));
+  assert.deepEqual(shown(longEcho), [], "201-char echo clears legacy clipped preview");
+
+  // 4. Two-candidate echo matching: exact match claims first even when literal-`…` is earlier in entries.
   let echoState = reconcileDeliveries(emptyDeliveryState(10), frame({
-    queue: [queued("q-e", realEllipsisMsg)],
+    queue: [queued("q-e", msg200Ellipsis)],
     receipts: [receipt("c-e", "q-e", "queued")],
   }));
   echoState = changeDelivery(echoState, {
     type: "start",
-    entry: { id: "loc-o", text: otherMsg, after: 10, sending: false },
+    entry: { id: "loc-o", text: msg201Long, after: 10, sending: false },
   });
   echoState = reconcileDeliveries(echoState, frame({
     queue: [],
-    items: [user(otherMsg)],
+    items: [user(msg201Long)],
     totalItems: 11,
     receipts: [receipt("c-e", "q-e", "queued")],
   }));
-  assert.deepEqual(shown(echoState), [realEllipsisMsg], "otherMsg claimed its own exact echo; literal-ellipsis entry remains waiting");
+  assert.deepEqual(shown(echoState), [msg200Ellipsis], "otherMsg claimed its own exact echo; literal-ellipsis entry remains waiting");
 
-  // 3. A 199-char prompt (not strictly longer than the 199-char stem) must NOT
-  // consume a 199+`…` truncated preview.
-  let shortEcho = reconcileDeliveries(emptyDeliveryState(10), frame({
-    queue: [queued("q-clip", `${prefix199}…`)],
-    receipts: [receipt("c-clip", "q-clip", "queued")],
+  // 5. Delayed authoritative receipt with different `clientMessageId` overrides a guessed `queueId`.
+  let guessed = changeDelivery(emptyDeliveryState(10), {
+    type: "start",
+    entry: { id: "loc-c", text: msg201Long, after: 10, sending: true, clientMessageId: "c-mine", resend: { text: msg201Long } },
+  });
+  // Before receipts arrive, fallback provisionally binds to `q-other` (199+`…`).
+  guessed = reconcileDeliveries(guessed, frame({ queue: [queued("q-other", msg200Ellipsis)] }));
+  assert.equal(guessed.entries[0]?.queueId, "q-other");
+  // Authoritative receipts arrive: `q-other` belongs to `c-other`, while `c-mine` is `q-mine`.
+  guessed = reconcileDeliveries(guessed, frame({
+    queue: [queued("q-other", msg200Ellipsis), queued("q-mine", Array.from(msg201Long).slice(0, 200).join(""))],
+    receipts: [receipt("c-other", "q-other", "queued"), receipt("c-mine", "q-mine", "queued")],
   }));
-  shortEcho = reconcileDeliveries(shortEcho, frame({
-    queue: [],
-    items: [user(prefix199)],
-    totalItems: 11,
-    receipts: [receipt("c-clip", "q-clip", "queued")],
-  }));
-  assert.deepEqual(shown(shortEcho), [`${prefix199}…`], "exact 199-char prompt cannot match a 199+ellipsis clipped preview");
+  assert.equal(guessed.entries.find((e) => e.clientMessageId === "c-mine")?.queueId, "q-mine", "authoritative receipt corrects guessed queueId");
+  assert.ok(guessed.entries.some((e) => e.id === "queue:q-other"), "released queue row is adopted under its own receipt");
 });

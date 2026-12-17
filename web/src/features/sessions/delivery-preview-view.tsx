@@ -96,7 +96,7 @@ export function usePendingDeliveries(key: string): number {
   }, [key]);
   const read = useCallback(() => {
     const state = stores.get(key)?.getSnapshot();
-    return state ? state.entries.filter((entry) => !entry.echoed && !entry.dropped).length : 0;
+    return state ? state.entries.filter((entry) => !entry.echoed && !entry.dropped && !entry.hidden).length : 0;
   }, [key]);
   return useSyncExternalStore(subscribe, read, read);
 }

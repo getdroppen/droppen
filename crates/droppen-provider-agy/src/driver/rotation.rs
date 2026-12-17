@@ -142,7 +142,7 @@ impl Driver {
             return false;
         }
         if let Err(error) = self.respawn(Some(to.id.clone()), self.turbo, true, false).await {
-            tracing::warn!(session = %self.session_id, %error, "cannot respawn AGY process on target account");
+            tracing::warn!(session = %self.session_id, error = %error.message(), "cannot respawn AGY process on target account");
             let _ = self
                 .host
                 .accounts
