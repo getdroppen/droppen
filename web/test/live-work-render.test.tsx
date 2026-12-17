@@ -59,7 +59,7 @@ function subtask(over: Partial<LiveSubtask> = {}): LiveSubtask {
   };
 }
 
-/* ── the panel floating over the transcript ─────────────────────────────── */
+/* ── the panel pinned above the transcript ──────────────────────────────── */
 
 test("nothing running draws no panel at all", () => {
   assert.equal(draw(<BackgroundTaskPanel panel={null} />), "");
@@ -72,7 +72,9 @@ test("a count is drawn only when there is no list to draw instead", () => {
   const html = draw(<BackgroundTaskPanel panel={{ kind: "background", count: 2, subtasks: [] }} />);
   assert.match(html, /2 background tasks running/);
   assert.doesNotMatch(html, /<details/, "nothing to expand into");
-  assert.match(html, /sticky/, "it still rides the top of the scroll area");
+  assert.match(html, /data-background-panel=""/, "marked as the background panel strip");
+  assert.match(html, /\bshrink-0\b/, "fixed strip above the scroll area");
+  assert.doesNotMatch(html, /\bsticky\b/, "not sticky inside the scroll container");
 });
 
 test("every child is a row, with no count and no fold in front of them", () => {

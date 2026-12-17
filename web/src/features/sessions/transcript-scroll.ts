@@ -32,11 +32,99 @@ export const ROW_SNAP_MAX_CUT_PX = BOTTOM_SLACK_PX - 8;
  */
 const DRIFT_PX = 1;
 
+/** Tolerance, in px, below which `scrollTop` is already at the clamped bottom. */
+const BOTTOM_EPSILON_PX = 0.5;
+
 /** The three numbers a scroll container answers about where it is. */
 export interface ScrollBox {
   scrollTop: number;
   scrollHeight: number;
   clientHeight: number;
+}
+
+/** A {@link ScrollBox} that may also offer `scrollTo` for smooth scrolling. */
+export interface ScrollableBox extends ScrollBox {
+  scrollTo?(options: { top: number; behavior?: ScrollBehavior }): void;
+}
+
+/** The largest valid `scrollTop` for `box`, never negative. */
+export function maxScrollTop(box: Pick<ScrollBox, "scrollHeight" | "clientHeight">): number {
+  return Math.max(0, box.scrollHeight - box.clientHeight);
+}
+
+/**
+ * Move a scroller to its clamped bottom (`maxScrollTop`), never writing the
+ * out-of-bounds `scrollHeight`.
+ *
+ * In instant mode (`smooth` falsy), writes are skipped when `scrollTop` is
+ * already within {@link BOTTOM_EPSILON_PX} of `maxTop` so WebKit does not
+ * receive redundant scroll commits on no-op layout ticks. Returns `maxTop`.
+ */
+export function scrollToBottom(
+  el: ScrollableBox,
+  opts?: {
+    smooth?: boolean;
+    scrollTo?: (options: { top: number; behavior?: ScrollBehavior }) => void;
+  },
+): number {
+  const maxTop = maxScrollTop(el);
+  if (opts?.smooth) {
+    const smoothScroll =
+      opts.scrollTo ?? (typeof el.scrollTo === "function" ? el.scrollTo.bind(el) : undefined);
+    if (smoothScroll) {
+      smoothScroll({ top: maxTop, behavior: "smooth" });
+    } else {
+      el.scrollTop = maxTop;
+    }
+    return maxTop;
+  }
+  if (Math.abs(el.scrollTop - maxTop) > BOTTOM_EPSILON_PX) {
+    el.scrollTop = maxTop;
+  }
+  return maxTop;
+}
+
+/**
+ * Clamp `el.scrollTop` to `maxScrollTop(el)` if it overshot `maxTop` by any
+ * amount or drifted away by more than {@link BOTTOM_EPSILON_PX}. Returns true
+ * when a corrective write was performed.
+ */
+export function clampScrollToBottomIfDrifted(el: ScrollBox): boolean {
+  const maxTop = maxScrollTop(el);
+  if (el.scrollTop > maxTop || Math.abs(el.scrollTop - maxTop) > BOTTOM_EPSILON_PX) {
+    el.scrollTop = maxTop;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Cancellable single-frame `requestAnimationFrame` guard used after a pinned
+ * shrink or `display: none` return so a late compositor clamp cannot leave
+ * `scrollTop` off `maxScrollTop`.
+ */
+export interface BottomClampGuard {
+  schedule(verify: () => void): void;
+  cancel(): void;
+}
+
+export function createBottomClampGuard(): BottomClampGuard {
+  let rafId: number | null = null;
+  const cancel = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+  };
+  const schedule = (verify: () => void) => {
+    if (typeof requestAnimationFrame !== "function") return;
+    cancel();
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      verify();
+    });
+  };
+  return { schedule, cancel };
 }
 
 /** How far the last row is below the bottom edge of the viewport. */
