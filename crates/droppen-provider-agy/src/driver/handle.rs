@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex};
 use droppen_acp::protocol::{category, option_for, ConfigOption, SessionModes};
 use droppen_http::openapi_ext::Nullable;
 use droppen_provider::models::TURBO_PERMISSION;
-use droppen_provider::{
-    InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent,
-};
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
 use droppen_sessions::{Injection, TurboLive};
 use tokio::sync::{mpsc, oneshot};
 
@@ -190,15 +188,9 @@ impl Handle {
         (guard.current_model(), guard.current_effort())
     }
 
-    pub(crate) async fn try_send(
-        &self,
-        message: Message,
-        placement: Placement,
-    ) -> Result<Result<Sent, InjectError>, SendStopped> {
+    pub(crate) async fn try_send(&self, message: Message, placement: Placement) -> Result<Result<Sent, InjectError>, SendStopped> {
         let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Cmd::Send { message, placement, reply })
-            .map_err(|_| SendStopped)?;
+        self.tx.send(Cmd::Send { message, placement, reply }).map_err(|_| SendStopped)?;
         rx.await.map_err(|_| SendStopped)
     }
 
@@ -259,26 +251,14 @@ impl Handle {
     /// if the driver has already exited.
     pub(crate) fn request_idle_shutdown(&self) -> Option<oneshot::Receiver<bool>> {
         let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Cmd::Shutdown {
-                only_if_idle: true,
-                reply,
-            })
-            .ok()?;
+        self.tx.send(Cmd::Shutdown { only_if_idle: true, reply }).ok()?;
         Some(rx)
     }
 
     #[cfg(test)]
     pub(crate) async fn shutdown(&self) {
         let (reply, rx) = oneshot::channel();
-        if self
-            .tx
-            .send(Cmd::Shutdown {
-                only_if_idle: false,
-                reply,
-            })
-            .is_ok()
-        {
+        if self.tx.send(Cmd::Shutdown { only_if_idle: false, reply }).is_ok() {
             let _ = rx.await;
         }
     }

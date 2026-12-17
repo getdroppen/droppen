@@ -24,9 +24,7 @@ use droppen_acp::runtime::{build_prompt_blocks, Transcript};
 use droppen_acp::transcript::{Record, Translator};
 use droppen_base::time::iso8601;
 use droppen_provider::models::TURBO_PERMISSION;
-use droppen_provider::{
-    InjectError, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent,
-};
+use droppen_provider::{InjectError, McpLease, PermissionOutcome, PermissionReply, QueueOutcome, RunHost, Sent};
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -329,11 +327,7 @@ impl Driver {
                 .await
                 .or_else(|| self.account_id.clone()),
         };
-        let desired_turbo = next
-            .permission
-            .as_deref()
-            .map(|p| p == TURBO_PERMISSION)
-            .unwrap_or(self.turbo);
+        let desired_turbo = next.permission.as_deref().map(|p| p == TURBO_PERMISSION).unwrap_or(self.turbo);
 
         for _ in 0..MAX_RESPAWNS_PER_TURN {
             let account_changed = desired_account != self.account_id;
@@ -341,10 +335,7 @@ impl Driver {
             if !account_changed && !turbo_changed && !self.mcp_due() {
                 break;
             }
-            if let Err(error) = self
-                .respawn(desired_account.clone(), desired_turbo, account_changed, true)
-                .await
-            {
+            if let Err(error) = self.respawn(desired_account.clone(), desired_turbo, account_changed, true).await {
                 self.finish_failed(&next, &error.to_string()).await;
                 return;
             }
@@ -352,9 +343,7 @@ impl Driver {
 
         if self.idle.guard.needs_startup_capture() {
             let captured = match (self.runtime.process.pid(), self.runs.upgrade()) {
-                (Some(pid), Some(runs)) => {
-                    droppen_provider::children::capture_startup_children(&runs.process_cache, pid).await
-                }
+                (Some(pid), Some(runs)) => droppen_provider::children::capture_startup_children(&runs.process_cache, pid).await,
                 _ => None,
             };
             self.idle.guard.record_startup_children(captured);
@@ -375,7 +364,7 @@ impl Driver {
                 files: &next.files,
             }
             .stamped()])
-            .await;
+                .await;
         }
 
         // Build ACP prompt content blocks matching the agent's advertised capabilities.
@@ -456,7 +445,7 @@ impl Driver {
                 permission: permission.as_deref(),
             }
             .stamped()])
-            .await;
+                .await;
         }
         Ok(())
     }
@@ -516,7 +505,10 @@ impl Driver {
                 // Attempt automatic account rotation if this was a rotating limit
                 // on a pooled AGY account.
                 if let Some(verdict) = &verdict {
-                    if self.try_rotate_after_limit(verdict, current_model.as_deref(), switches, finished_msg.as_ref()).await {
+                    if self
+                        .try_rotate_after_limit(verdict, current_model.as_deref(), switches, finished_msg.as_ref())
+                        .await
+                    {
                         return;
                     }
                 }
@@ -539,12 +531,8 @@ impl Driver {
 
     async fn finish_failed(&mut self, msg: &Message, error: &str) {
         let error = self.host.redact(error);
-        self.host.note_receipt(
-            Source::Agy,
-            &self.session_id,
-            &msg.id,
-            droppen_sessions::delivery::ReceiptStatus::Failed,
-        );
+        self.host
+            .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
         self.append_records(&[Record::Error { message: &error }.stamped()]).await;
         let finished_at = iso8601(SystemTime::now());
         {
@@ -577,25 +565,18 @@ impl Driver {
 
     async fn resolve_permission(&mut self, request_id: &str, reply_action: PermissionReply, by: Option<String>) -> PermissionOutcome {
         let state = &self.state;
-        self.pending_permissions.resolve_and_announce(
-            &self.host,
-            Source::Agy,
-            &self.session_id,
-            request_id,
-            reply_action,
-            by,
-            |next| state.lock().unwrap_or_else(|e| e.into_inner()).permission = next,
-        )
+        self.pending_permissions
+            .resolve_and_announce(&self.host, Source::Agy, &self.session_id, request_id, reply_action, by, |next| {
+                state.lock().unwrap_or_else(|e| e.into_inner()).permission = next
+            })
     }
 
     pub(super) async fn cancel_all_permissions(&mut self) {
         let state = &self.state;
-        self.pending_permissions.cancel_all_and_announce(
-            &self.host,
-            Source::Agy,
-            &self.session_id,
-            |next| state.lock().unwrap_or_else(|e| e.into_inner()).permission = next,
-        );
+        self.pending_permissions
+            .cancel_all_and_announce(&self.host, Source::Agy, &self.session_id, |next| {
+                state.lock().unwrap_or_else(|e| e.into_inner()).permission = next
+            });
     }
 
     pub(super) async fn append_records(&mut self, records: &[Value]) {

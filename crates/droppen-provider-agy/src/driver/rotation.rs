@@ -6,8 +6,8 @@ use droppen_accounts::rotation::{self, Near};
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::transcript::{recent_handoff_context, Record};
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch,
-    record_decision_and_alert, Choice, Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, record_decision_and_alert, Choice, Hold,
+    HoldCheck, LimitHit,
 };
 use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
@@ -102,15 +102,7 @@ impl Driver {
         };
         let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
         let _ = self
-            .execute_account_switch(
-                &from_ref,
-                &to_ref,
-                &hit,
-                RotationTrigger::Ahead,
-                Some(&near),
-                0,
-                None,
-            )
+            .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Ahead, Some(&near), 0, None)
             .await;
     }
 
@@ -189,13 +181,7 @@ impl Driver {
         true
     }
 
-    async fn enter_hold(
-        &mut self,
-        from: AccountRef,
-        hit: &LimitHit,
-        switches: u8,
-        outcome: RotationOutcome,
-    ) {
+    async fn enter_hold(&mut self, from: AccountRef, hit: &LimitHit, switches: u8, outcome: RotationOutcome) {
         self.rotation.hold = Some(Hold::from_limit(&from, hit, switches));
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
