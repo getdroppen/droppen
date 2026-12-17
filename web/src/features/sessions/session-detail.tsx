@@ -950,6 +950,7 @@ export function SessionDetailInner({
     unpin: unpinForSearch,
   });
   const rootRef = useRef<HTMLDivElement>(null);
+  const railRowRef = useRef<HTMLDivElement>(null);
   // The find chord opens the bar, not from behind the recording modal.
   useFindShortcut(rootRef, () => viewHeld() || search.openBar(), !!data);
   // The way back to where the unread messages begin for a reader arriving at
@@ -967,7 +968,7 @@ export function SessionDetailInner({
     window: data,
   });
   // The way back to any input of the session's (`input-rail.tsx`): asked for only once live, never marks anything seen.
-  const inputs = useInputRail({ source, id, window: data, ready: connection === "live" && !awaitingLive, scrollRef, rowsRef, search });
+  const inputs = useInputRail({ source, id, window: data, ready: connection === "live" && !awaitingLive, scrollRef, rowsRef, paneRef: railRowRef, search });
   useReportSeen(session, {
     attentive: paneVisible && (seat?.attentive ?? true),
     atBottom: !windowHasMoreAfter && atBottom,
@@ -1616,7 +1617,7 @@ export function SessionDetailInner({
       <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Its own stacking context: the rail's count is drawn over the rows and
           the background-task strip, and stays under everything outside. */}
-      <div className="isolate flex min-h-0 flex-1">
+      <div ref={railRowRef} className="isolate flex min-h-0 flex-1">
       <InputRail rail={inputs} flush={paneActions !== undefined} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <BackgroundTaskPanel

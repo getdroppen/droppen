@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { BackgroundTaskPanel } from "../src/features/sessions/background-panel.js";
+import { writeBackgroundPanelOpen } from "../src/features/sessions/background-prefs.js";
 import {
   ServerQueueList,
   parkedHead,
@@ -72,9 +73,54 @@ test("a count is drawn only when there is no list to draw instead", () => {
   const html = draw(<BackgroundTaskPanel panel={{ kind: "background", count: 2, subtasks: [] }} />);
   assert.match(html, /2 background tasks running/);
   assert.doesNotMatch(html, /<details/, "nothing to expand into");
-  assert.match(html, /data-background-panel=""/, "marked as the background panel strip");
-  assert.match(html, /\bshrink-0\b/, "fixed strip above the scroll area");
-  assert.doesNotMatch(html, /\bsticky\b/, "not sticky inside the scroll container");
+  const rootTag = /^<div\b[^>]*data-background-panel=""[^>]*>/.exec(html);
+  assert.ok(rootTag, "outer root carries data-background-panel");
+  assert.match(rootTag[0], /\bshrink-0\b/, "outer panel root is a non-shrinking strip above the scroller");
+  assert.match(
+    rootTag[0],
+    /(?:^|[\s"])max-h-\[min\(18rem,45%\)\](?=[\s"])/,
+    "outer panel root caps height relative to the transcript column for short viewports",
+  );
+  assert.match(rootTag[0], /\boverflow-hidden\b/, "outer panel root clips overflow instead of covering sibling controls");
+  assert.doesNotMatch(rootTag[0], /\bsticky\b/, "outer panel root is not sticky inside the scroll container");
+  assert.doesNotMatch(html, /\bsticky\b/, "no element in the panel uses sticky positioning");
+});
+
+test("expanded multi-task panel caps outer height and scrolls the list internally under a non-shrinking summary", () => {
+  const many = Array.from({ length: 12 }, (_, i) =>
+    subtask({ id: `u${i}`, text: `task ${i}`, startedAt: "2026-08-30T03:50:00Z", detail: `prompt ${i}` }),
+  );
+  const prevStorage = globalThis.localStorage;
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+  };
+  writeBackgroundPanelOpen(storage, true);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: storage,
+  });
+  let html: string;
+  try {
+    html = draw(<BackgroundTaskPanel now={NOW} panel={{ kind: "background", count: 12, subtasks: many }} />);
+  } finally {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: prevStorage });
+  }
+  const rootTag = /^<div\b[^>]*data-background-panel=""[^>]*>/.exec(html);
+  assert.ok(rootTag, "outer root carries data-background-panel");
+  assert.match(rootTag[0], /\bflex\b/, "outer root participates in bounded vertical flex sizing");
+  assert.match(rootTag[0], /(?:^|[\s"])max-h-\[min\(18rem,45%\)\](?=[\s"])/, "outer root caps height to min(18rem, 45%)");
+  assert.match(rootTag[0], /\boverflow-hidden\b/, "outer root clips overflow");
+  assert.match(
+    html,
+    /<div class="flex min-h-0 flex-col overflow-hidden border border-border-strong bg-bg">/,
+    "inner card shrinks cleanly inside the outer cap",
+  );
+  const toggleButton = /<button\b[^>]*aria-expanded="true"[^>]*>/.exec(html);
+  assert.ok(toggleButton, "fold summary button is expanded");
+  assert.match(toggleButton[0], /\bshrink-0\b/, "fold summary button never shrinks");
+  assert.match(html, /<div class="min-h-0 flex-1 overflow-y-auto">/, "task list scrolls internally inside remaining cap");
 });
 
 test("every child is a row, with no count and no fold in front of them", () => {

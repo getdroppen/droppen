@@ -149,9 +149,14 @@ export function BackgroundTaskPanel({
   return (
     // Non-scrolling sibling strip above `.transcript-scroll`: stays pinned at
     // the top of the pane without overlapping messages or entering WebKit's
-    // sticky composited scroll tree.
-    <div data-background-panel="" className="shrink-0 border-b border-border bg-bg px-2 py-1.5">
-      <div className="overflow-hidden border border-border-strong bg-bg">
+    // sticky composited scroll tree. Capped to at most `min(18rem, 45%)` of
+    // the transcript column so short viewports (split panes, mobile keyboard)
+    // always keep more than half the column height for `.transcript-scroll`.
+    <div
+      data-background-panel=""
+      className="flex max-h-[min(18rem,45%)] shrink-0 flex-col overflow-hidden border-b border-border bg-bg px-2 py-1.5"
+    >
+      <div className="flex min-h-0 flex-col overflow-hidden border border-border-strong bg-bg">
         {foldable && (
           // The summary is the fold control rather than sitting beside one: on
           // a phone the whole line is the target, and a 12px chevron is not.
@@ -162,7 +167,7 @@ export function BackgroundTaskPanel({
             title={open ? t("hide the background task list") : t("show the background task list")}
             className={cn(
               ROW,
-              "w-full cursor-pointer text-left text-accent hover:bg-hover",
+              "w-full shrink-0 cursor-pointer text-left text-accent hover:bg-hover",
               open && "border-b border-border",
             )}
           >
@@ -176,17 +181,14 @@ export function BackgroundTaskPanel({
           </button>
         )}
         {panel.subtasks.length === 0 ? (
-          <div className={cn(ROW, "text-accent")}>
+          <div className={cn(ROW, "shrink-0 text-accent")}>
             <PanelSummary count={panel.count} subtasks={panel.subtasks} now={now} />
           </div>
         ) : (
           open && (
-            // Capped and scrollable: a fan-out of ten, or one open prompt, must
-            // not push the transcript off the screen it is floating over. The
-            // cap is on the list rather than the card so that the summary above
-            // it — the one line that says work is still out — cannot be scrolled
-            // out of a folded-open panel.
-            <div className="max-h-64 overflow-y-auto">
+            // Scrollable inside the outer panel cap so the summary above it
+            // stays visible and the transcript below always keeps room.
+            <div className="min-h-0 flex-1 overflow-y-auto">
               {panel.subtasks.map((subtask, i) => (
                 // Position is the fallback key because a transcript entry can
                 // reach us with no tool_use id, and two of those must still be

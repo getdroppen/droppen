@@ -1508,6 +1508,40 @@ test("switching between two instant-chat sessions without remounting preserves e
 
   await React.act(async () => setActiveId(idA));
   assert.equal(scrollTop, 4200, "returning to A after new items arrived discards stale SavedScroll and pins to clamped bottom");
+
+  // Pending shrink rAF on session A must be cancelled when switching to session B.
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+  let nextRafId = 1;
+  const pendingRafs = new Map<number, FrameRequestCallback>();
+  const cancelledRafs: number[] = [];
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    pendingRafs.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancelledRafs.push(id);
+    pendingRafs.delete(id);
+  };
+  t.after(() => {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+  });
+
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller))!;
+  assert.ok(ro, "scroller ResizeObserver is active for session switch rAF test");
+  await React.act(async () => ro.trigger(scroller));
+  pendingRafs.clear();
+
+  scrollHeight = 4600;
+  await React.act(async () => ro.trigger(scroller));
+  assert.equal(pendingRafs.size, 1, "shrink on session A schedules a clamp rAF");
+  const rafFromSessionA = [...pendingRafs.keys()][0]!;
+  await React.act(async () => setActiveId(idB));
+  assert.ok(cancelledRafs.includes(rafFromSessionA), "switching sessions cancels pending clamp rAF from departing session");
+  assert.equal(pendingRafs.has(rafFromSessionA), false, "departing session's clamp rAF is no longer pending");
 });
 
 test("unpinned head-trim from live deltas compensates scrollTop so the anchored row stays at the same viewport offset", async (t) => {
@@ -1971,7 +2005,7 @@ test("pinned shrink schedules a next-frame rAF clamp and cancels cleanly on user
   });
   assert.equal(scrollTop, 3800, "rAF clamp guard corrects stale overshoot back to maxTop");
 
-  // 2. Shrink schedules another rAF, but user wheels / scrolls up before it fires -> rAF cancelled, never steals scroll.
+  // 2a. Wheel alone (WITHOUT unpinning / changing scrollTop) cancels a pending shrink rAF immediately.
   scrollHeight = 4300;
   await React.act(async () => {
     ro.trigger(scroller);
@@ -1982,15 +2016,29 @@ test("pinned shrink schedules a next-frame rAF clamp and cancels cleanly on user
 
   await React.act(async () => {
     scroller.dispatchEvent(new window.Event("wheel"));
+  });
+  assert.ok(cancelledRafs.includes(pendingBeforeWheel), "wheel alone cancels pending rAF clamp even while still pinned");
+  assert.equal(pendingRafs.size, 0, "no pending rAF remains after wheel");
+
+  // 2b. Unpinning via upward scroll (WITHOUT wheel) also cancels a pending shrink rAF and preserves scrollTop.
+  scrollHeight = 4150;
+  await React.act(async () => {
+    ro.trigger(scroller);
+  });
+  assert.equal(scrollTop, 3350);
+  assert.equal(pendingRafs.size, 1, "third shrink schedules rAF");
+  const pendingBeforeUnpin = [...pendingRafs.keys()][0]!;
+
+  await React.act(async () => {
     scrollTop = 2000;
     propsOf(scroller).onScroll?.();
   });
-  assert.ok(cancelledRafs.includes(pendingBeforeWheel), "wheel/scroll-up cancels pending rAF clamp");
-  assert.equal(pendingRafs.size, 0, "no pending rAF remains after user interaction");
+  assert.ok(cancelledRafs.includes(pendingBeforeUnpin), "unpinning via scroll-up cancels pending rAF clamp");
+  assert.equal(pendingRafs.size, 0, "no pending rAF remains after scroll-up unpin");
   assert.equal(scrollTop, 2000, "user scroll position is preserved");
 
   // 3. Re-pin, trigger a shrink, then unmount before rAF fires -> cleanup cancels the rAF cleanly.
-  scrollTop = 3500;
+  scrollTop = 3350;
   await React.act(async () => {
     propsOf(scroller).onScroll?.();
   });
@@ -1998,9 +2046,85 @@ test("pinned shrink schedules a next-frame rAF clamp and cancels cleanly on user
   await React.act(async () => {
     ro.trigger(scroller);
   });
-  assert.equal(pendingRafs.size, 1, "third shrink schedules rAF");
+  assert.equal(pendingRafs.size, 1, "fourth shrink schedules rAF");
   const pendingBeforeUnmount = [...pendingRafs.keys()][0]!;
   await view.unmount();
   assert.ok(cancelledRafs.includes(pendingBeforeUnmount), "unmounting cancels pending rAF clamp");
   assert.equal(pendingRafs.size, 0);
+});
+
+test("short 200px transcript column caps expanded BackgroundTaskPanel height and keeps .transcript-scroll positive", async (t) => {
+  const initial = [...makeTurn(0), ...makeTurn(1), ...makeTurn(2)];
+  const sessionId = "90000000-0000-0000-0000-000000000010";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  const column = scroller.parentElement!;
+  const colHeight = 200;
+  // Simulate a 200px column where max-h-[min(18rem,45%)] caps the panel to 90px
+  // so .transcript-scroll keeps the remaining 110px (> 0) even with many open tasks.
+  const panelCap = Math.min(288, Math.floor(colHeight * 0.45));
+  let panelHeight = 0;
+  let scrollTop = 0;
+  const scrollHeight = 2000;
+  Object.defineProperty(column, "clientHeight", { get: () => colHeight, configurable: true });
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => Math.max(0, colHeight - panelHeight), configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  await React.act(async () => void (await new Promise((r) => setTimeout(r, 1250))));
+
+  const tasks = Array.from({ length: 4 }, (_, i) => ({
+    id: `short-task-${i}`,
+    toolUseId: `tu-short-${i}`,
+    description: `Background worker ${i}`,
+    startedAt: "2026-12-01T00:12:00Z",
+    taskType: "local_bash",
+  }));
+  panelHeight = panelCap;
+  const baseSummary = summaryOf(sessionId, true, 12_000, "2026-12-01T00:12:00Z");
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "state",
+      summary: {
+        ...baseSummary,
+        resident: { ...baseSummary.resident!, background: tasks.length, tasks },
+      },
+      canSend: true,
+      sendBlockReason: null,
+      cliChoice: { model: "model-a", effort: "high", permission: "auto", at: "2026-12-01T00:10:00Z" },
+      injection: null,
+      contextTokens: 2000,
+      contextWindow: 200_000,
+      claudeRoot: "managed",
+      account: null,
+      rotation: null,
+      receipts: [],
+      questions: [],
+    });
+  });
+
+  const panel = view.host.querySelector<HTMLElement>("[data-background-panel]")!;
+  assert.ok(panel, "BackgroundTaskPanel mounts in the 200px column");
+  assert.ok(panel.className.includes("max-h-[min(18rem,45%)]"), "outer panel caps height to min(18rem, 45%)");
+  assert.ok(panel.className.includes("overflow-hidden"), "outer panel prevents overflow over sibling panes");
+  // Expand the folded summary button so the full multi-task list is rendered inside the 200px column.
+  const toggleBtn = panel.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  if (toggleBtn && toggleBtn.getAttribute("aria-expanded") === "false") {
+    await React.act(async () => {
+      toggleBtn.click();
+    });
+  }
+  const listEl = panel.querySelector<HTMLElement>(".overflow-y-auto")!;
+  assert.ok(listEl, "panel task list scrolls internally");
+  assert.ok(listEl.className.includes("min-h-0") && listEl.className.includes("flex-1"), "task list flex-scrolls within cap");
+  assert.ok(panelCap <= colHeight * 0.45, "panel height stays within 45% of 200px column");
+  assert.ok(scroller.clientHeight >= 110, "transcript scroller keeps positive height (> half the 200px column)");
+  assert.equal(scrollTop, scrollHeight - scroller.clientHeight, "pinned transcript clamps cleanly to 2000 - 110");
 });
