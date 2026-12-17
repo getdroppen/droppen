@@ -1,3 +1,18 @@
+//! Session lifecycle and queue-control routes: interrupt, stop background
+//! task, queue drop/steer, pin, rename, and archive.
+
+#[cfg(test)]
+use std::path::{Path, PathBuf};
+
+use gotcha::{api, Json, Schematic, State};
+use serde::{Deserialize, Serialize};
+
+use super::{writable_session, DriveState, QueuePath, SessionRename, TaskPath};
+use droppen_http::error::{ApiError, Hinted};
+use droppen_http::extract::{ApiJson, ApiPath};
+use droppen_http::SendResult;
+use droppen_sessions::Source;
+
 /// Kill the CLI run remote-hand started for this session.
 #[api(
     id = "interrupt_session",
@@ -49,7 +64,7 @@ pub async fn stop_background_task(
 /// and the two statuses say which kind it is: a `404` means the message is not
 /// there to act on — usually because the turn in front of it ended while the
 /// request was in flight — and a `409` means it is there and cannot be moved.
-fn queue_result(outcome: droppen_provider::QueueOutcome) -> Result<Json<SendResult>, ApiError> {
+pub(super) fn queue_result(outcome: droppen_provider::QueueOutcome) -> Result<Json<SendResult>, ApiError> {
     use droppen_provider::QueueOutcome;
     match outcome {
         QueueOutcome::Refused { reason } => Err(ApiError::conflict(reason)),
@@ -214,7 +229,7 @@ type ArchiveTaskDoneWaiters = std::sync::Mutex<std::collections::HashMap<(PathBu
 static ARCHIVE_TASK_DONE_WAITERS: std::sync::OnceLock<ArchiveTaskDoneWaiters> = std::sync::OnceLock::new();
 
 #[cfg(test)]
-fn register_archive_task_done_waiter(home: &Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
+pub(super) fn register_archive_task_done_waiter(home: &Path, target_ref: &str) -> tokio::sync::oneshot::Receiver<()> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     ARCHIVE_TASK_DONE_WAITERS
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))

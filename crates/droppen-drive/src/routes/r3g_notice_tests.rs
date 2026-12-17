@@ -1,4 +1,5 @@
-use super::*;
+use super::prefs::notice_cleared_by_choice;
+use crate::composer_prefs::ComposerChoice;
 
 #[test]
 fn saving_composer_choice_clears_only_matching_setting_notices() {

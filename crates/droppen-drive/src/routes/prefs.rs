@@ -1,3 +1,14 @@
+//! Recent/gone working directories and composer preference routes.
+
+use gotcha::{api, Json, Schematic, State};
+use serde::{Deserialize, Serialize};
+
+use super::DriveState;
+use crate::composer_prefs::{ComposerChoice, ComposerPrefs};
+use droppen_http::error::ApiError;
+use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
+use droppen_sessions::Source;
+
 /// Query for `GET /api/sessions/recent-cwds`.
 #[derive(Debug, Clone, Deserialize, Serialize, Schematic)]
 pub struct RecentCwdsQuery {
@@ -148,7 +159,7 @@ pub async fn put_composer_session(
 
 /// Whether saving `choice` resolves notice `msg` (R3-G: never clears unrelated
 /// notices such as startup-child retirement notices or unaffected setting fields).
-fn notice_cleared_by_choice(msg: &str, choice: &ComposerChoice) -> bool {
+pub(super) fn notice_cleared_by_choice(msg: &str, choice: &ComposerChoice) -> bool {
     let any_setting = choice.model.0.is_some() || choice.effort.0.is_some() || choice.permission.0.is_some();
     (choice.model.0.is_some() && msg.starts_with("Skipped saved model "))
         || (choice.effort.0.is_some() && msg.starts_with("Skipped saved effort "))

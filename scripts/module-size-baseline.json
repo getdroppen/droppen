@@ -5,7 +5,6 @@
     "crates/droppen-agent/src/state.rs": 1102,
     "crates/droppen-auth/src/users.rs": 1017,
     "crates/droppen-devkit/src/keys.rs": 1134,
-    "crates/droppen-drive/src/routes.rs": 1216,
     "crates/droppen-plugins/src/lib.rs": 1081,
     "crates/droppen-proto/src/path.rs": 1008,
     "crates/droppen-provider-agy/src/driver.rs": 1152,

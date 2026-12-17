@@ -13,7 +13,7 @@ use gotcha::{api, GotchaRouter, Json, Schematic, State};
 use serde::{Deserialize, Serialize};
 
 use super::attachments::resolve_attachments;
-use super::composer_prefs::{ComposerChoice, ComposerPrefs};
+use super::composer_prefs::ComposerChoice;
 use super::idempotent::{self, Begun, Key};
 use crate::feed;
 use droppen_accounts::store::{AccountError, AccountProvider};
@@ -22,7 +22,6 @@ use droppen_auth::MaybeIdentity;
 use droppen_http::error::{ApiError, Hinted};
 use droppen_http::extract::{ApiJson, ApiPath, ApiQuery};
 use droppen_http::openapi_ext::{required_nullable, Nullable, Optional};
-use droppen_http::SendResult;
 use droppen_instance::paths::ClaudeRoot;
 use droppen_provider::models::ModelRule;
 use droppen_provider::permissions;
@@ -50,6 +49,15 @@ pub use interactive::*;
 pub(crate) use interactive::{already_settled, build_answer, map_live_question_outcome, map_permission_outcome, permission_already_settled};
 #[cfg(test)]
 use interactive::{expired_answer_options, settle_question};
+pub use lifecycle::{
+    archive_session, drop_queued_message, interrupt_session, pin_session, rename_session, steer_queued_message, stop_background_task, ArchiveResult,
+    SessionPin,
+};
+#[cfg(test)]
+use lifecycle::{queue_result, register_archive_task_done_waiter};
+pub use prefs::{
+    composer_prefs, get_composer_session, gone_cwds, put_composer_default, put_composer_session, recent_cwds, GoneCwds, RecentCwds, RecentCwdsQuery,
+};
 pub use transcript::*;
 #[cfg(test)]
 use transcript::{FIRST_UNREAD_MAX_LAG_BYTES, FIRST_UNREAD_MAX_LAG_MS};
