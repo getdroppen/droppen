@@ -1,0 +1,265 @@
+//! Queued messages, shared state snapshot, driver commands, and [`Handle`] for
+//! Antigravity (`agy`) sessions.
+
+use std::collections::VecDeque;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use droppen_acp::protocol::{category, option_for, ConfigOption, SessionModes};
+use droppen_http::openapi_ext::Nullable;
+use droppen_provider::models::TURBO_PERMISSION;
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
+use droppen_sessions::{Injection, TurboLive};
+use tokio::sync::{mpsc, oneshot};
+
+/// One queued user message or internal rotation continuation.
+#[derive(Clone, Debug)]
+pub(crate) struct Message {
+    pub(crate) id: String,
+    pub(crate) text: String,
+    pub(crate) images: Vec<String>,
+    pub(crate) files: Vec<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) permission: Option<String>,
+    pub(crate) account: Option<String>,
+    pub(crate) switches: u8,
+    pub(crate) is_continuation: bool,
+}
+
+/// Snapshot of driver state readable without awaiting the driver task.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct State {
+    pub(crate) active: bool,
+    pub(crate) preparing: bool,
+    pub(crate) turns: u64,
+    pub(crate) turn_started_at: Option<String>,
+    pub(crate) queue: VecDeque<Message>,
+    pub(crate) injection: Option<Injection>,
+    pub(crate) options: Vec<ConfigOption>,
+    pub(crate) modes: Option<SessionModes>,
+    pub(crate) available_models: Vec<String>,
+    pub(crate) permission: Option<String>,
+    pub(crate) turbo: bool,
+    pub(crate) account_id: Option<String>,
+    pub(crate) holding: bool,
+}
+
+impl State {
+    pub(crate) fn opened(
+        options: Vec<ConfigOption>,
+        modes: Option<SessionModes>,
+        available_models: Vec<String>,
+        turbo: bool,
+        account_id: Option<String>,
+    ) -> Self {
+        Self {
+            options,
+            modes,
+            available_models,
+            turbo,
+            account_id,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn current_model(&self) -> Option<String> {
+        option_for(&self.options, category::MODEL).and_then(|opt| opt.current_value.clone())
+    }
+
+    pub(crate) fn current_effort(&self) -> Option<String> {
+        option_for(&self.options, category::THOUGHT_LEVEL).and_then(|opt| opt.current_value.clone())
+    }
+
+    pub(crate) fn current_permission(&self) -> Option<String> {
+        if self.turbo {
+            return Some(TURBO_PERMISSION.to_string());
+        }
+        droppen_acp::options::current_mode(&self.options, self.modes.as_ref())
+    }
+}
+
+pub(crate) enum Cmd {
+    Send {
+        message: Message,
+        placement: Placement,
+        reply: oneshot::Sender<Result<Sent, InjectError>>,
+    },
+    DropQueued {
+        qid: String,
+        reply: oneshot::Sender<QueueOutcome>,
+    },
+    SteerQueued {
+        qid: String,
+        reply: oneshot::Sender<QueueOutcome>,
+    },
+    Interrupt,
+    PermissionPicked {
+        permission: String,
+    },
+    RespondPermission {
+        request_id: String,
+        reply_action: PermissionReply,
+        by: Option<String>,
+        reply: oneshot::Sender<PermissionOutcome>,
+    },
+    RecheckHold,
+    Woken,
+    Shutdown {
+        only_if_idle: bool,
+        reply: oneshot::Sender<bool>,
+    },
+}
+
+/// Returned by [`Handle::try_send`] when the driver exited before taking the
+/// message (for instance after retiring cleanly on idle or MCP refresh).
+pub(crate) struct SendStopped;
+
+/// Handle held by [`crate::AgyRuns`] to talk to a live session driver.
+#[derive(Clone)]
+pub(crate) struct Handle {
+    pub(super) tx: mpsc::UnboundedSender<Cmd>,
+    state: Arc<Mutex<State>>,
+    pub(super) mcp_refresh: Arc<AtomicBool>,
+}
+
+impl Handle {
+    pub(crate) fn new(tx: mpsc::UnboundedSender<Cmd>, state: Arc<Mutex<State>>) -> Self {
+        Self {
+            tx,
+            state,
+            mcp_refresh: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        !self.tx.is_closed()
+    }
+
+    pub(crate) fn shares(&self, state: &Arc<Mutex<State>>) -> bool {
+        Arc::ptr_eq(&self.state, state)
+    }
+
+    pub(crate) fn state(&self) -> ResidentState {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let phase = if guard.active {
+            Phase::Working
+        } else if guard.preparing {
+            Phase::Starting
+        } else {
+            Phase::Idle
+        };
+        ResidentState {
+            phase,
+            stalled: false,
+            queued: guard.queue.len(),
+            queued_messages: guard
+                .queue
+                .iter()
+                .filter(|m| !m.is_continuation)
+                .map(|m| droppen_sessions::QueuedMessage {
+                    id: m.id.clone(),
+                    text: droppen_base::text::clip(&m.text, 200),
+                    steered: false,
+                })
+                .collect(),
+            background: 0,
+            tasks: Vec::new(),
+            awaiting_background: false,
+            turn_started_at: guard.turn_started_at.clone(),
+            question: None,
+            permission: guard.permission.clone(),
+            model: guard.current_model(),
+            turbo: Some(TurboLive {
+                on: guard.turbo,
+                wanted: guard.turbo,
+                unavailable: false,
+                mode: Nullable(guard.current_permission()),
+            }),
+        }
+    }
+
+    pub(crate) fn injection(&self) -> Option<Injection> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).injection.clone()
+    }
+
+    pub(crate) fn model_and_effort(&self) -> (Option<String>, Option<String>) {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.current_model(), guard.current_effort())
+    }
+
+    pub(crate) async fn try_send(&self, message: Message, placement: Placement) -> Result<Result<Sent, InjectError>, SendStopped> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Cmd::Send { message, placement, reply }).map_err(|_| SendStopped)?;
+        rx.await.map_err(|_| SendStopped)
+    }
+
+    pub(crate) async fn send(&self, message: Message, placement: Placement) -> Result<Sent, InjectError> {
+        self.try_send(message, placement)
+            .await
+            .map_err(|_| InjectError::message("session driver stopped"))?
+    }
+
+    pub(crate) async fn drop_queued(&self, qid: &str) -> QueueOutcome {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Cmd::DropQueued { qid: qid.to_owned(), reply }).is_err() {
+            return QueueOutcome::NoResident;
+        }
+        rx.await.unwrap_or(QueueOutcome::NoResident)
+    }
+
+    pub(crate) async fn steer_queued(&self, qid: &str) -> QueueOutcome {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Cmd::SteerQueued { qid: qid.to_owned(), reply }).is_err() {
+            return QueueOutcome::NoResident;
+        }
+        rx.await.unwrap_or(QueueOutcome::NoResident)
+    }
+
+    pub(crate) fn interrupt(&self) -> bool {
+        self.tx.send(Cmd::Interrupt).is_ok()
+    }
+
+    pub(crate) fn permission_picked(&self, permission: &str) {
+        let _ = self.tx.send(Cmd::PermissionPicked {
+            permission: permission.to_owned(),
+        });
+    }
+
+    pub(crate) async fn respond_permission(&self, request_id: &str, reply_action: PermissionReply, by: Option<String>) -> PermissionOutcome {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Cmd::RespondPermission {
+                request_id: request_id.to_owned(),
+                reply_action,
+                by,
+                reply,
+            })
+            .is_err()
+        {
+            return PermissionOutcome::NoResident;
+        }
+        rx.await.unwrap_or(PermissionOutcome::NoResident)
+    }
+
+    pub(crate) fn recheck_hold(&self) {
+        let _ = self.tx.send(Cmd::RecheckHold);
+    }
+
+    /// Request the driver to shut down ONLY if currently idle. Returns `None`
+    /// if the driver has already exited.
+    pub(crate) fn request_idle_shutdown(&self) -> Option<oneshot::Receiver<bool>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Cmd::Shutdown { only_if_idle: true, reply }).ok()?;
+        Some(rx)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn shutdown(&self) {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Cmd::Shutdown { only_if_idle: false, reply }).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
