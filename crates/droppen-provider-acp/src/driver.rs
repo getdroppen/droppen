@@ -1,21 +1,19 @@
 //! One ACP session's driver: its queue, its turns, its transcript, and the
 //! agent process behind them.
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use droppen_acp::client::{Client, IncomingPermission};
 use droppen_acp::conn::{Conn, Event};
 use droppen_acp::permissions::PermissionQueue;
 use droppen_acp::runtime::{build_prompt_blocks, Process, StderrTail, Transcript};
-use crate::protocol::{category, option_for, ConfigOption, SessionModes};
 use crate::agents::AcpAgent;
-use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, QueueOutcome, Sent};
 use crate::sessions::{Record, Translator};
 use droppen_sessions::{Injection, InjectionRunState, Source};
 use droppen_base::time::iso8601;
@@ -24,6 +22,10 @@ mod config;
 mod handle;
 mod idle;
 mod mcp;
+
+use config::Unset;
+pub(crate) use handle::{Cmd, Handle, InFlight};
+pub(super) use handle::{Delivery, Message, State};
 
 pub(super) struct Driver {
     pub(super) runs: Arc<super::AcpRuns>,

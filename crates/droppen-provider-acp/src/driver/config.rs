@@ -1,10 +1,19 @@
+//! Per-turn model, effort, and permission-mode configuration for an ACP driver.
+
+use std::time::Duration;
+
+use crate::protocol::{category, option_for, ConfigOption};
+use crate::sessions::Record;
+
+use super::{current_mode, Driver, Message};
+
 /// How long a model or effort switch may take before the agent is taken for
 /// dead: nothing else reaches it until that answer comes.
 const CONFIG_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(60) };
 
 /// One `session/request_permission` currently awaiting the user's choice.
 /// Why a message's model or effort was not set.
-enum Unset {
+pub(super) enum Unset {
     /// The agent has no such value, or refused it: the message fails, and the
     /// session goes on.
     Refused(String),
@@ -17,7 +26,7 @@ impl Driver {
     /// Set the session's model, effort and permission mode to what the message
     /// picked, where they differ: `session/set_config_option` (or legacy
     /// `session/set_mode`), answered within [`CONFIG_TIMEOUT`].
-    async fn configure(&mut self, message: &Message) -> Result<(), Unset> {
+    pub(super) async fn configure(&mut self, message: &Message) -> Result<(), Unset> {
         let name = self.agent.name.clone();
         let mut model_switched = false;
         if let Some(wanted) = message.model.as_deref() {
@@ -82,7 +91,7 @@ impl Driver {
     /// Set the session's permission mode to `wanted`, where it differs:
     /// `session/set_config_option` on its `mode` option, or legacy
     /// `session/set_mode`.
-    async fn set_permission_mode(&mut self, name: &str, wanted: &str) -> Result<(), Unset> {
+    pub(super) async fn set_permission_mode(&mut self, name: &str, wanted: &str) -> Result<(), Unset> {
         if let Some(option) = option_for(&self.state.options, category::MODE).cloned() {
             if option.current_value.as_deref() != Some(wanted) {
                 if !option.accepts(wanted) {
@@ -155,9 +164,9 @@ impl Driver {
 
     /// Write down which model, effort and permission mode the session runs on,
     /// when that is news: what the composer shows for a session it reopens. A
-    /// value the model list would leave out ([`super::AcpRuns::acp_id_shown`])
+    /// value the model list would leave out ([`crate::AcpRuns::acp_id_shown`])
     /// is left out here too.
-    async fn record_choice(&mut self) {
+    pub(super) async fn record_choice(&mut self) {
         let current = |category: &str| {
             option_for(&self.state.options, category)
                 .and_then(|option| option.current_value.clone())

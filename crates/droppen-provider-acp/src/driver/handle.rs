@@ -1,37 +1,49 @@
+//! Shared driver state snapshot, external handle, delivery ticket, and commands.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{mpsc, oneshot};
+
+use crate::protocol::{ConfigOption, SessionModes};
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Phase, Placement, QueueOutcome, ResidentState, Sent};
+use droppen_sessions::Injection;
+
 /// The driver's state, readable without awaiting it.
 #[derive(Clone, Debug, Default)]
-pub(super) struct State {
+pub(crate) struct State {
     /// A `session/prompt` is in flight.
-    active: bool,
+    pub(super) active: bool,
     /// The driver has taken a message off the queue and is preparing its
     /// turn: setting the model and effort it asks for, which can take as long
     /// as `CONFIG_TIMEOUT`. The session reads as starting meanwhile.
-    preparing: bool,
+    pub(super) preparing: bool,
     /// How many turns this driver has started: the one in flight, when
     /// `active`, is the last of them. What a Stop names ([`Cmd::Interrupt`]).
-    turns: u64,
+    pub(super) turns: u64,
     /// When it was sent.
-    turn_started_at: Option<String>,
+    pub(super) turn_started_at: Option<String>,
     /// Messages waiting for the turn in flight to end, in order.
-    queue: VecDeque<Message>,
+    pub(super) queue: VecDeque<Message>,
     /// The last turn this driver ran, as the session row reports it.
-    injection: Option<Injection>,
+    pub(super) injection: Option<Injection>,
     /// The session's configuration options as they stand: what its model,
     /// effort and mode are, and may be set to.
-    options: Vec<ConfigOption>,
+    pub(super) options: Vec<ConfigOption>,
     /// Legacy top-level `modes` block, when the agent reported one.
-    modes: Option<SessionModes>,
+    pub(super) modes: Option<SessionModes>,
     /// The `models.availableModels` the agent opened the session with: each
     /// model's own effort ladder, where it lists them so.
-    available_models: Vec<String>,
+    pub(super) available_models: Vec<String>,
     /// Oldest pending permission prompt's request id, if any.
-    permission: Option<String>,
+    pub(super) permission: Option<String>,
 }
 
 impl State {
     /// A driver's state as its session opens: the options and legacy modes the
     /// agent reports, and the last turn as its handle kept it on view ([`Handle::new`]).
-    pub(super) fn opened(options: Vec<ConfigOption>, modes: Option<SessionModes>, injection: Option<Injection>) -> Self {
+    pub(crate) fn opened(options: Vec<ConfigOption>, modes: Option<SessionModes>, injection: Option<Injection>) -> Self {
         Self {
             options,
             modes,
@@ -42,40 +54,40 @@ impl State {
 
     /// This state with the `models.availableModels` the agent opened the
     /// session with.
-    pub(super) fn with_models(mut self, available_models: Vec<String>) -> Self {
+    pub(crate) fn with_models(mut self, available_models: Vec<String>) -> Self {
         self.available_models = available_models;
         self
     }
 
-    fn current_mode_changed(&mut self, mode_id: &str) {
+    pub(super) fn current_mode_changed(&mut self, mode_id: &str) {
         droppen_acp::options::apply_current_mode_change(&mut self.options, &mut self.modes, mode_id);
     }
 
-    fn sync_modes_from_options(&mut self) {
+    pub(super) fn sync_modes_from_options(&mut self) {
         droppen_acp::options::sync_modes_from_options(&self.options, &mut self.modes);
     }
 }
 
 /// One message on its way to the agent.
 #[derive(Clone, Debug)]
-pub(super) struct Message {
-    pub(super) id: String,
+pub(crate) struct Message {
+    pub(crate) id: String,
     /// What the user typed, as the transcript shows it.
-    pub(super) text: String,
-    pub(super) images: Vec<String>,
-    pub(super) files: Vec<String>,
+    pub(crate) text: String,
+    pub(crate) images: Vec<String>,
+    pub(crate) files: Vec<String>,
     /// The model the turn is to run on, when the user picked one.
-    pub(super) model: Option<String>,
+    pub(crate) model: Option<String>,
     /// The effort it is to run at, when the user picked one.
-    pub(super) effort: Option<String>,
+    pub(crate) effort: Option<String>,
     /// The permission/session mode it is to run in, when the user picked one.
-    pub(super) permission: Option<String>,
+    pub(crate) permission: Option<String>,
 }
 
 /// What the send path and the routes hold on to.
 #[derive(Clone)]
 pub(crate) struct Handle {
-    tx: mpsc::UnboundedSender<Cmd>,
+    pub(super) tx: mpsc::UnboundedSender<Cmd>,
     shared: Arc<Mutex<State>>,
     /// The id of the agent the session runs on.
     agent: Arc<str>,
@@ -86,14 +98,14 @@ pub(crate) struct Handle {
     retire: Arc<AtomicBool>,
     /// True strictly during `leave_if_idle`'s brief lock-free `Alerts::retired`
     /// window (between closing `rx` and removing from `acp_servers`, N1 + L5).
-    leaving: Arc<AtomicBool>,
+    pub(super) leaving: Arc<AtomicBool>,
     /// The extra MCP servers its process was given changed: it is started
     /// anew, its session reloaded, before the next turn ([`Handle::refresh_mcp`]).
-    mcp_refresh: Arc<AtomicBool>,
+    pub(super) mcp_refresh: Arc<AtomicBool>,
 }
 
 /// A message on its way to the driver: what its sender waits on.
-pub(super) struct Delivery {
+pub(crate) struct Delivery {
     reply: oneshot::Receiver<Sent>,
 }
 
@@ -111,15 +123,15 @@ impl Drop for InFlight {
 impl Delivery {
     /// Wait for the driver to take the message. Not under the spawn gate: a
     /// driver may take a while to read it, and nothing else should wait on it.
-    pub(super) async fn taken(self, name: &str) -> Result<Sent, InjectError> {
+    pub(crate) async fn taken(self, name: &str) -> Result<Sent, InjectError> {
         self.reply
             .await
             .map_err(|_| InjectError::message(format!("{name} exited before it took the message")))
     }
 
-    /// Raw receiver await so [`super::AcpRuns::acp_send`] can retry transparently
+    /// Raw receiver await so [`crate::AcpRuns::acp_send`] can retry transparently
     /// if a warm driver retired cleanly on idle before receiving this message.
-    pub(super) async fn taken_raw(self) -> Result<Sent, oneshot::error::RecvError> {
+    pub(crate) async fn taken_raw(self) -> Result<Sent, oneshot::error::RecvError> {
         self.reply.await
     }
 }
@@ -128,7 +140,7 @@ impl Handle {
     /// The handle of a process about to start, in place of `before`: how the
     /// last turn ended stays on view until this process runs the next one, as
     /// it was while no process ran.
-    pub(super) fn new(tx: mpsc::UnboundedSender<Cmd>, agent: &str, before: Option<&Handle>) -> Self {
+    pub(crate) fn new(tx: mpsc::UnboundedSender<Cmd>, agent: &str, before: Option<&Handle>) -> Self {
         Self {
             tx,
             shared: Arc::new(Mutex::new(State {
@@ -144,7 +156,7 @@ impl Handle {
     }
 
     /// Whether this is a session of the agent `agent`.
-    pub(super) fn runs_on(&self, agent: &str) -> bool {
+    pub(crate) fn runs_on(&self, agent: &str) -> bool {
         &*self.agent == agent
     }
 
@@ -154,7 +166,7 @@ impl Handle {
     /// A permission prompt held open counts: the agent is mid-work, between
     /// turns too (a background task asking), and a restart or a removal would
     /// cut that work off.
-    pub(super) fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         self.alive()
             && (self.in_flight.load(Ordering::Acquire) > 0
@@ -164,19 +176,19 @@ impl Handle {
                 || state.permission.is_some())
     }
 
-    pub(super) fn shared(&self) -> Arc<Mutex<State>> {
+    pub(crate) fn shared(&self) -> Arc<Mutex<State>> {
         self.shared.clone()
     }
 
     /// Whether this handle is the one whose state is `shared`.
-    pub(super) fn shares(&self, shared: &Arc<Mutex<State>>) -> bool {
+    pub(crate) fn shares(&self, shared: &Arc<Mutex<State>>) -> bool {
         Arc::ptr_eq(&self.shared, shared)
     }
 
     /// Send the driver its next message, to go in its queue as `placement`
     /// says, counted as in flight until the driver has it there. A driver
     /// that is gone drops it, which [`Delivery::taken`] says.
-    pub(super) fn deliver(&self, message: Message, placement: Placement) -> Delivery {
+    pub(crate) fn deliver(&self, message: Message, placement: Placement) -> Delivery {
         self.in_flight.fetch_add(1, Ordering::AcqRel);
         let counted = InFlight(self.in_flight.clone());
         let (reply, taken) = oneshot::channel();
@@ -187,63 +199,63 @@ impl Handle {
     /// Whether a message for this session goes to this process: it is alive
     /// and not on its way out. One retiring for a changed configuration runs
     /// only what it had when the configuration changed.
-    pub(super) fn takes_messages(&self) -> bool {
+    pub(crate) fn takes_messages(&self) -> bool {
         self.alive() && !self.retiring()
     }
 
     /// Ask the driver to end its process if it has nothing to do; the answer
     /// says whether it did. `None` when it is gone already.
-    pub(super) fn request_stop(&self) -> Option<oneshot::Receiver<bool>> {
+    pub(crate) fn request_stop(&self) -> Option<oneshot::Receiver<bool>> {
         let (reply, answer) = oneshot::channel();
         self.tx.send(Cmd::Stop(reply)).ok()?;
         Some(answer)
     }
 
     /// End the process once it has nothing to do ([`Handle::retire`]).
-    pub(super) fn retire(&self) {
+    pub(crate) fn retire(&self) {
         self.retire.store(true, Ordering::Release);
     }
 
-    pub(super) fn retiring(&self) -> bool {
+    pub(crate) fn retiring(&self) -> bool {
         self.retire.load(Ordering::Acquire)
     }
 
     /// Whether this handle is currently inside `leave_if_idle`'s brief lock-free
     /// `Alerts::retired` window (rx closed, awaiting removal from `acp_servers`, R3-B).
-    pub(super) fn leaving(&self) -> bool {
+    pub(crate) fn leaving(&self) -> bool {
         self.leaving.load(Ordering::Acquire)
     }
 
     /// What the driver reads of its handle.
-    pub(super) fn counters(&self) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
+    pub(crate) fn counters(&self) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
         (self.in_flight.clone(), self.retire.clone())
     }
 
     /// The session's configuration options as they stand.
-    pub(super) fn options(&self) -> Vec<ConfigOption> {
+    pub(crate) fn options(&self) -> Vec<ConfigOption> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).options.clone()
     }
 
     /// The session's legacy `modes` block as it stands, if any.
-    pub(super) fn modes(&self) -> Option<SessionModes> {
+    pub(crate) fn modes(&self) -> Option<SessionModes> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).modes.clone()
     }
 
     /// The `models.availableModels` the agent opened the session with.
-    pub(super) fn available_models(&self) -> Vec<String> {
+    pub(crate) fn available_models(&self) -> Vec<String> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).available_models.clone()
     }
 
     /// How many turns this handle's process has started, a message refused
     /// before its turn included: its own, never the last process's
     /// ([`Handle::new`] keeps only how that one's last turn ended).
-    pub(super) fn turns(&self) -> u64 {
+    pub(crate) fn turns(&self) -> u64 {
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).turns
     }
 
     /// Whether the agent said what the session offers: a process still
     /// starting has said nothing yet.
-    pub(super) fn knows_options(&self) -> bool {
+    pub(crate) fn knows_options(&self) -> bool {
         let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         !state.options.is_empty() || state.modes.is_some()
     }
@@ -332,7 +344,7 @@ impl Handle {
         self.tx.send(Cmd::Interrupt(turn)).is_ok()
     }
 
-    pub(super) async fn queue_action(&self, id: &str, steer: bool) -> QueueOutcome {
+    pub(crate) async fn queue_action(&self, id: &str, steer: bool) -> QueueOutcome {
         let (reply, rx) = oneshot::channel();
         if self.tx.send(Cmd::Queue { id: id.into(), steer, reply }).is_err() {
             return QueueOutcome::Unreachable;
@@ -340,7 +352,7 @@ impl Handle {
         rx.await.unwrap_or(QueueOutcome::Unreachable)
     }
 
-    pub(super) async fn respond_permission(&self, request_id: &str, reply: PermissionReply, by: Option<String>) -> PermissionOutcome {
+    pub(crate) async fn respond_permission(&self, request_id: &str, reply: PermissionReply, by: Option<String>) -> PermissionOutcome {
         let (respond, rx) = oneshot::channel();
         if self
             .tx

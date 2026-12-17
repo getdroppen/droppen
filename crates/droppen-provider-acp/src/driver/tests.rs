@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::{category, option_for};
 
 #[test]
 fn current_mode_updates_and_config_options_stay_in_sync() {
