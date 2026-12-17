@@ -25,7 +25,7 @@ import {
   type Signer,
 } from "../src/lib/e2e/index.js";
 import type { CloudAccount } from "../src/lib/hub/account.js";
-import type { AgentKeyState } from "../src/lib/hub/deliver.js";
+import { noteAgentKeyState, type AgentKeyState } from "../src/lib/hub/deliver.js";
 import type { HubLink } from "../src/lib/hub/link.js";
 import { setRenewalRunner } from "../src/lib/hub/renewal.js";
 import type { StatusState } from "../src/lib/hub/streams.js";
@@ -497,6 +497,119 @@ test("M2/M3/L1: deriveKeyStateSummary handles v2, unreported hosts, agentKeyStat
   assert.ok(unreportedOnlyHtml.includes("1 not reported yet"), unreportedOnlyHtml);
   assert.ok(!unreportedOnlyHtml.includes("all current"), "unreported host must not show all current");
 
+  // M2 cross-generation regression: gen 1 check saved unversioned "current"/"updated" in agentKeyState,
+  // then chain commits gen 2 while status.mkEpoch is unreported -> MUST classify as unknown, NOT "all current · gen 2".
+  const hostCurr = { info: { id: "m-xgen-curr" }, host: true, admin: false, status: { type: "active" as const } };
+  const hostUpd = { info: { id: "m-xgen-upd" }, host: true, admin: false, status: { type: "active" as const } };
+  const xgenChain: TimelineChain = {
+    ...hostsChain,
+    latestMachineEpoch: () => 2,
+    hosts: () => [hostCurr, hostUpd] as never,
+  };
+  const xgenChecks = new Map<string, AgentKeyState | undefined>([
+    ["m-xgen-curr", "current"],
+    ["m-xgen-upd", "updated"],
+  ]);
+  const xgenSummary = deriveKeyStateSummary(
+    { isAdmin: true },
+    xgenChain,
+    new Map<string, StatusState | null>([
+      ["m-xgen-curr", null],
+      ["m-xgen-upd", {} as StatusState],
+    ]),
+    xgenChecks,
+  );
+  assert.equal(xgenSummary.contentKeys.current, 0, "unversioned current/updated must not prove gen 2");
+  assert.equal(xgenSummary.contentKeys.unknown, 2, "both unreported hosts stay unknown");
+  assert.equal(xgenSummary.contentKeys.lagging, 0);
+  noteAgentKeyState("m-xgen-curr", "current");
+  noteAgentKeyState("m-xgen-upd", "updated");
+  const xgenHtml = draw(
+    <KeyStateAndTimeline
+      account={{ account: "a-xgen", deviceId: "d-1", isAdmin: true, chain: xgenChain, missingUserKey: null, rotationDue: false, userKeyStale: false, missingHostKeys: [], heldBack: null, onChange: () => () => undefined } as unknown as CloudAccount}
+      link={dummyLink}
+      statuses={new Map([["m-xgen-curr", null], ["m-xgen-upd", {} as StatusState]])}
+      names={new Map()}
+    />,
+  );
+  assert.ok(xgenHtml.includes("2 not reported yet"), xgenHtml);
+  assert.ok(!xgenHtml.includes("all current"), "stale unversioned agentKeyState must not claim all current · gen 2");
+
+  // Rich combined warning state: heldBack, missingUserKey, missingHostKeys (filtering out removed host),
+  // no recovery key, active vs removed passkey slots, and open renewal pauses.
+  const head = new Uint8Array(32);
+  head[0] = 0xab;
+  head[1] = 0xcd;
+  head[2] = 0xef;
+  head[3] = 0x12;
+  const removedHost = { info: { id: "m-old" }, host: true, admin: false, status: { type: "removed" as const } };
+  const richChain: TimelineChain = {
+    isV3: true,
+    seq: 9,
+    head,
+    currentRecoveryKey: null,
+    allEntries: () =>
+      Array.from({ length: 10 }, (_, i) => makeEntry(i, { type: "device", id: "d-1" }, { type: "setRecoveryKey", key: null })),
+    latestUserEpoch: () => 2,
+    latestMachineEpoch: (id) => (id === "m-a" ? 3 : 1),
+    hosts: () => [hostA, hostB, removedHost] as never,
+    allSlots: () => [{ removed: false } as never, { removed: true } as never],
+    openPauses: () => [{ op: dummyOp, startSeq: 8, signer: "d-1", removals: [] }],
+  };
+  const richStatuses = new Map<string, StatusState | null>([
+    ["m-a", { mkEpoch: 2 } as StatusState], // lagging behind committed 3
+    ["m-b", { mkEpoch: 1 } as StatusState], // current
+  ]);
+  const warnSummary = deriveKeyStateSummary(
+    {
+      isAdmin: true,
+      missingUserKey: 2,
+      rotationDue: true,
+      userKeyStale: true,
+      missingHostKeys: ["m-b", "m-old"],
+      heldBack: { seq: 10, device: "d-held", readyMs: Date.now() + 3600_000, entries: [] },
+    },
+    richChain,
+    richStatuses,
+  );
+  assert.equal(warnSummary.chain.version, "v3");
+  assert.equal(warnSummary.chain.entryCount, 10);
+  assert.equal(warnSummary.chain.headShort, "abcdef12");
+  assert.equal(warnSummary.chain.heldBackSeq, 10);
+  assert.equal(warnSummary.chain.rotationDue, true);
+  assert.equal(warnSummary.accountKey.epoch, 2);
+  assert.equal(warnSummary.accountKey.missing, true);
+  assert.equal(warnSummary.accountKey.stale, true);
+  assert.equal(warnSummary.contentKeys.activeHosts, 2, "removed host m-old filtered out");
+  assert.equal(warnSummary.contentKeys.lagging, 1);
+  assert.equal(warnSummary.contentKeys.missing, 1, "removed host m-old excluded from missingHostKeys");
+  assert.equal(warnSummary.recovery.hasRecoveryKey, false);
+  assert.equal(warnSummary.recovery.activePasskeySlots, 1);
+  assert.equal(warnSummary.recovery.openPauses, 1);
+  const richHtml = draw(
+    <KeyStateAndTimeline
+      account={{
+        account: "a-rich",
+        deviceId: "d-1",
+        isAdmin: true,
+        chain: richChain,
+        missingUserKey: 2,
+        rotationDue: true,
+        userKeyStale: true,
+        missingHostKeys: ["m-b", "m-old"],
+        heldBack: { seq: 10, device: "d-held", readyMs: Date.now() + 3600_000, entries: [] },
+        onChange: () => () => undefined,
+      } as unknown as CloudAccount}
+      link={dummyLink}
+      statuses={richStatuses}
+      names={new Map()}
+    />,
+  );
+  assert.ok(richHtml.includes('data-testid="key-state-held-back"') && richHtml.includes("delayed entry waiting (#10)"), richHtml);
+  assert.ok(richHtml.includes("missing on this device") && richHtml.includes("1 missing on this device"), richHtml);
+  assert.ok(richHtml.includes("recovery words: not set") && richHtml.includes("passkey slots: 1"), richHtml);
+  assert.ok(richHtml.includes('data-testid="key-state-open-pauses"') && richHtml.includes("renewal pauses: 1 open"), richHtml);
+
   // M3: partial rotation — departed admin removed at seq 4; new UK_1 + m-b MK_0 committed at seq 5,
   // but m-a never rotated since seq 4 -> userKeyStale=false, global rotationDue=true, contentKeys.needsRotation=1!
   const partialRotEntries: Entry[] = [
@@ -733,7 +846,17 @@ test("DevicesPanel gates AlwaysConfirmSetting/RotateKeys by admin, shows read-on
     assert.ok(adminHtml.includes('data-testid="always-confirm"'), "admin + v3 + renewals enabled renders AlwaysConfirmSetting");
     assert.ok(adminHtml.includes('data-testid="rotate-keys"'));
 
-    // 2. Non-admin limited device with renewals enabled -> sees read-only security-settings, NO AlwaysConfirmSetting and NO RotateKeys
+    // 2a. Non-admin limited device with rotationDue=false (limited + !due) -> sees read-only security-settings,
+    // NO AlwaysConfirmSetting and NO RotateKeys (directly guards admin check on RotateKeys).
+    const limitedCalmHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: false, rotationDue: false, withHost: true })} link={dummyLink} />);
+    assert.ok(limitedCalmHtml.includes('data-testid="security-settings"'), "limited (!due) device sees security-settings");
+    assert.ok(limitedCalmHtml.includes('data-testid="key-state-timeline"'), "limited (!due) device sees key state & timeline");
+    assert.ok(limitedCalmHtml.includes("limited device (not held)"));
+    assert.ok(!limitedCalmHtml.includes("key rotation due"), "no rotation due banner when !due");
+    assert.ok(!limitedCalmHtml.includes('data-testid="always-confirm"'), "limited (!due) device gets NO AlwaysConfirmSetting");
+    assert.ok(!limitedCalmHtml.includes('data-testid="rotate-keys"'), "limited (!due) device gets NO RotateKeys");
+
+    // 2b. Non-admin limited device with rotationDue=true -> sees read-only security-settings + global rotationDue, NO write controls
     const limitedHtml = draw(<DevicesPanel account={makeAccount({ isAdmin: false, rotationDue: true, withHost: true })} link={dummyLink} />);
     assert.ok(limitedHtml.includes('data-testid="security-settings"'), "limited device sees security-settings");
     assert.ok(limitedHtml.includes('data-testid="key-state-timeline"'), "limited device sees key state & timeline");

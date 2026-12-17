@@ -75,9 +75,9 @@ export interface KeyStateSummaryData {
   };
   contentKeys: {
     activeHosts: number;
-    /** Active hosts whose reported or checked key epoch is confirmed >= committed. */
+    /** Active hosts whose reported `status.mkEpoch` is confirmed >= committed. */
     current: number;
-    /** Active hosts whose status/check has not reported a key epoch yet. */
+    /** Active hosts without a reported `status.mkEpoch` (unversioned `"current"`/`"updated"` checks do not prove the current epoch). */
     unknown: number;
     /** Active hosts known behind (`status.mkEpoch < committed` or `agentKeyState === "behind"`). */
     lagging: number;
@@ -210,7 +210,7 @@ export function deriveKeyStateSummary(
     const checked = getChecked(id);
     if ((typeof reported === "number" && reported < committed) || checked === "behind") {
       lagging += 1;
-    } else if ((typeof reported === "number" && reported >= committed) || checked === "current" || checked === "updated") {
+    } else if (typeof reported === "number" && reported >= committed) {
       current += 1;
     } else {
       unknown += 1;
