@@ -1,3 +1,14 @@
+//! Wire shapes, error types, target selection, and in-memory capture registry for `claude setup-token`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use droppen_http::openapi_ext::Optional;
+
 // ----------------------------------------------------------------- wire shapes
 
 /// Where a capture stands.
@@ -102,7 +113,7 @@ pub enum Target {
 }
 
 impl Target {
-    fn label(&self) -> &str {
+    pub(super) fn label(&self) -> &str {
         match self {
             Target::New(label) => label,
             Target::Existing { label, .. } => label,
@@ -179,7 +190,7 @@ impl Captures {
         self.entries.lock().expect("setup-token captures poisoned")
     }
 
-    fn insert(&self, capture_id: String, terminal_id: String, home: PathBuf) {
+    pub(super) fn insert(&self, capture_id: String, terminal_id: String, home: PathBuf) {
         self.lock().insert(
             capture_id,
             Entry {
@@ -196,21 +207,21 @@ impl Captures {
         );
     }
 
-    fn terminal_id(&self, capture_id: &str) -> Option<String> {
+    pub(super) fn terminal_id(&self, capture_id: &str) -> Option<String> {
         self.lock().get(capture_id).map(|entry| entry.terminal_id.clone())
     }
 
-    fn home(&self, capture_id: &str) -> Option<PathBuf> {
+    pub(super) fn home(&self, capture_id: &str) -> Option<PathBuf> {
         self.lock().get(capture_id).map(|entry| entry.home.clone())
     }
 
-    fn saw_auth_url(&self, capture_id: &str, url: String) {
+    pub(super) fn saw_auth_url(&self, capture_id: &str, url: String) {
         if let Some(entry) = self.lock().get_mut(capture_id) {
             entry.auth_url = Some(url);
         }
     }
 
-    fn captured(&self, capture_id: &str, account_id: String, reused: bool, unverified: Option<String>) {
+    pub(super) fn captured(&self, capture_id: &str, account_id: String, reused: bool, unverified: Option<String>) {
         if let Some(entry) = self.lock().get_mut(capture_id) {
             entry.status = SetupTokenState::Captured;
             entry.account_id = Some(account_id);
@@ -219,7 +230,7 @@ impl Captures {
         }
     }
 
-    fn failed(&self, capture_id: &str, message: String) {
+    pub(super) fn failed(&self, capture_id: &str, message: String) {
         if let Some(entry) = self.lock().get_mut(capture_id) {
             entry.status = SetupTokenState::Error;
             entry.error = Some(message);
@@ -228,7 +239,7 @@ impl Captures {
 
     /// Record the exit, but only over a capture that never got anywhere: a
     /// stored token stays `captured` however the CLI then went away.
-    fn note_exit(&self, capture_id: &str, exit_code: i32) {
+    pub(super) fn note_exit(&self, capture_id: &str, exit_code: i32) {
         if let Some(entry) = self.lock().get_mut(capture_id) {
             if entry.status == SetupTokenState::Pending {
                 entry.status = SetupTokenState::Exited;
@@ -237,7 +248,7 @@ impl Captures {
         }
     }
 
-    fn remove(&self, capture_id: &str) {
+    pub(super) fn remove(&self, capture_id: &str) {
         self.lock().remove(capture_id);
     }
 }

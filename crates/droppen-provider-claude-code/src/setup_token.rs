@@ -46,7 +46,7 @@
 //! Three things now stand between that and the store, in order of how much they
 //! are relied on. The pty's width is pinned wide ([`WIZARD_SIZE`]) and no client
 //! can narrow it, so nothing the wizard prints reaches a margin. The scanners
-//! rejoin runs across a line break anyway ([`wrapped_segments`]), for a CLI that
+//! rejoin runs across a line break anyway ([`scanner::wrapped_segments`]), for a CLI that
 //! wraps to something narrower than its terminal. And because a rejoin cannot be
 //! told from a hint printed on the next line, the token scanner reports *both*
 //! readings and [`droppen_accounts::verify`] puts the question to Anthropic rather than
@@ -64,34 +64,35 @@
 //!
 //! [`run_capture`]: TokenWizardState::run_capture
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use gotcha::axum::extract::FromRef;
-use gotcha::{api, GotchaRouter, Schematic, State, WithStatus};
-use serde::{Deserialize, Serialize};
+use gotcha::{api, GotchaRouter, State, WithStatus};
 use tokio::sync::mpsc;
 
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath};
 use droppen_http::app_window::AppWindow;
 use droppen_http::SendResult;
-use droppen_http::openapi_ext::Optional;
 use droppen_base::process_env::{claude_env, clean_env_bare, resolve_on_path};
 use droppen_workbench::terminals::{CreateSpec, Registry};
-use droppen_base::text::strip_ansi;
 use droppen_instance::paths::Paths;
 
 use droppen_accounts::store::{AccountError, AccountKind, AccountPatch, AccountProvider, AccountsStore, Credential};
 use droppen_accounts::verify::Verdict;
 use droppen_accounts::AccountInputExt;
 
-
 mod scanner;
 mod state;
+
+pub use scanner::{find_auth_url, TokenMatch, TokenScanner};
+pub use state::{
+    Captures, SetupTokenCode, SetupTokenError, SetupTokenStart, SetupTokenStarted, SetupTokenState, SetupTokenStatus, Target,
+};
+
 /// How long a finished capture stays pollable.
 const EXPIRY: Duration = Duration::from_secs(60 * 60);
 /// Long enough for the CLI to print its closing hint and exit by itself.
@@ -605,6 +606,13 @@ impl TokenWizardState {
             .post("/api/accounts/{id}/setup-token", reauth_account)
     }
 }
+
+#[cfg(test)]
+use droppen_http::openapi_ext::Optional;
+#[cfg(test)]
+use scanner::SCAN_CAP;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[cfg(test)]
 mod tests;

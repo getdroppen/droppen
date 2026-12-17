@@ -1,5 +1,9 @@
+//! Pure byte-stream scanner for `claude setup-token` PTY output (tokens and OAuth URLs).
+
+use droppen_base::text::strip_ansi;
+
 /// The wizard prints a screen or two, not a build log.
-const SCAN_CAP: usize = 64 * 1024;
+pub(super) const SCAN_CAP: usize = 64 * 1024;
 
 // ------------------------------------------------------------------ scanning
 
@@ -69,7 +73,7 @@ fn only_gap(text: &str) -> bool {
 
 /// What one value looks like when the terminal has wrapped it.
 #[derive(Debug, PartialEq, Eq)]
-enum Segments<'a> {
+pub(super) enum Segments<'a> {
     /// The runs the value is spread over, first one first.
     Runs(Vec<&'a str>),
     /// The stream stopped mid-value; nothing can be concluded yet.
@@ -84,9 +88,9 @@ enum Segments<'a> {
 /// A break followed by more token characters is *taken* as a wrap, even though
 /// prose on the next line joins identically. That guess is only safe because it
 /// is never acted on alone: both readings come back from [`readings`] and
-/// [`choose_reading`] makes Anthropic decide. Nothing else in this module may
+/// [`super::choose_reading`] makes Anthropic decide. Nothing else in this module may
 /// join a wrap on the same terms — see [`printed_auth_url`].
-fn wrapped_segments(text: &str, at: usize, settled: bool) -> Segments<'_> {
+pub(super) fn wrapped_segments(text: &str, at: usize, settled: bool) -> Segments<'_> {
     let mut cursor = at;
     let mut runs = Vec::new();
     loop {
@@ -136,7 +140,7 @@ impl TokenMatch {
     /// Not a recommendation, and deliberately not called one. When the terminal
     /// wrapped the token this is the *truncated* reading, and storing it is the
     /// 401 this module exists to prevent — which is why the only thing allowed
-    /// to pick between readings is [`choose_reading`].
+    /// to pick between readings is [`super::choose_reading`].
     pub fn printed(&self) -> &str {
         self.readings.first().map(String::as_str).unwrap_or_default()
     }
@@ -148,7 +152,7 @@ impl TokenMatch {
 /// garbage in a per-chunk strip, and that garbage could land inside the token.
 #[derive(Debug, Default)]
 pub struct TokenScanner {
-    buffer: String,
+    pub(super) buffer: String,
 }
 
 impl TokenScanner {
@@ -239,7 +243,7 @@ pub fn find_auth_url(raw: &str) -> Option<String> {
 /// So a run that is followed by more URL characters on the next line is reported
 /// as nothing at all, rather than as either half of itself. In practice this
 /// never fires: the CLI emits the whole URL inside a terminal hyperlink, and the
-/// wizard's pty is pinned far wider ([`WIZARD_SIZE`]) than the URL is long.
+/// wizard's pty is pinned far wider ([`super::WIZARD_SIZE`]) than the URL is long.
 fn printed_auth_url(cleaned: &str) -> Option<String> {
     for (start, _) in cleaned.match_indices("https://") {
         let run = run_of(&cleaned[start..], is_url_char);
