@@ -442,7 +442,9 @@ test("a queued message refused once goes again with ▶ under the id it was queu
   await until("the first try", () => messages(posted).length === 1);
   await settle(80);
   assert.match(document.body.textContent ?? "", /queue paused/, "refused: the queue waits for ▶");
-  await pressPlay();
+  const resend = document.querySelector<HTMLButtonElement>('button[title="resend under the same message id — it cannot run twice"]');
+  assert.ok(resend, "kept as refused, to go again with ▶");
+  await act(async () => void click(resend));
   await until("the second try", () => messages(posted).length === 2);
   assert.deepEqual(ids(posted), [queued, queued], "the same message, under the same id");
   await until("the device's answer", () => outboxOf("claude", id).length === 0);
@@ -490,8 +492,9 @@ async function mountTwoPanes(transport: Transport, source: Source, id: string, i
   return {
     ...page,
     second: () => to({ both: true }),
-    /** The first pane closed, the second left open. */
+    /** The first pane closed, the second left open; and drawn again. */
     closeFirst: () => to({ first: false }),
+    openFirst: () => to({ first: true }),
     live: (live: boolean) => to({ live }),
     unmount: () => {
       flushSessionDraft();
@@ -582,6 +585,38 @@ test("a send out in one pane, that pane closed, and the send answered: the other
   await act(async () => first.release());
   await until("the right one goes, with nothing pressed", () => messages(posted).length === 2);
   assert.deepEqual(messages(posted), ["first, from the left", "then, from the right"]);
+});
+
+test("a queued message refused in one pane waits for ▶ in every pane: another pane opened, the first drawn again, the state read again, nothing goes until ▶", async (t) => {
+  const posted: Posted[] = [];
+  const id = "two-panes-refused";
+  const [queued] = seedOutbox("claude", id, ["after the refusal"]);
+  const page = await mountTwoPanes(device(posted, { refuse: (n) => (n === 1 ? { error: "session_busy" } : null) }), "claude", id, feed("claude", id));
+  t.after(() => {
+    page.unmount();
+    localStorage.clear();
+  });
+  await until("the first try", () => messages(posted).length === 1);
+  await settle(80);
+  await page.second();
+  await settle(150);
+  assert.equal(messages(posted).length, 1, "the other pane opened does not send it again");
+  await page.closeFirst();
+  await settle();
+  await page.openFirst();
+  await settle(150);
+  assert.equal(messages(posted).length, 1, "nor does the first, drawn again");
+  await page.live(false);
+  await page.live(true);
+  await settle(150);
+  assert.equal(messages(posted).length, 1, "nor a state read again");
+  assert.deepEqual(storedTexts("claude", id), ["after the refusal"], "it is still queued, under its id");
+  const resend = inPane("b", 'button[title="resend under the same message id — it cannot run twice"]');
+  assert.ok(resend, "▶ is there for it");
+  await act(async () => void click(resend));
+  await until("sent again with ▶", () => messages(posted).length === 2);
+  assert.deepEqual(ids(posted), [queued, queued], "under the id it was queued with");
+  await until("the device's answer", () => outboxOf("claude", id).length === 0);
 });
 
 /* ── offline is the composer's to wait out, not the query client's ──────── */

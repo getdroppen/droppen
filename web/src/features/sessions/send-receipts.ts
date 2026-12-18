@@ -40,10 +40,15 @@ export type ReceiptLookup = components["schemas"]["ReceiptLookup"];
  * - `unsent` — the server says it never saw it: safe to send again (未送达).
  * - `failed` — refused, or dropped by the server without being delivered.
  */
-export type DeliveryState = "saved" | "sending" | "delivered" | "executed" | "unknown" | "unsent" | "failed";
+export type DeliveryState = "saved" | "sending" | "delivered" | "executed" | "unknown" | "unsent" | "refused" | "failed";
 
-/** The states a message can be in while this device still holds it. */
-export type OutboxState = "saved" | "sending" | "unknown" | "unsent" | "failed";
+/**
+ * The states a message can be in while this device still holds it. `refused`:
+ * the server said no and kept nothing of it (a refused claim on its id is let
+ * go), so it is sent again, under the same id, only with ▶ — from any pane of
+ * the session, after any reload.
+ */
+export type OutboxState = "saved" | "sending" | "unknown" | "unsent" | "refused" | "failed";
 
 /** One message this tab is holding: its outbox, persisted in localStorage. */
 export interface OutgoingMessage {
@@ -64,7 +69,7 @@ export function newClientMessageId(source: RandomSource | undefined = globalThis
   return randomUuid(source);
 }
 
-const OUTBOX_STATES: readonly OutboxState[] = ["saved", "sending", "unknown", "unsent", "failed"];
+const OUTBOX_STATES: readonly OutboxState[] = ["saved", "sending", "unknown", "unsent", "refused", "failed"];
 
 /**
  * The outbox as it comes back out of localStorage.
@@ -168,9 +173,9 @@ export function withoutMessage(entries: readonly OutgoingMessage[], id: string):
  *
  * - accepted: the message is the server's now, and leaves the outbox.
  * - unknown: it stays, as `unknown`, and nothing retries it.
- * - refused: back to `saved` where it was — unless its text has gone back
- *   into the composer as a draft, in which case keeping it too would be the
- *   same message twice.
+ * - refused: `refused` where it was, the queue held behind it for ▶ in every
+ *   pane — unless its text has gone back into the composer as a draft, in
+ *   which case keeping it too would be the same message twice.
  */
 export function afterSend(
   entries: readonly OutgoingMessage[],
@@ -179,7 +184,7 @@ export function afterSend(
   draftRestored = false,
 ): OutgoingMessage[] {
   if (outcome === "accepted" || (outcome === "refused" && draftRestored)) return withoutMessage(entries, id);
-  return withState(entries, id, outcome === "unknown" ? "unknown" : "saved");
+  return withState(entries, id, outcome);
 }
 
 /** The ids the server should be asked about, oldest first, at most 100. */
@@ -238,8 +243,9 @@ export function resolveUnknowns(
  * The entry to send again, and under which id.
  *
  * `unsent` keeps its id — the server never saw it, and if it did after all
- * the id is what stops it running twice. `failed` gets a new one: the server
- * has an answer on file for the old id, and would only replay it.
+ * the id is what stops it running twice. So does `refused`: the server kept
+ * nothing under it. `failed` gets a new one: the server has an answer on file
+ * for the old id, and would only replay it.
  */
 export function prepareResend(entry: OutgoingMessage, mint: () => string = newClientMessageId): OutgoingMessage {
   const { state: _state, ...message } = entry;

@@ -493,6 +493,8 @@ export const zhCN: Record<string, string> = {
   "sent, but no answer came back — it may or may not have reached the server": "发出去了但没收到回应，不知道服务端收到没有",
   "not delivered · safe to resend": "未送达，可安全重发",
   "the server never received it, so sending it again cannot run it twice": "服务端从未收到，重发不会重复执行",
+  "refused · resend with ▶": "已被拒绝，可用 ▶ 重发",
+  "the server refused it and kept nothing of it, so sending it again cannot run it twice": "服务端拒绝了它且未保留任何记录，重发不会重复执行",
   "not delivered — the server refused or dropped it": "未送达 — 服务端拒收或丢弃了它",
   "checking with the server whether the unknown message arrived — nothing after it is sent until then": "正在向服务端确认状态未知的消息是否已送达 — 确认之前后面的消息不会发出",
   "check whether it arrived": "检查是否已送达",

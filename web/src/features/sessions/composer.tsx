@@ -633,12 +633,12 @@ export const Composer = memo(function Composer({
   // An actual failure pauses the queue so it can be reviewed. A user interrupt
   // does not: abandoning the current turn is often done specifically so the
   // correction already queued behind it can run. A POST refusal still pauses,
-  // because the level-triggered drain would otherwise retry it forever.
+  // because the level-triggered drain would otherwise retry it forever: for every pane, as `refused` in the outbox.
   // A send with no answer is not a failure: it holds the queue as `unknown`
   // (see `headBlocked` below) without calling the queue paused.
   const sendUnknown = send.error instanceof SendUnknown;
   const sendRefused = send.isError && !sendUnknown;
-  const queuePaused = (failed || sendRefused) && queue.length > 0;
+  const queuePaused = (failed || sendRefused || queue.some((m) => m.state === "refused")) && queue.length > 0;
   // The agent is blocked on a question, so what goes in next is its answer:
   // the server takes a message sent now as the question's free-text answer
   // rather than queueing it behind the turn that is waiting for it. The notice

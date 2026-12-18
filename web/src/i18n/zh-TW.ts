@@ -492,6 +492,8 @@ export const zhTW: Record<string, string> = {
   "sent, but no answer came back — it may or may not have reached the server": "發出去了但沒收到回應，不知道伺服器收到沒有",
   "not delivered · safe to resend": "未送達，可安全重發",
   "the server never received it, so sending it again cannot run it twice": "伺服器從未收到，重發不會重複執行",
+  "refused · resend with ▶": "已被拒絕，可用 ▶ 重發",
+  "the server refused it and kept nothing of it, so sending it again cannot run it twice": "伺服器拒絕了它且未保留任何記錄，重發不會重複執行",
   "not delivered — the server refused or dropped it": "未送達 — 伺服器拒收或丟棄了它",
   "checking with the server whether the unknown message arrived — nothing after it is sent until then": "正在向伺服器確認狀態未知的訊息是否已送達 — 確認之前後面的訊息不會送出",
   "check whether it arrived": "檢查是否已送達",

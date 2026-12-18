@@ -491,6 +491,8 @@ export const ja: Record<string, string> = {
   "sent, but no answer came back — it may or may not have reached the server": "送信しましたが応答がなく、サーバーに届いたか分かりません",
   "not delivered · safe to resend": "未達・安全に再送できます",
   "the server never received it, so sending it again cannot run it twice": "サーバーは受け取っていないため、再送しても二重に実行されません",
+  "refused · resend with ▶": "拒否・▶ で再送",
+  "the server refused it and kept nothing of it, so sending it again cannot run it twice": "サーバーは拒否し何も保持していないため、再送しても二重に実行されません",
   "not delivered — the server refused or dropped it": "未達 — サーバーが拒否または破棄しました",
   "checking with the server whether the unknown message arrived — nothing after it is sent until then": "状態不明のメッセージが届いたかサーバーに確認中 — 確認できるまで後続は送信しません",
   "check whether it arrived": "届いたか確認",

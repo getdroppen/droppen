@@ -10,8 +10,8 @@ import { outboxState, type OutgoingMessage } from "./send-receipts";
  * it — so what is left is what needs this device: `saved` ones waiting their
  * turn, an `unknown` one whose send got no answer (and holds everything behind
  * it until the server says whether it arrived), and the two the user decides
- * about: `unsent`, which the server never saw and can be sent again under the
- * same id, and `failed`.
+ * about: `unsent`, which the server never saw, and `refused`, which it kept
+ * nothing of — both sent again under the same id — and `failed`.
  *
  * Presentational, so it renders without a query client; the composer owns the
  * actions.
@@ -42,7 +42,7 @@ export function OutboxList({
   checking: boolean;
   onSendHead: () => void;
   onSteerHead: () => void;
-  /** Send an `unsent` or `failed` message again. */
+  /** Send an `unsent`, `refused` or `failed` message again. */
   onResend: (message: OutgoingMessage) => void;
   /** Ask the server what became of the `unknown` ones. */
   onCheck: () => void;
@@ -94,12 +94,12 @@ export function OutboxList({
               >
                 {checking ? <CircleNotchIcon className="size-3 animate-spin" /> : <ArrowClockwiseIcon className="size-3" />}
               </button>
-            ) : state === "unsent" || state === "failed" ? (
+            ) : state === "unsent" || state === "refused" || state === "failed" ? (
               <button
                 type="button"
                 disabled={held}
                 title={
-                  state === "unsent"
+                  state !== "failed"
                     ? t("resend under the same message id — it cannot run twice")
                     : t("resend as a new message")
                 }
