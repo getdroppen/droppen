@@ -843,7 +843,7 @@ export class MachineChannel implements PipeOpener {
     const driver = this.live();
     if (!driver) return null;
     const current = () => this.live() === driver;
-    return { current, open: (kind, meta) => this.pipe(kind, meta, () => (current() ? Promise.resolve(driver) : Promise.reject(new Error("that channel was let go of")))) };
+    return { current, open: (kind, meta) => this.pipe(kind, meta, () => (current() ? Promise.resolve(driver) : Promise.reject(new Error("the device is no longer open on this page")))) };
   }
 
   private pipe(kind: PipeKind, meta: PipeMeta, on: () => Promise<ChannelDriver>): Pipe {
