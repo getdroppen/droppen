@@ -96,6 +96,19 @@ enum TurnEndOutcome {
     Held,
 }
 
+/// What a turn left once it ended, for the end its result takes
+/// ([`Driver::finish_turn_ok`], [`Driver::finish_turn_failed`]).
+struct Ended {
+    /// The message the turn ran.
+    message: Message,
+    /// It was asked to stop.
+    interrupted: bool,
+    /// The model it ran on.
+    model: Option<String>,
+    /// When it ended.
+    at: String,
+}
+
 /// Initialization parameters for constructing a [`Driver`].
 pub(crate) struct DriverInit {
     pub(crate) session_id: String,
@@ -588,7 +601,7 @@ impl Driver {
         allow_pump: bool,
         allow_hold: bool,
     ) -> TurnEndOutcome {
-        let Some((finished_msg, was_interrupted)) = self.turn.finish() else {
+        let Some((message, interrupted)) = self.turn.finish() else {
             return TurnEndOutcome::Finished;
         };
         self.cancel_all_permissions().await;
@@ -598,113 +611,126 @@ impl Driver {
             self.append_records(&flushed).await;
         }
 
-        let current_model = self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model();
-        let finished_at = iso8601(SystemTime::now());
+        let ended = Ended {
+            message,
+            interrupted,
+            model: self.state.lock().unwrap_or_else(|e| e.into_inner()).current_model(),
+            at: iso8601(SystemTime::now()),
+        };
         self.idle.since = Instant::now();
 
-        // A turn that ended on Antigravity's quota banner did not answer: it
-        // is the limit a failed prompt would have been, said as the reply.
-        let mut said = false;
-        let result = match result {
-            Ok(resp) => match self.quota_refusal(resp.stop_reason.as_str(), current_model.as_deref()) {
+        match result {
+            // A turn that ended on Antigravity's quota banner did not answer:
+            // it is the limit a failed prompt would have been, said as the
+            // reply.
+            Ok(resp) => match self.quota_refusal(resp.stop_reason.as_str(), ended.model.as_deref()) {
                 Some(banner) => {
                     self.append_records(&[Record::TurnEnd {
                         stop_reason: resp.stop_reason.as_str(),
                     }
                     .stamped()])
                         .await;
-                    said = true;
-                    Err(banner)
+                    self.finish_turn_failed(banner, true, ended, allow_pump, allow_hold).await
                 }
-                None => Ok(resp),
+                None => self.finish_turn_ok(resp, ended, allow_pump).await,
             },
-            failed => failed,
-        };
+            Err(raw_error) => self.finish_turn_failed(raw_error, false, ended, allow_pump, allow_hold).await,
+        }
+    }
 
-        match result {
-            Ok(resp) => {
-                let stop = resp.stop_reason.as_str();
-                self.append_records(&[Record::TurnEnd { stop_reason: stop }.stamped()]).await;
-                let interrupted = stop == "cancelled";
-                {
-                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.active = false;
-                    guard.preparing = false;
-                    let started_at = guard.turn_started_at.take().unwrap_or_else(|| finished_at.clone());
-                    guard.injection = Some(Injection::finished(started_at, finished_at, None, interrupted));
-                }
-                self.host.poke_feed(Source::Agy, &self.session_id);
-                if let Some(account_id) = self.account_id.as_deref() {
-                    self.host.credential_accepted(account_id, &self.session_id);
-                }
-                self.notify_turn(InjectionRunState::Ok, None, interrupted);
-                if !interrupted {
-                    self.maybe_rotate_ahead(current_model.as_deref()).await;
-                }
-                if allow_pump && self.fatal.is_none() {
-                    Box::pin(self.pump()).await;
-                }
-                TurnEndOutcome::Finished
-            }
-            Err(raw_error) => {
-                let error = self.host.redact(&raw_error);
-                let verdict = classify_agy_error(&error, current_model.as_deref());
-                let switches = finished_msg.switches;
+    /// The end of a turn that answered.
+    async fn finish_turn_ok(&mut self, resp: droppen_acp::protocol::PromptResponse, ended: Ended, allow_pump: bool) -> TurnEndOutcome {
+        let stop = resp.stop_reason.as_str();
+        self.append_records(&[Record::TurnEnd { stop_reason: stop }.stamped()]).await;
+        let interrupted = stop == "cancelled";
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active = false;
+            guard.preparing = false;
+            let started_at = guard.turn_started_at.take().unwrap_or_else(|| ended.at.clone());
+            guard.injection = Some(Injection::finished(started_at, ended.at, None, interrupted));
+        }
+        self.host.poke_feed(Source::Agy, &self.session_id);
+        if let Some(account_id) = self.account_id.as_deref() {
+            self.host.credential_accepted(account_id, &self.session_id);
+        }
+        self.notify_turn(InjectionRunState::Ok, None, interrupted);
+        if !interrupted {
+            self.maybe_rotate_ahead(ended.model.as_deref()).await;
+        }
+        if allow_pump && self.fatal.is_none() {
+            Box::pin(self.pump()).await;
+        }
+        TurnEndOutcome::Finished
+    }
 
-                // Record limit observation (both stored accounts and local:agy).
-                if let Some(verdict) = &verdict {
-                    let key = rest::account_key(self.account_id.as_deref(), AccountProvider::Agy);
-                    self.host.record_limit(Observation {
-                        account_id: key,
-                        session_id: Some(self.session_id.clone()),
-                        source: if said { "agy:reply" } else { "agy:prompt" },
-                        model: current_model.clone(),
-                        verdict: verdict.clone(),
-                        raw: error.clone(),
-                        reason: String::new(),
-                        may_rest: true,
-                    });
-                }
+    /// The end of a turn that failed with `raw_error`, or that ended on
+    /// Antigravity's quota banner (`said`), already in the transcript as what
+    /// the turn said: a limit goes to rotation, which may move or hold the
+    /// session.
+    async fn finish_turn_failed(&mut self, raw_error: String, said: bool, ended: Ended, allow_pump: bool, allow_hold: bool) -> TurnEndOutcome {
+        let Ended {
+            message: finished_msg,
+            interrupted: was_interrupted,
+            model: current_model,
+            at: finished_at,
+        } = ended;
+        let error = self.host.redact(&raw_error);
+        let verdict = classify_agy_error(&error, current_model.as_deref());
+        let switches = finished_msg.switches;
 
-                // Attempt automatic account rotation if this was a rotating limit
-                // on a pooled AGY account.
-                if let Some(verdict) = &verdict {
-                    match self
-                        .try_rotate_after_limit(verdict, current_model.as_deref(), switches, Some(&finished_msg), allow_hold)
-                        .await
-                    {
-                        RotationAction::Switched => return TurnEndOutcome::Switched,
-                        RotationAction::Held => return TurnEndOutcome::Held,
-                        RotationAction::NotHandled => {}
-                    }
-                }
+        // Record limit observation (both stored accounts and local:agy).
+        if let Some(verdict) = &verdict {
+            let key = rest::account_key(self.account_id.as_deref(), AccountProvider::Agy);
+            self.host.record_limit(Observation {
+                account_id: key,
+                session_id: Some(self.session_id.clone()),
+                source: if said { "agy:reply" } else { "agy:prompt" },
+                model: current_model.clone(),
+                verdict: verdict.clone(),
+                raw: error.clone(),
+                reason: String::new(),
+                may_rest: true,
+            });
+        }
 
-                // When the child process is already dead (`!allow_pump`), drain
-                // remaining queued messages before `notify_turn` so status
-                // tracking observes `queued == 0`.
-                let dropped = if allow_pump { Vec::new() } else { self.drain_queued_messages() };
-                // A banner is in the transcript already, as what the turn said.
-                if !said {
-                    self.append_records(&[Record::Error { message: &error }.stamped()]).await;
-                }
-                if !allow_pump {
-                    let _ = self.append_dropped_queue_error(&dropped, &error).await;
-                }
-                {
-                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.active = false;
-                    guard.preparing = false;
-                    let started_at = guard.turn_started_at.take().unwrap_or_else(|| finished_at.clone());
-                    guard.injection = Some(Injection::finished(started_at, finished_at, Some(error.clone()), was_interrupted));
-                }
-                self.host.poke_feed(Source::Agy, &self.session_id);
-                self.notify_turn(InjectionRunState::Failed, Some(error), was_interrupted);
-                if allow_pump && self.fatal.is_none() {
-                    Box::pin(self.pump()).await;
-                }
-                TurnEndOutcome::Finished
+        // Attempt automatic account rotation if this was a rotating limit
+        // on a pooled AGY account.
+        if let Some(verdict) = &verdict {
+            match self
+                .try_rotate_after_limit(verdict, current_model.as_deref(), switches, Some(&finished_msg), allow_hold)
+                .await
+            {
+                RotationAction::Switched => return TurnEndOutcome::Switched,
+                RotationAction::Held => return TurnEndOutcome::Held,
+                RotationAction::NotHandled => {}
             }
         }
+
+        // When the child process is already dead (`!allow_pump`), drain
+        // remaining queued messages before `notify_turn` so status
+        // tracking observes `queued == 0`.
+        let dropped = if allow_pump { Vec::new() } else { self.drain_queued_messages() };
+        // A banner is in the transcript already, as what the turn said.
+        if !said {
+            self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+        }
+        if !allow_pump {
+            let _ = self.append_dropped_queue_error(&dropped, &error).await;
+        }
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active = false;
+            guard.preparing = false;
+            let started_at = guard.turn_started_at.take().unwrap_or_else(|| finished_at.clone());
+            guard.injection = Some(Injection::finished(started_at, finished_at, Some(error.clone()), was_interrupted));
+        }
+        self.host.poke_feed(Source::Agy, &self.session_id);
+        self.notify_turn(InjectionRunState::Failed, Some(error), was_interrupted);
+        if allow_pump && self.fatal.is_none() {
+            Box::pin(self.pump()).await;
+        }
+        TurnEndOutcome::Finished
     }
 
     async fn finish_failed(&mut self, msg: &Message, error: &str) {
