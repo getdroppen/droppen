@@ -1131,6 +1131,48 @@ async function copiesKeptOtherwise(engine: Engine) {
   }
 }
 
+test("two reads of an asset whose copies are all bad: the one that looked first never deletes the good copy the other kept since", async () => {
+  for (const engine of ["standard", "webkit", "chromium"] as const) {
+    const stores = new Storage();
+    stores.engine = engine;
+    const sw = await offlineA(stores);
+    const cache = await sw.cache();
+    const path = "/assets/app-1.js";
+    // In place of the worker's copy: one bad copy, kept for another Accept.
+    await cache.delete(path, { ignoreVary: true });
+    await cache.put(asking(path, "text/html"), varied(EVIL));
+    // The first read is held once it has the copies there.
+    let release!: () => void;
+    const held = new Promise<void>((done) => (release = done));
+    let looked!: () => void;
+    const seen = new Promise<void>((done) => (looked = done));
+    const matchAll = cache.matchAll.bind(cache);
+    let first = true;
+    cache.matchAll = async (req, opts) => {
+      const copies = await matchAll(req, opts);
+      if (first && new URL(typeof req === "string" ? req : req.url, ORIGIN).pathname === path) {
+        first = false;
+        looked();
+        await held;
+      }
+      return copies;
+    };
+    const slow = sw.request(asking(path, "*/*"));
+    await seen;
+    // The second, meanwhile: the bad copy goes, and the asset comes from the network and is kept.
+    sw.network[path] = [APP, JS];
+    assert.equal(await (await sw.request(asking(path, "*/*")))!.text(), APP, engine);
+    delete sw.network[path];
+    // Offline, the first goes on.
+    release();
+    assert.equal(await (await slow)!.text(), APP, `${engine}: the first finds the good copy kept since`);
+    assert.equal(await (await sw.get(path))!.text(), APP, `${engine}: and it is there for the next, offline`);
+    const kept = await cache.matchAll(path, { ignoreVary: true });
+    assert.equal(kept.length, 1, `${engine}: kept alone`);
+    assert.ok(ownForm(kept[0]!), engine);
+  }
+});
+
 test("with no room left, a good copy that cannot be kept again is still served and stays where it was, and a fetched one is served", async () => {
   const stores = new Storage();
   const sw = await offlineA(stores);

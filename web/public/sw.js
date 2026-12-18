@@ -281,19 +281,24 @@ async function goodCopy(cache, path) {
 
 /* This build's copy of the listed asset `path`, as `goodCopy` finds it, and
  * from then on the one copy, kept as this worker keeps an asset (`keep`).
- * None of its copies the asset: they all go. A good one kept otherwise (with
- * other headers, or other copies beside it) is kept the worker's way first,
- * then read back; only once that copy is there with the listed bytes does
- * every other copy go, each by its own request, which never matches the
- * worker's. A write that fails (no room), or a read-back that does not
- * pass, deletes nothing: a good copy stays, and the asset is returned all
- * the same. */
+ * None of its copies the asset: each kept otherwise goes, by its own
+ * request, and the cache is looked at once more. Never all of them by their
+ * URL: the worker may have kept a good copy since they were looked at (for
+ * another request), and a bad one under its own request stays until a good
+ * one is kept over it. A good one kept otherwise (with other headers, or
+ * other copies beside it) is kept the worker's way first, then read back;
+ * only once that copy is there with the listed bytes does every other copy
+ * go, each by its own request, which never matches the worker's. A write
+ * that fails (no room), or a read-back that does not pass, deletes nothing:
+ * a good copy stays, and the asset is returned all the same. */
 async function ownCopy(cache, path) {
   const copies = await cache.matchAll(path, { ignoreVary: true });
   const good = await firstGood(path, copies);
   if (good === null) {
-    if (copies.length > 0) await cache.delete(path, { ignoreVary: true });
-    return null;
+    for (const req of await cache.keys(path, { ignoreVary: true })) {
+      if (req.headers.get(COPY) !== "1") await cache.delete(req);
+    }
+    return goodCopy(cache, path);
   }
   if (copies.length === 1 && ownForm(copies[0])) return good;
   try {
