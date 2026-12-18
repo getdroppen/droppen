@@ -1240,29 +1240,41 @@ export class MachineMirror {
    * there is none to be had (yet).
    */
   async session(source: string, id: string, waitMs = this.opts.sessionWaitMs ?? SESSION_WAIT_MS): Promise<SessionCopy | null> {
-    // One cap for the whole wait, however often the session is named anew meanwhile.
+    // One cap for the whole wait — the reads of the device and the renames in it too — however often the session is named anew meanwhile.
     const until = this.now() + (this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS);
     for (;;) {
       const slot = this.sessionSlot(source, id);
       if (!slot) return null;
-      await slot.loaded;
+      await this.upTo(slot.loaded, until);
       // Let go of meanwhile (it was neither followed nor kept): ask again. Named anew: renamed first — every time, the reader with it.
-      if (!this.current(slot)) {
-        if (this.sessions.get(slot.key) === slot) await this.renameSessions();
+      if (slot.settled && !this.current(slot)) {
+        if (this.sessions.get(slot.key) === slot) await this.upTo(this.renameSessions(), until);
         if (this.now() < until) continue;
-        return this.sessionNow(source, id);
       }
-      this.startFollowing(slot);
-      // Nothing on the device: worth a wait for the hub, if the hub is there —
-      // and if the session is being followed (there may be no room for it).
-      const linkUp = this.opts.source?.reachable === true;
-      if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp && this.now() < until) {
-        await this.waitFor(slot, waitMs, until - this.now());
-        // Named anew while it waited: the reader goes on with the new slot, in what is left of the wait.
-        if (!this.current(slot) && this.now() < until) continue;
+      if (slot.settled && this.current(slot)) {
+        this.startFollowing(slot);
+        // Nothing on the device: worth a wait for the hub, if the hub is there —
+        // and if the session is being followed (there may be no room for it).
+        const linkUp = this.opts.source?.reachable === true;
+        if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp && this.now() < until) {
+          await this.waitFor(slot, waitMs, until - this.now());
+          // Named anew while it waited: the reader goes on with the new slot, in what is left of the wait.
+          if (!this.current(slot) && this.now() < until) continue;
+        }
       }
-      return this.sessionNow(source, id);
+      // Only a copy named as the session is now: not one a rename is still to replace (the cap came first, a read or a rename under way).
+      const named = this.sessions.get(slot.key);
+      return named && this.current(named) ? this.sessionNow(source, id) : null;
     }
+  }
+
+  /** `work`, waited for until `until` at most (this page's clock). */
+  private upTo(work: Promise<unknown>, until: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.max(0, until - this.now()));
+      const done = () => (clearTimeout(timer), resolve());
+      work.then(done, done);
+    });
   }
 
   /** A session was opened on this device: keep its copy, and follow it while it is among the last few. */

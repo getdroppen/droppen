@@ -717,18 +717,69 @@ test("a reader waiting on a session's copy when the session is renamed waits on 
   mirror.close();
 });
 
-test("a reader whose wait has nearly run out when the session is renamed waits only what is left of it", async () => {
-  let clock = 0;
-  const { source, mirror, indexSays } = await epochWorld({ now: () => clock });
+/** `mirror.session` for session `a`, its answer kept as it comes (`"waiting"` till then). */
+function reader(mirror: MachineMirror) {
+  const asked = { answer: "waiting" as unknown };
+  void mirror.session("claude", "a", 30_000).then((copy) => (asked.answer = copy));
+  return asked;
+}
+
+test("a reader whose wait has nearly run out when the session is renamed goes on with the new copy, followed, and answers at its cap", async (t) => {
+  // The page's clock, moved on to just short of the reader's cap when the test says.
+  let ahead = 0;
+  const { source, mirror, indexSays } = await epochWorld({ now: () => Date.now() + ahead });
+  t.after(() => mirror.close());
   source.held.add(1);
   indexSays(0);
-  const read = mirror.session("claude", "a", 30_000);
+  const asked = reader(mirror);
   await until(() => source.session("a") !== undefined, "followed for its reader");
-  clock = SESSION_WAIT_CAP_MS - 50;
+  ahead = SESSION_WAIT_CAP_MS - 500;
   indexSays(1);
-  const answer = await Promise.race([read, new Promise((resolve) => setTimeout(resolve, 5_000, "still waiting"))]);
-  assert.equal(answer, null, "nothing came in what was left of the wait");
-  mirror.close();
+  await until(() => source.followedUnder("a").join() === "0,1", "the new copy followed for the same reader");
+  assert.equal(asked.answer, "waiting", "before its cap: still waiting");
+  await until(() => asked.answer !== "waiting", "answered once its cap comes", 2_000);
+  assert.equal(asked.answer, null, "nothing came in what was left of it");
+});
+
+test("a reader whose session's new copy is still being read when its cap comes answers then", async (t) => {
+  // The page's clock, moved on to just short of the reader's cap when the test says.
+  let ahead = 0;
+  const { source, mirror, indexSays } = await epochWorld({ now: () => Date.now() + ahead });
+  t.after(() => mirror.close());
+  source.held.add(1);
+  indexSays(0);
+  const asked = reader(mirror);
+  await until(() => source.session("a") !== undefined, "followed for its reader");
+  // Renamed (the rename's naming goes), the new copy's read held up.
+  let namings = 0;
+  source.hold = (name) => name.se === 1 && ++namings === 2;
+  ahead = SESSION_WAIT_CAP_MS - 300;
+  indexSays(1);
+  await until(() => source.waits() === 1, "the new copy is being read");
+  await until(() => asked.answer !== "waiting", "answered once its cap comes, the read still under way", 2_000);
+  assert.equal(asked.answer, null);
+  source.release();
+});
+
+test("a reader woken by the copy of an epoch its session is being renamed from answers at its cap with nothing, not that copy", async (t) => {
+  // The page's clock, moved on to just short of the reader's cap when the test says.
+  let ahead = 0;
+  const { source, mirror, indexSays } = await epochWorld({ now: () => Date.now() + ahead });
+  t.after(() => mirror.close());
+  source.held.add(1);
+  indexSays(0);
+  const asked = reader(mirror);
+  await until(() => source.session("a") !== undefined, "followed for its reader");
+  // Renamed, the rename held up: the old copy is still the one followed, and its first state comes now.
+  source.hold = (name) => name.se === 1;
+  ahead = SESSION_WAIT_CAP_MS - 300;
+  indexSays(1);
+  await until(() => source.waits() === 1, "the rename is under way");
+  source.session("a")!.events.onState({ state: feedCopy("under 0"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => asked.answer !== "waiting", "answered once its cap comes, the rename still under way", 2_000);
+  assert.equal(asked.answer, null, "not the copy of the epoch it is renamed from");
+  source.hold = () => false;
+  source.release();
 });
 
 test("a session whose entry names no epoch, named while an older key came, is followed under the name that key gives it", async () => {
