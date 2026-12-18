@@ -126,6 +126,12 @@ export const WAKE_PROBE_MS = 2_000;
 export const HELLO_MS = 10_000;
 /** How many of the list's frames a connection keeps for a list that is not listening yet. */
 export const EARLY_FRAMES = 32;
+/**
+ * How long a socket no list has asked for (a prefetch's) outlives its last
+ * feed's channel: a hover that moves on to another session takes it over
+ * rather than dialling again; past that nobody is coming, and it goes.
+ */
+export const LINGER_MS = 5_000;
 const OPEN = 1;
 const CLOSED = 3;
 
@@ -223,6 +229,8 @@ export class FeedHub {
   private probeAnswered = false;
   /** The open socket's deadline for `hello`, and when it opened. */
   private helloTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A prefetch's socket outliving its last channel ({@link LINGER_MS}). */
+  private lingerTimer: ReturnType<typeof setTimeout> | undefined;
   private openedAt = 0;
   private nextSub = 1;
   private readonly channels = new Map<number, Channel>();
@@ -306,6 +314,7 @@ export class FeedHub {
   private halt(): void {
     this.running = false;
     this.connectGen += 1;
+    clearTimeout(this.lingerTimer);
     this.early = [];
     this.earlyLost = false;
     clearTimeout(this.timer);
@@ -424,6 +433,7 @@ export class FeedHub {
 
   /** A channel for one session's feed on the multiplexed socket. */
   open(target: FeedTarget): FeedChannel | null {
+    clearTimeout(this.lingerTimer);
     this.ensure();
     const channel = new Channel(this.nextSub++, target, this);
     this.channels.set(channel.sub, channel);
@@ -450,9 +460,13 @@ export class FeedHub {
   forget(channel: Channel, subscribed: boolean): void {
     this.channels.delete(channel.sub);
     if (subscribed) this.sendRaw({ type: "unsub", subs: [channel.sub] });
-    // The last feed of a socket the list never asked for (a prefetch nobody followed): nothing wants it any more, and
-    // it is let go of — the next feed, or the list, starts it again.
-    if (this.list === "idle" && this.running && this.channels.size === 0) this.halt();
+    // The last feed of a socket the list never asked for (a prefetch nobody followed): unless another feed takes it
+    // over within LINGER_MS, nothing wants it, and it is let go of — the next feed, or the list, starts it again.
+    if (this.list !== "idle" || !this.running || this.channels.size > 0) return;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = setTimeout(() => {
+      if (this.list === "idle" && this.channels.size === 0) this.halt();
+    }, LINGER_MS);
   }
 
   /**
