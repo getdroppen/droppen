@@ -1,3 +1,24 @@
+//! What the file routes send and take: the shapes of their answers and
+//! queries, and the terms their fence decides in ([`FsError`], [`Reach`],
+//! [`Access`]).
+//!
+//! Plain data: nothing here touches the filesystem. The fence that decides
+//! in these terms is [`FileRoots`].
+
+use gotcha::axum::http::StatusCode;
+use gotcha::Schematic;
+use serde::{Deserialize, Serialize};
+
+use droppen_auth::MaybeIdentity;
+use droppen_http::error::ApiError;
+use droppen_http::openapi_ext::Nullable;
+
+// Targets of the doc links here.
+#[cfg(doc)]
+use super::fence::FileRoots;
+#[cfg(doc)]
+use droppen_instance::paths::Paths;
+
 /// What a device reaching this computer through Droppen is told about the
 /// server's own directories ([`FileRoots::fence`]).
 const PRIVATE_TO_THIS_COMPUTER: &str = "this device's Droppen data and settings directories are not reachable from another device";

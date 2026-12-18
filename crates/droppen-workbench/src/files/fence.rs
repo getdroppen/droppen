@@ -1,12 +1,33 @@
+//! The fence around every path a client names, and the file work behind
+//! each route that goes through it.
+//!
+//! [`resolve_safe`] keeps a path under the home directory, and
+//! [`FileRoots::fence`] keeps a device reaching this computer through
+//! Droppen out of the server's own directories. [`FileRoots`] lists, reads,
+//! stats and saves only what both let through, so the routes never touch a
+//! path a client named themselves.
+
+use std::path::{Component, Path, PathBuf};
+
+use gotcha::axum::http::StatusCode;
+use gotcha::Multipart;
+use tokio::io::AsyncReadExt;
+
+use droppen_base::time::iso8601;
+use droppen_http::error::ApiError;
+use droppen_instance::paths::Paths;
+
+use super::models::{Access, Attachment, FsEntry, FsError, FsKind, FsList, FsRead, FsUpload, Reach};
+
 /// How much of a file `GET /api/fs/read` will return.
 const READ_LIMIT: u64 = 256 * 1024;
 /// Ceiling on `POST /api/fs/upload`.
-const UPLOAD_LIMIT: u64 = 200 * 1024 * 1024;
+pub(super) const UPLOAD_LIMIT: u64 = 200 * 1024 * 1024;
 /// Ceiling on `POST /api/uploads`, lower because attachments ride along with a message.
-const ATTACHMENT_LIMIT: u64 = 100 * 1024 * 1024;
+pub(super) const ATTACHMENT_LIMIT: u64 = 100 * 1024 * 1024;
 
 /// The message every containment failure carries.
-const OUTSIDE_HOME: &str = "path is outside the home directory";
+pub(super) const OUTSIDE_HOME: &str = "path is outside the home directory";
 
 /// The managed Claude root's directories a device reaching this computer
 /// through Droppen may read, though they sit in the server's data directory
@@ -60,7 +81,7 @@ const READABLE_IN_PROJECTS: [(&str, usize); 2] = [("memory", 2), ("tool-results"
 /// rather than methods on [`Paths`], so that judging and touching a path a
 /// client named goes through this module and nowhere else.
 #[derive(Debug, Clone)]
-pub struct FileRoots(Paths);
+pub struct FileRoots(pub(super) Paths);
 
 impl FileRoots {
     /// The roots of the instance `paths` names.
@@ -132,7 +153,7 @@ impl FileRoots {
         }
         Ok(Through::Open)
     }
-    async fn list_dir(&self, reach: Reach, requested: Option<&str>) -> Result<FsList, FsError> {
+    pub(super) async fn list_dir(&self, reach: Reach, requested: Option<&str>) -> Result<FsList, FsError> {
         let roots = Self(self.0.clone());
         let requested = requested.map(str::to_owned);
         tokio::task::spawn_blocking(move || {
@@ -201,7 +222,7 @@ impl FileRoots {
         .await
         .map_err(|_| FsError::Other)?
     }
-    async fn read_file_safe(&self, reach: Reach, requested: &str) -> Result<FsRead, FsError> {
+    pub(super) async fn read_file_safe(&self, reach: Reach, requested: &str) -> Result<FsRead, FsError> {
         let roots = Self(self.0.clone());
         let requested = requested.to_owned();
         let path = tokio::task::spawn_blocking(move || {
@@ -248,7 +269,7 @@ impl FileRoots {
         })
     }
     /// The resolved path of a file to download, and its base name.
-    async fn stat_for_download(&self, reach: Reach, requested: &str) -> Result<(PathBuf, String), FsError> {
+    pub(super) async fn stat_for_download(&self, reach: Reach, requested: &str) -> Result<(PathBuf, String), FsError> {
         let path = resolve_safe(&self.0, Some(requested))?;
         self.fence(reach, Access::Read, &path)?;
         let metadata = tokio::fs::metadata(&path).await.map_err(|_| FsError::Other)?;
@@ -258,7 +279,7 @@ impl FileRoots {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         Ok((path, name))
     }
-    async fn save_upload(&self, reach: Reach, dir_requested: &str, file: &UploadedFile) -> Result<FsUpload, FsError> {
+    pub(super) async fn save_upload(&self, reach: Reach, dir_requested: &str, file: &UploadedFile) -> Result<FsUpload, FsError> {
         let dir = resolve_safe(&self.0, Some(dir_requested))?;
         self.fence(reach, Access::Write, &dir)?;
         let metadata = tokio::fs::metadata(&dir).await.map_err(|_| FsError::Other)?;
@@ -295,7 +316,7 @@ impl FileRoots {
     /// the download name stays meaningful and same-named files never collide, while
     /// the path still resolves under the uploads directory — which is what
     /// [`FileRoots::assert_under_uploads`] later relies on.
-    async fn save_attachment(&self, file: &UploadedFile) -> Result<Attachment, FsError> {
+    pub(super) async fn save_attachment(&self, file: &UploadedFile) -> Result<Attachment, FsError> {
         let size = file.bytes.len() as u64;
         if size > ATTACHMENT_LIMIT {
             return Err(FsError::Access("file exceeds the 100 MiB upload limit"));
@@ -396,13 +417,13 @@ type FileId = (u64, u64);
 type FileId = PathBuf;
 
 #[cfg(unix)]
-fn file_id(path: &Path) -> Option<FileId> {
+pub(super) fn file_id(path: &Path) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 #[cfg(not(unix))]
-fn file_id(path: &Path) -> Option<FileId> {
+pub(super) fn file_id(path: &Path) -> Option<FileId> {
     std::fs::canonicalize(path).ok()
 }
 
@@ -466,7 +487,7 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 /// A device reaching this computer through Droppen is judged on the real path
 /// too, but only against the server's own directories ([`FileRoots::fence`]).
 /// `tests/files.rs` pins it.
-fn resolve(requested: &Path) -> PathBuf {
+pub(super) fn resolve(requested: &Path) -> PathBuf {
     let absolute = if requested.is_absolute() {
         requested.to_path_buf()
     } else {
@@ -551,7 +572,7 @@ impl FileRoots {
 }
 
 /// The lowercased text after a name's last `.`, or empty when it has no dot.
-fn extension(name: &str) -> String {
+pub(super) fn extension(name: &str) -> String {
     name.rsplit_once('.').map(|(_, ext)| ext.to_lowercase()).unwrap_or_default()
 }
 
@@ -564,15 +585,15 @@ fn extension(name: &str) -> String {
 /// Buffered rather than streamed to disk because both limits are checked against
 /// the complete size before anything is written; a streamed write would have to
 /// be undone on overrun.
-struct UploadedFile {
+pub(super) struct UploadedFile {
     /// The client-supplied filename, unsanitised.
-    name: String,
+    pub(super) name: String,
     /// The field's bytes.
-    bytes: Vec<u8>,
+    pub(super) bytes: Vec<u8>,
 }
 
 /// Taking the `file` field out of a multipart body.
-trait FileFieldExt {
+pub(super) trait FileFieldExt {
     /// Take the `file` field out, buffered.
     ///
     /// A missing field is [`FsError::Other`], so the route answers with its
@@ -608,6 +629,6 @@ fn base_name(raw: &str) -> &str {
 ///
 /// The backslash pass matters: [`base_name`] splits on `/` only, so a Windows
 /// client's `C:\Users\me\x.txt` would otherwise survive whole into a filename.
-fn sanitize_name(raw: &str) -> String {
+pub(super) fn sanitize_name(raw: &str) -> String {
     base_name(raw).chars().filter(|c| *c != '/' && *c != '\\').collect()
 }

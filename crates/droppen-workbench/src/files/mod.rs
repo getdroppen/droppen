@@ -11,6 +11,10 @@
 //! `$HOME` or `dirs::home_dir()` directly: the integration tests point a whole
 //! server at a temporary home, and a direct read would step out of it.
 //!
+//! The routes live here. The fence and the file work behind them
+//! ([`FileRoots`], [`resolve_safe`]) are in `fence`, and what the routes send
+//! and take is in `models`.
+//!
 //! [`media`] serves the pictures an agent links to in private GitHub
 //! repositories, under the same inline image rules ([`INLINE_CSP`]).
 //!
@@ -22,24 +26,31 @@ mod fence;
 mod models;
 mod uploads;
 
-use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use gotcha::axum::body::Body;
 use gotcha::axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
-use gotcha::axum::http::StatusCode;
 use gotcha::axum::response::Response;
 use gotcha::axum::extract::FromRef;
-use gotcha::{api, GotchaRouter, Json, Multipart, Schematic, State};
-use serde::{Deserialize, Serialize};
+use gotcha::{api, GotchaRouter, Json, Multipart, State};
 use tokio::io::AsyncReadExt;
 
 use droppen_auth::MaybeIdentity;
 use droppen_http::error::ApiError;
 use droppen_http::extract::ApiQuery;
-use droppen_http::openapi_ext::Nullable;
 use droppen_instance::paths::Paths;
-use droppen_base::time::iso8601;
+
+pub use fence::{resolve_safe, FileRoots};
+use fence::{extension, FileFieldExt, ATTACHMENT_LIMIT, UPLOAD_LIMIT};
+pub use models::{
+    Access, Attachment, FileUpload, FsDownloadQuery, FsEntry, FsError, FsKind, FsList, FsListQuery, FsRead, FsReadQuery, FsUpload, FsUploadQuery, Reach,
+};
+
+// What `tests` reaches through `use super::*`.
+#[cfg(test)]
+use fence::{file_id, resolve, sanitize_name, UploadedFile, OUTSIDE_HOME};
+#[cfg(test)]
+use std::path::{Path, PathBuf};
 
 /// Headroom over the file-size ceiling for the multipart framing that carries it.
 ///
