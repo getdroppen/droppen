@@ -20,7 +20,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { LiveDot } from "@/components/live-dot";
 import { NoticeBar, type NoticeSignal } from "@/components/notice";
 import { Content, Panel, PanelHeader } from "@/components/panel";
-import { useFeedConnected, useFeedSessions, useFeedSettings, useMachineFeedSelector, type GlobalFeedState } from "@/app/global-feed";
+import { useFeedFailed, useFeedSessions, useFeedSettings, useMachineFeedSelector, type GlobalFeedState } from "@/app/global-feed";
 import { LinkFirstRun } from "@/features/link/first-run";
 import { useNewSessionShortcut, useOpenNewSession } from "@/features/sessions/new-session-open";
 import { RenameSessionDialog, type RenameTarget } from "@/features/sessions/rename-dialog";
@@ -1120,7 +1120,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   // design, not something this view asks for — and the model drops the external
   // half. The detail route still wants those rows.
   const allSessions = useFeedSessions();
-  const connected = useFeedConnected();
+  const failed = useFeedFailed();
   const settings = useFeedSettings();
   const homeDir = settings?.homeDir ?? "";
 
@@ -1178,8 +1178,9 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
   }, [unified, shown, needs, lists, deferredQ, grouped, collapsedDirs, expanded, machine, homeDir]);
   const model = unified ? deviceModel : singleModel;
   const shownInfo = shown !== "all" && shown !== "needs" && shown !== LOCAL ? infoOf.get(shown) : undefined;
-  const isPending = model === null && connected;
-  const isError = model === null && !connected;
+  // Loading until a try to connect has failed: a ticket, an upgrade and the server's `hello` all take a moment.
+  const isPending = model === null && !failed;
+  const isError = model === null && failed;
   const rows: SessionListRow[] = model?.rows ?? EMPTY_ROWS;
   // "Yet" only when nothing narrows the list: a filter or a device pick that
   // matches nothing is not an empty device.
