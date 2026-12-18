@@ -64,10 +64,12 @@ import {
   storeKeepsCryptoKeys,
   underKeyStoreLock,
   unwrapUnder,
+  updateKeyStore,
   utf8,
   wrapUnder,
   Writer,
 } from "@/lib/e2e";
+import type { CrossTab } from "./account-storage";
 import type { KeyringEntry } from "./api";
 import { deviceKey, forgetDeviceKey, isAesKey } from "./device-key";
 
@@ -92,6 +94,17 @@ function isStoredUserKey(value: unknown): value is StoredUserKey {
   const v = value as Partial<StoredUserKey> | undefined;
   return !!v && v.v === 1 && v.iv instanceof Uint8Array && v.ct instanceof Uint8Array;
 }
+
+/** The epochs a stored list names, ascending (anything else in it ignored). */
+function epochsOf(list: unknown): number[] {
+  return Array.isArray(list) ? list.filter((e): e is number => Number.isInteger(e) && e >= 0).sort((a, b) => a - b) : [];
+}
+
+/**
+ * What a vault tells this browser's other pages when it stored a key epoch:
+ * each reads its keyring again and tells its own listeners (`HostEnrollment.heardKeys`).
+ */
+export const keysStoredMessage = (account: string) => ({ account, keys: true });
 
 function ukAad(account: string, epoch: number): Bytes {
   return new Writer().raw(UK_LABEL).str16(account).u32(epoch).finish();
@@ -166,12 +179,13 @@ export class UserKeyVault {
   constructor(
     readonly store: KeyStore,
     readonly account: string,
+    /** Where this browser's other pages hear of an epoch stored here ({@link keysStoredMessage}; `null`: none). */
+    private readonly crossTab: Pick<CrossTab, "post"> | null = null,
   ) {}
 
   /** The epochs held, ascending. */
   async epochs(): Promise<number[]> {
-    const list = await this.store.get(ukIndex(this.account));
-    return Array.isArray(list) ? list.filter((e): e is number => Number.isInteger(e) && e >= 0).sort((a, b) => a - b) : [];
+    return epochsOf(await this.store.get(ukIndex(this.account)));
   }
 
   async has(epoch: number): Promise<boolean> {
@@ -195,14 +209,19 @@ export class UserKeyVault {
       underKeyStoreLock(this.lockName, async () => {
         // The local key first: one that had to be replaced forgets what it sealed, and the list read after says so.
         const local = await localWrapKey(this.store);
-        const epochs = await this.epochs();
-        if (epochs.includes(epoch)) return false;
+        if (await this.has(epoch)) return false;
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, copy(raw)));
         const record: StoredUserKey = { v: 1, iv, ct };
-        await this.store.put(ukRecord(this.account, epoch), record);
-        await this.store.put(ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b));
-        return true;
+        // The record and the list in one transaction, the list read again inside it: a browser without Web Locks lets
+        // another page list an epoch meanwhile, and a write is kept (and the mail it came in acknowledged) only once committed.
+        const stored = await updateKeyStore(this.store, [ukIndex(this.account)], ([list]) => {
+          const epochs = epochsOf(list);
+          if (epochs.includes(epoch)) return { result: false };
+          return { put: [[ukRecord(this.account, epoch), record], [ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b)]], result: true };
+        });
+        if (stored) this.crossTab?.post(keysStoredMessage(this.account));
+        return stored;
       }),
     );
   }
@@ -262,8 +281,11 @@ export class UserKeyVault {
   wipe(): Promise<void> {
     return this.serial.run(() =>
       underKeyStoreLock(this.lockName, async () => {
-        for (const epoch of await this.epochs()) await this.store.delete(ukRecord(this.account, epoch));
-        await this.store.delete(ukIndex(this.account));
+        // The list and every record it names in one transaction (as `put`): an epoch another page lists meanwhile goes too.
+        await updateKeyStore(this.store, [ukIndex(this.account)], ([list]) => ({
+          delete: [...epochsOf(list).map((epoch) => ukRecord(this.account, epoch)), ukIndex(this.account)],
+          result: undefined,
+        }));
         this.inUse.clear();
       }),
     );
@@ -273,6 +295,14 @@ export class UserKeyVault {
   private get lockName(): string {
     return `rh-user-keys/${this.account}`;
   }
+}
+
+/** A stored host-key list: each host's epochs, ascending (anything else in it ignored). */
+function indexOf(raw: unknown): Record<string, number[]> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, number[]> = {};
+  for (const [host, list] of Object.entries(raw as Record<string, unknown>)) if (Array.isArray(list)) out[host] = epochsOf(list);
+  return out;
 }
 
 function hkAad(account: string, host: string, epoch: number): Bytes {
@@ -292,16 +322,12 @@ export class HostKeyVault {
   constructor(
     readonly store: KeyStore,
     readonly account: string,
+    /** As {@link UserKeyVault}'s. */
+    private readonly crossTab: Pick<CrossTab, "post"> | null = null,
   ) {}
 
   private async index(): Promise<Record<string, number[]>> {
-    const raw = await this.store.get(hkIndex(this.account));
-    if (!raw || typeof raw !== "object") return {};
-    const out: Record<string, number[]> = {};
-    for (const [host, list] of Object.entries(raw as Record<string, unknown>)) {
-      if (Array.isArray(list)) out[host] = list.filter((e): e is number => Number.isInteger(e) && e >= 0).sort((a, b) => a - b);
-    }
-    return out;
+    return indexOf(await this.store.get(hkIndex(this.account)));
   }
 
   /** The hosts this device holds a key epoch of. */
@@ -328,15 +354,19 @@ export class HostKeyVault {
       underKeyStoreLock(this.lockName, async () => {
         // The local key first (see UserKeyVault.put).
         const local = await localWrapKey(this.store);
-        const index = await this.index();
-        const held = index[host] ?? [];
-        if (held.includes(epoch)) return false;
+        if (await this.has(host, epoch)) return false;
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: hkAad(this.account, host, epoch) }, local, copy(raw)));
         const record: StoredUserKey = { v: 1, iv, ct };
-        await this.store.put(hkRecord(this.account, host, epoch), record);
-        await this.store.put(hkIndex(this.account), { ...index, [host]: [...held, epoch].sort((a, b) => a - b) });
-        return true;
+        // In one transaction, the list read again inside it (see UserKeyVault.put).
+        const stored = await updateKeyStore(this.store, [hkIndex(this.account)], ([raw]) => {
+          const index = indexOf(raw);
+          const held = index[host] ?? [];
+          if (held.includes(epoch)) return { result: false };
+          return { put: [[hkRecord(this.account, host, epoch), record], [hkIndex(this.account), { ...index, [host]: [...held, epoch].sort((a, b) => a - b) }]], result: true };
+        });
+        if (stored) this.crossTab?.post(keysStoredMessage(this.account));
+        return stored;
       }),
     );
   }
@@ -393,10 +423,11 @@ export class HostKeyVault {
   wipe(): Promise<void> {
     return this.serial.run(() =>
       underKeyStoreLock(this.lockName, async () => {
-        for (const [host, epochs] of Object.entries(await this.index())) {
-          for (const epoch of epochs) await this.store.delete(hkRecord(this.account, host, epoch));
-        }
-        await this.store.delete(hkIndex(this.account));
+        // In one transaction (see UserKeyVault.wipe).
+        await updateKeyStore(this.store, [hkIndex(this.account)], ([raw]) => ({
+          delete: [...Object.entries(indexOf(raw)).flatMap(([host, epochs]) => epochs.map((epoch) => hkRecord(this.account, host, epoch))), hkIndex(this.account)],
+          result: undefined,
+        }));
         this.inUse.clear();
       }),
     );
