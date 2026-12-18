@@ -254,8 +254,7 @@ impl AgentState {
         let path = files.state();
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let disk: StateHeader = serde_json::from_slice(&bytes)
-                    .map_err(|e| SaveError::Io(format!("{}: {e}", path.display())))?;
+                let disk: StateHeader = serde_json::from_slice(&bytes).map_err(|e| SaveError::Io(format!("{}: {e}", path.display())))?;
                 if !self.matches_enrollment(&disk) {
                     return Err(SaveError::Stale(format!(
                         "{}: agent state on disk belongs to another enrollment (machine {}); refusing to overwrite with stale state for {}",

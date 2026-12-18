@@ -286,7 +286,11 @@ impl AgentState {
             from_ms: self.controllers_from_ms,
         };
         while self.controllers.len() >= MAX_CONTROLLERS {
-            let first = self.controllers.iter().min_by_key(|(id, at)| (**at, (*id).clone())).map(|(id, at)| (id.clone(), *at));
+            let first = self
+                .controllers
+                .iter()
+                .min_by_key(|(id, at)| (**at, (*id).clone()))
+                .map(|(id, at)| (id.clone(), *at));
             let Some(first) = first else { break };
             self.controllers.remove(&first.0);
             noted.evicted.push(first);
@@ -561,7 +565,11 @@ impl AgentFiles {
                 kept += 1;
                 continue;
             }
-            let removed = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            let removed = if is_dir {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
             match removed {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
