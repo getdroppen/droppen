@@ -406,7 +406,7 @@ test("install precaches the translations of the languages this browser shows, wi
   const english = worker({ precache: ["/assets/app-1.js"], languages, table, network: { "/sessions": [SHELL, HTML], "/assets/app-1.js": [APP, JS], "/assets/lang-ja-2.js": [JA, JS], "/assets/lang-zh-CN-2.js": [ZH, JS] } });
   await english.install();
   assert.deepEqual(languageFetches(english), []);
-  assert.deepEqual(await (await english.cache()).paths(), ["/", BEFORE, "/assets/app-1.js"], "and the install's note, until activate");
+  assert.deepEqual(await (await english.cache()).paths(), ["/", BEFORE, "/assets/app-1.js"], "and the install's note");
 
   // Bytes that are not the listed ones are not kept, from either cache or the network, and the install fails.
   const tampered = worker({ precache: [], languages, table, httpCache: { "/assets/lang-zh-CN-2.js": EVIL }, network: { "/sessions": [SHELL, HTML], "/assets/lang-zh-CN-2.js": [EVIL, JS] } });
@@ -569,7 +569,7 @@ test("activate drops other caches, unlisted and tampered assets, a foreign shell
   await sw.install();
   await sw.activate();
   assert.deepEqual([...sw.stores.keys()], [sw.cacheName]);
-  assert.deepEqual(await cache.paths(), ["/", "/assets/app-1.js"]);
+  assert.deepEqual(await cache.paths(), ["/", BEFORE, "/assets/app-1.js"], "and its install's note, which stays");
   assert.equal(await cache.text("/"), marked(), "the shell seeded from the network, this build's");
 });
 
@@ -909,7 +909,7 @@ test("only a listed asset's own URL is carried or kept: never a query's variant 
   const b = worker({ ...RELEASE_B, table, stores, network: { "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS] } });
   await b.install();
   await b.activate();
-  assert.deepEqual(await (await b.cache()).paths(), ["/", "/assets/app-2.js", "/assets/vendor-1.js"]);
+  assert.deepEqual(await (await b.cache()).paths(), ["/", BEFORE, "/assets/app-2.js", "/assets/vendor-1.js"]);
   // A page asking with a query, or an empty one: the network's answer, never kept.
   b.network["/assets/lazy-1.js"] = [LAZY, JS];
   for (const variant of ["/assets/lazy-1.js?v=2", "/assets/lazy-1.js?"]) {
@@ -1241,6 +1241,38 @@ test("a build's cache there before its install is marked while it fills, kept un
   await stores.get(RELEASE_A_CACHE)!.installing();
   await b.activate();
   assert.ok(stores.has(RELEASE_A_CACHE), "marked as B's activate came to it: left");
+});
+
+test("a cache its build's install fills again while the next build's activate is under way is left by it: that build then opens offline", async () => {
+  const stores = new Map<string, FakeCache>();
+  await releaseA(stores);
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  let holding = false;
+  const { b, online } = await installedB(stores, { hold: (path) => (holding && path === "/assets/app-2.js" ? held : undefined) });
+  // B's entry chunk lost: its activate fetches it again, and is held there.
+  await (await b.cache()).delete("/assets/app-2.js", { ignoreVary: true });
+  online();
+  holding = true;
+  const activating = b.activate();
+  for (let i = 0; b.fetched.filter((f) => f === "/assets/app-2.js").length < 2; i++) {
+    if (i > 10_000) assert.fail("activate never fetched the entry chunk again");
+    await new Promise((done) => setImmediate(done));
+  }
+  // Meanwhile the site goes back to A: A's worker again, its install run to the end in A's own cache.
+  const again = worker({ ...RELEASE_A, stores, network: { "/sessions": [SHELL, HTML], "/assets/app-1.js": [APP, JS], "/assets/vendor-1.js": [VENDOR, JS] } });
+  await again.install();
+  assert.equal(again.skipped, true, "A's install done: it asks to take over");
+  release();
+  await activating;
+  assert.ok(stores.has(RELEASE_A_CACHE), "B's activate left A's cache: filled again since B's install noted it");
+  // Then A takes over, offline.
+  for (const path of Object.keys(again.network)) delete again.network[path];
+  for (const path of Object.keys(b.network)) delete b.network[path];
+  await again.activate();
+  assert.equal(await (await again.navigate("/sessions"))!.text(), SHELL, "A opens offline");
+  assert.equal(await (await again.get("/assets/app-1.js"))!.text(), APP, "with its entry chunk");
+  assert.deepEqual([...stores.keys()], [RELEASE_A_CACHE], "and B's cache goes at A's activate");
 });
 
 test("an install that cannot so much as mark its cache leaves no cache behind, nor does a retry, nor one that finds its cache empty", async () => {

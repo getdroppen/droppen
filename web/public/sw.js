@@ -39,7 +39,8 @@
  *   never touches what the worker in charge opens offline from: an install
  *   deletes no cache but the one it made itself, and one an install left
  *   part way (INSTALLING). Activate alone lets go of other caches: of those
- *   there were when its install began (BEFORE), and only once its own holds
+ *   there were when its install began (BEFORE), as they were then — not one
+ *   an install has filled again since — and only once its own holds
  *   its shell and everything it boots from (`repair`), taking what is
  *   missing from them or the network. It carries what this build lists of
  *   theirs, deletes them, then every entry of its own this build does not
@@ -96,8 +97,11 @@ function earlierCache(name) {
  * from. */
 const INSTALLING = "/__droppen-sw/installing";
 
-/* Where a build's cache keeps the names of the caches there were when its
- * install began: the ones its activate may let go of (`retirable`). */
+/* Where a build's cache keeps its install's note: an id of that install's
+ * own (`install`), and the caches there were when it began (`before`), each
+ * by its name and the install that had filled it last (its note's id, or
+ * null) — the ones its activate may let go of, and only as they were then
+ * (`retirable`). It stays as long as the cache does. */
 const BEFORE = "/__droppen-sw/before";
 
 function record(value) {
@@ -107,6 +111,16 @@ function record(value) {
 /* Whether the cache `name` carries an install's mark: one is filling it, or left it part way. */
 async function installing(name) {
   return (await (await caches.open(name)).match(INSTALLING)) !== undefined;
+}
+
+/* The install that filled `cache` last, as its note names it; null when it has none. */
+async function filledBy(cache) {
+  try {
+    const note = await (await cache.match(BEFORE))?.json();
+    return typeof note?.install === "string" ? note.install : null;
+  } catch {
+    return null;
+  }
 }
 
 /* Filled in by the build; empty under `vite dev`, which never registers this. */
@@ -565,7 +579,7 @@ async function precache() {
   for (const name of await caches.keys()) {
     if (name === BUILD_CACHE) continue;
     if (await installing(name)) await caches.delete(name);
-    else before.push(name);
+    else before.push({ name, install: await filledBy(await caches.open(name)) });
   }
   // This install's own cache when it makes it, or finds it marked or empty
   // (an earlier try of this very build stopped part way): the one cache it
@@ -575,7 +589,7 @@ async function precache() {
     made = !(await caches.has(BUILD_CACHE)) || (await installing(BUILD_CACHE)) || (await (await caches.open(BUILD_CACHE)).keys()).length === 0;
     const cache = await caches.open(BUILD_CACHE);
     await cache.put(INSTALLING, record({ build: BUILD }));
-    await cache.put(BEFORE, record(before));
+    await cache.put(BEFORE, record({ install: crypto.randomUUID(), before }));
     const shell = await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
     if (!shell) throw new Error(`${ENTRY}: not this build's shell`);
     const earlier = await earlierCaches();
@@ -651,31 +665,46 @@ async function repair() {
 }
 
 /* The caches activate may let go of: those there were when this build's
- * install began, as it noted them (BEFORE). One made since — a newer
- * release's, being installed or installed meanwhile, of this line or
- * another — is never among them; none is, when the note is gone. */
+ * install began, as it noted them (BEFORE), `{name, install}`. One made
+ * since — a newer release's, being installed or installed meanwhile, of this
+ * line or another — is never among them; none is, when the note is gone. */
 async function retirable() {
   const note = await (await caches.open(BUILD_CACHE)).match(BEFORE);
-  const names = note === undefined ? [] : await note.json();
-  return Array.isArray(names) ? names.filter((name) => typeof name === "string" && name !== BUILD_CACHE) : [];
+  const before = note === undefined ? [] : (await note.json()).before;
+  return Array.isArray(before)
+    ? before.filter((c) => typeof c?.name === "string" && c.name !== BUILD_CACHE && (c.install === null || typeof c.install === "string"))
+    : [];
 }
 
-/* Let go of the caches `names`, this build's cache whole: what this build
- * lists of theirs carried over, each deleted — but one an install has taken
- * up since (marked: a build installed again) — then this build's own pruned
- * to what it lists: an asset it no longer has, a copy that is not the asset,
- * an older shell, and anything else (its install's notes, an older worker's
- * records) go. */
-async function retire(names) {
+/* Whether the cache `name` is still as this build's install noted it: there,
+ * with no install's mark on it, and filled last by the same install
+ * (`install`). One an install has taken up since — its build installed
+ * again, into the cache it had — is that build's again. */
+async function asNoted(name, install) {
+  if (!(await caches.has(name))) return false;
+  const cache = await caches.open(name);
+  return (await cache.match(INSTALLING)) === undefined && (await filledBy(cache)) === install;
+}
+
+/* Let go of the caches `noted` (`retirable`), this build's cache whole: of
+ * each still as it was noted (`asNoted`), what this build lists carried
+ * over, then the cache deleted, once it is looked at again — then this
+ * build's own pruned to what it lists: an asset it no longer has, a copy
+ * that is not the asset, an older shell, and anything else (an older
+ * worker's records) go, but its install's note. */
+async function retire(noted) {
   const cache = await caches.open(BUILD_CACHE);
-  for (const name of names) {
-    if (!(await caches.has(name)) || (await installing(name))) continue;
+  for (const { name, install } of noted) {
+    if (!(await asNoted(name, install))) continue;
     if (earlierCache(name)) await carryFrom(await caches.open(name), cache);
-    await caches.delete(name);
+    // An install may have taken it up while its assets were carried.
+    if (await asNoted(name, install)) await caches.delete(name);
   }
   const here = new URL(SHELL, self.location.origin).href;
+  const note = new URL(BEFORE, self.location.origin).href;
   for (const req of await cache.keys()) {
     try {
+      if (req.url === note) continue;
       if (req.url === here) {
         if ((await shellOf(await cache.match(req))) === null) await cache.delete(req);
         continue;
