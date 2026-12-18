@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -44,6 +44,7 @@ import {
 } from "./decision-flight";
 import {
   answerKeptFor,
+  answerNoted,
   clearQuestionDraft,
   noteAnswerReplied,
   noteAnswerSent,
@@ -266,22 +267,51 @@ function RequestCard({
   // of the browser's has had no reply for less than `SENT_KEPT_MS`
   // (`answerKeptFor`): settled may then be that answer taken, which the device
   // gives back if it cannot deliver it, and the question is answerable again,
-  // draft and all. The note is read again as it runs out, and the question
-  // listed open again calls that off. A request shut until known
-  // (`useDecisionUnconfirmed`) has no say in it: that keeps a second decision
-  // from going, not the draft past its time.
+  // draft and all. The question listed open again calls the wait off. A
+  // request shut until known (`useDecisionUnconfirmed`) has no say in it: that
+  // keeps a second decision from going, not the draft past its time.
+  //
+  // Run out, the note clears the draft only once the device, asked then,
+  // lists the question settled, and nothing has stamped the note since
+  // (`answerNoted`): what this page last heard may be old (its stream gone
+  // since), and another page may have seen the question given back and
+  // written the draft again. Listed open, not listed, not read, or written
+  // since, it is kept.
   const settled = question !== null && !questionIsOpen(question.state) && !busy;
+  const lookUp = useRef<((signal: AbortSignal) => Promise<SessionQuestion | null>) | null>(null);
+  lookUp.current = target ? (signal) => route(target).look(signal) : null;
   useEffect(() => {
     const storage = browserStorage();
     if (!settled || !storage || !draftKey) return;
+    if (requestId === undefined || answerNoted(storage, draftKey, requestId) === null) {
+      clearQuestionDraft(storage, draftKey, requestId);
+      return;
+    }
+    const id = requestId;
+    const calledOff = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const check = () => {
-      const kept = requestId === undefined ? 0 : answerKeptFor(storage, draftKey, requestId);
-      if (kept > 0) timer = setTimeout(check, kept);
-      else clearQuestionDraft(storage, draftKey, requestId);
+    const runOut = async () => {
+      const kept = answerKeptFor(storage, draftKey, id);
+      if (kept > 0) {
+        timer = setTimeout(runOut, kept);
+        return;
+      }
+      const noted = answerNoted(storage, draftKey, id);
+      let listed: SessionQuestion | null;
+      try {
+        listed = (await lookUp.current?.(calledOff.signal)) ?? null;
+      } catch {
+        return;
+      }
+      if (calledOff.signal.aborted || listed === null || questionIsOpen(listed.state)) return;
+      if (answerNoted(storage, draftKey, id) === noted) clearQuestionDraft(storage, draftKey, id);
+      else void runOut();
     };
-    check();
-    return () => clearTimeout(timer);
+    void runOut();
+    return () => {
+      clearTimeout(timer);
+      calledOff.abort();
+    };
   }, [settled, draftKey, requestId]);
   return (
     <QuestionCardView

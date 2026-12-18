@@ -36,6 +36,11 @@
  * share. So a sent answer is noted beside its draft (`noteAnswerSent`) until
  * its reply comes (`noteAnswerReplied`), and a settled card keeps a draft
  * whose answer went out less than [`SENT_KEPT_MS`] ago (`answerKeptFor`).
+ * A page that saw the question given back may write the draft again in that
+ * time: the note is stamped again with it, as new work kept as long again.
+ * And a page's settled card may be old by then. So, run out, the note clears
+ * the draft only once the device lists the question settled and nothing has
+ * stamped the note since (`answerNoted`).
  */
 import type { MachineKey } from "@/lib/machines/key";
 import { machineStorageKey } from "@/lib/machines/storage";
@@ -95,6 +100,19 @@ export function noteAnswerReplied(storage: DraftStorage, key: string, requestId:
     storage.removeItem(sentOf(key, requestId));
   } catch {
     // storage unavailable: nothing was noted
+  }
+}
+
+/**
+ * The note that an answer to `requestId` went out from the draft under `key`,
+ * as stored: it changes with every write of the draft since. `null` when
+ * there is none, or storage cannot be read.
+ */
+export function answerNoted(storage: DraftStorage, key: string, requestId: string): string | null {
+  try {
+    return storage.getItem(sentOf(key, requestId));
+  } catch {
+    return null;
   }
 }
 
@@ -180,6 +198,7 @@ function ownDraft(storage: DraftStorage, key: string, requestId: string | undefi
  * the call's key holds for it (`ownDraft`) is moved there, and no other
  * request's draft is touched. Moved once the new place is written: a write
  * that fails (storage full) leaves the call's key as it was, to be read back.
+ * A note that an answer from it went out is stamped again (`answerNoted`).
  */
 export function writeQuestionDraft(storage: DraftStorage, key: string, draft: QuestionDraft, requestId?: string): void {
   const at = requestId === undefined ? key : slotOf(key, requestId);
@@ -196,6 +215,7 @@ export function writeQuestionDraft(storage: DraftStorage, key: string, draft: Qu
       storage.setItem(at, JSON.stringify(stored));
     }
     if (requestId !== undefined && ownDraft(storage, key, requestId)) storage.removeItem(key);
+    if (requestId !== undefined && storage.getItem(sentOf(key, requestId)) !== null) noteAnswerSent(storage, key, requestId);
   } catch {
     // storage unavailable or full: what it holds stays, and the card's in-memory draft still works
   }

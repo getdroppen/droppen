@@ -777,8 +777,8 @@ function shortNote(t: test.TestContext, ms: number) {
 /**
  * An expired question `id` on its own session, answered "Green" from its Other
  * field by a POST that never answers: given up on, and looked up, the device
- * listing it answered. The card is left shut on it, the session's state still
- * listing it expired.
+ * listing it answered (until `deviceLists` says otherwise). The card is left
+ * shut on it, the session's state still listing it expired.
  */
 async function answeredWithNoReply(t: test.TestContext, id: string) {
   const posted: Posted[] = [];
@@ -787,7 +787,8 @@ async function answeredWithNoReply(t: test.TestContext, id: string) {
   const expired = { ...record(id), state: "expired" } as SessionQuestion;
   // The device marks the answer taken before it sends the message, and takes it back if the send fails.
   const taken = { ...expired, state: "answered", answers: { [COLOUR.question]: "Green" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
-  harness.openLocalMachine(device(posted, never, async () => Response.json({ questions: [taken] }), looked));
+  let lists = async () => Response.json({ questions: [taken] });
+  harness.openLocalMachine(device(posted, never, () => lists(), looked));
   localStorage.clear();
   const card = (current: SessionQuestion) => <QuestionCard item={call(id)} record={current} session={session} />;
   const page = await harness.mountTree(card(expired), { withRouter: false });
@@ -798,9 +799,21 @@ async function answeredWithNoReply(t: test.TestContext, id: string) {
   const key = questionDraftKey(LOCAL, session, `toolu-${id}`);
   return {
     posted,
+    looked,
     expired,
     taken,
+    deviceLists: (next: () => Promise<Response>) => void (lists = next),
     draw: (current: SessionQuestion | null) => act(async () => page.rerender(current ? card(current) : <span />)),
+    /** Two pages of the same browser, as `a` and `b` draw it: they share the storage, and nothing else. */
+    drawPages: (a: SessionQuestion, b: SessionQuestion) =>
+      act(async () =>
+        page.rerender(
+          <>
+            <div data-page="a">{card(a)}</div>
+            <div data-page="b">{card(b)}</div>
+          </>,
+        ),
+      ),
     stored: () => readQuestionDraft(localStorage, key, id).other,
     target: { machine: LOCAL, kind: "question" as const, source: session.source, id: session.id, requestId: id },
   };
@@ -852,6 +865,79 @@ test("an answer with no reply, listed answered while the note runs and then expi
   assert.equal(other()[0]?.value, "Green", "the typed answer is in its field");
   assert.equal(posted.length, 1, "nothing sent again on its own");
 });
+
+test("two pages out of order: one draws the answer taken and hears no more, the other sees it given back and writes the draft again; the first one's note runs out with the device listing it expired, and the new draft is kept", async (t) => {
+  quickTimeout(t);
+  shortNote(t, 400);
+  const { posted, looked, expired, taken, deviceLists, draw, drawPages, stored } = await answeredWithNoReply(t, "out-of-order");
+  await draw(null);
+  flight.forgetDecisionsForTests();
+  // The device gives the answer back. Page A drew it taken and its stream went; page B draws it expired again.
+  deviceLists(async () => Response.json({ questions: [expired] }));
+  await drawPages(taken, expired);
+  await typeOther("Blue");
+  assert.deepEqual(stored(), { 0: "Blue" }, "page B's draft");
+  await settle(800);
+  assert.deepEqual(stored(), { 0: "Blue" }, "page A's note run out, the device listing it expired: page B's draft is kept");
+  assert.equal(looked.length, 2, "page A asked the device as its note ran out");
+  assert.equal(document.querySelector('[data-page="b"] input[aria-label="other answer…"]') === null, false, "and page B can answer from it");
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+});
+
+test("an answer with no reply whose draft another page writes again while the note runs: kept as long again from that write, and then, the device listing it answered, it goes", async (t) => {
+  quickTimeout(t);
+  shortNote(t, 1_000);
+  const { posted, looked, expired, taken, draw, drawPages, stored } = await answeredWithNoReply(t, "written-again");
+  await draw(null);
+  flight.forgetDecisionsForTests();
+  await drawPages(taken, expired);
+  await settle(400);
+  await typeOther("Blue");
+  await settle(700);
+  assert.deepEqual(stored(), { 0: "Blue" }, "past the first note's time, it was written since: kept");
+  assert.equal(looked.length, 1, "and the device not asked yet");
+  await until("run out from that write, and the device asked: listed answered, it goes", () => Object.keys(stored()).length === 0, 2500);
+  assert.equal(looked.length, 2);
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+});
+
+test("an answer with no reply whose note runs out while the device is asked, the other page writing the draft meanwhile: kept, though the device lists it answered", async (t) => {
+  quickTimeout(t);
+  shortNote(t, 300);
+  const { posted, looked, expired, taken, deviceLists, draw, drawPages, stored } = await answeredWithNoReply(t, "written-meanwhile");
+  const asked = held();
+  deviceLists(asked.answer(() => Response.json({ questions: [taken] })));
+  await draw(null);
+  flight.forgetDecisionsForTests();
+  await drawPages(taken, expired);
+  await until("the note run out, and the device asked", () => looked.length === 2, 2500);
+  await typeOther("Blue");
+  deviceLists(async () => Response.json({ questions: [expired] }));
+  await act(async () => asked.release());
+  await settle(60);
+  assert.deepEqual(stored(), { 0: "Blue" }, "written while the device was asked: kept");
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+});
+
+for (const [name, lists] of [
+  ["unreadable", async () => Response.json({}, { status: 500 })],
+  ["not listing it", async () => Response.json({ questions: [] })],
+] as const) {
+  test(`an answer with no reply drawn answered by another page after its note ran out, the device ${name}: the draft is kept`, async (t) => {
+    quickTimeout(t);
+    shortNote(t, 300);
+    const { posted, looked, taken, deviceLists, draw, stored } = await answeredWithNoReply(t, `kept-${name.replaceAll(" ", "-")}`);
+    await draw(null);
+    flight.forgetDecisionsForTests();
+    deviceLists(lists);
+    await settle(350);
+    await draw(taken);
+    await until("the device asked", () => looked.length === 2, 2000);
+    await settle(60);
+    assert.deepEqual(stored(), { 0: "Green" }, "nobody knows it settled: kept");
+    assert.equal(posted.length, 1, "nothing sent again on its own");
+  });
+}
 
 test("an answer refused at once (409) with the question answered, which the device then takes back, the session's state listing it expired all along: never drawn answered, it can be checked again, drawn again or not, and goes again only by a press", async (t) => {
   const posted: Posted[] = [];
