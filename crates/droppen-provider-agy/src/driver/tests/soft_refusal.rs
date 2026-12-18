@@ -216,6 +216,54 @@ async fn a_quota_banner_moves_the_session_and_replays_the_turn_and_its_queue() {
     agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
 }
 
+/// The quota ran out between two replies of one turn, as it did once for
+/// real: the model's own words, agy's usage reading, then the banner, with no
+/// tool call between. The banner is still all the turn said last, and the
+/// session moves to B.
+#[tokio::test]
+async fn a_banner_after_the_models_own_reply_moves_the_session() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (bin, work, log) = (home.path().join("bin"), home.path().join("work"), home.path().join("agy-log.jsonl"));
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let (_paths, accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
+    let (a, b) = pool(&accounts).await;
+    let agy_bin = install_driver_fake_agy(&bin, &log, Some(&a));
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+    let agy = providers.provider::<Agy>().expect("agy");
+    let work_str = work.to_string_lossy().into_owned();
+
+    std::fs::write(work.join("quota_out"), "1").expect("spend A");
+    std::fs::write(work.join("quota_out_after_reply"), "1").expect("after a reply");
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "refactor the parser",
+                options: &on(&a),
+            },
+        )
+        .await
+        .expect("start on A");
+    wait_for("moved to B", || {
+        prompts_on(&log, &b).len() == 1 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+
+    assert_eq!(prompts_on(&log, &a), ["refactor the parser"]);
+    assert!(prompts_on(&log, &b)[0].contains("refactor the parser"), "{:?}", prompts_on(&log, &b));
+    assert_eq!(
+        accounts.session_account_id_for(&session_id, AccountProvider::Agy).await.as_deref(),
+        Some(b.as_str())
+    );
+    let events = accounts.limit_log().events(Some(&a), 10);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!((events[0].source.as_str(), events[0].class), ("agy:reply", LimitClass::Weekly));
+    agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+}
+
 /// With nowhere to go, the queue waits: nothing behind the banner is sent to
 /// the spent account, the session says why, and once the account has room
 /// again the turn and the queue carry on there.

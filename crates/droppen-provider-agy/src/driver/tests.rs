@@ -40,7 +40,9 @@ use crate::Agy;
 /// - `model == "exit-after-config"`: closes stdin before replying and exits
 /// - a `quota_out` file: the limited account's quota is spent, so every prompt
 ///   on it is answered the way agy 1.5 does, with its banner as the reply and
-///   `end_turn` (after some text and a tool call with `quota_out_after_tool`)
+///   `end_turn` (after some text and a tool call with `quota_out_after_tool`;
+///   after the model's own reply and a usage update with
+///   `quota_out_after_reply`)
 /// - `QUOTE_BANNER_LONG`, `QUOTE_BANNER_SHORT`, `BANNER_IN_TOOL`: answers that
 ///   only mention the banner; `BARE_BANNER`: the banner's sentence alone;
 ///   `BANNER_PASTED`: the banner whole after a tool call, as pasted from a log;
@@ -143,6 +145,9 @@ def banner_reply(sid, prompt_text, is_limited):
         if os.path.exists(os.path.join(os.getcwd(), "quota_out_after_tool")):
             say_text(sid, "Let me read the file first.")
             tool(sid, "Read main.rs", "fn main() {{}}")
+        if os.path.exists(os.path.join(os.getcwd(), "quota_out_after_reply")):
+            say_text(sid, "The parser reads both forms now.\n")
+            say(sid, {{"sessionUpdate": "usage_update", "used": 52000, "size": 1000000}})
         say_text(sid, BANNER)
     elif "QUOTE_BANNER_LONG" in prompt_text:
         say_text(sid, "The last session stopped because agy printed this:" + BANNER + "That is the account running out; the banner says when it comes back. " * 3)

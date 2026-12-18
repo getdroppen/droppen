@@ -146,7 +146,8 @@ pub struct Banner {
     pub marked: bool,
 }
 
-/// Whether `text`, all a turn said after its last tool call, is Antigravity's
+/// Whether `text`, all a turn said after its last tool call (or after the
+/// model's last reply, when the quota ran out between two), is Antigravity's
 /// own quota banner: the way agy 1.5 reports a spent quota, as the turn's
 /// answer, ending it `end_turn` like any other.
 ///

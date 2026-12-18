@@ -35,41 +35,80 @@ enum Reading {
     Unknown,
 }
 
-/// What the turn in flight said after its last tool call: the agent's text,
-/// while it is short enough to be a banner.
+/// What the turn in flight said after its last tool call, and after the
+/// agent's last usage update: the agent's text, while it is short enough to
+/// be a banner.
+///
+/// agy reads out the context's usage once a reply of the model's is done. A
+/// quota that runs out between two replies of one turn, with no tool call
+/// between, ends it on the model's own words, the usage, then the banner: the
+/// banner is all the turn said after that usage.
 #[derive(Default)]
 pub(super) struct LastWords {
+    /// Since the last tool call.
+    all: Words,
+    /// Since the last usage update too.
+    reply: Words,
+}
+
+/// Text said since some point of a turn, while it can be a banner.
+#[derive(Default)]
+struct Words {
     text: String,
     /// It said more than a banner, or something other than text.
     not_a_banner: bool,
 }
 
-impl LastWords {
-    /// Forget it: a new turn starts.
-    pub(super) fn clear(&mut self) {
+impl Words {
+    fn clear(&mut self) {
         self.text.clear();
         self.not_a_banner = false;
     }
 
-    /// Take in one update of the turn. A tool call starts its last words
-    /// afresh: a banner is what comes after the work, if any was done.
-    pub(super) fn note(&mut self, update: &SessionUpdate) {
-        match update {
-            SessionUpdate::AgentMessageChunk(chunk) if !self.not_a_banner => match &chunk.content {
-                ContentBlock::Text { text } if self.text.len() + text.len() <= KEPT_BYTES => self.text.push_str(text),
-                _ => {
-                    self.text.clear();
-                    self.not_a_banner = true;
-                }
-            },
-            SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => self.clear(),
-            _ => {}
+    fn take(&mut self, content: &ContentBlock) {
+        if self.not_a_banner {
+            return;
+        }
+        match content {
+            ContentBlock::Text { text } if self.text.len() + text.len() <= KEPT_BYTES => self.text.push_str(text),
+            _ => {
+                self.text.clear();
+                self.not_a_banner = true;
+            }
         }
     }
 
     /// The text, unless it cannot be a banner.
     fn text(&self) -> Option<&str> {
         (!self.not_a_banner).then_some(self.text.as_str())
+    }
+}
+
+impl LastWords {
+    /// Forget it: a new turn starts.
+    pub(super) fn clear(&mut self) {
+        self.all.clear();
+        self.reply.clear();
+    }
+
+    /// Take in one update of the turn. A tool call starts its last words
+    /// afresh: a banner is what comes after the work, if any was done. A
+    /// usage update starts the last reply's.
+    pub(super) fn note(&mut self, update: &SessionUpdate) {
+        match update {
+            SessionUpdate::AgentMessageChunk(chunk) => {
+                self.all.take(&chunk.content);
+                self.reply.take(&chunk.content);
+            }
+            SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => self.clear(),
+            SessionUpdate::UsageUpdate(_) => self.reply.clear(),
+            _ => {}
+        }
+    }
+
+    /// What can be a banner: all of the last words, then the last reply's.
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        [&self.all, &self.reply].into_iter().filter_map(Words::text)
     }
 }
 
@@ -86,8 +125,7 @@ impl Driver {
         if stop == "cancelled" {
             return None;
         }
-        let said = self.turn.said.text()?;
-        let banner = quota_banner(said, current_model)?;
+        let (said, banner) = self.turn.said.texts().find_map(|said| Some((said, quota_banner(said, current_model)?)))?;
         let refused = match self.own_reading(&banner, current_model) {
             Reading::Spent => true,
             Reading::Room => false,
@@ -157,3 +195,6 @@ impl Driver {
 fn five_hour(label: &str) -> bool {
     label == "5h" || label.starts_with("5h (")
 }
+
+#[cfg(test)]
+mod last_words_tests;
