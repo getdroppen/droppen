@@ -71,8 +71,11 @@ const NO_RUNNING_TASKS: ReadonlySet<string> = new Set<string>();
 export const RunningTasksContext = createContext<ReadonlySet<string>>(NO_RUNNING_TASKS);
 
 /**
- * The questions the agent asked, by the `tool_use` each one is, and the session
- * to answer them in.
+ * The questions the agent asked, by the `tool_use` each one is, the session
+ * they were asked in, and whether this page answers them there (`answers`).
+ * The session is there either way: a card's draft is kept by it, and a card
+ * that could not answer a moment ago (a copy, another instance's) finds its
+ * draft as it was once it can.
  *
  * Read in [`ItemBlock`] only, like the two above, and for the same reason: a
  * question card asks one thing of it ("what became of mine") and is handed the
@@ -83,10 +86,11 @@ export const RunningTasksContext = createContext<ReadonlySet<string>>(NO_RUNNING
  */
 export interface QuestionIndex {
   session: SubagentCtx | undefined;
+  answers: boolean;
   byToolUse: ReadonlyMap<string, SessionQuestion>;
 }
 
-const NO_QUESTIONS: QuestionIndex = { session: undefined, byToolUse: questionsByToolUse([]) };
+const NO_QUESTIONS: QuestionIndex = { session: undefined, answers: false, byToolUse: questionsByToolUse([]) };
 
 export const QuestionsContext = createContext<QuestionIndex>(NO_QUESTIONS);
 

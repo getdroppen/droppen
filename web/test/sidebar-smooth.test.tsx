@@ -111,6 +111,7 @@ const {
 } = await import("../src/features/sessions/session-list-model.js");
 const { GroupHeader, SessionChildRow, SessionRowMenu, SessionsLayout } = await import("../src/features/sessions/sessions-layout.js");
 const { ContextMenu, ContextMenuTrigger } = await import("../src/components/ui/context-menu.js");
+const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
 type SessionSummary = import("../src/api/schema.js").components["schemas"]["SessionSummary"];
 type SessionChild = import("../src/api/schema.js").components["schemas"]["SessionChild"];
 
@@ -576,8 +577,10 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
     configurable: true,
     value: { writeText: async (text: string) => { copied.push(text); } },
   });
+  // The browser's own confirm as the macOS app's WKWebView has it: answered at
+  // once, with no. Archiving a folder asks in the app's dialog instead.
   const origConfirm = window.confirm;
-  window.confirm = () => true;
+  window.confirm = () => false;
   t.after(() => {
     if (origClip) Object.defineProperty(window.navigator, "clipboard", origClip);
     window.confirm = origConfirm;
@@ -674,6 +677,7 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
         <MachineProvider machine={LOCAL}>
           <GlobalFeedProvider>
             <router.RouterProvider router={rtr} />
+            <ConfirmHost />
           </GlobalFeedProvider>
         </MachineProvider>
       </QueryClientProvider>,
@@ -888,6 +892,14 @@ test("SessionsLayout mounts 1 shared ContextMenu listener, supports every row/gr
 
   await act(async () => {
     items.find((el) => el.textContent === "archive all (1)")!.click();
+    await new Promise((r) => setTimeout(r, 30));
+  });
+  const ask = document.querySelector('[role="dialog"]');
+  assert.ok(ask, "archive all asks in the app's own dialog, not by a browser confirm WKWebView answers no to unseen");
+  assert.match(ask.textContent ?? "", /Archive all 1 sessions under "alpha"\?/);
+  assert.ok(!apiCalls.some((c) => c.path.includes("s-alpha-2/archive")), "nothing is archived before the answer");
+  await act(async () => {
+    [...ask.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "archive")!.click();
     await new Promise((r) => setTimeout(r, 30));
   });
   assert.ok(apiCalls.some((c) => c.path.includes("s-alpha-2/archive")), "archive all archives folder's sessions");

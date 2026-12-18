@@ -111,11 +111,11 @@ const LIST: AcpAgentList = {
 };
 
 test("a session's agent is shown by its own id: configured, removed, or not known yet", () => {
-  assert.deepEqual(acpAgentLook("two", LIST, new Map()), { name: "My Two", glyph: ACP_GLYPH, removed: false });
-  assert.deepEqual(acpAgentLook("one", LIST, new Map()), { name: "One", glyph: ACP_GLYPH, removed: true }, "a built-in that is not configured");
-  assert.deepEqual(acpAgentLook("gone", LIST, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: true });
-  assert.deepEqual(acpAgentLook("gone", undefined, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: false }, "nothing is called removed before the list is in");
-  assert.deepEqual(acpAgentLook(null, LIST, new Map()), { name: null, glyph: ACP_GLYPH, removed: false });
+  assert.deepEqual(acpAgentLook("two", LIST, new Map()), { name: "My Two", glyph: ACP_GLYPH, removed: false, loading: false });
+  assert.deepEqual(acpAgentLook("one", LIST, new Map()), { name: "One", glyph: ACP_GLYPH, removed: true, loading: false }, "a built-in that is not configured");
+  assert.deepEqual(acpAgentLook("gone", LIST, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: true, loading: false });
+  assert.deepEqual(acpAgentLook("gone", undefined, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: false, loading: false }, "nothing is called removed before the list is in");
+  assert.deepEqual(acpAgentLook(null, LIST, new Map()), { name: null, glyph: ACP_GLYPH, removed: false, loading: false });
 });
 
 test("the agent picker names a CLI or one ACP agent, and nothing else", () => {

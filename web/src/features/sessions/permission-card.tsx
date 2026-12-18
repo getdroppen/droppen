@@ -1,12 +1,13 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleNotchIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { cn } from "@/lib/cn";
 import { formatExactTime, formatTime } from "@/lib/format";
-import { useApi } from "@/lib/machines/context";
+import { useApi, useMachine } from "@/lib/machines/context";
+import { type DecisionTarget, noteDecided, releaseDecision, takeDecision, useDecided, useDecisionInFlight } from "./decision-flight";
 import {
   effectivePermission,
   hasRejectOption,
@@ -24,6 +25,7 @@ export interface PermissionSession {
 }
 
 type Decision = { kind: "select"; optionId: string } | { kind: "cancel" };
+type PermissionTarget = DecisionTarget & { source: Source };
 
 /**
  * Every pending tool permission prompt for the current session, docked above
@@ -32,15 +34,19 @@ type Decision = { kind: "select"; optionId: string } | { kind: "cancel" };
 export function PendingPermissions({
   permissions,
   session,
+  held = false,
 }: {
   permissions: readonly SessionPermission[];
-  session: PermissionSession;
+  /** Where to send a decision; absent where the session cannot be reached, and the prompts are only shown. */
+  session?: PermissionSession;
+  /** Decisions wait: whether the session can take one is not known yet. */
+  held?: boolean;
 }) {
   if (permissions.length === 0) return null;
   return (
     <div data-permissions-dock="" className="flex flex-col">
       {permissions.map((permission) => (
-        <PermissionCard key={permission.requestId} record={permission} session={session} />
+        <PermissionCard key={permission.requestId} record={permission} session={session} held={held} />
       ))}
     </div>
   );
@@ -52,37 +58,56 @@ export function PendingPermissions({
 export function PermissionCard({
   record,
   session,
+  held = false,
 }: {
   record: SessionPermission;
   session?: PermissionSession;
+  held?: boolean;
 }) {
   const api = useApi();
-  const [local, setLocal] = useState<SessionPermission | null>(null);
+  const machine = useMachine();
+  // The request this card decides, shared with every other card of it (another
+  // pane, this one remounted): taken as a decision is sent, given back once it
+  // settles. The card greys out only at the next render, and a press before
+  // that — a double tap, Allow then Deny — would be a second, contradicting POST.
+  const target = useMemo<PermissionTarget | null>(
+    () => (session ? { machine, source: session.source, id: session.id, requestId: record.requestId } : null),
+    [machine, session?.source, session?.id, record.requestId],
+  );
+  const busy = useDecisionInFlight(target);
+  const local = useDecided<SessionPermission>(target);
   const decide = useMutation({
-    mutationFn: async (decision: Decision) => {
-      if (!session) throw new Error("no session to respond to");
+    // What to decide travels with the decision: never the card's props at the time it lands.
+    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) => {
       const res = await api.POST("/api/sessions/{source}/{id}/permissions/{requestId}", {
-        params: { path: { source: session.source, id: session.id, requestId: record.requestId } },
+        params: { path: { source: target.source, id: target.id, requestId: target.requestId } },
         body: decision.kind === "select" ? { optionId: decision.optionId } : { cancel: true },
       });
       if (res.error || !res.data) throw new ApiError(res.error);
       return res.data.permission;
     },
-    onSuccess: (settled) => setLocal(settled),
-    onError: (error) => {
+    onSuccess: (settled, { target }) => noteDecided(target, settled),
+    onError: (error, { target }) => {
       const settled = settledPermissionOf(error);
-      if (settled) setLocal(settled);
+      if (settled) noteDecided(target, settled);
     },
+    // The mutation's own, not the call's: it runs with the card gone too.
+    onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
+  const send = (decision: Decision) => {
+    if (held || !target || !takeDecision(target)) return;
+    decide.mutate({ target, decision });
+  };
   const permission = effectivePermission(record, local) ?? record;
   const refusal = decide.error && !settledPermissionOf(decide.error) ? errorText(decide.error) : null;
   return (
     <PermissionCardView
       permission={permission}
-      busy={decide.isPending}
+      busy={busy}
+      held={held}
       error={refusal}
-      onSelect={session ? (optionId) => decide.mutate({ kind: "select", optionId }) : undefined}
-      onCancel={session ? () => decide.mutate({ kind: "cancel" }) : undefined}
+      onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
+      onCancel={session ? () => send({ kind: "cancel" }) : undefined}
     />
   );
 }
@@ -107,12 +132,15 @@ function optionClass(kind: PermissionOptionKind): string {
 export function PermissionCardView({
   permission,
   busy = false,
+  held = false,
   error = null,
   onSelect,
   onCancel,
 }: {
   permission: SessionPermission;
   busy?: boolean;
+  /** Offered, not yet to be pressed: whether the session can take a decision is not known yet. */
+  held?: boolean;
   error?: string | null;
   onSelect?: (optionId: string) => void;
   onCancel?: () => void;
@@ -155,7 +183,7 @@ export function PermissionCardView({
         )}
 
         {open ? (
-          <fieldset disabled={busy} className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <fieldset disabled={busy || held} data-held={held || undefined} className="mt-0.5 flex flex-wrap items-center gap-1.5">
             {permission.options.map((option) => (
               <button
                 key={option.id}
@@ -183,6 +211,11 @@ export function PermissionCardView({
             )}
             {busy && <CircleNotchIcon className="size-3 animate-spin text-muted" />}
           </fieldset>
+        ) : permission.state === "pending" ? (
+          // Open, with nowhere here to send a decision: said so, not drawn as settled.
+          <div data-settled="pending" className="font-mono text-[10px] text-warn-fg">
+            ? {t("waiting for a decision")}
+          </div>
         ) : (
           <div
             data-settled={permission.state}

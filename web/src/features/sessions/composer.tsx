@@ -328,7 +328,8 @@ export const Composer = memo(function Composer({
   const readOnlyCopy = useShowingCopy();
   // So is an ACP session whose agent was removed: it is read, not continued,
   // until an agent with its id is added again — nothing waits for that.
-  const agentRemoved = useAcpAgentLook(source === "acp" ? detail.summary.acpAgent : null).removed;
+  const agentLook = useAcpAgentLook(source === "acp" ? detail.summary.acpAgent : null);
+  const agentRemoved = agentLook.removed;
   const shut = readOnlyCopy || agentRemoved;
   // Another device's session in the local app (its gateway, S1-7): nothing
   // here can go to it — not a message, a model or an attachment — until S2.
@@ -812,7 +813,7 @@ export const Composer = memo(function Composer({
         stopping={interrupt.isPending}
         onStop={bannerCanStop(banner) ? () => interrupt.mutate() : undefined}
       />
-      <PendingPermissions permissions={pendingPermissions} session={{ source, id }} />
+      <PendingPermissions permissions={pendingPermissions} session={shut || !stateIn ? undefined : { source, id }} held={agentLook.loading} />
       <AnswerNotice show={answering} blocked={questionPending} />
       <AwaitingBackgroundNotice resident={residentOf(detail.summary)} />
       <RotationNotice source={source} id={id} rotation={detail.rotation} />

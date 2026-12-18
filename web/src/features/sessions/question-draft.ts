@@ -12,7 +12,9 @@
  * id — the same id the question's record is joined on. An answer through the
  * card, a dismissal, another screen winning the race or the turn stopping all
  * settle the record; the card clears the key the moment it draws a settled
- * question. An `expired` one stays answerable, so its draft stays too.
+ * question. An `expired` one stays answerable, so its draft stays too. A draft
+ * names the request it was made for: the same call asked again (a new request)
+ * starts empty, not with what was ticked for the last one.
  *
  * Plain text and tick indexes, and nothing a question's text says: a settled
  * question is never answered again, so a stale key only has to be readable
@@ -25,6 +27,8 @@ import type { DraftStorage } from "./session-draft";
 
 interface StoredQuestionDraft {
   version: 1;
+  /** The request it was made for; absent from a draft stored before drafts named one. */
+  requestId?: string;
   picked: Record<string, readonly number[]>;
   other: Record<string, string>;
 }
@@ -47,11 +51,12 @@ function isIndex(key: string): boolean {
   return /^\d+$/.test(key);
 }
 
-function decodeQuestionDraft(raw: string | null): QuestionDraft {
+function decodeQuestionDraft(raw: string | null, requestId: string | undefined): QuestionDraft {
   if (raw === null) return EMPTY_DRAFT;
   try {
     const parsed = JSON.parse(raw) as Partial<StoredQuestionDraft>;
     if (parsed.version !== 1 || !parsed.picked || !parsed.other) return EMPTY_DRAFT;
+    if (requestId !== undefined && typeof parsed.requestId === "string" && parsed.requestId !== requestId) return EMPTY_DRAFT;
     const picked: Record<number, readonly number[]> = {};
     for (const [index, ticks] of Object.entries(parsed.picked)) {
       if (!isIndex(index) || !Array.isArray(ticks)) continue;
@@ -68,9 +73,10 @@ function decodeQuestionDraft(raw: string | null): QuestionDraft {
   }
 }
 
-export function readQuestionDraft(storage: DraftStorage, key: string): QuestionDraft {
+/** The draft at `key`, if it was made for `requestId` (or names none). */
+export function readQuestionDraft(storage: DraftStorage, key: string, requestId?: string): QuestionDraft {
   try {
-    return decodeQuestionDraft(storage.getItem(key));
+    return decodeQuestionDraft(storage.getItem(key), requestId);
   } catch {
     return EMPTY_DRAFT;
   }
@@ -84,7 +90,7 @@ function isEmpty(draft: QuestionDraft): boolean {
   );
 }
 
-export function writeQuestionDraft(storage: DraftStorage, key: string, draft: QuestionDraft): void {
+export function writeQuestionDraft(storage: DraftStorage, key: string, draft: QuestionDraft, requestId?: string): void {
   try {
     if (isEmpty(draft)) {
       storage.removeItem(key);
@@ -92,6 +98,7 @@ export function writeQuestionDraft(storage: DraftStorage, key: string, draft: Qu
     }
     const stored: StoredQuestionDraft = {
       version: 1,
+      ...(requestId !== undefined ? { requestId } : {}),
       picked: Object.fromEntries(Object.entries(draft.picked).filter(([, ticks]) => ticks.length > 0)),
       other: Object.fromEntries(Object.entries(draft.other).filter(([, text]) => text !== "")),
     };
