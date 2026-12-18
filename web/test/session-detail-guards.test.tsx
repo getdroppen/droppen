@@ -70,7 +70,11 @@ interface Sent {
   path: string;
 }
 
-/** The device: its reads answered, its writes recorded, its sockets handed to the test. */
+/**
+ * The device: its reads answered, its writes recorded (but for the page
+ * marking the session read, which lands whenever it does), its sockets handed
+ * to the test.
+ */
 function device(sockets: FakeSocket[], sent: Sent[]): Transport {
   const reads: Record<string, unknown> = {
     "/api/prefs": { composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: "en" },
@@ -83,7 +87,7 @@ function device(sockets: FakeSocket[], sent: Sent[]): Transport {
     fetch: async (request: Request) => {
       const path = new URL(request.url).pathname;
       if (request.method !== "GET") {
-        sent.push({ method: request.method, path });
+        if (!path.endsWith("/seen")) sent.push({ method: request.method, path });
         return Response.json({});
       }
       if (path.endsWith("/checklist")) return Response.json({ done: 0, total: 0, items: [] });
