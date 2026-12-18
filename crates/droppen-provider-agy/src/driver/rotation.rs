@@ -18,6 +18,17 @@ use super::{Driver, Message};
 
 const HANDOFF_CONTEXT_CHARS: usize = 6_000;
 
+/// Outcome of attempting automatic account rotation after a rate-limit error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RotationAction {
+    /// Successfully switched accounts and respawned a fresh `agy acp` process.
+    Switched,
+    /// No alternate account was available; entered rate-limit hold on the live process.
+    Held,
+    /// Rotation did not apply or cannot hold (e.g. EOF with no candidate or fatal error).
+    NotHandled,
+}
+
 /// Rate-limit hold and ahead-of-limit rotation bookkeeping.
 #[derive(Default)]
 pub(super) struct RotationState {
@@ -32,9 +43,10 @@ impl Driver {
         current_model: Option<&str>,
         switches: u8,
         failed_msg: Option<&Message>,
-    ) -> bool {
+        allow_hold: bool,
+    ) -> RotationAction {
         let Some(from_id) = self.account_id.clone() else {
-            return false;
+            return RotationAction::NotHandled;
         };
         // Already holding against this account: suppress duplicate hold decisions,
         // keeping only a later reset time if reported.
@@ -42,7 +54,7 @@ impl Driver {
             if verdict.until_ms.is_some_and(|until| hold.until_ms.is_none_or(|held| until > held)) {
                 hold.until_ms = verdict.until_ms;
             }
-            return false;
+            return RotationAction::NotHandled;
         }
         let family = agy_model_family(current_model);
         let Some((from_ref, hit, choice)) = plan_after_limit(
@@ -57,7 +69,7 @@ impl Driver {
         )
         .await
         else {
-            return false;
+            return RotationAction::NotHandled;
         };
         let outcome = match choice {
             Choice::Switch(to_ref) => {
@@ -65,17 +77,20 @@ impl Driver {
                     .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, switches, failed_msg)
                     .await
                 {
-                    return true;
+                    return RotationAction::Switched;
                 }
                 if self.fatal.is_some() {
-                    return false;
+                    return RotationAction::NotHandled;
                 }
                 RotationOutcome::NoCandidate
             }
             Choice::Nowhere(outcome) => outcome,
         };
+        if !allow_hold {
+            return RotationAction::NotHandled;
+        }
         self.enter_hold(from_ref, &hit, switches, outcome).await;
-        true
+        RotationAction::Held
     }
 
     pub(super) async fn maybe_rotate_ahead(&mut self, current_model: Option<&str>) {
@@ -144,10 +159,12 @@ impl Driver {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
+            guard.turn_started_at = None;
             for queued in &mut guard.queue {
                 queued.account = Some(to.id.clone());
             }
         }
+        self.host.poke_feed(Source::Agy, &self.session_id);
 
         // For a limit hit, push a continuation carrying recent context so the
         // new account finishes the interrupted turn seamlessly.
@@ -187,8 +204,10 @@ impl Driver {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.active = false;
             guard.preparing = false;
+            guard.turn_started_at = None;
             guard.holding = true;
         }
+        self.host.poke_feed(Source::Agy, &self.session_id);
         let (decision, notice) = build_hold_decision(&self.session_id, &from, hit, outcome);
         self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice);

@@ -29,7 +29,7 @@ impl Driver {
     /// no queued messages, no active rate-limit hold, and no open permissions.
     pub(super) fn is_idle_for_retirement(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        self.in_flight.is_none()
+        self.turn.in_flight.is_none()
             && !state.active
             && !state.preparing
             && state.queue.is_empty()

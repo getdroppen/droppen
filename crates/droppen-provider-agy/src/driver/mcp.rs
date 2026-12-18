@@ -26,10 +26,15 @@ pub(super) struct AgyRuntime {
     pub(super) client: Arc<Client>,
     pub(super) conn: Conn,
     pub(super) perms_rx: mpsc::UnboundedReceiver<IncomingPermission>,
+    generation: u64,
 }
 
 impl AgyRuntime {
     pub(super) fn from_started(started: StartedAcp) -> Self {
+        Self::with_generation(started, 0)
+    }
+
+    fn with_generation(started: StartedAcp, generation: u64) -> Self {
         let (perms_tx, perms_rx) = mpsc::unbounded_channel();
         started.client.attach_permissions(perms_tx);
         Self {
@@ -38,6 +43,7 @@ impl AgyRuntime {
             client: started.client,
             conn: started.conn,
             perms_rx,
+            generation,
         }
     }
 }
@@ -99,11 +105,7 @@ impl Driver {
     /// and no agent-started terminal is running, atomically retire via
     /// [`Driver::leave_if_idle`] and return `false` so the driver exits cleanly.
     pub(super) fn try_renew_mcp(&mut self) -> bool {
-        if self.is_idle_for_retirement()
-            && self.mcp_due()
-            && !self.runtime.client.has_running_terminals()
-            && self.leave_if_idle()
-        {
+        if self.is_idle_for_retirement() && self.mcp_due() && !self.runtime.client.has_running_terminals() && self.leave_if_idle() {
             tracing::info!(
                 session = %self.session_id,
                 "retiring idle Antigravity agent to refresh extra MCP servers"
@@ -167,8 +169,7 @@ impl Driver {
 
         let (dropped, turbo_changed) = self.adopt_respawned(started, opened, next_account, next_turbo);
         self.restore_permission_mode(next_turbo, prior_mode).await;
-        self.append_respawn_records(&runs, new_native_session, turbo_changed, &dropped)
-            .await;
+        self.append_respawn_records(&runs, new_native_session, turbo_changed, &dropped).await;
 
         if !keep_preparing {
             self.state.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
@@ -208,15 +209,11 @@ impl Driver {
         runs.open_in(started, request, launch).await
     }
 
-    fn adopt_respawned(
-        &mut self,
-        started: StartedAcp,
-        opened: Opened,
-        next_account: Option<String>,
-        next_turbo: bool,
-    ) -> (Vec<String>, bool) {
+    fn adopt_respawned(&mut self, started: StartedAcp, opened: Opened, next_account: Option<String>, next_turbo: bool) -> (Vec<String>, bool) {
         let turbo_changed = next_turbo != self.turbo;
-        self.runtime = AgyRuntime::from_started(started);
+        let next_gen = self.runtime.generation.wrapping_add(1);
+        self.runtime = AgyRuntime::with_generation(started, next_gen);
+        self.turn.clear_interrupt();
         self.agent_session_id = opened.id;
         self.account_id = next_account.clone();
         self.turbo = next_turbo;
@@ -237,21 +234,13 @@ impl Driver {
 
     async fn restore_permission_mode(&mut self, next_turbo: bool, prior_mode: Option<String>) {
         if next_turbo {
-            let _ = tokio::time::timeout(
-                CONFIG_TIMEOUT,
-                self.runtime.conn.set_mode(&self.agent_session_id, TURBO_MODE),
-            )
-            .await;
+            let _ = tokio::time::timeout(CONFIG_TIMEOUT, self.runtime.conn.set_mode(&self.agent_session_id, TURBO_MODE)).await;
             return;
         }
         let Some(mode) = prior_mode else {
             return;
         };
-        let has_mode_option = option_for(
-            &self.state.lock().unwrap_or_else(|e| e.into_inner()).options,
-            category::MODE,
-        )
-        .is_some();
+        let has_mode_option = option_for(&self.state.lock().unwrap_or_else(|e| e.into_inner()).options, category::MODE).is_some();
         if has_mode_option {
             if let Err(error) = self.set_category_option(category::MODE, "permission mode", &mode).await {
                 let said = self.host.redact(&error.to_string());
@@ -286,13 +275,7 @@ impl Driver {
         }
     }
 
-    async fn append_respawn_records(
-        &mut self,
-        runs: &AgyRuns,
-        new_native_session: bool,
-        turbo_changed: bool,
-        dropped: &[String],
-    ) {
+    async fn append_respawn_records(&mut self, runs: &AgyRuns, new_native_session: bool, turbo_changed: bool, dropped: &[String]) {
         let mut records = self.translator.flush();
         if new_native_session {
             records.push(
@@ -321,43 +304,55 @@ impl Driver {
         }
     }
 
-    /// Report and drain any queued messages left behind on fatal exit (e.g.
-    /// after a failed post-kill respawn), aligned with ACP's `Driver::died`.
-    pub(super) async fn fail_remaining_queue(&mut self, reason: &str) {
-        self.cmds.close();
+    /// Drain any remaining queued messages from `state`, mark non-continuation
+    /// receipts as `Failed`, and return the drained entries.
+    pub(super) fn drain_queued_messages(&mut self) -> Vec<Message> {
         let dropped: Vec<Message> = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.active = false;
-            guard.preparing = false;
+            guard.holding = false;
             std::mem::take(&mut guard.queue).into_iter().collect()
         };
-        if dropped.is_empty() {
-            return;
-        }
         for msg in &dropped {
-            self.host.note_receipt(
-                Source::Agy,
-                &self.session_id,
-                &msg.id,
-                droppen_sessions::delivery::ReceiptStatus::Failed,
-            );
+            if !msg.is_continuation {
+                self.host
+                    .note_receipt(Source::Agy, &self.session_id, &msg.id, droppen_sessions::delivery::ReceiptStatus::Failed);
+            }
+        }
+        dropped
+    }
+
+    /// Record a transcript error summarizing any queued messages dropped on exit.
+    pub(super) async fn append_dropped_queue_error(&mut self, dropped: &[Message], reason: &str) -> Option<String> {
+        if dropped.is_empty() {
+            return None;
         }
         let user_count = dropped.iter().filter(|m| !m.is_continuation).count().max(1);
         let summary = self.host.redact(&format!(
             "{user_count} queued message(s) were not sent because Antigravity stopped: {reason}"
         ));
         self.append_records(&[Record::Error { message: &summary }.stamped()]).await;
-        let finished_at = iso8601(SystemTime::now());
+        Some(summary)
+    }
+
+    /// Report and drain any queued messages left behind on fatal exit (e.g.
+    /// after a failed post-kill respawn), aligned with ACP's `Driver::died`.
+    pub(super) async fn fail_remaining_queue(&mut self, reason: &str) {
+        let dropped = self.drain_queued_messages();
         {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.injection = Some(Injection::finished(
-                finished_at.clone(),
-                finished_at,
-                Some(summary.clone()),
-                false,
-            ));
+            guard.active = false;
+            guard.preparing = false;
+            guard.turn_started_at = None;
         }
-        self.notify_turn(InjectionRunState::Failed, Some(summary), false);
-        self.host.poke_feed(Source::Agy, &self.session_id);
+        if let Some(summary) = self.append_dropped_queue_error(&dropped, reason).await {
+            let finished_at = iso8601(SystemTime::now());
+            {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.injection = Some(Injection::finished(finished_at.clone(), finished_at, Some(summary.clone()), false));
+            }
+            self.host.poke_feed(Source::Agy, &self.session_id);
+            self.notify_turn(InjectionRunState::Failed, Some(summary), false);
+        }
+        self.cmds.close();
     }
 }

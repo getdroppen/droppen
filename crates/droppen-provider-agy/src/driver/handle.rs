@@ -93,7 +93,9 @@ pub(crate) enum Cmd {
         qid: String,
         reply: oneshot::Sender<QueueOutcome>,
     },
-    Interrupt,
+    /// Stop the turn identified by [`State::turns`]; stale interrupts targeting
+    /// an earlier turn are ignored so they never cancel or kill a later turn.
+    Interrupt(u64),
     PermissionPicked {
         permission: String,
     },
@@ -149,20 +151,21 @@ impl Handle {
         } else {
             Phase::Idle
         };
+        let queued_messages: Vec<droppen_sessions::QueuedMessage> = guard
+            .queue
+            .iter()
+            .filter(|m| !m.is_continuation)
+            .map(|m| droppen_sessions::QueuedMessage {
+                id: m.id.clone(),
+                text: m.text.chars().take(200).collect(),
+                steered: false,
+            })
+            .collect();
         ResidentState {
             phase,
             stalled: false,
-            queued: guard.queue.len(),
-            queued_messages: guard
-                .queue
-                .iter()
-                .filter(|m| !m.is_continuation)
-                .map(|m| droppen_sessions::QueuedMessage {
-                    id: m.id.clone(),
-                    text: droppen_base::text::clip(&m.text, 200),
-                    steered: false,
-                })
-                .collect(),
+            queued: queued_messages.len(),
+            queued_messages,
             background: 0,
             tasks: Vec::new(),
             awaiting_background: false,
@@ -217,7 +220,11 @@ impl Handle {
     }
 
     pub(crate) fn interrupt(&self) -> bool {
-        self.tx.send(Cmd::Interrupt).is_ok()
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.active && !state.preparing {
+            return false;
+        }
+        self.tx.send(Cmd::Interrupt(state.turns)).is_ok()
     }
 
     pub(crate) fn permission_picked(&self, permission: &str) {

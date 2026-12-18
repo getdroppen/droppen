@@ -53,7 +53,7 @@ export function useDeliveryPreviews(key: string, frame: DeliveryFrame, enabled: 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const previews = useMemo(() => {
     if (!enabled) return EMPTY_PREVIEWS;
-    if (state.entries.length === 0 && state.claimed.length === 0 && frame.queue.length === 0) return EMPTY_PREVIEWS;
+    if (state.entries.length === 0 && !state.retryBag?.length && state.claimed.length === 0 && frame.queue.length === 0) return EMPTY_PREVIEWS;
     // Reading `store.total()` outside the subscribed snapshot is intentional:
     // `seenTotal` is only used inside `reconcileDeliveries` as the `after`
     // watermark for newly adopted queue rows (never rendered directly), only
@@ -161,7 +161,7 @@ export function DeliveryPreviews({
               </span>
             )}
           </div>
-          <div className="mt-0.5 text-xs whitespace-pre-wrap break-words text-fg">{message.text}{message.truncated ? "…" : ""}</div>
+          <div className="mt-0.5 text-xs whitespace-pre-wrap break-words text-fg">{message.text}{message.truncated && !message.text.endsWith("…") ? "…" : ""}</div>
           {/* The pictures it carries, as the transcript will show them once it is echoed. */}
           {!!message.resend?.images?.length && (
             <div data-preview-images="" className="mt-1 flex flex-wrap gap-1.5">
