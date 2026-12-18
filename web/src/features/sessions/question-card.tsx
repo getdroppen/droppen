@@ -168,6 +168,9 @@ function RequestCard({
     open: (question) => questionIsOpen(question.state),
   });
   const settle = useMutation({
+    // Never paused while the browser says it is offline, to go later on its
+    // own, past every card and every change since: it goes, or fails, now.
+    networkMode: "always",
     // What to settle travels with the action: never the card's props at the time it lands.
     mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle }) => {
       if (action.kind === "look") return lookAgain(target, route(target));

@@ -111,6 +111,9 @@ export function PermissionCard({
     open: (permission) => permission.state === "pending",
   });
   const decide = useMutation({
+    // Never paused while the browser says it is offline, to go later on its
+    // own, past every card and every change since: it goes, or fails, now.
+    networkMode: "always",
     // What to decide travels with the decision: never the card's props at the time it lands.
     mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) =>
       decision.kind === "look"

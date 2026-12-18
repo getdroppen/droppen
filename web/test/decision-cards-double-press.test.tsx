@@ -555,3 +555,29 @@ test("a row drawn for another call, its record not in yet, is not the last call'
   await settle();
   assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')?.value, "Green", "its record in, the card finds its draft");
 });
+
+test("a decision made while the browser says it is offline goes, or fails, at once: it is not held to be sent later on its own", async (t) => {
+  const { onlineManager } = await import("@tanstack/react-query");
+  const posted: Posted[] = [];
+  let fail = true;
+  harness.openLocalMachine(device(posted, async () => (fail ? Response.json({ error: "unreachable" }, { status: 502 }) : resolvedOnce())));
+  onlineManager.setOnline(false);
+  t.after(() => onlineManager.setOnline(true));
+  const page = await harness.mountTree(pane(PERMISSION, "s-offline"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await settle();
+  assert.equal(posted.length, 1, "tried at once, not paused until the browser is back");
+  assert.ok(document.querySelector('[data-signal="failed"]'), "its failure shown");
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset')?.disabled, false, "and the card free");
+  // The card went away and came back; the browser is back online.
+  await act(async () => page.rerender(<span />));
+  fail = false;
+  await act(async () => void onlineManager.setOnline(true));
+  await settle(100);
+  assert.equal(posted.length, 1, "nothing resumed on its own");
+  await act(async () => page.rerender(pane(PERMISSION, "s-offline")));
+  await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+  await until("decided again, by a press", () => posted.length === 2);
+  assert.deepEqual(posted[1]!.body, { optionId: "deny" });
+});
