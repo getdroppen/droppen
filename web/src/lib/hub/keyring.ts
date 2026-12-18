@@ -72,7 +72,7 @@ import type { CrossTab } from "./account-storage";
 import type { KeyringEntry } from "./api";
 import { isAesKey } from "./device-key";
 import { keyName, parseKeyName, validKeyName } from "./keyring-names";
-import { LOCAL_WRAP, localWrapKey } from "./local-wrap";
+import { LOCAL_WRAP, LOCAL_WRAP_RECORDS, localWrapKey, sealUnderLocalWrap } from "./local-wrap";
 
 export { forgetLocalWrapKey } from "./local-wrap";
 export { keyName, type KeyNameParts, parseKeyName, recoveryTag, validKeyName } from "./keyring-names";
@@ -145,9 +145,9 @@ export class UserKeyVault {
     return this.serial.run(async () => undefined);
   }
 
-  /** The device-local key, for a vault not retired ({@link retire}): made where there is none only for a `put` (`make`). */
-  private local(make = false): Promise<CryptoKey> {
-    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store, make);
+  /** The device-local key, for a vault not retired ({@link retire}): made where there is none only for a `put` ({@link sealUnderLocalWrap}). */
+  private local(): Promise<CryptoKey> {
+    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store);
   }
 
   /** Tell this browser's other pages that keys of the account were stored here ({@link keysStoredMessage}): they read their keyring again. Retired: nothing. */
@@ -177,19 +177,22 @@ export class UserKeyVault {
         // Retired meanwhile (a wipe): nothing kept, and no local key made for it.
         if (this.retired) return false;
         // The local key first: one that had to be replaced forgets what it sealed, and the list read after says so.
-        const local = await this.local(true);
-        if (await this.has(epoch)) return false;
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, copy(raw)));
-        const record: StoredUserKey = { v: 1, iv, ct };
-        if (this.retired) return false;
-        // The record and the list in one transaction, the list read again inside it: a browser without Web Locks lets
-        // another page list an epoch meanwhile, and a write is kept (and the mail it came in acknowledged) only once committed.
-        const stored = await updateKeyStore(this.store, [ukIndex(this.account)], ([list]) => {
-          const epochs = epochsOf(list);
-          // Retired meanwhile, its key encrypted already: decided here, in the commit.
-          if (this.retired || epochs.includes(epoch)) return { result: false };
-          return { put: [[ukRecord(this.account, epoch), record], [ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b)]], result: true };
+        // Kept only under the local key the store keeps, by its commit (see sealUnderLocalWrap).
+        const stored = await sealUnderLocalWrap(this.store, () => this.retired, async (local, check) => {
+          if (await this.has(epoch)) return false;
+          const iv = crypto.getRandomValues(new Uint8Array(12));
+          const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, copy(raw)));
+          const record: StoredUserKey = { v: 1, iv, ct };
+          if (this.retired) return false;
+          // The record and the list in one transaction, the list read again inside it: a browser without Web Locks lets
+          // another page list an epoch meanwhile, and a write is kept (and the mail it came in acknowledged) only once committed.
+          return updateKeyStore(this.store, [ukIndex(this.account), ...LOCAL_WRAP_RECORDS], ([list, ...wrap]) => {
+            const epochs = epochsOf(list);
+            // Retired meanwhile, its key encrypted already: decided here, in the commit.
+            if (this.retired || epochs.includes(epoch)) return { result: false };
+            check(wrap);
+            return { put: [[ukRecord(this.account, epoch), record], [ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b)]], result: true };
+          });
         });
         if (stored) this.tellOtherPages();
         return stored;
@@ -309,8 +312,8 @@ export class HostKeyVault {
     return this.serial.run(async () => undefined);
   }
 
-  private local(make = false): Promise<CryptoKey> {
-    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store, make);
+  private local(): Promise<CryptoKey> {
+    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store);
   }
 
   /** The hosts this device holds a key epoch of. */
@@ -337,18 +340,20 @@ export class HostKeyVault {
       underKeyStoreLock(this.lockName, async () => {
         // Retired meanwhile, and the local key first (see UserKeyVault.put).
         if (this.retired) return false;
-        const local = await this.local(true);
-        if (await this.has(host, epoch)) return false;
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: hkAad(this.account, host, epoch) }, local, copy(raw)));
-        const record: StoredUserKey = { v: 1, iv, ct };
-        if (this.retired) return false;
-        // In one transaction, the list read again inside it (see UserKeyVault.put).
-        const stored = await updateKeyStore(this.store, [hkIndex(this.account)], ([raw]) => {
-          const index = indexOf(raw);
-          const held = index[host] ?? [];
-          if (this.retired || held.includes(epoch)) return { result: false };
-          return { put: [[hkRecord(this.account, host, epoch), record], [hkIndex(this.account), { ...index, [host]: [...held, epoch].sort((a, b) => a - b) }]], result: true };
+        const stored = await sealUnderLocalWrap(this.store, () => this.retired, async (local, check) => {
+          if (await this.has(host, epoch)) return false;
+          const iv = crypto.getRandomValues(new Uint8Array(12));
+          const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: hkAad(this.account, host, epoch) }, local, copy(raw)));
+          const record: StoredUserKey = { v: 1, iv, ct };
+          if (this.retired) return false;
+          // In one transaction, the list read again inside it (see UserKeyVault.put).
+          return updateKeyStore(this.store, [hkIndex(this.account), ...LOCAL_WRAP_RECORDS], ([raw, ...wrap]) => {
+            const index = indexOf(raw);
+            const held = index[host] ?? [];
+            if (this.retired || held.includes(epoch)) return { result: false };
+            check(wrap);
+            return { put: [[hkRecord(this.account, host, epoch), record], [hkIndex(this.account), { ...index, [host]: [...held, epoch].sort((a, b) => a - b) }]], result: true };
+          });
         });
         if (stored && !this.retired) this.crossTab?.post(keysStoredMessage(this.account));
         return stored;
@@ -500,13 +505,19 @@ export class RenewalStash {
   put(renewal: KeptRenewal): Promise<void> {
     return this.serial.run(async () => {
       if (this.retired) return;
-      const local = await localWrapKey(this.store, true);
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const plain = utf8(JSON.stringify(renewal));
-      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: rnAad(this.account, renewal.host) }, local, plain));
-      const record: StoredUserKey = { v: 1, iv, ct };
-      if (this.retired) return;
-      await this.store.put(rnRecord(this.account, renewal.host), record);
+      // Kept only under the local key the store keeps, by its commit (see sealUnderLocalWrap).
+      await sealUnderLocalWrap(this.store, () => this.retired, async (local, check) => {
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const plain = utf8(JSON.stringify(renewal));
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: rnAad(this.account, renewal.host) }, local, plain));
+        const record: StoredUserKey = { v: 1, iv, ct };
+        if (this.retired) return;
+        await updateKeyStore(this.store, LOCAL_WRAP_RECORDS, (wrap) => {
+          if (this.retired) return { result: undefined };
+          check(wrap);
+          return { put: [[rnRecord(this.account, renewal.host), record]], result: undefined };
+        });
+      });
     });
   }
 

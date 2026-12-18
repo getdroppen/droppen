@@ -40,7 +40,8 @@ const QUICK = [0, 0, 0];
  * the browser keeps (shared by every page made over it). During an `outage`
  * (the master key out of reach) every stored `CryptoKey` reads back as `null`
  * and storing one fails; a record named in `nulls` reads back as `null` that
- * many more times (a key sealed under a master key that is gone: `Infinity`);
+ * many more times (a key sealed under a master key that is gone: `Infinity`),
+ * until a new value is stored under that name (sealed under the master key there is);
  * one named in `passThenNull` reads fine that many more times, then as `null`;
  * one named in `script` reads as the values listed, in turn, before the
  * record itself; one named in `failPut` cannot be stored; `throws` reads fail
@@ -79,6 +80,7 @@ class PageStore implements KeyStore {
   async put(name: string, value: unknown): Promise<void> {
     if ((this.outage && value instanceof CryptoKey) || this.failPut.has(name)) throw new DOMException("the key could not be sealed for storage", "DataCloneError");
     this.disk.set(name, value);
+    this.nulls.delete(name);
   }
   async delete(name: string): Promise<void> {
     this.disk.delete(name);

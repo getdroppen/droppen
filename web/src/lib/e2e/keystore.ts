@@ -80,6 +80,35 @@ export class MemoryKeyStore implements KeyStore {
   async list(prefix: string): Promise<string[]> {
     return [...this.values.keys()].filter((name) => name.startsWith(prefix));
   }
+  /** The transaction under way, the next one waiting on it (as IndexedDB runs its readwrite transactions). */
+  private committing: Promise<unknown> = Promise.resolve();
+  /**
+   * One transaction at a time, read and written through `get`, `put` and
+   * `delete` (what a store built on this one watches or holds): no other
+   * transaction of this store in between. A write that fails undoes those
+   * before it, so none of the change is made.
+   */
+  update<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
+    const run = this.committing.then(async () => {
+      const values: unknown[] = [];
+      for (const name of names) values.push(await this.get(name));
+      const { put = [], delete: drop = [], result } = change(values);
+      const before = new Map([...put.map(([name]) => name), ...drop].map((name) => [name, this.values.has(name) ? { value: this.values.get(name) } : null]));
+      try {
+        for (const [name, value] of put) await this.put(name, value);
+        for (const name of drop) await this.delete(name);
+      } catch (error) {
+        for (const [name, was] of before) {
+          if (was) this.values.set(name, was.value);
+          else this.values.delete(name);
+        }
+        throw error;
+      }
+      return result;
+    });
+    this.committing = run.catch(() => undefined);
+    return run;
+  }
 }
 
 /** The IndexedDB database the key store is kept in, and its one object store (keyed by record name). */

@@ -7,10 +7,11 @@
 // pages making the first at once both seal under the one committed.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { indexedDbKeyStore, MemoryKeyStore } from "../src/lib/e2e/index.js";
+import { indexedDbKeyStore, type KeyStore, type KeyStoreChange, MemoryKeyStore } from "../src/lib/e2e/index.js";
+import { CloudAccount } from "../src/lib/hub/account.js";
 import { MAIL_USER_KEY } from "../src/lib/hub/api.js";
 import { forgetLocalWrapKey, HostKeyVault, type KeptRenewal, Keyring, RenewalStash, UserKeyVault } from "../src/lib/hub/keyring.js";
-import { createV2Genesis, FakeCourier, FakeKeysHub, pairBrowser } from "./fake-keys-hub.js";
+import { browserOf, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
 
 /** No Web Locks until the test ends (a browser without them; Node 22 has none, newer Node does). */
 function withoutWebLocks(t: TestContext): void {
@@ -312,22 +313,21 @@ test("a record written or deleted on its own is done only once the key store com
 /** A renewal of host m-1 asked for by attempt `nonce` (one hex byte, repeated). */
 const renewal = (nonce: string): KeptRenewal => ({ host: "m-1", device: "d-1", nonceHash: nonce.repeat(32), assurance: 0, askedMs: 1 });
 
-/** A memory key store that runs `meanwhile` once, as soon as a renewal's record is touched again after its first read: another page's write in between. */
+/** A memory key store that runs `meanwhile` once, after a renewal's record is first read, before the next transaction that reads it: another page's write in between. */
 class RenewalRace extends MemoryKeyStore {
   meanwhile: (() => Promise<void>) | null = null;
-  private reads = 0;
-  private async race(): Promise<void> {
-    const run = this.meanwhile;
-    this.meanwhile = null;
-    await run?.();
-  }
+  private read = false;
   override async get(name: string): Promise<unknown> {
-    if (name === "rn/a-1/m-1" && ++this.reads > 1) await this.race();
+    if (name === "rn/a-1/m-1") this.read = true;
     return super.get(name);
   }
-  override async delete(name: string): Promise<void> {
-    if (name === "rn/a-1/m-1") await this.race();
-    return super.delete(name);
+  override async update<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
+    if (this.read && names.includes("rn/a-1/m-1")) {
+      const run = this.meanwhile;
+      this.meanwhile = null;
+      await run?.();
+    }
+    return super.update(names, change);
   }
 }
 
@@ -364,4 +364,174 @@ test("a renewal's attempt forgotten where what is kept for the host does not ope
   await store.put("rn/a-1/m-1", sealed);
   await stash.drop("m-1", "aa".repeat(32));
   assert.equal(await store.get("rn/a-1/m-1"), sealed, "not deleted");
+});
+
+/** Until `done` holds, a turn at a time: `what` if it never does. */
+async function until(done: () => boolean, what: string): Promise<void> {
+  for (let i = 0; !done(); i++) {
+    if (i > 10_000) assert.fail(`never: ${what}`);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+/** Account `a` on connection `store`, its wrap key cached (it stored epoch 0), with user key epoch 1 in its mail. */
+async function userKeyInTheMail(store: KeyStore) {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok", store);
+  await createV2Genesis(a, true);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  await b.sync();
+  await b.removeDevice(c.deviceId, new FakeCourier());
+  await a.sync();
+  const inTheMail = () => hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY);
+  assert.ok(inTheMail());
+  return { hub, a, inTheMail };
+}
+
+/** Another page of the browser, on its own connection, takes the wrap key away: forgets it, and for `replaced` makes another by storing a key of its own. */
+async function wrapKeyTaken(idb: ReturnType<typeof serialIndexedDb>, change: "deleted" | "replaced"): Promise<void> {
+  const other = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+  await forgetLocalWrapKey(other);
+  if (change === "replaced") assert.ok(await new UserKeyVault(other, "a-other").put(0, raw()));
+}
+
+test("a key a page stores under the wrap key it holds, after another page deleted or replaced that key, is kept only under the one kept: none when it is gone, sealed again under the new one", async (t) => {
+  withoutWebLocks(t);
+  const wrong: string[] = [];
+  for (const writer of ["a user key", "a host key", "a renewal"] as const) {
+    for (const change of ["deleted", "replaced"] as const) {
+      const idb = serialIndexedDb();
+      const page = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+      // The page holds the wrap key: it stored a key under it before.
+      assert.ok(await new UserKeyVault(page, "a-1").put(0, raw()));
+      await wrapKeyTaken(idb, change);
+      const k = raw();
+      const stored =
+        writer === "a user key"
+          ? new UserKeyVault(page, "a-1").put(1, k.slice())
+          : writer === "a host key"
+            ? new HostKeyVault(page, "a-1").put("m-1", 0, k.slice())
+            : new RenewalStash(page, "a-1").put(renewal("aa")).then(() => true);
+      const kept = await stored.catch(() => false);
+      // What a page after it opens.
+      const later = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+      const opens =
+        writer === "a user key"
+          ? await new UserKeyVault(later, "a-1").withRaw(1, async (key) => Buffer.from(key).equals(k)).catch(() => false)
+          : writer === "a host key"
+            ? await new HostKeyVault(later, "a-1").holds("m-1", 0, k)
+            : (await new RenewalStash(later, "a-1").get("m-1"))?.nonceHash === "aa".repeat(32);
+      const wanted = change === "deleted" ? { kept: false, opens: false, wrap: false } : { kept: true, opens: true, wrap: true };
+      const got = { kept, opens, wrap: idb.data.has("local-wrap/v1") };
+      if (JSON.stringify(got) !== JSON.stringify(wanted)) wrong.push(`${writer}, the wrap key ${change}: ${JSON.stringify(got)}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("a user key from the mail stored by a page whose wrap key another page deleted or replaced is acknowledged only once a page after it opens it", async (t) => {
+  withoutWebLocks(t);
+  for (const change of ["deleted", "replaced"] as const) {
+    const idb = serialIndexedDb();
+    const { a, inTheMail } = await userKeyInTheMail(indexedDbKeyStore(idb.factory, "rh-e2e-test"));
+    await wrapKeyTaken(idb, change);
+    if (change === "deleted") {
+      await assert.rejects(a.receiveMail(), `the wrap key ${change}: not kept`);
+      assert.ok(inTheMail(), `the wrap key ${change}: the hub keeps the mail of a key not stored`);
+    }
+    assert.equal(await a.receiveMail(), 1, `the wrap key ${change}: kept and acknowledged`);
+    assert.ok(!inTheMail());
+    const later = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), a.account);
+    assert.equal(await later.withRaw(1, async (key) => key.length), 32, `the wrap key ${change}: a page after it opens what was acknowledged`);
+  }
+});
+
+test("a user key from the mail, sealed by one page as another page of the browser wipes it, is not kept: no wrap key, no user key, nothing acknowledged", async (t) => {
+  withoutWebLocks(t);
+  const idb = serialIndexedDb();
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok", indexedDbKeyStore(idb.factory, "rh-e2e-test"));
+  await createV2Genesis(a, true);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  // A second page of a's browser, on its own connection: its commit of a user key list waits until released.
+  const second = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+  const commit = second.update!.bind(second);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let holding = false;
+  second.update = async <T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> => {
+    if (names.includes(`uk-epochs/${a.account}`) && !holding) {
+      holding = true;
+      await released;
+    }
+    return commit(names, change);
+  };
+  const page = await CloudAccount.open(hub.api(), { ...a.session }, second, { origin: HUB_ORIGIN, ...browserOf(a.store) });
+  await page.sync();
+  // b removes c: a new user key epoch in the mail.
+  await b.sync();
+  await b.removeDevice(c.deviceId, new FakeCourier());
+  const inTheMail = () => hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY);
+  assert.ok(inTheMail());
+  const looking = page.receiveMail().catch(() => 0);
+  await until(() => holding, "the second page seals the key and commits it");
+  await a.wipe();
+  release();
+  await looking;
+  assert.equal(idb.data.has("local-wrap/v1"), false, "no wrap key");
+  assert.deepEqual(
+    [...idb.data.keys()].filter((name) => name.startsWith("uk")),
+    [],
+    "no user key",
+  );
+  assert.ok(inTheMail(), "not acknowledged");
+});
+
+test("a wrap key kept from before ids is given its id by the next key stored, and by no read", async (t) => {
+  withoutWebLocks(t);
+  const idb = serialIndexedDb();
+  const k0 = raw();
+  assert.ok(await new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-1").put(0, k0.slice()));
+  // An install from before ids: its wrap key has none.
+  idb.data.delete("local-wrap/v1#id");
+  const page = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-1");
+  assert.ok(await page.withRaw(0, async (key) => Buffer.from(key).equals(k0)));
+  assert.equal(idb.data.has("local-wrap/v1#id"), false, "a read writes no id");
+  const k1 = raw();
+  assert.ok(await page.put(1, k1.slice()));
+  assert.equal(typeof idb.data.get("local-wrap/v1#id"), "string", "the next key stored gives the wrap key its id");
+  assert.equal((await readBack(idb)).get(1), Buffer.from(k1).toString("hex"));
+});
+
+test("a read forgetting a wrap key that never opens again leaves the key another page made in its place meanwhile, and what that one sealed", async (t) => {
+  withoutWebLocks(t);
+  const idb = serialIndexedDb();
+  assert.ok(await new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-1").put(0, raw()));
+  // A page whose browser hands back every wrap key as nothing (one that never opens again here), on a store that keeps new keys.
+  const blind = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+  const asNothing = (name: string, value: unknown) => (name === "local-wrap/v1" && value !== undefined ? null : value);
+  const get = blind.get.bind(blind);
+  blind.get = async (name) => asNothing(name, await get(name));
+  const commit = blind.update!.bind(blind);
+  blind.update = <T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> =>
+    commit(names, (values) => change(values.map((value, i) => asNothing(names[i], value))));
+  // Another page replaces the wrap key, and stores a key under the new one, as the read lists what the old one sealed.
+  const kb = raw();
+  const list = blind.list!.bind(blind);
+  let replaced = false;
+  blind.list = async (prefix) => {
+    if (!replaced) {
+      replaced = true;
+      await wrapKeyTaken(idb, "deleted");
+      assert.ok(await new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-2").put(0, kb.slice()));
+    }
+    return list(prefix);
+  };
+  await assert.rejects(new UserKeyVault(blind, "a-1").key(0));
+  assert.ok(replaced, "the read went on to forget the wrap key");
+  assert.ok(idb.data.get("local-wrap/v1") instanceof CryptoKey, "the other page's wrap key stays");
+  const later = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-2");
+  assert.ok(await later.withRaw(0, async (key) => Buffer.from(key).equals(kb)), "and what it sealed");
 });

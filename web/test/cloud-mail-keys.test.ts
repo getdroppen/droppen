@@ -30,7 +30,7 @@ import { browserOf, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairB
 /** A memory key store whose transactions (`update`) fail while `refuse` is set: as a disk that is full at the commit. */
 class RefusingCommits extends MemoryKeyStore {
   refuse = false;
-  async update<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
+  override async update<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
     if (this.refuse) throw new DOMException("the disk is full", "QuotaExceededError");
     const values: unknown[] = [];
     for (const name of names) values.push(await this.get(name));
