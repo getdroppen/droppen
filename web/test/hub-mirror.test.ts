@@ -1026,8 +1026,40 @@ test("a session whose name the stream layer keeps refusing is named so once per 
   indexSays(1);
   await until(() => source.followedUnder("a").at(-1) === 1, "the other session followed under its new epoch");
   await settle();
-  assert.ok(refused - before <= 4, `bad's name asked for once a naming, not on and on: ${refused - before} times`);
+  assert.equal(refused - before, 1, "bad's name asked for once for the keys that came, its reader's rename and the index's after it included");
+  // The index moves on, again and again, with nothing of `bad`'s changed: its name is not asked for again.
+  for (const se of [2, 1, 1]) {
+    indexSays(se);
+    await settle();
+  }
+  await until(() => source.followedUnder("a").join().endsWith("1,2,1"), "the other session renamed to epoch 2 and back");
+  assert.equal(refused - before, 1, "nor for index updates that change nothing of it");
   assert.deepEqual(rejections, [], "no rename left a rejection unhandled");
+});
+
+test("a session being named again is asked for once for the same entry and keys, however many renames are set off while that naming is under way", async (t) => {
+  const { source, mirror, indexSays } = await epochWorld();
+  t.after(() => mirror.close());
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  await until(() => source.session("a") !== undefined, "followed");
+  // Every naming of `a` from here on counted, and held up.
+  let asked = 0;
+  source.hold = (name) => name.id === "a" && ++asked > 0;
+  source.addKey(1);
+  await until(() => source.waits() === 1, "named again for the key that came");
+  // The index moves on meanwhile, again and again, with nothing of `a`'s changed.
+  for (let i = 0; i < 3; i++) {
+    indexSays(0);
+    await settle();
+  }
+  assert.equal(asked, 1, "the naming under way is the one asked for");
+  source.hold = () => false;
+  source.release();
+  await settle();
+  assert.deepEqual(source.followedUnder("a"), [0], "the same name: the same follow");
+  source.session("a")!.events.onState({ state: feedCopy("named"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  assert.deepEqual(mirror.sessionNow("claude", "a")?.state.items, [{ kind: "user", text: "named" }], "current again");
 });
 
 test("a session whose entry names no epoch, named while an older key came, is followed under the name that key gives it", async () => {

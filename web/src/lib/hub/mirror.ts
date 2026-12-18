@@ -455,6 +455,8 @@ interface SessionSlot extends StreamSlot<FeedCopy> {
   waiters: Set<() => void>;
   /** What it held or brought while it was not {@link MachineMirror.current} (a rename under way) and did not tell — a read of it refused, what its follow brought: told once it is current again. */
   unpublished?: boolean;
+  /** Its latest naming by {@link MachineMirror.renameSessions}, and the entry's epoch and keys it was asked on. */
+  asking?: { se: unknown; named: number; place: Promise<string | null> };
 }
 
 export interface MirrorOptions {
@@ -747,20 +749,19 @@ export class MachineMirror {
     for (const [key, slot] of [...this.sessions]) {
       const se = (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se;
       if (!slot.settled || this.closed) continue;
-      // Named under another epoch now — or under keys since changed (an entry without `se` is named by the lowest held), or one this device held no key for, which may have come since.
-      if (se === slot.se && slot.place && slot.named === this.keysSeen) {
-        // Else named so already: current — its entry back as it was, perhaps, a rename from it still under way — and what it held untold meanwhile told now.
+      // Named under another epoch now — or under keys since changed (an entry without `se` is named by the lowest held; a key this device held none for may be among them).
+      if (se === slot.se && slot.named === this.keysSeen) {
+        // Else named so already, and not asked for again (its name refused, perhaps, or no key held for it): current — its entry back as it was, perhaps, a rename from it still under way — and what it held untold meanwhile told now.
         this.retell(slot);
         continue;
       }
       const named = this.keysSeen;
-      let place: string | null;
-      try {
-        place = await this.placeOf(slot.source, slot.id, se);
-      } catch {
+      // One ask per entry and keys: a rename set off meanwhile on the same ones waits for the ask under way.
+      if (!slot.asking || slot.asking.se !== se || slot.asking.named !== named) {
         // A name the stream layer refuses, as at the first naming: no copy under it — named so, not tried again until the entry or the keys change, and the other sessions go on.
-        place = null;
+        slot.asking = { se, named, place: this.placeOf(slot.source, slot.id, se).catch(() => null) };
       }
+      const place = await slot.asking.place;
       if (this.closed || this.sessions.get(key) !== slot) continue;
       // Asked on what has changed since (its entry's epoch, the keys): an old answer, never committed — the rename that change set off names it.
       if (this.keysSeen !== named || (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se !== se) continue;
