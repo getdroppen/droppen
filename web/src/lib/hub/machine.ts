@@ -14,10 +14,10 @@
  * after a reconnect or a pause the channel waits for that, and "blocked" is
  * only ever said on it (see `carrier`), never on what the page heard before —
  * otherwise the try fails as {@link ChannelPending}, and the bar says the
- * page cannot reach the device yet and when it tries again. An open channel is
- * never moved between the hub and a relay; an open `auto` relay channel may
- * move make-before-break on `goaway`, "reconnect now", or controlled
- * auto-failback after `RelayPool.measure()`.
+ * page cannot reach the device yet and when it tries again. An open
+ * channel is never moved between the hub and a relay (a draining relay or
+ * "reconnect now" moves any open relay channel, and an open `auto` relay
+ * channel may also move via controlled auto-failback after `measure()`).
  *
  * The channel is opened on demand — when the first pipe is — and again after
  * it is lost (the hub or the relay restarted, the network changed, the agent
@@ -80,13 +80,14 @@ import {
 } from "@/lib/e2e";
 import { DIRECT_TIMEOUT_MS, RELAY_SILENT_MS, relayPathGone, UNACKED_TIMEOUT_MS } from "@/lib/e2e/path";
 import type { PathEvent } from "@/lib/e2e/channel";
-import { type ConnFields, connLog, deltaOf, errorFields, maskId } from "@/lib/connection-log";
+import { type ConnFields, connLog, errorFields, maskId } from "@/lib/connection-log";
 import { type DirectEnv, DirectHistory, DirectPaths } from "@/lib/transport/p2p";
 import type { Pipe, PipeKind, PipeMessage, PipeMeta, PipeOpener } from "@/lib/transport/tunnel";
 import { HUB_NO_CHANNELS, LINK_LOST } from "./link";
 import type { CloudAccount } from "./account";
+import { channelSampler, FrameQueue } from "./machine-helpers";
 import type { HubLink } from "./link";
-import { decidePoolFailback } from "./relay-failback";
+import { AutoFailbackController } from "./relay-failback";
 import { INITIAL_MEASURE_WAIT_MS, type RelayChoice, type RelayEntry, type RelayPool, RelayRefused } from "./relays";
 import type { RelayLink } from "./relay-link";
 
@@ -141,9 +142,17 @@ export const AGENT_HANDSHAKE_REFUSED = 4401;
 export const RELAY_PATH_GONE = 4000;
 
 /**
- * Watch a channel's carrier path (`driver.onpaths`): once `relayPathGone`
- * holds (not merely slow, and not while a direct path carries), close the
- * channel (`RELAY_PATH_GONE`) and wake `carrier` once.
+ * The page's watch on a channel's carrier path, as its driver's `onpaths`:
+ * once the path is gone (`relayPathGone`) — not merely slow — the channel is
+ * closed ({@link RELAY_PATH_GONE}) and the carrier (`carrier`, a relay link)
+ * woken with its short deadline, once: a dead relay link must be replaced
+ * before the next channel tries to use it. Rather than stall until the relay
+ * link's own 60 s silence, a dead path is replaced within 15 s of the last
+ * thing it brought. A probe answered late while data keeps coming is a slow
+ * link, not a dead one — its answer waits behind what the channel's window
+ * let the agent send first — and replacing that channel only had the page
+ * ask for the same data again, over and over. Nor is the channel closed while
+ * a direct path carries it ({@link relayGone}).
  */
 export function watchRelayPath(driver: ChannelDriver, carrier: { wake(): void } | null, onGone?: (stats: PathStats) => void): (stats: PathStats) => void {
   let fired = false;
@@ -177,7 +186,15 @@ function channelQuietMs(driver: ChannelDriver): number {
   return driver.diagnostics().lastRxAgoMs ?? Number.POSITIVE_INFINITY;
 }
 
-/** Connection log `timeout` fields for a direct path given up on a deadline (`null` otherwise). */
+/**
+ * The connection log's `timeout` for a direct path given up on a deadline
+ * (`null` for any other way it went): which, after how long, and what the
+ * deadline was made of — the limit it came to, its floor and what the load
+ * added, the bytes that stood ahead and the rate they were timed at (whole
+ * bytes a second; `rateMeasured`: false while the path had shown none and
+ * `ASSUMED_BYTES_PER_MS` stood in), the round trip, and which bulk was
+ * reckoned with. Numbers and flags only.
+ */
 export function directTimeoutFields(on: string, event: Extract<PathEvent, { type: "directDown" }>): ConnFields | null {
   if (!event.timer) return null;
   const d = event.deadline;
@@ -217,11 +234,22 @@ export interface MachineChannelOptions {
   directEnv?: Partial<DirectEnv>;
   /** The relays to open the channel through (none: the hub, as before relays). */
   relays?: RelayPool;
-  /** Isolated-host renewal channel only (`docs/host-identity-rotation.md` §3.8, `/rh/rotate`); every other channel throws {@link ChannelIsolated}. */
+  /**
+   * The one channel an isolated host may be reached on (docs/host-identity-rotation.md
+   * §3.8): opened for a renewal confirmed on the device, for its `/rh/rotate`
+   * call alone — no key goes on it, nothing else is asked, and it is closed
+   * after. The hub routes it only while that host has an open
+   * `assurance = 1` attempt. Every other channel to an isolated host is
+   * refused ({@link ChannelIsolated}).
+   */
   isolatedRenewal?: boolean;
 }
 
-/** The relay or hub refused the channel, with its reason if any. */
+/**
+ * The relay or the hub would not carry the channel, with the reason it gave,
+ * if any (its own words, shown as they are: `errorText` puts them in the
+ * reader's sentence).
+ */
 export class ChannelRefused extends Error {
   constructor(
     readonly by: "relay" | "hub",
@@ -232,7 +260,13 @@ export class ChannelRefused extends Error {
   }
 }
 
-/** No relay can carry the channel and the hub carries none (only on fresh presence, never {@link ChannelPending}). */
+/**
+ * Why no channel can open now: no relay can carry it, and the hub carries
+ * none (the bar says so). Said only on what holds now — what the hub said of
+ * the machine on the connection signed in now, the relay list fetched again
+ * if it is old, relays given up on after failures tried after all — never on
+ * what the page heard before a pause ({@link ChannelPending}).
+ */
 export class ChannelBlocked extends Error {
   constructor(readonly kind: "noRelay" | "agentTooOld") {
     super(kind === "noRelay" ? "no relay available" : "the device's agent is too old to be reached");
@@ -240,7 +274,13 @@ export class ChannelBlocked extends Error {
   }
 }
 
-/** The hub has not yet reported where the machine is since connecting/resuming ({@link PRESENCE_WAIT_MS}). */
+/**
+ * No channel yet, and nothing to say it cannot open: the hub has not said
+ * where the machine is since the link (re)connected or the page came back
+ * ({@link PRESENCE_WAIT_MS}). Not {@link ChannelBlocked}: the bar says when
+ * the page tries again, and the next try (the hub's word on the machine starts one)
+ * places the channel on what it says.
+ */
 export class ChannelPending extends Error {
   constructor() {
     super("waiting for the hub to say where the device is");
@@ -248,7 +288,12 @@ export class ChannelPending extends Error {
   }
 }
 
-/** Machine is isolated (`docs/host-identity-rotation.md` §3.8): renew its identity key on the device first. */
+/**
+ * The machine is isolated (docs/host-identity-rotation.md §3.8): a key it
+ * renewed away from signed in again, and nothing since confirmed its
+ * identity on the device itself — its identity may be someone else's. No
+ * channel opens to it until it is renewed with the code its screen shows.
+ */
 export class ChannelIsolated extends Error {
   constructor(readonly machine: string) {
     super(`${machine} is isolated: renew its identity key on the device first`);
@@ -286,6 +331,7 @@ interface Carried {
   route: ChannelRoute;
   link: RelayLink | null;
   unmeasured?: boolean;
+  measureSeq?: number;
 }
 
 /** Where a try to open a channel is: `connect` says it as {@link MachineChannel.step}; a move says nothing. */
@@ -331,6 +377,7 @@ interface OpenedChannel {
   logOn: string;
   attempt: number;
   unmeasured?: boolean;
+  measureSeq?: number;
 }
 
 /**
@@ -342,88 +389,6 @@ const closeRules = new WeakMap<ChannelDriver, "relay_silent" | "moved" | "key" |
 
 /** The numbers the relay rule closed a channel on (`relayPathGone`), for its `channel.close`. */
 const relayGoneStats = new WeakMap<ChannelDriver, { relayProbeAgeMs: number | null; relayQuietMs: number | null }>();
-
-/** What the connection log samples of a running channel once a second (`pipes`: those open on it). */
-function channelSampler(driver: ChannelDriver, pipes: () => number) {
-  const deltas = { relayTx: deltaOf(), relayRx: deltaOf(), directTx: deltaOf(), directRx: deltaOf() };
-  return () => {
-    if (driver.isClosed) return null;
-    const d = driver.diagnostics();
-    const moved = {
-      tx: deltas.relayTx(d.relayTx),
-      rx: deltas.relayRx(d.relayRx),
-      dtx: deltas.directTx(d.directTx),
-      drx: deltas.directRx(d.directRx),
-    };
-    const paths = driver.paths;
-    const open = pipes();
-    const waiting = d.heldTx + d.queued + (d.dcBuffered ?? 0) + (d.unackedBytes ?? 0) + (d.heldRxBytes ?? 0);
-    return {
-      fields: {
-        ...moved,
-        // Bytes sent and not yet credited back by the carrier (`INITIAL_CREDIT` less what is left), and a sealed frame waiting for credit.
-        inflight: d.inflight,
-        // This page's pace on the path carrying its frames (`lib/e2e/pace.ts`): what may be in flight, what it counts as out, the delivery rate (bytes/s) and the minimum round trip it measured.
-        cap: d.cap,
-        capInflight: d.capInflight,
-        rate: d.rate,
-        minRttMs: d.minRttMs,
-        capDefers: d.capDefers,
-        heldTx: d.heldTx,
-        queued: d.queued,
-        dcBuf: d.dcBuffered,
-        unacked: d.unackedBytes,
-        unackedN: d.unackedFrames,
-        heldRx: d.heldRxBytes,
-        probes: d.probesOut,
-        oldestProbeMs: d.oldestProbeMs,
-        relayRttMs: paths?.relayRttMs ?? null,
-        // What the relay rule judges by: the oldest hub probe's age (sent or waiting for credit), and how long nothing has come over the hub.
-        relayProbeAgeMs: paths?.relayProbeAgeMs ?? null,
-        relayQuietMs: paths?.relayQuietMs ?? null,
-        directRttMs: paths?.direct ? paths.directRttMs : null,
-        path: paths?.direct ? "direct" : "carrier",
-        streams: d.streams,
-        pipes: open,
-      },
-      // Traffic decides it: bytes that moved, or bytes waiting to. An open socket that says nothing (a feed) is not busy.
-      busy: moved.tx + moved.rx + moved.dtx + moved.drx > 0 || waiting > 0,
-    };
-  };
-}
-
-/** Frames for one `ch`, awaited one at a time until a driver takes over. */
-class FrameQueue {
-  private readonly frames: Frame[] = [];
-  private waiter: ((f: Frame | null) => void) | null = null;
-
-  push(frame: Frame): void {
-    if (this.waiter) {
-      const w = this.waiter;
-      this.waiter = null;
-      w(frame);
-    } else this.frames.push(frame);
-  }
-
-  next(timeoutMs: number): Promise<Frame | null> {
-    const ready = this.frames.shift();
-    if (ready) return Promise.resolve(ready);
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiter = null;
-        resolve(null);
-      }, timeoutMs);
-      this.waiter = (f) => {
-        clearTimeout(timer);
-        resolve(f);
-      };
-    });
-  }
-
-  drain(): Frame[] {
-    return this.frames.splice(0);
-  }
-}
 
 /** Bridge message header on the wire (`[kind u8][len u32]`). */
 const BRIDGE_HEADER = 5;
@@ -566,38 +531,61 @@ export class MachineChannel implements PipeOpener {
   error: string | null = null;
   /** How long the last handshake took, for display. */
   handshakeMs: number | null = null;
-  /** Why the agent last refused a handshake: `stale` (needs attestation) or `needEntries` (behind). */
+  /**
+   * Why the agent last refused a handshake, if it did: `stale` (no recent
+   * attestation of its head from another full device yet — after a chain
+   * change, until one vouches for it) or `needEntries` (it is behind).
+   */
   lastRefusal: "stale" | "needEntries" | null = null;
-  /** The refusal the last try ended in ({@link ChannelRefusal}); cleared once a channel opens. */
+  /**
+   * The refusal the last try ended in, if it ended in one (see
+   * {@link ChannelRefusal}): unlike `error` it outlives the next try's
+   * "connecting", so the page can say why it is not getting in. Cleared once a
+   * channel opens.
+   */
   refusal: ChannelRefusal | null = null;
   /** Whether the try now running ended in a refusal ({@link refuse}): a try that failed some other way does not keep an older one. */
   private refusedThisTry = false;
-  /** How the open channel reaches the machine (`paths/1`), or `null`. */
+  /**
+   * How the open channel reaches the machine — over a direct path or the hub,
+   * and each path's latest round trip — when the agent sequences frames
+   * (`paths/1`); `null` otherwise.
+   */
   paths: PathStats | null = null;
   /** Which relay (or the hub) the open channel goes through. */
   route: ChannelRoute | null = null;
   /** Why the channel cannot open now, when that is the reason. */
   blocked: ChannelBlocked["kind"] | null = null;
-  /** Current wait step while `connecting` ({@link ConnectStep}); `null` during {@link move} or otherwise. */
+  /**
+   * What the channel being opened waits on now, while it is `connecting`
+   * (see {@link ConnectStep}); `null` between those waits and otherwise. A
+   * move of an open channel ({@link move}) does not say: the page is live.
+   */
   step: ConnectStep | null = null;
   private driver: ChannelDriver | null = null;
-  /** Drivers whose `close` arrived while still draining queued frames: nothing new goes on them. */
+  /**
+   * Drivers whose `close` has reached them (the carrier went away, or the
+   * agent ended the channel) but which are still working through what came
+   * before it: nothing new goes on them.
+   */
   private readonly ending = new WeakSet<ChannelDriver>();
   private carrierOff: (() => void) | null = null;
   private moving: Promise<boolean> | null = null;
   private direct: DirectPaths | null = null;
-  /** Direct-path backoff history shared across channels to this machine. */
+  /**
+   * How direct paths to this machine have fared, across its channels: a
+   * channel opened after the hub connection came back carries on with the
+   * backoff (and the run of paths that died young) its predecessor left.
+   */
   private readonly directHistory = new DirectHistory();
   private connecting: Promise<ChannelDriver> | null = null;
   /** Bumped on {@link close} so an in-flight `connect` or `move` cannot install a channel after close. */
   private epoch = 0;
   /** The machine's DH key the installed channel's handshake went to. */
   private responder: Bytes | null = null;
-  /** Listening to the account and relay measurements while a channel is installed. */
+  /** Listening to the account while a channel is installed (only then): a renewal of the machine's key closes it. */
   private offAccount: (() => void) | null = null;
-  private offMeasure: (() => void) | null = null;
-  private lastFailbackAt: number | null = null;
-  private openedUnmeasured = false;
+  private readonly failback: AutoFailbackController;
   private readonly listeners = new Set<(status: MachineStatus) => void>();
   private readonly pathListeners = new Set<(paths: PathStats | null) => void>();
   private readonly openListeners = new Set<() => void>();
@@ -618,6 +606,19 @@ export class MachineChannel implements PipeOpener {
     this.logDevice = maskId(machine);
     // Whatever names the machine in a reason or an error (`ChannelIsolated`, say) names its hash in the log.
     connLog.hide(machine);
+    this.failback = new AutoFailbackController({
+      pool: () => this.options.relays,
+      status: () => this.status,
+      live: () => this.live() !== null,
+      moving: () => this.moving !== null,
+      connecting: () => this.connecting !== null,
+      route: () => this.route,
+      paths: () => this.paths,
+      machine,
+      onRelays: () => new Set(this.link.presence.get(this.machine)?.via.map((v) => v.relay) ?? []),
+      sameDriver: (d) => this.driver === d,
+      moveTo: (exclude, target) => void this.move(exclude, target),
+    });
   }
 
   /** Log `name` about this machine's channel (its masked id added). Never throws: logging has no say in the channel. */
@@ -902,9 +903,12 @@ export class MachineChannel implements PipeOpener {
     if (this.account.isolated?.(this.machine) && !this.options.isolatedRenewal) return Promise.reject(new ChannelIsolated(this.machine));
     const driver = this.live();
     if (driver) return Promise.resolve(driver);
-    this.connecting ??= this.connect().finally(() => {
-      this.connecting = null;
-    });
+    if (!this.connecting) {
+      const pending = this.connect().finally(() => {
+        if (this.connecting === pending) this.connecting = null;
+      });
+      this.connecting = pending;
+    }
     return this.connecting;
   }
 
@@ -938,7 +942,7 @@ export class MachineChannel implements PipeOpener {
     this.driver?.close(1000, "done");
     this.driver = null;
     this.responder = null;
-    this.openedUnmeasured = false;
+    this.failback.reset();
     this.unwatchKey();
     this.carrierOff?.();
     this.carrierOff = null;
@@ -954,54 +958,68 @@ export class MachineChannel implements PipeOpener {
 
   /**
    * Open a new channel (excluding `exclude`d relays, or targeting `onlyRelay`
-   * for controlled auto-failback) and move onto it before closing the old one.
+   * for controlled auto-failback) and move onto it before closing the old one:
+   * what a `goaway`, the picker's "reconnect now", and auto-failback do.
+   * Whether it moved.
    */
-  move(exclude: ReadonlySet<string> = new Set(), onlyRelay?: string): Promise<boolean> {
-    if (!this.live()) return onlyRelay ? Promise.resolve(false) : this.ensure().then(() => true);
-    this.moving ??= (async () => {
+  async move(exclude: ReadonlySet<string> = new Set(), onlyRelay?: string): Promise<boolean> {
+    if (!onlyRelay && this.moving && this.failback.movingOnlyRelay) {
       const epoch = this.epoch;
-      try {
-        const old = this.driver;
-        const oldDirect = this.direct;
-        const oldOff = this.carrierOff;
-        const from = this.route;
-        this.log("path.switch", { why: "move", from: from ? routeName(from) : null, avoid: [...exclude].join(",") || undefined });
-        const next = await this.openChannel(exclude, quiet, onlyRelay);
-        const failbackStale =
-          onlyRelay !== undefined && (this.paths?.direct === true || this.options.relays?.manual !== null || this.route?.kind !== "relay" || this.route.mode !== "auto");
-        if (this.epoch !== epoch || failbackStale) {
-          this.disposeOpened(next, "done");
-          return false;
-        }
-        // Re-read the active channel in case a reconnect or another replacement swapped it while `openChannel` ran.
-        const current = this.driver;
-        const currentDirect = this.direct;
-        const currentOff = this.carrierOff;
-        this.log("path.switch", { why: "moved", from: from ? routeName(from) : null, to: routeName(next.route) });
-        this.install(next);
-        this.checkKey();
-        // The old channel (and any intermediate replacement) lives on a moment for what is in flight on it, then goes.
-        setTimeout(() => {
-          currentDirect?.close();
-          if (current) closeRules.set(current, "moved");
-          current?.close(1000, "moved");
-          currentOff?.();
-          if (old && old !== current) {
-            oldDirect?.close();
-            closeRules.set(old, "moved");
-            old.close(1000, "moved");
-            oldOff?.();
+      await this.moving;
+      if (this.epoch !== epoch) return false;
+      return this.move(exclude);
+    }
+    if (!this.live()) return onlyRelay ? false : this.ensure().then(() => true);
+    if (!this.moving) {
+      this.failback.movingOnlyRelay = onlyRelay !== undefined;
+      this.moving = (async () => {
+        const epoch = this.epoch;
+        let installed: OpenedChannel | null = null;
+        try {
+          const old = this.driver;
+          const oldDirect = this.direct;
+          const oldOff = this.carrierOff;
+          const from = this.route;
+          this.log("path.switch", { why: "move", from: from ? routeName(from) : null, avoid: [...exclude].join(",") || undefined });
+          const next = await this.openChannel(exclude, quiet, onlyRelay);
+          if (this.epoch !== epoch || (onlyRelay !== undefined && this.failback.isStaleMove(this.options.relays))) {
+            this.disposeOpened(next, "done");
+            return false;
           }
-        }, MOVE_GRACE_MS);
-        return true;
-      } catch (error) {
-        console.warn("cloud: moving the channel:", error);
-        this.log("path.switch", { why: "move failed", ...errorFields(error) }, "warn");
-        return false;
-      } finally {
-        this.moving = null;
-      }
-    })();
+          // Re-read the active channel in case a reconnect or another replacement swapped it while `openChannel` ran.
+          const current = this.driver;
+          const currentDirect = this.direct;
+          const currentOff = this.carrierOff;
+          this.log("path.switch", { why: "moved", from: from ? routeName(from) : null, to: routeName(next.route) });
+          this.install(next);
+          if (this.status !== "open") this.setStatus("open");
+          this.checkKey();
+          installed = next;
+          // The old channel (and any intermediate replacement) lives on a moment for what is in flight on it, then goes.
+          setTimeout(() => {
+            currentDirect?.close();
+            if (current) closeRules.set(current, "moved");
+            current?.close(1000, "moved");
+            currentOff?.();
+            if (old && old !== current) {
+              oldDirect?.close();
+              closeRules.set(old, "moved");
+              old.close(1000, "moved");
+              oldOff?.();
+            }
+          }, MOVE_GRACE_MS);
+          return true;
+        } catch (error) {
+          console.warn("cloud: moving the channel:", error);
+          this.log("path.switch", { why: "move failed", ...errorFields(error) }, "warn");
+          return false;
+        } finally {
+          this.moving = null;
+          this.failback.movingOnlyRelay = false;
+          if (installed && this.driver === installed.driver) this.failback.scheduleCatchup(installed.driver, installed.measureSeq);
+        }
+      })();
+    }
     return this.moving;
   }
 
@@ -1020,39 +1038,33 @@ export class MachineChannel implements PipeOpener {
     }
   }
 
-  /** Re-evaluate a live `auto` relay channel after `RelayPool.measure()` completes. */
-  private maybeFailback(): void {
-    const pool = this.options.relays;
-    if (!pool) return;
-    const on = new Set(this.link.presence.get(this.machine)?.via.map((v) => v.relay) ?? []);
-    const decision = decidePoolFailback(pool, {
-      status: this.status,
-      live: this.live() !== null,
-      moving: this.moving !== null,
-      connecting: this.connecting !== null,
-      route: this.route,
-      paths: this.paths,
-      machine: this.machine,
-      lastFailbackAt: this.lastFailbackAt,
-      openedUnmeasured: this.openedUnmeasured,
-      on,
-    });
-    if (decision.clearUnmeasured) this.openedUnmeasured = false;
-    if (!decision.target || !pool.directory) return;
-    this.openedUnmeasured = false;
-    this.lastFailbackAt = pool.nowMs();
-    const exclude = new Set(pool.directory.relays.filter((r) => r.id !== decision.target).map((r) => r.id));
-    void this.move(exclude, decision.target);
-  }
-
   /**
-   * Pick a carrier for a new channel: a relay (chosen, ticketed, machine on
-   * it) or the hub; when the hub carries none, waits for fresh presence and
-   * tries once more (`again`) before reporting {@link ChannelBlocked} or
-   * {@link ChannelPending}. With `onlyRelay` set (auto-failback), aborts
-   * instead of falling back to another relay or the hub.
+   * The carrier for a new channel: a relay (chosen, ticketed, the machine on
+   * it) when one can carry it, else the hub — unless the hub said on this
+   * connection that it carries none: then the channel is blocked. A relay
+   * that cannot be reached goes into `skip` (this try dials it no more).
+   *
+   * It is placed on what the hub says of the machine now: after the link
+   * (re)connected, or the page came back from a pause, it first waits for
+   * that ({@link PRESENCE_WAIT_MS}) — what the page heard before (on no relay,
+   * say, while the machine renewed its key) is not where it is now. And with
+   * nowhere to go while the hub carries none, it looks once more (`again`) —
+   * the relay list fetched again if it is old, relays given up on after
+   * failures (while the phone slept or was offline, say) tried after all —
+   * before saying no relay can carry it; and it says that only on presence
+   * heard now ({@link ChannelPending} otherwise).
+   *
+   * What it waits on is said to `report` as it goes (the `presence` and
+   * `relay` steps).
    */
-  private async carrier(skip: Set<string>, again = false, waited = new Set<string>(), report: StepReport = quiet, onlyRelay?: string): Promise<Carried> {
+  private async carrier(
+    skip: Set<string>,
+    again = false,
+    waited = new Set<string>(),
+    report: StepReport = quiet,
+    onlyRelay?: string,
+    measureWait = { done: false },
+  ): Promise<Carried> {
     const pool = this.options.relays;
     const presence = () => this.link.presence.get(this.machine);
     if (pool && !this.link.presenceFresh) {
@@ -1065,7 +1077,7 @@ export class MachineChannel implements PipeOpener {
     const hub = async (): Promise<Carried> => {
       if (onlyRelay) throw new ChannelBlocked("noRelay");
       if (this.link.carriesChannels) return { carrier: this.link, route: { kind: "hub" }, link: null };
-      if (pool && !again && (pool.ageMs() > DIRECTORY_FRESH_MS || pool.benched().length > 0)) return this.carrier(skip, true, waited, report);
+      if (pool && !again && (pool.ageMs() > DIRECTORY_FRESH_MS || pool.benched().length > 0)) return this.carrier(skip, true, waited, report, undefined, measureWait);
       if (pool && !this.link.presenceFresh) throw new ChannelPending();
       throw this.blockedNow();
     };
@@ -1074,10 +1086,14 @@ export class MachineChannel implements PipeOpener {
     if (pool) report({ kind: "relay", city: null });
     const dir = pool ? await pool.ready(again ? DIRECTORY_FRESH_MS : undefined) : null;
     if (!pool || !dir || dir.relays.length === 0) return hub();
-    if (!onlyRelay && !pool.manual) await pool.waitMeasured(INITIAL_MEASURE_WAIT_MS);
+    if (!onlyRelay && !pool.manual && !measureWait.done) {
+      measureWait.done = true;
+      await pool.waitMeasured(INITIAL_MEASURE_WAIT_MS);
+    }
     const via = () => presence()?.via.map((v) => v.relay) ?? [];
     const benched = again;
     const unmeasured = !pool.hasAnyDeviceRtt();
+    const measureSeq = pool.measureSeq;
     let choice = pool.choose(this.machine, skip, new Set(via()), { benched });
     this.logChoice(pool, choice, via(), skip, again ? "again" : "first");
     if (!choice || (onlyRelay && choice.relay.id !== onlyRelay)) return hub();
@@ -1091,9 +1107,9 @@ export class MachineChannel implements PipeOpener {
         ticketed = false;
         if (!(error instanceof RelayRefused)) pool.noteFailure(choice.relay.id, error instanceof Error ? error.message : String(error));
       }
-      // With nowhere else to go (no other relay the machine is on, no hub), it is worth waiting for.
+      // With nowhere else to go (or during background failback while the old channel stays live), wait longer for attach.
       const chosen = choice.relay.id;
-      const alone = !onlyRelay && !via().some((r) => r !== chosen && !skip.has(r)) && !this.link.carriesChannels;
+      const alone = Boolean(onlyRelay) || (!via().some((r) => r !== chosen && !skip.has(r)) && !this.link.carriesChannels);
       // (Not twice in one try: a second look does not wait again for a relay the first waited for.)
       const wait = waited.has(chosen) ? 0 : alone ? ATTACH_WAIT_ALONE_MS : ATTACH_WAIT_MS;
       waited.add(chosen);
@@ -1125,13 +1141,14 @@ export class MachineChannel implements PipeOpener {
       // It failed (counted: a manual choice gives way after three); this channel goes elsewhere.
       if (onlyRelay || skip.has(choice.relay.id)) return hub();
       skip.add(choice.relay.id);
-      return this.carrier(skip, again, waited, report);
+      return this.carrier(skip, again, waited, report, undefined, measureWait);
     }
     return {
       carrier: link,
       link,
       route: { kind: "relay", relay: choice.relay, mode: choice.mode, emergency: choice.emergency || pool.emergency(choice.relay.id) },
       unmeasured,
+      measureSeq,
     };
   }
 
@@ -1197,14 +1214,16 @@ export class MachineChannel implements PipeOpener {
   private async connect(): Promise<ChannelDriver> {
     const epoch = this.epoch;
     this.setStatus("connecting");
+    let opened: OpenedChannel | null = null;
     try {
       await this.link.waitOpen();
       if (this.epoch !== epoch) throw new Error("the device is no longer open on this page");
-      const opened = await this.openChannel(new Set(), (step) => {
+      opened = await this.openChannel(new Set(), (step) => {
         if (this.epoch === epoch) this.setStep(step);
       });
       if (this.epoch !== epoch) {
         this.disposeOpened(opened, "done");
+        opened = null;
         throw new Error("the device is no longer open on this page");
       }
       this.setStep(null);
@@ -1222,6 +1241,9 @@ export class MachineChannel implements PipeOpener {
       if (!this.refusedThisTry) this.refusal = null;
       if (this.status !== "offline") this.setStatus("error", error instanceof Error ? error.message : String(error));
       throw error;
+    } finally {
+      this.connecting = null;
+      if (opened && this.driver === opened.driver) this.failback.scheduleCatchup(opened.driver, opened.measureSeq);
     }
   }
 
@@ -1243,7 +1265,8 @@ export class MachineChannel implements PipeOpener {
     this.direct = opened.direct;
     this.carrierOff = opened.off;
     this.responder = opened.responder;
-    this.openedUnmeasured = opened.unmeasured === true;
+    if (route.kind === "relay") this.options.relays?.noteSuccess(route.relay.id);
+    this.failback.onInstall(opened.unmeasured === true);
     this.watchKey();
     this.setPaths(driver.paths);
     this.setRoute(opened.route);
@@ -1260,8 +1283,11 @@ export class MachineChannel implements PipeOpener {
   /** A channel to the machine — handshake, driver, direct path — not installed yet; what it waits on is said to `report`. */
   private async openChannel(exclude: ReadonlySet<string>, report: StepReport = quiet, onlyRelay?: string): Promise<OpenedChannel> {
     const skip = new Set(exclude);
-    this.lastRefusal = null;
-    this.refusedThisTry = false;
+    const measureWait = { done: false };
+    if (!onlyRelay) {
+      this.lastRefusal = null;
+      this.refusedThisTry = false;
+    }
     // A handshake that failed other than by the agent's refusal has had the chain synced and been tried again.
     let resynced = false;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
@@ -1275,7 +1301,7 @@ export class MachineChannel implements PipeOpener {
       if (!chain.machine(this.machine)) await this.account.sync();
       // Only a device that manages the account vouches for the chain head; the hub refuses anyone else's (as `ChainFollower` does).
       if (this.account.isAdmin) this.link.attest(await this.account.attestation());
-      const { carrier, route, link: relayLink, unmeasured } = await this.carrier(skip, false, new Set(), report, onlyRelay);
+      const { carrier, route, link: relayLink, unmeasured, measureSeq } = await this.carrier(skip, false, new Set(), report, onlyRelay, measureWait);
       report({ kind: "handshake" });
       const relay = route.kind === "relay" ? route.relay.id : null;
       const queue = new FrameQueue();
@@ -1302,7 +1328,7 @@ export class MachineChannel implements PipeOpener {
         if (first.type === "close") {
           this.log("handshake.fail", { on, code: first.code, reason: first.reason, ms: performance.now() - started });
           if (first.code === AGENT_UNSAVED) {
-            this.refuse({ kind: "unsaved" });
+            if (!onlyRelay) this.refuse({ kind: "unsaved" });
             throw new Error("the device could not save its record of who connects to it");
           }
           if (first.code === AGENT_HANDSHAKE_REFUSED && !resynced) {
@@ -1320,7 +1346,7 @@ export class MachineChannel implements PipeOpener {
               continue;
             }
             if (first.code === RELAY_FORBIDDEN) {
-              this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
+              if (!onlyRelay) this.refuse({ kind: "notAccepted", by: "relay", why: first.reason || null });
               throw new ChannelRefused("relay", first.reason || null);
             }
             if (onlyRelay) throw new ChannelBlocked("noRelay");
@@ -1340,7 +1366,7 @@ export class MachineChannel implements PipeOpener {
             throw new Error("the device is offline");
           }
           if (first.code === HUB_FORBIDDEN) {
-            this.refuse({ kind: "notAccepted", by: "hub", why: first.reason || null });
+            if (!onlyRelay) this.refuse({ kind: "notAccepted", by: "hub", why: first.reason || null });
             throw new ChannelRefused("hub", first.reason || null);
           }
           continue;
@@ -1363,8 +1389,10 @@ export class MachineChannel implements PipeOpener {
             continue;
           }
           this.handshakeMs = performance.now() - started;
-          this.lastRefusal = null;
-          this.refusal = null;
+          if (!onlyRelay) {
+            this.lastRefusal = null;
+            this.refusal = null;
+          }
           const features = serverFeatures(reply.server);
           const paths = features.includes(CLIENT_FEATURE);
           this.log("handshake.done", { on, ms: this.handshakeMs, paths, direct: features.includes(DIRECT_FEATURE) });
@@ -1413,13 +1441,12 @@ export class MachineChannel implements PipeOpener {
           if (paths && features.includes(DIRECT_FEATURE) && this.options.direct) {
             direct = this.directPathsFor(driver, { account: chain.account, device: this.account.deviceId, machine: this.machine });
           }
-          if (relay) this.options.relays?.noteSuccess(relay);
           handedOff = true;
-          return { driver, direct, route, off: () => offGoaway?.(), responder, logOn: on, attempt: attempt + 1, unmeasured };
+          return { driver, direct, route, off: () => offGoaway?.(), responder, logOn: on, attempt: attempt + 1, unmeasured, measureSeq };
         } catch (error) {
           this.log("handshake.fail", { on, ...errorFields(error, "why"), refused: error instanceof HandshakeError && error.kind === "refused" });
           if (error instanceof HandshakeError && error.kind === "refused") {
-            this.lastRefusal = error.reply?.status === "stale" ? "stale" : "needEntries";
+            if (!onlyRelay) this.lastRefusal = error.reply?.status === "stale" ? "stale" : "needEntries";
             // Stale: our attestation had not reached the agent; NeedEntries:
             // it is behind. Either way: sync, attest again, retry.
             await this.account.sync();
@@ -1440,7 +1467,7 @@ export class MachineChannel implements PipeOpener {
         if (!handedOff) carrier.release(ch);
       }
     }
-    if (this.lastRefusal === "stale") this.refuse({ kind: "unconfirmed" });
+    if (!onlyRelay && this.lastRefusal === "stale") this.refuse({ kind: "unconfirmed" });
     throw new Error("the device refused the channel");
   }
 
@@ -1462,14 +1489,13 @@ export class MachineChannel implements PipeOpener {
   /** Listen to the account and relay measurements while a channel is installed. */
   private watchKey(): void {
     this.offAccount ??= this.account.onChange(() => this.checkKey());
-    this.offMeasure ??= this.options.relays?.onMeasure(() => this.maybeFailback()) ?? null;
+    this.failback.watch();
   }
 
   private unwatchKey(): void {
     this.offAccount?.();
     this.offAccount = null;
-    this.offMeasure?.();
-    this.offMeasure = null;
+    this.failback.unwatch();
   }
 
   /**
@@ -1489,7 +1515,7 @@ export class MachineChannel implements PipeOpener {
     this.direct = null;
     this.driver = null;
     this.responder = null;
-    this.openedUnmeasured = false;
+    this.failback.reset();
     this.unwatchKey();
     this.carrierOff?.();
     this.carrierOff = null;

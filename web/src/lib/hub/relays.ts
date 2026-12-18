@@ -260,6 +260,8 @@ export class RelayPool {
   private unreachableSince: number | null = null;
   /** Bumped on every change, for `useSyncExternalStore`. */
   version = 0;
+  /** Bumped each time a {@link measure} pass finishes (lets channels catch up if one completed mid-handshake). */
+  measureSeq = 0;
 
   constructor(private readonly opts: RelayPoolOptions) {
     this.cachedRtts = readRttCache(this.storage(), this.now());
@@ -395,7 +397,7 @@ export class RelayPool {
       return null;
     }
     const listed = this.directory?.relays.find((r) => r.id === id);
-    if (listed && entry.origin !== undefined && entry.origin !== listed.origin) {
+    if (listed && entry.origin !== listed.origin) {
       this.cachedRtts.delete(id);
       return null;
     }
@@ -405,12 +407,15 @@ export class RelayPool {
   private pruneCachedRtts(dir: RelayDirectory): void {
     const byId = new Map(dir.relays.map((r) => [r.id, r]));
     const now = this.now();
+    let changed = false;
     for (const [id, entry] of [...this.cachedRtts]) {
       const listed = byId.get(id);
-      if (now - entry.at >= RTT_CACHE_TTL_MS || entry.at > now + RTT_CACHE_TTL_MS || (listed && entry.origin !== undefined && entry.origin !== listed.origin)) {
+      if (!listed || now - entry.at >= RTT_CACHE_TTL_MS || entry.at > now + RTT_CACHE_TTL_MS || entry.origin !== listed.origin) {
         this.cachedRtts.delete(id);
+        changed = true;
       }
     }
+    if (changed) writeRttCache(this.storage(), this.cachedRtts, now);
   }
 
   /** Session-measured HTTP ping RTT for `id` (`null` if not measured or unreachable). */
@@ -479,24 +484,32 @@ export class RelayPool {
         else signal.addEventListener("abort", onExternalAbort, { once: true });
       }
       try {
+        const round = new Map<string, number | null>();
         await Promise.all(
           dir.relays.map(async (r) => {
             const ms = await this.ping(r.origin, abort.signal);
             if (abort.signal.aborted) return;
             this.rtts.set(r.id, ms);
-            if (ms !== null) this.cachedRtts.set(r.id, { rtt: ms, at: this.now(), origin: r.origin });
-            else this.cachedRtts.delete(r.id);
+            round.set(r.id, ms);
           }),
         );
         if (abort.signal.aborted) return;
         this.measuredOnce = true;
-        if (dir.relays.length > 0) {
+        this.measureSeq += 1;
+        // An all-null round typically means offline/DNS not ready: preserve the persisted warm prior.
+        if ([...round.values()].some((ms) => ms !== null)) {
+          const now = this.now();
           const listed = new Set(dir.relays.map((r) => r.id));
           for (const id of [...this.cachedRtts.keys()]) {
             if (!listed.has(id)) this.cachedRtts.delete(id);
           }
+          for (const r of dir.relays) {
+            const ms = round.get(r.id) ?? null;
+            if (ms !== null) this.cachedRtts.set(r.id, { rtt: ms, at: now, origin: r.origin });
+            else this.cachedRtts.delete(r.id);
+          }
+          writeRttCache(this.storage(), this.cachedRtts, now);
         }
-        writeRttCache(this.storage(), this.cachedRtts, this.now());
         // Each relay's `GET /v1/ping` median (ms; `-`: it did not answer).
         const rtt = (id: string) => {
           const ms = this.rtts.get(id);

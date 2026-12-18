@@ -19,7 +19,7 @@ export const AUTO_FAILBACK_MIN_SAVING_MS = 30;
 export interface CachedRtt {
   rtt: number;
   at: number;
-  origin?: string;
+  origin: string;
 }
 
 interface RttCachePayload {
@@ -60,10 +60,10 @@ export function readRttCache(storage: RelayStorage | null | undefined, now: numb
     if (!id || !isPlainRecord(item)) continue;
     const rtt = validRtt(item.rtt);
     const at = typeof item.at === "number" && Number.isFinite(item.at) && item.at > 0 ? item.at : null;
-    const origin = item.origin === undefined ? undefined : typeof item.origin === "string" ? item.origin : null;
+    const origin = typeof item.origin === "string" && item.origin.length > 0 ? item.origin : null;
     if (rtt === null || at === null || origin === null) continue;
     if (now - at >= RTT_CACHE_TTL_MS || at > now + RTT_CACHE_TTL_MS) continue;
-    out.set(id, origin === undefined ? { rtt, at } : { rtt, at, origin });
+    out.set(id, { rtt, at, origin });
   }
   return out;
 }
@@ -74,9 +74,9 @@ export function writeRttCache(storage: RelayStorage | null | undefined, entries:
   const kept: Record<string, CachedRtt> = {};
   let count = 0;
   for (const [id, item] of entries) {
-    if (validRtt(item.rtt) === null || !Number.isFinite(item.at) || item.at <= 0) continue;
+    if (validRtt(item.rtt) === null || !Number.isFinite(item.at) || item.at <= 0 || !item.origin) continue;
     if (now - item.at >= RTT_CACHE_TTL_MS || item.at > now + RTT_CACHE_TTL_MS) continue;
-    kept[id] = item.origin === undefined ? { rtt: item.rtt, at: item.at } : { rtt: item.rtt, at: item.at, origin: item.origin };
+    kept[id] = { rtt: item.rtt, at: item.at, origin: item.origin };
     count += 1;
   }
   try {
@@ -251,4 +251,87 @@ export function decidePoolFailback(
     usable: (id) => pool.usable(id),
     choose: () => pool.chooseMeasured(state.machine, state.on),
   });
+}
+
+export interface FailbackChannelHost {
+  pool: () => RelayPool | undefined;
+  status: () => string;
+  live: () => boolean;
+  moving: () => boolean;
+  connecting: () => boolean;
+  route: () => ChannelRoute | null;
+  paths: () => PathStats | null;
+  machine: string;
+  onRelays: () => ReadonlySet<string>;
+  sameDriver: (driver: unknown) => boolean;
+  moveTo: (exclude: ReadonlySet<string>, target: string) => void;
+}
+
+/** Per-channel controller tracking auto-failback subscriptions, cooldown, and handshake-catchup checks. */
+export class AutoFailbackController {
+  private offMeasure: (() => void) | null = null;
+  lastFailbackAt: number | null = null;
+  private openedUnmeasured = false;
+  movingOnlyRelay = false;
+
+  constructor(private readonly host: FailbackChannelHost) {}
+
+  watch(): void {
+    this.offMeasure ??= this.host.pool()?.onMeasure(() => this.evaluate()) ?? null;
+  }
+
+  unwatch(): void {
+    this.offMeasure?.();
+    this.offMeasure = null;
+  }
+
+  onInstall(unmeasured: boolean): void {
+    this.openedUnmeasured = unmeasured;
+  }
+
+  reset(): void {
+    this.openedUnmeasured = false;
+    this.unwatch();
+  }
+
+  /** Catch up when a `measure()` round completed while this channel was mid-handshake. */
+  scheduleCatchup(driver: unknown, openedMeasureSeq: number | undefined): void {
+    const pool = this.host.pool();
+    if (!pool || openedMeasureSeq === undefined || pool.measureSeq === openedMeasureSeq) return;
+    queueMicrotask(() => {
+      if (this.host.sameDriver(driver) && pool.measureSeq !== openedMeasureSeq) this.evaluate();
+    });
+  }
+
+  /** Whether a finished `onlyRelay` failback channel must be discarded instead of installed. */
+  isStaleMove(pool: RelayPool | undefined): boolean {
+    if (this.host.paths()?.direct === true || pool?.manual !== null) return true;
+    const route = this.host.route();
+    if (this.host.live()) return route?.kind !== "relay" || route.mode !== "auto";
+    // Old channel dropped mid-failback: install the already-opened target unless a fresh connect is already running.
+    return this.host.connecting();
+  }
+
+  evaluate(): void {
+    const pool = this.host.pool();
+    if (!pool) return;
+    const decision = decidePoolFailback(pool, {
+      status: this.host.status(),
+      live: this.host.live(),
+      moving: this.host.moving(),
+      connecting: this.host.connecting(),
+      route: this.host.route(),
+      paths: this.host.paths(),
+      machine: this.host.machine,
+      lastFailbackAt: this.lastFailbackAt,
+      openedUnmeasured: this.openedUnmeasured,
+      on: this.host.onRelays(),
+    });
+    if (decision.clearUnmeasured) this.openedUnmeasured = false;
+    if (!decision.target || !pool.directory) return;
+    this.openedUnmeasured = false;
+    this.lastFailbackAt = pool.nowMs();
+    const exclude = new Set(pool.directory.relays.filter((r) => r.id !== decision.target).map((r) => r.id));
+    this.host.moveTo(exclude, decision.target);
+  }
 }

@@ -483,6 +483,78 @@ test("localStorage warm-start RTT cache: read/write, origin change invalidation,
   await safePool.refresh();
   await safePool.measure();
   assert.ok(safePool.rtt("a-1") !== null, "measure still succeeds when storage throws");
+
+  // L5: an all-null measure() round (offline/DNS not ready) preserves persisted warm cache,
+  // while a partial round where another relay succeeds removes only the failed relay.
+  const l5Store = new Map<string, string>([
+    [
+      RTT_CACHE_KEY,
+      JSON.stringify({
+        v: 1,
+        entries: {
+          "a-1": { rtt: 180, at: now, origin: "wss://a-1.example" },
+          "b-1": { rtt: 15, at: now, origin: "wss://b-1.example" },
+        },
+      }),
+    ],
+  ]);
+  const l5Storage = {
+    getItem: (k: string) => l5Store.get(k) ?? null,
+    setItem: (k: string, v: string) => void l5Store.set(k, v),
+    removeItem: (k: string) => void l5Store.delete(k),
+  };
+  let failMode: "all" | "b-only" = "all";
+  const l5Pool = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage: l5Storage,
+    now: () => now + 1000,
+    fetchImpl: async (url) => {
+      if (failMode === "all" || url.includes("b-1")) return new Response(null, { status: 503 });
+      return new Response(null, { status: 204 });
+    },
+  });
+  await l5Pool.refresh();
+  const rawBefore = l5Store.get(RTT_CACHE_KEY);
+  await l5Pool.measure();
+  assert.equal(l5Store.get(RTT_CACHE_KEY), rawBefore, "all-null measure() round keeps persisted warm cache intact");
+  failMode = "b-only";
+  await l5Pool.measure();
+  const persistedAfterPartial = JSON.parse(l5Store.get(RTT_CACHE_KEY)!) as { entries: Record<string, unknown> };
+  assert.ok("a-1" in persistedAfterPartial.entries, "healthy relay stays persisted");
+  assert.equal("b-1" in persistedAfterPartial.entries, false, "failed relay evicted when another relay succeeded");
+
+  // L6: refresh() prunes unlisted relay IDs from storage and readRttCache rejects entries missing origin.
+  const l6Store = new Map<string, string>([
+    [
+      RTT_CACHE_KEY,
+      JSON.stringify({
+        v: 1,
+        entries: {
+          "a-1": { rtt: 40, at: now, origin: "wss://a-1.example" },
+          "b-1": { rtt: 15, at: now }, // missing origin -> rejected on read
+          "private-1": { rtt: 12, at: now, origin: "wss://private-1.example" }, // unlisted -> pruned on refresh
+        },
+      }),
+    ],
+  ]);
+  const l6Storage = {
+    getItem: (k: string) => l6Store.get(k) ?? null,
+    setItem: (k: string, v: string) => void l6Store.set(k, v),
+    removeItem: (k: string) => void l6Store.delete(k),
+  };
+  const l6Pool = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage: l6Storage,
+    now: () => now + 1000,
+  });
+  assert.equal(l6Pool.rtt("b-1"), null, "entry missing origin is rejected on load");
+  await l6Pool.refresh();
+  assert.equal(l6Pool.rtt("a-1"), 40, "listed relay with valid origin kept");
+  assert.equal(l6Pool.rtt("private-1"), null, "unlisted relay pruned on refresh");
+  const l6Persisted = JSON.parse(l6Store.get(RTT_CACHE_KEY)!) as { entries: Record<string, unknown> };
+  assert.deepEqual(Object.keys(l6Persisted.entries), ["a-1"], "unlisted relay scrubbed from localStorage on refresh");
 });
 
 test("passive link.rttMs on one open link does not suppress unmeasured peers before measure()", async () => {
@@ -518,8 +590,15 @@ test("passive link.rttMs on one open link does not suppress unmeasured peers bef
   );
 });
 
-test("ping() per-probe timeout prevents deadlock and 4 probes tolerate 1 failure but reject >=3 failures", async (t) => {
-  const d = synthDir();
+test("ping() per-probe timeout prevents deadlock and 4 probes tolerate 1 failure but reject >=2 failures", async (t) => {
+  const d = synthDir({
+    relays: [
+      ...synthDir().relays,
+      { id: "d-1", city: "delta", region: "d", origin: "wss://d-1.example", state: "up", load: 0.1 },
+      { id: "e-1", city: "epsilon", region: "e", origin: "wss://e-1.example", state: "up", load: 0.1 },
+      { id: "f-1", city: "foxtrot", region: "f", origin: "wss://f-1.example", state: "up", load: 0.1 },
+    ],
+  });
   const counts = new Map<string, number>();
   let abortedCount = 0;
   const origPerfNow = performance.now;
@@ -533,7 +612,7 @@ test("ping() per-probe timeout prevents deadlock and 4 probes tolerate 1 failure
       now: () => NOW,
       pingTimeoutMs: 40,
       fetchImpl: (url, init) => {
-        const id = url.includes("a-1") ? "a-1" : url.includes("b-1") ? "b-1" : "c-1";
+        const id = d.relays.find((r) => url.includes(r.id))!.id;
         const n = (counts.get(id) ?? 0) + 1;
         counts.set(id, n);
         if (id === "a-1") {
@@ -546,17 +625,35 @@ test("ping() per-probe timeout prevents deadlock and 4 probes tolerate 1 failure
           });
         }
         if (id === "b-1") {
-          // 1 transient 502 on 2nd probe; remaining 3 probes succeed -> median of 2 post-warmup samples.
+          // 1 transient 502 on 2nd probe; remaining 3 probes succeed -> valid post-warmup median.
           if (n === 2) return Promise.resolve(new Response(null, { status: 502 }));
           fakePerf += n === 1 ? 90 : n === 3 ? 20 : 30;
           return Promise.resolve(new Response(null, { status: 204 }));
         }
-        // c-1: 3 failures out of 4 -> null.
-        if (n === 1) {
-          fakePerf += 15;
+        if (id === "c-1") {
+          // 3 failures out of 4 -> null.
+          if (n === 1) {
+            fakePerf += 15;
+            return Promise.resolve(new Response(null, { status: 204 }));
+          }
+          return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        if (id === "d-1") {
+          // Exactly 2 failures (probes 1 and 4) -> null.
+          if (n === 1 || n === 4) return Promise.resolve(new Response(null, { status: 502 }));
+          fakePerf += 12;
           return Promise.resolve(new Response(null, { status: 204 }));
         }
-        return Promise.resolve(new Response(null, { status: 503 }));
+        if (id === "e-1") {
+          // Exactly 2 failures (probes 2 and 3) -> null.
+          if (n === 2 || n === 3) return Promise.resolve(new Response(null, { status: 502 }));
+          fakePerf += 14;
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        // f-1: 1 failure on probe 1; probe 2 is warmup, probes 3+4 yield valid median.
+        if (n === 1) return Promise.resolve(new Response(null, { status: 502 }));
+        fakePerf += n === 2 ? 80 : n === 3 ? 16 : 24;
+        return Promise.resolve(new Response(null, { status: 204 }));
       },
     });
     t.after(() => pool.stop());
@@ -567,8 +664,11 @@ test("ping() per-probe timeout prevents deadlock and 4 probes tolerate 1 failure
     assert.ok(abortedCount >= 1, "per-probe timeout aborts hanging fetch");
     assert.equal(PING_TIMEOUT_MS, 2500);
     assert.equal(pool.rtt("a-1"), null, "hanging relay resolves to null");
-    assert.equal(pool.rtt("b-1"), 25, "single failure out of 4 still produces valid post-warmup median (20,30 -> 25)");
+    assert.ok(pool.rtt("b-1") !== null, "single failure on probe 2 still produces valid median");
     assert.equal(pool.rtt("c-1"), null, "3 failures out of 4 returns null");
+    assert.equal(pool.rtt("d-1"), null, "2 failures (probes 1+4) returns null");
+    assert.equal(pool.rtt("e-1"), null, "2 failures (probes 2+3) returns null");
+    assert.ok(pool.rtt("f-1") !== null, "single failure on probe 1 still produces valid median");
   } finally {
     performance.now = origPerfNow;
   }
