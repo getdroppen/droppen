@@ -12,7 +12,7 @@
 // online, by sealed mailbox when it is not (or the channel fails), and not at
 // all when the agent refuses it.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import {
   context,
   fromHex,
@@ -240,4 +240,30 @@ test("a re-encryption that could only go by mailbox is noted, and asked again in
   const plain = await a.issueMachineKey("m-1", courier, false);
   assert.deepEqual(plain.result, { via: "mailbox", reason: "offline" });
   assert.deepEqual(pendingReencrypts(a.account), []);
+});
+
+/** Web Locks as a browser has them, for a runtime without: one queue per name, in this process (until the test ends). */
+function withWebLocks(t: TestContext): void {
+  const nav = globalThis.navigator as { locks?: unknown } | undefined;
+  if (!nav || nav.locks) return;
+  const queues = new Map<string, Promise<unknown>>();
+  const request = (name: string, work: () => Promise<unknown>) => {
+    const run = (queues.get(name) ?? Promise.resolve()).then(() => work());
+    queues.set(name, run.catch(() => undefined));
+    return run;
+  };
+  Object.defineProperty(nav, "locks", { value: { request }, configurable: true });
+  t.after(() => void delete nav.locks);
+}
+
+test("two pages of a browser keeping different user key epochs at once both keep theirs listed", async (t) => {
+  withWebLocks(t);
+  const store = new MemoryKeyStore();
+  // Each page has its own vault over the browser's one store.
+  const one = new UserKeyVault(store, "a-1");
+  const two = new UserKeyVault(store, "a-1");
+  assert.ok(await one.put(0, crypto.getRandomValues(new Uint8Array(32))));
+  const [mailed, rotated] = await Promise.all([one.put(1, crypto.getRandomValues(new Uint8Array(32))), two.put(2, crypto.getRandomValues(new Uint8Array(32)))]);
+  assert.deepEqual([mailed, rotated], [true, true]);
+  assert.deepEqual(await new UserKeyVault(store, "a-1").epochs(), [0, 1, 2], "neither page's epoch is dropped from the list");
 });
