@@ -143,6 +143,8 @@ export class FakeKeysHub {
   requests: string[] = [];
   /** Refuse the next `n` mailbox posts (503). */
   failMail = 0;
+  /** Let the next `n` mailbox posts through before {@link failMail} refuses any. */
+  passMail = 0;
   /** Refuse the next `n` mail acknowledgements (503): the mail stays, and comes again. */
   failAcks = 0;
   /** Session tokens refused outright (401), whoever they belong to. */
@@ -598,7 +600,7 @@ export class FakeKeysHub {
       return this.json(200, { state: "proved", machine: e.machine, sign_key: hex(e.sign!), dh_key: hex(e.dh!), proof: hex(e.proof) });
     }
     if (path === "/v1/mailbox" && method === "POST") this.mailAttempts.push(`${body.sender} ${body.recipient} ${body.purpose}`);
-    if (path === "/v1/mailbox" && method === "POST" && this.failMail > 0) {
+    if (path === "/v1/mailbox" && method === "POST" && this.failMail > 0 && this.passMail-- <= 0) {
       this.failMail--;
       return this.json(503, { error: "unavailable", message: "try again" });
     }

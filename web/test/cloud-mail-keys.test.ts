@@ -9,7 +9,9 @@
 // - another page of the browser that stored the key tells this one, which
 //   reads its keyring again (its own copy of the mail is a key held already);
 // - a key request answered while the hub did not take its acknowledgement is
-//   only acknowledged when it comes again: every key goes out once;
+//   only acknowledged when it comes again — answered in part, sent only what
+//   did not go — and two looks at the mail at once answer it once: every key
+//   goes out once;
 // - a page reads its keyring once at a time, however many keys it hears of
 //   meanwhile, and nothing more (nor tells of it) once its account stopped.
 import assert from "node:assert/strict";
@@ -210,6 +212,34 @@ test("a key request answered while the hub refused its acknowledgement is only a
   assert.deepEqual(sent().slice(before.length), answered, "the request comes again: nothing is sent again");
   assert.equal(await a.receiveMail(), 0);
   assert.deepEqual(sent().slice(before.length), answered);
+  assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_KEY_REQUEST), "acknowledged at last");
+});
+
+test("two looks at the mail at once (a push and a key refresh) answer a key request once: each key goes out once", async () => {
+  const { hub, a, b } = await keyInTheMail();
+  assert.equal(await a.receiveMail(), 1);
+  await b.api.mail(b.session.token, { recipient: a.deviceId, sender: b.deviceId, purpose: MAIL_KEY_REQUEST, epoch: 0, sealed: new Uint8Array(0) });
+  const sent = () => hub.mailLog.filter((m) => m.sender === a.deviceId && m.recipient === b.deviceId && m.purpose === MAIL_USER_KEY).map((m) => m.epoch);
+  const before = sent().length;
+  await Promise.all([a.receiveMail(), a.receiveMail()]);
+  assert.deepEqual([...sent().slice(before)].sort(), [0, 1]);
+  assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_KEY_REQUEST));
+});
+
+test("a key request whose answer failed part way, its acknowledgement refused too, is sent only what did not go when it comes again", async () => {
+  const { hub, a, b } = await keyInTheMail();
+  assert.equal(await a.receiveMail(), 1);
+  await b.api.mail(b.session.token, { recipient: a.deviceId, sender: b.deviceId, purpose: MAIL_KEY_REQUEST, epoch: 0, sealed: new Uint8Array(0) });
+  const sent = () => hub.mailLog.filter((m) => m.sender === a.deviceId && m.recipient === b.deviceId && m.purpose === MAIL_USER_KEY).map((m) => m.epoch);
+  const before = sent().length;
+  // The first key goes, the second is refused; and the hub does not take the acknowledgement.
+  hub.failAcks = 1;
+  hub.passMail = 1;
+  hub.failMail = 1;
+  await assert.rejects(a.receiveMail());
+  assert.deepEqual(sent().slice(before), [0], "the epoch asked for went first");
+  assert.equal(await a.receiveMail(), 0);
+  assert.deepEqual(sent().slice(before), [0, 1], "then only the one that did not go");
   assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_KEY_REQUEST), "acknowledged at last");
 });
 
