@@ -862,6 +862,7 @@ export const ja: Record<string, string> = {
   "permission required": "許可が必要",
   "waiting for a decision": "決定待ち",
   "waiting for the session's state as it is now\u2026": "セッションの現在の状態を待っています…",
+  "not sent: the question your answer was written for is no longer the one asked — read it again, then send": "送信していません：この回答が対象としていた質問は、いま尋ねられている質問ではありません — もう一度確認してから送信してください",
   "could not check that this session's agent is still set up": "このセッションのエージェントがまだ設定されているか確認できませんでした",
   "this session does not say which agent it ran on": "このセッションには実行したエージェントの記録がありません",
   "checking that this session's agent is still set up…": "このセッションのエージェントがまだ設定されているか確認中…",

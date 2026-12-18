@@ -324,3 +324,127 @@ test(`two panes at ${MAX_ATTACHMENTS - 1} cannot make ${MAX_ATTACHMENTS + 1}: th
   assert.ok(names("a").includes("first.txt"));
   assert.match(document.querySelector('[data-pane="a"] [data-attachments-refused]')?.textContent ?? "", /second\.txt/);
 });
+
+/* ── a pressed send is what it was pressed as ───────────────────────────── */
+
+/** A question the agent asked with no card to answer it in (no `tool_use` id): the composer answers it. */
+const uncarded = (requestId: string) => ({
+  requestId, toolUseId: null, state: "pending",
+  questions: [{ question: "Which branch?", header: "branch", multiSelect: false, options: [{ label: "main", description: "" }] }],
+  answers: null, response: null, answeredBy: null, answeredAt: null,
+});
+const asking = (id: string, ...requestIds: string[]) => ({ ...feed(id), questions: requestIds.map(uncarded) }) as unknown as FeedState;
+
+/** One pane whose feed the test moves on (`move`). */
+async function mountMoving(transport: Transport, id: string, initial: FeedState) {
+  harness.openLocalMachine(transport);
+  const drafts = createDraftStore();
+  let move!: (next: FeedState) => void;
+  function Pane() {
+    const [detail, setDetail] = React.useState(initial);
+    move = setDetail;
+    return (
+      <div data-pane="a">
+        <Composer source="claude" id={id} detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+      </div>
+    );
+  }
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<Pane />, { flushMs: 60, seed: (client) => client.setQueryData(acpAgentsKey(LOCAL), READS["/api/acp/agents"]) });
+  });
+  return {
+    move: (next: FeedState) => act(async () => move(next)),
+    unmount: () => {
+      flushSessionDraft();
+      page.unmount();
+      localStorage.clear();
+    },
+  };
+}
+const outboxTexts = (id: string) =>
+  // A message only queued is stored with no `state`: it is `saved` (`outboxState`).
+  (JSON.parse(localStorage.getItem(`rh.queue.claude.${id}`) ?? "[]") as { text: string; state?: string }[]).map((m) => `${m.text}:${m.state ?? "saved"}`);
+
+test("a message pressed with no question open, its upload landing once one is (with no card), is not sent as the answer: it joins the queue", async (t) => {
+  const posted: Posted[] = [];
+  const id = "pressed-then-asked";
+  const up = uploads(["log.txt"], ["log.txt"]);
+  const page = await mountMoving(device(posted, up.answer), id, feed(id));
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "log.txt"));
+  await act(async () => void typeInto(field("a"), "here is the log"));
+  await act(async () => void enter(field("a")));
+  await settle();
+  // The agent asks while the file is still going up.
+  await page.move(asking(id, "ask-late"));
+  await act(async () => {
+    up.land("log.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "not taken as the answer to a question asked after it was written");
+  assert.deepEqual(outboxTexts(id), ["here is the log:saved"], "kept in the queue, to go once the question is settled");
+});
+
+test("an answer pressed for one question, its upload landing once another is asked, is not sent: it is left to be read again", async (t) => {
+  const posted: Posted[] = [];
+  const id = "answer-retargeted";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "shot.txt"));
+  await act(async () => void typeInto(field("a"), "the main branch"));
+  await act(async () => void enter(field("a")));
+  await settle();
+  await page.move(asking(id, "ask-b"));
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "not sent as the answer to a question it was not written for");
+  assert.equal(field("a").value, "the main branch", "the text is still there");
+  assert.equal(document.querySelectorAll('[data-pane="a"] [data-attachment]').length, 1, "and so is the attachment");
+  assert.ok(document.querySelector("[data-pressed-dropped]"), "and the composer says why it did not go");
+});
+
+test("an answer pressed for a question still open when its upload lands goes, as that answer", async (t) => {
+  const posted: Posted[] = [];
+  const id = "answer-kept";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "shot.txt"));
+  await act(async () => void typeInto(field("a"), "the main branch"));
+  await act(async () => void enter(field("a")));
+  await settle();
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await until("the answer", () => messages(posted).length === 1);
+  assert.equal(messages(posted)[0]!.body.text, "the main branch");
+});
+
+test("a pressed send whose text is emptied and typed anew while its upload goes up is not sent: the new text stays", async (t) => {
+  const posted: Posted[] = [];
+  const id = "pressed-retyped";
+  const up = uploads(["plan.txt"], ["plan.txt"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "plan.txt"));
+  await act(async () => void typeInto(field("a"), "first thought"));
+  await act(async () => void enter(field("a")));
+  await settle();
+  // Taken back and written again, in the field alone: the composer above it does not draw again.
+  await act(async () => void typeInto(field("a"), ""));
+  await act(async () => void typeInto(field("a"), "second thought"));
+  await act(async () => {
+    up.land("plan.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "what was taken back does not go");
+  assert.equal(field("a").value, "second thought", "and what replaced it stays to be sent");
+});

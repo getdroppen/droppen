@@ -861,6 +861,7 @@ export const zhCN: Record<string, string> = {
   "permission required": "需要授权",
   "waiting for a decision": "等待决定",
   "waiting for the session's state as it is now\u2026": "正在等待会话的当前状态…",
+  "not sent: the question your answer was written for is no longer the one asked — read it again, then send": "未发送：你的回答所针对的问题已不是当前的提问 — 请重新看一遍再发送",
   "could not check that this session's agent is still set up": "无法确认此会话的 agent 是否仍已配置",
   "this session does not say which agent it ran on": "此会话未记录它运行在哪个 agent 上",
   "checking that this session's agent is still set up…": "正在确认此会话的 agent 是否仍已配置…",

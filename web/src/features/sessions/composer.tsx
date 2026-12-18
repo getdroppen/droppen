@@ -34,7 +34,7 @@ import {
 import type { FeedState } from "@/features/sessions/session-feed-pool";
 import { draftAttachments } from "@/features/sessions/draft-attachments";
 import { useSessionOutbox, type SessionOutbox } from "@/features/sessions/outbox-store";
-import { usePressedSend } from "@/features/sessions/use-pressed-send";
+import { draftText, questionAsked, usePressedSend } from "@/features/sessions/use-pressed-send";
 import {
   activityBanner,
   backgroundPanel,
@@ -306,7 +306,7 @@ export const Composer = memo(function Composer({
     claimSessionDraft(storage, session);
     return readSessionDraftSnapshot(storage, draftKey);
   });
-  const textRef = useRef(initialDraft.text);
+  const [textRef] = useState(() => draftText(initialDraft.text));
   const draftSenderRef = useRef<object>({});
   const draftApiRef = useRef<DraftTextApi | null>(null);
   // Both CLIs' instant chats can read what a message attaches. Restore any
@@ -393,7 +393,9 @@ export const Composer = memo(function Composer({
   // Enter pressed while an upload is still in flight: that message goes as soon as it lands.
   // Asked each render while pressed: if `submit()` returns early while `send.isPending`,
   // `questionPending`, `shut`, or `!stateIn` holds, the next render once those clear retries automatically.
-  const pressedSend = usePressedSend(attachmentState, () => textRef.current, (pressed, held) => submit({ text: pressed.text, attachments: held }));
+  // And as what it was pressed as: a message, or the answer to the question then open (`usePressedSend`).
+  const asking = questionAsked(composerAnswersQuestion({ questions: detail.questions, permissions: detail.permissions, row: detail.summary }), detail.questions);
+  const pressedSend = usePressedSend(attachmentState, textRef, asking, (pressed, held, queue) => submit({ text: pressed.text, attachments: held, queue }));
   const sendQueued = pressedSend.waiting;
 
   const deliveryQueue = useMemo(() => detail.summary.resident?.queuedMessages ?? [], [detail.summary.resident]);
@@ -658,11 +660,7 @@ export const Composer = memo(function Composer({
   // answering is blocked mid-turn and cannot change. They take effect with the
   // next message that starts a turn, which is why nothing here claims more.
   const pendingPermissions = pendingPermissionsOf(detail.permissions);
-  const answering = composerAnswersQuestion({
-    questions: detail.questions,
-    permissions: detail.permissions,
-    row: detail.summary,
-  });
+  const answering = asking !== undefined;
   const questionPending = questionHoldsSend(detail.questions);
   // What this tab has queued is held, as being shut holds it, while any
   // question waits or the state is not known as it is (`composerSendGates`).
@@ -744,8 +742,8 @@ export const Composer = memo(function Composer({
   const { anyFailed } = attachmentState;
   useUnsavedState("session-draft", attachments.length > 0 || sendQueued || send.isPending || queue.length > 0);
 
-  // A press (no `batch`), or a pressed one whose uploads have landed: whether it went.
-  const submit = (batch?: { text: string; attachments: ComposerAttachment[] }): boolean => {
+  // A press (no `batch`), or a pressed one whose uploads have landed (`queue`: it may not go past the queue): whether it went.
+  const submit = (batch?: { text: string; attachments: ComposerAttachment[]; queue: boolean }): boolean => {
     const submittedText = batch?.text ?? textRef.current;
     const message = submittedText.trim();
     // As of the last change, not the last render: a second press before the
@@ -763,14 +761,14 @@ export const Composer = memo(function Composer({
     }
     if (attached.some((a) => a.status === "uploading")) {
       // Uploads are already racing; this message goes the moment they land.
-      pressedSend.press({ text: submittedText, keys: attached.map((a) => a.key) });
+      pressedSend.press({ text: submittedText, keys: attached.map((a) => a.key), as: asking === undefined ? { kind: "message" } : { kind: "answer", to: asking } });
       return false;
     }
 
     const submittedAttachments = [...attached];
     const { images, files } = attachmentPaths(submittedAttachments);
     // Not while another pane of the session has a send out: then it joins the queue.
-    const immediate = gates.typedGoesNow(queueRef.current.length) && outbox.take();
+    const immediate = !batch?.queue && gates.typedGoesNow(queueRef.current.length) && outbox.take();
     // Keep preview object URLs alive while the request is in flight so a
     // refusal can put the attachments straight back into the composer; a
     // queued message carries paths, not previews.
@@ -836,6 +834,7 @@ export const Composer = memo(function Composer({
         hold={permissionHold ?? (live ? null : { note: t("waiting for the session's state as it is now…"), retry: onQueueChanged })}
       />
       <AnswerNotice show={answering} blocked={questionPending} />
+      {pressedSend.dropped && <p data-pressed-dropped="" role="status" className="border-t border-border px-4 py-1 font-mono text-2xs text-warn-fg">{t("not sent: the question your answer was written for is no longer the one asked — read it again, then send")}</p>}
       <AwaitingBackgroundNotice resident={residentOf(detail.summary)} />
       <RotationNotice source={source} id={id} rotation={detail.rotation} />
       {interrupted && (

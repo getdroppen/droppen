@@ -861,6 +861,7 @@ export const zhTW: Record<string, string> = {
   "permission required": "需要授權",
   "waiting for a decision": "等待決定",
   "waiting for the session's state as it is now\u2026": "正在等待工作階段的目前狀態…",
+  "not sent: the question your answer was written for is no longer the one asked — read it again, then send": "未送出：你的回答所針對的問題已不是目前的提問 — 請重新看一遍再送出",
   "could not check that this session's agent is still set up": "無法確認此工作階段的 agent 是否仍已設定",
   "this session does not say which agent it ran on": "此工作階段未記錄它在哪個 agent 上執行",
   "checking that this session's agent is still set up…": "正在確認此工作階段的 agent 是否仍已設定…",
