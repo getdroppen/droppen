@@ -83,9 +83,10 @@ mod policy;
 mod start;
 
 pub use policy::{
-    ahead_candidate, ahead_notice, ahead_threshold, ahead_threshold_from_env, candidates, choose, continuation_prompt, default_for_new_session,
-    known_good, near_window, notice, percent_text, plan, plan_ahead, reason, relevant, rest_covers, resumed_prompt, rotates_on, triggers, until_text,
-    until_text_local, wait_policy, AheadGuards, AheadPlan, Deferral, Interrupted, Near, Plan, PoolAccount, Wait, Window,
+    ahead_candidate, ahead_notice, ahead_stuck_notice, ahead_threshold, ahead_threshold_from_env, candidates, choose, continuation_prompt,
+    default_for_new_session, known_good, near_window, notice, percent_text, plan, plan_ahead, reason, relevant, rest_covers, resumed_prompt,
+    rotates_on, triggers, until_text, until_text_local, wait_policy, AheadGuards, AheadPlan, Deferral, Interrupted, Near, Plan, PoolAccount, Wait,
+    Window,
 };
 pub use start::{account_ref, pool_of, start_choice, start_for, AccountStart, StartInputs, StartReason};
 
@@ -278,5 +279,7 @@ impl RotationLog {
     }
 }
 
+#[cfg(test)]
+mod stuck_notice_tests;
 #[cfg(test)]
 mod tests;
