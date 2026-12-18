@@ -60,15 +60,23 @@ function held() {
   };
 }
 
+/** A `clientMessageId` as the device checks it (`idempotent::validate_id`): hex, in groups of 8-4-4-4-12. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * The device: messages and decisions recorded and answered (after `gate`, if
  * one is given; the `n`th message refused with `refuse(n)`'s body, as 409); the
  * ACP agent list as `agents` answers it.
+ *
+ * A message is answered as the device's route answers it (`SendMessageResult`):
+ * one whose `clientMessageId` is not a UUID is refused, and one already taken
+ * under its id is answered again as the first time, `duplicate`.
  */
 function device(
   posted: Posted[],
   opts: { gate?: () => Promise<void>; agents?: () => Promise<unknown>; refuse?: (n: number) => Record<string, unknown> | null } = {},
 ): Transport {
+  const taken = new Map<string, Record<string, unknown>>();
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
@@ -81,9 +89,17 @@ function device(
         if (url.pathname.endsWith("/message")) {
           const n = posted.filter((p) => p.path.endsWith("/message")).length;
           await opts.gate?.();
+          const clientMessageId = body.clientMessageId;
+          if (typeof clientMessageId !== "string" || !UUID.test(clientMessageId)) {
+            return Response.json({ error: "invalid clientMessageId: expected a UUID" }, { status: 400 });
+          }
           const refusal = opts.refuse?.(n);
           if (refusal) return Response.json(refusal, { status: 409 });
-          return Response.json({ ok: true, qid: `q-${posted.length}` });
+          const first = taken.get(clientMessageId);
+          if (first) return Response.json({ ...first, duplicate: true });
+          const answer = { accepted: true, queued: false, qid: `q-${n}` };
+          taken.set(clientMessageId, answer);
+          return Response.json(answer);
         }
         return Response.json({});
       }
@@ -127,10 +143,14 @@ const PERMISSION = {
 };
 const resident = (over: Record<string, unknown>) => ({ phase: "working", queued: 0, queuedMessages: [], background: 0, ...over });
 
-function seedOutbox(source: Source, id: string, texts: string[]) {
-  const outbox = texts.map((text, i) => ({ clientMessageId: `seed-${id}-${i}`, text, state: "saved" }));
+let seeded = 0;
+/** Messages queued before the composer opens, each under an id of its own the device takes (a UUID); their ids. */
+function seedOutbox(source: Source, id: string, texts: string[]): string[] {
+  const outbox = texts.map((text) => ({ clientMessageId: `00000000-0000-4000-8000-${(++seeded).toString(16).padStart(12, "0")}`, text, state: "saved" }));
   localStorage.setItem(machineStorageKey(LOCAL, `queue.${source}.${id}`), JSON.stringify(outbox));
+  return outbox.map((m) => m.clientMessageId);
 }
+const outboxOf = (source: Source, id: string) => JSON.parse(localStorage.getItem(machineStorageKey(LOCAL, `queue.${source}.${id}`)) ?? "[]") as { text: string }[];
 
 /** A composer whose feed state and liveness the test moves on. */
 async function mountComposer(
@@ -183,6 +203,7 @@ async function mountComposer(
 }
 
 const messages = (posted: Posted[]) => posted.filter((p) => p.path.endsWith("/message")).map((p) => p.body.text);
+const ids = (posted: Posted[]) => posted.filter((p) => p.path.endsWith("/message")).map((p) => p.body.clientMessageId);
 const play = () => document.querySelector<HTMLButtonElement>('button[title="send this queued message now"]');
 const click = (el: Element) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
 const nativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
@@ -206,7 +227,7 @@ async function pressPlay() {
 test("a question with no card holds the queue, its typed answer goes now past it, and the queue drains after", async (t) => {
   const posted: Posted[] = [];
   const id = "no-card";
-  seedOutbox("claude", id, ["queued before the question"]);
+  const [queued] = seedOutbox("claude", id, ["queued before the question"]);
   const page = await mountComposer(device(posted), "claude", id, feed("claude", id, { canSend: false }));
   t.after(() => page.unmount());
   await page.move(feed("claude", id, { questions: [UNCARDED] as never }));
@@ -225,6 +246,8 @@ test("a question with no card holds the queue, its typed answer goes now past it
   await page.move(feed("claude", id, { questions: [{ ...UNCARDED, state: "answered" }] as never }));
   await until("the queue to drain", () => messages(posted).length === 2);
   assert.deepEqual(messages(posted), ["use main", "queued before the question"], "answered: the queue goes on, in its order");
+  assert.equal(ids(posted)[1], queued, "under the id it was queued with");
+  await until("the device's answer", () => outboxOf("claude", id).length === 0);
 });
 
 test("a resident that only says it is asking holds the queue the same way", async (t) => {
@@ -400,12 +423,29 @@ test("a send refused as another instance's before any frame says so blocks the c
 test("under StrictMode two queued messages go, each once, in order", async (t) => {
   const posted: Posted[] = [];
   const id = "strict";
-  seedOutbox("claude", id, ["one", "two"]);
+  const queued = seedOutbox("claude", id, ["one", "two"]);
   const page = await mountComposer(device(posted), "claude", id, feed("claude", id), { strict: true });
   t.after(() => page.unmount());
   await until("both", () => messages(posted).length >= 2, 3000);
   await settle(80);
   assert.deepEqual(messages(posted), ["one", "two"]);
+  assert.deepEqual(ids(posted), queued, "each under its own id, once");
+  assert.deepEqual(outboxOf("claude", id), [], "each taken by the device, and off the queue");
+});
+
+test("a queued message refused once goes again with ▶ under the id it was queued with, and the device's answer takes it off the queue", async (t) => {
+  const posted: Posted[] = [];
+  const id = "retried";
+  const [queued] = seedOutbox("claude", id, ["try again"]);
+  const page = await mountComposer(device(posted, { refuse: (n) => (n === 1 ? { error: "session_busy" } : null) }), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  await until("the first try", () => messages(posted).length === 1);
+  await settle(80);
+  assert.match(document.body.textContent ?? "", /queue paused/, "refused: the queue waits for ▶");
+  await pressPlay();
+  await until("the second try", () => messages(posted).length === 2);
+  assert.deepEqual(ids(posted), [queued, queued], "the same message, under the same id");
+  await until("the device's answer", () => outboxOf("claude", id).length === 0);
 });
 
 /* ── one queue for every pane of a session ──────────────────────────────── */
