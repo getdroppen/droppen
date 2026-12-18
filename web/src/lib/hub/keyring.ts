@@ -189,18 +189,22 @@ export class UserKeyVault {
   put(epoch: number, raw: Uint8Array): Promise<boolean> {
     if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffff_ffff) return Promise.reject(new Error(`not a key epoch: ${epoch}`));
     if (raw.length !== 32) return Promise.reject(new Error("a user key is 32 bytes"));
-    return this.serial.run(async () => {
-      // The local key first: one that had to be replaced forgets what it sealed, and the list read after says so.
-      const local = await localWrapKey(this.store);
-      const epochs = await this.epochs();
-      if (epochs.includes(epoch)) return false;
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, copy(raw)));
-      const record: StoredUserKey = { v: 1, iv, ct };
-      await this.store.put(ukRecord(this.account, epoch), record);
-      await this.store.put(ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b));
-      return true;
-    });
+    // One page of the browser at a time (Web Locks): two writing the list at once — a key from the mail in one, a
+    // rotation's in another — would each drop the other's epoch (as `HostKeyVault.put`).
+    return this.serial.run(() =>
+      underKeyStoreLock(this.lockName, async () => {
+        // The local key first: one that had to be replaced forgets what it sealed, and the list read after says so.
+        const local = await localWrapKey(this.store);
+        const epochs = await this.epochs();
+        if (epochs.includes(epoch)) return false;
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, copy(raw)));
+        const record: StoredUserKey = { v: 1, iv, ct };
+        await this.store.put(ukRecord(this.account, epoch), record);
+        await this.store.put(ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b));
+        return true;
+      }),
+    );
   }
 
   private async record(epoch: number): Promise<StoredUserKey> {
@@ -256,11 +260,18 @@ export class UserKeyVault {
 
   /** Forget every epoch of this account. */
   wipe(): Promise<void> {
-    return this.serial.run(async () => {
-      for (const epoch of await this.epochs()) await this.store.delete(ukRecord(this.account, epoch));
-      await this.store.delete(ukIndex(this.account));
-      this.inUse.clear();
-    });
+    return this.serial.run(() =>
+      underKeyStoreLock(this.lockName, async () => {
+        for (const epoch of await this.epochs()) await this.store.delete(ukRecord(this.account, epoch));
+        await this.store.delete(ukIndex(this.account));
+        this.inUse.clear();
+      }),
+    );
+  }
+
+  /** The Web Lock its list is written under, across the browser's pages. */
+  private get lockName(): string {
+    return `rh-user-keys/${this.account}`;
   }
 }
 
