@@ -592,6 +592,114 @@ test("two pages of a browser: a page writes the noted list holding the browser's
   assert.deepEqual(machines(one), ["m-1@1", "m-2@1", "m-3@1"]);
 });
 
+/** Web Locks as the browser's, one holder at a time and the others waiting in turn; `hold` takes the lock (another page holding it) until the function it returns is called. */
+function queuedWebLocks(t: TestContext) {
+  let tail: Promise<unknown> = Promise.resolve();
+  const request = <T>(_name: string, _options: unknown, callback: () => T | Promise<T>): Promise<T> => {
+    const run = tail.then(() => callback());
+    tail = run.catch(() => undefined);
+    return run;
+  };
+  Object.defineProperty(globalThis.navigator, "locks", { value: { request }, configurable: true });
+  t.after(() => delete (globalThis.navigator as { locks?: unknown }).locks);
+  return {
+    hold(): () => void {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      void request("", {}, () => held);
+      return release;
+    },
+  };
+}
+
+test("two pages of a browser waiting on the noted list's lock: a forget asked for after the other page noted an entry takes it, not yet written as it was; one asked for before leaves it; an epoch noted again after a clear of it stays", async (t) => {
+  fullableStorage(t);
+  const locks = queuedWebLocks(t);
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=queued-one");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=queued-two");
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one, account: string) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  // Noted, then forgotten by the other page: in that order in the lock.
+  let release = locks.hold();
+  one.notePendingReencrypt("a-note-forget", item("m-1", 1));
+  const forgetting = two.forgetPendingReencrypts("a-note-forget");
+  release();
+  await forgetting;
+  await settled();
+  assert.deepEqual([machines(one, "a-note-forget"), machines(two, "a-note-forget")], [[], []], "the forget took what was noted before it");
+  // Forgotten, then noted by the other page.
+  release = locks.hold();
+  const forgettingFirst = two.forgetPendingReencrypts("a-forget-note");
+  one.notePendingReencrypt("a-forget-note", item("m-1", 1));
+  release();
+  await forgettingFirst;
+  await settled();
+  assert.deepEqual(machines(two, "a-forget-note"), ["m-1@1"], "what was noted after the forget stays");
+  // Cleared, then the same epoch noted again by the other page (by mailbox, once more).
+  one.notePendingReencrypt("a-clear-renote", item("m-1", 1));
+  await settled();
+  release = locks.hold();
+  two.clearPendingReencrypt("a-clear-renote", item("m-1", 1));
+  one.notePendingReencrypt("a-clear-renote", item("m-1", 1));
+  release();
+  await settled();
+  assert.deepEqual(machines(two, "a-clear-renote"), ["m-1@1"], "noted again after the clear: stays");
+});
+
+test("a forget or a clear whose first write storage refused takes, once written, only what it took then: what another page notes meanwhile stays", async (t) => {
+  withoutWebLocks(t);
+  const storage = fullableStorage(t);
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=retried-one");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=retried-two");
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one, account: string) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  for (const settle of ["a forget", "a clear"] as const) {
+    const account = `a-retried-${settle === "a forget" ? "forget" : "clear"}`;
+    two.notePendingReencrypt(account, item("m-1", 1));
+    storage.full = true;
+    if (settle === "a forget") await one.forgetPendingReencrypts(account);
+    else one.clearPendingReencrypt(account, item("m-1", 1));
+    // Room again: the other page notes another machine's, and the same epoch of m-1 again; then this page's write goes through.
+    storage.full = false;
+    two.notePendingReencrypt(account, item("m-2", 1));
+    two.notePendingReencrypt(account, item("m-1", 1));
+    one.notePendingReencrypt(account, item("m-3", 1));
+    assert.deepEqual(machines(two, account), ["m-1@1", "m-2@1", "m-3@1"], `${settle}: what was noted after it stays`);
+  }
+});
+
+test("a re-encryption a page asked for in a channel, the same epoch noted again by another page while the agent answers: once the agent took it, the other page's noting stays", async (t) => {
+  withoutWebLocks(t);
+  fullableStorage(t);
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=flushing-one");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=flushing-two");
+  const account = "a-flush-noted-again";
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const noted = { machine: "m-1", mkEpoch: 1, ukEpoch: 0, mkHash: hex(await machineKeyCommit(account, "m-1", 1, key)) };
+  one.notePendingReencrypt(account, noted);
+  let answer!: (res: { status: number; body: unknown }) => void;
+  let posted = false;
+  const flushing = one.flushPendingReencrypts(
+    account,
+    "m-1",
+    async () => key.slice(),
+    () => {
+      posted = true;
+      return new Promise((resolve) => (answer = resolve));
+    },
+  );
+  while (!posted) await new Promise((resolve) => setImmediate(resolve));
+  // Another page sends the key by mailbox once more, and notes the same epoch again (under a newer user key epoch).
+  two.notePendingReencrypt(account, { ...noted, ukEpoch: 1 });
+  answer({ status: 200, body: {} });
+  assert.equal(await flushing, 1);
+  assert.deepEqual(
+    two.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch} under ${p.ukEpoch}`),
+    ["m-1@1 under 1"],
+    "the other page's noting stays",
+  );
+});
+
 test("a re-encryption asked for again on another channel while a run is under way on one let go of since is asked on it once that run ends — once", async (t) => {
   fullableStorage(t);
   const account = "a-flush-switch";
