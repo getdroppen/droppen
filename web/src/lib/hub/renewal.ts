@@ -997,9 +997,11 @@ export class RenewalRunner {
         run.nextMs = null;
         return;
       case "renewFirst":
-      case "policyUnset":
-        // Out of order on a chain that changed meanwhile, or the policy not chosen: not its failure — the order (`due`), or the admin, says when.
+        // Out of order on a chain that changed meanwhile: not its failure — the order (`due`) says when.
         return;
+      // The policy not chosen as the hub sees it, though this page's chain has one (nothing renews here before): not its
+      // failure either, and nothing this page does changes the hub's word — so not tried again at once, again and again.
+      case "policyUnset":
       case "offline":
       case "inProgress":
         // Not a failure of its own — presence, or the other page, says when — but not at once either.

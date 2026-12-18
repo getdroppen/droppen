@@ -3159,3 +3159,33 @@ test("the runner: another host whose retry is due when one fails is looked at th
   assert.deepEqual([...agents.rotateCalls.slice(tried)].sort(), ["m-1", "m-3"]);
   runner.stop();
 });
+
+test("the runner: a hub that keeps refusing one host's renewal for want of a policy, with nothing else happening, is asked again only after a while, and the hosts after it still go", async (t) => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.setAccept("m-3", { type: "devices", ids: [x.deviceId] });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  link.set("m-3", "online");
+  const tm = 1_000_000;
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true, "m-3": true }), renewOptions: quick, retryMs: [60_000, 60_000, 60_000], now: () => tm });
+  t.after(() => runner.stop());
+  // The hub says m-1's renewal waits for a policy, every time (this page's chain has one); m-3 it takes.
+  let refused = 0;
+  const put = a.api.putRotation.bind(a.api);
+  a.api.putRotation = async (token, host, opts) => {
+    if (host === "m-1" && opts.nonceHash) {
+      // Bounded here, should the runner ask on and on.
+      if (++refused > 50) runner.stop();
+      throw new HubApiError(409, "rotation_not_ready", "no", { reason: "policy_unset" });
+    }
+    return put(token, host, opts);
+  };
+  runner.start();
+  await until(() => rotated(a).includes("m-3") || refused > 50, "the host after it renewed", 5_000);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(refused, 1, "m-1 asked once, not again and again");
+  assert.deepEqual(rotated(a), ["m-3"]);
+  const status = runner.status("m-1");
+  assert.ok(status.kind === "retrying" && status.cause instanceof RenewalError && status.cause.kind === "policyUnset", JSON.stringify(status));
+});
