@@ -848,15 +848,18 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
 }
 
 /// `send_message`, under an idempotency key: the caller's, or one minted
-/// here. A send whose answer never came may have gone all the same, so the
-/// error says to make it again under that key, which answers what became of
-/// it and delivers nothing twice.
+/// here. A send whose answer never came, or came cut short, may have gone
+/// all the same, so the error says to make it again under that key, which
+/// answers what became of it and delivers nothing twice.
 async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut args: Value) -> ToolCallResult {
     if let Value::Object(fields) = &mut args {
-        let named = fields
-            .get("idempotencyKey")
-            .and_then(Value::as_str)
-            .is_some_and(|key| !key.trim().is_empty());
+        let named = match fields.get("idempotencyKey") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(key)) => !key.trim().is_empty(),
+            // Not a key a send can be made again under: said rather than
+            // replaced, as the caller would make it again under its own.
+            Some(_) => return ToolCallResult::text("invalid arguments: idempotencyKey must be a string".to_string(), true),
+        };
         if !named {
             fields.insert("idempotencyKey".into(), Value::String(uuid::Uuid::new_v4().to_string()));
         }
@@ -891,11 +894,12 @@ async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
     answered(req).await.unwrap_or_else(|error| ToolCallResult::text(unanswered(&error), true))
 }
 
-/// The server's answer to `req`, or why there was none.
+/// The server's answer to `req`, or why there was none: an answer cut short
+/// is none.
 async fn answered(req: reqwest::RequestBuilder) -> Result<ToolCallResult, reqwest::Error> {
     let resp = req.send().await?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let text = resp.text().await?;
     if status.is_success() {
         return Ok(ToolCallResult::text(text, false));
     }
@@ -912,10 +916,12 @@ async fn answered(req: reqwest::RequestBuilder) -> Result<ToolCallResult, reqwes
     Ok(ToolCallResult::text(message, true))
 }
 
-/// What a call the server never answered says.
+/// What a call the server never answered, or answered cut short, says.
 fn unanswered(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         format!("Droppen server did not answer in time: {error}")
+    } else if error.is_body() || error.is_decode() {
+        format!("Droppen server's answer was cut short: {error}")
     } else {
         format!("cannot reach Droppen server: {error}")
     }
