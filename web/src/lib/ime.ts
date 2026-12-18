@@ -12,29 +12,82 @@ export const COMPOSITION_END_GRACE_MS = 100;
 /** The clock the grace window reads; a test sets its own. */
 export const imeClock = { now: (): number => performance.now() };
 
-let lastEnd: { target: EventTarget | null; at: number } | null = null;
+/** The keys a composition's confirmation arrives as once it has ended. */
+const CONFIRMING_KEYS = ["Enter", "Escape"];
+/** Keys that only qualify another, and say nothing of the reader having moved on. */
+const MODIFIER_KEYS = ["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "Fn"];
+
+/** The last composition's end, and the one key that has taken its grace (`claimed`). */
+let lastEnd: { target: EventTarget | null; at: number; claimed: Event | null } | null = null;
 
 /** A composition ended on `event.target`: a key on the same field just after it is still the input method's. */
 export function noteCompositionEnd(event: { target: EventTarget | null }): void {
-  lastEnd = { target: event.target, at: imeClock.now() };
+  lastEnd = { target: event.target, at: imeClock.now(), claimed: null };
+}
+
+/**
+ * Whether `event` is the one key the last composition's end gives its grace
+ * to: an Enter or Esc on the same field, inside the window, and the first such
+ * key — asked about as often as anything likes, it stays the same answer.
+ */
+function graceFor(event: KeyboardEvent): boolean {
+  if (lastEnd === null || !CONFIRMING_KEYS.includes(event.key) || lastEnd.target !== event.target) return false;
+  if (lastEnd.claimed !== null) return lastEnd.claimed === event;
+  if (imeClock.now() - lastEnd.at >= COMPOSITION_END_GRACE_MS) return false;
+  lastEnd.claimed = event;
+  return true;
 }
 
 // Every field, not only the ones that track their own composition
-// (`useImeComposition`): one listener on the document, in the capture phase,
-// so that nothing below it can keep the end from being heard.
-if (typeof document !== "undefined") document.addEventListener("compositionend", noteCompositionEnd, true);
+// (`useImeComposition`): listeners on the document, in the capture phase, so
+// that nothing below them can keep the end from being heard. The grace ends
+// with the first thing that is the reader's own rather than the input
+// method's: another key pressed, a key let go, a character typed. And it is
+// spent on one key: an Enter or Esc that nobody asked about still takes it, on
+// its way back up.
+if (typeof document !== "undefined") {
+  const endGrace = () => {
+    lastEnd = null;
+  };
+  document.addEventListener("compositionend", noteCompositionEnd, true);
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (lastEnd === null || event.isComposing || event.keyCode === 229) return;
+      if (!CONFIRMING_KEYS.includes(event.key) && !MODIFIER_KEYS.includes(event.key)) endGrace();
+    },
+    true,
+  );
+  document.addEventListener("keydown", (event) => void graceFor(event));
+  document.addEventListener(
+    "keyup",
+    (event) => {
+      if (lastEnd !== null && !event.isComposing && !MODIFIER_KEYS.includes(event.key)) endGrace();
+    },
+    true,
+  );
+  document.addEventListener(
+    "input",
+    (event) => {
+      if (lastEnd !== null && "inputType" in event && event.inputType === "insertText" && !(event as InputEvent).isComposing) endGrace();
+    },
+    true,
+  );
+}
 
 /**
  * True when this keydown belongs to an IME composition session — e.g. the
  * Enter that confirms a candidate — and must not trigger send/submit.
  * keyCode 229 covers Safari, where the confirming keydown can arrive after
- * compositionend has already fired; the grace window after it covers the
- * input methods whose confirming key comes as a plain one instead.
+ * compositionend has already fired; the grace after it covers the input
+ * methods whose confirming key comes as a plain one instead: the first Enter
+ * or Esc on that field inside the window, and only until the reader does
+ * anything else.
  */
 export function isImeKeydown(e: KeyboardEvent | React.KeyboardEvent<Element>): boolean {
   const native = "nativeEvent" in e ? e.nativeEvent : e;
   if (native.isComposing || native.keyCode === 229) return true;
-  return lastEnd !== null && lastEnd.target === native.target && imeClock.now() - lastEnd.at < COMPOSITION_END_GRACE_MS;
+  return graceFor(native);
 }
 
 /** The send chord, held down or not: Enter, no IME, and the modifier the prefs ask for (otherwise Shift+Enter is a newline). */

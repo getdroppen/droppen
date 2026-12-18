@@ -99,9 +99,108 @@ test("past the grace window an Enter on the field that composed is the reader's 
   await act(async () => void compositionEnd(c));
   now += ime.COMPOSITION_END_GRACE_MS - 1;
   await act(async () => void c.dispatchEvent(keydown("Enter")));
-  now += 2;
+  await act(async () => void compositionEnd(c));
+  now += ime.COMPOSITION_END_GRACE_MS + 1;
   await act(async () => void c.dispatchEvent(keydown("Enter")));
   assert.deepEqual(seen, [false, true], "inside the window it is the candidate's; after it, a send");
+});
+
+/* ── the grace is the confirming key's, and nobody else's ──────────────── */
+
+/** A field whose keydowns say whether each was a send, read off the clock the test moves. */
+async function graceField(t: test.TestContext, modifier = false) {
+  let now = 50_000;
+  const clock = ime.imeClock.now;
+  ime.imeClock.now = () => now;
+  t.after(() => {
+    ime.imeClock.now = clock;
+  });
+  const seen: { key: string; send: boolean; ime: boolean; prevented: boolean }[] = [];
+  const page = await harness.mountTree(
+    <>
+      <textarea
+        data-field="g"
+        onKeyDown={(e) => {
+          const send = ime.isSendKeydown(e, modifier);
+          if (send) e.preventDefault();
+          seen.push({ key: e.key, send, ime: ime.isImeKeydown(e), prevented: e.defaultPrevented });
+        }}
+      />
+      <button type="button" data-elsewhere="">elsewhere</button>
+    </>,
+    { withRouter: false },
+  );
+  t.after(() => page.unmount());
+  const field = document.querySelector<HTMLTextAreaElement>('[data-field="g"]')!;
+  return {
+    field,
+    seen,
+    later: (ms: number) => {
+      now += ms;
+    },
+    key: (event: KeyboardEvent, on: Element = field) => act(async () => void on.dispatchEvent(event)),
+    keyup: (key: string) => act(async () => void field.dispatchEvent(new window.KeyboardEvent("keyup", { key, bubbles: true }))),
+    end: () => act(async () => void compositionEnd(field)),
+  };
+}
+
+test("the grace is spent on one key: a second Enter inside the window is the reader's", async (t) => {
+  const g = await graceField(t);
+  await g.end();
+  await g.key(keydown("Enter"));
+  g.later(30);
+  await g.key(keydown("Enter"));
+  assert.deepEqual(g.seen.map((s) => s.send), [false, true], "the candidate's Enter, then a send");
+});
+
+test("a key let go ends the grace: a candidate picked with Space, and Enter 60 ms later, sends", async (t) => {
+  const g = await graceField(t);
+  // Chromium's order: the picking key's keydown is marked, the composition ends, the key comes up.
+  await g.key(keydown(" ", { keyCode: 229 }));
+  await g.end();
+  await g.keyup(" ");
+  g.later(60);
+  await g.key(keydown("Enter"));
+  assert.deepEqual(g.seen.at(-1), { key: "Enter", send: true, ime: false, prevented: true }, "the reader's Enter");
+});
+
+test("a character typed ends the grace: punctuation, then Enter, sends", async (t) => {
+  for (const typed of ["key", "input"] as const) {
+    const g = await graceField(t);
+    await g.end();
+    if (typed === "key") await g.key(keydown("."));
+    else await act(async () => void g.field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "，" })));
+    g.later(20);
+    await g.key(keydown("Enter"));
+    assert.equal(g.seen.at(-1)?.send, true, `after a ${typed === "key" ? "key" : "character"} the Enter is the reader's`);
+  }
+});
+
+test("only Enter and Esc take the grace, only on the field that composed, and a newline is left to the field", async (t) => {
+  const g = await graceField(t, true);
+  await g.end();
+  await g.key(keydown("Tab"), g.field);
+  assert.equal(g.seen.at(-1)?.ime, false, "another key is not the input method's");
+
+  await g.end();
+  const elsewhere = document.querySelector("[data-elsewhere]")!;
+  let escapeElsewhere: boolean | null = null;
+  const listen = (e: Event) => void (escapeElsewhere = ime.isImeKeydown(e as KeyboardEvent));
+  elsewhere.addEventListener("keydown", listen);
+  t.after(() => elsewhere.removeEventListener("keydown", listen));
+  await g.key(keydown("Escape"), elsewhere);
+  assert.equal(escapeElsewhere, false, "an Esc where the focus went next is the reader's");
+
+  // Modifier+Enter sends here, so a plain Enter is a newline: the candidate's one
+  // is not a send, and nothing stops the field taking it either.
+  await g.end();
+  const candidate = keydown("Enter");
+  await g.key(candidate);
+  assert.deepEqual(g.seen.at(-1), { key: "Enter", send: false, ime: true, prevented: false });
+  g.later(10);
+  const newline = keydown("Enter", { shiftKey: true });
+  await g.key(newline);
+  assert.deepEqual(g.seen.at(-1), { key: "Enter", send: false, ime: false, prevented: false }, "a newline the reader typed stays a newline");
 });
 
 /* ── the instant chat's API composer ────────────────────────────────────── */
