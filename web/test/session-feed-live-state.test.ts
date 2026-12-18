@@ -409,21 +409,28 @@ test("a re-read still out when the last view goes, answering all the same (its c
 
 test("deltas coming all along do not ask past a failed re-read's wait: it doubles, up to its ceiling", async (t) => {
   quickReads(t);
+  // On the test's clock: each wait is measured to the millisecond.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { sockets, answers, sentAt } = setup(t, COPY());
   await flush();
   sockets[0]!.open();
   let n = 2;
-  const pump = setInterval(() => sockets[0]!.frame(DELTA(`a:${n++}`)), 4);
-  t.after(() => clearInterval(pump));
-  for (let failed = 0; failed < 5; failed++) {
-    await until(() => answers.length === failed + 1);
-    answers[failed]!(null);
-  }
-  clearInterval(pump);
-  const waits = sentAt.slice(1).map((at, i) => at - sentAt[i]!);
+  const delta = () => sockets[0]!.frame(DELTA(`a:${n++}`));
+  delta();
+  assert.equal(answers.length, 1);
   // 20, 40, 80, then 80: the ceiling (`quickReads`).
-  for (const [i, least] of [20, 40, 80, 80].entries()) assert.ok(waits[i]! >= least - 2, `wait ${i + 1} is ${waits[i]} ms, at least ${least}`);
-  assert.ok(waits[3]! < 400, `and no longer than the ceiling allows (${waits[3]} ms)`);
+  for (const [i, wait] of [20, 40, 80, 80].entries()) {
+    answers[i]!(null);
+    await flush();
+    for (let ms = 1; ms < wait; ms++) {
+      t.mock.timers.tick(1);
+      delta();
+    }
+    assert.equal(answers.length, i + 1, `wait ${i + 1}: not asked again within ${wait} ms, by a delta every millisecond`);
+    t.mock.timers.tick(1);
+    assert.equal(answers.length, i + 2, `wait ${i + 1}: asked again ${wait} ms on`);
+  }
+  assert.deepEqual(sentAt.slice(1).map((at, i) => at - sentAt[i]!), [20, 40, 80, 80]);
 });
 
 test("a re-read given up on for want of an answer is called off, and so is one still out when nobody looks any more", async (t) => {
