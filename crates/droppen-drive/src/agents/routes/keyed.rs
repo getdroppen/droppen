@@ -9,9 +9,11 @@
 //! under its key is a fresh one, as an idempotent message's is
 //! ([`crate::idempotent`]).
 //!
-//! A send under way is kept however long it takes; its answer, for
-//! [`KEEP_FOR`] once it is in, the oldest going first past [`MAX_KEPT`]. What
-//! was sent where is kept as a digest ([`fingerprint`]), not as the message.
+//! A send under way is kept however long it takes, and its answer for
+//! [`KEEP_FOR`] once it is in: never less, so a send made again within that
+//! time finds it. Past [`MAX_KEPT`] kept, a send under a new key is refused
+//! until one is forgotten. What was sent where is kept as a digest
+//! ([`fingerprint`]), not as the message.
 //!
 //! In memory: a key is its caller's own, and the send made again under it
 //! comes while the server that made the first runs. A person's message ids
@@ -42,13 +44,12 @@ type Answer = Result<SendAgentMessageResponse, ApiError>;
 /// again once the caller gave up finds it.
 const KEEP_FOR: Duration = Duration::from_secs(60 * 60);
 
-/// How many answers are kept at most; past it the oldest go first.
+/// How many sends under a key are kept at most, under way or answered within
+/// [`KEEP_FOR`]; past it a send under a new key is refused until one is
+/// forgotten, as an answer is never forgotten before its time. Reached by
+/// sends a pair's rate limit lets through only from scores of pairs at it
+/// for an hour.
 const MAX_KEPT: usize = 4096;
-
-/// How many sends under a key may be under way at once; one more is refused
-/// until one of them ends. Never reached by sends a pair's rate limit lets
-/// through, short of thousands of sessions.
-const MAX_RUNNING: usize = 1024;
 
 /// The `error` a key used for another send gets.
 pub(crate) const REUSED: &str = "idempotency_key_reused";
@@ -68,8 +69,6 @@ struct Sends {
     /// The sends whose answer is in, by when it came: the oldest first, so
     /// those to forget are at the front.
     done: VecDeque<(Instant, String, u64)>,
-    /// How many are under way.
-    running: usize,
     /// How many were made, which numbers the next.
     made: u64,
     limits: Limits,
@@ -83,12 +82,10 @@ impl Default for Sends {
         Self {
             by_key: HashMap::new(),
             done: VecDeque::new(),
-            running: 0,
             made: 0,
             limits: Limits {
                 keep_for: KEEP_FOR,
                 max_kept: MAX_KEPT,
-                max_running: MAX_RUNNING,
             },
             #[cfg(test)]
             joined: 0,
@@ -99,7 +96,6 @@ impl Default for Sends {
 struct Limits {
     keep_for: Duration,
     max_kept: usize,
-    max_running: usize,
 }
 
 /// One send under a key.
@@ -108,18 +104,16 @@ struct Keyed {
     entry: u64,
     /// What was sent where ([`fingerprint`]): a key is for one send.
     what: String,
-    /// Whether its answer is in.
-    done: bool,
     /// Its answer, once it is in.
     answer: Shared<BoxFuture<'static, Answer>>,
 }
 
 impl Sends {
-    /// Forget the answers kept long enough, and those past the most kept.
-    /// Only answers that are in: a send under way is never forgotten.
+    /// Forget the answers kept for their time. Only answers that are in: a
+    /// send under way is never forgotten.
     fn prune(&mut self, now: Instant) {
         while let Some((at, ..)) = self.done.front() {
-            if now.duration_since(*at) < self.limits.keep_for && self.done.len() <= self.limits.max_kept {
+            if now.duration_since(*at) < self.limits.keep_for {
                 break;
             }
             let Some((_, key, entry)) = self.done.pop_front() else {
@@ -176,14 +170,13 @@ impl KeyedSends {
             sends.prune(Instant::now());
             if let Some(again) = sends.made_before(&key, &what) {
                 Err(again)
-            } else if sends.running >= sends.limits.max_running {
+            } else if sends.by_key.len() >= sends.limits.max_kept {
                 return Err(ApiError::new(
                     StatusCode::TOO_MANY_REQUESTS,
-                    "too many sends under an idempotencyKey are under way; try again shortly",
+                    "too many sends under an idempotencyKey are kept, under way or answered within the hour; try again later",
                 ));
             } else {
                 sends.made += 1;
-                sends.running += 1;
                 let entry = sends.made;
                 let (tx, rx) = oneshot::channel();
                 let answer = async move {
@@ -197,7 +190,6 @@ impl KeyedSends {
                     Keyed {
                         entry,
                         what,
-                        done: false,
                         answer: answer.clone(),
                     },
                 );
@@ -243,15 +235,13 @@ impl KeyedSends {
         sends.by_key.values().map(|send| send.what.clone()).collect()
     }
 
-    /// Sends that keep at most `max_kept` answers and have at most
-    /// `max_running` under way.
+    /// Sends that keep at most `max_kept`, under way or answered.
     #[cfg(test)]
-    pub(crate) fn bounded(max_kept: usize, max_running: usize) -> Self {
+    pub(crate) fn bounded(max_kept: usize) -> Self {
         let sends = Sends {
             limits: Limits {
                 keep_for: KEEP_FOR,
                 max_kept,
-                max_running,
             },
             ..Sends::default()
         };
@@ -282,15 +272,13 @@ impl Answering {
     /// is forgotten.
     fn end(&self, kept: bool) {
         let mut sends = self.sends.lock().unwrap_or_else(|e| e.into_inner());
-        sends.running = sends.running.saturating_sub(1);
-        let Some(send) = sends.by_key.get_mut(&self.key).filter(|send| send.entry == self.entry) else {
+        if !sends.by_key.get(&self.key).is_some_and(|send| send.entry == self.entry) {
             return;
-        };
+        }
         if !kept {
             sends.by_key.remove(&self.key);
             return;
         }
-        send.done = true;
         let now = Instant::now();
         sends.done.push_back((now, self.key.clone(), self.entry));
         sends.prune(now);

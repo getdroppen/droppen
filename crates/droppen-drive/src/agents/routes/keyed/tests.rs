@@ -1,8 +1,8 @@
 //! The sends kept under a key, on a clock the tests move: one under way is
 //! never forgotten, however long it takes; an answer is kept for its time
-//! from when it came, the oldest going first past the most kept; a refusal
-//! is never kept, so the sends waiting on each are told each; and past the
-//! most under way, a new send is refused.
+//! from when it came, and never less; a refusal is never kept, so the sends
+//! waiting on each are told each; and past the most kept, under way or
+//! answered, a send under a new key is refused.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -139,24 +139,42 @@ async fn the_sends_waiting_on_each_refused_send_are_told_its_refusal() {
     assert_eq!(made.load(Ordering::SeqCst), 3, "each refusal's follower made nothing");
 }
 
-/// Past the most kept, the oldest answer is forgotten first.
+/// Past the most kept, a send under a new key is refused, and no answer is
+/// forgotten for it: a send made again under a kept key within its time is
+/// answered as the first, which made nothing more. Once the answers' time is
+/// up there is room again.
 #[tokio::test(start_paused = true)]
-async fn past_the_most_kept_the_oldest_answer_goes_first() {
-    let (sends, made) = (Arc::new(KeyedSends::bounded(2, 8)), Arc::new(AtomicUsize::new(0)));
-    for key in ["caller:a", "caller:b", "caller:c"] {
-        made_now(&sends, &made, key, key).await;
-        tokio::time::advance(Duration::from_secs(1)).await;
-    }
-    assert!(!kept_under(&sends, "caller:a"), "the oldest goes");
-    assert!(kept_under(&sends, "caller:b") && kept_under(&sends, "caller:c"));
+async fn past_the_most_kept_a_send_under_a_new_key_is_refused() {
+    let (sends, made) = (Arc::new(KeyedSends::bounded(2)), Arc::new(AtomicUsize::new(0)));
+    made_now(&sends, &made, "caller:k", "q-k").await;
+    made_now(&sends, &made, "caller:b", "q-b").await;
+    let (_never, unused) = oneshot::channel();
+    let refused = sending(&sends, &made, "caller:c", "q-c", unused)
+        .await
+        .expect("joined")
+        .expect_err("no room");
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    tokio::time::advance(KEEP_FOR - Duration::from_secs(1)).await;
+    let (_never, unused) = oneshot::channel();
+    let again = sending(&sends, &made, "caller:k", "q-k2", unused)
+        .await
+        .expect("joined")
+        .expect("the first's answer");
+    assert_eq!((again.qid.as_str(), again.duplicate), ("q-k", Some(true)));
+    assert_eq!(made.load(Ordering::SeqCst), 2, "k made once, c not at all");
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    made_now(&sends, &made, "caller:c", "q-c").await;
+    assert_eq!(made.load(Ordering::SeqCst), 3);
 }
 
-/// Past the most under way, a new send is refused; one made again under a
-/// key in use still waits for its first, and once a send ends there is
-/// room again.
+/// A send under way holds its place among those kept: a send under a new
+/// key is refused while it runs, and while its answer is kept; one made
+/// again under its key waits for it.
 #[tokio::test(start_paused = true)]
-async fn past_the_most_under_way_a_new_send_is_refused() {
-    let (sends, made) = (Arc::new(KeyedSends::bounded(8, 1)), Arc::new(AtomicUsize::new(0)));
+async fn a_send_under_way_holds_its_place() {
+    let (sends, made) = (Arc::new(KeyedSends::bounded(1)), Arc::new(AtomicUsize::new(0)));
     let (go, wait) = oneshot::channel();
     let first = sending(&sends, &made, "caller:a", "q-a", wait);
     until("the first to start", || made.load(Ordering::SeqCst) == 1).await;
@@ -174,8 +192,15 @@ async fn past_the_most_under_way_a_new_send_is_refused() {
     first.await.expect("joined").expect("delivered");
     assert_eq!(again.await.expect("joined").expect("the first's answer").qid, "q-a");
 
+    let (_never, unused) = oneshot::channel();
+    let still = sending(&sends, &made, "caller:b", "q-b", unused)
+        .await
+        .expect("joined")
+        .expect_err("its answer is kept");
+    assert_eq!(still.status(), StatusCode::TOO_MANY_REQUESTS);
+    tokio::time::advance(KEEP_FOR).await;
     made_now(&sends, &made, "caller:b", "q-b").await;
-    assert_eq!(made.load(Ordering::SeqCst), 2, "the refused send made nothing");
+    assert_eq!(made.load(Ordering::SeqCst), 2, "the refused sends made nothing");
 }
 
 /// What a send is of is kept as a digest of a fixed size, however long its
