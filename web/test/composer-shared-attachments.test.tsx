@@ -111,14 +111,17 @@ async function mountPanes(transport: Transport, id: string, names: string[], liv
   const drafts = createDraftStore();
   let setLive!: (live: boolean) => void;
   let setDetail!: (next: FeedState) => void;
+  let setOpen!: (open: string[]) => void;
   function Panes() {
     const [isLive, set] = React.useState(live);
     const [detail, setFeed] = React.useState(() => feed(id));
+    const [open, setOpenPanes] = React.useState(names);
     setLive = set;
     setDetail = setFeed;
+    setOpen = setOpenPanes;
     return (
       <>
-        {names.map((name) => (
+        {open.map((name) => (
           <div key={name} data-pane={name}>
             <Composer source="claude" id={id} detail={detail} live={isLive} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
           </div>
@@ -133,6 +136,8 @@ async function mountPanes(transport: Transport, id: string, names: string[], liv
   return {
     live: (next: boolean) => act(async () => setLive(next)),
     move: (next: FeedState) => act(async () => setDetail(next)),
+    /** Only these panes left open. */
+    keep: (...open: string[]) => act(async () => setOpen(open)),
     unmount: () => {
       flushSessionDraft();
       page.unmount();
@@ -373,6 +378,42 @@ test(`a refused message of ${MAX_ATTACHMENTS} attachments is not put back beside
 /* ── a pressed send is what it was pressed as ───────────────────────────── */
 
 /** A question the agent asked with no card to answer it in (no `tool_use` id): the composer answers it. */
+test(`a refused message of ${MAX_ATTACHMENTS} put back once its pane has closed, the other pane's upload landed meanwhile: it waits in the queue, whole, and the draft never holds ${MAX_ATTACHMENTS + 1}`, async (t) => {
+  const posted: Posted[] = [];
+  const id = "refused-full-closed";
+  const files = Array.from({ length: MAX_ATTACHMENTS }, (_, i) => `part-${i}.txt`);
+  const up = uploads([...files, "late.txt"]);
+  let refuse!: () => void;
+  const refused = new Promise<void>((resolve) => (refuse = resolve));
+  const answer = async () => {
+    await refused;
+    return Response.json({ error: "bad_request" }, { status: 400 });
+  };
+  const page = await mountPanes(device(posted, up.answer, answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), ...files));
+  await until("the uploads", () => names("a").length === MAX_ATTACHMENTS);
+  await act(async () => void typeInto(field("a"), "all the parts"));
+  await act(async () => void enter(field("a")));
+  await until("the send", () => messages(posted).length === 1);
+  await settle();
+  // The pane that sent it closes; the other one's upload lands while the send is out.
+  await page.keep("b");
+  await act(async () => void paste(field("b"), "late.txt"));
+  await until("landed", () => names("b").includes("late.txt"));
+  // Its draft not on disk yet (written after the render that draws it), when the refusal lands.
+  writeSessionDraft(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }), "", []);
+  await act(async () => refuse());
+  await settle(120);
+  assert.ok(names("b").length <= MAX_ATTACHMENTS, `never more than ${MAX_ATTACHMENTS}: ${names("b").length}`);
+  assert.deepEqual(names("b"), ["late.txt"], "the upload that landed keeps its place");
+  flushSessionDraft();
+  assert.ok((stored(id).attachments?.length ?? 0) <= MAX_ATTACHMENTS, "nor in the stored draft");
+  const outbox = JSON.parse(localStorage.getItem(`rh.queue.claude.${id}`) ?? "[]") as { text: string; files?: string[] }[];
+  assert.equal(outbox.length, 1, "the refused message waits in the queue");
+  assert.equal(outbox[0]!.files?.length, MAX_ATTACHMENTS, "whole: every path it carried");
+});
+
 const uncarded = (requestId: string) => ({
   requestId, toolUseId: null, state: "pending",
   questions: [{ question: "Which branch?", header: "branch", multiSelect: false, options: [{ label: "main", description: "" }] }],

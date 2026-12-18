@@ -39,6 +39,12 @@ export interface DraftAttachments {
   count(): number;
   /** An upload landed; one already there (by path) is not added twice. */
   add(attachment: StoredAttachment): void;
+  /**
+   * Whether `attachments` put back would leave the draft at most `max`: counted
+   * on the set as it is now — what every pane has landed (drawn or not yet,
+   * written down or not yet), these, and every upload still going.
+   */
+  fits(attachments: readonly StoredAttachment[], max: number): boolean;
   /** Put back in front of the others: a refused message's attachments, there first. */
   restore(attachments: readonly StoredAttachment[]): void;
   /** These are gone: removed, or taken by a message. */
@@ -103,6 +109,8 @@ export function draftAttachments(key: string, seed: () => readonly StoredAttachm
       it.ready = [...it.ready, attachment];
       changed(key, it);
     },
+    fits: (attachments, max) =>
+      new Set([...attachments, ...it.ready].map((a) => a.path)).size + it.reserved <= max,
     restore: (attachments) => {
       const back = attachments.filter((a, i) => attachments.findIndex((b) => b.path === a.path) === i);
       it.ready = [...back, ...it.ready.filter((a) => !back.some((b) => b.path === a.path))];

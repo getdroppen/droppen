@@ -258,18 +258,21 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
    * since — under the cap ([`mergeBack`]): the later attachments that no longer
    * fit are dropped, previews and all, and returned so the composer can say so.
    *
-   * The uploads going up in another pane of the draft hold their places, and
-   * are not this composer's to drop. With no room for the message's own beside
-   * them, nothing is put back (`null`): the message stays where it is, every
-   * path with it, and the composer says so (`heldBack`). Put back regardless,
-   * it used to make one more than a message may carry.
+   * A shared draft's are other panes' too, and none is this composer's to
+   * drop: the room is counted on the set itself, as it is now — what any pane
+   * has landed, drawn here yet or not (this composer closed, say), and every
+   * upload going up. With no room for the message's own beside them, nothing
+   * is put back (`null`): the message stays where it is, every path with it,
+   * and the composer says so (`heldBack`). Put back regardless, it used to
+   * make one more than a message may carry, or drop another pane's.
    */
   const putBack = (list: readonly ComposerAttachment[]): ComposerAttachment[] | null => {
-    const elsewhere = shared ? shared.count() - shared.ready().length - current.current.filter((a) => a.status === "uploading").length : 0;
-    if (list.length + elsewhere > MAX_ATTACHMENTS) {
+    const failed = current.current.filter((a) => a.status === "error").length;
+    if (shared && !shared.fits(storedAttachments(list), MAX_ATTACHMENTS - failed)) {
       setHeldBack(list.length);
       return null;
     }
+    const elsewhere = shared ? shared.count() - shared.ready().length - current.current.filter((a) => a.status === "uploading").length : 0;
     const { kept, dropped } = mergeBack(list, current.current, MAX_ATTACHMENTS - elsewhere);
     dropped.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
     // Put back after this composer closed: into the set, which the pane open now draws by path.
