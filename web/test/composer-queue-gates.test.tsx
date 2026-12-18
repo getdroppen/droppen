@@ -474,3 +474,23 @@ test("two panes on one session each queue a message: both are kept, in the order
   await settle(150);
   assert.deepEqual(messages(posted), ["from the left", "from the right"], "each once, in order");
 });
+
+/* ── offline is the composer's to wait out, not the query client's ──────── */
+
+test("a message sent while the browser says it is offline goes, or fails, at once: it is not held to be sent later on its own", async (t) => {
+  const { onlineManager } = await import("@tanstack/react-query");
+  const posted: Posted[] = [];
+  const id = "offline-send";
+  onlineManager.setOnline(false);
+  t.after(() => onlineManager.setOnline(true));
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  await typeAndSend("while offline");
+  await settle(80);
+  assert.deepEqual(messages(posted), ["while offline"], "tried at once, not paused until the browser is back");
+  // Gone from the screen, the browser back: nothing goes again on its own.
+  await act(async () => page.rerender(<span />));
+  await act(async () => void onlineManager.setOnline(true));
+  await settle(120);
+  assert.deepEqual(messages(posted), ["while offline"]);
+});

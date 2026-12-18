@@ -414,6 +414,9 @@ export const Composer = memo(function Composer({
   // retry of one the server already has is answered, not run again — see
   // `send-receipts.ts`. It stays in the outbox until the server has said yes.
   const send = useMutation({
+    // Never paused while the browser says it is offline, to go later on its
+    // own past every gate and every change since: it goes, or fails, now.
+    networkMode: "always",
     onMutate: ({ message }: SendRequest) => {
       const receiptId = nextDeliveryId();
       delivery.change({ type: "start", entry: {
@@ -566,6 +569,7 @@ export const Composer = memo(function Composer({
   }, [scope, resetSend]);
 
   const interrupt = useMutation({
+    networkMode: "always",
     mutationFn: async () => {
       const res = await api.POST("/api/sessions/{source}/{id}/interrupt", {
         params: { path: { source, id } },
