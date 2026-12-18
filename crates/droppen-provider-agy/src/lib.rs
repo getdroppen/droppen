@@ -393,7 +393,7 @@ impl AgyRuns {
                 // one's context out of reach for good, so the session keeps it
                 // and this send fails; the next reopens it.
                 Err(error) if !droppen_acp::conn::refused_reopen(&error) => {
-                    tracing::warn!(session = %id, "Antigravity did not reopen the session's conversation; keeping it for the next try");
+                    tracing::warn!(session = %id, %error, "Antigravity did not reopen the session's conversation; keeping it for the next try");
                     return Err(error);
                 }
                 Err(_) => {
