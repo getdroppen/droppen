@@ -244,17 +244,48 @@ impl AgyRuns {
 
     /// Start a brand-new Antigravity session, resolving its account via the
     /// rotation pool when no explicit account was named.
+    ///
+    /// The session's place is taken under the spawn gate, with its first
+    /// message in it, and Antigravity started and the session opened outside
+    /// the gate, as a reopened session's is: opening one can take minutes,
+    /// which no other start, send or archive waits for, whatever becomes of
+    /// the request that asked for it.
     pub async fn start_session(self: &Arc<Self>, gate: &SpawnGate, cwd: &str, text: &str, options: &SendOptions) -> Result<String, InjectError> {
         let permit = gate.permit().await;
-        let workdir = session_workdir(&self.host.paths, Some(cwd));
         let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await?;
-        let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
         let session_id = new_uuid();
+        let msg = Message {
+            pinned_account: true,
+            ..build_message(text, options, account_id.clone())
+        };
+        let (placeholder, answer) = self.placeholder(&session_id, msg, options.placement());
+        #[cfg(test)]
+        self.host.step("agent placeholder", Source::Agy, Some(&session_id));
+        drop(permit);
 
+        let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
+        let workdir = session_workdir(&self.host.paths, Some(cwd));
+        self.open_new_session(&session_id, workdir, account_id, turbo, placeholder).await?;
+        match answer.await {
+            Ok(sent) => sent.map(|_| session_id),
+            Err(_) => Err(InjectError::message("session driver stopped")),
+        }
+    }
+
+    /// Start Antigravity for the new session `session_id` on `account_id`
+    /// and open it, in `placeholder`'s place. Not under the spawn gate.
+    async fn open_new_session(
+        self: &Arc<Self>,
+        session_id: &str,
+        workdir: PathBuf,
+        account_id: Option<String>,
+        turbo: bool,
+        placeholder: Placeholder,
+    ) -> Result<Handle, InjectError> {
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
         let launch = || launch_agy(&spec, &workdir, &self.host.paths);
         let started = launch().await?;
-        let request = self.open_request(&session_id, &workdir, None).await;
+        let request = self.open_request(session_id, &workdir, None).await;
         let (started, opened) = self.open_in(started, request, launch).await?;
 
         let setup = async {
@@ -263,7 +294,7 @@ impl AgyRuns {
                 .await
                 .map_err(|e| InjectError::Internal(format!("cannot create agy-sessions directory: {e}")))?;
             let transcript_path = transcripts
-                .flat_file(&session_id)
+                .flat_file(session_id)
                 .ok_or_else(|| InjectError::Internal("generated invalid session id".into()))?;
             let transcript = Transcript::open(&transcript_path)
                 .await
@@ -271,7 +302,7 @@ impl AgyRuns {
             if let Some(acc) = account_id.as_deref() {
                 self.host
                     .accounts
-                    .bind_session_account(&session_id, Some(acc), AccountProvider::Agy)
+                    .bind_session_account(session_id, Some(acc), AccountProvider::Agy)
                     .await?;
             }
             Ok::<Transcript, InjectError>(transcript)
@@ -285,35 +316,27 @@ impl AgyRuns {
         };
 
         let mut records = vec![Record::Session {
-            id: &session_id,
+            id: session_id,
             agent: crate::mcp::AGENT_ID,
             agent_session_id: &opened.id,
             cwd: &workdir.to_string_lossy(),
         }
         .stamped()];
-        if let Some(notice) = self.mcp_notice(&session_id, &opened.dropped) {
+        if let Some(notice) = self.mcp_notice(session_id, &opened.dropped) {
             records.push(Record::McpNotice(&notice).stamped());
         }
         transcript.append(&records).await;
 
-        let handle = self.spawn_driver(SpawnDriverArgs {
-            session_id: session_id.clone(),
+        Ok(self.spawn_driver(SpawnDriverArgs {
+            session_id: session_id.to_owned(),
             workdir,
             transcript,
             started,
             opened,
-            account_id: account_id.clone(),
+            account_id,
             turbo,
-            placeholder: None,
-        });
-        // Release SpawnGate once the live handle is in the map so we never
-        // hold SpawnGate while awaiting the driver task (which itself may
-        // acquire SpawnGate during a respawn).
-        drop(permit);
-
-        let msg = build_message(text, options, account_id);
-        handle.send(msg, options.placement()).await?;
-        Ok(session_id)
+            placeholder: Some(placeholder),
+        }))
     }
 
     /// Send a message to an existing Antigravity session, reopening it via

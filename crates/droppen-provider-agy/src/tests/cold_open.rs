@@ -4,7 +4,8 @@
 //! ACP agent's. The message that reopens the session runs first, one sent
 //! meanwhile runs after it, an archive finds the session starting or that
 //! message on its way, a stop stops that message's turn, and a reopen given
-//! up on leaves nothing behind.
+//! up on leaves nothing behind. A new session's start holds the gate as
+//! briefly.
 
 use droppen_provider::{InjectError, Sent};
 
@@ -126,6 +127,37 @@ impl Cold {
             };
             providers.provider::<Agy>().expect("agy provider").run().send(providers.gate(), to).await
         })
+    }
+
+    /// Start a new session in the same directory, with `text` its first
+    /// message, on a task of its own.
+    fn start(&self, text: &str) -> tokio::task::JoinHandle<Result<String, InjectError>> {
+        let (providers, cwd, text) = (self.providers.clone(), self.work.to_string_lossy().into_owned(), text.to_string());
+        tokio::spawn(async move {
+            let at = StartAt {
+                cwd: &cwd,
+                text: &text,
+                options: &SendOptions::default(),
+            };
+            providers.provider::<Agy>().expect("agy provider").run().start(providers.gate(), at).await
+        })
+    }
+
+    /// Hold the fake agy's `session/new` until [`Cold::release_new`].
+    fn hold_new(&self) {
+        std::fs::write(self.work.join("hold_new"), "1").expect("held");
+    }
+
+    fn release_new(&self) {
+        std::fs::remove_file(self.work.join("hold_new")).expect("released");
+    }
+
+    /// The `session/new`s the fake agy was sent, in order.
+    fn news(&self) -> Vec<serde_json::Value> {
+        read_open_events(&self.log)
+            .into_iter()
+            .filter(|open| open["method"] == "session/new")
+            .collect()
     }
 
     /// Hold the fake agy's `session/load` until [`Cold::release_load`].
@@ -438,6 +470,58 @@ async fn a_message_on_an_account_sent_while_a_session_on_its_own_login_reopens_r
     assert!(other["gemini_dir"].as_str().unwrap_or_default().contains(y.as_str()), "{other}");
     assert_ne!(other["sid"], loaded["sid"], "in a session of the account's: {other}");
     assert_eq!(cold.loads().len(), 1, "one reload");
+}
+
+/// A new session's start holds the gate only to take the session's place,
+/// with its first message in it: while Antigravity opens the session, which
+/// can take minutes, another start takes the gate at once, and another
+/// session is reopened, sent to and archived. Once the session is open its
+/// first message runs, in the native session opened, and the start answers
+/// with the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_holds_the_spawn_gate_only_to_take_the_new_sessions_place() {
+    let cold = Cold::new().await;
+    cold.hold_new();
+    let start = cold.start("HOLD_TURN in a new session");
+    until("the new session's session/new", || cold.news().len() == 2).await;
+
+    let other_start = tokio::time::timeout(Duration::from_secs(1), cold.providers.gate().permit())
+        .await
+        .expect("another start takes the gate while the new session opens");
+    drop(other_start);
+    let placed = cold.runs().host.steps();
+    assert!(
+        placed.iter().any(|step| step.what == "agent placeholder" && step.gate),
+        "the place is taken under the gate: {placed:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(20), cold.send("to the session already there"))
+        .await
+        .expect("another session is sent to while the new one opens")
+        .expect("joined")
+        .expect("taken");
+    until("its turn", || cold.prompts().len() == 2).await;
+    until("the other session to be idle", || {
+        cold.agy().run().resident(&cold.id).is_some_and(|state| state.phase == droppen_provider::Phase::Idle)
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(20), cold.agy().run().archive(cold.providers.gate(), &cold.id))
+        .await
+        .expect("another session is archived while the new one opens")
+        .expect("archived");
+    assert!(!start.is_finished(), "the new session is still opening");
+
+    cold.release_new();
+    cold.release_turn();
+    let started = tokio::time::timeout(Duration::from_secs(20), start)
+        .await
+        .expect("in time")
+        .expect("joined")
+        .expect("started");
+    assert_ne!(started, cold.id);
+    until("the new session's turn", || cold.prompts().len() == 3).await;
+    let prompted = cold.prompted();
+    assert_eq!(prompted[2]["text"], "HOLD_TURN in a new session", "{prompted:?}");
+    assert_eq!(prompted[2]["sid"], cold.news()[1]["sid"], "in the native session opened: {prompted:?}");
 }
 
 /// A cold resume whose sender is given up on before the reload is done takes

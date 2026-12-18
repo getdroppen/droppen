@@ -135,6 +135,9 @@ if args and args[0] == "acp":
             sid = f"agy-sess-{{os.getpid()}}-{{session_counter}}"
             mcp_names = [s.get("name", "") for s in msg.get("params", {{}}).get("mcpServers", [])]
             log({{"cmd": "open", "method": "session/new", "sid": sid, "pid": os.getpid(), "mcpServers": mcp_names, "gemini_dir": gemini_dir}})
+            while os.path.exists(os.path.join(os.getcwd(), "hold_new")):
+                import time
+                time.sleep(0.02)
             if os.path.exists(os.path.join(os.getcwd(), "fail_spawn")):
                 sys.stderr.write("simulated spawn open failure\n")
                 sys.stderr.flush()
