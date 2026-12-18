@@ -125,18 +125,18 @@ const MAX_CACHE_CHARS = 8_000_000;
 /**
  * The fonts the picture is measured and drawn in.
  *
- * The page's `--font-sans` starts with the self-hosted IBM Plex faces, which
- * an `<img>` cannot use: an SVG image is self-contained and cannot fetch the
- * page's webfonts. Measuring in the page with IBM Plex and drawing in the
- * picture with its fallback would size every label for one font and show
- * another, so both sides use the system families `--font-sans` falls back to
- * (the tail of that token in `index.css`). The worker measures with these
- * through OffscreenCanvas when it has one, and Pele's Arial advance table
- * otherwise. The mono stack has no webfonts to lose; the page's token is read.
+ * The page's `--font-sans` and `--font-mono` start with self-hosted faces
+ * (Inter, JetBrains Mono, IBM Plex Sans SC), which an `<img>` cannot use: an
+ * SVG image is self-contained and cannot fetch the page's webfonts. Measuring
+ * with a webfont and drawing in the picture with its fallback would size every
+ * label for one font and show another, so both sides use the system families
+ * the two tokens fall back to (their tails in `index.css`). The worker
+ * measures with these through OffscreenCanvas when it has one, and Pele's
+ * Arial advance table otherwise.
  */
 const DIAGRAM_FONT =
   'ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
-const FALLBACK_MONO = 'ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace';
+const DIAGRAM_MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
 
 function cssToken(name: string): string {
   if (typeof document === "undefined" || typeof getComputedStyle !== "function") return "";
@@ -174,7 +174,7 @@ export function diagramStyle(theme: DiagramTheme): Record<string, string> {
   const style: Record<string, string> = {};
   for (const [property, value] of values) if (value !== "") style[property] = value;
   style["--pele-font"] = DIAGRAM_FONT;
-  style["--pele-font-mono"] = cssToken("--font-mono") || FALLBACK_MONO;
+  style["--pele-font-mono"] = DIAGRAM_MONO;
   style["color-scheme"] = theme;
   return style;
 }

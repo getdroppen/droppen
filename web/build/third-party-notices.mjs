@@ -62,8 +62,12 @@ const USUAL = new Set(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC
 /** The file the plugin writes, at the root of `web/dist`. */
 export const NOTICES_FILE = "THIRD_PARTY_NOTICES.txt";
 
-/** The self-hosted fonts' licence, shipped in full in the notices. */
-const FONT_LICENSE = readFileSync(new URL("../src/fonts/OFL.txt", import.meta.url), "utf8").trimEnd();
+/** The self-hosted fonts (`src/fonts`), each with its licence shipped in full in the notices. */
+const FONTS = [
+  { label: "Inter", url: "https://github.com/rsms/inter", file: "OFL-Inter.txt" },
+  { label: "JetBrains Mono", url: "https://github.com/JetBrains/JetBrainsMono", file: "OFL-JetBrainsMono.txt" },
+  { label: "IBM Plex Sans SC", url: "https://github.com/IBM/plex", file: "OFL-IBMPlex.txt" },
+].map((font) => ({ ...font, text: readFileSync(new URL(`../src/fonts/${font.file}`, import.meta.url), "utf8").trimEnd() }));
 
 /** Whether an SPDX expression can be satisfied with allowed licences, and the ids it names. */
 export function evaluate(expression) {
@@ -263,16 +267,8 @@ export function render({ entries, helpers }, intro) {
       lines.push(`(The package ships no licence file. Its package.json declares ${e.license}.)`, "");
     }
   }
-  lines.push(
-    rule,
-    "Self-hosted fonts",
-    "IBM Plex Sans / IBM Plex Sans SC  SIL OFL 1.1",
-    "https://github.com/IBM/plex",
-    "",
-    "[OFL.txt]",
-    FONT_LICENSE,
-    "",
-  );
+  lines.push(rule, "Self-hosted fonts");
+  for (const font of FONTS) lines.push(`${font.label}  SIL OFL 1.1`, font.url, "", `[${font.file}]`, font.text, "");
   return lines.filter((line, i) => line !== "" || lines[i - 1] !== "").join("\n") + "\n";
 }
 

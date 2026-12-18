@@ -773,6 +773,26 @@ test("a decision that never answers, the device unreadable and then listing noth
   assert.equal(posted.length, 1, "no second decision");
 });
 
+test("an answer that never answers, the device unreadable and then listing nothing: the question card stays shut", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  let reads = 0;
+  harness.openLocalMachine(device(posted, never, async () => (++reads === 1 ? Response.json({ error: "unreachable" }, { status: 502 }) : Response.json({ questions: [] }))));
+  localStorage.clear();
+  const page = await harness.mountTree(<QuestionCard item={call("q-502-empty")} record={record("q-502-empty")} session={{ source: "claude", id: "s-q-502-empty" }} />, { withRouter: false });
+  t.after(() => page.unmount());
+  const red = () => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!;
+  await act(async () => void click(red()));
+  await until("said not to be known", () => document.querySelector("[data-question-unconfirmed]") !== null, 2000);
+  await pressLook("[data-question-look]");
+  await until("looked again", () => reads === 2, 2000);
+  await settle(60);
+  assert.equal(document.querySelector("[data-question-unconfirmed]") !== null, true, "still not known");
+  await act(async () => void click(red()));
+  await settle(60);
+  assert.equal(posted.length, 1, "no second answer");
+});
+
 test("a decision left unknown stays so across a remount, and is let go once the session says the request is decided", async (t) => {
   quickTimeout(t);
   const posted: Posted[] = [];

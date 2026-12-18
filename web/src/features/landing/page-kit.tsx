@@ -218,7 +218,8 @@ export function CommandLine({ command, testId, primaryCopy = false }: { command:
   return (
     <div className="@container/command">
       <div className="flex min-w-0 items-stretch border border-border-strong bg-raised @max-[30rem]/command:flex-col">
-        <code data-testid={testId} className="min-w-0 flex-1 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-fg select-all [overflow-wrap:anywhere]">
+        {/* Too long for a phone, the command wraps without leaving one word alone on its last line. */}
+        <code data-testid={testId} className="min-w-0 flex-1 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-pretty text-fg select-all [overflow-wrap:anywhere]">
           <span aria-hidden="true" className="mr-2 text-faint select-none">$</span>
           {command}
         </code>

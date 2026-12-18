@@ -3,7 +3,7 @@ import { Checkbox } from "./checkbox";
 
 /**
  * shadcn's `Checkbox` is only the box. This adds the app's label row and the
- * few classes the drafting-sheet grid needs (14px, square, ink border); the
+ * few classes the settings grid needs (14px, the `xs` corner, ink border); the
  * box itself stays the generated component.
  */
 export function CheckboxField({
@@ -27,7 +27,7 @@ export function CheckboxField({
     >
       <Checkbox
         data-audit-checkbox=""
-        className="mt-0.5 size-3.5 rounded-none border-border-strong bg-bg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg focus-visible:ring-0 pointer-coarse:size-4"
+        className="mt-0.5 size-3.5 rounded-xs border-border-strong bg-bg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg focus-visible:ring-0 pointer-coarse:size-4"
         {...props}
       />
       {label != null && <span className={cn("min-w-0", labelClassName)}>{label}</span>}
