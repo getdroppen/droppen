@@ -174,6 +174,23 @@ impl Cold {
         std::fs::write(self.work.join("release_turn"), "1").expect("released");
     }
 
+    /// How many steps of a spawn are noted so far, the first of them the
+    /// session's own start in [`Self::new`]: what is done after is read from
+    /// there on ([`Self::placed_since`]).
+    fn steps_so_far(&self) -> usize {
+        self.runs().host.steps().len()
+    }
+
+    /// Each place a session took since `from` steps were noted, as whether
+    /// the gate was held as it was taken.
+    fn placed_since(&self, from: usize) -> Vec<bool> {
+        self.runs().host.steps()[from..]
+            .iter()
+            .filter(|step| step.what == "agent placeholder")
+            .map(|step| step.gate)
+            .collect()
+    }
+
     /// Whether a message sent to the session's handle is in its line.
     fn handed_over(&self) -> bool {
         self.runs().host.steps().iter().any(|step| step.what == "agent message handed over")
@@ -237,6 +254,7 @@ async fn gone(pid: u32) {
 async fn a_cold_resume_holds_the_spawn_gate_only_to_take_the_sessions_place() {
     let cold = Cold::new().await;
     cold.hold_load();
+    let before = cold.steps_so_far();
     let first = cold.send("HOLD_TURN after a while");
     until("session/load", || cold.loads().len() == 1).await;
 
@@ -244,10 +262,11 @@ async fn a_cold_resume_holds_the_spawn_gate_only_to_take_the_sessions_place() {
         .await
         .expect("another start takes the gate while the session reloads");
     drop(other_start);
-    let placed = cold.runs().host.steps();
-    assert!(
-        placed.iter().any(|step| step.what == "agent placeholder" && step.gate),
-        "the place is taken under the gate: {placed:?}"
+    assert_eq!(
+        cold.placed_since(before),
+        [true],
+        "the place is taken once, under the gate: {:?}",
+        &cold.runs().host.steps()[before..]
     );
     assert_eq!(
         cold.agy().run().resident(&cold.id).map(|state| state.phase),
@@ -482,6 +501,7 @@ async fn a_message_on_an_account_sent_while_a_session_on_its_own_login_reopens_r
 async fn a_start_holds_the_spawn_gate_only_to_take_the_new_sessions_place() {
     let cold = Cold::new().await;
     cold.hold_new();
+    let before = cold.steps_so_far();
     let start = cold.start("HOLD_TURN in a new session");
     until("the new session's session/new", || cold.news().len() == 2).await;
 
@@ -489,10 +509,11 @@ async fn a_start_holds_the_spawn_gate_only_to_take_the_new_sessions_place() {
         .await
         .expect("another start takes the gate while the new session opens");
     drop(other_start);
-    let placed = cold.runs().host.steps();
-    assert!(
-        placed.iter().any(|step| step.what == "agent placeholder" && step.gate),
-        "the place is taken under the gate: {placed:?}"
+    assert_eq!(
+        cold.placed_since(before),
+        [true],
+        "the new session's place is taken once, under the gate: {:?}",
+        &cold.runs().host.steps()[before..]
     );
     tokio::time::timeout(Duration::from_secs(20), cold.send("to the session already there"))
         .await
