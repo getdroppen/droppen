@@ -1,7 +1,6 @@
 {
   "maxLoc": 1000,
   "files": {
-    "crates/droppen-agent/src/state.rs": 1102,
     "crates/droppen-auth/src/users.rs": 1017,
     "crates/droppen-plugins/src/lib.rs": 1081,
     "crates/droppen-proto/src/path.rs": 1008,
