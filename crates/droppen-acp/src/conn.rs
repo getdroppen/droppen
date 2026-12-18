@@ -174,6 +174,16 @@ fn error_text(error: &Value) -> String {
     error["message"].as_str().map(str::to_owned).unwrap_or_else(|| error.to_string())
 }
 
+/// What the answer to a `method` request says: its result, the agent's error
+/// under the method's name, or that the agent exited before it answered.
+fn answered(method: &str, answer: Result<Result<Value, String>, oneshot::error::RecvError>) -> Result<Value, InjectError> {
+    match answer {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => Err(InjectError::message(format!("{method} failed: {error}"))),
+        Err(_) => Err(InjectError::message("the agent exited")),
+    }
+}
+
 impl Conn {
     /// Connect to the agent behind these pipes.
     pub async fn start(stdin: ChildStdin, stdout: ChildStdout, client: Arc<Client>) -> Result<Conn, InjectError> {
@@ -198,6 +208,12 @@ impl Conn {
 
     /// Send a request and wait for its answer.
     async fn call(&self, method: &str, params: impl Serialize) -> Result<Value, InjectError> {
+        let answer = self.request(method, params).await?;
+        answered(method, answer.await)
+    }
+
+    /// Send a request; what its answer arrives on ([`answered`] reads it).
+    async fn request(&self, method: &str, params: impl Serialize) -> Result<oneshot::Receiver<Result<Value, String>>, InjectError> {
         let id = self.next_id();
         let (reply, answer) = oneshot::channel();
         self.pending
@@ -218,11 +234,7 @@ impl Conn {
                 .remove(&id);
             return Err(unsent.into());
         }
-        match answer.await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(error)) => Err(InjectError::message(format!("{method} failed: {error}"))),
-            Err(_) => Err(InjectError::message("the agent exited")),
-        }
+        Ok(answer)
     }
 
     /// Say who this client is and what it can do; the agent's answer.
@@ -365,17 +377,36 @@ impl Conn {
             }
             Some(id) => {
                 if init["agentCapabilities"]["loadSession"].as_bool() != Some(true) {
-                    return Err(InjectError::message("this agent cannot reopen a session"));
+                    return Err(InjectError::message(CANNOT_REOPEN));
                 }
-                let loaded = self
-                    .call(
-                        AGENT_METHOD_NAMES.session_load,
-                        LoadSessionRequest::new(id.to_owned(), cwd).mcp_servers(wire_mcp),
-                    )
+                let method = AGENT_METHOD_NAMES.session_load;
+                let mut answer = self
+                    .request(method, LoadSessionRequest::new(id.to_owned(), cwd).mcp_servers(wire_mcp))
                     .await?;
-                // Every update the replay sent was read before the answer
-                // that ended it, so it is already on the channel.
+                // The agent replays the whole history before it answers, and
+                // the one reader puts every update on the channel ahead of
+                // the answer. They are taken off as they come: left there, a
+                // history longer than the channel holds would stop the reader
+                // short of the answer it is waited on for.
+                //
+                // The answer is looked at first. The reader gives up on every
+                // request before it says the agent is gone, so when the agent
+                // exits the answer says so first, and the end of the agent
+                // stays on the channel for whoever reads next.
                 let mut replayed = Vec::new();
+                let loaded = loop {
+                    tokio::select! {
+                        biased;
+                        said = &mut answer => break answered(method, said)?,
+                        event = self.events.recv() => match event {
+                            Some(Event::Update(notification)) if notification.session_id == id => replayed.push(notification.update),
+                            Some(Event::Closed) | None => return Err(InjectError::message("the agent exited")),
+                            Some(_) => {}
+                        },
+                    }
+                };
+                // Every update the replay sent was read before the answer
+                // that ended it, so the rest is on the channel already.
                 while let Ok(event) = self.events.try_recv() {
                     match event {
                         Event::Update(notification) if notification.session_id == id => replayed.push(notification.update),
@@ -623,6 +654,31 @@ pub fn timed_out(error: &InjectError) -> bool {
     error.to_string() == OPEN_TIMED_OUT
 }
 
+/// What [`Conn::open`] says of an agent that does not reopen sessions at all.
+const CANNOT_REOPEN: &str = "this agent cannot reopen a session";
+
+/// Whether a failed reopen is the agent's own answer that it will not reopen
+/// the session: it answered `session/load` with an error, or cannot reopen
+/// sessions at all. Asking a new process again gets the same answer.
+///
+/// Anything else is not an answer: a try that ran out of time, an agent that
+/// exited or stopped reading its input. The session may well be there, only
+/// not reached this time.
+///
+/// Read off the first line, as [`Conn::open`] words the failure and
+/// [`crate::launch::StartedAcp::fail`] passes it on (`cannot start <agent>:
+/// <reason>`): what comes after it is the agent's own stderr, which can say
+/// anything.
+pub fn refused_reopen(error: &InjectError) -> bool {
+    let said = error.to_string();
+    let first = said.lines().next().unwrap_or_default();
+    let reason = first
+        .split_once(": ")
+        .filter(|(lead, _)| lead.starts_with("cannot start "))
+        .map_or(first, |(_, reason)| reason);
+    reason.starts_with(&format!("{} failed: ", AGENT_METHOD_NAMES.session_load)) || reason == CANNOT_REOPEN
+}
+
 /// What the agent itself said in a refusal: the message, without the
 /// `"session/new failed: "` or `"session/load failed: "` this client put in
 /// front of it, and nothing else taken off.
@@ -785,3 +841,6 @@ mod tests {
         assert!(names_server("Server example-a is down", "example-a"), "at the start");
     }
 }
+
+#[cfg(test)]
+mod load_tests;
