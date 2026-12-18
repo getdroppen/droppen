@@ -2,10 +2,11 @@
 //! session's whole history and can take longer than its sender waits — goes
 //! on whatever becomes of the request that asked for it. A sender that gives
 //! up, as an HTTP client that times out does, leaves the agent loading, and a
-//! message sent meanwhile goes to that same process. What ends a reopen is
-//! the agent's own failure or a fault of the reopen's own, which every
-//! message waiting for it is told alike, or the server's end, which takes the
-//! agent with it.
+//! message sent meanwhile goes to that same process. The message given up on
+//! is left out once the session is open: nobody waits for it, and its sender
+//! was never told it went. What ends a reopen is the agent's own failure or a
+//! fault of the reopen's own, which every message waiting for it is told
+//! alike, or the server's end, which takes the agent with it.
 //!
 //! The stand-in holds `session/load` until the test lets it go
 //! ([`HOLD_LOAD`]), so what a test does while the session loads is done while
@@ -79,9 +80,10 @@ fn running(pid: u32) -> bool {
 }
 
 /// A send given up on while its agent reloads the session leaves the agent
-/// at it, the session starting with the message on its way. The next message
-/// goes to that same process, which loads the session once and runs both,
-/// on the handle that held the session's place.
+/// at it, the session starting with the message on its way, and is not run:
+/// once the session is open, nobody waits for it. The next message goes to
+/// that same process, which loads the session once and runs it, on the
+/// handle that held the session's place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reopen_whose_sender_gives_up_goes_on_and_takes_the_next_message() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -102,17 +104,17 @@ async fn a_reopen_whose_sender_gives_up_goes_on_and_takes_the_next_message() {
         .expect("in time")
         .expect("joined")
         .expect("taken");
-    until("both turns", || {
-        prompts(&dir).len() == 3 && runs.acp_handle(&id).is_some_and(|handle| !handle.busy())
+    until("the turns to be over", || {
+        prompts(&dir).len() >= 2 && runs.acp_handle(&id).is_some_and(|handle| !handle.busy())
     })
     .await;
-    assert_eq!(prompts(&dir), ["hello", "first", "second"]);
+    assert_eq!(prompts(&dir), ["hello", "second"], "the message given up on is left out");
     let loads = calls(&dir, "session/load");
     assert_eq!(loads.len(), 1, "one reopen: {loads:#?}");
     let prompted = calls(&dir, "session/prompt");
     assert!(
         prompted[1..].iter().all(|call| call["pid"] == loads[0]["pid"]),
-        "both on the process that loaded it: {prompted:#?}"
+        "on the process that loaded it, which went on: {prompted:#?}"
     );
     assert!(
         runs.acp_handle(&id).is_some_and(|handle| handle.shares(&placeholder.shared())),
@@ -122,8 +124,8 @@ async fn a_reopen_whose_sender_gives_up_goes_on_and_takes_the_next_message() {
 
 /// An archive while a reopen given up on still loads the session is refused,
 /// as for any session with a message on its way, and leaves the reopen be.
-/// Once that message's turn is over the archive goes through, ends the
-/// process, and leaves nothing of it behind.
+/// Once the session is open, that message is left out, and the archive goes
+/// through, ends the process, and leaves nothing of it behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_archive_waits_out_a_reopen_given_up_on_and_leaves_nothing_behind() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -139,14 +141,15 @@ async fn an_archive_waits_out_a_reopen_given_up_on_and_leaves_nothing_behind() {
     assert!(!dir.join("release-load").exists(), "refused while the session loads");
 
     release(&dir);
-    until("the reopened turn", || {
-        prompts(&dir).len() == 2 && runs.acp_handle(&id).is_some_and(|handle| !handle.busy())
+    until("the session open, with nothing to run", || {
+        runs.acp_handle(&id).is_some_and(|handle| handle.alive() && !handle.busy())
     })
     .await;
     runs.archive_acp(gate, &id).await.expect("archived");
     gone(loading).await;
     assert!(runs.acp_handle(&id).is_none(), "no handle is left");
     assert_eq!(calls(&dir, "session/load").len(), 1);
+    assert_eq!(prompts(&dir), ["hello"], "the message given up on never ran");
 }
 
 /// The server's end takes a reopen given up on with it: the process loading
