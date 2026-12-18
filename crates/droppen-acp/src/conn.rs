@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
-    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, EnvVariable, Error as RpcError, FileSystemCapabilities,
+    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, EnvVariable, Error as RpcError, ErrorCode, FileSystemCapabilities,
     Implementation, InitializeRequest, JsonRpcMessage, LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, Notification,
     PromptRequest, Request, RequestId, SetSessionConfigOptionRequest, SetSessionModeRequest, AGENT_METHOD_NAMES,
 };
@@ -52,6 +52,11 @@ const MAX_INFLIGHT_REQUESTS: usize = 64;
 /// Bounded capacity of the agent-to-driver event queue; applies backpressure on
 /// stdout reads when a driver falls behind instead of growing unboundedly.
 const EVENT_CHANNEL_CAPACITY: usize = 4096;
+
+/// The most of a reopened session's replay [`Conn::open`] keeps, for a
+/// session whose own history is gone ([`Opened::replay`]); the rest is read
+/// and let go.
+const REPLAY_KEPT_MAX: usize = 4 * EVENT_CHANNEL_CAPACITY;
 
 /// Something the agent said, in the order it said it.
 #[allow(clippy::large_enum_variant)]
@@ -115,7 +120,8 @@ impl Writer {
 /// answer is an [`Event`] rather than a reply.
 #[derive(Default)]
 struct Pending {
-    replies: HashMap<String, oneshot::Sender<Result<Value, String>>>,
+    /// The answer to each: its result, or the error object the agent sent.
+    replies: HashMap<String, oneshot::Sender<Result<Value, Value>>>,
     prompt: Option<String>,
 }
 
@@ -153,6 +159,9 @@ pub struct Conn {
     pub events: mpsc::Receiver<Event>,
     /// Background stdout reader task; aborted when the connection is dropped.
     reader: tokio::task::JoinHandle<()>,
+    /// Whether [`Conn::open`] keeps what a reopened session replays; see
+    /// [`Conn::keep_replay`].
+    keep_replay: bool,
 }
 
 impl Drop for Conn {
@@ -174,6 +183,16 @@ fn error_text(error: &Value) -> String {
     error["message"].as_str().map(str::to_owned).unwrap_or_else(|| error.to_string())
 }
 
+/// What the answer to a `method` request says: its result, the agent's error
+/// under the method's name, or that the agent exited before it answered.
+fn answered(method: &str, answer: Result<Result<Value, Value>, oneshot::error::RecvError>) -> Result<Value, InjectError> {
+    match answer {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => Err(InjectError::message(format!("{method} failed: {}", error_text(&error)))),
+        Err(_) => Err(InjectError::message("the agent exited")),
+    }
+}
+
 impl Conn {
     /// Connect to the agent behind these pipes.
     pub async fn start(stdin: ChildStdin, stdout: ChildStdout, client: Arc<Client>) -> Result<Conn, InjectError> {
@@ -189,7 +208,17 @@ impl Conn {
             prompt_capabilities: PromptCapabilities::default(),
             events,
             reader,
+            keep_replay: true,
         })
+    }
+
+    /// Whether [`Conn::open`] keeps what a reopened session replays
+    /// ([`Opened::replay`]), up to [`REPLAY_KEPT_MAX`] updates. It does unless
+    /// told not to. A caller that has the session's history already has no use
+    /// for it, and a long one is then read and let go update by update rather
+    /// than held only to be thrown away.
+    pub fn keep_replay(&mut self, keep: bool) {
+        self.keep_replay = keep;
     }
 
     fn next_id(&self) -> String {
@@ -198,6 +227,12 @@ impl Conn {
 
     /// Send a request and wait for its answer.
     async fn call(&self, method: &str, params: impl Serialize) -> Result<Value, InjectError> {
+        let answer = self.request(method, params).await?;
+        answered(method, answer.await)
+    }
+
+    /// Send a request; what its answer arrives on ([`answered`] reads it).
+    async fn request(&self, method: &str, params: impl Serialize) -> Result<oneshot::Receiver<Result<Value, Value>>, InjectError> {
         let id = self.next_id();
         let (reply, answer) = oneshot::channel();
         self.pending
@@ -218,11 +253,7 @@ impl Conn {
                 .remove(&id);
             return Err(unsent.into());
         }
-        match answer.await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(error)) => Err(InjectError::message(format!("{method} failed: {error}"))),
-            Err(_) => Err(InjectError::message("the agent exited")),
-        }
+        Ok(answer)
     }
 
     /// Say who this client is and what it can do; the agent's answer.
@@ -365,23 +396,64 @@ impl Conn {
             }
             Some(id) => {
                 if init["agentCapabilities"]["loadSession"].as_bool() != Some(true) {
-                    return Err(InjectError::message("this agent cannot reopen a session"));
+                    return Err(InjectError::message(CANNOT_REOPEN));
                 }
-                let loaded = self
-                    .call(
-                        AGENT_METHOD_NAMES.session_load,
-                        LoadSessionRequest::new(id.to_owned(), cwd).mcp_servers(wire_mcp),
-                    )
+                let method = AGENT_METHOD_NAMES.session_load;
+                let mut answer = self
+                    .request(method, LoadSessionRequest::new(id.to_owned(), cwd).mcp_servers(wire_mcp))
                     .await?;
-                // Every update the replay sent was read before the answer
-                // that ended it, so it is already on the channel.
+                // The agent replays the whole history before it answers, and
+                // the one reader puts every update on the channel ahead of
+                // the answer. They are taken off as they come: left there, a
+                // history longer than the channel holds would stop the reader
+                // short of the answer it is waited on for.
+                //
+                // The answer is looked at first. The reader gives up on every
+                // request before it says the agent is gone, so when the agent
+                // exits the answer says so first, and the end of the agent
+                // stays on the channel for whoever reads next.
+                let keep = self.keep_replay;
                 let mut replayed = Vec::new();
+                let mut let_go = 0usize;
+                let mut take = |update| {
+                    if keep && replayed.len() < REPLAY_KEPT_MAX {
+                        replayed.push(update);
+                    } else {
+                        let_go += 1;
+                    }
+                };
+                let loaded = loop {
+                    tokio::select! {
+                        biased;
+                        said = &mut answer => break match said {
+                            Ok(Err(error)) if no_such_session(&error) => {
+                                return Err(InjectError::message(format!("{NO_SUCH_SESSION}: {}", error_text(&error))))
+                            }
+                            said => answered(method, said)?,
+                        },
+                        event = self.events.recv() => match event {
+                            Some(Event::Update(notification)) if notification.session_id == id => take(notification.update),
+                            Some(Event::Closed) | None => return Err(InjectError::message("the agent exited")),
+                            Some(_) => {}
+                        },
+                    }
+                };
+                // Every update the replay sent was read before the answer
+                // that ended it, so the rest is on the channel already.
                 while let Ok(event) = self.events.try_recv() {
                     match event {
-                        Event::Update(notification) if notification.session_id == id => replayed.push(notification.update),
+                        Event::Update(notification) if notification.session_id == id => take(notification.update),
                         Event::Closed => return Err(InjectError::message("the agent exited")),
                         _ => {}
                     }
+                }
+                if keep && let_go > 0 {
+                    tracing::warn!(
+                        session = %id,
+                        kept = replayed.len(),
+                        let_go,
+                        "acp: the reopened session replayed more than is kept of it; the rest is not in its transcript"
+                    );
                 }
                 Ok(Opened {
                     id: id.to_string(),
@@ -584,14 +656,16 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
             (None, Some(id)) => {
                 let id = id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string());
                 let outcome = match (message.get("error"), message.get("result")) {
-                    (Some(error), _) => Err(error_text(error)),
+                    (Some(error), _) => Err(error.clone()),
                     (None, result) => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
                 let (prompted, reply) = {
                     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
                     if pending.prompt.as_deref() == Some(id.as_str()) {
                         pending.prompt = None;
-                        let ended = outcome.and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
+                        let ended = outcome
+                            .map_err(|error| error_text(&error))
+                            .and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
                         (Some(ended), None)
                     } else {
                         (None, pending.replies.remove(&id).map(|tx| (tx, outcome)))
@@ -621,6 +695,76 @@ pub const OPEN_TIMED_OUT: &str = "the agent did not open the session in time wit
 /// Whether `error` is [`OPEN_TIMED_OUT`].
 pub fn timed_out(error: &InjectError) -> bool {
     error.to_string() == OPEN_TIMED_OUT
+}
+
+/// What [`Conn::open`] says of an agent that does not reopen sessions at all.
+const CANNOT_REOPEN: &str = "this agent cannot reopen a session";
+
+/// What [`Conn::open`] says of an agent that answers it has no session of the
+/// id it was to reopen ([`no_such_session`]), before the agent's own words.
+const NO_SUCH_SESSION: &str = "the agent has no such session";
+
+/// Whether an error answer to `session/load` says the agent has no session of
+/// that id. ACP's resource-not-found code says so, and is what Antigravity
+/// answers an unknown id with; an agent that answers with another code says so
+/// in as many words: the session, conversation or trajectory, then that it is
+/// not found or does not exist (one word, the id, may come between), or that
+/// there is no such one or it is unknown.
+///
+/// Every other error is not that answer: the agent failed to load a session
+/// it may well have (an internal error, a busy store, an expired login, a
+/// limit), and the next try may reach it.
+fn no_such_session(error: &Value) -> bool {
+    let code = error["code"].as_i64().and_then(|code| i32::try_from(code).ok()).map(ErrorCode::from);
+    if code == Some(ErrorCode::ResourceNotFound) {
+        return true;
+    }
+    let message = error_text(error).to_lowercase();
+    let words: Vec<&str> = message
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
+        .collect();
+    (0..words.len()).any(|at| match &words[at..] {
+        ["no", "such", what, ..] | ["unknown", what, ..] => names_a_session(what),
+        [what, rest @ ..] if names_a_session(what) => [rest, rest.get(1..).unwrap_or_default()].into_iter().any(not_there),
+        _ => false,
+    })
+}
+
+/// Whether `word` is what an agent calls a session it was asked to reopen.
+fn names_a_session(word: &str) -> bool {
+    matches!(word, "session" | "conversation" | "trajectory")
+}
+
+/// Whether `words` start by saying the thing before them is not there.
+fn not_there(words: &[&str]) -> bool {
+    matches!(
+        words,
+        ["not", "found", ..] | ["was", "not", "found", ..] | ["does", "not", "exist", ..] | ["doesn't", "exist", ..]
+    )
+}
+
+/// Whether a failed reopen is the agent's own answer that it will not reopen
+/// the session: it has no session of that id ([`no_such_session`]), or cannot
+/// reopen sessions at all. Asking a new process again gets the same answer.
+///
+/// Anything else is not that answer: another error the agent answered
+/// `session/load` with, a try that ran out of time, an agent that exited or
+/// stopped reading its input. The session may well be there, only not
+/// reached this time.
+///
+/// Read off the first line, as [`Conn::open`] words the failure and
+/// [`crate::launch::StartedAcp::fail`] passes it on (`cannot start <agent>:
+/// <reason>`): what comes after it is the agent's own stderr, which can say
+/// anything.
+pub fn refused_reopen(error: &InjectError) -> bool {
+    let said = error.to_string();
+    let first = said.lines().next().unwrap_or_default();
+    let reason = first
+        .split_once(": ")
+        .filter(|(lead, _)| lead.starts_with("cannot start "))
+        .map_or(first, |(_, reason)| reason);
+    reason.starts_with(NO_SUCH_SESSION) || reason == CANNOT_REOPEN
 }
 
 /// What the agent itself said in a refusal: the message, without the
@@ -785,3 +929,6 @@ mod tests {
         assert!(names_server("Server example-a is down", "example-a"), "at the start");
     }
 }
+
+#[cfg(test)]
+mod load_tests;

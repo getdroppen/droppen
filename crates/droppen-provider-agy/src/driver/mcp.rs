@@ -17,7 +17,7 @@ use droppen_sessions::{Injection, InjectionRunState, Source};
 use tokio::sync::mpsc;
 
 use super::{Cmd, Driver, Handle, Message, CONFIG_TIMEOUT, TURBO_FLAG, TURBO_MODE};
-use crate::{launch_agy, AgyLaunchSpec, AgyRuns};
+use crate::{relaunch_agy, AgyLaunchSpec, AgyRuns};
 
 /// Live child-process handles replaced as one unit on every [`Driver::respawn`].
 pub(super) struct AgyRuntime {
@@ -203,7 +203,9 @@ impl Driver {
         launch_spec: &AgyLaunchSpec,
         reopen_id: Option<&str>,
     ) -> Result<(StartedAcp, Opened), InjectError> {
-        let launch = || launch_agy(launch_spec, &self.workdir, &self.host.paths);
+        // The driver has the conversation's history; what a reopen replays
+        // is let go as it comes.
+        let launch = || relaunch_agy(launch_spec, &self.workdir, &self.host.paths, false);
         let started = launch().await?;
         let request = runs.open_request(&self.session_id, &self.workdir, reopen_id).await;
         runs.open_in(started, request, launch).await

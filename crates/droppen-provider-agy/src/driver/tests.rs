@@ -38,6 +38,16 @@ use crate::Agy;
 /// - `model == "slow-model"`: applies `"slow-model"` internally and drops the RPC
 ///   reply so the driver hits `CONFIG_TIMEOUT`
 /// - `model == "exit-after-config"`: closes stdin before replying and exits
+/// - a `quota_out` file: the limited account's quota is spent, so every prompt
+///   on it is answered the way agy 1.5 does, with its banner as the reply and
+///   `end_turn` (after some text and a tool call with `quota_out_after_tool`;
+///   after the model's own reply and a usage update with
+///   `quota_out_after_reply`)
+/// - `QUOTE_BANNER_LONG`, `QUOTE_BANNER_SHORT`, `BANNER_IN_TOOL`: answers that
+///   only mention the banner; `BARE_BANNER`: the banner's sentence alone;
+///   `BANNER_PASTED`: the banner whole after a tool call, as pasted from a log;
+///   `BANNER_EXPLAINED`: the banner, then a line about it; `BANNER_SOON`: the
+///   banner with its quota back in two hours
 fn install_driver_fake_agy(bin_dir: &Path, log_file: &Path, limit_marker: Option<&str>) -> PathBuf {
     let log_json = serde_json::to_string(&log_file.display().to_string()).expect("log path json");
     let marker_py = match limit_marker {
@@ -116,6 +126,48 @@ def build_modes():
             {{"id": "plan", "name": "Plan"}}
         ]
     }}
+
+BANNER = "\n\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 115h46m36s.\n"
+
+def say(sid, update):
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": sid, "update": update}}}}) + "\n")
+
+def say_text(sid, text):
+    say(sid, {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": text}}}})
+
+def tool(sid, title, output):
+    say(sid, {{"sessionUpdate": "tool_call", "toolCallId": "tc-banner", "title": title, "kind": "read"}})
+    say(sid, {{"sessionUpdate": "tool_call_update", "toolCallId": "tc-banner", "status": "completed", "rawOutput": {{"output": output}}}})
+
+def banner_reply(sid, prompt_text, is_limited):
+    """Say the reply a banner switch picks; whether one did."""
+    if is_limited and os.path.exists(os.path.join(os.getcwd(), "quota_out")):
+        if os.path.exists(os.path.join(os.getcwd(), "quota_out_after_tool")):
+            say_text(sid, "Let me read the file first.")
+            tool(sid, "Read main.rs", "fn main() {{}}")
+        if os.path.exists(os.path.join(os.getcwd(), "quota_out_after_reply")):
+            say_text(sid, "The parser reads both forms now.\n")
+            say(sid, {{"sessionUpdate": "usage_update", "used": 52000, "size": 1000000}})
+        say_text(sid, BANNER)
+    elif "QUOTE_BANNER_LONG" in prompt_text:
+        say_text(sid, "The last session stopped because agy printed this:" + BANNER + "That is the account running out; the banner says when it comes back. " * 3)
+    elif "QUOTE_BANNER_SHORT" in prompt_text:
+        say_text(sid, "The CLI said:" + BANNER)
+    elif "BANNER_IN_TOOL" in prompt_text:
+        tool(sid, "Read agy.log", BANNER)
+        say_text(sid, "Done: the log has one quota banner in it.")
+    elif "BANNER_PASTED" in prompt_text:
+        tool(sid, "Read agy.log", BANNER)
+        say_text(sid, BANNER)
+    elif "BANNER_SOON" in prompt_text:
+        say_text(sid, "\n\u26a0 Individual quota reached. Resets in 1h59m.\n")
+    elif "BANNER_EXPLAINED" in prompt_text:
+        say_text(sid, BANNER.rstrip("\n") + "\nThat is the account's weekly quota running out.")
+    elif "BARE_BANNER" in prompt_text:
+        say_text(sid, "Individual quota reached.")
+    else:
+        return False
+    return True
 
 for raw in sys.stdin:
     raw = raw.strip()
@@ -288,6 +340,10 @@ for raw in sys.stdin:
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline and not os.path.exists(os.path.join(os.getcwd(), "release_b")):
                 time.sleep(0.02)
+        if banner_reply(sid, prompt_text, is_limited):
+            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}}) + "\n")
+            sys.stdout.flush()
+            continue
         notif = {{
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -1145,3 +1201,6 @@ async fn interrupt_deadline_terminates_unresponsive_agent_and_notifies_with_empt
         "transcript should record interrupt timeout escalation: {raw}"
     );
 }
+
+/// A spent quota reported as a turn's answer.
+mod soft_refusal;

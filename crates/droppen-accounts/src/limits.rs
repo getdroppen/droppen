@@ -165,9 +165,17 @@ struct Patterns {
     /// A bare word "limit", for the reset-time and catch-all rules below.
     limit: Regex,
     resets: Regex,
+    /// `resets in 115h46m36s`: a reset as a time from now, whose duration is captured.
+    resets_in: Regex,
+    /// One part of that duration: an amount and its unit.
+    duration_part: Regex,
     /// The shape a success-labelled result must have to be read as a limit.
     definitive: Regex,
 }
+
+/// A duration's unit as [`Patterns::resets_in`] reads it: Go's `115h46m36s`,
+/// and the words too. Longer spellings first, and `ms` before `m`.
+const DURATION_UNIT: &str = r"(?:days?|d|hours?|hrs?|h|minutes?|mins?|ms|m|seconds?|secs?|s)";
 
 fn patterns() -> &'static Patterns {
     static PATTERNS: OnceLock<Patterns> = OnceLock::new();
@@ -193,6 +201,10 @@ fn patterns() -> &'static Patterns {
                 r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)?",
                 r"(?:\s*\((?P<tz>[^)]+)\))?",
             )),
+            resets_in: re(&format!(
+                r"\bresets?\s+in\s+(?P<dur>\d+(?:\.\d+)?\s*{DURATION_UNIT}(?:[\s,]*(?:and\s+)?\d+(?:\.\d+)?\s*{DURATION_UNIT})*)\b"
+            )),
+            duration_part: re(&format!(r"(?P<n>\d+(?:\.\d+)?)\s*(?P<unit>{DURATION_UNIT})")),
             definitive: re(
                 r"^(?:api error:\s*|error:\s*)?(?:you(?:'|’)?ve|you have) (?:hit|reached) your [^\n]{0,40}?\blimit\b|limit reached\|\d{10}\b",
             ),
@@ -239,7 +251,7 @@ pub fn classify(text: &str, status: Option<u16>) -> Option<LimitClass> {
     let limitish = p.limit.is_match(&lower);
     // "Limit reached · resets 5pm" names no window, but a limit with a reset
     // time is a usage window, and the five-hour one is by far the likeliest.
-    if limitish && p.resets.is_match(&lower) {
+    if limitish && (p.resets.is_match(&lower) || p.resets_in.is_match(&lower)) {
         return Some(LimitClass::Session);
     }
     match status {
@@ -287,13 +299,42 @@ pub fn read_text_at<Tz: TimeZone>(text: &str, status: Option<u16>, now: &DateTim
 }
 
 /// When a limit lifts, by the precedence the contract fixes: the epoch marker,
-/// then a `resets <local time>`, then nothing (the caller's default).
+/// then a `resets <local time>`, then a `resets in <duration>` counted from
+/// `now`, then nothing (the caller's default).
 fn until_in<Tz: TimeZone>(lower: &str, now: &DateTime<Tz>, zone: Option<&str>) -> Option<i64> {
     let p = patterns();
     if let Some(epoch) = p.epoch.captures(lower).and_then(|caps| caps[1].parse::<i64>().ok()) {
         return Some(epoch * 1000);
     }
-    reset_time(lower, now, zone).map(|at| at.timestamp_millis())
+    reset_time(lower, now, zone)
+        .map(|at| at.timestamp_millis())
+        .or_else(|| reset_after(lower).map(|after| now.timestamp_millis().saturating_add(after)))
+}
+
+/// How long from now the text's `resets in …` says, in milliseconds.
+///
+/// Antigravity's own `Resets in 115h46m36s` (Go's duration, so `45m12s`,
+/// `2h5m0s`, `30s` and `500ms` too), and the same in words: `resets in 2
+/// hours 5 minutes`. A unit it cannot read, `resets in 3 months`, reads as
+/// nothing rather than as some other duration.
+fn reset_after(lower: &str) -> Option<i64> {
+    let p = patterns();
+    let duration = p.resets_in.captures(lower)?.name("dur")?.as_str();
+    let mut total = 0f64;
+    for part in p.duration_part.captures_iter(duration) {
+        let amount: f64 = part["n"].parse().ok()?;
+        let unit = &part["unit"];
+        let millis = match unit.as_bytes()[0] {
+            b'd' => 24.0 * 3_600_000.0,
+            b'h' => 3_600_000.0,
+            b'm' if unit == "ms" => 1.0,
+            b'm' => 60_000.0,
+            _ => 1_000.0,
+        };
+        total += amount * millis;
+    }
+    // A float cast saturates: a duration past `i64` is the far future, not a wrap.
+    Some(total as i64)
 }
 
 /// The next time the text's `resets …` names, in `now`'s zone.
@@ -632,5 +673,7 @@ pub fn read_codex_rate_limits(params: &Value) -> Option<Verdict> {
     })
 }
 
+#[cfg(test)]
+mod resets_in_tests;
 #[cfg(test)]
 mod tests;
