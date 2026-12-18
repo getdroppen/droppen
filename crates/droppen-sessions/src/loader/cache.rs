@@ -1,6 +1,27 @@
+//! The last parses of the handful of transcripts in play, which every reader
+//! shares ([`TRANSCRIPTS`]), with what a parse keeps for the next one to go
+//! on from ([`Checkpoint`]) and where the next one starts ([`take_base`]);
+//! and the parses of a file waiting their turn ([`LANES`]), in flight
+//! ([`IN_FLIGHT`]), or failed ([`FAILED_READS`]).
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::transcript::Transcript;
+use crate::resume::ReadPoint;
+
+// Targets of the doc links here.
+#[cfg(doc)]
+use crate::resume::READ_ON_MAX;
+#[cfg(doc)]
+use crate::TranscriptSources;
+
 /// How many transcripts are remembered; matches `MAX_SUBSCRIPTIONS` (32) so a
 /// single client watching many sessions does not thrash the transcript LRU.
-const TRANSCRIPT_CACHE_MAX: usize = 32;
+pub(super) const TRANSCRIPT_CACHE_MAX: usize = 32;
 
 /// How long a transcript's text has to be before its parse keeps what the
 /// next one needs to go on from it ([`Checkpoint`]).
@@ -23,26 +44,26 @@ pub const WHOLE_READ_EVERY: std::time::Duration = std::time::Duration::from_secs
 /// went on from one before, and when the file was last read whole
 /// ([`RESUMES_BEFORE_WHOLE`], [`WHOLE_READ_EVERY`]). The next parse takes it
 /// rather than copying it.
-struct Checkpoint {
-    point: ReadPoint,
-    state: Box<dyn Any + Send>,
-    resumes: u32,
-    whole_at: tokio::time::Instant,
+pub(super) struct Checkpoint {
+    pub(super) point: ReadPoint,
+    pub(super) state: Box<dyn Any + Send>,
+    pub(super) resumes: u32,
+    pub(super) whole_at: tokio::time::Instant,
 }
 
 /// One remembered parse.
-struct CachedTranscript {
-    path: PathBuf,
-    /// `len:mtime` at the time of the parse — [`super::file_signature`]'s value, so a
+pub(super) struct CachedTranscript {
+    pub(super) path: PathBuf,
+    /// `len:mtime` at the time of the parse — [`crate::file_signature`]'s value, so a
     /// file that grew, shrank or was rewritten in place never matches.
-    sig: String,
+    pub(super) sig: String,
     /// When the parse started, from [`PARSES_STARTED`].
-    started: u64,
+    pub(super) started: u64,
     /// The items, and the fingerprint chain once anybody asked for it — kept
     /// with the parse so every client resuming against it shares one.
-    transcript: Arc<Transcript>,
+    pub(super) transcript: Arc<Transcript>,
     /// What the next parse goes on from, while nobody has taken it.
-    checkpoint: Option<Checkpoint>,
+    pub(super) checkpoint: Option<Checkpoint>,
 }
 
 /// Every version's place in the order its parse started: taken when the first
@@ -55,7 +76,7 @@ struct CachedTranscript {
 /// stays what the fallback answers and what a caller at the new signature
 /// finds. The order parses started, not the signature's mtime: a file put back
 /// with an older mtime is still a newer read of it.
-static PARSES_STARTED: AtomicU64 = AtomicU64::new(0);
+pub(super) static PARSES_STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// The last parse of each of the handful of sessions in play.
 ///
@@ -77,14 +98,14 @@ static PARSES_STARTED: AtomicU64 = AtomicU64::new(0);
 /// LRU leans on.
 static TRANSCRIPTS: std::sync::LazyLock<Mutex<Vec<CachedTranscript>>> = std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
-fn lock_transcripts() -> std::sync::MutexGuard<'static, Vec<CachedTranscript>> {
+pub(super) fn lock_transcripts() -> std::sync::MutexGuard<'static, Vec<CachedTranscript>> {
     TRANSCRIPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Remember a parsed entry unless the one remembered for its path started
 /// later ([`PARSES_STARTED`]). A parse left out drops its checkpoint, and so
 /// does one pushed out of the cache.
-fn remember_transcript(entry: CachedTranscript) {
+pub(super) fn remember_transcript(entry: CachedTranscript) {
     let mut cache = lock_transcripts();
     if cache
         .iter()
@@ -100,7 +121,7 @@ fn remember_transcript(entry: CachedTranscript) {
 }
 
 /// What a parse of `file_path` at `sig` starts from ([`take_base`]).
-enum Base {
+pub(super) enum Base {
     /// The newest parse remembered, its checkpoint taken, to go on from.
     Taken(Taken),
     /// Nothing to go on from: the file is read whole, as `Mode` says.
@@ -112,7 +133,7 @@ enum Base {
 
 /// How a version of a transcript was read, for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     /// Whole: there was no parse to go on from, or it had gone on as long as
     /// it may ([`RESUMES_BEFORE_WHOLE`], [`WHOLE_READ_EVERY`]).
     Full,
@@ -125,7 +146,7 @@ enum Mode {
 }
 
 impl Mode {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Mode::Full => "full",
             Mode::Resume => "resume",
@@ -144,7 +165,7 @@ impl Mode {
 /// rewritten (shorter, or with an older mtime, whatever its two ends say):
 /// its checkpoint is dropped, and so is one past either backstop, and the
 /// file read whole.
-fn take_base(file_path: &Path, sig: &str) -> Base {
+pub(super) fn take_base(file_path: &Path, sig: &str) -> Base {
     if DISTRUSTED.lock().expect("distrusted poisoned").remove(file_path) {
         drop_checkpoint(file_path);
         return Base::Whole(Mode::Full);
@@ -183,10 +204,10 @@ fn take_base(file_path: &Path, sig: &str) -> Base {
 /// parse going on from it hands the reader its state. Dropped before then
 /// (the file could not be read, or the caller went away mid-read), it goes
 /// back on `base`, for the next parse to go on from.
-struct Taken {
+pub(super) struct Taken {
     file_path: PathBuf,
-    base: Arc<Transcript>,
-    checkpoint: Option<Checkpoint>,
+    pub(super) base: Arc<Transcript>,
+    pub(super) checkpoint: Option<Checkpoint>,
 }
 
 impl Drop for Taken {
@@ -227,7 +248,7 @@ fn drop_checkpoint(file_path: &Path) {
 static DISTRUSTED: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
 
 /// Have the next parse of `file_path` read it whole.
-fn distrust(file_path: &Path) {
+pub(super) fn distrust(file_path: &Path) {
     DISTRUSTED.lock().expect("distrusted poisoned").insert(file_path.to_path_buf());
     drop_checkpoint(file_path);
 }
@@ -242,18 +263,18 @@ fn distrust(file_path: &Path) {
 /// that parse waits for the one going on, and goes on from what it read.
 /// Only parses of the same file wait on each other, and only those whose
 /// reader can go on ([`crate::resume::Resumable`]).
-static LANES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+pub(super) static LANES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A parse's turn in its transcript's lane ([`LANES`]), which tidies the
 /// lane away when nobody else is in it or waiting.
-struct Lane {
+pub(super) struct Lane {
     path: PathBuf,
     turn: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl Lane {
     /// Wait for `file_path`'s lane.
-    async fn enter(file_path: &Path) -> Self {
+    pub(super) async fn enter(file_path: &Path) -> Self {
         let lane = LANES.lock().expect("lanes poisoned").entry(file_path.to_path_buf()).or_default().clone();
         Self {
             path: file_path.to_path_buf(),
@@ -280,7 +301,7 @@ pub fn forget_transcript(file_path: &Path) {
 }
 
 /// The remembered parse for `file_path`, at `sig` when one is demanded.
-fn cached_transcript(file_path: &Path, sig: Option<&str>) -> Option<Arc<Transcript>> {
+pub(super) fn cached_transcript(file_path: &Path, sig: Option<&str>) -> Option<Arc<Transcript>> {
     let cache = lock_transcripts();
     cache
         .iter()
@@ -289,13 +310,13 @@ fn cached_transcript(file_path: &Path, sig: Option<&str>) -> Option<Arc<Transcri
 }
 
 /// The parse of one version in flight.
-struct Flight {
+pub(super) struct Flight {
     /// Its place in [`PARSES_STARTED`], taken when the flight is made. A
     /// waiter that runs the parse again, its first caller gone, keeps it.
-    started: u64,
+    pub(super) started: u64,
     /// What the parse comes to, for everyone waiting on it: the transcript, or
     /// `None` when the file could not be read.
-    parsed: tokio::sync::OnceCell<Option<Arc<Transcript>>>,
+    pub(super) parsed: tokio::sync::OnceCell<Option<Arc<Transcript>>>,
 }
 
 /// The parses in flight, by the file and the signature they were asked at.
@@ -314,20 +335,20 @@ struct Flight {
 /// parse made for the version it asked about: one still running for an older
 /// signature is never handed to a caller of a newer one, nor the other way
 /// round. Two versions can be parsed at once.
-static IN_FLIGHT: std::sync::LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Flight>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+pub(super) static IN_FLIGHT: std::sync::LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Flight>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A caller's place on the parse of one version in flight, which tidies the
 /// entry away when nobody else holds one — so the map holds only what is in
 /// flight, not every version ever read. The same shape as the attention
 /// ledger's `FlightGuard`.
-struct FlightTicket {
+pub(super) struct FlightTicket {
     key: (PathBuf, String),
     flight: Option<Arc<Flight>>,
 }
 
 impl FlightTicket {
     /// Join the parse of `file_path` at `sig`, making the entry if nobody is on it.
-    fn join(file_path: &Path, sig: &str) -> Self {
+    pub(super) fn join(file_path: &Path, sig: &str) -> Self {
         let key = (file_path.to_path_buf(), sig.to_string());
         let flight = IN_FLIGHT
             .lock()
@@ -343,7 +364,7 @@ impl FlightTicket {
         Self { key, flight: Some(flight) }
     }
 
-    fn flight(&self) -> &Flight {
+    pub(super) fn flight(&self) -> &Flight {
         self.flight.as_ref().expect("held until dropped")
     }
 }
@@ -367,11 +388,11 @@ impl Drop for FlightTicket {
 /// later (the feed's watcher), and a file that stays unreadable would
 /// otherwise say so at every try. It is warned about once per version, and
 /// logged at debug level after that.
-static FAILED_READS: std::sync::LazyLock<Mutex<HashMap<PathBuf, String>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+pub(super) static FAILED_READS: std::sync::LazyLock<Mutex<HashMap<PathBuf, String>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Note that `file_path` could not be read at `sig`: whether it is the first
 /// time for that version since the last read of the file that worked.
-fn first_failure(file_path: &Path, sig: &str) -> bool {
+pub(super) fn first_failure(file_path: &Path, sig: &str) -> bool {
     let mut failed = FAILED_READS.lock().expect("failed reads poisoned");
     failed.insert(file_path.to_path_buf(), sig.to_string()).as_deref() != Some(sig)
 }

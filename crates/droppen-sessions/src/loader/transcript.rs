@@ -1,3 +1,12 @@
+//! One parse of a transcript, with the fingerprint chain of its prefixes made
+//! on first use, or on from the parse it went on from.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::fingerprint::{encode_fp, fingerprint_chain, fp_link, Fp};
+use crate::util::TranscriptItem;
+
 /// How many of a client's newest items a resume re-sends: `K` in
 /// `feed`'s module docs. Those are the items the parser may still
 /// rewrite in place, so they are neither trusted nor fingerprinted.
@@ -14,7 +23,7 @@ pub struct Transcript {
     /// them rather than copying them.
     pub items: Arc<Vec<Arc<TranscriptItem>>>,
     file_path: PathBuf,
-    chain: std::sync::OnceLock<Arc<[Fp]>>,
+    pub(super) chain: std::sync::OnceLock<Arc<[Fp]>>,
 }
 
 impl Transcript {
@@ -23,7 +32,7 @@ impl Transcript {
     ///
     /// Private, so that holds: a vector made with `collect` from a reader's
     /// own can keep that reader's buffer ([`Transcript::parsed`]).
-    fn new(file_path: &Path, items: Arc<Vec<Arc<TranscriptItem>>>) -> Self {
+    pub(super) fn new(file_path: &Path, items: Arc<Vec<Arc<TranscriptItem>>>) -> Self {
         Self {
             items,
             file_path: file_path.to_path_buf(),
@@ -36,7 +45,7 @@ impl Transcript {
     /// When `base`'s chain is made, so is this one's, from it: its links up to
     /// there are copied, and only the items after are hashed. Otherwise it is
     /// made on first use, as any parse's is.
-    fn resumed(file_path: &Path, mut items: Vec<Arc<TranscriptItem>>, base: &Transcript, changed_from: usize) -> Self {
+    pub(super) fn resumed(file_path: &Path, mut items: Vec<Arc<TranscriptItem>>, base: &Transcript, changed_from: usize) -> Self {
         items.shrink_to_fit();
         let transcript = Self::new(file_path, Arc::new(items));
         if let Some(base) = base.chain.get().filter(|chain| changed_from < chain.len()) {

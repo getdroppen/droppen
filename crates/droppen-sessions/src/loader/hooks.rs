@@ -5,7 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use super::{Gate, Reads};
+// Targets of the doc links here.
+#[cfg(doc)]
+use super::cache::RESUME_MIN_BYTES;
+#[cfg(doc)]
+use crate::resume::READ_ON_MAX;
 
 static KNOBS: LazyLock<Mutex<HashMap<(PathBuf, &'static str), u64>>> = LazyLock::new(Default::default);
 static CHECKED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -79,13 +83,11 @@ pub(super) fn pass_blocking(file_path: &Path, at: &'static str) {
 
 /// A point a test holds the parses of a transcript at ([`hold`]): each that
 /// comes to it says so, and waits for a pass.
-#[cfg(any(test, feature = "test-support"))]
 pub struct Gate {
     reached: tokio::sync::Semaphore,
     open: tokio::sync::Semaphore,
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl Gate {
     /// Wait for a parse to come to the gate; ten seconds, and the test fails
     /// rather than hangs.
@@ -106,13 +108,11 @@ impl Gate {
 /// Hold the parses of `file_path` at `at`: `"reopen"`, before one that goes
 /// on reads what was appended; `"check"`, before a check of one against the
 /// whole file.
-#[cfg(any(test, feature = "test-support"))]
 pub fn hold(file_path: &Path, at: &'static str) -> Arc<Gate> {
-    test_support::gate(file_path, at)
+    gate(file_path, at)
 }
 
 /// How the versions of one transcript were read, for a test.
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Reads {
     /// Whole, with nothing to go on from.
@@ -134,28 +134,24 @@ pub struct Reads {
 }
 
 /// How the versions of `file_path` were read so far.
-#[cfg(any(test, feature = "test-support"))]
 pub fn reads_of(file_path: &Path) -> Reads {
-    test_support::reads(file_path)
+    reads(file_path)
 }
 
 /// Keep the checkpoints of `file_path`'s parses from `bytes` of text on,
 /// rather than [`RESUME_MIN_BYTES`]: a test's transcript is short.
-#[cfg(any(test, feature = "test-support"))]
 pub fn resume_from(file_path: &Path, bytes: u64) {
-    test_support::set_knob(file_path, "threshold", bytes);
+    set_knob(file_path, "threshold", bytes);
 }
 
 /// Read on from the last parse of `file_path` at most `bytes`, rather than
 /// [`READ_ON_MAX`].
-#[cfg(any(test, feature = "test-support"))]
 pub fn read_on_at_most(file_path: &Path, bytes: u64) {
-    test_support::set_knob(file_path, "read on", bytes);
+    set_knob(file_path, "read on", bytes);
 }
 
 /// Check every parse of `file_path` that goes on against the whole file's,
 /// as `DROPPEN_PARSE_ORACLE=1` checks every one.
-#[cfg(any(test, feature = "test-support"))]
 pub fn check_resumes(file_path: &Path) {
-    test_support::check(file_path);
+    check(file_path);
 }

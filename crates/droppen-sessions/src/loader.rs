@@ -34,19 +34,35 @@ mod fingerprint;
 mod hooks;
 mod transcript;
 
-use std::any::Any;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fingerprint::fp_link;
+#[cfg(any(test, feature = "test-support"))]
+pub use cache::forget_transcript;
+use cache::{
+    cached_transcript, distrust, first_failure, lock_transcripts, remember_transcript, take_base, Base, CachedTranscript, Checkpoint, FlightTicket,
+    Lane, Mode, FAILED_READS,
+};
+pub use cache::{RESUMES_BEFORE_WHOLE, RESUME_MIN_BYTES, WHOLE_READ_EVERY};
 pub use fingerprint::{encode_fp, fingerprint_chain, Fp};
+#[cfg(any(test, feature = "test-support"))]
+pub use hooks::{check_resumes, hold, read_on_at_most, reads_of, resume_from, Gate, Reads};
+pub use transcript::{Transcript, RESUME_OVERLAP};
 
-use super::resume::{ReadPoint, ResumableLines, Resumed, READ_ON_MAX};
+use super::resume::{ResumableLines, Resumed, READ_ON_MAX};
 use super::util::TranscriptItem;
 use super::{Source, TranscriptSources};
 use droppen_instance::paths::Paths;
+
+// Targets of the doc links here, and what `tests` reaches through `use super::*`.
+#[cfg(any(doc, test))]
+use cache::PARSES_STARTED;
+#[cfg(doc)]
+use cache::{Taken, LANES};
+#[cfg(test)]
+use cache::{IN_FLIGHT, TRANSCRIPT_CACHE_MAX};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
 impl TranscriptSources {
     /// Normalize a transcript for the feed and for the history route.
@@ -110,7 +126,7 @@ impl TranscriptSources {
                     Ok(Version::Newer(transcript)) => {
                         tracing::debug!(path = %file_path.display(), "a version older than the one remembered, answered with that one");
                         #[cfg(any(test, feature = "test-support"))]
-                        test_support::count(file_path, |reads| reads.newer += 1);
+                        hooks::count(file_path, |reads| reads.newer += 1);
                         Some(transcript)
                     }
                     Ok(Version::Read(read)) => {
@@ -123,7 +139,7 @@ impl TranscriptSources {
                             "read a transcript"
                         );
                         #[cfg(any(test, feature = "test-support"))]
-                        test_support::count(file_path, |reads| match read.mode {
+                        hooks::count(file_path, |reads| match read.mode {
                             Mode::Full => reads.full += 1,
                             Mode::Resume => reads.resumed += 1,
                             Mode::Fallback => reads.fallback += 1,
@@ -259,7 +275,7 @@ impl TranscriptSources {
                 };
                 let point = taken.checkpoint.as_ref().expect("taken").point.clone();
                 #[cfg(any(test, feature = "test-support"))]
-                test_support::pass(file_path, "reopen").await;
+                hooks::pass(file_path, "reopen").await;
                 // An error leaves the checkpoint with `taken`, which puts it back.
                 match ResumableLines::reopen(file_path, &point, read_on_max(file_path)).await? {
                     None => {
@@ -319,7 +335,7 @@ impl TranscriptSources {
         if !CHECKING.lock().expect("checking poisoned").insert(file_path.to_path_buf()) {
             tracing::debug!(path = %file_path.display(), "a check of a parse that went on is still running; this one goes unchecked");
             #[cfg(any(test, feature = "test-support"))]
-            test_support::count(file_path, |reads| reads.skipped += 1);
+            hooks::count(file_path, |reads| reads.skipped += 1);
             return;
         }
         let checking = Checking(file_path.to_path_buf());
@@ -328,7 +344,7 @@ impl TranscriptSources {
         tokio::task::spawn_blocking(move || {
             let file_path = checking.0.clone();
             #[cfg(any(test, feature = "test-support"))]
-            test_support::pass_blocking(&file_path, "check");
+            hooks::pass_blocking(&file_path, "check");
             handle.block_on(async move {
                 let Some(resumable) = sources.get(source).and_then(|reader| reader.resumable()) else {
                     return;
@@ -351,7 +367,7 @@ impl TranscriptSources {
                         tracing::debug!(path = %file_path.display(), "what the reader reads besides the transcript moved; the check says nothing");
                     }
                     #[cfg(any(test, feature = "test-support"))]
-                    test_support::count(&file_path, |reads| reads.inconclusive += 1);
+                    hooks::count(&file_path, |reads| reads.inconclusive += 1);
                     return;
                 }
                 let whole = Transcript::new(&file_path, Arc::new(whole.items));
@@ -372,7 +388,7 @@ impl TranscriptSources {
                     distrust(&file_path);
                 }
                 #[cfg(any(test, feature = "test-support"))]
-                test_support::count(&file_path, |reads| {
+                hooks::count(&file_path, |reads| {
                     reads.checked += 1;
                     reads.mismatched += u32::from(differs.is_some());
                 });
@@ -457,7 +473,7 @@ static ORACLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env:
 /// Whether parses of `file_path` that go on are checked ([`ORACLE`]).
 fn oracle_checks(file_path: &Path) -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    if test_support::checked(file_path) {
+    if hooks::checked(file_path) {
         return true;
     }
     let _ = file_path;
@@ -467,7 +483,7 @@ fn oracle_checks(file_path: &Path) -> bool {
 /// How long `file_path`'s text has to be for its parse to keep a checkpoint.
 fn resume_min_bytes(file_path: &Path) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(bytes) = test_support::knob(file_path, "threshold") {
+    if let Some(bytes) = hooks::knob(file_path, "threshold") {
         return bytes;
     }
     let _ = file_path;
@@ -477,7 +493,7 @@ fn resume_min_bytes(file_path: &Path) -> u64 {
 /// The most a parse of `file_path` reads on from the last one.
 fn read_on_max(file_path: &Path) -> u64 {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(bytes) = test_support::knob(file_path, "read on") {
+    if let Some(bytes) = hooks::knob(file_path, "read on") {
         return bytes;
     }
     let _ = file_path;
