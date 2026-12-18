@@ -50,6 +50,7 @@ import {
   storageView,
 } from "../src/lib/hub/plan.js";
 import { makeI18n, pageDraw } from "./render.js";
+import { until } from "./stream-fixtures.js";
 
 const i18n = makeI18n({
   lng: "en",
@@ -463,6 +464,36 @@ test("the /v1/me store: read, updated by the plan message, registrations heard a
   assert.ok(told >= 4);
   const again = new MeStore(async () => view, { account: "a-1", storage });
   assert.ok(again.dismissed.has("d-9"), "dismissed on this device for good");
+  store.stop();
+});
+
+test("the /v1/me store: a slow read that left before a plan message puts no older plan back, and one more read follows it", async () => {
+  const viewOf = (p: PlanView): AccountView => ({
+    account: "a-1",
+    email: { address: "", verified: true, verification: "off", dueMs: null, delivery: null, deliveryError: null },
+    plan: p,
+    chainSeq: 3,
+    machines: [],
+    devices: [],
+  });
+  const reads: ((view: AccountView) => void)[] = [];
+  const store = new MeStore(() => new Promise<AccountView>((resolve) => reads.push(resolve)), { settleMs: 1 });
+  const slow = store.refresh();
+  // The plan changes while that read is on its way: the hub's message says so first.
+  store.control({ t: "plan", detail: { id: "pro", entitlements: { "devices.max": 20 }, usage: { storage_bytes: 0, devices: 5, machines: 0, relays: 0, transfer: null } } });
+  assert.equal(store.plan?.id, "pro");
+  // The read the message asks for comes due while the slow one is still out.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  reads[0]!(viewOf(plan({ usage: { devices: 4 } })));
+  await slow;
+  assert.equal(store.plan?.id, "pro", "the read from before the message does not put the older plan back");
+  await until(() => reads.length === 2, "one more read once it is in", 2_000);
+  reads[1]!(viewOf(pro({ usage: { devices: 5 } })));
+  await until(() => store.view?.plan?.id === "pro", "read", 2_000);
+  assert.equal(store.plan?.id, "pro");
+  assert.equal(store.plan?.usage.devices, 5);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(reads.length, 2, "and no more");
   store.stop();
 });
 
