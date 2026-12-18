@@ -14,9 +14,9 @@
 //! handed each over ([`Run`]), so that what a run left counted when it
 //! stopped without settling them, as when it crashed, can be told from what
 //! another server still has on its way, and forgotten
-//! ([`forget_exited_runs`]).
+//! ([`super::ComposerPrefsStore::reclaim_exited_runs`]).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,26 +49,31 @@ pub(super) struct Marks {
     effort: Mark,
 }
 
-/// How many messages one run of a server has on their way to the session.
+/// How many messages one run of a server has on their way to the session,
+/// and whose run it is, when that was known as they were handed over.
 #[derive(Debug, Serialize, Deserialize)]
 struct Waiting {
-    instance: String,
+    owner: Option<String>,
     run: String,
     count: u64,
 }
 
 impl Waiting {
     fn of(&self, run: &Run) -> bool {
-        self.instance == run.instance && self.run == run.id
+        self.run == run.id
     }
 }
 
-/// One run of a server: the instance it serves, which one server serves at
-/// a time (it holds the instance's lock), and an id minted as the run's
-/// store is ([`super::ComposerPrefsStore::new`]).
-#[derive(Debug, Clone)]
+/// One run of a server: an id minted as the run's store is
+/// ([`super::ComposerPrefsStore::new`]), and the server it is a run of, once
+/// that server holds its instance's lock and knows who it is.
+#[derive(Debug)]
 pub(super) struct Run {
-    pub(super) instance: String,
+    /// The server's identity: the uuid its instance keeps in its own
+    /// database ([`droppen_instance::identity`]). Not its name: two servers
+    /// of one name, each with a data directory of its own, share the state
+    /// database these marks are in.
+    pub(super) owner: OnceLock<String>,
     pub(super) id: String,
 }
 
@@ -96,10 +101,16 @@ impl Marks {
 
     /// One more message of `run`'s on its way.
     fn one_more(&mut self, run: &Run) {
+        let owner = run.owner.get().cloned();
         match self.waiting.iter_mut().find(|waiting| waiting.of(run)) {
-            Some(waiting) => waiting.count += 1,
+            Some(waiting) => {
+                waiting.count += 1;
+                if waiting.owner.is_none() {
+                    waiting.owner = owner;
+                }
+            }
             None => self.waiting.push(Waiting {
-                instance: run.instance.clone(),
+                owner,
                 run: run.id.clone(),
                 count: 1,
             }),
@@ -116,11 +127,12 @@ impl Marks {
         }
     }
 
-    /// Forget what the other runs of `run`'s instance have on their way;
-    /// whether there was any.
-    fn forget_other_runs(&mut self, run: &Run) -> bool {
+    /// Forget what `owner`'s runs but `run` have on their way; whether there
+    /// was any. What no known server handed over is kept.
+    fn forget_other_runs(&mut self, run: &Run, owner: &str) -> bool {
         let before = self.waiting.len();
-        self.waiting.retain(|waiting| waiting.instance != run.instance || waiting.run == run.id);
+        self.waiting
+            .retain(|waiting| waiting.owner.as_deref() != Some(owner) || waiting.run == run.id);
         self.waiting.len() != before
     }
 
@@ -149,7 +161,7 @@ impl Marks {
 /// it is no longer on its way.
 pub(crate) struct Sending {
     db: Arc<Db>,
-    run: Run,
+    run: Arc<Run>,
     pub(super) source: Source,
     pub(super) session_id: String,
     pub(super) key: String,
@@ -166,7 +178,7 @@ struct On {
 }
 
 impl Sending {
-    pub(super) fn new(db: Arc<Db>, run: Run, source: Source, session_id: &str, key: String) -> Self {
+    pub(super) fn new(db: Arc<Db>, run: Arc<Run>, source: Source, session_id: &str, key: String) -> Self {
         let on = db.write_immediate(|tx| {
             let mut marks = Marks::parse(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref()).unwrap_or_default();
             let at = marks.next();
@@ -260,20 +272,22 @@ impl Drop for Sending {
     }
 }
 
-/// Forget the messages the other runs of `run`'s instance left on their
-/// way, and the marks of each session nothing else is on its way to; how
-/// many sessions' marks changed. Only for the run that holds the instance's
-/// lock: the instance's other runs have then ended, so what they left
-/// counted was never settled and never will be, while another instance's
-/// runs may still have theirs under way.
-pub(super) fn forget_exited_runs(db: &Db, run: &Run) -> usize {
+/// Forget the messages the other runs of `owner`, the server `run` is a run
+/// of, left on their way, and the marks of each session nothing else is on
+/// its way to; how many sessions' marks changed. Only for the run that
+/// holds its instance's lock: the server's other runs have then ended, so
+/// what they left counted was never settled and never will be, while
+/// another server's runs, one of the same name included, may still have
+/// theirs under way. `run` is taken to be `owner`'s from then on.
+pub(super) fn forget_exited_runs(db: &Db, run: &Run, owner: &str) -> usize {
+    let owner = run.owner.get_or_init(|| owner.to_string());
     let mut forgotten = 0;
     for key in db.kv_scope(scope::COMPOSER_SENDING).into_keys() {
         let changed = db.write_immediate(|tx| {
             let Some(mut marks) = Marks::parse(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref()) else {
                 return Ok(false);
             };
-            if !marks.forget_other_runs(run) {
+            if !marks.forget_other_runs(run, owner) {
                 return Ok(false);
             }
             match marks.stored() {

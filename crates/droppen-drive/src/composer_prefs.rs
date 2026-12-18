@@ -32,7 +32,7 @@
 //! reads the database. Nothing reads the file any more.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
@@ -140,7 +140,7 @@ pub struct ComposerPrefsStore {
     permission_backfill_checked: Arc<Mutex<HashSet<String>>>,
     /// The run of the server this store is, which the messages it hands
     /// over are counted under ([`Self::sending`]).
-    run: Run,
+    run: Arc<Run>,
 }
 
 /// How [`ComposerPrefsStore::merge_session_choice`] merges a choice in.
@@ -226,10 +226,10 @@ fn sent_patch(model: Option<&str>, effort: Option<&str>, permission: Option<&str
 impl ComposerPrefsStore {
     /// A store rooted at the given path set.
     pub fn new(paths: Arc<Paths>) -> Self {
-        let run = Run {
-            instance: paths.instance().to_string(),
+        let run = Arc::new(Run {
+            owner: OnceLock::new(),
             id: uuid::Uuid::new_v4().to_string(),
-        };
+        });
         Self {
             paths,
             write_lock: Arc::new(Mutex::new(())),
@@ -358,19 +358,22 @@ impl ComposerPrefsStore {
         Sending::new(self.db(), self.run.clone(), source, session_id, local_key(source, session_id))
     }
 
-    /// Forget the messages this instance's earlier runs left on their way,
+    /// Forget the messages this server's earlier runs left on their way,
     /// which they stopped without settling (a crash, or a write that failed
     /// as one settled): counted still, they would keep their sessions' marks
-    /// for ever. Returns how many sessions' marks changed.
+    /// for ever. `owner` is this server's identity, the uuid its instance
+    /// keeps ([`droppen_instance::identity::ensure`]), which the messages it
+    /// hands over are counted under from then on. Returns how many sessions'
+    /// marks changed.
     ///
-    /// For the server that holds the instance's lock only, once it does: the
-    /// instance's other runs have ended then. Another instance's runs are
-    /// left alone, as they may still have messages on their way; and a
-    /// server without the lock, as a test's in-process one, would forget
-    /// what the one holding it has on its way.
-    pub fn reclaim_exited_runs(&self) -> usize {
+    /// For the server that holds its instance's lock only, once it does: its
+    /// other runs have ended then. Another server's are left alone, as they
+    /// may still have messages on their way, one of the same name with a
+    /// data directory of its own included; and so are those of a server
+    /// that never knew who it was, whose runs cannot be told apart.
+    pub fn reclaim_exited_runs(&self, owner: &str) -> usize {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        sending::forget_exited_runs(&self.db(), &self.run)
+        sending::forget_exited_runs(&self.db(), &self.run, owner)
     }
 
     /// Record the model, effort and (safe, missing) permission a message just

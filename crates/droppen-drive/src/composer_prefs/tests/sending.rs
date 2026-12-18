@@ -157,6 +157,19 @@ fn server_of(dir: &tempfile::TempDir, name: &str) -> ComposerPrefsStore {
     ComposerPrefsStore::new(Arc::new(Paths::for_instance(dir.path().to_path_buf(), name)))
 }
 
+/// Boot `store` as its server does once it holds its instance's lock: it
+/// learns who it is and forgets what its earlier runs left on their way.
+/// How many sessions' marks that changed.
+fn boot(store: &ComposerPrefsStore) -> usize {
+    let identity = droppen_instance::identity::ensure(&store.paths).expect("its identity");
+    store.reclaim_exited_runs(&identity.uuid)
+}
+
+/// The marks of session `s1`, as `store`'s state database has them.
+fn marks_of_s1(store: &ComposerPrefsStore) -> Option<String> {
+    droppen_instance::db::at(store.paths.config_db()).kv_get(scope::COMPOSER_SENDING, "acp/s1")
+}
+
 /// A server that stopped with a message on its way, never settled, left it
 /// counted. Back, it forgets that one, and not the message another
 /// instance's server still has on its way: that one keeps what it ran
@@ -165,21 +178,60 @@ fn server_of(dir: &tempfile::TempDir, name: &str) -> ComposerPrefsStore {
 async fn a_restarted_server_forgets_what_it_left_on_its_way_and_not_what_another_instance_has() {
     let (dir, before) = store();
     let other = server_of(&dir, "other");
+    assert_eq!((boot(&before), boot(&other)), (0, 0));
     // Its server stopped with it on its way: it is never dropped.
     std::mem::forget(before.sending(Source::Acp, "s1"));
     let on_its_way = other.sending(Source::Acp, "s1");
     drop(before);
 
     let restarted = server_of(&dir, droppen_instance::instance::DEFAULT_INSTANCE);
-    let marks = || droppen_instance::db::at(restarted.paths.config_db()).kv_get(scope::COMPOSER_SENDING, "acp/s1");
-    assert_eq!(restarted.reclaim_exited_runs(), 1, "the one session's marks");
-    assert!(marks().is_some(), "the other instance's message is still on its way");
-    assert_eq!(restarted.reclaim_exited_runs(), 0, "nothing more to forget");
+    assert_eq!(boot(&restarted), 1, "the one session's marks");
+    assert!(marks_of_s1(&restarted).is_some(), "the other instance's message is still on its way");
+    assert_eq!(boot(&restarted), 0, "nothing more to forget");
 
     settle(&other, &on_its_way, sent(Some("model-other"), Some("high"))).await;
     assert_eq!(stored(&restarted), (Some("model-other".to_string()), Some("high".to_string())));
     drop(on_its_way);
-    assert_eq!(marks(), None, "no mark is left");
+    assert_eq!(marks_of_s1(&restarted), None, "no mark is left");
+}
+
+/// A server of the same name as `dir`'s, with a data directory of its own,
+/// as `DROPPEN_DATA_DIR` gives one: its own lock and identity, over the one
+/// state database, whose directory it shares.
+#[cfg(unix)]
+fn of_the_same_name_elsewhere(dir: &tempfile::TempDir) -> (tempfile::TempDir, ComposerPrefsStore) {
+    let home = tempfile::tempdir().expect("tempdir");
+    let config = Paths::new(dir.path().to_path_buf()).config_dir();
+    let linked = Paths::new(home.path().to_path_buf()).config_dir();
+    std::fs::create_dir_all(&config).expect("the config directory");
+    std::fs::create_dir_all(linked.parent().expect("its parent")).expect("the other's");
+    std::os::unix::fs::symlink(&config, &linked).expect("the one config directory");
+    let store = ComposerPrefsStore::new(Arc::new(Paths::new(home.path().to_path_buf())));
+    (home, store)
+}
+
+/// A server of the same name with a data directory of its own boots while
+/// a message is on its way here: none of this server's runs is its own, so
+/// it forgets nothing of them. The message keeps what it ran under, and
+/// once it is taken no mark is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_of_the_same_name_booting_with_its_own_data_leaves_a_message_on_its_way_here() {
+    let (dir, here) = store();
+    assert_eq!(boot(&here), 0);
+    let on_its_way = here.sending(Source::Acp, "s1");
+
+    let (_home, elsewhere) = of_the_same_name_elsewhere(&dir);
+    assert_eq!(elsewhere.paths.instance(), here.paths.instance());
+    assert_ne!(elsewhere.paths.instance_db(), here.paths.instance_db());
+    assert!(marks_of_s1(&elsewhere).is_some(), "the one state database");
+    assert_eq!(boot(&elsewhere), 0, "nothing of its own to forget");
+    assert!(marks_of_s1(&here).is_some(), "the message here is still on its way");
+
+    settle(&here, &on_its_way, sent(Some("model-here"), Some("high"))).await;
+    assert_eq!(stored(&here), (Some("model-here".to_string()), Some("high".to_string())));
+    drop(on_its_way);
+    assert_eq!(marks_of_s1(&here), None, "no mark is left");
 }
 
 /// The marks a server left of a session with no row of its own are listed
