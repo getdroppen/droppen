@@ -9,6 +9,7 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
 
 const harness = await bootLiveTest({ act: true, queryBody: true });
@@ -66,18 +67,17 @@ test("renaming a terminal asks for its name in the app's dialog, and renames it"
     { flushMs: 60 },
   );
   t.after(() => page.unmount());
-  const row = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("build"));
-  assert.ok(row, "the terminal is listed");
+  const row = () => [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("build"));
+  await until("the terminal listed", () => row() !== undefined);
   await act(async () => {
-    row.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 20 }));
+    row()!.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 20 }));
     await sleep(30);
   });
-  const rename = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === "rename");
-  assert.ok(rename, "the row's menu offers rename");
-  await act(async () => void click(rename));
-  await settle();
-  const field = dialog()?.querySelector<HTMLInputElement>("input");
-  assert.ok(field, "the app asks for the name itself, rather than a browser prompt WKWebView never shows");
+  const rename = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === "rename");
+  await until("the row's menu to offer rename", () => rename() !== undefined);
+  await act(async () => void click(rename()!));
+  await until("the app to ask for the name itself, rather than a browser prompt WKWebView never shows", () => dialog()?.querySelector("input") != null);
+  const field = dialog()!.querySelector<HTMLInputElement>("input")!;
   assert.equal(field.value, "build", "starting from the current one");
   const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
   await act(async () => {
@@ -85,7 +85,8 @@ test("renaming a terminal asks for its name in the app's dialog, and renames it"
     field.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
   await act(async () => void click(dialogButton("rename")!));
-  await settle(60);
+  await until("the rename to reach the device", () => sent.length > 0);
+  await settle();
   assert.deepEqual(sent, [{ method: "PATCH", path: "/api/terminals/t-1", body: { title: "deploy logs" } }]);
 });
 
@@ -111,16 +112,16 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   assert.ok(restart, "the restart press");
 
   await act(async () => void click(restart));
-  await settle();
-  assert.ok(dialog(), "asked in the app, not by a browser confirm WKWebView answers no to unseen");
+  await until("the question, asked in the app, not by a browser confirm WKWebView answers no to unseen", () => dialog() !== null);
   assert.match(dialog()!.textContent ?? "", /kills the 2 background tasks/, "naming the cost");
   await act(async () => void click(dialogButton("cancel")!));
   await settle();
   assert.deepEqual(sent, [], "no: nothing restarts");
 
   await act(async () => void click(restart));
-  await settle();
+  await until("the question asked again", () => dialogButton("restart") !== null);
   await act(async () => void click(dialogButton("restart")!));
-  await settle(60);
+  await until("the restart to reach the device", () => sent.length > 0);
+  await settle();
   assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ["POST /api/sessions/claude/s-restart/queue/q-1/steer"], "yes: it restarts");
 });

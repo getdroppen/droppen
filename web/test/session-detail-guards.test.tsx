@@ -204,18 +204,18 @@ test("stopping a background task asks in the app's dialog, and stops it only on 
   const dialogButton = (text: string) => [...(dialog()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text) ?? null;
 
   await React.act(async () => void click(stop()));
-  await settle(40);
-  assert.ok(dialog(), "asked in the app, not by a browser confirm WKWebView answers no to unseen");
+  await until("the question, asked in the app, not by a browser confirm WKWebView answers no to unseen", () => dialog() !== null);
   assert.match(dialog()!.textContent ?? "", /Stop the background task "build the docs"\? It cannot be resumed\./);
   await React.act(async () => void click(dialogButton("cancel")!));
   await settle(40);
   assert.deepEqual(sent, [], "no: the task runs on");
 
   await React.act(async () => void click(stop()));
-  await settle(40);
+  await until("the question asked again", () => dialogButton("stop") !== null);
   assert.equal(dialogButton("stop")?.getAttribute("data-variant"), "danger", "a press that cannot be undone looks it");
   await React.act(async () => void click(dialogButton("stop")!));
-  await settle(60);
+  await until("the stop to reach the device", () => sent.length > 0);
+  await settle(40);
   assert.deepEqual(sent, [{ method: "POST", path: "/api/sessions/claude/s-tasks/tasks/b0task/stop" }], "yes: it is stopped");
   assert.deepEqual(errors, []);
 });
