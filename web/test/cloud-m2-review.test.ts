@@ -76,9 +76,10 @@ test("PoC 1 now fails: a key planted under a pending re-encryption's epoch never
   const report = await a.removeDevice(b.deviceId, courier, true);
   assert.equal(report.machines[0]!.mkEpoch, 1);
   const committed = courier.mailed[0]!.key;
-  assert.deepEqual(pendingReencrypts(a.account), [
-    { machine: machine.id, mkEpoch: 1, ukEpoch: 1, mkHash: hex(await machineKeyCommit(a.account, machine.id, 1, Buffer.from(committed, "hex"))) },
-  ]);
+  assert.deepEqual(
+    pendingReencrypts(a.account).map(({ noted: _, ...p }) => p),
+    [{ machine: machine.id, mkEpoch: 1, ukEpoch: 1, mkHash: hex(await machineKeyCommit(a.account, machine.id, 1, Buffer.from(committed, "hex"))) }],
+  );
   // b (removed) still holds UK_0. It can no longer write the keyring itself…
   const attackerMk = new Uint8Array(32).fill(0x66);
   const blob = await wrapMachineKey(await b.vault.key(0), b.account, machine.id, 1, 0, attackerMk);

@@ -13,6 +13,7 @@
  */
 import { type Bytes, equal, fromHex, hex, machineKeyCommit, type NoiseKeyPair, sealTo } from "@/lib/e2e";
 import { safeLocalStorage as storage } from "@/lib/storage";
+import { defaultLocks } from "./account-storage";
 import { type PipeOpener, tunnelTransport } from "@/lib/transport/tunnel";
 import type { CloudAccount } from "./account";
 import { type HubApi, MAIL_MACHINE_KEY } from "./api";
@@ -185,25 +186,35 @@ export interface PendingReencrypt {
   ukEpoch: number;
   /** `machineKeyCommit(account, machine, mkEpoch, MK)`, hex. */
   mkHash: string;
+  /**
+   * Which noting of it this is (random, given by {@link notePendingReencrypt};
+   * none on entries written before there was one): a clear or a forget takes
+   * the notings there when it is made, not one of the same epoch after.
+   */
+  noted?: string;
 }
 
 const pendingKey = (account: string) => `rh.hub.reencrypt.v2.${account}`;
+/** The Web Lock a page holds to read and write an account's noted list (`navigator.locks`), so two pages' writes never cross. */
+const pendingLock = (account: string) => `rh.hub.reencrypt.${account}`;
 /**
  * What this page changed in an account's noted list that storage has not
  * taken: where there is no storage, and where storage would not take a write
- * (full). Kept as the changes themselves — entries noted, each by machine;
- * entries cleared (a forget clears every one noted then), each by machine and
- * exact epoch — and laid over what storage holds whenever the list is read or
- * written: another page's entries, written there meanwhile, are kept (an
- * older epoch noted here never takes the place of its newer one), and only
- * what this page settled goes. A write that goes through takes them all.
+ * (full), or not yet (another page holds the list's lock). Kept as the
+ * changes themselves — entries noted, each by machine; entries cleared (a
+ * forget clears every one noted then), each the very noting cleared — and
+ * laid over what storage holds whenever the list is read or written: another
+ * page's entries, written there meanwhile, are kept (an older epoch noted
+ * here never takes the place of its newer one, and is dropped once that is
+ * seen), and only what this page settled goes. A write that goes through
+ * takes them all.
  */
 interface Unwritten {
   noted: Map<string, PendingReencrypt>;
   cleared: Set<string>;
 }
 const unwritten = new Map<string, Unwritten>();
-const clearedKey = (item: Pick<PendingReencrypt, "machine" | "mkEpoch">) => `${item.machine}@${item.mkEpoch}`;
+const clearedKey = (item: Pick<PendingReencrypt, "machine" | "mkEpoch" | "noted">) => `${item.machine}@${item.mkEpoch}/${item.noted ?? ""}`;
 
 function isPending(p: unknown): p is PendingReencrypt {
   const x = p as Partial<PendingReencrypt> | null;
@@ -215,7 +226,8 @@ function isPending(p: unknown): p is PendingReencrypt {
     Number.isSafeInteger(x.ukEpoch) &&
     x.ukEpoch! >= 0 &&
     typeof x.mkHash === "string" &&
-    /^[0-9a-f]{64}$/.test(x.mkHash)
+    /^[0-9a-f]{64}$/.test(x.mkHash) &&
+    (x.noted === undefined || typeof x.noted === "string")
   );
 }
 
@@ -231,9 +243,10 @@ function storedPending(account: string): PendingReencrypt[] {
   }
 }
 
-/** `list` with this page's unwritten changes laid over it. */
+/** `list` with this page's unwritten changes laid over it; what it noted that `list` has a newer epoch of is dropped from them. */
 function withUnwritten(list: PendingReencrypt[], changes: Unwritten | undefined): PendingReencrypt[] {
   if (!changes) return list;
+  for (const [machine, item] of changes.noted) if (list.some((p) => p.machine === machine && p.mkEpoch > item.mkEpoch)) changes.noted.delete(machine);
   let out = list.filter((p) => !changes.cleared.has(clearedKey(p)));
   // Only the newest epoch per machine matters, whichever page noted it.
   for (const item of changes.noted.values()) {
@@ -247,45 +260,66 @@ export function pendingReencrypts(account: string): PendingReencrypt[] {
   return withUnwritten(storedPending(account), unwritten.get(account));
 }
 
-/** Make `change` to this page's changes, then write them over what storage holds now; those it will not take are kept. */
-function changePending(account: string, change: (changes: Unwritten) => void): void {
+/**
+ * Make `change` to this page's changes (seen at once by {@link pendingReencrypts}),
+ * then write them over what storage holds — holding the account's lock where
+ * the browser has Web Locks, read again in it: another page's read and write
+ * of the list never falls between this one's. Those storage will not take
+ * are kept. Settles once written, or kept.
+ */
+function changePending(account: string, change: (changes: Unwritten) => void): Promise<void> {
   const changes = unwritten.get(account) ?? { noted: new Map(), cleared: new Set() };
   change(changes);
+  unwritten.set(account, changes);
+  const locks = defaultLocks();
+  if (!locks) return Promise.resolve(writePending(account));
+  return locks.request(pendingLock(account), { mode: "exclusive" }, () => writePending(account)).catch(() => undefined);
+}
+
+/** Write this page's changes over what storage holds just now: what another page wrote stays, but for what this page settled. */
+function writePending(account: string): void {
+  const changes = unwritten.get(account);
   const s = storage();
-  if (!s) {
-    unwritten.set(account, changes);
-    return;
-  }
+  if (!changes || !s) return;
   try {
-    // Read again just now: what another page wrote stays, but for what this page settled.
     const list = withUnwritten(storedPending(account), changes);
     if (list.length) s.setItem(pendingKey(account), JSON.stringify(list));
     else s.removeItem(pendingKey(account));
     unwritten.delete(account);
   } catch {
-    unwritten.set(account, changes);
+    // kept: laid over the list until a write goes through
   }
+}
+
+/** What `account`'s list holds of machine `machine` at epoch `mkEpoch` now — stored, or noted here and not written. */
+function notingsOf(account: string, changes: Unwritten, machine: string, mkEpoch?: number): PendingReencrypt[] {
+  const noted = changes.noted.get(machine);
+  return [...storedPending(account), ...(noted ? [noted] : [])].filter((p) => p.machine === machine && (mkEpoch === undefined || p.mkEpoch === mkEpoch));
 }
 
 /** Note a re-encryption to ask for again; only the newest epoch per machine matters. */
 export function notePendingReencrypt(account: string, item: PendingReencrypt): void {
-  changePending(account, (changes) => {
+  void changePending(account, (changes) => {
     if ((changes.noted.get(item.machine)?.mkEpoch ?? -1) > item.mkEpoch) return;
-    changes.noted.set(item.machine, item);
-    changes.cleared.delete(clearedKey(item));
+    changes.noted.set(item.machine, { ...item, noted: hex(crypto.getRandomValues(new Uint8Array(8))) });
   });
 }
 
+/**
+ * Clear machine `machine`'s re-encryption at epoch `mkEpoch` (the agent took
+ * it, or is past it): every noting of that epoch there now, and what this
+ * page noted of an older one — a newer epoch stays.
+ */
 export function clearPendingReencrypt(account: string, item: Pick<PendingReencrypt, "machine" | "mkEpoch">): void {
-  changePending(account, (changes) => {
-    if (changes.noted.get(item.machine)?.mkEpoch === item.mkEpoch) changes.noted.delete(item.machine);
-    changes.cleared.add(clearedKey(item));
+  void changePending(account, (changes) => {
+    for (const p of notingsOf(account, changes, item.machine, item.mkEpoch)) changes.cleared.add(clearedKey(p));
+    if ((changes.noted.get(item.machine)?.mkEpoch ?? Number.POSITIVE_INFINITY) <= item.mkEpoch) changes.noted.delete(item.machine);
   });
 }
 
-/** Forget every noted re-encryption of `account` (a removed device's wipe): those noted now, by their exact epochs — not one another page notes after. */
-export function forgetPendingReencrypts(account: string): void {
-  changePending(account, (changes) => {
+/** Forget every noted re-encryption of `account` (a removed device's wipe): the notings there now — not one another page notes after, of the same epoch too. */
+export function forgetPendingReencrypts(account: string): Promise<void> {
+  return changePending(account, (changes) => {
     changes.noted.clear();
     for (const p of storedPending(account)) changes.cleared.add(clearedKey(p));
   });

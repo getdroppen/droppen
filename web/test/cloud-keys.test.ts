@@ -234,9 +234,11 @@ test("a re-encryption that could only go by mailbox is noted, and asked again in
   const { mkEpoch, result } = await a.issueMachineKey("m-1", courier, true);
   assert.deepEqual(result, { via: "mailbox", reason: "unconfirmed", pending: true });
   const mailed = courier.mailed[0]!.key;
-  assert.deepEqual(pendingReencrypts(a.account), [
-    { machine: "m-1", mkEpoch, ukEpoch: 0, mkHash: hex(await machineKeyCommit(a.account, "m-1", mkEpoch, fromHex(mailed))) },
-  ]);
+  // Each noting is told apart from a later one of the same epoch (`noted`).
+  assert.deepEqual(
+    pendingReencrypts(a.account).map(({ noted, ...p }) => (assert.match(noted ?? "", /^[0-9a-f]{16}$/), p)),
+    [{ machine: "m-1", mkEpoch, ukEpoch: 0, mkHash: hex(await machineKeyCommit(a.account, "m-1", mkEpoch, fromHex(mailed))) }],
+  );
   assert.equal(hex((await a.machineKeyBytes("m-1", mkEpoch))!), mailed, "the key is read back from the keyring");
   assert.equal(await a.machineKeyBytes("m-1", 9), null);
 
@@ -442,6 +444,117 @@ test("two pages of a browser: a forget while storage refused writes hides what w
   full = false;
   two.notePendingReencrypt(account, item("m-2", 1));
   assert.deepEqual(machines(one), ["m-2@1"], "a forget hides only what was noted before it");
+});
+
+/** A browser's storage for a test, refusing writes while `full` is set. */
+function fullableStorage(t: TestContext) {
+  const kept = new Map<string, string>();
+  const state = { kept, full: false };
+  const refuse = () => {
+    if (state.full) throw new DOMException("the quota has been exceeded", "QuotaExceededError");
+  };
+  withStorage(t, {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => {
+      refuse();
+      kept.set(k, v);
+    },
+    removeItem: (k) => {
+      refuse();
+      kept.delete(k);
+    },
+  });
+  return state;
+}
+
+test("two pages of a browser: a clear of the newer epoch takes the older one this page noted while storage refused writes with it — it never comes back", async (t) => {
+  const storage = fullableStorage(t);
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=seven");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=eight");
+  const account = "a-superseded";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  // Storage full: the first page notes m-1 at epoch 1 in its memory only. Room again: the other page writes epoch 2.
+  storage.full = true;
+  one.notePendingReencrypt(account, item("m-1", 1));
+  storage.full = false;
+  two.notePendingReencrypt(account, item("m-1", 2));
+  // Full again: the agent took epoch 2, asked by the first page — the older epoch it noted goes with it.
+  storage.full = true;
+  one.clearPendingReencrypt(account, item("m-1", 2));
+  assert.deepEqual(machines(one), [], "not the older epoch back");
+  storage.full = false;
+  one.notePendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual(machines(two), ["m-2@1"], "nor written back once storage takes writes");
+});
+
+test("two pages of a browser: a forget or a clear while storage refused writes hides what was there then, not the same epoch the other page notes again after it", async (t) => {
+  const storage = fullableStorage(t);
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=nine");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=ten");
+  const account = "a-noted-again";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  two.notePendingReencrypt(account, item("m-1", 1));
+  storage.full = true;
+  await one.forgetPendingReencrypts(account);
+  assert.deepEqual(machines(one), []);
+  // Room again: the other page notes the same epoch again (by mailbox, once more).
+  storage.full = false;
+  two.notePendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(one), ["m-1@1"], "not hidden by the forget");
+  storage.full = true;
+  one.clearPendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(one), []);
+  storage.full = false;
+  two.notePendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(one), ["m-1@1"], "nor by the clear");
+});
+
+test("two pages of a browser: a page writes the noted list holding the browser's lock, read again in it — another page's read and write of the list never falls between, and both pages' entries stay", async (t) => {
+  const storage = fullableStorage(t);
+  // Web Locks as the browser's: one holder at a time, the others waiting in turn.
+  let tail: Promise<unknown> = Promise.resolve();
+  const locks = {
+    request<T>(_name: string, _options: unknown, callback: () => T | Promise<T>): Promise<T> {
+      const run = tail.then(() => callback());
+      tail = run.catch(() => undefined);
+      return run;
+    },
+  };
+  Object.defineProperty(globalThis.navigator, "locks", { value: locks, configurable: true });
+  t.after(() => delete (globalThis.navigator as { locks?: unknown }).locks);
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=eleven");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=twelve");
+  const account = "a-locked";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  two.notePendingReencrypt(account, item("m-2", 1));
+  await settle();
+  const [key] = [...storage.kept.keys()];
+  assert.ok(key, "written");
+  // Another page reads the list holding the lock, and writes it with its own entry a moment later.
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const other = locks.request("", { mode: "exclusive" }, async () => {
+    const list = JSON.parse(storage.kept.get(key)!) as unknown[];
+    await gate;
+    storage.kept.set(key, JSON.stringify([...list, item("m-3", 1)]));
+  });
+  await settle();
+  // This page notes its own meanwhile: after the other page's read.
+  one.notePendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(one), ["m-1@1", "m-2@1"], "this page reads its own at once");
+  release();
+  await other;
+  await settle();
+  assert.deepEqual(machines(two), ["m-1@1", "m-2@1", "m-3@1"], "neither page's write lost");
+  assert.deepEqual(machines(one), ["m-1@1", "m-2@1", "m-3@1"]);
 });
 
 test("an agent key check asked for again while one runs: that one's answer is not told, and the check runs again on what is newest once it ends", async () => {
