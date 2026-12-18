@@ -1,5 +1,5 @@
 // New chat, session opening/copy, session list, search fold, ACP permissions, tool use, and cross-session UI audit checks.
-import { AUDIT_LANGS as CLOUD_BAR_LANGS, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
+import { AUDIT_LANGS as CLOUD_BAR_LANGS, cornerProblems, elevationTokens, inspectVisualInvariants, RULES } from "../lib/invariants.mjs";
 
 export function createSessionChecks(ctx) {
   const { base, out, results, failures, snap } = ctx;
@@ -111,6 +111,8 @@ async function auditNewChat(theme, view, context) {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
       };
     });
+    // V1/V2 on the composer, the segmented tabs and the send key.
+    snapshots[state].shapes = (await inspectVisualInvariants(page, { only: '[data-composer], [role="tablist"], [data-variant="primary"]' })).invalidRadiusShadow;
     await snap(page, { path: `${out}/new-chat-${state}-${theme}-${view.name}.png` });
   }
   results.push({ mode: "new-chat", theme, viewport: view.name, snapshots });
@@ -119,16 +121,15 @@ async function auditNewChat(theme, view, context) {
   if (!claude.composer) fail("new-chat.composer", null, "the composer box");
   else {
     if (claude.composer.borderW !== "1px") fail("new-chat.composer-border", claude.composer.borderW, "1px");
-    if (parseFloat(claude.composer.radius) !== 0) fail("new-chat.composer-radius", claude.composer.radius, "0");
-    if (claude.composer.shadow !== "none") fail("new-chat.composer-shadow", claude.composer.shadow, "none");
+  }
+  for (const [state, { shapes }] of Object.entries(snapshots)) {
+    if (shapes.length) fail("new-chat.radius-shadow", { state, shapes: shapes.slice(0, 5) }, "V1/V2 in every state: corners on the ladder and concentric, shadows from the tokens");
   }
   if (!claude.textarea) fail("new-chat.textarea", null, "a textarea inside the composer");
   if (!claude.tabs || Math.round(claude.tabs.rect.h) !== 32) fail("new-chat.segmented-height", claude.tabs?.rect.h, "32px");
-  if (parseFloat(claude.tabs?.radius ?? "1") !== 0) fail("new-chat.segmented-radius", claude.tabs?.radius, "0");
   if (!claude.send || Math.round(claude.send.rect.w) !== 26 || Math.round(claude.send.rect.h) !== 26) {
     fail("new-chat.send-size", claude.send?.rect, "26 x 26 px");
   }
-  if (parseFloat(claude.send?.radius ?? "1") !== 0) fail("new-chat.send-radius", claude.send?.radius, "0");
   if (claude.overflow.doc > claude.overflow.win + 1) fail("new-chat.overflow", claude.overflow, "no horizontal overflow");
   if (view.name === "desktop") {
     if (!claude.column || claude.column.rect.w > 768.5) fail("new-chat.column", claude.column?.rect, "<= 48rem");
@@ -318,6 +319,7 @@ async function auditNoCopy(theme, view, context) {
     await page.waitForSelector("[data-fixture-root] textarea");
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(250);
+    const tokens = await elevationTokens(page);
     const before = await page.evaluate(() => ({
       rows: [...document.querySelectorAll("[data-audit-row]")].map((row) => {
         const area = row.querySelector("textarea");
@@ -354,7 +356,10 @@ async function auditNoCopy(theme, view, context) {
       const where = { lang, state: name };
       if (row?.placeholder !== text) fail("no-copy.words", { ...where, text: row?.placeholder ?? null }, text);
       if (row?.disabled !== true) fail("no-copy.read-only", where, "a disabled composer");
-      if (!row?.box || row.box.borderW !== "1px" || parseFloat(row.box.radius) !== 0 || row.box.shadow !== "none") fail("no-copy.box", { ...where, box: row?.box ?? null }, "a 1px square frame, no shadow");
+      const corners = await cornerProblems(page, `[data-audit-row=${JSON.stringify(name)}] [data-composer]`);
+      if (!row?.box || row.box.borderW !== "1px" || corners.length || RULES.shadowProblem(row.box.shadow, tokens)) {
+        fail("no-copy.box", { ...where, box: row?.box ?? null, corners }, "a 1px frame, its corners on the ladder, no shadow but a token's");
+      }
       if (!row?.text || row.text.height > row.text.room + 0.5) fail("no-copy.whole", { ...where, text: row?.text ?? null }, "the reason whole in the box, no line cut off");
     }
     if (before.overflow.doc > before.overflow.win + 1) fail("no-copy.overflow", { lang, ...before.overflow }, "no horizontal overflow");
@@ -547,6 +552,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
     };
   });
+  if (state.agentName) state.agentName.corners = await cornerProblems(page, "[data-session-view] header [data-agent-name]");
   const tag = `${variant === "copy" ? "" : `-${variant}`}${lang === "en" ? "" : `-${lang}`}`;
   await snap(page, { path: `${out}/session-from-copy${tag}-${theme}-${view.name}.png`, animations: "disabled" });
   const { text, ...measured } = state;
@@ -559,7 +565,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
   const chipWords = state.chips?.text ?? "";
   const header = state.metadata?.text ?? "";
   // The agent name: the live machine's, on a 20px mono 11px chip in the
-  // metadata row, whole, square, with its tooltip; never the copy's.
+  // metadata row, whole, its corner on the ladder, with its tooltip; never the copy's.
   const name = state.agentName;
   if (live) {
     if (
@@ -570,10 +576,10 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       name.size !== "11px" ||
       !/mono/i.test(name.font) ||
       Math.abs(name.rect.h - 20) > 0.5 ||
-      parseFloat(name.radius) !== 0 ||
+      name.corners.length ||
       name.cut
     ) {
-      fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a square 20px chip in the metadata row, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);
+      fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a 20px chip in the metadata row, its corner on the ladder, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);
     }
   } else if (name) {
     fail("session-from-copy.agent-name", { ...where, agentName: name }, "no agent name while the header shows the copy: its CLI may be long gone");
@@ -990,8 +996,8 @@ async function auditAcpPermission(theme, view, context) {
  * Synthetic transcript tool-use rows (`?fixture=tool-use`): collapsed and
  * expanded StepGroups, MCP/Claude/Codex/ACP tool shapes, diff stats, durations,
  * failure/rejection/running/background states, and collapsible long output.
- * Runs V1–V5 (square corners, no drop shadows, hairline borders, signal-gated
- * colour) and overflow checks on both collapsed and expanded states.
+ * Runs V1–V5 (corners on the ladder and concentric, shadows from the tokens,
+ * hairline borders, signal-gated colour) and overflow checks on both collapsed and expanded states.
  */
 async function auditToolUse(theme, view, context) {
   const page = await context.newPage();
@@ -1059,7 +1065,7 @@ async function auditToolUse(theme, view, context) {
 
     const where = { lang, state: "overview" };
     if (overview.overflow.doc > overview.overflow.win + 1) fail("tool-use.overflow", { ...where, ...overview.overflow }, "no horizontal overflow");
-    if (overview.invalidRadiusShadow.length) fail("tool-use.radius-shadow", { ...where, items: overview.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    if (overview.invalidRadiusShadow.length) fail("tool-use.radius-shadow", { ...where, items: overview.invalidRadiusShadow.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
     if (overview.invalidBorderW.length) fail("tool-use.border-width", { ...where, items: overview.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
     if (overview.invalidColor.length) fail("tool-use.color", { ...where, items: overview.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
     if (overview.wrappedRows.length) fail("tool-use.single-line-row", { ...where, items: overview.wrappedRows.slice(0, 5) }, "every tool and thinking row stays single-line (height <= 26px)");
@@ -1087,7 +1093,7 @@ async function auditToolUse(theme, view, context) {
       results.push({ mode: "tool-use", state: "expanded", lang, theme, viewport: view.name, ...expanded });
       const whereExp = { lang, state: "expanded" };
       if (expanded.overflow.doc > expanded.overflow.win + 1) fail("tool-use.expanded-overflow", { ...whereExp, ...expanded.overflow }, "no horizontal overflow");
-      if (expanded.invalidRadiusShadow.length) fail("tool-use.expanded-radius-shadow", { ...whereExp, items: expanded.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+      if (expanded.invalidRadiusShadow.length) fail("tool-use.expanded-radius-shadow", { ...whereExp, items: expanded.invalidRadiusShadow.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
       if (expanded.invalidBorderW.length) fail("tool-use.expanded-border-width", { ...whereExp, items: expanded.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
       if (expanded.invalidColor.length) fail("tool-use.expanded-color", { ...whereExp, items: expanded.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal/diff markers");
 
@@ -1213,7 +1219,7 @@ async function auditCrossSession(theme, view, context) {
   };
   const v = (where, x) => {
     if (x.overflow.doc > x.overflow.win + 1) fail("cross-session.overflow", { where, ...x.overflow }, "no horizontal overflow");
-    if (x.invalidRadiusShadow.length) fail("cross-session.radius-shadow", { where, items: x.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    if (x.invalidRadiusShadow.length) fail("cross-session.radius-shadow", { where, items: x.invalidRadiusShadow.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
     if (x.invalidBorderW.length) fail("cross-session.border-width", { where, items: x.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
     if (x.invalidColor.length) fail("cross-session.color", { where, items: x.invalidColor.slice(0, 5) }, "V4/V5: non-gray colour only inside signal markers");
   };
@@ -1368,7 +1374,7 @@ async function auditCrossSession(theme, view, context) {
 /**
  * A session's lines about the extra MCP servers it runs without
  * (`?fixture=mcp-notice`): each is a warning line in the page's language,
- * square, 1px, coloured only as a signal, and nothing overflows. Outputs
+ * its corners on the ladder, 1px, coloured only as a signal, and nothing overflows. Outputs
  * `mcp-notice-<theme>-<viewport>.png`, and on a light desktop the same in
  * each language the app ships (`mcp-notice-<lang>-light-desktop.png`).
  */
@@ -1386,23 +1392,16 @@ async function auditMcpNotice(theme, view, context) {
     await page.waitForTimeout(150);
     const x = await page.evaluate(() => {
       const root = document.querySelector("[data-fixture-root]") ?? document.body;
-      const all = [root, ...root.querySelectorAll("*")].filter((e) => {
-        const r = e.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      });
       const notices = [...root.querySelectorAll("[data-mcp-notice]")];
       return {
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
         notices: notices.map((n) => ({ reason: n.getAttribute("data-mcp-notice"), signal: n.getAttribute("data-signal"), text: (n.textContent ?? "").trim() })),
-        radiusShadow: all
-          .filter((e) => !e.closest("[data-shape]"))
-          .map((e) => ({ tag: e.tagName, radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
-          .filter((s) => parseFloat(s.radius) > 0 || (s.shadow !== "none" && !/inset/.test(s.shadow) && !/0px 0px 0px 0px/.test(s.shadow))),
       };
     });
+    x.radiusShadow = (await inspectVisualInvariants(page)).invalidRadiusShadow;
     results.push({ mode: "mcp-notice", theme, viewport: view.name, lang, notices: x.notices.length });
     if (x.overflow.doc > x.overflow.win + 1) fail("mcp-notice.overflow", { lang, ...x.overflow }, "no horizontal overflow");
-    if (x.radiusShadow.length) fail("mcp-notice.radius-shadow", { lang, items: x.radiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+    if (x.radiusShadow.length) fail("mcp-notice.radius-shadow", { lang, items: x.radiusShadow.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
     if (x.notices.length !== 4) fail("mcp-notice.count", { lang, count: x.notices.length }, "two notices in each transcript style");
     if (x.notices.some((n) => n.signal !== "warn")) fail("mcp-notice.signal", { lang, notices: x.notices }, "a notice is a warn signal");
     if (lang === "en" && x.notices.some((n) => !/example-/.test(n.text))) fail("mcp-notice.servers", x.notices, "each notice names its servers");

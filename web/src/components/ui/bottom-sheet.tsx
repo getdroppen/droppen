@@ -4,8 +4,8 @@ import { cn } from "@/lib/cn";
 
 /**
  * A dialog that rises from the bottom edge of a phone's screen: the shared
- * dialog's surface (`bg`, a 1px `border-strong` top line, square corners, no
- * shadow), as wide as the screen, at most 70% of its height, and clear of the
+ * dialog's surface (`pop`, a 1px `border-pop` top line, the floating layers'
+ * `md` corners at the top, their elevation), as wide as the screen, at most 70% of its height, and clear of the
  * home indicator and the side insets (`pb-safe px-safe`). Its body is a
  * column that scrolls inside it, so a child that fills it (`flex-1 min-h-0`)
  * can keep its own header in sight and scroll only what is under it. Base
@@ -34,13 +34,13 @@ export function BottomSheet({
         <BaseDialog.Popup
           data-bottom-sheet=""
           className={cn(
-            "popup-motion fixed inset-x-0 bottom-0 z-50 flex max-h-[70dvh] flex-col border-t border-border-strong bg-bg pb-safe px-safe outline-none",
+            "popup-motion fixed inset-x-0 bottom-0 z-50 flex max-h-[70dvh] flex-col rounded-t-md border-t border-border-pop bg-pop pb-safe px-safe shadow-popover outline-none",
             className,
           )}
         >
           <div className="flex min-h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
             <BaseDialog.Title className="min-w-0 py-1.5 text-sm font-semibold break-words text-fg">{title}</BaseDialog.Title>
-            <BaseDialog.Close aria-label={closeLabel} className="flex size-9 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg">
+            <BaseDialog.Close aria-label={closeLabel} className="flex size-9 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg">
               <XIcon className="size-4" />
             </BaseDialog.Close>
           </div>

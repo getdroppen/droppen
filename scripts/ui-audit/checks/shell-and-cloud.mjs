@@ -1,5 +1,5 @@
 // Live URL, cloud bar, catch-up, connection log, welcome/onboarding, desktop-app, and updates UI audit checks.
-import { AUDIT_LANGS as CLOUD_BAR_LANGS, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
+import { AUDIT_LANGS as CLOUD_BAR_LANGS, cornerProblems, inspectVisualInvariants } from "../lib/invariants.mjs";
 
 export function createShellAndCloudChecks(ctx) {
   const { base, out, results, failures, snap, liveUrl, browser } = ctx;
@@ -242,10 +242,6 @@ function cloudBarSnapshot(page) {
         };
       }),
       overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
-      invalid: [...document.querySelectorAll("[data-cloud-bar] button")]
-        .filter(visible)
-        .map((e) => ({ text: (e.textContent ?? "").trim(), radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !x.shadow.includes("inset"))),
     };
   });
 }
@@ -302,7 +298,10 @@ async function loadCloudBar(page, view, theme, lang, states = null) {
   const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
   if (tall > view.height) await page.setViewportSize({ width: view.width, height: tall });
   await page.waitForTimeout(250);
-  return cloudBarSnapshot(page);
+  const snapshot = await cloudBarSnapshot(page);
+  // V1/V2 on the strip's buttons: corners on the ladder and concentric, no drop shadow but a token's.
+  const { invalidRadiusShadow } = await inspectVisualInvariants(page, { only: "[data-cloud-bar] button" });
+  return { ...snapshot, invalid: invalidRadiusShadow };
 }
 
 async function auditCloudBar(theme, view, context) {
@@ -331,7 +330,7 @@ async function auditCloudBar(theme, view, context) {
 
     for (const state of before.states) checkCloudBarState(state, { lang, state: state.name }, view, fail);
     if (before.overflow.doc > before.overflow.win + 1) fail("cloud-bar.overflow", { lang, ...before.overflow }, "no horizontal overflow");
-    if (before.invalid.length) fail("cloud-bar.radius-shadow", { lang, invalid: before.invalid }, "no radius, no drop shadow");
+    if (before.invalid.length) fail("cloud-bar.radius-shadow", { lang, invalid: before.invalid }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
   }
   await page.close();
 }
@@ -406,12 +405,96 @@ const CONNECTION_LOG_FILTERS = {
  * 32px with their words whole, word for word; the dialog's actions at 28px
  * (§2), their words whole and inside the dialog (the toolbar wraps on a
  * phone); every line mono at 11px, wrapping inside the list (no sideways
- * scroll); square corners and no drop shadow (V1, V2); colour only on a
+ * scroll); corners on the ladder and concentric, no drop shadow but a
+ * token's (V1, V2); colour only on a
  * level that is a signal (V4); and, closed (`&view=setting`), the row under
  * 「这台设备」 with its 28px action (36px on touch). Captured:
  * `connection-log[-<lang>]-<theme>-<viewport>.png` and
  * `connection-log-setting-<theme>-<viewport>.png`.
  */
+/**
+ * The log and a webfont that lands late (`connection-log.tsx`): the first
+ * paint is in the fallback face; when the font arrives the lines wrap anew and
+ * the list still ends at its newest line. A reader who scrolled up is left
+ * where they are when the fonts change again; one who then comes back down in
+ * a single step, to the very spot the list last moved itself to, has it
+ * follow the newest again when the lines grow. Once the log closes it no
+ * longer listens for the fonts.
+ */
+async function auditConnectionLogFont(context, fail) {
+  const LIST = "[data-testid='connection-log-list']";
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.addInitScript(() => {
+    const live = (window.__fontListeners = { count: 0 });
+    const add = FontFaceSet.prototype.addEventListener;
+    const remove = FontFaceSet.prototype.removeEventListener;
+    FontFaceSet.prototype.addEventListener = function (type, ...rest) {
+      if (type === "loadingdone") live.count++;
+      return add.call(this, type, ...rest);
+    };
+    FontFaceSet.prototype.removeEventListener = function (type, ...rest) {
+      if (type === "loadingdone") live.count--;
+      return remove.call(this, type, ...rest);
+    };
+  });
+  // Hold every font file back, so the lines are drawn and scrolled before it arrives.
+  await page.route(/\.woff2(\?.*)?$/, async (route) => {
+    await new Promise((done) => setTimeout(done, 1200));
+    await route.continue();
+  });
+  const state = () =>
+    page.evaluate((sel) => {
+      const list = document.querySelector(sel);
+      if (!list) return null;
+      return { top: list.scrollTop, height: list.scrollHeight, gap: +(list.scrollHeight - list.clientHeight - list.scrollTop).toFixed(1), fonts: document.fonts.status, listeners: window.__fontListeners.count };
+    }, LIST);
+  // Two frames: a scroll is handled before the next frame's callbacks.
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.goto(`${base}ui-audit/index.html?fixture=connection-log&lang=en&theme=light`);
+  await page.waitForSelector(`${LIST} li[data-event]`);
+  const early = await state();
+  await page.evaluate(() => document.fonts.ready);
+  await frames();
+  const landed = await state();
+  // A reader scrolls up, then the fonts change once more.
+  await page.locator(LIST).hover();
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(200);
+  const up = await state();
+  await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
+  await page.waitForTimeout(100);
+  const stayed = await state();
+  // Back down in one step, no frame on the way through the last 24px, then the lines grow.
+  await page.evaluate((sel) => {
+    const list = document.querySelector(sel);
+    list.scrollTop = list.scrollHeight;
+  }, LIST);
+  await frames();
+  const back = await state();
+  await page.addStyleTag({ content: `${LIST} li { padding-bottom: 4px; }` });
+  await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
+  await frames();
+  const followed = await state();
+  // Closed, the log is gone and so is its listener.
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(LIST, { state: "detached", timeout: 3_000 }).catch(() => undefined);
+  const closed = await page.evaluate((sel) => ({ list: !!document.querySelector(sel), listeners: window.__fontListeners.count }), LIST);
+  await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
+  await page.close();
+  const record = { early, landed, up, stayed, back, followed, closed, errors };
+  results.push({ mode: "connection-log-font", ...record });
+  if (!early || early.fonts !== "loading") fail("connection-log.font-late", record, "the first paint before the webfont lands");
+  if (!landed || landed.gap > 1) fail("connection-log.font-newest", record, "the newest line in view (within 1px of the end) after the webfont lands");
+  if (!up || up.gap < 24) fail("connection-log.font-scroll-up", record, "the reader's scroll away from the end");
+  else if (!stayed || Math.abs(stayed.top - up.top) > 1) fail("connection-log.font-reader-kept", record, "a reader who scrolled up left where they are when the fonts change");
+  if (!back || !landed || back.gap > 1 || Math.abs(back.top - landed.top) > 1) fail("connection-log.font-back", record, "the reader back at the end, where the list last put itself");
+  else if (!followed || followed.height <= back.height || followed.gap > 1) fail("connection-log.font-follows-again", record, "the list taller and still at its newest line (within 1px of the end) once the reader is back");
+  if (closed.list || closed.listeners !== 0) fail("connection-log.font-unmount", record, "the closed log gone, listening for the fonts no more");
+  if (errors.length) fail("connection-log.font-errors", record, "no page error");
+}
+
 async function auditConnectionLog(theme, view, context) {
   const page = await context.newPage();
   const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "connection-log", id, actual, expected });
@@ -434,6 +517,13 @@ async function auditConnectionLog(theme, view, context) {
         return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1), right: +r.right.toFixed(1), bottom: +r.bottom.toFixed(1) };
       };
       const whole = (e) => !!e && e.scrollWidth <= e.clientWidth + 1;
+      // At its newest line: scrolled to within 1px of the end, or its last line's foot inside the list.
+      const atEnd = (list) => {
+        const last = list.querySelector("li[data-event]:last-of-type") ?? [...list.querySelectorAll("li[data-event]")].at(-1);
+        const box = list.getBoundingClientRect();
+        const foot = last?.getBoundingClientRect().bottom ?? Infinity;
+        return { gap: +(list.scrollHeight - list.clientHeight - list.scrollTop).toFixed(1), lastInView: foot > box.top && foot <= box.bottom + 1 };
+      };
       const dialog = document.querySelector("[role='dialog']");
       const list = document.querySelector("[data-testid='connection-log-list']");
       const rows = [...document.querySelectorAll("[data-testid='connection-log-list'] li[data-event]")];
@@ -446,7 +536,7 @@ async function auditConnectionLog(theme, view, context) {
           const e = document.querySelector(`[data-testid='connection-log-${name}']`);
           return { name, rect: rect(e), whole: whole(e), text: (e?.textContent ?? "").trim() };
         }),
-        list: list ? { rect: rect(list), sideways: list.scrollWidth > list.clientWidth + 1, scrolled: list.scrollTop > 0 || list.scrollHeight <= list.clientHeight } : null,
+        list: list ? { rect: rect(list), sideways: list.scrollWidth > list.clientWidth + 1, ...atEnd(list) } : null,
         rows: rows.length,
         rowStyle: rows.slice(0, 3).map((e) => ({ size: getComputedStyle(e).fontSize, mono: /mono|Menlo|Monaco|Consolas/i.test(getComputedStyle(e).fontFamily) })),
         pages: document.querySelectorAll("[data-testid='connection-log-page']").length,
@@ -475,14 +565,15 @@ async function auditConnectionLog(theme, view, context) {
       if (!b.whole || !b.rect || b.rect.x < d.x || b.rect.right > d.right) fail("connection-log.button-whole", { ...where, button: b, dialog: d }, "the action's words whole, inside the dialog");
     }
     if (!seen.list || seen.list.sideways) fail("connection-log.wrap", { ...where, list: seen.list }, "lines wrap inside the list, no sideways scroll");
-    if (seen.list && !seen.list.scrolled) fail("connection-log.newest", { ...where, list: seen.list }, "the list at its newest line");
+    if (seen.list && !(seen.list.gap <= 1 || seen.list.lastInView)) fail("connection-log.newest", { ...where, list: seen.list }, "the list at its newest line: within 1px of its end, or the last line's foot in view");
     if (seen.rows < 10) fail("connection-log.rows", { ...where, rows: seen.rows }, "the fixture's lines drawn");
     if (seen.rowStyle.some((s) => s.size !== "11px" || !s.mono)) fail("connection-log.type", { ...where, rows: seen.rowStyle }, "every line mono at 11px");
     if (seen.pages !== 2) fail("connection-log.pages", { ...where, pages: seen.pages }, "the page before a reload and this page, each under a line of its own");
-    if (seen.invalid.length) fail("connection-log.radius-shadow", { ...where, invalid: seen.invalid.slice(0, 5) }, "no radius, no drop shadow");
+    if (seen.invalid.length) fail("connection-log.radius-shadow", { ...where, invalid: seen.invalid.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
     if (seen.colour.length) fail("connection-log.colour", { ...where, colour: seen.colour.slice(0, 5) }, "colour only on a level that is a signal");
     if (!seen.signals.includes("failed") || !seen.signals.includes("warn")) fail("connection-log.signals", { ...where, signals: seen.signals }, "errors and warnings marked as signals");
   }
+  await auditConnectionLogFont(context, fail);
   // Closed: the row under 「这台设备」 that opens it.
   await page.goto(`${base}ui-audit/index.html?fixture=connection-log&view=setting&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
@@ -500,7 +591,8 @@ async function auditConnectionLog(theme, view, context) {
   const want = view.name === "mobile" ? 36 : 28;
   if (Math.round(row.button?.h ?? 0) !== want) fail("connection-log.setting-button", row, `a ${want}px action (§2: 28px, 36px on touch)`);
   if (!row.row || !row.direct || row.row.x !== row.direct.x || row.row.w !== row.direct.w) fail("connection-log.setting-row", row, "the same edges as the direct-connection row above it");
-  if (parseFloat(row.radius ?? "0") > 0) fail("connection-log.setting-radius", row, "a square action");
+  const corners = await cornerProblems(page, "[data-testid='connection-log-setting-open']");
+  if (corners.length) fail("connection-log.setting-radius", { ...row, corners }, "an action's corners on the ladder (V1)");
   await page.close();
 }
 
