@@ -113,14 +113,14 @@ async function installing(name) {
   return (await (await caches.open(name)).match(INSTALLING)) !== undefined;
 }
 
-/* The install that filled `cache` last, as its note names it; null when it has none. */
+/* The install that filled `cache` last, as its note names it; null when it
+ * has no note, or one that names none. Throws when its note cannot be read:
+ * then which install filled it cannot be told. */
 async function filledBy(cache) {
-  try {
-    const note = await (await cache.match(BEFORE))?.json();
-    return typeof note?.install === "string" ? note.install : null;
-  } catch {
-    return null;
-  }
+  const note = await cache.match(BEFORE);
+  if (note === undefined) return null;
+  const value = await note.json();
+  return typeof value?.install === "string" ? value.install : null;
 }
 
 /* Filled in by the build; empty under `vite dev`, which never registers this. */
@@ -584,7 +584,13 @@ async function precache() {
   for (const name of await caches.keys()) {
     if (name === BUILD_CACHE) continue;
     if (await installing(name)) await caches.delete(name);
-    else before.push({ name, install: await filledBy(await caches.open(name)) });
+    else {
+      try {
+        before.push({ name, install: await filledBy(await caches.open(name)) });
+      } catch {
+        /* its note not to be read: not this build's to let go of */
+      }
+    }
   }
   // This install's own cache when it makes it, or finds it marked or empty
   // (an earlier try of this very build stopped part way): the one cache it
@@ -693,7 +699,13 @@ async function retirable() {
 async function asNoted(name, install) {
   if (!(await caches.has(name))) return false;
   const cache = await caches.open(name);
-  return (await cache.match(INSTALLING)) === undefined && (await filledBy(cache)) === install;
+  if ((await cache.match(INSTALLING)) !== undefined) return false;
+  try {
+    return (await filledBy(cache)) === install;
+  } catch {
+    // Its note not to be read: who filled it last cannot be told, so it stays.
+    return false;
+  }
 }
 
 /* Let go of the caches `noted` (`retirable`), this build's cache whole: of

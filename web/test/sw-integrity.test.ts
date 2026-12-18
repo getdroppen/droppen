@@ -1321,6 +1321,35 @@ test("a cache its build's install fills again while the next build's activate is
   assert.deepEqual([...stores.keys()], [RELEASE_A_CACHE], "and B's cache goes at A's activate");
 });
 
+test("a noted cache whose note cannot be read at activate's last look is left: its build, installed again meanwhile, then opens offline", async () => {
+  const stores = new Map<string, FakeCache>();
+  await releaseA(stores);
+  const cache = stores.get(RELEASE_A_CACHE)!;
+  // A's cache with no note (as an older worker left it): B's install notes it as filled by none.
+  await cache.delete(BEFORE);
+  const { b } = await installedB(stores);
+  const again = worker({ ...RELEASE_A, stores, network: { "/sessions": [SHELL, HTML], "/assets/app-1.js": [APP, JS], "/assets/vendor-1.js": [VENDOR, JS] } });
+  // B's activate reads A's note twice: A's install runs to the end right after the first read, and the second fails.
+  let reads = 0;
+  const match = cache.match.bind(cache);
+  cache.match = async (req, opts) => {
+    if (new URL(typeof req === "string" ? req : req.url, ORIGIN).pathname !== BEFORE) return match(req, opts);
+    if (++reads === 2) throw new DOMException("the note cannot be read", "UnknownError");
+    const note = await match(req, opts);
+    if (reads === 1) await again.install();
+    return note;
+  };
+  await b.activate();
+  assert.equal(reads, 2, "B's activate read A's note before carrying from it, and again after");
+  assert.equal(again.skipped, true, "A's install done");
+  assert.ok(stores.has(RELEASE_A_CACHE), "A's cache: left, its note not to be read at the last look");
+  // Then A takes over, offline.
+  for (const path of Object.keys(again.network)) delete again.network[path];
+  await again.activate();
+  assert.equal(await (await again.navigate("/sessions"))!.text(), SHELL, "A opens offline");
+  assert.equal(await (await again.get("/assets/app-1.js"))!.text(), APP, "with its entry chunk");
+});
+
 test("an install that fails in a cache of its build there before keeps that cache: its mark goes, no note of it is left, and what it wrote stays", async () => {
   // A hub's B shell: what the install keeps before it fails for want of the entry chunk.
   const hubB = SHELL_B.replace("<head>", '<head><meta name="droppen-hub" content="wss://droppen.test" />');
