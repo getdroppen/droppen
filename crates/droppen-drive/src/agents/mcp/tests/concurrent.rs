@@ -91,7 +91,8 @@ async fn a_send_waiting_for_its_target_holds_up_no_call_behind_it() {
         .expect("answered while the send waits");
         assert!(answer.get("error").is_none(), "{answer}");
         assert_ne!(answer["result"]["isError"], true, "{answer}");
-        first.insert(answer["id"].as_i64().expect("an id"), answer);
+        let id = answer["id"].as_i64().expect("an id");
+        assert!(first.insert(id, answer).is_none(), "one answer to call {id}");
     }
     assert_eq!(first[&2]["result"], json!({}), "ping");
     assert_eq!(payload(&first[&3]), json!({ "messages": [] }), "read_session");
