@@ -427,7 +427,12 @@ test("a background tab hears no progress, so the wait looks itself when its 8 s 
 
 test("a stream that never stops moving is given up on at the cap all the same", async (t) => {
   const { source, mirror } = await handWorld();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Every clock the wait reads is the test's: its timers, the page's clock and the monotonic one (what is left of the cap is
+  // reckoned on both clocks, and a timer set for it) — none moves but by the test, so the cap comes exactly when it is due.
+  const now = Date.now();
+  const monotonic = performance.now();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now });
+  t.mock.method(performance, "now", () => monotonic + (Date.now() - now));
   let answered: unknown = "waiting";
   void mirror.session("claude", "endless").then((copy) => (answered = copy));
   await settle();
@@ -815,6 +820,8 @@ test("a reader whose session is being renamed, the page's clock set back before 
   assert.equal(asked.answer, "waiting", "before its cap: still waiting");
   back = 10_000;
   source.session("a")!.events.onState({ state: feedCopy("under 0"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await settle();
+  assert.equal(asked.answer, "waiting", "woken by that copy, before its cap: still waiting");
   await until(() => asked.answer !== "waiting", "answered by its cap", 3_000);
   assert.equal(asked.answer, null, "not the copy of the epoch it is renamed from");
   assert.ok(Date.now() - began < 2_500, `answered ${Date.now() - began} ms after it asked, its cap 1500 ms`);
