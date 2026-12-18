@@ -6,8 +6,8 @@ use droppen_accounts::rotation::{self, Near};
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::transcript::{recent_handoff_context, Record};
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, record_decision_and_alert, Choice, Hold,
-    HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, record_decision_and_alert, AheadSwitch, Choice,
+    Hold, HoldCheck, LimitHit,
 };
 use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
@@ -100,7 +100,7 @@ impl Driver {
             return;
         }
         let family = agy_model_family(current_model);
-        let Some((from_ref, to_ref, near)) = plan_ahead_switch(
+        let (from_ref, to_ref, near) = match plan_ahead_switch(
             &self.host,
             AccountProvider::Agy,
             &self.session_id,
@@ -112,8 +112,18 @@ impl Driver {
             rest::now_ms(),
         )
         .await
-        else {
-            return;
+        {
+            Some(AheadSwitch::Move(from_ref, to_ref, near)) => (from_ref, to_ref, near),
+            // Nowhere to go: said in the session, not only in the log, so a
+            // user whose account is running out does not find out when it has.
+            Some(AheadSwitch::Stuck(from_ref, near)) => {
+                let until = rotation::until_text_local(near.resets_at_ms);
+                let notice = rotation::ahead_stuck_notice(&from_ref.label, &near, until.as_deref());
+                self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
+                self.host.poke_feed(Source::Agy, &self.session_id);
+                return;
+            }
+            None => return,
         };
         let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
         let _ = self

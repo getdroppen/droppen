@@ -1,7 +1,7 @@
 //! Rate-limit tracking, account rotation, hold management, and ahead-of-limit switching.
 
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, Choice, Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, AheadSwitch, Choice, Hold, HoldCheck, LimitHit,
 };
 
 use super::*;
@@ -696,7 +696,7 @@ impl Driver {
         }
         let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
         let background = self.minding_background().await;
-        let Some((from, to, near)) = plan_ahead_switch(
+        let Some(AheadSwitch::Move(from, to, near)) = plan_ahead_switch(
             &self.runs.host,
             AccountProvider::Claude,
             &self.id,

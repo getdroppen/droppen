@@ -247,6 +247,16 @@ pub async fn evaluate_hold(
     }
 }
 
+/// What [`plan_ahead_switch`] decided, when there is something to do.
+pub enum AheadSwitch {
+    /// Move the session from the first account to the second ahead of `Near`.
+    Move(AccountRef, AccountRef, Near),
+    /// A window of the session's account is about to run out and no pool
+    /// account is known to have room: the session stays, and its user is to
+    /// be told. Once per session and crossing ([`first_stuck_notice`]).
+    Stuck(AccountRef, Near),
+}
+
 /// Evaluate whether `session_id` should proactively rotate off `from_id` ahead
 /// of an approaching quota limit.
 ///
@@ -265,7 +275,7 @@ pub async fn plan_ahead_switch(
     background: bool,
     ahead_noted: &mut Option<String>,
     now_ms: i64,
-) -> Option<(AccountRef, AccountRef, Near)> {
+) -> Option<AheadSwitch> {
     let own: Vec<rotation::Window> = host
         .quota
         .cached(&UsageLogin::Account(from_id.to_string()))
@@ -313,12 +323,34 @@ pub async fn plan_ahead_switch(
                     threshold,
                     "a window of this session's account is about to run out and no pool account is known to have room; staying"
                 );
-                *ahead_noted = Some(crossing);
+                *ahead_noted = Some(crossing.clone());
             }
-            None
+            first_stuck_notice(session_id, &crossing).then(|| AheadSwitch::Stuck(rotation::account_ref(&pool, from_id), near))
         }
-        AheadPlan::Switch(to, near) => Some((rotation::account_ref(&pool, from_id), rotation::account_ref(&pool, &to), near)),
+        AheadPlan::Switch(to, near) => Some(AheadSwitch::Move(
+            rotation::account_ref(&pool, from_id),
+            rotation::account_ref(&pool, &to),
+            near,
+        )),
     }
+}
+
+/// Whether session `session_id` is yet to be told of `crossing`: its
+/// account, the window about to run out and when that resets, so one window
+/// filling up says so once, not at every quiet point after it. Across the
+/// session's processes too: one that exits when idle and starts again for the
+/// next message is the same session, still stuck the same way.
+fn first_stuck_notice(session_id: &str, crossing: &str) -> bool {
+    static TOLD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    let mut told = TOLD.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if told.get(session_id).is_some_and(|said| said == crossing) {
+        return false;
+    }
+    if told.len() >= 1024 && !told.contains_key(session_id) {
+        told.clear();
+    }
+    told.insert(session_id.to_string(), crossing.to_string());
+    true
 }
 
 /// Persist `decision` to the rotation log, emit a structured log entry, and
@@ -538,3 +570,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod stuck_tests;
