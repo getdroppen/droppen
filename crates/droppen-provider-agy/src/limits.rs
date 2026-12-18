@@ -120,14 +120,15 @@ const FIVE_HOURS_SLACK_MS: i64 = 5 * 60 * 1000;
 
 /// Whether `lower` says a quota ran out the way Antigravity does:
 /// `Individual quota reached`, `third-party quota reached`, `You've reached
-/// your <model> quota limit`, `Model quota exhausted`.
+/// your <model> quota limit`, `You have reached your quota`, `Model quota
+/// exhausted`.
 fn quota_words(lower: &str) -> bool {
     lower.contains("quota reached")
         || lower.contains("quota exhausted")
-        || ["you've reached your", "you’ve reached your"]
+        || ["you've reached your", "you’ve reached your", "you have reached your"]
             .iter()
             .filter_map(|lead| lower.find(lead).map(|at| &lower[at + lead.len()..]))
-            .any(|rest| rest.split(['.', '\n']).next().is_some_and(|sentence| sentence.contains("quota limit")))
+            .any(|rest| rest.split(['.', '\n']).next().is_some_and(|sentence| sentence.contains("quota")))
 }
 
 /// The most characters a reply can have and still be Antigravity's quota
@@ -205,13 +206,21 @@ fn sentences(text: &str) -> Vec<&str> {
 }
 
 /// Whether `sentence`, lower-cased, is the one Antigravity's quota banner
-/// opens with, all of it: which quota ran out (`Individual quota reached`,
-/// `Model quota exhausted`, `You've reached your Gemini quota limit`).
+/// opens with, all of it: which quota ran out, named in at most three words
+/// (`Individual quota reached`, `Weekly quota reached`, `Model quota
+/// exhausted`, `You've reached your Gemini quota limit`, `You have reached
+/// your quota`), or the model's capacity (`You have exhausted your capacity
+/// on this model`).
 fn banner_lead(sentence: &str) -> bool {
     let words: Vec<&str> = sentence.split_whitespace().collect();
-    match words.as_slice() {
-        [named @ .., "quota", "reached" | "exhausted"] => matches!(named, [] | ["individual"] | ["third-party"] | ["model"]),
-        ["you've", "reached", "your", .., "quota", "limit"] => true,
+    let said = match words.as_slice() {
+        ["you've", said @ ..] | ["you", "have", said @ ..] => said,
+        [named @ .., "quota", "reached" | "exhausted"] => return named.len() <= 3,
+        _ => return false,
+    };
+    match said {
+        ["reached", "your", named @ .., "quota"] | ["reached", "your", named @ .., "quota", "limit"] => named.len() <= 3,
+        ["exhausted", "your", "capacity"] | ["exhausted", "your", "capacity", "on", "this", "model"] => true,
         _ => false,
     }
 }

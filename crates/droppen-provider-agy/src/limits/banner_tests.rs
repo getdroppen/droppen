@@ -109,6 +109,33 @@ fn an_answer_that_quotes_the_banner_is_no_banner() {
     assert_eq!(quota_banner(&format!("{lead}x{}.", "x".repeat(BANNER_MAX_CHARS - lead.len() - 1)), None), None);
 }
 
+/// The CLI's other ways of saying a quota ran out, and sentences that only
+/// look like them.
+#[test]
+fn every_way_the_cli_says_it_is_a_banner() {
+    for (text, class, scope) in [
+        ("You have reached your quota limit.", LimitClass::Session, "all"),
+        ("⚠ You have reached your Gemini quota. Resets in 3h.", LimitClass::Session, "gemini"),
+        ("You have exhausted your capacity on this model.", LimitClass::Session, "all"),
+        ("⚠ You've exhausted your capacity.", LimitClass::Session, "all"),
+        ("⚠ Quota reached. Resets in 2h.", LimitClass::Session, "all"),
+        ("Weekly quota reached. Resets in 3d.", LimitClass::Weekly, "all"),
+        ("⚠ Gemini 3 Pro quota exhausted. Try again later.", LimitClass::Session, "gemini"),
+    ] {
+        let banner = quota_banner(text, None).unwrap_or_else(|| panic!("a banner: {text:?}"));
+        assert_eq!((banner.verdict.class, banner.verdict.scope.as_str()), (class, scope), "{text:?}");
+    }
+    for text in [
+        "You have reached your goal.",
+        "You have reached your quota of three questions, so here is the last answer.",
+        "You have exhausted your patience.",
+        "Four big named words quota reached.",
+        "You've reached your shared team gemini pro quota limit.",
+    ] {
+        assert_eq!(quota_banner(text, None), None, "{text:?}");
+    }
+}
+
 /// The banner said, then explained: on the next line, on the same line in
 /// another script, or as a sentence the CLI's banner never runs to.
 #[test]
