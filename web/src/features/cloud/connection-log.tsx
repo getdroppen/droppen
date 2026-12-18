@@ -250,9 +250,12 @@ export function ConnectionLogView({ log = connLog, connection = connectionNow }:
         data-testid="connection-log-list"
         onScroll={(e) => {
           const el = e.currentTarget;
-          // The list's own move, read after the lines grew under it, says nothing of the reader.
-          if (stuckAt.current !== null && Math.abs(el.scrollTop - stuckAt.current) < 1) return;
-          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          const near = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          // The list's own move, read after the lines grew under it, says nothing of the reader:
+          // still following, still where it moved itself to. Anywhere else is the reader's.
+          if (!near && atEnd.current && stuckAt.current !== null && Math.abs(el.scrollTop - stuckAt.current) < 1) return;
+          stuckAt.current = null;
+          atEnd.current = near;
         }}
         className="min-h-0 flex-1 overflow-y-auto border-t border-border pt-1 font-mono text-2xs leading-4 [overflow-anchor:none]"
       >
