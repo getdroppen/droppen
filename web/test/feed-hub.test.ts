@@ -6,7 +6,10 @@
 // frames routed by subscription and handed over parsed; compressed frames are
 // read in order with the text around them; a dropped connection closes the
 // channels it carried and the next one re-subscribes them; and silence closes a
-// socket that only looks open.
+// socket that only looks open. A socket counts as connected only once the
+// server has said `hello`: one that opens and then says nothing is replaced at
+// its hello deadline, or when the page comes back to it, and the feeds waiting
+// on it wait for the next.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { inflateRawSync } from "node:zlib";
@@ -198,6 +201,86 @@ test("kick reconnects at once instead of at the end of the backoff", async (t) =
   hub.kick();
   await flush();
   assert.equal(sockets.length, 2);
+});
+
+test("a socket is not reported connected until the server has said hello", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, sockets, events } = harness({ helloMs: 1_000 });
+  t.after(() => hub.stop());
+  await flush();
+  sockets[0]!.open();
+  assert.deepEqual(events, [], "an upgrade alone says nothing: the server has not spoken yet");
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  assert.deepEqual(events, ["open"]);
+  // Its hello came in time: the deadline is spent, and nothing replaces the socket later.
+  await advance(t, 5_000);
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0]!.readyState, 1);
+});
+
+test("a socket that opens and never says hello is replaced at the hello deadline, and the feeds waiting on it are asked for again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, sockets, events } = harness({ helloMs: 1_000 });
+  t.after(() => hub.stop());
+  await flush();
+  const a = hub.open({ source: "claude", id: "a", since: 9, fp: "f" })!;
+  let dropped = false;
+  a.onclose = () => (dropped = true);
+  sockets[0]!.open();
+  assert.equal(sockets[0]!.sent.length, 1, "asked for on open");
+  // The network goes away before hello, and the browser never says the socket closed.
+  await advance(t, 1_000);
+  assert.equal(sockets[0]!.readyState, 3, "given up at the deadline");
+  assert.equal(dropped, false, "the feed's channel keeps waiting rather than failing");
+  assert.equal(a.readyState, 0);
+  await advance(t, 500); // the backoff (random 0: 250 ms)
+  assert.equal(sockets.length, 2, "and a new connection is dialled");
+  sockets[1]!.open();
+  assert.deepEqual(sockets[1]!.sent[0], { type: "sub", feeds: [{ sub: 1, source: "claude", id: "a", since: 9, fp: "f" }] });
+  sockets[1]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  assert.equal(a.readyState, 1);
+  assert.deepEqual(
+    events.filter((e) => e === "open"),
+    ["open"],
+    "connected once, on the hello that came",
+  );
+});
+
+test("kick replaces a socket still waiting for hello long after it opened", async (t) => {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // A deadline long enough that only the kick can save it.
+  const { hub, sockets } = harness({ now: () => now, probeMs: 2_000, helloMs: 60_000 });
+  t.after(() => hub.stop());
+  await flush();
+  const a = hub.open({ source: "claude", id: "a" })!;
+  sockets[0]!.open();
+  // The page went away before hello came, and is back to a socket that has said nothing since.
+  now += 30_000;
+  hub.kick();
+  await flush();
+  assert.equal(sockets[0]!.readyState, 3, "given up at once");
+  assert.equal(sockets.length, 2, "and replaced without waiting for a backoff");
+  assert.equal(a.readyState, 0, "the feed waiting on it waits for the new one");
+  sockets[1]!.open();
+  sockets[1]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  assert.equal(a.readyState, 1);
+});
+
+test("kick leaves a socket that opened a moment ago to say hello", async (t) => {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, sockets, events } = harness({ now: () => now, probeMs: 2_000, helloMs: 60_000 });
+  t.after(() => hub.stop());
+  await flush();
+  sockets[0]!.open();
+  now += 100;
+  hub.kick();
+  await flush();
+  assert.equal(sockets.length, 1, "the handshake in progress is kept");
+  assert.equal(sockets[0]!.readyState, 1);
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  assert.deepEqual(events, ["open"]);
 });
 
 test("the backoff doubles to a ceiling, with jitter in its upper half", () => {

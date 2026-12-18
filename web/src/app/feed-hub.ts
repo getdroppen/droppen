@@ -13,10 +13,8 @@
  *
  * - `/api/events?v=2` asks for subscriptions, and `&z=1` for large frames as
  *   raw deflate (decoded with `DecompressionStream`), which matters because
- *   nothing between here and the server compresses a websocket. A server too
- *   old for either answers with `settings` instead of `hello`, and every
- *   channel then reports itself closed so its feed falls back to a socket of
- *   its own.
+ *   nothing between here and the server compresses a websocket. The server's
+ *   first frame, `hello`, says whether it will (`compress`).
  * - Never `z=1` in cloud mode. There the socket is a pipe of the end-to-end
  *   channel through the hub, and compressing before encrypting lets whoever
  *   sees the ciphertext's lengths (the hub) learn secrets in a frame from
@@ -30,6 +28,12 @@
  *   network change can look open for minutes. A `ping` every
  *   {@link HEARTBEAT_MS} answered by anything at all is what tells the two
  *   apart; silence for {@link SILENCE_MS} closes it and reconnects.
+ * - The connection is the page's only once the server has said `hello`, its
+ *   first frame: that is when the list hears it is connected, and when the
+ *   heartbeat can hold the socket to an answer. A socket that opens and then
+ *   says nothing — the network went away right after the upgrade, without a
+ *   close — is given up after {@link HELLO_MS}, or as soon as the page comes
+ *   back to it, and the feeds waiting on it wait for the next.
  */
 import { jitteredBackoff } from "@/lib/backoff";
 import { isCloud } from "@/lib/hub/config";
@@ -85,12 +89,15 @@ export interface FeedHubDeps {
   now?: () => number;
   /** How long a wake-up ping waits for an answer; {@link WAKE_PROBE_MS} unless a test says otherwise. */
   probeMs?: number;
+  /** How long an open socket has to say `hello`; {@link HELLO_MS} unless a test says otherwise. */
+  helloMs?: number;
 }
 
 /** What the page wants from the list half of the socket. */
 export interface HubHandlers {
   /** Every frame that is not a session feed's. */
   onFrame(frame: Record<string, unknown>): void;
+  /** The connection is up: the server has said `hello` on it. */
   onOpen(): void;
   onClose(): void;
 }
@@ -105,6 +112,12 @@ export const SILENCE_MS = 60_000;
  * whole {@link SILENCE_MS} before anything happened.
  */
 export const WAKE_PROBE_MS = 2_000;
+/**
+ * How long a socket that has opened has to say `hello` before it is given up.
+ * The server sends it before anything else, so a socket that has said nothing
+ * this long after the upgrade is one the network dropped without a close.
+ */
+export const HELLO_MS = 10_000;
 /** How many of the list's frames a connection keeps for a list that is not listening yet. */
 export const EARLY_FRAMES = 32;
 const OPEN = 1;
@@ -200,6 +213,9 @@ export class FeedHub {
   /** The wake-up ping sent on coming back: unless answered, replace the socket now. */
   private probeTimer: ReturnType<typeof setTimeout> | undefined;
   private probeAnswered = false;
+  /** The open socket's deadline for `hello`, and when it opened. */
+  private helloTimer: ReturnType<typeof setTimeout> | undefined;
+  private openedAt = 0;
   private nextSub = 1;
   private readonly channels = new Map<number, Channel>();
   /** `unknown` until the first frame of a connection says which server this is. */
@@ -248,7 +264,8 @@ export class FeedHub {
     this.handlers = handlers;
     this.list = "started";
     this.ensure();
-    if (this.ws?.readyState !== OPEN) return;
+    // Not before `hello`: that is when the list hears the connection is up.
+    if (this.ws?.readyState !== OPEN || this.mode !== "mux") return;
     // A socket a feed started got here first. What it said meanwhile is
     // handed over — unless there was more of it than was kept, and the list
     // would be missing whatever was dropped: then a new connection, whose
@@ -273,6 +290,7 @@ export class FeedHub {
     clearTimeout(this.timer);
     clearInterval(this.heartbeat);
     this.answered();
+    this.clearHello();
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -306,6 +324,7 @@ export class FeedHub {
     clearInterval(this.heartbeat);
     clearTimeout(this.timer);
     this.answered();
+    this.clearHello();
     for (const channel of [...this.channels.values()]) {
       if (channel.readyState === OPEN) {
         this.channels.delete(channel.sub);
@@ -328,7 +347,10 @@ export class FeedHub {
    * end of the backoff, or, on a socket that is still open, ask it to answer
    * within {@link WAKE_PROBE_MS} and replace it if it does not. The socket a
    * phone slept through often still looks open while everything sent on it is
-   * lost; waiting for its heartbeat would cost a whole silence.
+   * lost; waiting for its heartbeat would cost a whole silence. An open socket
+   * still waiting for `hello` after longer than that probe allows is replaced
+   * now rather than at its {@link HELLO_MS}; one that opened a moment ago is
+   * left to say it.
    */
   kick(): void {
     if (!this.running) return;
@@ -339,9 +361,11 @@ export class FeedHub {
       this.connect();
       return;
     }
-    // A server too old to answer pings (no `hello`) is left as it was: there is
-    // nothing to probe it with, and its feeds are their own sockets anyway.
-    if (ws.readyState !== OPEN || this.mode !== "mux" || this.probeTimer) return;
+    if (ws.readyState !== OPEN || this.probeTimer) return;
+    if (this.mode !== "mux") {
+      if (this.now() - this.openedAt >= (this.deps.probeMs ?? WAKE_PROBE_MS)) this.fresh();
+      return;
+    }
     this.sendRaw({ type: "ping" });
     this.probeAnswered = false;
     this.probeTimer = setTimeout(() => {
@@ -356,6 +380,12 @@ export class FeedHub {
   private answered(): void {
     clearTimeout(this.probeTimer);
     this.probeTimer = undefined;
+  }
+
+  /** The socket said `hello` (or is gone): its deadline is spent. */
+  private clearHello(): void {
+    clearTimeout(this.helloTimer);
+    this.helloTimer = undefined;
   }
 
   /** A channel for one session's feed on the multiplexed socket. */
@@ -435,6 +465,7 @@ export class FeedHub {
 
   private openSocket(url: string, compress: boolean): void {
     if (!this.running) return;
+    this.clearHello();
     if (this.ws) {
       const prev = this.ws;
       this.ws = null;
@@ -462,12 +493,17 @@ export class FeedHub {
     let queued = 0;
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      this.retry = 0;
-      this.lastHeard = this.now();
+      this.openedAt = this.lastHeard = this.now();
       this.request([...this.channels.values()].filter((channel) => channel.readyState === 0));
-      this.handlers?.onOpen();
       clearInterval(this.heartbeat);
       this.heartbeat = setInterval(() => this.beat(ws), HEARTBEAT_MS);
+      // Up once the server says `hello`: until then the list is not told it is
+      // connected, and a socket that never says it is given up.
+      this.clearHello();
+      this.helloTimer = setTimeout(() => {
+        this.helloTimer = undefined;
+        if (this.ws === ws && this.mode === "unknown") this.giveUp(ws);
+      }, this.deps.helloMs ?? HELLO_MS);
     };
     ws.onmessage = (e) => {
       if (this.ws !== ws) return;
@@ -512,6 +548,7 @@ export class FeedHub {
     this.ws = null;
     clearInterval(this.heartbeat);
     this.answered();
+    this.clearHello();
     // Every channel the server held is gone with the socket. A channel still
     // waiting to be subscribed keeps waiting for the next one.
     for (const channel of [...this.channels.values()]) {
@@ -532,23 +569,29 @@ export class FeedHub {
     // may have nothing to say for minutes on a perfectly good socket.
     if (this.ws !== ws || this.mode !== "mux") return;
     if (this.now() - this.lastHeard > SILENCE_MS) {
-      // Not `close()` and wait: on a link that is black-holing packets the
-      // browser waits out the closing handshake — up to a minute — before
-      // `onclose`, and until then this would still hold the dead socket and
-      // a `kick()` would do nothing. Let go of it now; it closes in its own
-      // time with nobody listening.
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onclose = null;
-      this.lost(ws);
-      try {
-        ws.close();
-      } catch {
-        /* already closing */
-      }
+      this.giveUp(ws);
       return;
     }
     this.sendRaw({ type: "ping" });
+  }
+
+  /**
+   * `ws` is dead: lose it now, and reconnect after the backoff. Not `close()`
+   * and wait: on a link that is black-holing packets the browser waits out
+   * the closing handshake — up to a minute — before `onclose`, and until then
+   * this would still hold the dead socket and a `kick()` would do nothing. Let
+   * go of it now; it closes in its own time with nobody listening.
+   */
+  private giveUp(ws: HubSocket): void {
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    this.lost(ws);
+    try {
+      ws.close();
+    } catch {
+      /* already closing */
+    }
   }
 
   private read(ws: HubSocket, text: string): void {
@@ -559,8 +602,11 @@ export class FeedHub {
       return;
     }
     if (this.mode === "unknown" && m.type === "hello") {
+      this.clearHello();
       this.mode = "mux";
+      this.retry = 0;
       this.compressed = this.askedCompression && m.compress === "deflate-raw";
+      this.handlers?.onOpen();
       const waiting = [...this.channels.values()].filter((channel) => channel.readyState === 0);
       // Normally all of them were asked for on open already.
       this.request(waiting.filter((channel) => !channel.requested));
