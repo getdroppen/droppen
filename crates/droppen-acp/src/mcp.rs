@@ -15,17 +15,20 @@ use droppen_sessions::Source;
 use crate::conn;
 use crate::launch::StartedAcp;
 
-/// Total timeout budget for opening a session with extra MCP servers: each of
-/// its at most three attempts has its own per-try budget ([`conn::Conn::open`]).
-pub const OPEN_TIMEOUT: Duration = Duration::from_secs(4 * 120);
+/// Total timeout budget for opening a session with extra MCP servers at the
+/// providers' limits: `initialize` and the at most three tries after it
+/// ([`conn::Conn::open`]), each given one try's time
+/// ([`droppen_provider::AGENT_OPEN_TRIES`]).
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(droppen_provider::AGENT_OPEN_TRIES as u64 * droppen_provider::AGENT_START_TIMEOUT.as_secs());
 
-/// Compute the outer open timeout for a session given its `extra` MCP servers
-/// and base `start_timeout`.
-pub fn open_timeout<T>(extra: &[T], start_timeout: Duration) -> Duration {
+/// Compute the outer open timeout for a session given its `extra` MCP servers:
+/// with them, [`droppen_provider::AGENT_OPEN_TRIES`] tries of `try_timeout`;
+/// without, one `start_timeout`.
+pub fn open_timeout<T>(extra: &[T], try_timeout: Duration, start_timeout: Duration) -> Duration {
     if extra.is_empty() {
         start_timeout
     } else {
-        OPEN_TIMEOUT
+        try_timeout * droppen_provider::AGENT_OPEN_TRIES
     }
 }
 
@@ -100,6 +103,10 @@ pub async fn prepare_open_request<'a>(
 /// request) and `restart` launches a fresh child process that opens the session
 /// without extra MCP servers, recording their names in [`conn::Opened::dropped`]
 /// and dropping the unused token lease.
+///
+/// So the whole takes up to [`droppen_provider::agent_open_budget`] of
+/// `try_timeout` and `start_timeout`, more than [`open_timeout`]: the second
+/// process gets its whole start, besides the time between the two.
 pub async fn open_with_extra<F, Fut>(
     mut started: StartedAcp,
     request: OpenRequest<'_>,
@@ -128,7 +135,7 @@ where
     let opening = started
         .conn
         .open(reopen, workdir, mcp_servers.clone(), extra.servers, try_timeout);
-    match tokio::time::timeout(open_timeout(&names, start_timeout), opening).await {
+    match tokio::time::timeout(open_timeout(&names, try_timeout, start_timeout), opening).await {
         Ok(Ok(mut opened)) => {
             opened.lease = extra.lease;
             Ok((started, opened))
@@ -227,11 +234,16 @@ mod tests {
     use crate::client::FsGuard;
     use crate::launch::{launch_acp, LaunchSpec};
 
+    /// How long an opening takes at worst.
+    mod budget;
+
     #[test]
     fn open_timeout_uses_start_timeout_when_empty_and_extended_budget_when_extra_present() {
         let start = Duration::from_secs(30);
-        assert_eq!(open_timeout::<String>(&[], start), start);
-        assert_eq!(open_timeout(&["memory"], start), OPEN_TIMEOUT);
+        assert_eq!(open_timeout::<String>(&[], start, start), start);
+        assert_eq!(open_timeout(&["memory"], start, start), 4 * start);
+        let limit = droppen_provider::AGENT_START_TIMEOUT;
+        assert_eq!(open_timeout(&["memory"], limit, limit), OPEN_TIMEOUT);
     }
 
     #[test]
