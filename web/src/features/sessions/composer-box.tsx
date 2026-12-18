@@ -31,6 +31,9 @@ import type { DraftAttachments } from "./draft-attachments";
 /** How many attachments one message carries at most. */
 export const MAX_ATTACHMENTS = 20;
 
+/** How long an upload may go unanswered before it is given up on; a test sets its own. */
+export const uploadTiming = { timeoutMs: 120_000 };
+
 export interface ComposerAttachment {
   key: string;
   /** The file picked, pasted or dropped; null for one restored from a saved draft (already uploaded). */
@@ -137,8 +140,18 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     };
   }, []);
 
+  // Each upload going, to call off: removed, or given up on.
+  const going = useRef(new Map<string, AbortController>());
+  // Bounded: one that never answers — its pane closed, nothing drawing it — is
+  // given up on, its place in a shared draft given back, once; its answer, if
+  // it comes after all, adds nothing.
   const uploadOne = async (entry: ComposerAttachment & { file: File }) => {
     const release = registerUnsavedState("upload");
+    const call = new AbortController();
+    going.current.set(entry.key, call);
+    const timer = setTimeout(() => call.abort(new DOMException("timed out", "TimeoutError")), uploadTiming.timeoutMs);
+    const calledOff = new Promise<never>((_, reject) => call.signal.addEventListener("abort", () => reject(call.signal.reason), { once: true }));
+    calledOff.catch(() => undefined);
     try {
       const form = new FormData();
       form.append("file", entry.file);
@@ -146,12 +159,12 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
       // handling its middleware does are both repeated here by hand. Sent on
       // the low-priority `blob` stream class so large uploads do not starve
       // RPC or terminal traffic over bridged channels.
-      const res = await runtime.transport.fetch(
-        new Request("/api/uploads", { method: "POST", headers: authHeader(), body: form }),
-        { class: "blob" },
-      );
+      const res = await Promise.race([
+        runtime.transport.fetch(new Request("/api/uploads", { method: "POST", headers: authHeader(), body: form, signal: call.signal }), { class: "blob" }),
+        calledOff,
+      ]);
       if (res.status === 401) noteUnauthorized("/api/uploads");
-      const body = (await res.json()) as { path?: string; name?: string; isImage?: boolean; error?: string };
+      const body = (await Promise.race([res.json(), calledOff])) as { path?: string; name?: string; isImage?: boolean; error?: string };
       if (!res.ok || !body.path) throw new Error(body.error ?? "upload failed");
       const path = body.path;
       update((prev) =>
@@ -166,6 +179,8 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
       const error = err instanceof Error ? err.message : "upload failed";
       update((prev) => prev.map((a) => (a.key === entry.key ? { ...a, status: "error", error } : a)));
     } finally {
+      clearTimeout(timer);
+      going.current.delete(entry.key);
       places.current.get(entry.key)?.();
       places.current.delete(entry.key);
       release();
@@ -220,6 +235,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
   };
 
   const remove = (key: string) => {
+    going.current.get(key)?.abort();
     const gone = current.current.filter((a) => a.key === key);
     gone.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
     update((prev) => prev.filter((a) => a.key !== key));

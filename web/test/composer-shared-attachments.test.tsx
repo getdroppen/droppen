@@ -24,7 +24,8 @@ import { bootLiveTest } from "./live-harness.js";
 const harness = await bootLiveTest({ act: true, resizeObserver: true });
 const { act } = await import("react");
 const { Composer } = await import("../src/features/sessions/composer.js");
-const { MAX_ATTACHMENTS } = await import("../src/features/sessions/composer-box.js");
+const { MAX_ATTACHMENTS, uploadTiming } = await import("../src/features/sessions/composer-box.js");
+const { hasUnsavedState } = await import("../src/lib/unsaved-state.js");
 const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
 const { flushSessionDraft, readSessionDraftSnapshot, sessionDraftKey, writeSessionDraft } = await import("../src/features/sessions/session-draft.js");
 const { acpAgentsKey } = await import("../src/features/sessions/acp-agent.js");
@@ -412,6 +413,40 @@ test(`a refused message of ${MAX_ATTACHMENTS} put back once its pane has closed,
   const outbox = JSON.parse(localStorage.getItem(`rh.queue.claude.${id}`) ?? "[]") as { text: string; files?: string[] }[];
   assert.equal(outbox.length, 1, "the refused message waits in the queue");
   assert.equal(outbox[0]!.files?.length, MAX_ATTACHMENTS, "whole: every path it carried");
+});
+
+test("an upload that never answers, its pane closed, gives its place back after a while, and its answer coming late adds nothing", async (t) => {
+  // Given up on after 100 ms here (`uploadTiming`), not the app's two minutes.
+  if (uploadTiming) {
+    const was = uploadTiming.timeoutMs;
+    uploadTiming.timeoutMs = 100;
+    t.after(() => void (uploadTiming.timeoutMs = was));
+  }
+  const posted: Posted[] = [];
+  const id = "stuck-upload";
+  const files = Array.from({ length: MAX_ATTACHMENTS }, (_, i) => `part-${i}.txt`);
+  const up = uploads(["stuck.txt", ...files], ["stuck.txt"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "stuck.txt"));
+  await settle();
+  // Its pane closes with the upload still going; nothing draws it now.
+  await page.keep("b");
+  await act(async () => void (await sleep(250)));
+  assert.equal(hasUnsavedState(), false, "given up on: nothing left to warn about on leaving");
+  await act(async () => void paste(field("b"), ...files));
+  await until("every one of the other pane's", () => names("b").length === MAX_ATTACHMENTS);
+  assert.equal(document.querySelector('[data-pane="b"] [data-attachments-refused]') === null, true, "none refused for want of room");
+  // The one given up on answers at last.
+  await act(async () => {
+    up.land("stuck.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.equal(names("b").length, MAX_ATTACHMENTS, "its late answer is not added");
+  assert.equal(names("b").includes("stuck.txt"), false);
+  flushSessionDraft();
+  assert.equal(stored(id).attachments?.length, MAX_ATTACHMENTS);
 });
 
 const uncarded = (requestId: string) => ({
