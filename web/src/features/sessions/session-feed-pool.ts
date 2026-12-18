@@ -746,13 +746,19 @@ export class SessionFeed {
 
   // ------------------------------------------------------------ lifecycle
 
-  /** A view starts showing this feed; `pinned` is its follow-the-tail flag. */
+  /**
+   * A view starts showing this feed; `pinned` is its follow-the-tail flag.
+   * The first view back on a socket kept open while nobody looked asks for
+   * the state not told since: an idle session sends no frame to ask it.
+   */
   attach(pinned: PinSource, anchorSource?: AnchorSource): void {
+    const first = this.viewers.size === 0;
     this.viewers.add(pinned);
     if (anchorSource) this.anchorSources.set(pinned, anchorSource);
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     this.start();
+    if (first) this.askStateIfStale();
   }
 
   /**
@@ -768,11 +774,17 @@ export class SessionFeed {
     this.idleTimer = setTimeout(() => this.stop(), idleMs);
   }
 
-  /** That view stops; `idleMs` later the socket follows, if nobody came back. */
+  /**
+   * That view stops; `idleMs` later the socket follows, if nobody came back.
+   * A state read waiting to be tried again waits for nobody now.
+   */
   detach(pinned: PinSource, idleMs: number): void {
     this.viewers.delete(pinned);
     this.anchorSources.delete(pinned);
     if (this.viewers.size > 0) return;
+    clearTimeout(this.stateRetry);
+    this.stateRetry = undefined;
+    this.stateRetries = 0;
     // The window as the reader left it, rather than a save that would now be
     // skipped because nobody is reading.
     if (this.saveTimer !== undefined) this.persistNow();

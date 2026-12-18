@@ -345,3 +345,21 @@ test("a re-read asked while the page is hidden, landing once it is shown, does n
   await flush();
   assert.equal(live(), true);
 });
+
+test("a socket kept open while nobody looked, its re-read failing meanwhile: looked at again, the state is read again", async (t) => {
+  const { sockets, answers, refusals, live, leave, come } = setup(t, COPY(), 1);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(DELTA("a:2"));
+  assert.equal(answers.length, 1);
+  leave();
+  refusals[0]!(new Error("unreachable"));
+  await flush();
+  assert.equal(sockets.length, 1, "the socket is kept");
+  come();
+  await flush();
+  assert.equal(answers.length, 2, "read again for the view that came back: no next frame need come to ask");
+  answers[1]!({ canSend: true, questions: [] });
+  await flush();
+  assert.equal(live(), true);
+});
