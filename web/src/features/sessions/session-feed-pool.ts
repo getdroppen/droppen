@@ -1431,7 +1431,7 @@ export class SessionFeed {
         // what makes it the right merge for both writers.
         this.setData((prev) => (prev ? foldState(prev, fresh) : prev));
         // Told by the device itself, while the socket it was asked on, which keeps it current, is up.
-        if (ws !== undefined && this.run?.ws === ws && ws.readyState === SOCKET_OPEN) this.markStateLive();
+        if (ws && this.run?.ws === ws && ws.readyState === SOCKET_OPEN) this.markStateLive();
       },
       () => {
         if (seq === this.refreshSeq) this.stateAsked = false;
