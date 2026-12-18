@@ -117,13 +117,19 @@ const localKeys = new WeakMap<KeyStore, Promise<CryptoKey>>();
 const SEALED_LOCALLY = ["uk/", "uk-epochs/", "hk/", "hk-index/", "rn/"];
 
 /**
- * Forget every record sealed under a device-local wrap key that is gone, with
- * the lists that name them: a vault that still listed an epoch would skip it
- * when another device sends it again (`put`), and would not say it lacks keys.
+ * Every record sealed under a device-local wrap key that is gone, with the
+ * lists that name them — to forget: a vault that still listed an epoch would
+ * skip it when another device sends it again (`put`), and would not say it
+ * lacks keys.
  */
-async function forgetSealedLocally(store: KeyStore): Promise<void> {
-  if (!store.list) return console.warn("keyring: this key store cannot list its records: what the old local key sealed stays listed");
-  for (const prefix of SEALED_LOCALLY) for (const name of await store.list(prefix)) await store.delete(name);
+async function sealedLocally(store: KeyStore): Promise<string[]> {
+  if (!store.list) {
+    console.warn("keyring: this key store cannot list its records: what the old local key sealed stays listed");
+    return [];
+  }
+  const names: string[] = [];
+  for (const prefix of SEALED_LOCALLY) names.push(...(await store.list(prefix)));
+  return names;
 }
 
 function localWrapKey(store: KeyStore): Promise<CryptoKey> {
@@ -149,14 +155,11 @@ function localWrapKey(store: KeyStore): Promise<CryptoKey> {
             // The store keeps new keys: one more read before deciding this one never opens again — it may now.
             const last = await store.get(LOCAL_WRAP);
             if (isAesKey(last)) return last;
-          }
-          // The new key first: a store that will not take it changes nothing (the old key and what it sealed stay).
-          const key = await fresh();
-          if (again !== undefined) {
             console.warn("keyring: the device-local key will never open again: what it sealed is forgotten, and other devices send it again");
-            await forgetSealedLocally(store);
           }
-          return key;
+          // The new key and the forgetting of what the old one sealed in one commit: a store that will not take it changes
+          // nothing (the old key and what it sealed stay), and none of it goes if another page's new key is taken instead.
+          return fresh(again !== undefined ? await sealedLocally(store) : []);
         }),
     });
     key.catch(() => localKeys.delete(store));
