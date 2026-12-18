@@ -52,16 +52,19 @@
  */
 import type { components } from "@/api/schema";
 import { type Bytes, bytes, copy, equal, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
-import { cacheSealed } from "@/lib/local-cache";
+import { cacheSealed, cacheTransact } from "@/lib/local-cache";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
 import { foreignMirrorKey, metaKey, seg, streamPrefix, streamRecordKey } from "./mirror-keys";
-import { deviceTransact, type Transact } from "./mirror-store";
+import { kvOf, type Transact } from "./mirror-store";
 import type { FeedCopy, IndexState, StatusState, SubscriptionProgress } from "./streams";
 
 export { namesOf } from "./copy-source";
 export { foreignMirrorKey, metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
-export { deviceTransact, type KvRequest, type KvStore, type Transact } from "./mirror-store";
+export { type KvRequest, type KvStore, type Transact } from "./mirror-store";
+
+/** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
+export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (store, done) => act(kvOf(store), done), ms);
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 

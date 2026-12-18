@@ -1,10 +1,9 @@
 /*
  * The slice of IndexedDB the offline copies (`mirror.ts`) are read and
- * written through: `cacheTransact`'s one transaction per call, over the part
- * of an object store the mirror uses.
+ * written through: the part of an object store the mirror uses, in the one
+ * transaction per call `cacheTransact` hands out (`deviceTransact`, in
+ * `mirror.ts`: the device copy's records are keyed by machine there).
  */
-import { cacheTransact } from "@/lib/local-cache";
-
 /** The slice of an `IDBObjectStore` the mirror uses (what `cacheTransact` hands out). */
 export interface KvRequest<T> {
   readonly result: T;
@@ -20,10 +19,8 @@ export interface KvStore {
 /** One transaction: everything `act` starts happens in it. Resolves with what it hands `done`, or `undefined` on any failure. */
 export type Transact = <T>(mode: "readonly" | "readwrite", act: (store: KvStore, done: (value: T) => void) => void, ms?: number) => Promise<T | undefined>;
 
-/** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
-export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (store, done) => act(kvOf(store), done), ms);
-
-function kvOf(store: IDBObjectStore): KvStore {
+/** `store` as the slice the mirror uses; a prefix is a key range. */
+export function kvOf(store: IDBObjectStore): KvStore {
   return {
     get: (key) => store.get(key) as unknown as KvRequest<unknown>,
     put: (value, key) => store.put(value, key),
