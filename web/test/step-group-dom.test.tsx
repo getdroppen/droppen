@@ -19,7 +19,7 @@ const { I18nextProvider } = await import("react-i18next");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { PairingContext } = await import("../src/features/sessions/transcript-context.js");
 const { pairToolResults } = await import("../src/features/sessions/transcript-groups.js");
-const { StepGroup, stepRowKey } = await import("../src/features/sessions/transcript-rows.js");
+const { EXPAND_LIVE_STEP_GROUP, StepGroup, stepRowKey } = await import("../src/features/sessions/transcript-rows.js");
 const { transcriptItem: item } = await import("./session-fixtures.js");
 const { makeI18n } = await import("./render.js");
 
@@ -232,4 +232,49 @@ test("stepRowKey gives distinct keys and preserves toolUseId identity when earli
   assert.notEqual(keysAt0[0], keysAt0[3]);
   assert.notEqual(keysAt0[3], keysAt0[6]);
   assert.notEqual(keysAt0[0], keysAt10[0]);
+});
+
+test("StepGroup defaults to collapsed while live and honors manual expand/collapse across live transitions", async () => {
+  const pairing = pairToolResults(MIXED_ITEMS);
+  root = createRoot(container);
+  const renderLive = async (live: boolean) => {
+    await act(async () => {
+      root!.render(
+        <I18nextProvider i18n={i18n}>
+          <QueryClientProvider client={queryClient}>
+            <PairingContext.Provider value={pairing}>
+              <StepGroup items={MIXED_ITEMS} base={0} live={live} />
+            </PairingContext.Provider>
+          </QueryClientProvider>
+        </I18nextProvider>,
+      );
+    });
+  };
+
+  await renderLive(true);
+  const details = container.querySelector<HTMLDetailsElement>("details.group\\/steps")!;
+  assert.equal(EXPAND_LIVE_STEP_GROUP, false, "live StepGroup defaults to collapsed");
+  assert.equal(details.open, false, "live StepGroup starts collapsed");
+
+  // User manually expands while live: stays open through live and idle.
+  await toggleDetails(details, true);
+  assert.equal(details.open, true, "manual expand opens live group");
+  await renderLive(false);
+  assert.equal(details.open, true, "manually opened group stays open when turn ends");
+
+  // User manually collapses: stays collapsed across subsequent live -> false transitions.
+  await toggleDetails(details, false);
+  assert.equal(details.open, false, "manual collapse closes group");
+  await renderLive(true);
+  assert.equal(details.open, false, "manually collapsed group is never forced open when live flips true");
+  await renderLive(false);
+  assert.equal(details.open, false, "stays collapsed when idle");
+
+  // Programmatic toggle event does not falsely lock open on idle.
+  await renderLive(true);
+  await act(async () => {
+    details.dispatchEvent(new window.Event("toggle", { bubbles: false }));
+  });
+  await renderLive(false);
+  assert.equal(details.open, false, "programmatic toggle must not lock StepGroup open on idle");
 });
