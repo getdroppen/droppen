@@ -1,5 +1,7 @@
-import { deltaOf } from "@/lib/connection-log";
+import { type ConnFields, deltaOf } from "@/lib/connection-log";
 import type { ChannelDriver, Frame } from "@/lib/e2e";
+import type { PathEvent } from "@/lib/e2e/channel";
+import { DIRECT_TIMEOUT_MS, UNACKED_TIMEOUT_MS } from "@/lib/e2e/path";
 
 /** What the connection log samples of a running channel once a second (`pipes`: those open on it). */
 export function channelSampler(driver: ChannelDriver, pipes: () => number) {
@@ -131,4 +133,35 @@ export class ChannelOpening {
     this.close("the page gave up on the channel");
     this.carrier.release(this.ch);
   }
+}
+
+/**
+ * The connection log's `timeout` for a direct path given up on a deadline
+ * (`null` for any other way it went): which, after how long, and what the
+ * deadline was made of — the limit it came to, its floor and what the load
+ * added, the bytes that stood ahead and the rate they were timed at (whole
+ * bytes a second; `rateMeasured`: false while the path had shown none and
+ * `ASSUMED_BYTES_PER_MS` stood in), the round trip, and which bulk was
+ * reckoned with. Numbers and flags only.
+ */
+export function directTimeoutFields(on: string, event: Extract<PathEvent, { type: "directDown" }>): ConnFields | null {
+  if (!event.timer) return null;
+  const d = event.deadline;
+  const load = event.load;
+  return {
+    timer: event.timer,
+    limitMs: d?.limitMs ?? (event.timer === "DIRECT_TIMEOUT_MS" ? DIRECT_TIMEOUT_MS : UNACKED_TIMEOUT_MS),
+    elapsedMs: event.elapsedMs,
+    floorMs: d?.floorMs,
+    loadMs: d?.loadMs,
+    aheadBytes: d?.aheadBytes,
+    rateBytesPerSec: d ? Math.round(d.bytesPerMs * 1000) : undefined,
+    rateMeasured: load ? load.bytesPerMs !== null : undefined,
+    unackedBytes: load?.unackedBytes ?? event.unackedBytes,
+    rttMs: load?.rttMs,
+    relayBulkSent: load?.relayBulkSent,
+    relayBulkReceived: load?.relayBulkReceived,
+    directBulkReceived: load?.directBulkReceived,
+    on: `${on}.direct`,
+  };
 }
