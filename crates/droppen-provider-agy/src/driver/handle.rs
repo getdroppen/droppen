@@ -118,7 +118,7 @@ pub(crate) enum Cmd {
     },
 }
 
-/// Returned by [`Handle::try_send`] when the driver exited before taking the
+/// Returned by [`Handle::hand_over`] when the driver exited before taking the
 /// message (for instance after retiring cleanly on idle or MCP refresh).
 pub(crate) struct SendStopped;
 
@@ -196,20 +196,22 @@ impl Handle {
         (guard.current_model(), guard.current_effort())
     }
 
+    #[cfg(test)]
     pub(crate) async fn try_send(&self, message: Message, placement: Placement) -> Result<Result<Sent, InjectError>, SendStopped> {
         let answer = self.hand_over(message, placement)?;
         answer.await.map_err(|_| SendStopped)
     }
 
     /// Put `message` in line for the driver, behind every command sent
-    /// before it, and return where the driver's answer to it comes; as
-    /// [`Handle::try_send`] does, without waiting for that answer.
+    /// before it, and return where the driver's answer to it comes, without
+    /// waiting for that answer.
     pub(crate) fn hand_over(&self, message: Message, placement: Placement) -> Result<oneshot::Receiver<Result<Sent, InjectError>>, SendStopped> {
         let (reply, answer) = oneshot::channel();
         self.tx.send(Cmd::Send { message, placement, reply }).map_err(|_| SendStopped)?;
         Ok(answer)
     }
 
+    #[cfg(test)]
     pub(crate) async fn send(&self, message: Message, placement: Placement) -> Result<Sent, InjectError> {
         self.try_send(message, placement)
             .await
