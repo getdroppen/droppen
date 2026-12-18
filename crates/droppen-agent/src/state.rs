@@ -15,6 +15,11 @@
 //!
 //! A missing `state.json` means "not enrolled", and then nothing in this
 //! module runs: the server is a single-machine server.
+//!
+//! The state in memory and what changes it are here, with deleting an
+//! enrollment's files. `storage` finds, locks, reads and writes the two
+//! files; `models` has the plain shapes, `state.json`'s and those the link
+//! and the status stream read.
 
 mod models;
 mod storage;
@@ -25,11 +30,23 @@ use std::path::PathBuf;
 use droppen_proto::chain::{Attestation, ChainClock, ChainState, Entry, TrustRoot};
 use droppen_proto::noise::ReplayGuard;
 use rand::RngCore;
-use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use super::AgentFiles;
-use droppen_base::text::{hex, unhex};
+use droppen_base::text::hex;
+
+use models::Noted;
+pub(crate) use models::SaveError;
+pub use models::{Absorbed, Alarm, Controller, Controllers, Recorded, RotationNote};
+
+// `storage` names `super::enroll::BeginError`, which resolves here.
+use super::enroll;
+// The target of the `super::dispute` doc link in `models`.
+#[cfg(doc)]
+use super::dispute;
+
+// What `tests` reaches through `use super::*`.
+#[cfg(test)]
+use droppen_base::text::unhex;
 
 fn random_enroll_nonce() -> String {
     let mut bytes = [0u8; 16];

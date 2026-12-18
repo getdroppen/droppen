@@ -1,15 +1,34 @@
+//! The plain shapes behind the agent's state: `state.json` on disk
+//! ([`StateFile`], and the [`StateHeader`] read back before a write), why a
+//! save was refused ([`SaveError`]), and the records the link and the
+//! status stream read ([`Alarm`], [`Controllers`], [`RotationNote`],
+//! [`Recorded`], [`Absorbed`]).
+//!
+//! Plain data: nothing here reads or writes a file.
+
+use std::collections::BTreeMap;
+
+use droppen_proto::chain::Entry;
+use serde::{Deserialize, Serialize};
+
+// Targets of the doc links here.
+#[cfg(doc)]
+use super::AgentState;
+#[cfg(doc)]
+use crate::AgentFiles;
+
 /// The enrollment identity read back from `state.json` under
 /// [`AgentFiles::state_lock`] before writing, so a stale writer cannot
 /// overwrite a newer enrollment or roll back a longer chain.
 #[derive(Debug, Deserialize)]
-struct StateHeader {
-    account: String,
-    machine: String,
-    enrolled_ms: u64,
+pub(super) struct StateHeader {
+    pub(super) account: String,
+    pub(super) machine: String,
+    pub(super) enrolled_ms: u64,
     #[serde(default)]
-    enroll_nonce: Option<String>,
+    pub(super) enroll_nonce: Option<String>,
     #[serde(default)]
-    chain: Vec<String>,
+    pub(super) chain: Vec<String>,
 }
 
 /// Why [`AgentState::save_checked`] did not write `state.json`.
@@ -32,61 +51,61 @@ impl std::fmt::Display for SaveError {
 
 /// The file's shape.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct StateFile {
-    version: u32,
-    hub: String,
-    account: String,
-    machine: String,
-    fingerprint: String,
-    genesis: Option<String>,
-    chain: Vec<String>,
-    first_seen: BTreeMap<u64, u64>,
-    live_from: u64,
-    replay: Vec<(String, String, u64)>,
+pub(super) struct StateFile {
+    pub(super) version: u32,
+    pub(super) hub: String,
+    pub(super) account: String,
+    pub(super) machine: String,
+    pub(super) fingerprint: String,
+    pub(super) genesis: Option<String>,
+    pub(super) chain: Vec<String>,
+    pub(super) first_seen: BTreeMap<u64, u64>,
+    pub(super) live_from: u64,
+    pub(super) replay: Vec<(String, String, u64)>,
     /// Whether `replay` is the whole guard (it is saved before every
     /// handshake reply leaves); an older file without it starts guarded.
     #[serde(default)]
-    replay_complete: bool,
-    attestations: Vec<String>,
-    mk_epoch: Option<u32>,
-    enrolled_ms: u64,
+    pub(super) replay_complete: bool,
+    pub(super) attestations: Vec<String>,
+    pub(super) mk_epoch: Option<u32>,
+    pub(super) enrolled_ms: u64,
     /// What devices call this machine (encrypted in its status stream; the hub
     /// only ever knows the machine's id). `None`: the hostname.
     #[serde(default)]
-    display_name: Option<String>,
+    pub(super) display_name: Option<String>,
     /// Chain alarms to tell every device about ([`Alarm`]).
     #[serde(default)]
-    alarms: Vec<Alarm>,
+    pub(super) alarms: Vec<Alarm>,
     /// The newest changes to who is in the account this machine saw
     /// ([`AgentState::note_change`]), for the status stream.
     #[serde(default)]
-    changes: Vec<Alarm>,
+    pub(super) changes: Vec<Alarm>,
     /// When this machine learnt from its own chain (`RemoveMachine` naming
     /// it) that it was removed. Informational: [`AgentState::removed`] reads
     /// the chain itself.
     #[serde(default)]
-    removed_ms: Option<u64>,
+    pub(super) removed_ms: Option<u64>,
     /// Every device whose handshake this agent accepted, with when it first
     /// did (its own clock): [`AgentState::note_controller`].
     #[serde(default)]
-    controllers: BTreeMap<String, u64>,
+    pub(super) controllers: BTreeMap<String, u64>,
     /// The chain seq from which `controllers` is complete. `None` in a file
     /// from before the record was kept: it starts at the chain seq of the
     /// load that upgraded it.
     #[serde(default)]
-    controllers_from: Option<u64>,
+    pub(super) controllers_from: Option<u64>,
     /// When (this agent's clock) the record became complete.
     #[serde(default)]
-    controllers_from_ms: Option<u64>,
+    pub(super) controllers_from_ms: Option<u64>,
     /// This machine's identity renewals as it saw them ([`RotationNote`]).
     #[serde(default)]
-    rotation: RotationNote,
+    pub(super) rotation: RotationNote,
     /// Per-enrollment random identifier minted when an enrollment begins
     /// ([`AgentState::enrolling`]). Checked before overwriting `state.json`
     /// so stale state cannot clobber a newer enrollment. `None` only in state
     /// files written before this guard existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    enroll_nonce: Option<String>,
+    pub(super) enroll_nonce: Option<String>,
 }
 
 /// What this machine remembers of renewing its own identity key
@@ -177,11 +196,11 @@ pub struct Controller {
 
 /// What [`AgentState::note_controller`] changed, to take back.
 #[derive(Debug)]
-struct Noted {
-    device: String,
-    evicted: Vec<(String, u64)>,
-    from: u64,
-    from_ms: u64,
+pub(super) struct Noted {
+    pub(super) device: String,
+    pub(super) evicted: Vec<(String, u64)>,
+    pub(super) from: u64,
+    pub(super) from_ms: u64,
 }
 
 /// What [`AgentState::record_controller`] did with a device let in by a

@@ -1,3 +1,19 @@
+//! The agent's two files: where they are, the lock that serialises their
+//! writers, `state.json` read back (and re-verified) and written with its
+//! stale-writer checks, and the machine keys in `machine-keys.json`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use droppen_proto::chain::{Attestation, ChainClock, ChainState, Entry, TrustRoot};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::models::{SaveError, StateFile, StateHeader};
+use super::AgentState;
+use crate::AgentFiles;
+use droppen_base::text::{hex, unhex};
+
 const VERSION: u32 = 1;
 
 /// The machine keys this agent holds, by epoch. Secret.
