@@ -128,7 +128,7 @@ export type {
   RenewalNote,
   RotateAnswer,
 } from "./chain-policy";
-import { type AckRecord, genesisKey, pageSeenStore, parseStored, seenKey, type SeenStore } from "./seen-store";
+import { type AckRecord, genesisKey, pageSeenStore, seenKey, type SeenStore } from "./seen-store";
 import {
   type AccountLocks,
   type AccountStorage,
@@ -139,7 +139,6 @@ import {
   defaultLocks,
   defaultSeenWatch,
   defaultStorage,
-  deviceKey,
   deviceSignKey,
   forgetIn,
   hostKeyRequestKey,
@@ -175,7 +174,7 @@ import { RenewalNotes } from "./account/renewal-notes";
 import { AccountSession, openAccount } from "./account/session";
 import { AccountUserKeys } from "./account/user-keys";
 import type { ChainAlert, FreshUserKey, HeldBack, HeldChange, RotationReport, VetoPlan } from "./account/views";
-import { forgetBrowser } from "./account/wipe";
+import { forgetBrowser, wipeLocalAccount } from "./account/wipe";
 
 export { deviceFingerprint, hasRunAi, joinAction, limitedDevice } from "./account/devices";
 export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./account/devices";
@@ -1408,25 +1407,8 @@ export class CloudAccount {
   }
 
   /** {@link wipe} for a page that could not open the account. */
-  static async wipeLocal(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<void> {
-    const storage = opts.storage ?? defaultStorage();
-    const deviceId = readFrom(storage, deviceKey(account));
-    const seen = opts.seen ?? pageSeenStore(storage);
-    const keyring = new Keyring({ list: async () => [], put: async () => undefined }, store, account, deviceId ?? "");
-    await forgetBrowser({
-      store,
-      storage,
-      account,
-      deviceId,
-      vaults: [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring],
-      forgetSeen: async () => {
-        await seen.update(account, (raw) => {
-          const stored = parseStored(raw);
-          return stored.seen === null ? undefined : { ...stored, seen: null };
-        });
-        forgetIn(storage, seenKey(account));
-      },
-    });
+  static wipeLocal(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<void> {
+    return wipeLocalAccount(store, account, opts);
   }
 
   /** This device's signed statement of the chain head it sees now. */
