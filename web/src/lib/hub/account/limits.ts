@@ -38,7 +38,8 @@ export const FIRST_LOAD_TRIES = 5;
  * How soon a keyring read that failed after keys were stored is made again
  * (`HostEnrollment`), doubling on each failure up to
  * {@link KEYRING_RETRY_MAX_MS}: the page tells its listeners of the keys only
- * once it holds what they open.
+ * once it holds what they open. A page has one such read under way at a time,
+ * however many keys it hears of meanwhile (its own mail, other pages').
  */
 export const KEYRING_RETRY_MS = 30_000;
 export const KEYRING_RETRY_MAX_MS = 8 * 60_000;
