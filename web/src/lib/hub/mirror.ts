@@ -52,14 +52,16 @@
  */
 import type { components } from "@/api/schema";
 import { type Bytes, bytes, copy, equal, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
-import { cacheSealed, cacheTransact } from "@/lib/local-cache";
+import { cacheSealed } from "@/lib/local-cache";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
 import { foreignMirrorKey, metaKey, seg, streamPrefix, streamRecordKey } from "./mirror-keys";
+import { deviceTransact, type Transact } from "./mirror-store";
 import type { FeedCopy, IndexState, StatusState, SubscriptionProgress } from "./streams";
 
 export { namesOf } from "./copy-source";
 export { foreignMirrorKey, metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
+export { deviceTransact, type KvRequest, type KvStore, type Transact } from "./mirror-store";
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 
@@ -88,37 +90,6 @@ export const SESSION_WAIT_MS = 8000;
  * shown no copy, and the copy replaces that once it is in.
  */
 export const SESSION_WAIT_CAP_MS = 60_000;
-
-/** The slice of an `IDBObjectStore` the mirror uses (what `cacheTransact` hands out). */
-export interface KvRequest<T> {
-  readonly result: T;
-  onsuccess: (() => void) | null;
-}
-export interface KvStore {
-  get(key: string): KvRequest<unknown>;
-  put(value: unknown, key: string): unknown;
-  delete(key: string): unknown;
-  /** Every key, or (`prefix`) only those that start with it — read as a key range, not filtered after. */
-  getAllKeys(prefix?: string): KvRequest<unknown[]>;
-}
-/** One transaction: everything `act` starts happens in it. Resolves with what it hands `done`, or `undefined` on any failure. */
-export type Transact = <T>(mode: "readonly" | "readwrite", act: (store: KvStore, done: (value: T) => void) => void, ms?: number) => Promise<T | undefined>;
-
-/** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
-export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (store, done) => act(kvOf(store), done), ms);
-
-function kvOf(store: IDBObjectStore): KvStore {
-  return {
-    get: (key) => store.get(key) as unknown as KvRequest<unknown>,
-    put: (value, key) => store.put(value, key),
-    delete: (key) => store.delete(key),
-    // Callers still check each key's prefix: a store without key ranges (a test's) hands back every key.
-    getAllKeys: (prefix) =>
-      (prefix === undefined || typeof IDBKeyRange === "undefined"
-        ? store.getAllKeys()
-        : store.getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`))) as unknown as KvRequest<unknown[]>,
-  };
-}
 
 export type StreamKind = "index" | "status" | "session";
 
