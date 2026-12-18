@@ -6,3 +6,4 @@ packages:
 overrides:
   seroval: ">=1.7.1"
   micromark-extension-math>katex: ">=0.18.2"
+  semver@6: "^6.3.2"
