@@ -33,6 +33,7 @@
 // `include`, so tsx compiles JSX with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { after, beforeEach } from "node:test";
 import type { RenderOptions } from "pele/lazy";
 import { installJsdom } from "./jsdom.js";
@@ -44,30 +45,31 @@ after(() => {
   setTimeout(() => process.exit(), 50);
 });
 
-// The app's own tokens (`src/index.css`), as a real stylesheet so jsdom's
-// computed custom properties follow the `.dark` class the theme switch sets.
+// The app's own tokens, read from `src/index.css` (light in `@theme`, dark in
+// `.dark`) into a real stylesheet, so jsdom's computed custom properties follow
+// the `.dark` class the theme switch sets. jsdom does not resolve `var()` in a
+// custom property as a browser does, so a token that points at another
+// (`--radius: var(--radius-sm)`) is written out here as its value.
+const SHEET = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+const block = (head: string) => SHEET.slice(SHEET.indexOf(head), SHEET.indexOf("\n}", SHEET.indexOf(head)));
+const token = (css: string, name: string): string => {
+  const found = new RegExp(`\\s${name}:\\s*([^;]+);`).exec(css);
+  assert.ok(found, `${name} is in index.css`);
+  const value = found[1].trim();
+  const alias = /^var\((--[\w-]+)\)$/.exec(value);
+  return alias ? token(css, alias[1]) : value;
+};
+const TOKENS = ["--color-bg", "--color-raised", "--color-hover", "--color-border-strong", "--color-fg", "--color-muted", "--color-danger"];
+const declare = (css: string, names: string[]) => names.map((name) => `  ${name}: ${token(css, name)};`).join("\n");
 const tokens = document.createElement("style");
 tokens.textContent = `
 :root {
-  --color-bg: #ffffff;
-  --color-raised: #f6f6f6;
-  --color-hover: #f0f0f0;
-  --color-border-strong: #a3a3a3;
-  --color-fg: #1a1e23;
-  --color-muted: #666666;
-  --color-danger: #d42a1f;
-  --radius: 0px;
+${declare(block("@theme {"), [...TOKENS, "--radius"])}
   --font-sans: "Inter", "IBM Plex Sans SC", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, "IBM Plex Sans SC", monospace;
 }
 .dark {
-  --color-bg: #1a1e23;
-  --color-raised: #23282f;
-  --color-hover: #2b3138;
-  --color-border-strong: #626b76;
-  --color-fg: #e9ebee;
-  --color-muted: #a6adb7;
-  --color-danger: #ff665b;
+${declare(block("\n.dark {"), TOKENS)}
 }`;
 document.head.appendChild(tokens);
 
@@ -287,17 +289,19 @@ test("every diagram is drawn without links or images, within fixed limits, in th
   assert.doesNotMatch(options.fontFamily ?? "", /Inter|IBM Plex/, "the page's webfonts cannot be fetched inside the picture");
   assert.match(options.fontFamilyMono ?? "", /ui-monospace/, "the mono families an <img> can resolve");
   assert.doesNotMatch(options.fontFamilyMono ?? "", /JetBrains Mono|IBM Plex/, "nor can the page's mono webfont");
-  assert.equal(style["--pele-fg"], "#1a1e23");
-  assert.equal(style["--pele-muted"], "#666666");
-  assert.equal(style["--pele-line"], "#1a1e23");
-  assert.equal(style["--pele-surface"], "#ffffff");
-  assert.equal(style["--pele-surface-alt"], "#f0f0f0");
-  assert.equal(style["--pele-border"], "#a3a3a3");
-  assert.equal(style["--pele-accent"], "#1a1e23");
-  assert.equal(style["--pele-critical"], "#d42a1f");
-  assert.equal(style["--pele-radius"], "0px");
-  assert.equal(style["--pele-fg-on-light"], "#1a1e23", "the light sheet's ink");
-  assert.equal(style["--pele-fg-on-dark"], "#ffffff", "the light sheet's paper");
+  assert.equal(style["--pele-bg"], "#f3f4f6", "the raised surface");
+  assert.equal(style["--pele-fg"], "#0f1115");
+  assert.equal(style["--pele-muted"], "#383b42");
+  assert.equal(style["--pele-line"], "#0f1115");
+  assert.equal(style["--pele-surface"], "#fcfcfd");
+  // jsdom drops the spaces around the slash a browser keeps.
+  assert.match(style["--pele-surface-alt"] ?? "", /^rgb\(15 20 30 ?\/ ?0\.04\)$/, "the hover tint, see-through over the surface");
+  assert.equal(style["--pele-border"], "#9da1aa");
+  assert.equal(style["--pele-accent"], "#0f1115");
+  assert.equal(style["--pele-critical"], "#cf281d");
+  assert.equal(style["--pele-radius"], "4px", "the small corner");
+  assert.equal(style["--pele-fg-on-light"], "#0f1115", "the light sheet's ink");
+  assert.equal(style["--pele-fg-on-dark"], "#fcfcfd", "the light sheet's paper");
   assert.equal(style["color-scheme"], "light");
 });
 
@@ -305,13 +309,16 @@ test("the picture's colours are the dark sheet's when the page is dark", () => {
   document.documentElement.classList.add("dark");
   try {
     const { style } = diagramSettings("dark");
-    assert.equal(style["--pele-bg"], "#23282f");
-    assert.equal(style["--pele-fg"], "#e9ebee");
-    assert.equal(style["--pele-muted"], "#a6adb7");
-    assert.equal(style["--pele-border"], "#626b76");
-    assert.equal(style["--pele-critical"], "#ff665b");
-    assert.equal(style["--pele-fg-on-light"], "#1a1e23", "the dark sheet's canvas is the dark ink");
-    assert.equal(style["--pele-fg-on-dark"], "#e9ebee", "and its ink the light ink");
+    assert.equal(style["--pele-bg"], "#1b1c21");
+    assert.equal(style["--pele-fg"], "#f5f5f6");
+    assert.equal(style["--pele-muted"], "#c7c8cd");
+    assert.equal(style["--pele-surface"], "#111114");
+    assert.match(style["--pele-surface-alt"] ?? "", /^rgb\(255 255 255 ?\/ ?0\.045\)$/, "the dark hover tint, see-through too");
+    assert.equal(style["--pele-border"], "#62656e");
+    assert.equal(style["--pele-critical"], "#f26d6d");
+    assert.equal(style["--pele-radius"], "4px", "the same corner in both themes");
+    assert.equal(style["--pele-fg-on-light"], "#111114", "the dark sheet's canvas is the dark ink");
+    assert.equal(style["--pele-fg-on-dark"], "#f5f5f6", "and its ink the light ink");
     assert.equal(style["color-scheme"], "dark");
   } finally {
     document.documentElement.classList.remove("dark");
@@ -538,7 +545,7 @@ test("the picture is the SVG as well-formed XML at its natural size, titled and 
     '<svg id="d1" width="100%" height="auto" xmlns="http://www.w3.org/2000/svg" style="max-width: 640.5px; height: auto;" viewBox="-8 -8 640.5 200">' +
       '<title id="chart-title-d1">Request flow</title><style>#d1{fill:#333;}</style>' +
       '<g class="pele-node"><text>Request flow</text></g></svg>',
-    { "--pele-fg": "#1a1e23", "--pele-font": "system-ui" },
+    { "--pele-fg": "#0f1115", "--pele-font": "system-ui" },
   );
   assert.equal(picture.width, 640.5);
   assert.equal(picture.height, 200);
@@ -552,7 +559,7 @@ test("the picture is the SVG as well-formed XML at its natural size, titled and 
   assert.equal(svg.getAttribute("height"), "200");
   assert.doesNotMatch(svg.getAttribute("style") ?? "", /max-width/);
   assert.doesNotMatch(svg.getAttribute("style") ?? "", /(^|;)height:/);
-  assert.match(svg.getAttribute("style") ?? "", /--pele-fg: ?#1a1e23/);
+  assert.match(svg.getAttribute("style") ?? "", /--pele-fg: ?#0f1115/);
   assert.match(svg.getAttribute("style") ?? "", /--pele-font: ?system-ui/);
 
   // Both sides in pixels and no viewBox: the attributes are the size.
@@ -604,7 +611,10 @@ test("a theme switch re-bakes the picture, releases the old one, and does not re
   try {
     await mount(FLOWCHART);
     assert.equal(engine.workers[0]!.posted.length, 1);
-    assert.match(await pictures.at(-1)!.text(), /--pele-fg:\s*#1a1e23/);
+    const lightSvg = await pictures.at(-1)!.text();
+    assert.match(lightSvg, /--pele-fg:\s*#0f1115/);
+    assert.match(lightSvg, /--pele-surface-alt:\s*rgb\(15 20 30 ?\/ ?0\.04\)/);
+    assert.match(lightSvg, /--pele-radius:\s*4px/);
     const light = diagramImage()!.src;
 
     await act(async () => {
@@ -612,7 +622,11 @@ test("a theme switch re-bakes the picture, releases the old one, and does not re
     });
     await flush();
     assert.equal(engine.workers[0]!.posted.length, 1, "the cache is re-baked, not rendered again");
-    assert.match(await pictures.at(-1)!.text(), /--pele-fg:\s*#e9ebee/);
+    const darkSvg = await pictures.at(-1)!.text();
+    assert.match(darkSvg, /--pele-fg:\s*#f5f5f6/, "re-baked in the dark ink");
+    assert.match(darkSvg, /--pele-bg:\s*#1b1c21/);
+    assert.match(darkSvg, /--pele-surface-alt:\s*rgb\(255 255 255 ?\/ ?0\.045\)/, "and the dark hover tint");
+    assert.match(darkSvg, /--pele-radius:\s*4px/);
     const dark = diagramImage()!.src;
     assert.notEqual(dark, light);
     await flush(1100);
@@ -873,14 +887,15 @@ test("the picture is cached by fence text, so a theme change never renders again
   document.documentElement.classList.add("dark");
   const dark = await renderMermaidDiagram("flowchart TD\n A-->B", "dark");
   assert.equal(engine.workers[0]!.posted.length, 1);
-  assert.match(await dark.blob.text(), /--pele-fg:\s*#e9ebee/);
-  assert.match(await dark.blob.text(), /--pele-fg-on-light:\s*#1a1e23/);
-  assert.match(await dark.blob.text(), /--pele-fg-on-dark:\s*#e9ebee/);
+  assert.match(await dark.blob.text(), /--pele-fg:\s*#f5f5f6/);
+  assert.match(await dark.blob.text(), /--pele-fg-on-light:\s*#111114/);
+  assert.match(await dark.blob.text(), /--pele-fg-on-dark:\s*#f5f5f6/);
 
   document.documentElement.classList.remove("dark");
   const light = await renderMermaidDiagram("flowchart TD\n A-->B", "light");
   assert.equal(engine.workers[0]!.posted.length, 1, "the theme toggle is a re-bake only");
-  assert.match(await light.blob.text(), /--pele-fg:\s*#1a1e23/);
+  assert.match(await light.blob.text(), /--pele-fg:\s*#0f1115/);
+  assert.match(await light.blob.text(), /--pele-surface-alt:\s*rgb\(15 20 30 ?\/ ?0\.04\)/, "the cached picture re-baked with the light tint");
 });
 
 test("a failed fence is cached too: changing the theme does not ask the worker again", async () => {
