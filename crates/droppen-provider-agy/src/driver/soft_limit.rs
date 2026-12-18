@@ -137,12 +137,15 @@ impl Driver {
         if named.iter().any(resets_with) {
             named.retain(resets_with);
         }
-        let current = |window: &rotation::Window| {
-            window.read_at_ms.is_some_and(|at| now.saturating_sub(at) < AHEAD_FRESH_MS) && window.resets_at_ms.is_none_or(|at| at > now)
-        };
-        if named.iter().copied().any(|window| current(window) && window.used_percent >= EXHAUSTED_PERCENT) {
+        let fresh: Vec<&rotation::Window> = named
+            .iter()
+            .copied()
+            .filter(|window| window.read_at_ms.is_some_and(|at| now.saturating_sub(at) < AHEAD_FRESH_MS))
+            .filter(|window| window.resets_at_ms.is_none_or(|at| at > now))
+            .collect();
+        if fresh.iter().any(|window| window.used_percent >= EXHAUSTED_PERCENT) {
             Reading::Spent
-        } else if !named.is_empty() && named.iter().copied().all(|window| current(window) && window.used_percent < ROOM_PERCENT) {
+        } else if !named.is_empty() && fresh.len() == named.len() && fresh.iter().all(|window| window.used_percent < ROOM_PERCENT) {
             Reading::Room
         } else {
             Reading::Unknown

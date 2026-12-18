@@ -415,7 +415,10 @@ async fn the_window_a_banner_names_decides_it() {
         prompts(&log).len() == 1 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
     })
     .await;
-    assert!(accounts.limit_log().events(Some(&a), 10).is_empty(), "no limit while the reading has room");
+    assert!(
+        accounts.limit_log().events(Some(&a), 10).is_empty(),
+        "no limit while the reading has room"
+    );
     assert!(prompts_on(&log, &b).is_empty());
 
     std::fs::remove_file(work.join("quota_out")).expect("A answers as asked");

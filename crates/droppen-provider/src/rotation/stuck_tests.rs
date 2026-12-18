@@ -41,7 +41,10 @@ fn a_session_is_told_once_a_window() {
         assert!(!told.first("s1", "acct-a", &five, NOW));
     }
 
-    assert!(told.first("s1", "acct-a", &near("5h", Some(NOW + 7 * H)), NOW + 5 * H), "the next five-hour window");
+    assert!(
+        told.first("s1", "acct-a", &near("5h", Some(NOW + 7 * H)), NOW + 5 * H),
+        "the next five-hour window"
+    );
     assert!(told.first("s1", "acct-b", &weekly, NOW), "another account");
     assert!(told.first("s2", "acct-a", &weekly, NOW), "another session");
     let unknown = near("weekly (Gemini)", None);

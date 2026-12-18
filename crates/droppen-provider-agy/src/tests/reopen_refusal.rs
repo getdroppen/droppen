@@ -44,6 +44,11 @@ impl Started {
             .map(drop)
     }
 
+    /// End its process, as an idle session's ends.
+    async fn shutdown(&self) {
+        self.agy().agy_runs().handle_for_test(&self.session_id).expect("handle").shutdown().await;
+    }
+
     async fn transcript(&self) -> std::path::PathBuf {
         agy_store(&self.paths).locate_flat(&self.session_id).await.expect("transcript")
     }
@@ -94,13 +99,7 @@ async fn idle_session() -> Started {
         providers,
         session_id,
     };
-    started
-        .agy()
-        .agy_runs()
-        .handle_for_test(&started.session_id)
-        .expect("handle")
-        .shutdown()
-        .await;
+    started.shutdown().await;
     started
 }
 
@@ -140,13 +139,7 @@ async fn a_reopen_that_fails_short_of_an_answer_keeps_the_conversation_for_the_n
         (last["method"].as_str(), last["sid"].as_str()),
         (Some("session/load"), Some(native.as_str()))
     );
-    session
-        .agy()
-        .agy_runs()
-        .handle_for_test(&session.session_id)
-        .expect("handle")
-        .shutdown()
-        .await;
+    session.shutdown().await;
 }
 
 /// Antigravity answers the reopen with an error that is not "no such
@@ -159,10 +152,19 @@ async fn a_reopen_answered_with_another_error_keeps_the_conversation_for_the_nex
     let native = read_latest_header(&file).await.expect("header").agent_session_id.expect("a native id");
 
     std::fs::write(session.work.join("fail_load_internal"), "1").expect("fail_load_internal");
-    let failed = session.send("second").await.expect_err("the send fails rather than going to a new conversation");
-    assert!(failed.to_string().contains("internal error"), "the agent's answer is the reason: {failed}");
+    let failed = session
+        .send("second")
+        .await
+        .expect_err("the send fails rather than going to a new conversation");
+    assert!(
+        failed.to_string().contains("internal error"),
+        "the agent's answer is the reason: {failed}"
+    );
     let opens = read_open_events(&session.log);
-    let load = opens.iter().position(|open| open["method"] == "session/load").expect("a reopen was tried");
+    let load = opens
+        .iter()
+        .position(|open| open["method"] == "session/load")
+        .expect("a reopen was tried");
     assert!(
         opens[load..].iter().all(|open| open["method"] != "session/new"),
         "no new conversation was opened: {opens:#?}"
@@ -174,8 +176,11 @@ async fn a_reopen_answered_with_another_error_keeps_the_conversation_for_the_nex
     session.send("third").await.expect("the next send");
     wait_turn_done(&session.providers, &session.session_id, 2, &session.log).await;
     let last = read_open_events(&session.log).last().cloned().expect("an open");
-    assert_eq!((last["method"].as_str(), last["sid"].as_str()), (Some("session/load"), Some(native.as_str())));
-    session.agy().agy_runs().handle_for_test(&session.session_id).expect("handle").shutdown().await;
+    assert_eq!(
+        (last["method"].as_str(), last["sid"].as_str()),
+        (Some("session/load"), Some(native.as_str()))
+    );
+    session.shutdown().await;
 }
 
 /// Antigravity answers that it has no such conversation: the session goes on
@@ -204,13 +209,7 @@ async fn a_refused_reopen_goes_on_in_a_new_conversation_and_says_so() {
             .any(|notice| notice.contains("no record of") && notice.contains("earlier context")),
         "{notices:?}"
     );
-    session
-        .agy()
-        .agy_runs()
-        .handle_for_test(&session.session_id)
-        .expect("handle")
-        .shutdown()
-        .await;
+    session.shutdown().await;
 }
 
 /// A switch recorded a megabyte before the end of the transcript is still the
@@ -243,13 +242,7 @@ async fn a_switch_far_back_in_the_transcript_is_the_conversation_reopened() {
         (last["method"].as_str(), last["sid"].as_str()),
         (Some("session/load"), Some("agy-switched-far"))
     );
-    session
-        .agy()
-        .agy_runs()
-        .handle_for_test(&session.session_id)
-        .expect("handle")
-        .shutdown()
-        .await;
+    session.shutdown().await;
 }
 
 /// What a reopened conversation replays goes into a transcript with none of
@@ -264,7 +257,7 @@ async fn a_transcript_with_no_conversation_left_takes_the_reopened_replay() {
     wait_turn_done(&session.providers, &session.session_id, 2, &session.log).await;
     let text = std::fs::read_to_string(&file).expect("read transcript");
     assert!(!text.contains("replayed 0"), "the conversation was there already: {text}");
-    session.agy().agy_runs().handle_for_test(&session.session_id).expect("handle").shutdown().await;
+    session.shutdown().await;
 
     let header = text.lines().next().expect("a header").to_string();
     std::fs::write(&file, format!("{header}\n")).expect("the conversation gone");
@@ -275,5 +268,5 @@ async fn a_transcript_with_no_conversation_left_takes_the_reopened_replay() {
         ["replayed 0", "replayed 1", "replayed 2"].iter().all(|said| text.contains(said)),
         "the replay is the transcript's now: {text}"
     );
-    session.agy().agy_runs().handle_for_test(&session.session_id).expect("handle").shutdown().await;
+    session.shutdown().await;
 }

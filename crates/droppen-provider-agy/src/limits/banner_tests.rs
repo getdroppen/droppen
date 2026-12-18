@@ -106,7 +106,10 @@ fn an_answer_that_quotes_the_banner_is_no_banner() {
     assert_eq!(at_bound.chars().count(), BANNER_MAX_CHARS);
     assert!(quota_banner(&at_bound, None).is_some(), "{} chars", at_bound.chars().count());
     assert_eq!(quota_banner(&format!("x{at_bound}"), None), None);
-    assert_eq!(quota_banner(&format!("{lead}x{}.", "x".repeat(BANNER_MAX_CHARS - lead.len() - 1)), None), None);
+    assert_eq!(
+        quota_banner(&format!("{lead}x{}.", "x".repeat(BANNER_MAX_CHARS - lead.len() - 1)), None),
+        None
+    );
 }
 
 /// The CLI's other ways of saying a quota ran out, and sentences that only

@@ -168,7 +168,11 @@ pub fn quota_banner(text: &str, current_model: Option<&str>) -> Option<Banner> {
         return None;
     }
     let warned = trimmed.starts_with('⚠');
-    let body = trimmed.trim_start_matches(['⚠', '\u{fe0f}']).trim_start().to_lowercase().replace('’', "'");
+    let body = trimmed
+        .trim_start_matches(['⚠', '\u{fe0f}'])
+        .trim_start()
+        .to_lowercase()
+        .replace('’', "'");
     let sentences = sentences(&body);
     if !sentences.first().is_some_and(|lead| banner_lead(lead)) || !sentences[1..].iter().all(|said| banner_follows(said)) {
         return None;
