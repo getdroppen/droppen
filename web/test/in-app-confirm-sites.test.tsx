@@ -103,10 +103,17 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
     awaitingBackground: true,
     stalled: false,
   } as unknown as ResidentInfo;
-  const page = await harness.mountTree(<>
-    <ServerQueue source="claude" id="s-restart" resident={resident} onChanged={() => undefined} />
-    <ConfirmHost />
-  </>, { withRouter: false });
+  // Mounted inside `act`, so the dialog host is listening before the first press.
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <>
+        <ServerQueue source="claude" id="s-restart" resident={resident} onChanged={() => undefined} />
+        <ConfirmHost />
+      </>,
+      { withRouter: false },
+    );
+  });
   t.after(() => page.unmount());
   const restart = document.querySelector<HTMLButtonElement>('button[title="restart the session now and send this message"]');
   assert.ok(restart, "the restart press");
