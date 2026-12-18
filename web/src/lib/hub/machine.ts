@@ -78,18 +78,20 @@ import {
   STREAMS_FEATURE,
   utf8,
 } from "@/lib/e2e";
-import { DIRECT_TIMEOUT_MS, RELAY_SILENT_MS, relayPathGone, UNACKED_TIMEOUT_MS } from "@/lib/e2e/path";
+import { RELAY_SILENT_MS, relayPathGone } from "@/lib/e2e/path";
 import type { PathEvent } from "@/lib/e2e/channel";
 import { type ConnFields, connLog, errorFields, maskId } from "@/lib/connection-log";
 import { type DirectEnv, DirectHistory, DirectPaths } from "@/lib/transport/p2p";
 import type { Pipe, PipeKind, PipeMessage, PipeMeta, PipeOpener } from "@/lib/transport/tunnel";
 import { HUB_NO_CHANNELS, LINK_LOST } from "./link";
 import type { CloudAccount } from "./account";
-import { channelSampler, FrameQueue } from "./machine-helpers";
+import { channelSampler, directTimeoutFields, FrameQueue } from "./machine-helpers";
 import type { HubLink } from "./link";
 import { AutoFailbackController } from "./relay-failback";
 import { INITIAL_MEASURE_WAIT_MS, type RelayChoice, type RelayEntry, type RelayPool, RelayRefused } from "./relays";
 import type { RelayLink } from "./relay-link";
+
+export { directTimeoutFields } from "./machine-helpers";
 
 export type MachineStatus = "idle" | "connecting" | "open" | "offline" | "error";
 
@@ -184,37 +186,6 @@ export function relayGone(driver: ChannelDriver, stats: PathStats): boolean {
 /** How long since anything came in on `driver`'s channel, over either path (ms); never anything: as long as it can be. */
 function channelQuietMs(driver: ChannelDriver): number {
   return driver.diagnostics().lastRxAgoMs ?? Number.POSITIVE_INFINITY;
-}
-
-/**
- * The connection log's `timeout` for a direct path given up on a deadline
- * (`null` for any other way it went): which, after how long, and what the
- * deadline was made of — the limit it came to, its floor and what the load
- * added, the bytes that stood ahead and the rate they were timed at (whole
- * bytes a second; `rateMeasured`: false while the path had shown none and
- * `ASSUMED_BYTES_PER_MS` stood in), the round trip, and which bulk was
- * reckoned with. Numbers and flags only.
- */
-export function directTimeoutFields(on: string, event: Extract<PathEvent, { type: "directDown" }>): ConnFields | null {
-  if (!event.timer) return null;
-  const d = event.deadline;
-  const load = event.load;
-  return {
-    timer: event.timer,
-    limitMs: d?.limitMs ?? (event.timer === "DIRECT_TIMEOUT_MS" ? DIRECT_TIMEOUT_MS : UNACKED_TIMEOUT_MS),
-    elapsedMs: event.elapsedMs,
-    floorMs: d?.floorMs,
-    loadMs: d?.loadMs,
-    aheadBytes: d?.aheadBytes,
-    rateBytesPerSec: d ? Math.round(d.bytesPerMs * 1000) : undefined,
-    rateMeasured: load ? load.bytesPerMs !== null : undefined,
-    unackedBytes: load?.unackedBytes ?? event.unackedBytes,
-    rttMs: load?.rttMs,
-    relayBulkSent: load?.relayBulkSent,
-    relayBulkReceived: load?.relayBulkReceived,
-    directBulkReceived: load?.directBulkReceived,
-    on: `${on}.direct`,
-  };
 }
 
 /** A relay's close for a refused `OPEN`: not a machine this ticket names (`droppen-relay-core/src/route.rs`). */
