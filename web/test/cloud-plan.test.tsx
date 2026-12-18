@@ -497,6 +497,25 @@ test("the /v1/me store: a slow read that left before a plan message puts no olde
   store.stop();
 });
 
+test("the /v1/me store: a read still out when the store stops, a plan message heard meanwhile, asks for no other once it is in", async () => {
+  const reads: ((view: AccountView) => void)[] = [];
+  const store = new MeStore(() => new Promise<AccountView>((resolve) => reads.push(resolve)), { settleMs: 1 });
+  const slow = store.refresh();
+  store.control({ t: "plan", detail: { id: "pro", entitlements: { "devices.max": 20 }, usage: { storage_bytes: 0, devices: 5, machines: 0, relays: 0, transfer: null } } });
+  store.stop();
+  reads[0]!({
+    account: "a-1",
+    email: { address: "", verified: true, verification: "off", dueMs: null, delivery: null, deliveryError: null },
+    plan: plan({}),
+    chainSeq: 3,
+    machines: [],
+    devices: [],
+  });
+  await slow;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(reads.length, 1, "stopped: nothing read again");
+});
+
 test("every new string has its zh-TW and ja", () => {
   for (const key of [
     "{{name}} ({{id}})",
