@@ -35,6 +35,7 @@ import type { FeedState } from "@/features/sessions/session-feed-pool";
 import { draftAttachments } from "@/features/sessions/draft-attachments";
 import { useSessionOutbox, type SessionOutbox } from "@/features/sessions/outbox-store";
 import { draftText, questionAsked, usePressedSend } from "@/features/sessions/use-pressed-send";
+import { useListedDecisions } from "@/features/sessions/decision-flight";
 import {
   activityBanner,
   backgroundPanel,
@@ -302,6 +303,8 @@ export const Composer = memo(function Composer({
   const runtime = useMachineRuntime();
   const api = runtime.api;
   const session = useSessionRef(source, id);
+  // What became of a decision is told by every request the state lists, not only by the cards drawn.
+  useListedDecisions(session, detail.permissions, detail.questions);
   const draftKey = sessionDraftKey(session);
   const [initialDraft] = useState(() => {
     const storage = safeLocalStorage();
@@ -326,10 +329,11 @@ export const Composer = memo(function Composer({
   // still there (loading, failed, or being read again, it may be gone).
   const agent = useAcpAgentPresence(source === "acp", detail.summary.acpAgent);
   // So is an ACP session whose agent was removed: it is read, not continued,
-  // until an agent with its id is added again — nothing waits for that. As the
-  // list says for certain: an old one that leaves the agent out, being read
-  // again or failing to be, shuts nothing, and its permission says why it waits.
-  const shut = readOnlyCopy || agent?.state === "removed";
+  // until an agent with its id is added again — nothing waits for that. The
+  // last list read that leaves the agent out keeps it shut while it is read
+  // again or fails to be; its permission waits on the list as it is read now,
+  // and says why.
+  const shut = readOnlyCopy || agent?.gone === true;
   const permissionHold: PermissionHold | null =
     agent?.state !== "unknown"
       ? null
@@ -828,7 +832,7 @@ export const Composer = memo(function Composer({
       {/* Decided only where the session can be reached: on a copy, or with its agent gone, shown and not offered. */}
       <PendingPermissions
         permissions={pendingPermissions}
-        session={shut || !stateIn ? undefined : { source, id }}
+        session={readOnlyCopy || agent?.state === "removed" || !stateIn ? undefined : { source, id }}
         // Not on a state that is not the session's as it is now, either; it can be read again at once.
         hold={permissionHold ?? (live ? null : { note: t("waiting for the session's state as it is now…"), retry: onQueueChanged })}
       />

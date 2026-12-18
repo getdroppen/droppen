@@ -30,7 +30,7 @@ export function noteCompositionEnd(event: { target: EventTarget | null }): void 
  * to: an Enter or Esc on the same field, inside the window, and the first such
  * key — asked about as often as anything likes, it stays the same answer.
  * Held down, that key repeats: its repeats are the input method's as well,
- * until it is let go (which ends the grace).
+ * for as long as it is held (see below for what lets it go).
  */
 function graceFor(event: KeyboardEvent): boolean {
   if (lastEnd === null || !CONFIRMING_KEYS.includes(event.key) || lastEnd.target !== event.target) return false;
@@ -42,12 +42,15 @@ function graceFor(event: KeyboardEvent): boolean {
 
 // Every field, not only the ones that track their own composition
 // (`useImeComposition`): listeners on the document, in the capture phase, so
-// that nothing below them can keep the end from being heard. The grace ends
-// with the first thing that is the reader's own rather than the input
-// method's: another key pressed, the confirming key pressed anew (not its
-// repeat: it was let go, whether or not that was heard), a key let go, a
-// character typed. And it is spent on one key: an Enter or Esc that nobody
-// asked about still takes it, on its way back up.
+// that nothing below them can keep the end from being heard. Until a key has
+// taken it, the grace ends with the first thing that is the reader's own
+// rather than the input method's: another key pressed or let go, a character
+// typed. It is spent on one key: an Enter or Esc that nobody asked about still
+// takes it, on its way back up. Once taken, it is that key's while it is held,
+// whatever else is pressed meanwhile (Ctrl, a letter); it is let go with the
+// key's own key-up, with the key pressed anew (not its repeat: it was let go,
+// whether or not that was heard), or with focus leaving the field, after which
+// its key-up may go unheard.
 if (typeof document !== "undefined") {
   const endGrace = () => {
     lastEnd = null;
@@ -57,8 +60,10 @@ if (typeof document !== "undefined") {
     "keydown",
     (event) => {
       if (lastEnd === null || event.isComposing || event.keyCode === 229) return;
-      if (!CONFIRMING_KEYS.includes(event.key) && !MODIFIER_KEYS.includes(event.key)) endGrace();
-      else if (lastEnd.claimed !== null && lastEnd.claimed !== event && !event.repeat) endGrace();
+      const { claimed } = lastEnd;
+      if (claimed !== null) {
+        if (event !== claimed && event.key === claimed.key && !event.repeat) endGrace();
+      } else if (!CONFIRMING_KEYS.includes(event.key) && !MODIFIER_KEYS.includes(event.key)) endGrace();
     },
     true,
   );
@@ -66,17 +71,25 @@ if (typeof document !== "undefined") {
   document.addEventListener(
     "keyup",
     (event) => {
-      if (lastEnd !== null && !event.isComposing && !MODIFIER_KEYS.includes(event.key)) endGrace();
+      if (lastEnd === null || event.isComposing) return;
+      const { claimed } = lastEnd;
+      if (claimed !== null ? event.key === claimed.key : !MODIFIER_KEYS.includes(event.key)) endGrace();
     },
     true,
   );
   document.addEventListener(
     "input",
     (event) => {
-      if (lastEnd !== null && "inputType" in event && event.inputType === "insertText" && !(event as InputEvent).isComposing) endGrace();
+      if (lastEnd === null || lastEnd.claimed !== null) return;
+      if ("inputType" in event && event.inputType === "insertText" && !(event as InputEvent).isComposing) endGrace();
     },
     true,
   );
+  const focusGone = (event: Event) => {
+    if (lastEnd !== null && lastEnd.claimed !== null && (event.target === window || event.target === lastEnd.target)) endGrace();
+  };
+  document.addEventListener("focusout", focusGone, true);
+  window.addEventListener("blur", focusGone);
 }
 
 /**
@@ -85,8 +98,8 @@ if (typeof document !== "undefined") {
  * keyCode 229 covers Safari, where the confirming keydown can arrive after
  * compositionend has already fired; the grace after it covers the input
  * methods whose confirming key comes as a plain one instead: the first Enter
- * or Esc on that field inside the window, and only until the reader does
- * anything else.
+ * or Esc on that field inside the window, unless the reader did something
+ * else first; and its repeats while it is held.
  */
 export function isImeKeydown(e: KeyboardEvent | React.KeyboardEvent<Element>): boolean {
   const native = "nativeEvent" in e ? e.nativeEvent : e;

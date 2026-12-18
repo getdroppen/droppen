@@ -25,15 +25,18 @@ import {
 } from "./session-questions";
 import { useApi, useMachine } from "@/lib/machines/context";
 import {
+  confirmDecision,
   DecisionTimedOut,
   DecisionUnconfirmed,
+  inDoubt,
   lookAgain,
-  noteDecided,
+  noteRecord,
+  noteRefused,
   releaseDecision,
   sendDecision,
-  settleUnconfirmed,
   takeDecision,
   useDecided,
+  useDecisionInDoubt,
   useDecisionInFlight,
   useDecisionUnconfirmed,
   type DecisionRoute,
@@ -162,12 +165,13 @@ function RequestCard({
   );
   const busy = useDecisionInFlight(target);
   const unconfirmed = useDecisionUnconfirmed(target);
+  const doubted = useDecisionInDoubt(target);
   const local = useDecided<SessionQuestion>(target);
-  // The session's own state has it settled: what an answer that went unanswered left unknown is known.
-  const settledHere = record !== undefined && !questionIsOpen(record.state);
+  // What the session's own state lists: settled may be an answer the device takes back, open again is it taken back.
+  const listedOpen = record === undefined ? null : questionIsOpen(record.state);
   useEffect(() => {
-    if (target && unconfirmed && settledHere) settleUnconfirmed(target);
-  }, [target, unconfirmed, settledHere]);
+    if (target && listedOpen !== null) noteRecord(target, listedOpen);
+  }, [target, listedOpen]);
   // Where a settle that went unanswered is looked up: the device's list of the session's questions.
   const route = (target: QuestionTarget): DecisionRoute<SessionQuestion> => ({
     look: async (signal) => {
@@ -185,7 +189,7 @@ function RequestCard({
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
     // What to settle travels with the action: never the card's props at the time it lands.
-    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle }) => {
+    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle; late: boolean }) => {
       if (action.kind === "look") return lookAgain(target, route(target));
       const release = registerUnsavedState("question-draft");
       try {
@@ -208,18 +212,20 @@ function RequestCard({
         release();
       }
     },
-    onSuccess: (question, { target }) => noteDecided(target, question),
-    onError: (error, { target }) => {
+    onSuccess: (question, { target }) => confirmDecision(target, question),
+    onError: (error, { target, late }) => {
       const settled = settledQuestionOf(error);
-      if (settled) noteDecided(target, settled);
+      if (settled) noteRefused(target, settled, late);
     },
     // The mutation's own, not the call's: it runs with the card gone too.
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (action: Settle) => {
+    // After one of this page's went unanswered, a refusal may name that one: see `noteRefused`.
+    const late = target !== null && inDoubt(target);
     if ((held && action.kind !== "look") || !target || !takeDecision(target, action.kind === "look")) return;
     try {
-      settle.mutate({ target, action });
+      settle.mutate({ target, action, late });
     } catch {
       // It never started: the request is given back, as a failed settle gives it.
       releaseDecision(target);
@@ -245,8 +251,11 @@ function RequestCard({
       Object.values(draft.other).some((text) => text.trim().length > 0));
   useUnsavedState("question-draft", hasQuestionDraft);
   // A settled question is never answered again, so its draft has nothing left
-  // to restore. `expired` stays answerable and keeps its own.
-  const settled = question !== null && !questionIsOpen(question.state);
+  // to restore. `expired` stays answerable and keeps its own. Not while an
+  // answer of this page's has had no answer of its own, though: settled may
+  // then be that answer taken, which the device gives back if it cannot
+  // deliver it, and the question is answerable again, draft and all.
+  const settled = question !== null && !questionIsOpen(question.state) && !busy && !doubted;
   useEffect(() => {
     const storage = browserStorage();
     if (!settled || !storage || !draftKey) return;
