@@ -36,18 +36,19 @@
  *   calls update() on every foreground, and when the server reports a new
  *   build). Each build keeps its own cache (BUILD_CACHE), so installing one
  *   never touches what the worker in charge opens offline from: an install
- *   deletes no cache but the one it made itself, and one an install of this
- *   line left part way (INSTALLING). Activate alone lets go of the caches
- *   before it, and only once its own holds its shell and everything it boots
- *   from (`repair`), taking what is missing from them or the network: it
- *   carries what this build lists of theirs, deletes them, then every entry
- *   of its own this build does not list or whose bytes are not the listed
- *   ones — a release drops what it no longer has (a tab still running the
- *   build before loads its lazy chunks from the network). Until its cache is
- *   whole they all stay; an online navigation then repairs this build's
- *   cache, and never deletes another (it may be a newer release's). Bumping
- *   CACHE by hand is the kill switch — the next worker takes nothing from
- *   any earlier cache (docs/web-integrity.md);
+ *   deletes no cache but the one it made itself, and one an install left
+ *   part way (INSTALLING). Activate alone lets go of other caches: of those
+ *   there were when its install began (BEFORE), and only once its own holds
+ *   its shell and everything it boots from (`repair`), taking what is
+ *   missing from them or the network. It carries what this build lists of
+ *   theirs, deletes them, then every entry of its own this build does not
+ *   list or whose bytes are not the listed ones — a release drops what it no
+ *   longer has (a tab still running the build before loads its lazy chunks
+ *   from the network). Until its cache is whole they all stay; an online
+ *   navigation then repairs this build's cache, and never deletes another
+ *   (it may be a newer release's). Bumping CACHE by hand is the kill switch
+ *   — the next worker takes nothing from any earlier cache
+ *   (docs/web-integrity.md);
  * - precache: the build writes the assets it boots from into PRECACHE.
  *   Installing it fetches the shell and whatever of the boot set no cache
  *   has (good) yet — the release's new app chunk, in the background, before
@@ -84,22 +85,27 @@ function earlierCache(name) {
   return name !== BUILD_CACHE && (name === CACHE || (OLD_CACHE !== "" && name === OLD_CACHE) || name.startsWith(`${CACHE}-`));
 }
 
-/* Where a build's cache says an install is still filling it: put there
- * first by an install that makes its cache, deleted once that install has
- * everything it boots from. One still there later is an install that died
- * part way (the browser closed, the worker stopped), whose cache the next
- * install of this line deletes. A cache without it is never an install's to
- * delete, whatever it holds: it may be the one the worker in charge opens
- * offline from. */
+/* Where a build's cache says an install is filling it: put there first by
+ * every install, on the cache it fills, and taken off once it has
+ * everything it boots from. A scope's installs run one at a time, so one
+ * still there when an install begins is an install that died part way (the
+ * browser closed, the worker stopped), whatever its line: that install
+ * deletes its cache. A cache without it is never an install's to delete,
+ * whatever it holds: it may be the one the worker in charge opens offline
+ * from. */
 const INSTALLING = "/__droppen-sw/installing";
 
-function installingMark() {
-  return new Response(JSON.stringify({ build: BUILD }), { headers: { "content-type": "application/json" } });
+/* Where a build's cache keeps the names of the caches there were when its
+ * install began: the ones its activate may let go of (`retirable`). */
+const BEFORE = "/__droppen-sw/before";
+
+function record(value) {
+  return new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 }
 
-/* Whether the cache `name` is one an install of this line is filling, or left part way. */
+/* Whether the cache `name` carries an install's mark: one is filling it, or left it part way. */
 async function installing(name) {
-  return name.startsWith(`${CACHE}-`) && (await (await caches.open(name)).match(INSTALLING)) !== undefined;
+  return (await (await caches.open(name)).match(INSTALLING)) !== undefined;
 }
 
 /* Filled in by the build; empty under `vite dev`, which never registers this. */
@@ -221,16 +227,43 @@ function plain(res) {
   return names.length === 1 && names[0] === "content-type";
 }
 
-/* `cache`'s copy of the listed asset `path`, when it is the one this build
- * lists (`checkedAsset`): looked up whatever Vary it was kept with, and kept
- * again as this worker keeps it when it was not (a Vary, other headers). A
- * copy that is not is deleted. Else null. */
+/* The first of `copies` that is the listed asset `path` (`checkedAsset`), rebuilt; else null. */
+async function firstGood(path, copies) {
+  for (const copy of copies) {
+    const good = await checkedAsset(path, copy);
+    if (good !== null) return good;
+  }
+  return null;
+}
+
+/* `cache`'s copy of the listed asset `path`, rebuilt, when one is the one
+ * this build lists; else null. A cache may keep a URL once per variant (by
+ * the Vary each copy was kept with): every one is looked at. */
+async function goodCopy(cache, path) {
+  return firstGood(path, await cache.matchAll(path, { ignoreVary: true }));
+}
+
+/* This build's copy of the listed asset `path`, as `goodCopy` finds it, and
+ * from then on kept as this worker keeps an asset: one copy, with its
+ * content type alone. None of its copies the asset: they all go. A good one
+ * kept otherwise (a Vary, other headers, other copies beside it) is written
+ * under each copy's own request in turn. Each write replaces what that
+ * request matches — that copy, and a plain one — all at once, or, failing
+ * (no room), changes nothing: the cache holds a good copy all along, and
+ * still does if one fails, the asset returned all the same. */
 async function ownCopy(cache, path) {
-  const hit = await cache.match(path, { ignoreVary: true });
-  if (hit === undefined) return null;
-  const good = await checkedAsset(path, hit);
-  if (good === null || !plain(hit)) await cache.delete(path, { ignoreVary: true });
-  if (good !== null && !plain(hit)) await cache.put(path, good.clone());
+  const copies = await cache.matchAll(path, { ignoreVary: true });
+  const good = await firstGood(path, copies);
+  if (good === null) {
+    if (copies.length > 0) await cache.delete(path, { ignoreVary: true });
+    return null;
+  }
+  if (copies.length === 1 && plain(copies[0])) return good;
+  try {
+    for (const req of await cache.keys(path, { ignoreVary: true })) await cache.put(req, good.clone());
+  } catch {
+    /* kept as it was, a good copy among them */
+  }
   return good;
 }
 
@@ -464,7 +497,7 @@ async function bootSet(marked, kept) {
 async function fill(cache, earlier, url) {
   if ((await ownCopy(cache, url)) !== null) return;
   for (const from of earlier) {
-    const good = await checkedAsset(url, await from.match(url, { ignoreVary: true }));
+    const good = await goodCopy(from, url);
     if (good !== null) return cache.put(url, good);
   }
   const res = await fetchListed(url, url);
@@ -488,39 +521,48 @@ async function missing(boot, shell) {
   const out = [];
   const kept = await shellOf(await cache.match(SHELL));
   if (kept === null || kept.marked !== shell.marked || !sameBytes(kept.bytes, shell.bytes)) out.push(SHELL);
-  for (const url of boot) if ((await checkedAsset(url, await cache.match(url, { ignoreVary: true }))) === null) out.push(url);
+  for (const url of boot) if ((await goodCopy(cache, url)) === null) out.push(url);
   return out;
 }
 
 /* Fill this build's cache with its shell and the boot set — or, when any of
  * it cannot be had with the bytes this build lists (offline part way, the
- * server on another build already, the shell rewritten on its way), delete
- * the cache it made and throw. Read back by name at the end against the
- * shell it fetched: a cache deleted under it, or another shell written over
- * this one since, fails it too. Of every other cache it deletes only one an
- * install of this line left part way (INSTALLING). */
+ * server on another build already, the shell rewritten on its way, no
+ * room), delete the cache it made and throw. Read back by name at the end
+ * against the shell it fetched: a cache deleted under it, or another shell
+ * written over this one since, fails it too. Of every other cache it deletes
+ * only one an install left part way (INSTALLING); the rest it notes for its
+ * activate (BEFORE). */
 async function precache() {
+  const before = [];
   for (const name of await caches.keys()) {
-    if (name !== BUILD_CACHE && (await installing(name))) await caches.delete(name);
+    if (name === BUILD_CACHE) continue;
+    if (await installing(name)) await caches.delete(name);
+    else before.push(name);
   }
-  // This install's own cache when it makes it (or an earlier try of this very
-  // build left it part way): the one cache it may delete again.
-  const made = !(await caches.has(BUILD_CACHE)) || (await installing(BUILD_CACHE));
-  if (made) await (await caches.open(BUILD_CACHE)).put(INSTALLING, installingMark());
+  // This install's own cache when it makes it, or finds it marked or empty
+  // (an earlier try of this very build stopped part way): the one cache it
+  // may delete again. Made, marked and noted within the rollback.
+  let made = false;
   try {
+    made = !(await caches.has(BUILD_CACHE)) || (await installing(BUILD_CACHE)) || (await (await caches.open(BUILD_CACHE)).keys()).length === 0;
+    const cache = await caches.open(BUILD_CACHE);
+    await cache.put(INSTALLING, record({ build: BUILD }));
+    await cache.put(BEFORE, record(before));
     const shell = await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
     if (!shell) throw new Error(`${ENTRY}: not this build's shell`);
-    const cache = await caches.open(BUILD_CACHE);
     const earlier = await earlierCaches();
     const boot = await bootSet(shell.marked, [cache, ...earlier]);
     for (const url of boot) await fill(cache, earlier, url);
+    // Unmarked, then read back: a cache deleted under it is, by name, an
+    // empty one by now, with neither the mark to take off nor what it put in.
+    if (!(await (await caches.open(BUILD_CACHE)).delete(INSTALLING))) throw new Error(`${BUILD_CACHE}: lost its mark`);
     const lost = await missing(boot, shell);
     if (lost.length > 0) throw new Error(`${BUILD_CACHE} lost ${lost.join(", ")}`);
-    await (await caches.open(BUILD_CACHE)).delete(INSTALLING);
-    // Still marked, its cache would be the next install's to delete.
-    if (await installing(BUILD_CACHE)) throw new Error(`${BUILD_CACHE}: still marked as installing`);
   } catch (err) {
+    // A cache of this build there before keeps what it had, unmarked.
     if (made) await caches.delete(BUILD_CACHE).catch(() => undefined);
+    else await caches.open(BUILD_CACHE).then((cache) => cache.delete(INSTALLING)).catch(() => undefined);
     throw err;
   }
 }
@@ -543,7 +585,7 @@ async function carryFrom(from, cache) {
     try {
       const path = assetPath(req.url);
       if (path === null || (await ownCopy(cache, path)) !== null) continue;
-      const good = await checkedAsset(path, await from.match(req, { ignoreVary: true }));
+      const good = await goodCopy(from, path);
       if (good !== null) await cache.put(path, good);
     } catch {
       /* this one stays behind */
@@ -554,7 +596,8 @@ async function carryFrom(from, cache) {
 /* Make this build's cache hold its shell (fetched again if a page wrote over
  * it) and everything it boots from, what is missing taken from an earlier
  * cache or the network where they have it. Writes this build's cache alone.
- * Whether it holds all of it now. */
+ * Whether it holds all of it now: for a shell a hub marked (true) or not
+ * (false), or null when it does not. */
 async function repair() {
   const cache = await caches.open(BUILD_CACHE);
   let shell = await shellOf(await cache.match(SHELL));
@@ -567,7 +610,7 @@ async function repair() {
       /* offline */
     }
   }
-  if (!shell) return false;
+  if (!shell) return null;
   const earlier = await earlierCaches();
   const boot = await bootSet(shell.marked, [cache, ...earlier]);
   for (const url of boot) {
@@ -577,29 +620,29 @@ async function repair() {
       /* offline, or not to be had: stays missing */
     }
   }
-  return (await missing(boot, shell)).length === 0;
+  return (await missing(boot, shell)).length === 0 ? shell.marked : null;
 }
 
-/* The caches activate may let go of: every one but this build's, and but one
- * an install of this line is filling (a newer release's, under way) — taken
- * as they are when it starts, so one made or finished since is never among
- * them. */
+/* The caches activate may let go of: those there were when this build's
+ * install began, as it noted them (BEFORE). One made since — a newer
+ * release's, being installed or installed meanwhile, of this line or
+ * another — is never among them; none is, when the note is gone. */
 async function retirable() {
-  const out = [];
-  for (const name of await caches.keys()) {
-    if (name !== BUILD_CACHE && !(await installing(name))) out.push(name);
-  }
-  return out;
+  const note = await (await caches.open(BUILD_CACHE)).match(BEFORE);
+  const names = note === undefined ? [] : await note.json();
+  return Array.isArray(names) ? names.filter((name) => typeof name === "string" && name !== BUILD_CACHE) : [];
 }
 
 /* Let go of the caches `names`, this build's cache whole: what this build
- * lists of theirs carried over, each deleted, then this build's own pruned to
- * what it lists — an asset it no longer has, a copy that is not the asset, an
- * older shell, and anything else (an older worker's records) go. */
+ * lists of theirs carried over, each deleted — but one an install has taken
+ * up since (marked: a build installed again) — then this build's own pruned
+ * to what it lists: an asset it no longer has, a copy that is not the asset,
+ * an older shell, and anything else (its install's notes, an older worker's
+ * records) go. */
 async function retire(names) {
   const cache = await caches.open(BUILD_CACHE);
   for (const name of names) {
-    if (!(await caches.has(name))) continue;
+    if (!(await caches.has(name)) || (await installing(name))) continue;
     if (earlierCache(name)) await carryFrom(await caches.open(name), cache);
     await caches.delete(name);
   }
@@ -619,30 +662,35 @@ async function retire(names) {
   }
 }
 
-/* Set once this build's cache is known whole. */
-let whole = false;
+/* Which shell this build's cache is known to hold with everything that
+ * shell boots from: a hub's (true), a local server's (false), or neither
+ * yet (null). */
+let wholeFor = null;
 
-/* After an online navigation that brought this build's shell: while this
- * build's cache may not hold all it boots from (activate could not make it
- * so — offline, say), make it so. Asked cheaply first: whether every entry
- * is there at all (a copy that is not the asset is caught when it is asked
- * for). Writes this build's cache alone: another cache is never this
- * worker's to delete here — it may be a newer release's, installed since. */
-async function repairIfPending() {
-  if (whole) return;
+/* After an online navigation that brought this build's `shell` (kept, a hub's
+ * or not): unless this build's cache is known whole for that shell, make it
+ * so — activate could not (offline, say), or the same build now comes from
+ * the other kind of server. Asked cheaply first: whether that shell is the
+ * one kept, and every entry of its boot set (`bootSet`: the cloud app's
+ * chunks on a hub's page, the shown languages') is there at all (a copy
+ * that is not the asset is caught when it is asked for). Writes this
+ * build's cache alone: another cache is never this worker's to delete here
+ * — it may be a newer release's, installed since. */
+async function repairIfPending(shell) {
+  if (wholeFor === shell.marked) return;
   const cache = await caches.open(BUILD_CACHE);
-  const shell = await shellOf(await cache.match(SHELL));
-  if (shell) {
+  const kept = await shellOf(await cache.match(SHELL));
+  if (kept !== null && kept.marked === shell.marked) {
     let there = true;
-    for (const url of [...PRECACHE, ...(shell.marked ? PRECACHE_CLOUD : [])]) {
+    for (const url of await bootSet(kept.marked, [cache, ...(await earlierCaches())])) {
       if ((await cache.match(url, { ignoreVary: true })) === undefined) there = false;
     }
     if (there) {
-      whole = true;
+      wholeFor = kept.marked;
       return;
     }
   }
-  whole = await repair();
+  wholeFor = await repair();
 }
 
 self.addEventListener("activate", (e) => {
@@ -651,8 +699,8 @@ self.addEventListener("activate", (e) => {
       // In charge now. What was there before it goes once its own cache is
       // whole, and only then: until then all of it stays.
       const before = await retirable().catch(() => []);
-      whole = await repair().catch(() => false);
-      if (whole) await retire(before).catch(() => undefined);
+      wholeFor = await repair().catch(() => null);
+      if (wholeFor !== null) await retire(before).catch(() => undefined);
       await self.clients.claim();
     })(),
   );
@@ -682,7 +730,7 @@ self.addEventListener("fetch", (e) => {
           if (res.ok) {
             e.waitUntil(
               keepShell(res.clone())
-                .then((shell) => shell && repairIfPending())
+                .then((shell) => shell && repairIfPending(shell))
                 .catch(() => undefined),
             );
           }
@@ -733,7 +781,8 @@ self.addEventListener("fetch", (e) => {
         }
         const res = await fetchListed(req, path);
         if (res === null) return refused(path);
-        if (res.ok) e.waitUntil(cache.put(path, res.clone()));
+        // Kept if there is room: served either way.
+        if (res.ok) e.waitUntil(cache.put(path, res.clone()).catch(() => undefined));
         return res;
       })(),
     );
