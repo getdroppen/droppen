@@ -516,6 +516,34 @@ test("the /v1/me store: a read still out when the store stops, a plan message he
   assert.equal(reads.length, 1, "stopped: nothing read again");
 });
 
+test("the /v1/me store: a read from before a stop that lands after the read made since says nothing over it", async () => {
+  const viewOf = (p: PlanView): AccountView => ({
+    account: "a-1",
+    email: { address: "", verified: true, verification: "off", dueMs: null, delivery: null, deliveryError: null },
+    plan: p,
+    chainSeq: 3,
+    machines: [],
+    devices: [],
+  });
+  const reads: ((view: AccountView) => void)[] = [];
+  const store = new MeStore(() => new Promise<AccountView>((resolve) => reads.push(resolve)), { settleMs: 1 });
+  let changes = 0;
+  store.onChange(() => changes++);
+  const old = store.refresh();
+  store.stop();
+  const fresh = store.refresh();
+  assert.equal(reads.length, 2, "a read of its own after the stop");
+  reads[1]!(viewOf(pro({ usage: { devices: 5 } })));
+  await fresh;
+  const told = changes;
+  reads[0]!(viewOf(plan({ usage: { devices: 4 } })));
+  await old;
+  assert.equal(store.plan?.id, "pro", "the newer read's plan stands");
+  assert.equal(store.view?.plan?.usage.devices, 5);
+  assert.equal(changes, told, "and nothing is told of the older one");
+  store.stop();
+});
+
 test("every new string has its zh-TW and ja", () => {
   for (const key of [
     "{{name}} ({{id}})",
