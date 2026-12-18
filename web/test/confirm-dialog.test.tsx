@@ -181,3 +181,167 @@ test("with no dialog host on the page, the browser's own is asked", async () => 
     window.prompt = prompt;
   }
 });
+
+test("the message describes the dialog, so it is read out with the focused button or field", async (t) => {
+  await host(t);
+  const { answer } = await asked(() => requestConfirm("Stop the task? It cannot be resumed.", { danger: true, confirmLabel: "stop" }));
+  const described = dialog()!.getAttribute("aria-describedby");
+  assert.ok(described, "the dialog names its description");
+  assert.match(document.getElementById(described!)?.textContent ?? "", /Stop the task\? It cannot be resumed\./);
+  await act(async () => void click(button("cancel")!));
+  assert.equal(await answer, false);
+  await settle();
+
+  const prompt = await asked(() => requestPrompt("terminal name:", { value: "build" }));
+  const field = dialog()!.querySelector<HTMLInputElement>("input")!;
+  const id = dialog()!.getAttribute("aria-describedby");
+  assert.match(document.getElementById(id ?? "")?.textContent ?? "", /terminal name:/, "a prompt's question too");
+  assert.equal(document.getElementById(id ?? "")?.getAttribute("for"), field.id, "still the label of its field");
+  await act(async () => void key(field, "Escape"));
+  assert.equal(await prompt.answer, null);
+});
+
+test("a double click answers the first question only: its second press lands on the next one's button and is not a press there", async (t) => {
+  await host(t);
+  const dbl = (el: Element, detail: number) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, detail }));
+  const answered: string[] = [];
+  let first!: Promise<boolean>;
+  let second!: Promise<boolean>;
+  let third!: Promise<boolean>;
+  await act(async () => {
+    first = requestConfirm("first?", { danger: true, confirmLabel: "archive" });
+    second = requestConfirm("second?", { danger: true, confirmLabel: "archive" });
+    third = requestConfirm("third?");
+    void second.then(() => answered.push("second"));
+    void third.then(() => answered.push("third"));
+  });
+  await settle();
+  // The pointer stays put; the button under it is the next question's by the second press.
+  await act(async () => void dbl(button("archive")!, 1));
+  assert.equal(await first, true);
+  await settle();
+  assert.match(dialog()?.textContent ?? "", /second\?/);
+  await act(async () => void dbl(button("archive")!, 2));
+  await settle();
+  assert.deepEqual(answered, [], "the danger button of the second question was not pressed by the first's double click");
+  await act(async () => void dbl(dialog()!.querySelector('[aria-label="cancel"]')!, 2));
+  await act(async () => void dbl(button("cancel")!, 2));
+  await settle();
+  assert.deepEqual(answered, [], "nor its cancel, nor its ×");
+  assert.match(dialog()?.textContent ?? "", /second\?/, "still asked");
+
+  // A key's press (detail 0) and a fresh click (detail 1) still answer.
+  await act(async () => void dbl(button("archive")!, 0));
+  assert.equal(await second, true);
+  await settle();
+  await act(async () => void dbl(button("confirm")!, 1));
+  assert.equal(await third, true);
+});
+
+test("while a question is asked the view is held, so the app's chords that change it wait; let go once it is answered", async (t) => {
+  const { NewSessionHotkey, IS_MAC } = await import("../src/features/sessions/new-session-open.js");
+  const { viewHeld } = await import("../src/lib/view-hold.js");
+  // The shell as the app has it: the chord beside the routed view, the dialog host beside both.
+  const { router } = harness;
+  const rootRoute = router.createRootRoute({
+    component: () => (
+      <>
+        <router.Outlet />
+        <NewSessionHotkey here={harness.LOCAL} desktop={false} />
+        <ConfirmHost />
+      </>
+    ),
+  });
+  const route = (path: string) => router.createRoute({ getParentRoute: () => rootRoute, path, component: () => null });
+  const routes = router.createRouter({
+    routeTree: rootRoute.addChildren([route("sessions"), route("sessions/new")]),
+    history: router.createMemoryHistory({ initialEntries: ["/sessions"] }),
+  });
+  await routes.load();
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<router.RouterProvider router={routes} />, { withRouter: false });
+  });
+  const path = () => routes.state.location.pathname;
+  t.after(() => page.unmount());
+  const chord = () =>
+    act(async () => {
+      window.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "O", code: "KeyO", shiftKey: true, metaKey: IS_MAC, ctrlKey: !IS_MAC, bubbles: true, cancelable: true }),
+      );
+      await sleep(20);
+    });
+  assert.equal(viewHeld(), false, "nothing asked, nothing held");
+  const { answer } = await asked(() => requestConfirm("Archive all?"));
+  assert.equal(viewHeld(), true, "held while asked");
+  await chord();
+  assert.equal(path(), "/sessions", "the new-session chord does nothing behind the question");
+  await act(async () => void click(button("cancel")!));
+  assert.equal(await answer, false);
+  await settle();
+  assert.equal(viewHeld(), false, "let go once answered");
+  await chord();
+  await until("the chord's new-session address", () => path() === "/sessions/new");
+});
+
+test("a host that goes for good answers what it was asking no, and a page put in its place does not ask it again", async () => {
+  let unmounted!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    unmounted = await harness.mountTree(<ConfirmHost />, { withRouter: false, flushMs: 0 });
+  });
+  let confirm!: Promise<boolean>;
+  let prompt!: Promise<string | null>;
+  await act(async () => {
+    confirm = requestConfirm("archive all on this device?");
+    prompt = requestPrompt("terminal name:");
+  });
+  await until("asked", () => dialog() !== null);
+  await act(async () => unmounted.unmount());
+  assert.equal(await confirm, false, "the confirmation is no");
+  assert.equal(await prompt, null, "the prompt is cancelled");
+
+  // Another device's page: the host is a new one, in the same commit as the old one goes.
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<ConfirmHost key="a" />, { withRouter: false, flushMs: 0 });
+  });
+  let fromA!: Promise<boolean>;
+  let fromA2!: Promise<string | null>;
+  await act(async () => {
+    fromA = requestConfirm("stop the task on device a?");
+    fromA2 = requestPrompt("rename on device a:");
+  });
+  await until("asked", () => dialog() !== null);
+  await act(async () => page.rerender(<ConfirmHost key="b" />));
+  assert.equal(await fromA, false, "device a's question is not asked on device b's page");
+  assert.equal(await fromA2, null);
+  await settle();
+  assert.equal(dialog(), null, "nothing drawn on the new page");
+  const { answer } = await asked(() => requestConfirm("asked on device b?"));
+  await act(async () => void click(button("confirm")!));
+  assert.equal(await answer, true, "and the new host asks what is asked on it");
+  await act(async () => page.unmount());
+});
+
+test("under StrictMode the host's replayed mount keeps what it is asking", async () => {
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <React.StrictMode>
+        <ConfirmHost />
+      </React.StrictMode>,
+      { withRouter: false, flushMs: 0 },
+    );
+  });
+  let pending!: Promise<boolean>;
+  let done = false;
+  await act(async () => {
+    pending = requestConfirm("first?");
+    void pending.then(() => (done = true));
+  });
+  await until("asked", () => dialog() !== null);
+  await settle();
+  assert.equal(done, false, "still asked");
+  await act(async () => page.unmount());
+  assert.equal(await pending, false, "answered no once the host is gone");
+});

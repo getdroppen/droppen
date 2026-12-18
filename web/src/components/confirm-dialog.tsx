@@ -8,13 +8,17 @@
  * a second one waits for the first to be answered. `<ConfirmHost />` draws
  * them, mounted once per page (by the plugin registry, whose plugins ask
  * through it too: `host.ui.confirm`). With no host on the page — a test
- * drawing one view alone — the browser's own is asked instead.
+ * drawing one view alone — the browser's own is asked instead. A question
+ * belongs to the page that asked it: when the host drawing it goes for good
+ * (another device's page put in its place), it is answered no, never asked
+ * again there.
  */
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription } from "@/components/ui/dialog";
 import { cn } from "@/lib/cn";
 import { isImeKeydown } from "@/lib/ime";
+import { holdView } from "@/lib/view-hold";
 
 export interface ConfirmOptions {
   title?: string;
@@ -77,16 +81,53 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
+/** The hosts on the page, each by its own token: one remounted in place (StrictMode) keeps it. */
+const hosts = new Set<object>();
+
+/** Every question still asked, answered no: the page that asked them is gone. */
+function dropAll() {
+  const dropped = queue;
+  queue = [];
+  changed();
+  for (const question of dropped) {
+    if (question.kind === "confirm") question.answer(false);
+    else question.answer(null);
+  }
+}
+
+/**
+ * The second press of a double click (`detail` 2 and on): never an answer.
+ * The first one answers, the next question is drawn under the pointer at
+ * once, and the second would answer that. A key's press is `detail` 0.
+ */
+const repeatClick = (event: Event | undefined) => event instanceof MouseEvent && event.detail > 1;
+
 /** Mounted once, by the plugin registry. */
 export function ConfirmHost() {
   const current = useSyncExternalStore(subscribe, () => queue[0] ?? null);
+  const asking = current !== null;
+  const token = useRef({});
+  useEffect(() => {
+    const self = token.current;
+    hosts.add(self);
+    return () => {
+      hosts.delete(self);
+      // A microtask later: StrictMode's replay has put this host back by then.
+      queueMicrotask(() => {
+        if (!hosts.has(self)) dropAll();
+      });
+    };
+  }, []);
+  // The app's chords that change the view behind the question wait for its answer.
+  useEffect(() => (asking ? holdView() : undefined), [asking]);
   return (
     <Dialog
-      open={current !== null}
+      open={asking}
       onOpenChange={(open, details) => {
         if (open || !current) return;
-        // The input method's Esc closes its candidates, not the question.
-        if (details.reason === "escape-key" && isImeKeydown(details.event)) {
+        // The input method's Esc closes its candidates, not the question; a
+        // double click's second press on the × is not a cancel.
+        if ((details.reason === "escape-key" && isImeKeydown(details.event)) || repeatClick(details.event)) {
           details.cancel();
           return;
         }
@@ -122,12 +163,19 @@ function Asked({ question }: { question: Question }) {
           e.preventDefault();
           if (!empty) settle(question, question.kind === "prompt" ? value.trim() : true);
         }}
+        // Neither button takes a double click's second press: not submitted, not cancelled.
+        onClickCapture={(e) => {
+          if (repeatClick(e.nativeEvent)) e.preventDefault();
+        }}
       >
         {question.kind === "prompt" ? (
           <>
-            <label htmlFor={fieldId} className="block text-xs break-words whitespace-pre-wrap text-fg">
+            <DialogDescription
+              render={<label htmlFor={fieldId} />}
+              className="block text-xs break-words whitespace-pre-wrap text-fg"
+            >
               {question.message}
-            </label>
+            </DialogDescription>
             <input
               id={fieldId}
               ref={field}
@@ -144,12 +192,14 @@ function Asked({ question }: { question: Question }) {
             />
           </>
         ) : (
-          <p className="text-xs break-words whitespace-pre-wrap text-fg">{question.message}</p>
+          <DialogDescription className="text-xs break-words whitespace-pre-wrap text-fg">{question.message}</DialogDescription>
         )}
         <div className="flex justify-end gap-2 pt-3">
           <button
             type="button"
-            onClick={() => settle(question, null)}
+            onClick={(e) => {
+              if (!e.defaultPrevented) settle(question, null);
+            }}
             className="flex h-7 items-center px-3 font-mono text-2xs text-muted hover:bg-hover hover:text-fg pointer-coarse:h-11"
           >
             {question.cancelLabel ?? t("cancel")}

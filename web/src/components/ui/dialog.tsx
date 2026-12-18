@@ -4,6 +4,8 @@ import { cn } from "@/lib/cn";
 
 export const Dialog = BaseDialog.Root;
 export const DialogTrigger = BaseDialog.Trigger;
+/** What the dialog says, beyond its title: read out with it (`aria-describedby`). */
+export const DialogDescription = BaseDialog.Description;
 
 export function DialogContent({
   title,
