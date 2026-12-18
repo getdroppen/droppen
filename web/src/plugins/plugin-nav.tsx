@@ -42,7 +42,7 @@ function LocalPluginNav({ className }: { className: string }) {
               aria-label={label}
               data-plugin={plugin.id}
               className={className}
-              activeProps={{ className: "!bg-fg !text-bg" }}
+              activeProps={{ className: "!bg-selected !text-fg" }}
             />
           }
         >
@@ -65,7 +65,7 @@ function LocalPluginNav({ className }: { className: string }) {
             data-plugin={status.id}
             data-plugin-stranded=""
             className={className}
-            activeProps={{ className: "!bg-fg !text-bg" }}
+            activeProps={{ className: "!bg-selected !text-fg" }}
           />
         }
       >
@@ -99,7 +99,7 @@ function CloudPluginNav({ className, machine }: { className: string; machine: Ma
               aria-label={label}
               data-plugin={plugin.id}
               className={className}
-              activeProps={{ className: "!bg-fg !text-bg" }}
+              activeProps={{ className: "!bg-selected !text-fg" }}
             />
           }
         >
@@ -127,7 +127,7 @@ function CloudPluginNav({ className, machine }: { className: string; machine: Ma
               aria-label={label}
               data-plugin={status.id}
               className={className}
-              activeProps={{ className: "!bg-fg !text-bg" }}
+              activeProps={{ className: "!bg-selected !text-fg" }}
             />
           }
         >

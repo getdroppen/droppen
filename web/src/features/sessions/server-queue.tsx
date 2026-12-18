@@ -4,6 +4,7 @@ import { CircleNotchIcon, ArrowClockwiseIcon, XIcon, LightningIcon } from "@phos
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
+import { requestConfirm } from "@/components/confirm-dialog";
 import { userTextKind } from "@/features/sessions/cross-session";
 import { QueuedPeerLine, QueuedReceiptLine } from "@/features/sessions/peer-message";
 import {
@@ -367,7 +368,7 @@ export function ServerQueue({
       restartId={restartId}
       notice={notice}
       receipts={receipts}
-      onSteer={(qid) => {
+      onSteer={async (qid) => {
         const restart = qid === restartId;
         // The one press in this panel that destroys something. The server will
         // do it without arguing — that is the fix for a park with no way out —
@@ -383,7 +384,8 @@ export function ServerQueue({
               : t(
                   "This message needs different settings, so the session has to restart. That kills whatever work it is still minding. Restart now?",
                 );
-          if (!window.confirm(ask)) return;
+          // In the app's own dialog: the macOS app's webview answers `window.confirm` with no, unseen.
+          if (!(await requestConfirm(ask, { confirmLabel: t("restart"), danger: true }))) return;
         }
         setNotice(null);
         act.mutate({ qid, steer: true, restart, session });

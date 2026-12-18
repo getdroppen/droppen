@@ -117,7 +117,7 @@ export function DeviceFilterBar({
       data-device-choice={key}
       onClick={() => value !== key && onChange(key)}
       className={cn(
-        "flex h-6.5 max-w-full min-w-0 items-center gap-1.5 border px-2 font-mono text-2xs font-medium whitespace-nowrap",
+        "flex h-6.5 max-w-full min-w-0 items-center gap-1.5 rounded-sm border px-2 font-mono text-2xs font-medium whitespace-nowrap",
         value === key ? "border-fg bg-fg text-bg" : "border-border-strong bg-bg text-muted hover:text-fg",
       )}
       {...extra}

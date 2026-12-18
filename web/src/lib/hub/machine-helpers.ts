@@ -82,3 +82,53 @@ export class FrameQueue {
     return this.frames.splice(0);
   }
 }
+
+/** What carries a channel's frames: a relay connection, or the hub's. */
+export interface Carrier {
+  reserve(route: (frame: Frame) => void): number;
+  release(ch: number): void;
+  send(frame: Frame): boolean;
+}
+
+/**
+ * A channel being opened on `carrier` (`ch` reserved, its frames to `route`)
+ * until a driver takes it over. Let go of before that — no answer in time, a
+ * handshake that failed — a channel the other end may still hold (its `OPEN`
+ * went out, and no close came back for it: from that end, or the
+ * connection's own `LINK_LOST`) is closed there first, on the connection that
+ * opened it; otherwise it keeps its place in both ends' count of channels
+ * until that connection goes, and enough of them refuse the next.
+ */
+export class ChannelOpening {
+  readonly ch: number;
+  private sent = false;
+  private ended = false;
+
+  constructor(
+    private readonly carrier: Carrier,
+    route: (frame: Frame) => void,
+  ) {
+    this.ch = carrier.reserve((frame) => {
+      if (frame.type === "close") this.ended = true;
+      route(frame);
+    });
+  }
+
+  /** Ask the carrier for a channel to `peer`. */
+  open(peer: string): void {
+    if (this.carrier.send({ type: "open", ch: this.ch, peer })) this.sent = true;
+  }
+
+  /** Close it at the other end, if it may be open there, and only once. */
+  close(reason: string): void {
+    if (!this.sent || this.ended) return;
+    this.ended = true;
+    this.carrier.send({ type: "close", ch: this.ch, code: 1000, reason });
+  }
+
+  /** Let go of it here, closed at the other end first ({@link close}). */
+  release(): void {
+    this.close("the page gave up on the channel");
+    this.carrier.release(this.ch);
+  }
+}

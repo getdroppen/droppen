@@ -259,12 +259,22 @@ function AttachmentThumb({ attachment: a, onRemove }: { attachment: ComposerAtta
         </span>
       )}
       {a.status === "uploading" && <CircleNotchIcon className="absolute inset-0 m-auto size-4 animate-spin text-fg" />}
+      {/* Shown on hover, and with no hover to give: by Tab, on a touch screen
+          (one beside a mouse too: `any-pointer`), and always once failed — a
+          failed one holds sending until it goes. The press target is larger
+          than the mark (`after:`). Named by its file: a row of them is not a
+          row of the same button. */}
       <button
         type="button"
         title={t("remove attachment")}
+        aria-label={t("remove {{name}}", { name: a.name })}
         onClick={onRemove}
         data-signal="danger"
-        className="absolute -top-1 -right-1 hidden size-3.5 items-center justify-center bg-danger text-white group-hover:flex"
+        className={cn(
+          "absolute -top-1 -right-1 flex size-3.5 items-center justify-center bg-danger text-white after:absolute after:-inset-1 any-pointer-coarse:after:-inset-2",
+          a.status !== "error" &&
+            "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
+        )}
       >
         <XIcon className="size-2.5" />
       </button>

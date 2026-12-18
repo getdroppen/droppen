@@ -839,12 +839,17 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
         Ok(parsed) => parsed,
         Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
     };
-    let url = format!("{base_url}{path}");
-    let mut request = client.post(&url).bearer_auth(token).json(&parsed);
-    if let Some(wait) = longer_wait(path) {
-        request = request.timeout(wait);
+    execute_request(post(client, base_url, path, token, &parsed)).await
+}
+
+/// A POST of `body` to `path`, waiting as long as a call to it gets
+/// ([`longer_wait`]).
+fn post(client: &reqwest::Client, base_url: &str, path: &str, token: &str, body: &impl Serialize) -> reqwest::RequestBuilder {
+    let request = client.post(format!("{base_url}{path}")).bearer_auth(token).json(body);
+    match longer_wait(path) {
+        Some(wait) => request.timeout(wait),
+        None => request,
     }
-    execute_request(request).await
 }
 
 /// `send_message`, under an idempotency key: the caller's, or one minted
@@ -870,9 +875,7 @@ async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut
         Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
     };
     let key = parsed.idempotency_key.clone().unwrap_or_default();
-    let url = format!("{base_url}{AGENTS_SEND_PATH}");
-    let request = client.post(&url).bearer_auth(token).json(&parsed).timeout(SPAWN_HTTP_TIMEOUT);
-    match answered(request).await {
+    match answered(post(client, base_url, AGENTS_SEND_PATH, token, &parsed)).await {
         Ok(result) => result,
         Err(error) => ToolCallResult::text(
             format!(
@@ -885,10 +888,9 @@ async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut
 }
 
 /// The wait a call to `path` gets in place of the client's [`HTTP_TIMEOUT`]:
-/// a start's, which may start the target's agent first, as a send may
-/// ([`send_message`]).
+/// a send's or a start's, which may start the target's agent first.
 fn longer_wait(path: &str) -> Option<Duration> {
-    (path == AGENTS_SESSIONS_PATH).then_some(SPAWN_HTTP_TIMEOUT)
+    matches!(path, AGENTS_SEND_PATH | AGENTS_SESSIONS_PATH).then_some(SPAWN_HTTP_TIMEOUT)
 }
 
 async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {

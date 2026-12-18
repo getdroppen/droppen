@@ -30,6 +30,7 @@ const {
 } = await import("../src/features/sessions/session-permissions.js");
 type Transport = import("../src/lib/transport/index.js").Transport;
 type SessionPermission = import("../src/features/sessions/session-permissions.js").SessionPermission;
+type PermissionHold = import("../src/features/sessions/permission-card.js").PermissionHold;
 
 interface Sent {
   method: string;
@@ -63,7 +64,13 @@ afterEach(async () => {
   root = null;
 });
 
-function mountWith(sent: Sent[], handler: (req: Request, body: unknown) => Response, permissions: SessionPermission[]) {
+/** The dock for `permissions`, deciding into session `sess-1` unless `props` says where (or nowhere) and whether it waits. */
+function mountWith(
+  sent: Sent[],
+  handler: (req: Request, body: unknown) => Response,
+  permissions: SessionPermission[],
+  props: { session?: { source: "acp"; id: string }; hold?: PermissionHold | null } = { session: { source: "acp", id: "sess-1" } },
+) {
   const transport: Transport = {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
@@ -87,7 +94,7 @@ function mountWith(sent: Sent[], handler: (req: Request, body: unknown) => Respo
     root!.render(
       <QueryClientProvider client={queries}>
         <MachineProvider machine={LOCAL}>
-          <PendingPermissions permissions={permissions} session={{ source: "acp", id: "sess-1" }} />
+          <PendingPermissions permissions={permissions} {...props} />
         </MachineProvider>
       </QueryClientProvider>,
     );
@@ -179,4 +186,39 @@ test("409 permission_settled settles the card with the winning decision without 
   assert.deepEqual(sent[0]!.body, { cancel: true });
   assert.equal(document.querySelector('[data-signal="failed"]'), null, "race loss is not shown as an error");
   assert.match(document.querySelector('[data-settled="resolved"]')!.textContent!, /Allow once.*bob/);
+});
+
+const posts = (sent: Sent[]) => sent.filter((s) => s.method === "POST");
+
+test("a hold keeps a pending permission's options shut and says why: its retry is offered, and a press sends nothing", async () => {
+  const sent: Sent[] = [];
+  let retried = 0;
+  await mountWith(sent, () => Response.json({}), [samplePermission()], {
+    session: { source: "acp", id: "sess-1" },
+    hold: { note: "checking that this session's agent is still set up…", retry: () => void retried++ },
+  });
+  assert.equal(container.querySelector("fieldset")?.disabled, true, "offered, not yet to be pressed");
+  assert.match(container.querySelector("[data-permission-hold]")?.textContent ?? "", /checking that this session's agent is still set up/);
+  await click(container.querySelector<HTMLElement>('[data-permission-option="once"]'));
+  await settle();
+  assert.deepEqual(posts(sent), [], "nothing is decided while it waits");
+  await click(container.querySelector<HTMLElement>("[data-permission-retry]"));
+  assert.equal(retried, 1, "the retry is the hold's");
+});
+
+test("with nowhere to send a decision, a pending permission is shown, not offered, and not drawn as settled", async () => {
+  const sent: Sent[] = [];
+  await mountWith(sent, () => Response.json({}), [samplePermission()], {});
+  const card = container.querySelector<HTMLElement>("[data-permission-id]");
+  assert.equal(card?.getAttribute("data-permission"), "pending", "the prompt is shown");
+  assert.equal(container.querySelector("[data-permission-option]") === null, true, "with nothing to press");
+  assert.doesNotMatch(card?.textContent ?? "", /cancelled|decided|✓|⊘/, "it is still open on the device");
+  assert.deepEqual(posts(sent), []);
+});
+
+test("with nowhere to send a decision, a pending permission says it waits for one", async () => {
+  await mountWith([], () => Response.json({}), [samplePermission()], {});
+  const settled = container.querySelector<HTMLElement>('[data-settled="pending"]');
+  assert.match(settled?.textContent ?? "", /waiting for a decision/);
+  assert.equal(settled?.className.includes("text-warn-fg"), true, "in the tone of something still asked");
 });

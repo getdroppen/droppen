@@ -21,6 +21,7 @@ import {
   type AccountQuota,
 } from "@/features/accounts/use-accounts";
 import { cn } from "@/lib/cn";
+import { isImeKeydown } from "@/lib/ime";
 import type { IconComponent } from "@/lib/icon";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { usePrefs } from "@/lib/machines/queries";
@@ -809,13 +810,9 @@ export function ModelSelect({
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            finish(draft);
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            finish(null);
-          }
+          if ((e.key !== "Enter" && e.key !== "Escape") || isImeKeydown(e)) return;
+          e.preventDefault();
+          finish(e.key === "Enter" ? draft : null);
         }}
         onBlur={() => finish(draft)}
         autoComplete="off"

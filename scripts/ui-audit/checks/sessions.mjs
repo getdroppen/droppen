@@ -637,6 +637,10 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
  * The session sidebar grouped by directory (`?fixture=session-list`): the
  * headings keep the order work was started in while the quiet-but-newer
  * projects sit above the loud-older one, and only rows move inside a group.
+ * Its rows are small rounded cards (docs/ui-spec.md §3): V1/V2 hold on every
+ * row, heading, badge and state edge, at rest (the open session's row drawn)
+ * and with a working row under the pointer, whose fill brings its edge into
+ * the corner check.
  */
 async function auditSessionList(theme, view, context) {
   const page = await context.newPage();
@@ -647,11 +651,27 @@ async function auditSessionList(theme, view, context) {
     [...document.querySelectorAll("[data-audit-row='sidebar'] [data-label]")].map((e) => e.textContent),
   );
   await snap(page.locator("[data-fixture-root]"), { path: `${out}/session-list-${theme}-${view.name}.png`, animations: "disabled" });
-  results.push({ mode: "session-list", theme, viewport: view.name, headings });
+  const current = await page.locator('[data-audit-row="sidebar"] a[aria-current="page"]').count();
+  const resting = (await inspectVisualInvariants(page)).invalidRadiusShadow;
+  await page.locator('[data-audit-row="sidebar"] a[href$="/gamma-4"]').hover();
+  const hovered = (await inspectVisualInvariants(page)).invalidRadiusShadow;
+  await snap(page.locator("[data-fixture-root]"), { path: `${out}/session-list-hover-${theme}-${view.name}.png`, animations: "disabled" });
+  results.push({ mode: "session-list", theme, viewport: view.name, headings, current, resting, hovered });
   // beta started newest, then gamma; alpha is loudest but oldest.
   const expected = ["beta", "gamma", "alpha"];
   if (headings.join(",") !== expected.join(","))
     failures.push({ theme, viewport: view.name, fixture: "session-list", id: "session-list.headings", actual: headings, expected });
+  if (current !== 1)
+    failures.push({ theme, viewport: view.name, fixture: "session-list", id: "session-list.current", actual: current, expected: "the open session's row, once" });
+  if (resting.length || hovered.length)
+    failures.push({
+      theme,
+      viewport: view.name,
+      fixture: "session-list",
+      id: "session-list.radius-shadow",
+      actual: { resting: resting.slice(0, 5), hovered: hovered.slice(0, 5) },
+      expected: "V1/V2 on the rows, headings, badges and edges, at rest and with a working row hovered",
+    });
   await page.close();
 }
 
