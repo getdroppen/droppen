@@ -251,3 +251,29 @@ async fn a_switch_far_back_in_the_transcript_is_the_conversation_reopened() {
         .shutdown()
         .await;
 }
+
+/// What a reopened conversation replays goes into a transcript with none of
+/// the conversation left, and only there: one that has it stays as it is.
+#[tokio::test]
+async fn a_transcript_with_no_conversation_left_takes_the_reopened_replay() {
+    let session = idle_session().await;
+    let file = session.transcript().await;
+    std::fs::write(session.work.join("replay_on_load"), "1").expect("replay_on_load");
+
+    session.send("second").await.expect("send");
+    wait_turn_done(&session.providers, &session.session_id, 2, &session.log).await;
+    let text = std::fs::read_to_string(&file).expect("read transcript");
+    assert!(!text.contains("replayed 0"), "the conversation was there already: {text}");
+    session.agy().agy_runs().handle_for_test(&session.session_id).expect("handle").shutdown().await;
+
+    let header = text.lines().next().expect("a header").to_string();
+    std::fs::write(&file, format!("{header}\n")).expect("the conversation gone");
+    session.send("third").await.expect("send");
+    wait_turn_done(&session.providers, &session.session_id, 3, &session.log).await;
+    let text = std::fs::read_to_string(&file).expect("read transcript");
+    assert!(
+        ["replayed 0", "replayed 1", "replayed 2"].iter().all(|said| text.contains(said)),
+        "the replay is the transcript's now: {text}"
+    );
+    session.agy().agy_runs().handle_for_test(&session.session_id).expect("handle").shutdown().await;
+}

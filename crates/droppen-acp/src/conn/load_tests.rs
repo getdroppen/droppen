@@ -1,7 +1,7 @@
-//! Reopening a session: a replay longer than the event channel, and which
-//! failed reopens are the agent's own refusal ([`super::refused_reopen`]):
-//! that it has no such session ([`super::no_such_session`]), or cannot
-//! reopen one at all.
+//! Reopening a session: a replay longer than the event channel, kept, let go
+//! or kept only so far, and which failed reopens are the agent's own refusal
+//! ([`super::refused_reopen`]): that it has no such session
+//! ([`super::no_such_session`]), or cannot reopen one at all.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -12,7 +12,7 @@ use droppen_base::process_env::clean_env_bare;
 use droppen_instance::paths::Paths;
 use droppen_provider::{ExtraMcp, InjectError};
 
-use super::{no_such_session, refused_reopen, Event, EVENT_CHANNEL_CAPACITY};
+use super::{no_such_session, refused_reopen, Event, EVENT_CHANNEL_CAPACITY, REPLAY_KEPT_MAX};
 use crate::client::FsGuard;
 use crate::launch::{launch_acp, LaunchSpec, StartedAcp};
 use crate::mcp::{open_with_extra, OpenRequest};
@@ -20,6 +20,9 @@ use crate::protocol::{ContentBlock, SessionUpdate, StopReason};
 
 /// More updates than the channel between the reader and the driver holds.
 const REPLAYED: usize = EVENT_CHANNEL_CAPACITY + 204;
+
+/// More updates than a reopen keeps.
+const REPLAYED_PAST_KEPT: usize = REPLAY_KEPT_MAX + 50;
 
 /// Errors an agent may answer `session/load` with: the id that gets it, its
 /// code and message, and whether it says there is no such session.
@@ -36,7 +39,8 @@ const LOAD_ERRORS: [(&str, i64, &str, bool); 9] = [
 ];
 
 /// An agent whose answer to `session/load` depends on the session asked for:
-/// `long` replays [`REPLAYED`] updates first; the ids of [`LOAD_ERRORS`] are
+/// `long` replays [`REPLAYED`] updates first, `longest`
+/// [`REPLAYED_PAST_KEPT`]; the ids of [`LOAD_ERRORS`] are
 /// answered with that error; `crash` exits (saying, on stderr, what a refusal
 /// would), `hang` never answers.
 /// `FAKE_NO_LOAD` makes it an agent that cannot reopen sessions at all. A
@@ -50,6 +54,7 @@ fn fake_agent(dir: &Path) -> std::path::PathBuf {
 import json, os, sys, time
 
 REPLAYED = {REPLAYED}
+REPLAYED_PAST_KEPT = {REPLAYED_PAST_KEPT}
 ERRORS = {errors}
 
 def send(message):
@@ -69,8 +74,8 @@ for raw in sys.stdin:
         send({{"jsonrpc": "2.0", "id": req_id, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": can_load}}}}}})
     elif method == "session/load":
         sid = params.get("sessionId", "")
-        if sid == "long":
-            for i in range(REPLAYED):
+        if sid in ("long", "longest"):
+            for i in range(REPLAYED if sid == "long" else REPLAYED_PAST_KEPT):
                 update(sid, f"replayed {{i}}")
             send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
         elif sid in ERRORS:
@@ -185,6 +190,74 @@ async fn a_replay_longer_than_the_event_channel_reopens_and_the_next_turn_reads_
     };
     assert_eq!(said, ["one", "two", "three"], "the turn's updates, before its end");
     assert_eq!(ended.stop_reason, StopReason::EndTurn);
+    started.end().await;
+}
+
+/// A connection told not to keep the replay reads it all the same, so the
+/// reopen is as quick and the next turn reads whole, but keeps none of it.
+#[tokio::test]
+async fn a_replay_not_kept_is_read_and_let_go() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = fake_agent(dir.path());
+    let mut started = launch(&script, dir.path(), false).await;
+    started.conn.keep_replay(false);
+
+    let opened = tokio::time::timeout(
+        Duration::from_secs(20),
+        started
+            .conn
+            .open(Some("long"), dir.path(), Vec::new(), Vec::new(), Duration::from_secs(20)),
+    )
+    .await
+    .expect("the reload stalled")
+    .expect("reopened");
+    assert!(opened.replay.is_empty(), "none of it kept: {}", opened.replay.len());
+    assert!(started.conn.events.try_recv().is_err(), "nothing of the replay is left for the driver");
+
+    started
+        .conn
+        .prompt("long", vec![WireContentBlock::Text(TextContent::new("next".to_string()))])
+        .await
+        .expect("prompt");
+    let mut said = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), started.conn.events.recv())
+            .await
+            .expect("the turn after the reload")
+        {
+            Some(Event::Update(note)) => said.push(text_of(&note.update).to_string()),
+            Some(Event::Prompted(ended)) => {
+                assert_eq!(ended.expect("the turn ended").stop_reason, StopReason::EndTurn);
+                break;
+            }
+            Some(Event::Closed) | None => panic!("the agent went away"),
+        }
+    }
+    assert_eq!(said, ["one", "two", "three"]);
+    started.end().await;
+}
+
+/// A replay past what a reopen keeps: the first [`REPLAY_KEPT_MAX`] updates,
+/// in order; the rest read and let go.
+#[tokio::test]
+async fn a_replay_past_what_is_kept_keeps_its_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = fake_agent(dir.path());
+    let mut started = launch(&script, dir.path(), false).await;
+
+    let opened = tokio::time::timeout(
+        Duration::from_secs(30),
+        started
+            .conn
+            .open(Some("longest"), dir.path(), Vec::new(), Vec::new(), Duration::from_secs(30)),
+    )
+    .await
+    .expect("the reload stalled")
+    .expect("reopened");
+    assert_eq!(opened.replay.len(), REPLAY_KEPT_MAX, "of {REPLAYED_PAST_KEPT}");
+    assert_eq!(text_of(&opened.replay[0]), "replayed 0");
+    assert_eq!(text_of(&opened.replay[REPLAY_KEPT_MAX - 1]), format!("replayed {}", REPLAY_KEPT_MAX - 1));
+    assert!(started.conn.events.try_recv().is_err(), "nothing of the replay is left for the driver");
     started.end().await;
 }
 

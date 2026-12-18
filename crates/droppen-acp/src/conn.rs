@@ -53,6 +53,11 @@ const MAX_INFLIGHT_REQUESTS: usize = 64;
 /// stdout reads when a driver falls behind instead of growing unboundedly.
 const EVENT_CHANNEL_CAPACITY: usize = 4096;
 
+/// The most of a reopened session's replay [`Conn::open`] keeps, for a
+/// session whose own history is gone ([`Opened::replay`]); the rest is read
+/// and let go.
+const REPLAY_KEPT_MAX: usize = 4 * EVENT_CHANNEL_CAPACITY;
+
 /// Something the agent said, in the order it said it.
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
@@ -154,6 +159,9 @@ pub struct Conn {
     pub events: mpsc::Receiver<Event>,
     /// Background stdout reader task; aborted when the connection is dropped.
     reader: tokio::task::JoinHandle<()>,
+    /// Whether [`Conn::open`] keeps what a reopened session replays; see
+    /// [`Conn::keep_replay`].
+    keep_replay: bool,
 }
 
 impl Drop for Conn {
@@ -200,7 +208,17 @@ impl Conn {
             prompt_capabilities: PromptCapabilities::default(),
             events,
             reader,
+            keep_replay: true,
         })
+    }
+
+    /// Whether [`Conn::open`] keeps what a reopened session replays
+    /// ([`Opened::replay`]), up to [`REPLAY_KEPT_MAX`] updates. It does unless
+    /// told not to. A caller that has the session's history already has no use
+    /// for it, and a long one is then read and let go update by update rather
+    /// than held only to be thrown away.
+    pub fn keep_replay(&mut self, keep: bool) {
+        self.keep_replay = keep;
     }
 
     fn next_id(&self) -> String {
@@ -394,7 +412,16 @@ impl Conn {
                 // request before it says the agent is gone, so when the agent
                 // exits the answer says so first, and the end of the agent
                 // stays on the channel for whoever reads next.
+                let keep = self.keep_replay;
                 let mut replayed = Vec::new();
+                let mut let_go = 0usize;
+                let mut take = |update| {
+                    if keep && replayed.len() < REPLAY_KEPT_MAX {
+                        replayed.push(update);
+                    } else {
+                        let_go += 1;
+                    }
+                };
                 let loaded = loop {
                     tokio::select! {
                         biased;
@@ -405,7 +432,7 @@ impl Conn {
                             said => answered(method, said)?,
                         },
                         event = self.events.recv() => match event {
-                            Some(Event::Update(notification)) if notification.session_id == id => replayed.push(notification.update),
+                            Some(Event::Update(notification)) if notification.session_id == id => take(notification.update),
                             Some(Event::Closed) | None => return Err(InjectError::message("the agent exited")),
                             Some(_) => {}
                         },
@@ -415,10 +442,18 @@ impl Conn {
                 // that ended it, so the rest is on the channel already.
                 while let Ok(event) = self.events.try_recv() {
                     match event {
-                        Event::Update(notification) if notification.session_id == id => replayed.push(notification.update),
+                        Event::Update(notification) if notification.session_id == id => take(notification.update),
                         Event::Closed => return Err(InjectError::message("the agent exited")),
                         _ => {}
                     }
+                }
+                if keep && let_go > 0 {
+                    tracing::warn!(
+                        session = %id,
+                        kept = replayed.len(),
+                        let_go,
+                        "acp: the reopened session replayed more than is kept of it; the rest is not in its transcript"
+                    );
                 }
                 Ok(Opened {
                     id: id.to_string(),

@@ -36,7 +36,7 @@ use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::runtime::Transcript;
 use droppen_acp::store::{archive_file, unarchive_file};
-use droppen_acp::transcript::{read_latest_header, Record};
+use droppen_acp::transcript::{has_conversation, read_latest_header, Record};
 use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_instance::paths::Paths;
 use droppen_provider::children::ProcessTableCache;
@@ -117,6 +117,14 @@ pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Pat
         guard: FsGuard::of(paths),
     })
     .await
+}
+
+/// [`launch_agy`], for a process that reopens a conversation: whether what
+/// it replays is kept for the caller ([`droppen_acp::conn::Conn::keep_replay`]).
+pub(crate) async fn relaunch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Paths, keep_replay: bool) -> Result<StartedAcp, InjectError> {
+    let mut started = launch_agy(spec, workdir, paths).await?;
+    started.conn.keep_replay(keep_replay);
+    Ok(started)
 }
 
 /// Live Antigravity sessions and per-login option cache.
@@ -365,7 +373,10 @@ impl AgyRuns {
         let turbo = options.permission.as_deref().or(options.picks.permission.as_deref()) == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
-        let launch = || launch_agy(&spec, &workdir, &self.host.paths);
+        // A reopened conversation's replay only goes into a transcript with
+        // none of it (`append_replay_if_empty`): one that has it lets it go.
+        let keep_replay = !has_conversation(&transcript_path).await;
+        let launch = || relaunch_agy(&spec, &workdir, &self.host.paths, keep_replay);
         let started = launch().await?;
 
         // Try reopening the native session; if the account changed while idle
