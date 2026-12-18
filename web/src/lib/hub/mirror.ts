@@ -1162,18 +1162,22 @@ export class MachineMirror {
   async session(source: string, id: string, waitMs = this.opts.sessionWaitMs ?? SESSION_WAIT_MS): Promise<SessionCopy | null> {
     // One cap for the whole wait — the reads of the device and the renames in it too — however often the session is named anew meanwhile;
     // once it has come it stays come, whatever this page's clock says after (set back).
-    const until = this.now() + (this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS);
+    const capMs = this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS;
+    const until = this.now() + capMs;
+    // Nor does that clock set back put it off: `capMs` on the monotonic clock at most, every wait in it held to what is left of that too.
+    const by = performance.now() + capMs;
+    const rest = () => Math.max(0, Math.min(until - this.now(), by - performance.now()));
     let over = false;
-    const left = () => !over && !(over = this.now() >= until);
+    const left = () => !over && !(over = rest() <= 0);
     for (;;) {
       const slot = this.sessionSlot(source, id);
       if (!slot) return null;
-      if ((await this.upTo(slot.loaded, until)) === "expired") over = true;
+      if ((await this.upTo(slot.loaded, rest())) === "expired") over = true;
       // Let go of meanwhile (it was neither followed nor kept): ask again. Named anew: renamed first — every time, the reader with it.
       if (slot.settled && !this.current(slot)) {
         if (this.sessions.get(slot.key) === slot) {
           const naming = this.naming(slot);
-          const how = await this.upTo(this.renameSessions(), until);
+          const how = await this.upTo(this.renameSessions(), rest());
           // Failed, or done and the slot still there as it was, named on the same entry and keys: no progress another try could make.
           if (how !== "done" || (this.sessions.get(slot.key) === slot && !this.current(slot) && this.naming(slot) === naming)) over = true;
         }
@@ -1185,7 +1189,7 @@ export class MachineMirror {
         // and if the session is being followed (there may be no room for it).
         const linkUp = this.opts.source?.reachable === true;
         if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp && left()) {
-          if (await this.waitFor(slot, waitMs, until - this.now())) over = true;
+          if (await this.waitFor(slot, waitMs, rest())) over = true;
           // Named anew while it waited: the reader goes on with the new slot, in what is left of the wait.
           if (!this.current(slot) && left()) continue;
         }
@@ -1196,10 +1200,10 @@ export class MachineMirror {
     }
   }
 
-  /** `work`, waited for until `until` at most (this page's clock): whether it was `done`, `failed`, or the time `expired` first. */
-  private upTo(work: Promise<unknown>, until: number): Promise<"done" | "failed" | "expired"> {
+  /** `work`, waited for `ms` at most: whether it was `done`, `failed`, or the time `expired` first. */
+  private upTo(work: Promise<unknown>, ms: number): Promise<"done" | "failed" | "expired"> {
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve("expired"), Math.max(0, until - this.now()));
+      const timer = setTimeout(() => resolve("expired"), ms);
       const end = (how: "done" | "failed") => (clearTimeout(timer), resolve(how));
       work.then(
         () => end("done"),

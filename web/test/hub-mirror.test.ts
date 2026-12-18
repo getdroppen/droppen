@@ -592,7 +592,7 @@ class EpochSource extends HandSource {
   }
 }
 
-async function epochWorld(opts: { now?: () => number } = {}) {
+async function epochWorld(opts: { now?: () => number; sessionWaitCapMs?: number } = {}) {
   const source = new EpochSource();
   const mirror = new MachineMirror({ account: "a-1", machine: "m-1", source, persist: false, sweep: false, followSessions: false, ...opts });
   await mirror.start();
@@ -795,6 +795,32 @@ test("a reader woken by the copy of an epoch its session is being renamed from a
   source.release();
   await settle();
   assert.equal(asked.answer, null, "and the rename landing after it changes nothing");
+});
+
+test("a reader whose session is being renamed, the page's clock set back before the copy of the epoch it is renamed from wakes it, answers by its cap all the same", async (t) => {
+  // The page's clock, set back when the test says; the reader's cap short.
+  let back = 0;
+  const { source, mirror, indexSays } = await epochWorld({ now: () => Date.now() - back, sessionWaitCapMs: 1_500 });
+  t.after(() => mirror.close());
+  source.held.add(1);
+  indexSays(0);
+  const began = Date.now();
+  const asked = reader(mirror);
+  await until(() => source.session("a") !== undefined, "followed for its reader");
+  // Renamed, the rename held up; the page's clock set back; then the old copy's first state wakes the reader.
+  source.hold = (name) => name.se === 1;
+  indexSays(1);
+  await until(() => source.waits() === 1, "the rename is under way");
+  await flush(200);
+  assert.equal(asked.answer, "waiting", "before its cap: still waiting");
+  back = 10_000;
+  source.session("a")!.events.onState({ state: feedCopy("under 0"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => asked.answer !== "waiting", "answered by its cap", 3_000);
+  assert.equal(asked.answer, null, "not the copy of the epoch it is renamed from");
+  assert.ok(Date.now() - began < 2_500, `answered ${Date.now() - began} ms after it asked, its cap 1500 ms`);
+  source.hold = () => false;
+  source.release();
+  await settle();
 });
 
 test("a session being renamed tells nothing of the epoch it is renamed from — not read, not held, not sent on an open offline channel — and its new epoch's copy goes through once it comes", async (t) => {
