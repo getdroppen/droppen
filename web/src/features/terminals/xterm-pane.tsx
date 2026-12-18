@@ -425,6 +425,9 @@ export function linkTerminal({
   /** The page is back from far enough away (its return numbered `batch`): dial again, rather than trust what it had. */
   const redial = (batch?: number) => {
     if (disposed || ended || transport().tunneled) return;
+    // Another signal of the return that dialed: that dial is the fresh one,
+    // whether or not the pane has been switched away from since.
+    if (!doubted && timer === undefined && burst !== null && dial === burst.dial && batch === burst.batch && lately(burst)) return;
     if (!visible()) {
       // Nothing goes out on what it had from now on; dialed once shown. A
       // backoff already counting down is left to: its dial comes after this.
@@ -435,8 +438,6 @@ export function linkTerminal({
       setLink("reconnecting");
       return;
     }
-    // Another signal of the return that dialed: that dial is the fresh one.
-    if (!doubted && timer === undefined && burst !== null && dial === burst.dial && batch === burst.batch && lately(burst)) return;
     doubted = false;
     drop();
     attempt = 0;

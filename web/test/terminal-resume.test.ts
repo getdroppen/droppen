@@ -502,6 +502,57 @@ test("off screen, a dial after the return that attached on its own is not replac
   assert.equal(p.sockets.length, 2, "the attach after the return is already a fresh one");
 });
 
+test("switched away between two signals of one return, the pane keeps the dial the first set off; another return off screen still lets go at once", async (t) => {
+  for (const first of ["attached", "connecting"]) {
+    const p = pane(t);
+    await p.attach();
+    p.resume(1);
+    await settle();
+    assert.equal(p.sockets.length, 2, first);
+    p.wait(80);
+    const fresh = first === "attached" ? await p.attach() : p.sockets[1]!;
+    // Another pane brought forward in the app: the page itself stays in view.
+    p.hide();
+    p.wait(120);
+    p.resume(1);
+    await settle();
+    assert.equal(fresh.closed, false, `${first}: the same return, off screen: its dial is kept`);
+    p.show();
+    await settle();
+    assert.equal(p.sockets.length, 2, `${first}: shown again: no second dial`);
+    if (first === "connecting") await p.attach();
+    p.link.input("z");
+    assert.deepEqual(fresh.keys(), ["z"], first);
+
+    // Another return while off screen: what it had is let go of at once.
+    p.hide();
+    p.resume(2);
+    await settle();
+    assert.equal(fresh.closed, true, `${first}: another return`);
+    assert.equal(p.sockets.length, 2, `${first}: and no dial until shown`);
+    p.link.input("lost");
+    assert.deepEqual(fresh.keys(), ["z"], first);
+    p.show();
+    await settle();
+    assert.equal(p.sockets.length, 3, `${first}: shown: one re-attach`);
+    p.link.dispose();
+  }
+  // The same return's number, but a second on: no longer a moment, so let go of.
+  const p = pane(t);
+  await p.attach();
+  p.resume(1);
+  await settle();
+  const fresh = await p.attach();
+  p.hide();
+  p.wait(BURST_MS);
+  p.resume(1);
+  await settle();
+  assert.equal(fresh.closed, true);
+  p.show();
+  await settle();
+  assert.equal(p.sockets.length, 3);
+});
+
 test("a terminal the server said is gone, or one reached through the machine's channel, is left as it is", async (t) => {
   const gone = pane(t);
   await gone.attach("\r\n[terminal not found]\r\n");
@@ -713,6 +764,30 @@ test("the page's own watcher and the pane: online, a first frame at 80 ms, the n
   w.connection.fire("change");
   await settle();
   assert.equal(p.sockets.length, 3);
+  p.link.dispose();
+});
+
+test("the page's own watcher and the pane: online, a first frame at 80 ms, another pane brought forward, the network change at 200 ms, one re-attach", async (t) => {
+  const w = watcher();
+  w.stop();
+  const clock = { now: 0, wall: 1_000_000 };
+  const p = pane(t, { clock, stale: (fn) => watchStale(fn, { ...w.sources, now: () => clock.wall, monotonic: () => clock.now }) });
+  await p.attach();
+  w.win.fire("online");
+  await settle();
+  p.wait(80);
+  const fresh = await p.attach();
+  p.hide();
+  p.wait(120);
+  w.connection.fire("change");
+  await settle();
+  assert.equal(fresh.closed, false, "the same return: the attach it made is kept off screen too");
+  p.show();
+  await settle();
+  assert.equal(p.sockets.length, 2, "shown again: no second dial");
+  assert.deepEqual(p.painted, ["replay $ ", "reset", "replay $ "]);
+  p.link.input("z");
+  assert.deepEqual(fresh.keys(), ["z"]);
   p.link.dispose();
 });
 
