@@ -34,10 +34,11 @@ import {
   notePendingReencrypt,
   type RenewalCourier,
 } from "../deliver";
-import { type HostKeyVault, keyName, type Keyring, type UserKeyVault, wrapMachineKey } from "../keyring";
+import { type HostKeyVault, keyName, type Keyring, keysStoredMessage, type UserKeyVault, wrapMachineKey } from "../keyring";
 import { type AccountBasics, random32 } from "./basics";
 import { joinAction, type Standing } from "./devices";
 import { AccountError, hostAdminRefused } from "./errors";
+import { KEYRING_RETRY_MAX_MS, KEYRING_RETRY_MS, MAX_ANSWERED_REQUESTS } from "./limits";
 import type { FreshUserKey } from "./views";
 
 
@@ -74,10 +75,85 @@ export interface HostEnrollmentDeps {
 }
 
 export class HostEnrollment {
+  /**
+   * Key epochs stored — from this page's mail, or by another page of this
+   * browser ({@link heardKeys}) — counted as they are, and how many of them
+   * the page has read its keyring again for and told of: apart from what one
+   * batch of mail stored, so a read that failed is made again on its own
+   * ({@link tell}), and with the next look at the mail, an empty one too.
+   */
+  private owed = 0;
+  private told = 0;
+  /** The next {@link tell} after a keyring read that failed, and how long it waits (doubling). */
+  private tellRetry: ReturnType<typeof setTimeout> | null = null;
+  private tellWait = KEYRING_RETRY_MS;
+  private stopped = false;
+  /**
+   * Key requests (mail ids) this page answered while the hub did not take
+   * their acknowledgement: such mail comes again, and is then acknowledged
+   * only, not answered again with every key ({@link MAX_ANSWERED_REQUESTS}).
+   */
+  private readonly answered = new Set<string>();
+
   constructor(
     private readonly basics: AccountBasics,
     private readonly deps: HostEnrollmentDeps,
   ) {}
+
+  /** Another page of this browser stored a key epoch ({@link keysStoredMessage}): this page reads its keyring again and tells of it. */
+  heardKeys(message: unknown): void {
+    const m = (message && typeof message === "object" ? message : {}) as Partial<ReturnType<typeof keysStoredMessage>>;
+    if (m.account !== this.basics.account || m.keys !== true) return;
+    this.owed++;
+    void this.tell();
+  }
+
+  /** No more reads of the keyring on a timer (the account stopped). */
+  stop(): void {
+    this.stopped = true;
+    if (this.tellRetry) clearTimeout(this.tellRetry);
+    this.tellRetry = null;
+  }
+
+  /**
+   * Read the keyring again for the key epochs stored and not told of yet
+   * ({@link owed}), and tell the page — whether or not the read worked: the
+   * vaults say what they hold already. One that failed is made again later
+   * ({@link KEYRING_RETRY_MS}, doubling up to {@link KEYRING_RETRY_MAX_MS}).
+   */
+  private async tell(): Promise<void> {
+    const at = this.owed;
+    if (this.told >= at) return;
+    if (this.tellRetry) clearTimeout(this.tellRetry);
+    this.tellRetry = null;
+    try {
+      await this.deps.keyring.refresh();
+      this.told = Math.max(this.told, at);
+      this.tellWait = KEYRING_RETRY_MS;
+    } catch (error) {
+      // later: on a timer, and with the next look at the mail
+      console.warn("cloud account: could not read the keyring again after keys were stored:", error);
+      if (!this.stopped && !this.tellRetry) {
+        this.tellRetry = setTimeout(() => {
+          this.tellRetry = null;
+          void this.tell();
+        }, this.tellWait);
+        (this.tellRetry as { unref?: () => void }).unref?.();
+        this.tellWait = Math.min(this.tellWait * 2, KEYRING_RETRY_MAX_MS);
+      }
+    } finally {
+      this.basics.emit();
+    }
+  }
+
+  /** Remember the key requests `asked` (answered just now) whose acknowledgement failed ({@link answered}). */
+  private answeredAll(asked: readonly { id: string; acked: boolean }[] | undefined): void {
+    for (const { id, acked } of asked ?? []) if (!acked) this.answered.add(id);
+    for (const id of this.answered) {
+      if (this.answered.size <= MAX_ANSWERED_REQUESTS) break;
+      this.answered.delete(id);
+    }
+  }
 
   async startEnrollment(): Promise<EnrollCode> {
     return (await this.startTimedEnrollment()).code;
@@ -332,7 +408,11 @@ export class HostEnrollment {
   async receiveMail(): Promise<number> {
     if (this.deps.standing() !== "active" || !this.basics.state || !this.deps.pinned()) return 0;
     const mail = await this.deps.api.mailbox(this.deps.token());
-    if (!mail.length) return 0;
+    if (!mail.length) {
+      // Keys stored and not told of yet (a keyring read that failed): read for at any look at the mail.
+      await this.tell();
+      return 0;
+    }
     const hostKeyAhead = (m: { sender: string; epoch: number; sealed: Uint8Array }) => {
       try {
         return !this.basics.state!.admin(m.sender) || this.basics.state!.machineKeyEpochs(decodeHostKeyMail(m.sealed).host) <= m.epoch;
@@ -359,22 +439,45 @@ export class HostEnrollment {
     // An acknowledgement the hub does not take holds up neither the rest of the mail nor the word of what it stored:
     // that mail comes again (held already then, it is only acknowledged), and the failure is thrown once all is done.
     const unacked: unknown[] = [];
-    const ack = (id: string) => this.deps.api.ackMail(this.deps.token(), id).catch((error: unknown) => void unacked.push(error));
+    const ack = (id: string) =>
+      this.deps.api.ackMail(this.deps.token(), id).then(
+        () => {
+          this.answered.delete(id);
+          return true;
+        },
+        (error: unknown) => {
+          unacked.push(error);
+          return false;
+        },
+      );
+    /** The key requests in this batch, by who asked, each with whether the hub took its acknowledgement. */
+    const requests = new Map<string, { id: string; acked: boolean }[]>();
     try {
       for (const m of mail) {
         if (m.purpose === MAIL_KEY_REQUEST) {
+          // Answered already, when the hub did not take its acknowledgement: only acknowledged now.
+          if (this.answered.has(m.id)) {
+            await ack(m.id);
+            continue;
+          }
           const peer = state.device(m.sender);
+          let answers = false;
           if (m.sender !== this.basics.deviceId && peer?.admin) {
             // Another current full device lacks a user key epoch this one holds:
             // it gets every epoch held (to its chain key), once per batch.
-            if (await this.deps.vault.has(m.epoch)) asking.set(m.sender, (asking.get(m.sender) ?? new Set<number>()).add(m.epoch));
+            if (await this.deps.vault.has(m.epoch)) {
+              asking.set(m.sender, (asking.get(m.sender) ?? new Set<number>()).add(m.epoch));
+              answers = true;
+            }
           } else if (m.sender !== this.basics.deviceId && peer && this.deps.isAdmin()) {
             // A device that does not manage the account (§3.3) — a host's
             // device role too (S1-4: the local install): only the hosts'
             // machine keys, once per batch.
             askingHostKeys.add(m.sender);
+            answers = true;
           }
-          await ack(m.id);
+          const acked = await ack(m.id);
+          if (answers) requests.set(m.sender, [...(requests.get(m.sender) ?? []), { id: m.id, acked }]);
         } else if (m.purpose === MAIL_HOST_KEY) {
           // A host's machine key epoch an admin sealed for this device: from a
           // current admin, for this device, exactly the key the chain committed
@@ -427,6 +530,7 @@ export class HostEnrollment {
           // re-review fixes, N5: oldest first, the asked-for epoch could be the
           // one the rate cut off).
           await this.deps.vault.withAllRaw((keys) => this.mailUserKeys(id, peer.info.dhKey, requestedFirst(keys, wanted)));
+          this.answeredAll(requests.get(id));
         } catch (error) {
           console.warn(`cloud account: could not send ${id} the user keys it asked for:`, error);
         }
@@ -434,20 +538,15 @@ export class HostEnrollment {
       for (const id of askingHostKeys) {
         try {
           await this.deps.answerHostKeyRequest(id);
+          this.answeredAll(requests.get(id));
         } catch (error) {
           console.warn(`cloud account: could not send ${id} the machine keys it asked for:`, error);
         }
       }
     } finally {
       // What was stored is told, whatever failed after it.
-      if (fresh) {
-        try {
-          await this.deps.keyring.refresh();
-        } catch {
-          // later
-        }
-        this.basics.emit();
-      }
+      this.owed += fresh;
+      await this.tell();
     }
     if (unacked.length) throw unacked[0];
     return fresh;

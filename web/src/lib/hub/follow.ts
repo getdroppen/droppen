@@ -153,7 +153,12 @@ export class ChainFollower {
     if (this.opts.account.standing !== "active") return;
     try {
       await this.opts.account.receiveMail();
+      // Taken: a look again that a failure before asked for is not needed.
+      if (this.mailRetry) clearTimeout(this.mailRetry);
+      this.mailRetry = null;
     } catch (error) {
+      // Stopped meanwhile (the await above): nothing is looked at again.
+      if (this.stopped) throw error;
       // What was stored is told already; the mail still at the hub (an acknowledgement it refused, say) is looked at again
       // in a while, not only at the next notice or connection.
       this.mailRetry ??= setTimeout(() => {

@@ -157,7 +157,7 @@ import {
 export type { AccountLocks, AccountStorage, CrossTab, SeenWatch } from "./account-storage";
 import type { ControllersRecord } from "./streams";
 import { ChainAlerts } from "./account/alerts";
-import { type AccountNote, accountBasics } from "./account/basics";
+import { type AccountNote, accountBasics, type Listener } from "./account/basics";
 import { ChainSync } from "./account/chain-sync";
 import { ChainTrust } from "./account/chain-trust";
 import { type Refusal, type SelfRemoval, type Standing } from "./account/devices";
@@ -210,8 +210,6 @@ export interface AccountOptions {
   /** How this browser's other tabs hear of disputes this one verified ({@link CrossTab}; `null`: none). Defaults to a `BroadcastChannel` with `localStorage`. */
   crossTab?: CrossTab | null;
 }
-
-type Listener = () => void;
 
 export class CloudAccount {
   private clock = ChainClock.live(Date.now(), 0);
@@ -328,6 +326,7 @@ export class CloudAccount {
         this.trust.stopWatching();
         this.unhearCrossTab?.();
         this.unhearCrossTab = null;
+        this.enrollmentFlow.stop();
         if (this.api.renew === this.renewer) this.api.renew = null;
       },
     });
@@ -348,9 +347,10 @@ export class CloudAccount {
       connected: this.note(reEnrollConnectedKey(this.account)),
     });
     // Another tab kept disputes: merged here, and every listener (each channel among them) looks again once they are checked.
-    this.unhearCrossTab = this.crossTab?.subscribe((message) => this.renewalNotes.heardDisputes(message)) ?? null;
-    this.vault = new UserKeyVault(store, session.account);
-    this.hostKeys = new HostKeyVault(store, session.account);
+    // Another tab stored a key epoch: read the keyring again here, and tell (`HostEnrollment.heardKeys`).
+    this.unhearCrossTab = this.crossTab?.subscribe((message) => { this.renewalNotes.heardDisputes(message); this.enrollmentFlow.heardKeys(message); }) ?? null;
+    this.vault = new UserKeyVault(store, session.account, this.crossTab);
+    this.hostKeys = new HostKeyVault(store, session.account, this.crossTab);
     this.renewalStash = new RenewalStash(store, session.account);
     this.keyring = new Keyring(
       {
