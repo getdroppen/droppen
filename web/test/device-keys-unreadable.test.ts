@@ -439,9 +439,13 @@ function fakeIndexedDb(failOpens = 0) {
   const data = new Map<string, unknown>();
   let exists = false;
   const state = { opened: 0, last: null as null | { onclose: (() => void) | null; closed: boolean } };
-  const answer = <T>(result: T) => {
+  /** A request answered with `result`; of a write, its transaction `tx` committing after it. */
+  const answer = <T>(result: T, tx?: { oncomplete: (() => void) | null }) => {
     const req = { result, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
-    queueMicrotask(() => req.onsuccess?.());
+    queueMicrotask(() => {
+      req.onsuccess?.();
+      queueMicrotask(() => tx?.oncomplete?.());
+    });
     return req;
   };
   const factory = {
@@ -462,13 +466,17 @@ function fakeIndexedDb(failOpens = 0) {
           close() {
             conn.closed = true;
           },
-          transaction: () => ({
-            objectStore: () => ({
-              get: (k: string) => answer(data.get(k)),
-              put: (v: unknown, k: string) => answer(void data.set(k, v)),
-              delete: (k: string) => answer(void data.delete(k)),
-            }),
-          }),
+          transaction: () => {
+            const tx = {
+              oncomplete: null as (() => void) | null,
+              objectStore: () => ({
+                get: (k: string) => answer(data.get(k)),
+                put: (v: unknown, k: string) => answer(void data.set(k, v), tx),
+                delete: (k: string) => answer(void data.delete(k), tx),
+              }),
+            };
+            return tx;
+          },
         };
         req.result = conn;
         if (!exists) req.onupgradeneeded?.({ oldVersion: 0 });

@@ -1,7 +1,8 @@
 // A key vault's list and records change in one transaction of the key store
 // (`KeyStore.update`), the list read again inside it: two pages of a browser
 // without Web Locks, each on its own connection, never drop each other's
-// epoch, and a write the store does not commit is never taken for one it kept.
+// epoch, and a write the store does not commit is never taken for one it kept
+// — a record put or deleted on its own neither.
 // The device-local wrap key they are sealed under is made the same way: two
 // pages making the first at once both seal under the one committed.
 import assert from "node:assert/strict";
@@ -291,4 +292,19 @@ test("the keyring's copy, and the forgetting of it and of the device-local key, 
   idb.state.abortCommits = 1;
   await assert.rejects(forgetLocalWrapKey(store));
   assert.ok(await store.get("local-wrap/v1"));
+});
+
+test("a record written or deleted on its own is done only once the key store commits: an abort is a failure the caller hears of", async () => {
+  const idb = serialIndexedDb();
+  const store = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+  idb.state.abortCommits = 1;
+  await assert.rejects(store.put("x", 1), { name: "QuotaExceededError" });
+  assert.equal(await store.get("x"), undefined, "not kept, and the put said so");
+  await store.put("x", 1);
+  assert.equal(await store.get("x"), 1);
+  idb.state.abortCommits = 1;
+  await assert.rejects(store.delete("x"), { name: "QuotaExceededError" });
+  assert.equal(await store.get("x"), 1, "still there, and the delete said so");
+  await store.delete("x");
+  assert.equal(await store.get("x"), undefined);
 });

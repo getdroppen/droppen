@@ -118,15 +118,24 @@ export function indexedDbKeyStore(factory: IDBFactory = indexedDB, dbName = KEY_
     },
   });
   const tx = async (mode: IDBTransactionMode) => (await idb.open()).transaction(STORE, mode).objectStore(STORE);
+  /** A write on a transaction of its own, done once that commits: a request's success is not one, as the transaction may yet abort. */
+  const write = async (op: (store: IDBObjectStore) => IDBRequest): Promise<void> => {
+    const transaction = (await idb.open()).transaction(STORE, "readwrite");
+    const req = op(transaction.objectStore(STORE));
+    return new Promise((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(req.error ?? transaction.error ?? new Error("the browser's key store did not keep the change"));
+    });
+  };
   return {
     async get(name) {
       return request((await tx("readonly")).get(name));
     },
-    async put(name, value) {
-      await request((await tx("readwrite")).put(value, name));
+    put(name, value) {
+      return write((store) => store.put(value, name));
     },
-    async delete(name) {
-      await request((await tx("readwrite")).delete(name));
+    delete(name) {
+      return write((store) => store.delete(name));
     },
     reopen() {
       idb.reopen();
