@@ -34,9 +34,9 @@
 //! exactly as the web terminals do one layer down.
 
 pub mod embed;
-pub mod record;
 mod launch;
 mod lifecycle;
+pub mod record;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -518,12 +518,7 @@ pub async fn list_apps(State(state): State<AppsState>) -> Json<AppList> {
     errors(409 = "App could not be started; `code_server_missing` (with a `hint`) when code-server is not on the server's PATH")
 )]
 pub async fn create_app(State(state): State<AppsState>, ApiJson(body): ApiJson<AppCreate>) -> Result<Json<AppInfo>, ApiError> {
-    state
-        .apps
-        .create_app(body.kind)
-        .await
-        .map(Json)
-        .map_err(AppError::into_api)
+    state.apps.create_app(body.kind).await.map(Json).map_err(AppError::into_api)
 }
 
 /// Stop an app instance.
