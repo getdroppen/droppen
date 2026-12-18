@@ -77,9 +77,8 @@ impl AcpRuns {
     ///
     /// A session its agent reopens is reopened on a task of its own
     /// ([`AcpRuns::acp_reopen`]): reloading it can take longer than the
-    /// request waits, and one given up on leaves the reopen going. Its message
-    /// is left out once the session is open, as nobody waits for it then
-    /// ([`Driver`]); the next message finds the session loaded.
+    /// request waits, and one given up on leaves the reopen going, with the
+    /// message on its way.
     pub(crate) async fn acp_send(self: &Arc<Self>, gate: &SpawnGate, id: &str, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
         let (agent_id, file) = acp_store(&self.host.paths)
             .locate_agent(id)

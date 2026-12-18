@@ -238,20 +238,6 @@ impl Driver {
     async fn command(&mut self, cmd: Cmd) -> Result<(), InjectError> {
         match cmd {
             Cmd::Deliver(message, placement, reply, counted) => {
-                // Nobody waits for it any more: its sender gave up before the
-                // driver had it, as one does on a session that takes long to
-                // reopen — the driver reads its messages only once the session
-                // is open. It is left out, as it was when the reopen went with
-                // the request that asked for it: its sender was never told it
-                // went, and settles nothing a message that went is settled
-                // with. Looked at in the step that tells the sender, the last
-                // before the message is the session's: one told it is in the
-                // queue goes, whatever its sender does next.
-                if reply.is_closed() {
-                    drop(counted);
-                    self.publish();
-                    return Ok(());
-                }
                 let queued = self.state.active || !self.state.queue.is_empty();
                 // The queue holds only what waits: the message a turn runs is
                 // off it, so its head is the next message taken.
