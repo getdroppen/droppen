@@ -557,6 +557,8 @@ interface SessionSlot extends StreamSlot<FeedCopy> {
   key: string;
   /** The index entry's `se` the stream was named from (`undefined`: none, the first epoch). */
   se: unknown;
+  /** The keys it was named under ({@link MachineMirror.keysSeen} then): what names an entry without `se` may change with them. */
+  named: number;
   /** Read back from the device (or found absent). */
   loaded: Promise<void>;
   /** `loaded` has settled, and nobody asked for it since that is still waiting on it. */
@@ -629,6 +631,8 @@ export class MachineMirror {
   private statusFollow: CopyFollow | null = null;
   /** Waiting for the source's first keys (it had none when the copy started). */
   private offKeys: (() => void) | null = null;
+  /** Bumped whenever the source's keys change: what names a session's copy may change with them. */
+  private keysSeen = 0;
   /** Asking again for sessions the source refused for want of room, once there is room. */
   private offRoom: (() => void) | null = null;
   private started = false;
@@ -737,7 +741,10 @@ export class MachineMirror {
     if (this.started) return;
     this.started = true;
     // Keys that come later (an epoch a session is named under that this device held no key for): named again then.
-    this.offKeys ??= source.onKeys(() => void this.renameSessions());
+    this.offKeys ??= source.onKeys(() => {
+      this.keysSeen++;
+      void this.renameSessions();
+    });
     const [indexPlaces, statusPlaces] = await Promise.all([source.places({ kind: "index" }), source.places({ kind: "status" })]);
     if (!indexPlaces.length || this.closed) return;
     const { account, machine } = this.opts;
@@ -848,12 +855,16 @@ export class MachineMirror {
   private async renameSessions(): Promise<void> {
     for (const [key, slot] of [...this.sessions]) {
       const se = (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se;
-      // Named under another epoch now — or under one this device held no key for, which may have come since.
-      if ((se === slot.se && slot.place) || !slot.settled || this.closed) continue;
+      // Named under another epoch now — or under keys since changed (an entry without `se` is named by the lowest held), or one this device held no key for, which may have come since.
+      if ((se === slot.se && slot.place && slot.named === this.keysSeen) || !slot.settled || this.closed) continue;
+      const named = this.keysSeen;
       const place = await this.placeOf(slot.source, slot.id, se);
       if (this.closed || this.sessions.get(key) !== slot) continue;
       if (place ? place === slot.place : !slot.place) {
         slot.se = se;
+        slot.named = named;
+        // Current again: followed if it is wanted (it was not while it was not current).
+        this.followIfWanted(slot);
         continue;
       }
       const followed = slot.sub !== null;
@@ -994,6 +1005,7 @@ export class MachineMirror {
       loaded: Promise.resolve(),
       settled: false,
       se: (this.row(source, id) as { se?: unknown } | undefined)?.se,
+      named: this.keysSeen,
     };
     slot.loaded = (async () => {
       try {
@@ -1035,9 +1047,10 @@ export class MachineMirror {
     return slot;
   }
 
-  /** Whether `slot` is its session's, named under the epoch its index entry gives it now (else `renameSessions` replaces it). */
+  /** Whether `slot` is its session's, named under the epoch its index entry gives it now and the keys held now (else `renameSessions` replaces it). */
   private current(slot: SessionSlot): boolean {
-    return !this.closed && this.sessions.get(slot.key) === slot && (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se === slot.se;
+    const se = (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se;
+    return !this.closed && this.sessions.get(slot.key) === slot && se === slot.se && slot.named === this.keysSeen;
   }
 
   /**
@@ -1054,7 +1067,7 @@ export class MachineMirror {
 
   /** Follow a session's copy (not one with no name to follow: no key for its epoch); what an earlier follow heard — nothing there yet — this one says again. */
   private startFollowing(slot: SessionSlot): void {
-    if (slot.sub || !slot.place || this.closed) return;
+    if (slot.sub || !slot.place || !this.current(slot)) return;
     slot.missing = false;
     const sub = this.follow(slot, (change) => {
       this.wake(slot);
@@ -1227,24 +1240,29 @@ export class MachineMirror {
    * there is none to be had (yet).
    */
   async session(source: string, id: string, waitMs = this.opts.sessionWaitMs ?? SESSION_WAIT_MS): Promise<SessionCopy | null> {
-    let slot = this.sessionSlot(source, id);
-    if (!slot) return null;
-    await slot.loaded;
-    // Let go of meanwhile (it was neither followed nor kept): ask again. Named under another epoch now: renamed first.
-    if (!this.current(slot)) {
-      if (this.sessions.get(slot.key) === slot) await this.renameSessions();
-      slot = this.sessionSlot(source, id);
+    // One cap for the whole wait, however often the session is named anew meanwhile.
+    const until = this.now() + (this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS);
+    for (;;) {
+      const slot = this.sessionSlot(source, id);
       if (!slot) return null;
       await slot.loaded;
+      // Let go of meanwhile (it was neither followed nor kept): ask again. Named anew: renamed first — every time, the reader with it.
+      if (!this.current(slot)) {
+        if (this.sessions.get(slot.key) === slot) await this.renameSessions();
+        if (this.now() < until) continue;
+        return this.sessionNow(source, id);
+      }
+      this.startFollowing(slot);
+      // Nothing on the device: worth a wait for the hub, if the hub is there —
+      // and if the session is being followed (there may be no room for it).
+      const linkUp = this.opts.source?.reachable === true;
+      if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp && this.now() < until) {
+        await this.waitFor(slot, waitMs, until - this.now());
+        // Named anew while it waited: the reader goes on with the new slot, in what is left of the wait.
+        if (!this.current(slot) && this.now() < until) continue;
+      }
+      return this.sessionNow(source, id);
     }
-    this.startFollowing(slot);
-    // Nothing on the device: worth a wait for the hub, if the hub is there —
-    // and if the session is being followed (there may be no room for it).
-    const linkUp = this.opts.source?.reachable === true;
-    if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp) {
-      await this.waitFor(slot, waitMs, this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS);
-    }
-    return this.sessionNow(source, id);
   }
 
   /** A session was opened on this device: keep its copy, and follow it while it is among the last few. */

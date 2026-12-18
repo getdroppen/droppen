@@ -508,7 +508,8 @@ export class HubCopySource implements CopySource {
     const keys = this.keys;
     if (!keys) return [];
     if (name.kind === "session") {
-      const mk = name.se === undefined ? keys.mk : sessionNamingKey(keys.client.epochKeys, name.se);
+      // Named by the keys held now: an entry without `se` by the lowest epoch's, which an older key coming later changes.
+      const mk = sessionNamingKey(keys.client.epochKeys, name.se);
       return mk ? [hex(await streamId(mk, name.source, name.id))] : [];
     }
     const named = (await namesOf(keys.client.epochKeys))[name.kind];
