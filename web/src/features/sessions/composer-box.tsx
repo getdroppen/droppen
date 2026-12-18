@@ -103,6 +103,8 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
   const [attachments, setState] = useState<ComposerAttachment[]>(initial);
   // The files the last add had no room for, named (never dropped unsaid).
   const [refused, setRefused] = useState<string[]>([]);
+  // A returned message's attachments with no room to come back ([`putBack`]): how many.
+  const [heldBack, setHeldBack] = useState(0);
   // The list as of the last change — what the next change starts from, and
   // `addFiles` counts its room in. Set here, not in a state updater: React
   // runs one of those at once only when nothing else on this component is
@@ -203,6 +205,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     update((prev) => prev.filter((a) => a.key !== key));
     shared?.remove(pathsOf(gone));
     setRefused([]);
+    setHeldBack(0);
   };
 
   /** Empty the composer's list, previews and all: a message takes the paths, not the pictures. */
@@ -212,6 +215,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     update(() => []);
     shared?.remove(pathsOf(gone));
     setRefused([]);
+    setHeldBack(0);
   };
 
   /**
@@ -226,19 +230,32 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     update((prev) => prev.filter((a) => !keys.includes(a.key)));
     shared?.remove(pathsOf(gone));
     setRefused([]);
+    setHeldBack(0);
   };
 
   /**
    * Put back what a refused message carried, in front of whatever was added
    * since — under the cap ([`mergeBack`]): the later attachments that no longer
    * fit are dropped, previews and all, and returned so the composer can say so.
+   *
+   * The uploads going up in another pane of the draft hold their places, and
+   * are not this composer's to drop. With no room for the message's own beside
+   * them, nothing is put back (`null`): the message stays where it is, every
+   * path with it, and the composer says so (`heldBack`). Put back regardless,
+   * it used to make one more than a message may carry.
    */
-  const putBack = (list: readonly ComposerAttachment[]): ComposerAttachment[] => {
-    const { kept, dropped } = mergeBack(list, current.current);
+  const putBack = (list: readonly ComposerAttachment[]): ComposerAttachment[] | null => {
+    const elsewhere = shared ? shared.count() - shared.ready().length - current.current.filter((a) => a.status === "uploading").length : 0;
+    if (list.length + elsewhere > MAX_ATTACHMENTS) {
+      setHeldBack(list.length);
+      return null;
+    }
+    const { kept, dropped } = mergeBack(list, current.current, MAX_ATTACHMENTS - elsewhere);
     dropped.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
     update(() => kept);
     shared?.remove(pathsOf(dropped));
     shared?.restore(storedAttachments(list));
+    setHeldBack(0);
     return dropped;
   };
 
@@ -256,6 +273,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     putBack,
     /** The files the last add had no room for (at most [`MAX_ATTACHMENTS`]). */
     refused,
+    heldBack,
     anyUploading,
     anyFailed: attachments.some((a) => a.status === "error"),
   };
@@ -486,6 +504,14 @@ export function ComposerBox({
             <AttachmentThumb key={a.key} attachment={a} onRemove={() => attachments.remove(a.key)} />
           ))}
         </div>
+      )}
+      {attachments.heldBack > 0 && (
+        <p data-attachments-held-back="" data-signal="warn" className="px-2.5 pt-1.5 font-mono text-2xs break-words text-warn-fg">
+          {t("the returned message's {{count}} attachments do not fit beside the uploads going on (at most {{max}}), so it waits in the queue below as it was", {
+            count: attachments.heldBack,
+            max: MAX_ATTACHMENTS,
+          })}
+        </p>
       )}
       {attachments.refused.length > 0 && (
         <p data-attachments-refused="" data-signal="warn" className="px-2.5 pt-1.5 font-mono text-2xs break-words text-warn-fg">

@@ -527,9 +527,8 @@ export const Composer = memo(function Composer({
     }
     if (attachments.length > 0) return false;
     const toRestore = request.attachments ?? [];
-    if (toRestore.length > 0) {
-      attachmentState.putBack(toRestore);
-    }
+    // No room beside another pane's uploads under way: it stays in the queue, paths and all.
+    if (toRestore.length > 0 && attachmentState.putBack(toRestore) === null) return false;
     setTextImmediate(request.typedText ?? request.message.text);
     return true;
   };

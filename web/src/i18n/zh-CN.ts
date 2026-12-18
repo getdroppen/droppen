@@ -98,6 +98,7 @@ export const zhCN: Record<string, string> = {
   "remove attachment": "移除附件",
   "remove {{name}}": "移除 {{name}}",
   "at most {{max}} attachments to a message, so these were not added: {{names}}": "一条消息最多 {{max}} 个附件，以下未添加：{{names}}",
+  "the returned message's {{count}} attachments do not fit beside the uploads going on (at most {{max}}), so it waits in the queue below as it was": "退回的消息带有 {{count}} 个附件，放不进正在上传的附件旁边（最多 {{max}} 个），所以它按原样留在下方的队列里",
   "remove the failed attachment to send": "移除失败的附件后才能发送",
   "drag to resize": "拖拽调整宽度",
   "view image": "查看图片",

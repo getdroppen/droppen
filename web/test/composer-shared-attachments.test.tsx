@@ -71,7 +71,8 @@ function uploads(order: string[] = [], slow: string[] = []) {
   };
 }
 
-function device(posted: Posted[], upload: (request: Request) => Promise<Response>): Transport {
+/** The device: uploads as `upload` answers them; messages recorded, and answered by `message` (accepted, if not given). */
+function device(posted: Posted[], upload: (request: Request) => Promise<Response>, message?: () => Promise<Response>): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
@@ -81,6 +82,7 @@ function device(posted: Posted[], upload: (request: Request) => Promise<Response
       if (request.method === "POST") {
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
         posted.push({ path: url.pathname, body });
+        if (message && url.pathname.endsWith("/message")) return message();
         return Response.json({ ok: true, qid: `q-${posted.length}` });
       }
       return Response.json({});
@@ -323,6 +325,45 @@ test(`two panes at ${MAX_ATTACHMENTS - 1} cannot make ${MAX_ATTACHMENTS + 1}: th
   await settle(60);
   assert.ok(names("a").includes("first.txt"));
   assert.match(document.querySelector('[data-pane="a"] [data-attachments-refused]')?.textContent ?? "", /second\.txt/);
+});
+
+test(`a refused message of ${MAX_ATTACHMENTS} attachments is not put back beside the other pane's upload under way: it waits in the queue, and the draft never holds ${MAX_ATTACHMENTS + 1}`, async (t) => {
+  const posted: Posted[] = [];
+  const id = "refused-full";
+  const files = Array.from({ length: MAX_ATTACHMENTS }, (_, i) => `part-${i}.txt`);
+  const up = uploads([...files, "late.txt"], ["late.txt"]);
+  let refuse!: () => void;
+  const refused = new Promise<void>((resolve) => (refuse = resolve));
+  const answer = async () => {
+    await refused;
+    return Response.json({ error: "bad_request" }, { status: 400 });
+  };
+  const page = await mountPanes(device(posted, up.answer, answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), ...files));
+  await until("the uploads", () => names("a").length === MAX_ATTACHMENTS);
+  await act(async () => void typeInto(field("a"), "all the parts"));
+  await act(async () => void enter(field("a")));
+  await until("the send", () => messages(posted).length === 1);
+  await settle();
+  // The other pane starts an upload while the send is out, its place held.
+  await act(async () => void paste(field("b"), "late.txt"));
+  await settle();
+  await act(async () => refuse());
+  await settle(80);
+  await act(async () => {
+    up.land("late.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  for (const pane of ["a", "b"]) assert.ok(names(pane).length <= MAX_ATTACHMENTS, `never more than ${MAX_ATTACHMENTS} (pane ${pane}): ${names(pane).length}`);
+  assert.deepEqual(names("b"), ["late.txt"], "the upload that held its place keeps it");
+  assert.ok((stored(id).attachments?.length ?? 0) <= MAX_ATTACHMENTS, "nor in the stored draft");
+  const outbox = JSON.parse(localStorage.getItem(`rh.queue.claude.${id}`) ?? "[]") as { text: string; files?: string[]; state?: string }[];
+  assert.equal(outbox.length, 1, "the refused message waits in the queue");
+  assert.equal(outbox[0]!.text, "all the parts");
+  assert.equal(outbox[0]!.files?.length, MAX_ATTACHMENTS, "with every path it carried, to send again as it is");
+  assert.ok(document.querySelector('[data-pane="a"] [data-attachments-held-back]'), "and the composer says why it was not put back");
 });
 
 /* ── a pressed send is what it was pressed as ───────────────────────────── */
