@@ -55,9 +55,11 @@ import { type Bytes, bytes, copy, equal, fromUtf8, hex, indexedDbKeyStore, type 
 import { cacheSealed, cacheTransact } from "@/lib/local-cache";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
+import { foreignMirrorKey, metaKey, seg, streamPrefix, streamRecordKey } from "./mirror-keys";
 import type { FeedCopy, IndexState, StatusState, SubscriptionProgress } from "./streams";
 
 export { namesOf } from "./copy-source";
+export { foreignMirrorKey, metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 
@@ -159,18 +161,6 @@ interface StoredMeta {
   owner: string;
   machine: string;
   opened: StoredOpened[];
-}
-
-const seg = (part: string) => encodeURIComponent(part);
-export const streamPrefix = (account: string, machine: string) => `stream/${seg(account)}/${seg(machine)}/`;
-export const streamRecordKey = (account: string, machine: string, streamHex: string) => `${streamPrefix(account, machine)}${streamHex}`;
-export const metaKey = (account: string, machine: string) => `streammeta/${seg(account)}/${seg(machine)}`;
-
-/** Whether `key` is one of the mirror's keys and belongs to some account other than `account`. */
-export function foreignMirrorKey(key: unknown, account: string): boolean {
-  if (typeof key !== "string") return false;
-  const m = /^(?:stream|streammeta)\/([^/]+)\//.exec(key);
-  return m !== null && m[1] !== seg(account);
 }
 
 /** The opened list after `ref` was opened again: most recent first, at most `keep`. */
