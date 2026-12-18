@@ -736,7 +736,7 @@ impl Driver {
                 &self.retire_child_targets,
                 children::CHILD_TERM_GRACE,
                 |pid| {
-                    // Safety: `pid` was verified against `(pid, pgid == claude_pid, command)`
+                    // SAFETY: `pid` was verified against `(pid, pgid == claude_pid, command)`
                     // on a fresh process snapshot right before signalling.
                     unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
                 },
