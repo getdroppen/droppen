@@ -82,6 +82,13 @@ frame, 16px card padding, a card at least 88px tall, a hover that changes the
 frame and underlines the name, no row-wide background fill on hover, and — at
 phone width — one column of 56px rows with no card frame.
 
+The `session-list` fixture (the sidebar grouped by directory, with every row
+state, subagents open and the open session's row current) adds: the headings
+in the order their work was started; exactly one current row; and V1/V2 on
+every row, heading, badge and state edge, at rest and with a working row under
+the pointer. Outputs `session-list-<theme>-<viewport>.png` and
+`session-list-hover-…`.
+
 The `cloud-bar` fixture adds, for each state of the cloud bar's connection
 (the refusals included), in English, zh-CN, zh-TW and ja: a 28px strip with
 the real device switcher drawn, as for an account of two devices (the fixture
