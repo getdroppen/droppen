@@ -101,11 +101,15 @@ export function usePressedSend(
   go: (pressed: PressedSend, held: ComposerAttachment[], queue: boolean) => boolean,
 ) {
   const [pressed, setPressed] = useState<PressedSend | null>(null);
-  // The draft an answer was left in, unsent: the notice is about it alone, and
-  // goes once it is sent, emptied or written over.
-  const [left, setLeft] = useState<{ text: string; cleared: number } | null>(null);
-  const dropped = useSyncExternalStore(text.subscribe, () => left !== null && text.cleared === left.cleared && text.current === left.text);
+  // The draft an answer was left in, unsent, and the attachments it carried
+  // (`keys`): the notice is about it alone, and goes for good once it is sent,
+  // emptied or written over, or an attachment of it is taken or removed — an
+  // answer of attachments alone has no text to tell that by.
+  const [left, setLeft] = useState<{ text: string; cleared: number; keys: readonly string[] } | null>(null);
+  const kept = left !== null && left.keys.every((key) => attachments.latest().some((a) => a.key === key));
+  const dropped = useSyncExternalStore(text.subscribe, () => left !== null && kept && text.cleared === left.cleared && text.current === left.text);
   useEffect(() => {
+    if (left !== null && !dropped) setLeft(null);
     if (pressed === null) return;
     const held = attachments.latest().filter((a) => pressed.keys.includes(a.key));
     const emptied = text.cleared !== pressed.cleared;
@@ -116,7 +120,7 @@ export function usePressedSend(
     if (held.some((a) => a.status === "uploading")) return;
     if (pressed.as.kind === "answer" && (pressed.as.to === null || asking !== pressed.as.to)) {
       setPressed(null);
-      setLeft({ text: text.current, cleared: text.cleared });
+      setLeft({ text: text.current, cleared: text.cleared, keys: pressed.keys });
       return;
     }
     if (go(pressed, held, pressed.as.kind === "message" && (pressed.as.queue || asking !== undefined))) setPressed(null);

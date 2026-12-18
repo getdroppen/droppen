@@ -825,6 +825,36 @@ test("an answer left unsent: emptied, or written over, its notice goes", async (
   }
 });
 
+for (const change of ["sent by hand", "removed"] as const) {
+  test(`an answer of an attachment alone left unsent, ${change === "removed" ? "its attachment removed" : "then sent by hand"}: its notice goes`, async (t) => {
+    const posted: Posted[] = [];
+    const id = `dropped-attachment-${change === "removed" ? "removed" : "sent"}`;
+    const up = uploads(["shot.txt"], ["shot.txt"]);
+    const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+    t.after(() => page.unmount());
+    await act(async () => void paste(field("a"), "shot.txt"));
+    await act(async () => void enter(field("a")));
+    await settle();
+    await page.move(asking(id, "ask-b"));
+    await act(async () => {
+      up.land("shot.txt");
+      await sleep(60);
+    });
+    await settle(80);
+    assert.ok(dropped(), "left to be read again, and said so");
+    assert.equal(field("a").value, "", "an answer of the attachment alone: no text to tell it by");
+    if (change === "removed") {
+      await act(async () => void click(document.querySelector('[data-pane="a"] [data-attachment] button')!));
+    } else {
+      await act(async () => void enter(field("a")));
+      await until("sent", () => messages(posted).length === 1);
+    }
+    await settle(80);
+    assert.equal(dropped(), false, `${change}, the draft is not the one the notice was about`);
+    assert.equal(messages(posted).length, change === "removed" ? 0 : 1);
+  });
+}
+
 test("a pressed send whose text is emptied and typed anew while its upload goes up is not sent: the new text stays", async (t) => {
   const posted: Posted[] = [];
   const id = "pressed-retyped";
