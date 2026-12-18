@@ -453,7 +453,7 @@ interface SessionSlot extends StreamSlot<FeedCopy> {
   /** `loaded` has settled, and nobody asked for it since that is still waiting on it. */
   settled: boolean;
   waiters: Set<() => void>;
-  /** What its follow brought while it was not {@link MachineMirror.current} (a rename under way): told once a rename finds its name the same. */
+  /** What it held or brought while it was not {@link MachineMirror.current} (a rename under way) and did not tell — a read of it refused, what its follow brought: told once it is current again. */
   unpublished?: boolean;
 }
 
@@ -746,8 +746,13 @@ export class MachineMirror {
   private async renameSessions(): Promise<void> {
     for (const [key, slot] of [...this.sessions]) {
       const se = (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se;
+      if (!slot.settled || this.closed) continue;
       // Named under another epoch now — or under keys since changed (an entry without `se` is named by the lowest held), or one this device held no key for, which may have come since.
-      if ((se === slot.se && slot.place && slot.named === this.keysSeen) || !slot.settled || this.closed) continue;
+      if (se === slot.se && slot.place && slot.named === this.keysSeen) {
+        // Else named so already: current — its entry back as it was, perhaps, a rename from it still under way — and what it held untold meanwhile told now.
+        this.retell(slot);
+        continue;
+      }
       const named = this.keysSeen;
       let place: string | null;
       try {
@@ -764,10 +769,7 @@ export class MachineMirror {
         slot.named = named;
         // Current again: followed if it is wanted (it was not while it was not current), and what its follow brought meanwhile told now.
         this.followIfWanted(slot);
-        if (slot.unpublished && this.current(slot)) {
-          slot.unpublished = false;
-          this.emit({ kind: "session", key, fromIndex: null });
-        }
+        this.retell(slot);
         continue;
       }
       const followed = slot.sub !== null;
@@ -956,6 +958,13 @@ export class MachineMirror {
     return !this.closed && this.sessions.get(slot.key) === slot && se === slot.se && slot.named === this.keysSeen;
   }
 
+  /** `slot` current, and something it held not told while it was not ({@link SessionSlot.unpublished}): its whole copy told now, once. */
+  private retell(slot: SessionSlot): void {
+    if (!slot.unpublished || !this.current(slot)) return;
+    slot.unpublished = false;
+    this.emit({ kind: "session", key: slot.key, fromIndex: null });
+  }
+
   /**
    * Follow `slot` if the page still wants it as things stand now — the slot
    * {@link current}, and the session among those the latest reconcile wants,
@@ -1118,10 +1127,13 @@ export class MachineMirror {
     });
   }
 
-  /** The copy of a session if one is in memory now — and named as the session is now: not one a rename under way may replace. */
+  /** The copy of a session if one is in memory now — and named as the session is now: not one a rename under way may replace (refused so, it is told once it is named as the session is again). */
   sessionNow(source: string, id: string): SessionCopy | null {
     const slot = this.sessions.get(`${source}/${id}`);
-    return slot?.state && this.current(slot) ? { source, id, state: slot.state, seq: slot.at?.seq ?? 0, freshestMs: slot.freshestMs } : null;
+    if (!slot?.state) return null;
+    if (this.current(slot)) return { source, id, state: slot.state, seq: slot.at?.seq ?? 0, freshestMs: slot.freshestMs };
+    slot.unpublished = true;
+    return null;
   }
 
   /**

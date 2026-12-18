@@ -872,6 +872,94 @@ test("a session named again for two keys in a row, the first naming answered las
   await until(() => said().includes("next"), "sent on the channel", 2_000);
 });
 
+/** The last frame sent sub 1 that carries its window (not a `state` one). */
+const lastWindow = (frames: Record<string, any>[], from = 0) => frames.slice(from).filter((f) => f.sub === 1 && f.type !== "state").at(-1);
+const texts = (frame: Record<string, any> | undefined) => ((frame?.items ?? []) as { text?: string }[]).map((i) => i.text);
+
+test("a session being named again under the same name keeps its window on an open offline channel through a resync meanwhile: sent again once the name is found the same", async (t) => {
+  const { source, mirror, indexSays } = await epochWorld();
+  t.after(() => mirror.close());
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  const { socket, frames, said } = await offlineFeed(t, mirror);
+  await until(() => source.session("a") !== undefined, "followed");
+  source.session("a")!.events.onState({ state: feedCopy("shown"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => said().includes("shown"), "the channel shows it");
+  // A key for another epoch: named again, that naming held up — and the page asks for its window again meanwhile, nothing new having come.
+  source.hold = (name) => name.id === "a";
+  source.addKey(1);
+  await until(() => source.waits() === 1, "the naming is under way");
+  socket.send(JSON.stringify({ type: "resync", sub: 1 }));
+  await settle();
+  source.hold = () => false;
+  source.release();
+  await settle();
+  const last = lastWindow(frames);
+  assert.equal(last?.type, "reset");
+  assert.deepEqual(texts(last), ["shown"], "the window it had");
+  assert.equal(last?.endIndex, 1);
+});
+
+test("a session moved to another epoch and back before that rename is answered keeps its window on an open offline channel through a resync meanwhile", async (t) => {
+  const { source, mirror, indexSays } = await epochWorld();
+  t.after(() => mirror.close());
+  source.held.add(1);
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  const { socket, frames, said } = await offlineFeed(t, mirror);
+  await until(() => source.session("a") !== undefined, "followed");
+  source.session("a")!.events.onState({ state: feedCopy("shown"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => said().includes("shown"), "the channel shows it");
+  // Moved to epoch 1, that rename held up, the window asked for again meanwhile — and moved back.
+  source.hold = (name) => name.se === 1;
+  indexSays(1);
+  await until(() => source.waits() === 1, "the rename is under way");
+  socket.send(JSON.stringify({ type: "resync", sub: 1 }));
+  await settle();
+  indexSays(0);
+  await settle();
+  const last = lastWindow(frames);
+  assert.equal(last?.type, "reset");
+  assert.deepEqual(texts(last), ["shown"], "the window it had, as soon as it is named as the session is again");
+  assert.equal(last?.endIndex, 1);
+  // The rename to epoch 1 is answered after all: an old answer, nothing changes.
+  const before = frames.length;
+  source.hold = () => false;
+  source.release();
+  await settle();
+  assert.deepEqual(source.followedUnder("a"), [0], "never followed under epoch 1");
+  assert.equal(lastWindow(frames, before), undefined, "nothing more sent");
+  assert.deepEqual(mirror.sessionNow("claude", "a")?.state.items, [{ kind: "user", text: "shown" }]);
+});
+
+test("what a session's follow brings while it is named again under the same name is sent once the name is found the same: the latest of it, once", async (t) => {
+  const { source, mirror, indexSays } = await epochWorld();
+  t.after(() => mirror.close());
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  const { frames, said } = await offlineFeed(t, mirror);
+  await until(() => source.session("a") !== undefined, "followed");
+  const follow = source.session("a")!;
+  follow.events.onState({ state: feedCopy("shown"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => said().includes("shown"), "the channel shows it");
+  source.hold = (name) => name.id === "a";
+  source.addKey(1);
+  await until(() => source.waits() === 1, "the naming is under way");
+  const before = frames.length;
+  follow.events.onState({ state: feedCopy("one"), at: markAt(2), reset: true, bodies: [], freshestMs: 2 });
+  follow.events.onState({ state: feedCopy("two"), at: markAt(3), reset: true, bodies: [], freshestMs: 3 });
+  await settle();
+  assert.deepEqual(said(before), [], "nothing sent while it is named again");
+  source.hold = () => false;
+  source.release();
+  await settle();
+  const sent = frames.slice(before).filter((f) => f.sub === 1 && f.type !== "state");
+  assert.equal(sent.length, 1, "one frame");
+  assert.equal(sent[0].type, "reset");
+  assert.deepEqual(texts(sent[0]), ["two"], "the latest only");
+  assert.equal(sent[0].endIndex, 1);
+});
+
 test("a session whose name the stream layer keeps refusing is named so once per entry and keys: its reader answers at once, nothing is left unhandled, and the sessions after it are renamed all the same", async (t) => {
   const { source, mirror } = await epochWorld();
   t.after(() => mirror.close());
