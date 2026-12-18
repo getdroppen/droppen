@@ -257,6 +257,12 @@ export class RenewalRunner {
   private retiredLogins = new Map<string, number>();
   /** The host this page is renewing now, and how far it is. */
   private running: string | null = null;
+  /**
+   * Hosts whose automatic attempt failed since every host due had its turn:
+   * one due again (its wait gone by meanwhile — a slow read of the hub, a page
+   * held up) goes after those due that are not, never ahead of them each time.
+   */
+  private readonly lately = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private ticking = false;
@@ -833,12 +839,21 @@ export class RenewalRunner {
     const now = this.now();
     const due = [...exposed.keys()].filter((host) => runnable(host, now));
     this.schedule(now);
-    const next = renewalOrder(due, exposed, (h) => account.renews(h))[0];
+    const order = renewalOrder(due, exposed, (h) => account.renews(h));
+    let next = order.find((h) => !this.lately.has(h));
+    if (next === undefined && order.length) {
+      // Every one due failed lately: a turn each again.
+      this.lately.clear();
+      next = order[0];
+    }
     // Renewed: what it changed may make the next one due. Failed: one reading of the clock for what is due and for the
     // wake (`failed` set its next try) — any host it finds free to go (this one, its time gone by meanwhile; another,
     // whose wake the timer cleared above had not run) gets one more look; else the runner wakes for the next retry.
-    if (next && (await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) this.again = true;
-    else if (next) {
+    if (next && (await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) {
+      this.lately.delete(next);
+      this.again = true;
+    } else if (next) {
+      this.lately.add(next);
       const after = this.now();
       if ([...exposed.keys()].some((host) => runnable(host, after))) this.again = true;
       else this.schedule(after);

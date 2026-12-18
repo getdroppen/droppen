@@ -3189,3 +3189,77 @@ test("the runner: a hub that keeps refusing one host's renewal for want of a pol
   const status = runner.status("m-1");
   assert.ok(status.kind === "retrying" && status.cause instanceof RenewalError && status.cause.kind === "policyUnset", JSON.stringify(status));
 });
+
+test("the runner: one host refused for want of a policy while the read of the hub's renewals after each try takes past the first retry still lets the host after it go first; the refusals never count, each waits the first retry, and an ordinary failure after starts at the first", async (t) => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.setAccept("m-3", { type: "devices", ids: [x.deviceId] });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  link.set("m-3", "online");
+  let tm = 1_000_000;
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true, "m-3": true }), renewOptions: quick, retryMs: [10_000, 20_000, 30_000], now: () => tm });
+  t.after(() => runner.stop());
+  // The hub refuses m-1 for want of a policy while `refusing` (this page's chain has one); m-3 it takes. Each try is
+  // asked with a nonce, and until m-3 has renewed the read of the hub's renewals after it takes 15 s by this page's
+  // clock: past the first retry, so m-1 is due again each time it is read.
+  let refusing = true;
+  const asked: string[] = [];
+  let slow = false;
+  const put = a.api.putRotation.bind(a.api);
+  a.api.putRotation = async (token, host, opts) => {
+    if (opts.nonceHash) {
+      asked.push(host);
+      slow = true;
+      // Bounded here, should the runner ask on and on.
+      if (asked.length > 12) runner.stop();
+      if (host === "m-1" && refusing) throw new HubApiError(409, "rotation_not_ready", "no", { reason: "policy_unset" });
+    }
+    return put(token, host, opts);
+  };
+  const rotations = a.api.rotations.bind(a.api);
+  a.api.rotations = async (token) => {
+    if (slow && !rotated(a).includes("m-3")) tm += 15_000;
+    slow = false;
+    return rotations(token);
+  };
+  let flip = false;
+  /** A look of the runner's (presence moves), and a moment for it. */
+  const look = async () => {
+    link.set("m-9", (flip = !flip) ? "online" : "offline");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+  const retryAt = () => {
+    const status = runner.status("m-1");
+    assert.equal(status.kind, "retrying", JSON.stringify(status));
+    return (status as { atMs: number }).atMs;
+  };
+  runner.start();
+  await until(() => asked.length >= 3, "m-1, the host after it, and m-1 again", 5_000);
+  assert.deepEqual(asked.slice(0, 3), ["m-1", "m-3", "m-1"], "m-3 went before m-1 was asked again");
+  assert.deepEqual(rotated(a), ["m-3"]);
+  // Refused again and again, more often than there are retries: each time the first retry.
+  for (let refusals = 2; refusals <= 4; refusals++) {
+    assert.equal(retryAt(), tm + 10_000, `refusal ${refusals}: the first retry`);
+    tm = retryAt() - 1;
+    await look();
+    assert.equal(asked.length, refusals + 1, "not before it is due");
+    tm += 1;
+    await look();
+    await until(() => asked.length === refusals + 2, `asked again once due (${refusals + 1})`, 2_000);
+  }
+  assert.equal(retryAt(), tm + 10_000, "never stuck: the refusals count for nothing");
+  // An ordinary failure after them is the first counted one: the first retry, then the second.
+  refusing = false;
+  agents.rotateError = new Error("the device did not answer");
+  for (const [wait, n] of [
+    [10_000, 1],
+    [20_000, 2],
+  ] as const) {
+    tm = retryAt();
+    const before = asked.length;
+    await look();
+    await until(() => asked.length === before + 1 && runner.status("m-1").kind === "retrying" && retryAt() !== tm, `failure ${n} counted`, 2_000);
+    assert.equal(retryAt(), tm + wait, `failure ${n}: retry ${n}`);
+  }
+});
