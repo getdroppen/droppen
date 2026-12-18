@@ -108,6 +108,11 @@ async fn a_send_whose_caller_goes_away_is_delivered_once_and_settled() {
     assert_eq!(state.drive.agents.hop_for("claude/target"), Some(1), "its hop is kept");
     assert_eq!(state.drive.agents.rate_spent("claude/sender", "claude/target"), 1, "its slot stays spent");
     assert_eq!(delivered(&cfg, "target", "while you were away"), 1, "delivered once");
+    assert_eq!(
+        state.drive.agent_status.inputs_waiting("claude/target"),
+        vec![audit[0].request_id.clone()],
+        "its input waits for its own turn"
+    );
 }
 
 /// One the target refuses once its caller has gone gives back what it took:
@@ -121,8 +126,10 @@ async fn a_send_refused_after_its_caller_went_away_gives_its_slot_back() {
     cfg.lock().unwrap().fail_send = true;
     let _ = release.send(());
 
-    settled("its slot given back", || {
+    // Nor is an input of it left for the target's next turn to take as its own.
+    settled("its slot given back and its input forgotten", || {
         state.drive.agents.rate_spent("claude/sender", "claude/target") == 0
+            && state.drive.agent_status.inputs_waiting("claude/target").is_empty()
     })
     .await;
     assert_eq!(state.drive.agents.hop_for("claude/target"), None);
@@ -317,6 +324,48 @@ async fn a_message_whose_client_goes_away_is_settled_with_its_attachment() {
     droppen_workbench::files::FileRoots::of(&state.drive.paths).sweep_uploads().await;
     assert!(upload.exists(), "the attachment sent is kept");
     assert!(!unsent.exists(), "one never sent is swept");
+}
+
+/// One the session refuses once its client has gone gives back what it
+/// took: no input of it is left for the session's next turn to take as a
+/// person's, and its attachment stays unsent, for the uploads sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_refused_after_its_client_went_away_leaves_nothing_behind() {
+    let (_dir, state, cfg) = sender_and_target();
+    let upload = state.drive.paths.uploads_dir().join(uuid::Uuid::new_v4().to_string()).join("shot.png");
+    std::fs::create_dir_all(upload.parent().expect("its directory")).expect("upload dir");
+    std::fs::write(&upload, b"png").expect("upload");
+
+    let (entered, release) = gate_send(&cfg, "target");
+    let handler = tokio::spawn(send_message(
+        State(state.clone()),
+        droppen_auth::MaybeIdentity(None),
+        None,
+        ApiPath((Source::Claude, "target".to_string())),
+        ApiJson(SendMessage {
+            text: "refused later".to_string(),
+            model: Default::default(),
+            effort: Default::default(),
+            permission: Default::default(),
+            account_id: None,
+            images: Optional(Some(vec![upload.to_string_lossy().into_owned()])),
+            files: Default::default(),
+            client_message_id: Default::default(),
+        }),
+    ));
+    given_up(handler, entered).await;
+    assert_eq!(state.drive.agent_status.inputs_waiting("claude/target").len(), 1, "on record while it is on its way");
+    cfg.lock().unwrap().fail_send = true;
+    let _ = release.send(());
+
+    settled("its input forgotten", || state.drive.agent_status.inputs_waiting("claude/target").is_empty()).await;
+    assert_eq!(delivered(&cfg, "target", "refused later"), 0);
+    let long_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    std::fs::File::open(upload.parent().expect("its directory"))
+        .and_then(|dir| dir.set_modified(long_ago))
+        .expect("aged");
+    droppen_workbench::files::FileRoots::of(&state.drive.paths).sweep_uploads().await;
+    assert!(!upload.exists(), "an attachment never sent is swept");
 }
 
 /// A pick saved while a person's message is on its way stays as it was
