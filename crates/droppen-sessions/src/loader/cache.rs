@@ -263,7 +263,8 @@ pub(super) fn distrust(file_path: &Path) {
 /// that parse waits for the one going on, and goes on from what it read.
 /// Only parses of the same file wait on each other, and only those whose
 /// reader can go on ([`crate::resume::Resumable`]).
-pub(super) static LANES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+pub(super) static LANES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A parse's turn in its transcript's lane ([`LANES`]), which tidies the
 /// lane away when nobody else is in it or waiting.
@@ -335,7 +336,8 @@ pub(super) struct Flight {
 /// parse made for the version it asked about: one still running for an older
 /// signature is never handed to a caller of a newer one, nor the other way
 /// round. Two versions can be parsed at once.
-pub(super) static IN_FLIGHT: std::sync::LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Flight>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+pub(super) static IN_FLIGHT: std::sync::LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Flight>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A caller's place on the parse of one version in flight, which tidies the
 /// entry away when nobody else holds one — so the map holds only what is in

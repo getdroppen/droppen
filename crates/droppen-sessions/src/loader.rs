@@ -285,7 +285,10 @@ impl TranscriptSources {
                     Some(lines) => {
                         let checkpoint = taken.checkpoint.take().expect("taken");
                         let (resumes, whole_at) = (checkpoint.resumes + 1, checkpoint.whole_at);
-                        match resumable.resume(paths, file_path, lines, taken.base.items.to_vec(), checkpoint.state).await? {
+                        match resumable
+                            .resume(paths, file_path, lines, taken.base.items.to_vec(), checkpoint.state)
+                            .await?
+                        {
                             Some(resumed) => {
                                 let (end, low_water) = (resumed.point.end(), resumed.changed_from);
                                 let mut read = Read::of(file_path, Mode::Resume, resumed, Some(&*taken.base), resumes, whole_at, point.end());
@@ -436,7 +439,15 @@ impl Read {
     /// it did; its checkpoint kept when the text is long enough
     /// ([`RESUME_MIN_BYTES`]), counting `resumes` parses in a row that went
     /// on since the file was read whole at `whole_at`.
-    fn of(file_path: &Path, mode: Mode, resumed: Resumed, base: Option<&Transcript>, resumes: u32, whole_at: tokio::time::Instant, from: u64) -> Self {
+    fn of(
+        file_path: &Path,
+        mode: Mode,
+        resumed: Resumed,
+        base: Option<&Transcript>,
+        resumes: u32,
+        whole_at: tokio::time::Instant,
+        from: u64,
+    ) -> Self {
         let end = resumed.point.end();
         let low_water = resumed.changed_from;
         let transcript = match base {
