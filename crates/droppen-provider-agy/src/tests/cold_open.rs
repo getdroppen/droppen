@@ -30,6 +30,17 @@ impl Cold {
     /// As [`Cold::new`], with an Antigravity account made for each of
     /// `names`, and their ids; the session's first turn runs on the first.
     async fn on_accounts(names: &[&str]) -> (Self, Vec<String>) {
+        Self::with_accounts(names, true).await
+    }
+
+    /// As [`Cold::on_accounts`], with the first turn on the machine's own
+    /// login: the session is bound to none of the accounts, and none is the
+    /// machine's.
+    async fn on_its_own_login(names: &[&str]) -> (Self, Vec<String>) {
+        Self::with_accounts(names, false).await
+    }
+
+    async fn with_accounts(names: &[&str], first_on_the_first: bool) -> (Self, Vec<String>) {
         let home = tempfile::tempdir().expect("tempdir");
         let bin = home.path().join("bin");
         let work = home.path().join("work");
@@ -49,8 +60,10 @@ impl Cold {
         let agy = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
         let work_str = work.to_string_lossy().into_owned();
         let mut first = SendOptions::default();
-        if let Some(account) = ids.first() {
-            first.account = AccountChoice::Account(account.clone());
+        match ids.first() {
+            Some(account) if first_on_the_first => first.account = AccountChoice::Account(account.clone()),
+            Some(_) => first.account = AccountChoice::Local,
+            None => {}
         }
         let id = providers
             .provider::<Agy>()
@@ -389,6 +402,42 @@ async fn a_message_on_another_account_sent_while_a_session_reopens_runs_after_th
     let other_text = at(&|line| line["type"] == "user" && line["text"] == "on another account").expect("the other's");
     assert!(first_text < switch && switch < other_text, "the switch comes between them: {lines:?}");
     assert_eq!(lines[switch]["accountId"], y.as_str(), "{}", lines[switch]);
+}
+
+/// The same for a session on the machine's own login, which no account
+/// names: the message that reopens it runs on that login, in the session
+/// reloaded, though a message sent meanwhile binds the session to an account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_on_an_account_sent_while_a_session_on_its_own_login_reopens_runs_after_the_first_on_its_own() {
+    let (cold, accounts) = Cold::on_its_own_login(&["Account Y"]).await;
+    let y = &accounts[0];
+    cold.hold_load();
+    let first = cold.send("HOLD_TURN on the login it reopened on");
+    until("session/load", || cold.loads().len() == 1).await;
+    let loaded = cold.loads()[0].clone();
+    assert!(!loaded["gemini_dir"].as_str().unwrap_or_default().contains(y.as_str()), "{loaded}");
+    let second = cold.send_on(y, "on an account");
+    until("the second message to be in line", || cold.handed_over()).await;
+
+    cold.release_load();
+    cold.release_turn();
+    for send in [first, second] {
+        tokio::time::timeout(Duration::from_secs(20), send)
+            .await
+            .expect("in time")
+            .expect("joined")
+            .expect("taken");
+    }
+    until("both turns", || cold.prompts().len() == 3).await;
+    let prompted = cold.prompted();
+    let (reopening, other) = (&prompted[1], &prompted[2]);
+    assert_eq!(reopening["text"], "HOLD_TURN on the login it reopened on", "{prompted:?}");
+    assert_eq!(reopening["gemini_dir"], loaded["gemini_dir"], "on the login it reopened on: {reopening}");
+    assert_eq!(reopening["sid"], loaded["sid"], "in the session reloaded: {reopening}");
+    assert_eq!(other["text"], "on an account", "{prompted:?}");
+    assert!(other["gemini_dir"].as_str().unwrap_or_default().contains(y.as_str()), "{other}");
+    assert_ne!(other["sid"], loaded["sid"], "in a session of the account's: {other}");
+    assert_eq!(cold.loads().len(), 1, "one reload");
 }
 
 /// A cold resume whose sender is given up on before the reload is done takes

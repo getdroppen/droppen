@@ -473,6 +473,8 @@ impl Driver {
         // that arrives while `respawn` is running.
         let desired_account = match &next.account {
             Some(explicit) => Some(explicit.clone()),
+            // The machine's own login, which no binding names.
+            None if next.pinned_account => None,
             None => self
                 .host
                 .accounts

@@ -23,6 +23,11 @@ pub(crate) struct Message {
     pub(crate) effort: Option<String>,
     pub(crate) permission: Option<String>,
     pub(crate) account: Option<String>,
+    /// The message runs on `account` even when that is `None`, the machine's
+    /// own login, rather than on whatever the session is bound to by the
+    /// time its turn comes: the message a session is reopened for runs where
+    /// the session was reopened, in the native session reloaded.
+    pub(crate) pinned_account: bool,
     pub(crate) switches: u8,
     pub(crate) is_continuation: bool,
 }

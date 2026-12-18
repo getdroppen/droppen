@@ -371,14 +371,17 @@ impl AgyRuns {
             // process, which no other start waits for. A message sent
             // meanwhile goes behind this one; an archive finds the session
             // starting, or this message on its way. The account it opens on
-            // is settled first, and this message runs on it: one sent
-            // meanwhile may bind the session to another, which it then
-            // switches to for that one.
+            // is settled first, and this message runs on it, the machine's
+            // own login included: one sent meanwhile may bind the session to
+            // another, which it then switches to for that one.
             let account_id = match explicit_account.clone() {
                 Some(account) => Some(account),
                 None => self.resolve_resume_account(id).await?,
             };
-            let msg = build_message(text, options, account_id.clone());
+            let msg = Message {
+                pinned_account: true,
+                ..build_message(text, options, account_id.clone())
+            };
             let (placeholder, answer) = self.placeholder(id, msg, options.placement());
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Agy, Some(id));
@@ -658,6 +661,7 @@ fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> 
         effort: picked(&options.effort).or_else(|| picked(&options.picks.effort)),
         permission: picked(&options.permission).or_else(|| picked(&options.picks.permission)),
         account,
+        pinned_account: false,
         switches: 0,
         is_continuation: false,
     }
