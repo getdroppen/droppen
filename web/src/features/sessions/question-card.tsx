@@ -35,7 +35,6 @@ import {
   sendDecision,
   takeDecision,
   useDecided,
-  useDecisionInDoubt,
   useDecisionInFlight,
   useDecisionUnconfirmed,
   type DecisionRoute,
@@ -43,7 +42,7 @@ import {
   type Unconfirmed,
 } from "./decision-flight";
 import {
-  answerUnreplied,
+  answerKeptFor,
   clearQuestionDraft,
   noteAnswerReplied,
   noteAnswerSent,
@@ -166,7 +165,6 @@ function RequestCard({
   );
   const busy = useDecisionInFlight(target);
   const unconfirmed = useDecisionUnconfirmed(target);
-  const doubted = useDecisionInDoubt(target);
   const local = useDecided<SessionQuestion>(target);
   // What the session's own state lists: settled may be an answer the device takes back, open again is it taken back.
   const listedOpen = record === undefined ? null : questionIsOpen(record.state);
@@ -260,16 +258,26 @@ function RequestCard({
   useUnsavedState("question-draft", hasQuestionDraft);
   // A settled question is never answered again, so its draft has nothing left
   // to restore. `expired` stays answerable and keeps its own. Not while an
-  // answer has had no reply of its own, though, from this page or another of
-  // the browser's (`answerUnreplied`): settled may then be that answer taken,
-  // which the device gives back if it cannot deliver it, and the question is
-  // answerable again, draft and all.
-  const settled = question !== null && !questionIsOpen(question.state) && !busy && !doubted;
+  // answer is on its way, though, nor while one sent from this page or another
+  // of the browser's has had no reply for less than `SENT_KEPT_MS`
+  // (`answerKeptFor`): settled may then be that answer taken, which the device
+  // gives back if it cannot deliver it, and the question is answerable again,
+  // draft and all. The note is read again as it runs out, and the question
+  // listed open again calls that off. A request shut until known
+  // (`useDecisionUnconfirmed`) has no say in it: that keeps a second decision
+  // from going, not the draft past its time.
+  const settled = question !== null && !questionIsOpen(question.state) && !busy;
   useEffect(() => {
     const storage = browserStorage();
     if (!settled || !storage || !draftKey) return;
-    if (requestId !== undefined && answerUnreplied(storage, draftKey, requestId)) return;
-    clearQuestionDraft(storage, draftKey, requestId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      const kept = requestId === undefined ? 0 : answerKeptFor(storage, draftKey, requestId);
+      if (kept > 0) timer = setTimeout(check, kept);
+      else clearQuestionDraft(storage, draftKey, requestId);
+    };
+    check();
+    return () => clearTimeout(timer);
   }, [settled, draftKey, requestId]);
   return (
     <QuestionCardView

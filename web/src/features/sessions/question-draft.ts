@@ -35,7 +35,7 @@
  * or the same page loaded again, does not, and would clear the draft they
  * share. So a sent answer is noted beside its draft (`noteAnswerSent`) until
  * its reply comes (`noteAnswerReplied`), and a settled card keeps a draft
- * whose answer went out less than [`SENT_KEPT_MS`] ago (`answerUnreplied`).
+ * whose answer went out less than [`SENT_KEPT_MS`] ago (`answerKeptFor`).
  */
 import type { MachineKey } from "@/lib/machines/key";
 import { machineStorageKey } from "@/lib/machines/storage";
@@ -77,6 +77,9 @@ const sentOf = (key: string, requestId: string) => `${slotOf(key, requestId)}!se
  */
 export const SENT_KEPT_MS = 10 * 60_000;
 
+/** [`SENT_KEPT_MS`], which a test sets shorter to see it run out. */
+export const sentTiming = { keptMs: SENT_KEPT_MS };
+
 /** An answer to `requestId` went out from the draft under `key` (at `now`), and has had no reply yet. */
 export function noteAnswerSent(storage: DraftStorage, key: string, requestId: string, now = Date.now()): void {
   try {
@@ -95,13 +98,19 @@ export function noteAnswerReplied(storage: DraftStorage, key: string, requestId:
   }
 }
 
-/** Whether an answer to `requestId` went out from the draft under `key` less than [`SENT_KEPT_MS`] before `now`, with no reply yet. */
-export function answerUnreplied(storage: DraftStorage, key: string, requestId: string, now = Date.now()): boolean {
+/**
+ * How much longer, from `now`, an answer to `requestId` sent from the draft
+ * under `key` with no reply yet keeps that draft: what is left of
+ * [`SENT_KEPT_MS`] since it went out, and 0 when nothing of it is left or
+ * nothing went out.
+ */
+export function answerKeptFor(storage: DraftStorage, key: string, requestId: string, now = Date.now()): number {
   try {
     const at = Number(storage.getItem(sentOf(key, requestId)) ?? Number.NaN);
-    return Number.isFinite(at) && now - at < SENT_KEPT_MS;
+    if (!Number.isFinite(at)) return 0;
+    return Math.max(0, Math.min(sentTiming.keptMs, sentTiming.keptMs - (now - at)));
   } catch {
-    return false;
+    return 0;
   }
 }
 

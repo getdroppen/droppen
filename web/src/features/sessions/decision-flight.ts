@@ -20,14 +20,14 @@
  * decision taken before it delivers it (an expired question's answer before
  * its message is sent, a permission before it is written to the CLI), and
  * takes it back if delivering fails; and a list can leave a request out. So
- * while a decision of this page's has had no answer of its own
- * ([`useDecisionInDoubt`]: still out, or given up on, refused, or beaten by a
- * `409`), a request listed decided may be that moment: nothing is let go for
- * it. A look lets a decision be made again only when it lists the request
- * still open; anything else, and a `409`, keeps the request shut
- * ([`useDecisionUnconfirmed`]) until a look finds it open, or the session's
- * state, having listed it decided, lists it open again: taken back
- * ([`noteRecord`]).
+ * while a decision of this page's has had no answer of its own (still out, or
+ * given up on, refused, or beaten by a `409`), a request listed decided may be
+ * that moment: it stays in doubt here (and a question's draft is kept by a
+ * note beside it, `question-draft.ts`). A look lets a decision be made again
+ * only when it lists the request still open; anything else, and a `409`,
+ * keeps the request shut ([`useDecisionUnconfirmed`]) until a look finds it
+ * open, or the session's state, having listed it decided, lists it open
+ * again: taken back ([`noteRecord`]).
  */
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { MachineKey } from "@/lib/machines/key";
@@ -52,7 +52,7 @@ export type DecisionKind = "permission" | "question";
 const KEPT = 64;
 
 const flying = new Set<string>();
-/** A request a decision of this page's is in doubt on ([`useDecisionInDoubt`]). */
+/** A request a decision of this page's has had no answer of its own on: still out, given up on, or refused. */
 interface Doubt {
   /** Shut until known ([`Unconfirmed`]), or `null`: it may be decided again. */
   shut: Unconfirmed | null;
@@ -227,18 +227,6 @@ export type Unconfirmed = "unknown" | "seen";
 export function useDecisionUnconfirmed(target: DecisionTarget | null): Unconfirmed | null {
   const key = target ? keyOf(target) : null;
   const read = useCallback(() => (key === null ? null : (doubts.get(key)?.shut ?? null)), [key]);
-  return useSyncExternalStore(subscribe, read, read);
-}
-
-/**
- * Whether a decision of this page's on `target` has had no answer of its own
- * yet: still out, given up on, refused or beaten. The request listed decided
- * may then be that decision's moment the device takes back, so nothing is let
- * go for it (a question's draft).
- */
-export function useDecisionInDoubt(target: DecisionTarget | null): boolean {
-  const key = target ? keyOf(target) : null;
-  const read = useCallback(() => key !== null && doubts.has(key), [key]);
   return useSyncExternalStore(subscribe, read, read);
 }
 
