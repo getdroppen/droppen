@@ -115,12 +115,15 @@ impl Driver {
         {
             Some(AheadSwitch::Move(from_ref, to_ref, near)) => (from_ref, to_ref, near),
             // Nowhere to go: said in the session, not only in the log, so a
-            // user whose account is running out does not find out when it has.
+            // user whose account is running out does not find out when it
+            // has; once a window, not at every quiet point after.
             Some(AheadSwitch::Stuck(from_ref, near)) => {
-                let until = rotation::until_text_local(near.resets_at_ms);
-                let notice = rotation::ahead_stuck_notice(&from_ref.label, &near, until.as_deref());
-                self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
-                self.host.poke_feed(Source::Agy, &self.session_id);
+                if self.host.stuck_notices.first(&self.session_id, &from_ref.id, &near, rest::now_ms()) {
+                    let until = rotation::until_text_local(near.resets_at_ms);
+                    let notice = rotation::ahead_stuck_notice(&from_ref.label, &near, until.as_deref());
+                    self.append_records(&[Record::Notice { message: &notice }.stamped()]).await;
+                    self.host.poke_feed(Source::Agy, &self.session_id);
+                }
                 return;
             }
             None => return,

@@ -200,6 +200,9 @@ pub struct RunHost {
     /// stored cold-resume setting was skipped on Codex because it is no longer
     /// supported). Keyed by `"<source>/<id>"`.
     pub(crate) notices: Mutex<HashMap<String, Vec<String>>>,
+    /// What each session was told of its account's windows about to run out
+    /// with nowhere to move ahead to; see [`crate::rotation::StuckNotices`].
+    pub stuck_notices: crate::rotation::StuckNotices,
     /// Shared concurrency limit for graceful idle retirements across all
     /// providers (L12: prevents CPU/I/O spikes when switching from `0` to `N`
     /// seconds wakes many idle drivers simultaneously).
@@ -346,6 +349,7 @@ impl RunHost {
             extra_secrets: std::sync::OnceLock::new(),
             drafts: drafts::Drafts::default(),
             notices: Mutex::new(HashMap::new()),
+            stuck_notices: crate::rotation::StuckNotices::default(),
             retire_semaphore: Arc::new(tokio::sync::Semaphore::new(idle_exit::IDLE_RETIRE_CONCURRENCY)),
             #[cfg(any(test, feature = "test-support"))]
             steps: Mutex::new(Vec::new()),
