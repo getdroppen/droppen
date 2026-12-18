@@ -126,6 +126,12 @@ export const WAKE_PROBE_MS = 2_000;
 export const HELLO_MS = 10_000;
 /** How many of the list's frames a connection keeps for a list that is not listening yet. */
 export const EARLY_FRAMES = 32;
+/**
+ * How long a socket no list has asked for (a prefetch's) outlives its last
+ * feed's channel: a hover that moves on to another session takes it over
+ * rather than dialling again; past that nobody is coming, and it goes.
+ */
+export const LINGER_MS = 5_000;
 const OPEN = 1;
 const CLOSED = 3;
 
@@ -223,6 +229,8 @@ export class FeedHub {
   private probeAnswered = false;
   /** The open socket's deadline for `hello`, and when it opened. */
   private helloTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A prefetch's socket outliving its last channel ({@link LINGER_MS}). */
+  private lingerTimer: ReturnType<typeof setTimeout> | undefined;
   private openedAt = 0;
   private nextSub = 1;
   private readonly channels = new Map<number, Channel>();
@@ -291,10 +299,23 @@ export class FeedHub {
 
   stop(): void {
     this.list = "stopped";
-    this.running = false;
-    this.connectGen += 1;
     this.handlers = null;
     this.toldOpen = false;
+    this.halt();
+    for (const channel of [...this.channels.values()]) channel.dropped();
+    this.channels.clear();
+  }
+
+  /**
+   * Let go of the socket and everything that keeps it going — the dial in
+   * flight, the heartbeat, the deadlines, the retry — until {@link ensure}
+   * starts it again.
+   */
+  private halt(): void {
+    this.running = false;
+    this.connectGen += 1;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = undefined;
     this.early = [];
     this.earlyLost = false;
     clearTimeout(this.timer);
@@ -304,8 +325,6 @@ export class FeedHub {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
-    for (const channel of [...this.channels.values()]) channel.dropped();
-    this.channels.clear();
   }
 
   /**
@@ -351,6 +370,8 @@ export class FeedHub {
     }
     this.retry = 0;
     this.connect();
+    // The channels it dropped were a prefetch's alone, say: nothing may want the next socket either.
+    this.lingerIfIdle();
   }
 
   /**
@@ -415,6 +436,8 @@ export class FeedHub {
 
   /** A channel for one session's feed on the multiplexed socket. */
   open(target: FeedTarget): FeedChannel | null {
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = undefined;
     this.ensure();
     const channel = new Channel(this.nextSub++, target, this);
     this.channels.set(channel.sub, channel);
@@ -441,6 +464,25 @@ export class FeedHub {
   forget(channel: Channel, subscribed: boolean): void {
     this.channels.delete(channel.sub);
     if (subscribed) this.sendRaw({ type: "unsub", subs: [channel.sub] });
+    // The last feed of a socket the list never asked for (a prefetch nobody followed): unless another feed takes it
+    // over within LINGER_MS, nothing wants it, and it is let go of — the next feed, or the list, starts it again.
+    this.lingerIfIdle();
+  }
+
+  /**
+   * Whether the socket is the list's or a feed's, judged as things stand now —
+   * after whatever removed a channel (a feed closing it, the connection going,
+   * a socket replaced) and after their feeds heard: one the list never asked
+   * for that carries no channel goes {@link LINGER_MS} from the first time it
+   * is found so, unless a feed opens a channel meanwhile. A deadline already
+   * set is not moved.
+   */
+  private lingerIfIdle(): void {
+    if (this.list !== "idle" || !this.running || this.channels.size > 0 || this.lingerTimer !== undefined) return;
+    this.lingerTimer = setTimeout(() => {
+      this.lingerTimer = undefined;
+      if (this.list === "idle" && this.channels.size === 0) this.halt();
+    }, LINGER_MS);
   }
 
   /**
@@ -589,6 +631,8 @@ export class FeedHub {
     }
     this.tellClosed();
     if (this.running) this.retryLater();
+    // A prefetch's channel that went with it is not closed again by its feed (it is closed): judged here.
+    this.lingerIfIdle();
   }
 
   private beat(ws: HubSocket): void {

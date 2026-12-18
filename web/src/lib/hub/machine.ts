@@ -85,7 +85,7 @@ import { type DirectEnv, DirectHistory, DirectPaths } from "@/lib/transport/p2p"
 import type { Pipe, PipeKind, PipeMessage, PipeMeta, PipeOpener } from "@/lib/transport/tunnel";
 import { HUB_NO_CHANNELS, LINK_LOST } from "./link";
 import type { CloudAccount } from "./account";
-import { channelSampler, directTimeoutFields, FrameQueue } from "./machine-helpers";
+import { type Carrier, ChannelOpening, channelSampler, directTimeoutFields, FrameQueue } from "./machine-helpers";
 import type { HubLink } from "./link";
 import { AutoFailbackController } from "./relay-failback";
 import { INITIAL_MEASURE_WAIT_MS, type RelayChoice, type RelayEntry, type RelayPool, RelayRefused } from "./relays";
@@ -270,13 +270,6 @@ export class ChannelIsolated extends Error {
     super(`${machine} is isolated: renew its identity key on the device first`);
     this.name = "ChannelIsolated";
   }
-}
-
-/** What carries a channel's frames: a relay connection, or the hub's. */
-interface Carrier {
-  reserve(route: (frame: Frame) => void): number;
-  release(ch: number): void;
-  send(frame: Frame): boolean;
 }
 
 /** Which way the open channel goes, for the path indicator. */
@@ -1309,14 +1302,15 @@ export class MachineChannel implements PipeOpener {
       const relay = route.kind === "relay" ? route.relay.id : null;
       const queue = new FrameQueue();
       let routeTo = (f: Frame) => queue.push(f);
-      const ch = carrier.reserve((f) => routeTo(f));
+      const opening = new ChannelOpening(carrier, (f) => routeTo(f));
+      const ch = opening.ch;
       let handedOff = false;
       try {
         // The channel as the connection log names it: its carrier and its `ch` there.
         const on = `ch:${relay ?? "hub"}/${ch}`;
         this.log("channel.try", { attempt: attempt + 1, via: routeName(route), on });
         const started = performance.now();
-        carrier.send({ type: "open", ch, peer: this.machine });
+        opening.open(this.machine);
         const { initiator, message } = await startHandshake(chain, this.account.noiseKeys, this.account.deviceId, this.machine, Date.now(), utf8(CLIENT_INFO));
         carrier.send({ type: "data", ch, payload: message });
         this.log("handshake.start", { on });
@@ -1388,7 +1382,7 @@ export class MachineChannel implements PipeOpener {
             // The reply taught this device that the machine renewed its key
             // (its entries were merged just now): no channel to the old key.
             // It is closed, and the next try goes to the new one.
-            carrier.send({ type: "close", ch, code: 1000, reason: "a renewed key" });
+            opening.close("a renewed key");
             continue;
           }
           this.handshakeMs = performance.now() - started;
@@ -1467,7 +1461,8 @@ export class MachineChannel implements PipeOpener {
           throw error;
         }
       } finally {
-        if (!handedOff) carrier.release(ch);
+        // Not handed over: closed at the other end too if it may hold it still (no close came back), then let go of here.
+        if (!handedOff) opening.release();
       }
     }
     if (!onlyRelay && this.lastRefusal === "stale") this.refuse({ kind: "unconfirmed" });

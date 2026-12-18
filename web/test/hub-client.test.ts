@@ -180,6 +180,8 @@ class FakeAgent {
   carriers: CarrierKind[] = [];
   /** What its next replies say otherwise (another chain view, entries it teaches, a refusal). */
   shapeReply: ((hello: HelloBody) => Partial<ReplyBody> | undefined) | null = null;
+  /** Its next `n` replies to a hello are noise that opens nothing, and it closes nothing after them. */
+  garble = 0;
   private drivers = new Map<string, ChannelDriver>();
   constructor(
     readonly id: string,
@@ -207,6 +209,11 @@ class FakeAgent {
     if (driver) return driver.receive(frame);
     if (frame.type !== "data") return;
     const send = this.sends[via];
+    if (this.garble > 0) {
+      this.garble--;
+      send({ type: "data", ch: frame.ch, payload: crypto.getRandomValues(new Uint8Array(96)) });
+      return;
+    }
     const r = await Responder.create(this.dh, { account: this.account, device, machine: this.id });
     const hello = await r.readHello(frame.payload);
     const body = decodeHelloBody(hello.payload);
@@ -318,6 +325,8 @@ class FakeHub {
   refuseCode = 4403;
   /** The machine each `OPEN` it saw named. */
   opens: string[] = [];
+  /** The channels the page closed (its `CLOSE`s), by `ch`. */
+  closes: number[] = [];
   /** What presence says of the machine besides "online": the relays it is on, and whether its agent speaks `relays/1`. */
   machine: { via: { relay: string; rtt_ms: number }[]; relays?: boolean } = { via: [{ relay: "r-1", rtt_ms: 1 }], relays: true };
   /** Whether it says where the machines are right after a sign-in's `welcome` (off: only when the test calls {@link announce}). */
@@ -368,6 +377,7 @@ class FakeHub {
       assert.equal(decodeAttestation(frame.attestation).device, this.device);
       return this.agent.onFrame(frame, this.device, "hub");
     }
+    if (frame.type === "close") this.closes.push(frame.ch);
     if (frame.type === "open") {
       this.opens.push(frame.peer);
       if (!this.carries) {
@@ -1001,6 +1011,26 @@ test("a computer that cannot save who connects to it says so, at once, rather th
   hub.refuseCode = 4403;
   await channel.ensure();
   assert.equal(channel.refusal, null, "saved this time: open, no reason left");
+});
+
+test("a channel given up on before it was handed over is closed at the other end too; one the other end closed is not", async (t) => {
+  const { account, hub, link } = await linked(t);
+  // Replies that open nothing, and no close after them: the first try, and the one after the chain is synced.
+  hub.agent.garble = 2;
+  const opens = hub.opens.length;
+  const channel = new MachineChannel(link, account, "m-1");
+  t.after(() => channel.close());
+  await assert.rejects(channel.ensure());
+  assert.equal(hub.opens.length - opens, 2, "two tries");
+  assert.equal(hub.closes.length, 2, "each channel given up on is closed at the hub, not left holding a place there");
+  // Refused by the hub (it closes them itself): nothing more to close.
+  hub.refuseOpens = "that device does not accept control from this one";
+  await assert.rejects(channel.ensure());
+  assert.equal(hub.closes.length, 2);
+  hub.refuseOpens = null;
+  await channel.ensure();
+  assert.equal(channel.status, "open");
+  assert.equal(hub.closes.length, 2, "nor is the one handed over");
 });
 
 test("a refused OPEN is kept as the reason across retries, and cleared once a channel opens", async (t) => {
