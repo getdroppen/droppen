@@ -164,6 +164,16 @@ test("the input method's Enter held down: its repeats are the input method's too
   assert.equal(g.seen.at(-1)?.send, true, "let go and pressed again: the reader's Enter sends");
 });
 
+test("Enter pressed anew after the input method's, its key-up not heard: the reader's, and so are its own repeats", async (t) => {
+  const g = await graceField(t);
+  await g.end();
+  await g.key(keydown("Enter"));
+  g.later(150);
+  await g.key(keydown("Enter"));
+  await g.key(keydown("Enter", { repeat: true }));
+  assert.deepEqual(g.seen.map((s) => s.ime), [true, false, false], "only the candidate's Enter is the input method's");
+});
+
 test("a key let go ends the grace: a candidate picked with Space, and Enter 60 ms later, sends", async (t) => {
   const g = await graceField(t);
   // Chromium's order: the picking key's keydown is marked, the composition ends, the key comes up.
