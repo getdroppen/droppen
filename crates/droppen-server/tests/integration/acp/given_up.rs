@@ -94,9 +94,7 @@ impl Reopening {
 
     /// The caller's `Authorization` header on the agent bus.
     async fn caller_bearer(&self) -> String {
-        let secret = droppen_notify::notify::store::secret(&self.server.paths)
-            .await
-            .expect("agent bus secret");
+        let secret = droppen_notify::notify::store::secret(&self.server.paths).await.expect("agent bus secret");
         let source = droppen_sessions::Source::parse("acp").expect("acp source");
         let token = droppen_drive::agents::mint_token_with_secret(&secret, self.server.paths.instance(), source, &self.caller);
         format!("Bearer {token}")
@@ -117,7 +115,11 @@ impl Reopening {
 
         let (status, body) = self
             .server
-            .json("POST", &format!("/api/sessions/acp/{}/message", self.target), &json!({"text": "and the next"}))
+            .json(
+                "POST",
+                &format!("/api/sessions/acp/{}/message", self.target),
+                &json!({"text": "and the next"}),
+            )
             .await;
         assert_eq!(status, 200, "{body}");
         until("the next turn", || self.prompts_with("and the next").len() == 1).await;
@@ -229,7 +231,11 @@ async fn a_send_given_up_on_under_its_key_is_delivered_once_and_answered_again_a
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["duplicate"], true, "{again}");
     assert_eq!(reopening.prompts_with("a keyed send given up on").len(), 1, "nothing delivered twice");
-    assert_eq!(again["qid"].as_str(), reopening.audited_sends()[0].request_id.as_deref(), "the first send's answer");
+    assert_eq!(
+        again["qid"].as_str(),
+        reopening.audited_sends()[0].request_id.as_deref(),
+        "the first send's answer"
+    );
     reopening.server.stop().await;
 }
 

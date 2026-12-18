@@ -128,8 +128,7 @@ async fn a_send_refused_after_its_caller_went_away_gives_its_slot_back() {
 
     // Nor is an input of it left for the target's next turn to take as its own.
     settled("its slot given back and its input forgotten", || {
-        state.drive.agents.rate_spent("claude/sender", "claude/target") == 0
-            && state.drive.agent_status.inputs_waiting("claude/target").is_empty()
+        state.drive.agents.rate_spent("claude/sender", "claude/target") == 0 && state.drive.agent_status.inputs_waiting("claude/target").is_empty()
     })
     .await;
     assert_eq!(state.drive.agents.hop_for("claude/target"), None);
@@ -354,11 +353,18 @@ async fn a_message_refused_after_its_client_went_away_leaves_nothing_behind() {
         }),
     ));
     given_up(handler, entered).await;
-    assert_eq!(state.drive.agent_status.inputs_waiting("claude/target").len(), 1, "on record while it is on its way");
+    assert_eq!(
+        state.drive.agent_status.inputs_waiting("claude/target").len(),
+        1,
+        "on record while it is on its way"
+    );
     cfg.lock().unwrap().fail_send = true;
     let _ = release.send(());
 
-    settled("its input forgotten", || state.drive.agent_status.inputs_waiting("claude/target").is_empty()).await;
+    settled("its input forgotten", || {
+        state.drive.agent_status.inputs_waiting("claude/target").is_empty()
+    })
+    .await;
     assert_eq!(delivered(&cfg, "target", "refused later"), 0);
     let long_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
     std::fs::File::open(upload.parent().expect("its directory"))
