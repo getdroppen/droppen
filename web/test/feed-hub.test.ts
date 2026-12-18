@@ -738,3 +738,82 @@ test("kick during an in-flight socketUrl never opens an orphaned socket", async 
   assert.equal(sockets.length, 1);
   assert.equal(sockets[0]!.url, "ws://fresh");
 });
+
+/** A hub nobody has started the list on (a prefetch's), and the sockets it opens. */
+function prefetchHub() {
+  const sockets: FakeSocket[] = [];
+  const urls: ((url: string) => void)[] = [];
+  const hub = new FeedHub({
+    socketUrl: (path) => new Promise((resolve) => urls.push(() => resolve(path))),
+    openSocket: (url) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+    noteFailure: () => undefined,
+    inflate: null,
+  });
+  /** Let the ticket asked for last come back. */
+  const ticket = async () => {
+    urls.shift()?.("");
+    await flush();
+  };
+  return { hub, sockets, ticket, tickets: () => urls.length };
+}
+
+test("a socket only a prefetch started goes with its last channel, its heartbeat and retries too, and the next prefetch starts it again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { hub, sockets, ticket } = prefetchHub();
+  t.after(() => hub.stop());
+  const channel = hub.open({ source: "claude", id: "a" })!;
+  await ticket();
+  assert.equal(sockets.length, 1, "the prefetch starts the socket");
+  sockets[0]!.open();
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  await flush();
+  assert.equal(channel.readyState, 1);
+  // Nobody followed the prefetch: its channel goes, and with it the socket nothing else wants.
+  channel.close();
+  assert.equal(sockets[0]!.readyState, 3, "let go of with its last channel");
+  const sent = sockets[0]!.sent.length;
+  await advance(t, HEARTBEAT_MS * 3);
+  assert.equal(sockets[0]!.sent.length, sent, "no heartbeat on it");
+  assert.equal(sockets.length, 1, "and nothing dialled again");
+  // The next prefetch starts it again.
+  const next = hub.open({ source: "claude", id: "b" })!;
+  await ticket();
+  assert.equal(sockets.length, 2);
+  sockets[1]!.open();
+  sockets[1]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  await flush();
+  assert.equal(next.readyState, 1);
+});
+
+test("a prefetch's channel closed while its socket is still being dialled leaves no socket behind, nor a retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { hub, sockets, ticket, tickets } = prefetchHub();
+  t.after(() => hub.stop());
+  hub.open({ source: "claude", id: "a" })!.close();
+  await ticket();
+  assert.equal(sockets.length, 0, "the dial in flight is dropped");
+  // A socket that failed while a prefetch waited, then the prefetch let go: no retry after the backoff either.
+  const waiting = hub.open({ source: "claude", id: "b" })!;
+  await ticket();
+  sockets[0]!.close();
+  waiting.close();
+  await advance(t, 10_000);
+  assert.equal(tickets(), 0, "no retry asked for");
+  assert.equal(sockets.length, 1);
+});
+
+test("the list started: its socket stays when the last feed channel goes", async (t) => {
+  const { hub, sockets } = harness();
+  t.after(() => hub.stop());
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  const channel = hub.open({ source: "claude", id: "a" })!;
+  await flush();
+  channel.close();
+  assert.equal(sockets[0]!.readyState, 1, "the list still wants it");
+});
