@@ -69,7 +69,7 @@ export interface HostEnrollmentDeps {
   noUserKey(): AccountError;
   ensureRecoveryPackages(scope?: "own" | "any"): Promise<number>;
   mailHostKey(host: string, epoch: number, key: Uint8Array, noRole?: Set<string>): Promise<{ sent: string[]; failed: Record<string, string>; waiting: string[] }>;
-  answerHostKeyRequest(id: string): Promise<number>;
+  answerHostKeyRequest(id: string, skip?: ReadonlySet<string>, sent?: (key: string) => void): Promise<number>;
   machineKeyBytes(machine: string, mkEpoch: number, ukEpoch?: number): Promise<Bytes | null>;
   isolated(id: string): boolean;
 }
@@ -99,11 +99,12 @@ export class HostEnrollment {
   private stopped = false;
   /**
    * Key requests (mail ids) this page answered, in full or in part, while the
-   * hub did not take their acknowledgement, with the user key epochs that went
-   * out for them: such mail comes again, and is then acknowledged only — or,
-   * answered in part, sent what did not go yet ({@link MAX_ANSWERED_REQUESTS}).
+   * hub did not take their acknowledgement, with the keys that went out for
+   * them (a user key epoch; a host's key epoch, `hostKeyMailed`): such mail
+   * comes again, and is then acknowledged only — or, answered in part, sent
+   * what did not go yet ({@link MAX_ANSWERED_REQUESTS}).
    */
-  private readonly answered = new Map<string, { sent: Set<number>; done: boolean }>();
+  private readonly answered = new Map<string, { sent: Set<string>; done: boolean }>();
   /** The look at the mail under way ({@link receiveMail}), and the one asked for while it runs. */
   private looking: Promise<number> | null = null;
   private nextLook: Promise<number> | null = null;
@@ -216,13 +217,13 @@ export class HostEnrollment {
    */
   private async answer(
     asked: readonly { id: string; acked: boolean }[],
-    send: (skip: ReadonlySet<number>, sent: (epoch: number) => void) => Promise<unknown>,
+    send: (skip: ReadonlySet<string>, sent: (key: string) => void) => Promise<unknown>,
     what: string,
   ): Promise<void> {
-    const notes = asked.map(({ id }) => this.answered.get(id) ?? { sent: new Set<number>(), done: false });
+    const notes = asked.map(({ id }) => this.answered.get(id) ?? { sent: new Set<string>(), done: false });
     try {
-      await send(new Set(notes.flatMap((n) => [...n.sent])), (epoch) => {
-        for (const n of notes) n.sent.add(epoch);
+      await send(new Set(notes.flatMap((n) => [...n.sent])), (key) => {
+        for (const n of notes) n.sent.add(key);
       });
       for (const n of notes) n.done = true;
     } catch (error) {
@@ -643,11 +644,12 @@ export class HostEnrollment {
         // one the rate cut off). Those sent for these requests already, not again.
         await this.answer(
           requests.get(id) ?? [],
-          (skip, sent) => this.deps.vault.withAllRaw((keys) => this.mailUserKeys(id, peer.info.dhKey, requestedFirst(keys.filter((k) => !skip.has(k.epoch)), wanted), sent)),
+          (skip, sent) => this.deps.vault.withAllRaw((keys) => this.mailUserKeys(id, peer.info.dhKey, requestedFirst(keys.filter((k) => !skip.has(`${k.epoch}`)), wanted), (epoch) => sent(`${epoch}`))),
           `${id} the user keys it asked for`,
         );
       }
-      for (const id of askingHostKeys) if (!this.stopped) await this.answer(requests.get(id) ?? [], () => this.deps.answerHostKeyRequest(id), `${id} the machine keys it asked for`);
+      // The hosts' keys the same way: those that went for these requests already, not again.
+      for (const id of askingHostKeys) if (!this.stopped) await this.answer(requests.get(id) ?? [], (skip, sent) => this.deps.answerHostKeyRequest(id, skip, sent), `${id} the machine keys it asked for`);
     } finally {
       // What was stored is told, whatever failed after it.
       this.owed += fresh + (this.keyringGap() ? 1 : 0);

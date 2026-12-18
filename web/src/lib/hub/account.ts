@@ -462,7 +462,7 @@ export class CloudAccount {
       noUserKey: () => this.userKeysFlow.noUserKey(),
       ensureRecoveryPackages: (scope) => this.ensureRecoveryPackages(scope),
       mailHostKey: (host, epoch, key, noRole) => this.mailHostKey(host, epoch, key, noRole),
-      answerHostKeyRequest: (id) => this.answerHostKeyRequest(id),
+      answerHostKeyRequest: (id, skip, sent) => this.answerHostKeyRequest(id, skip, sent),
       machineKeyBytes: (machine, mkEpoch, ukEpoch) => this.machineKeyBytes(machine, mkEpoch, ukEpoch),
       isolated: (id) => this.isolated(id),
     });
@@ -933,8 +933,8 @@ export class CloudAccount {
   }
 
   /** Answer non-admin device `id`'s throttled request for host keys (purpose 4). */
-  answerHostKeyRequest(id: string): Promise<number> {
-    return this.hostKeysFlow.answerHostKeyRequest(id);
+  answerHostKeyRequest(id: string, skip?: ReadonlySet<string>, sent?: (key: string) => void): Promise<number> {
+    return this.hostKeysFlow.answerHostKeyRequest(id, skip, sent);
   }
 
   /** Wait briefly for a newly registered host's device role and seal it the other admitting hosts' keys. */
