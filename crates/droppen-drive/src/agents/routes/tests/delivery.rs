@@ -2,8 +2,9 @@
 //! that gives up on a target still reopening its session does: the delivery
 //! goes on, and is counted, audited and settled as it ends — or given back,
 //! when the target refuses it then — as if the caller had waited. A person's
-//! message is settled the same way, and a send made again under its key
-//! waits for the first and delivers nothing twice.
+//! message is settled the same way; and a send made again under its key
+//! waits for the first, or is answered as it was whatever has become of its
+//! target, and delivers nothing twice.
 
 use std::time::SystemTime;
 
@@ -226,6 +227,29 @@ async fn a_send_refused_under_a_key_can_be_made_again_under_it() {
     let sent = send().await.expect("sent").0;
     assert_eq!(sent.duplicate, None, "a send of its own, not a replay of the refusal");
     assert_eq!(delivered(&cfg, "target", "try again"), 1);
+}
+
+/// A send made again under its key once its target can no longer take
+/// messages is answered as the first was, with its message's id; a new send
+/// to that target is still refused.
+#[tokio::test]
+async fn a_send_made_again_under_its_key_after_its_target_went_is_answered_as_the_first() {
+    let (_dir, state, cfg) = sender_and_target();
+    let send = |message: &'static str, key: &'static str| {
+        send_agent_message(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(to_target(message, SendDeliveryMode::Queue, Some(key))),
+        )
+    };
+    let first = send("before it went", "job-3").await.expect("sent").0;
+    cfg.lock().unwrap().archived.insert((Source::Claude, "target".to_string()));
+
+    let again = send("before it went", "job-3").await.expect("answered as the first was").0;
+    assert_eq!((again.qid.as_str(), again.duplicate), (first.qid.as_str(), Some(true)));
+    assert_eq!(delivered(&cfg, "target", "before it went"), 1);
+    send("after it went", "job-4").await.expect_err("a new send to it is refused");
+    assert_eq!(delivered(&cfg, "target", "after it went"), 0);
 }
 
 /// A person's message, with an attachment, whose client goes away before the

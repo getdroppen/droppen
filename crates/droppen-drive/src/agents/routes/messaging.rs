@@ -229,6 +229,16 @@ pub async fn send_agent_message(
         Some(raw) => Some(validate_idempotency_key(raw)?),
         None => None,
     };
+    let caller_ref = caller.key();
+    // A send made before under the key is answered as it was, whatever has
+    // become of its target since: archived, renamed or unable to take
+    // messages now. Only a new send is held to what follows.
+    let keyed = idempotency_key.map(|key| (format!("{caller_ref}:{key}"), fingerprint(body.target.trim(), message)));
+    if let Some((key, what)) = &keyed {
+        if let Some(again) = drive.agents.keyed.replay(key, what) {
+            return again.await.map(Json);
+        }
+    }
 
     let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
@@ -236,7 +246,6 @@ pub async fn send_agent_message(
     let target_source = resolved.source();
     let target_id = resolved.id().to_string();
     let target_ref = resolved.key();
-    let caller_ref = caller.key();
 
     if target_source == caller.source() && target_id == caller.id() {
         return Err(ApiError::bad_request("cannot send a message to yourself"));
@@ -271,7 +280,6 @@ pub async fn send_agent_message(
     // hop, input record and audit entry are settled as the delivery ends,
     // not dropped with the request. A send made again under its key waits
     // for this one, and is answered as it is ([`super::keyed`]).
-    let keyed = idempotency_key.map(|key| (format!("{caller_ref}:{key}"), fingerprint(&target_ref, message)));
     let keys = state.drive.clone();
     let delivery = async move {
         let drive = &state.drive;
