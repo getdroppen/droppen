@@ -47,7 +47,7 @@ import {
 import { composerSendGates, injectionFailurePausesQueue, localQueueHeadAction, shouldDrainQueue } from "@/features/sessions/queue-drain";
 import { ServerQueue } from "@/features/sessions/server-queue";
 import { RotationNotice } from "@/features/sessions/rotation-notice";
-import { AnswerNotice } from "@/features/sessions/question-card";
+import { AnswerNotice, DroppedAnswerNotice } from "@/features/sessions/question-card";
 import { PendingPermissions, type PermissionHold } from "@/features/sessions/permission-card";
 import { pendingPermissionsOf } from "@/features/sessions/session-permissions";
 import { composerAnswersQuestion, questionHoldsSend, sentOutcome } from "@/features/sessions/session-questions";
@@ -832,7 +832,7 @@ export const Composer = memo(function Composer({
         hold={permissionHold ?? (live ? null : { note: t("waiting for the session's state as it is now…"), retry: onQueueChanged })}
       />
       <AnswerNotice show={answering} blocked={questionPending} />
-      {pressedSend.dropped && <p data-pressed-dropped="" role="status" className="border-t border-border px-4 py-1 font-mono text-2xs text-warn-fg">{t("not sent: the question your answer was written for is no longer the one asked — read it again, then send")}</p>}
+      <DroppedAnswerNotice show={pressedSend.dropped} />
       <AwaitingBackgroundNotice resident={residentOf(detail.summary)} />
       <RotationNotice source={source} id={id} rotation={detail.rotation} />
       {interrupted && (

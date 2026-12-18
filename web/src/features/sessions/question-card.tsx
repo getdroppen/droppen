@@ -619,3 +619,23 @@ export function AnswerNotice({ show, blocked = false }: { show: boolean; blocked
     </div>
   );
 }
+
+/**
+ * An answer pressed while its attachments went up, for a question that is no
+ * longer the one asked when they landed: left in the composer, unsent, to be
+ * read again (`usePressedSend`). Said where the answer notice is, as a warning.
+ */
+export function DroppedAnswerNotice({ show }: { show: boolean }) {
+  const { t } = useTranslation();
+  if (!show) return null;
+  return (
+    <div
+      role="status"
+      data-pressed-dropped=""
+      data-signal="warn"
+      className="border-t border-border px-4 py-1 font-mono text-2xs leading-4 break-words text-warn-fg shadow-[inset_2px_0_0_var(--color-warn)]"
+    >
+      {t("not sent: the question your answer was written for is no longer the one asked — read it again, then send")}
+    </div>
+  );
+}
