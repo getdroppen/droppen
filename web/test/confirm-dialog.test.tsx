@@ -9,6 +9,7 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
 
 const harness = await bootLiveTest({ act: true, queryBody: true });
@@ -35,7 +36,12 @@ function type(field: HTMLInputElement, value: string) {
 }
 
 async function host(t: test.TestContext) {
-  const page = await harness.mountTree(<ConfirmHost />, { withRouter: false });
+  // Inside `act`, so the host is listening before the first question: with
+  // none, the browser's own dialog is asked.
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<ConfirmHost />, { withRouter: false });
+  });
   t.after(() => page.unmount());
 }
 
@@ -47,6 +53,7 @@ async function asked<T>(question: () => Promise<T>): Promise<{ answer: Promise<T
     answer = question();
     void answer.then(() => (done = true));
   });
+  await until("the dialog drawn", () => dialog() !== null);
   await settle();
   return { answer, settled: () => done };
 }
