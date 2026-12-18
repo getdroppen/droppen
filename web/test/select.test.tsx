@@ -511,6 +511,38 @@ test("the model picker's last entry opens the box to type an id into", async () 
   assert.ok(container.querySelector('input[aria-label="custom model id"]'), "and still open");
 });
 
+test("the custom model box: the input method's Enter and Esc neither commit nor close it", async () => {
+  const models = ["opus", "sonnet"].map((id) => ({ id, label: null, efforts: ["low"], defaultEffort: "low" }));
+  const picked: string[] = [];
+  await render(<ModelSelect ghost models={models} value="opus" customId={null} onChange={(id) => picked.push(id)} />);
+  await press(trigger());
+  await pick(option("custom…"));
+  await settle();
+  const box = () => container.querySelector<HTMLInputElement>('input[aria-label="custom model id"]');
+  assert.ok(box(), "the box is open");
+  const key = (name: string, keyCode: number) => {
+    const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+    Object.defineProperty(event, "keyCode", { value: keyCode });
+    return event;
+  };
+  const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    native.call(box(), "模型-1");
+    box()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // Safari: the confirming key arrives marked 229; WebKit's other order: the composition ends, then a plain key.
+  await act(async () => void box()!.dispatchEvent(key("Enter", 229)));
+  assert.ok(box(), "an Enter marked 229 leaves it open");
+  await act(async () => void box()!.dispatchEvent(key("Escape", 229)));
+  assert.ok(box(), "an Esc marked 229 leaves it open");
+  await act(async () => {
+    box()!.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "模型" }));
+    box()!.dispatchEvent(key("Enter", 13));
+  });
+  assert.ok(box(), "the Enter just after the composition ended leaves it open");
+  assert.deepEqual(picked, [], "nothing committed");
+});
+
 test("a form's leading entry comes first, and a model the list does not carry is listed, marked and checked", async () => {
   const models = ["opus", "sonnet"].map((id) => ({ id, label: null, efforts: ["low"], defaultEffort: "low" }));
   await render(

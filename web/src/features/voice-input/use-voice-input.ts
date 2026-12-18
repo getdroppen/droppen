@@ -28,6 +28,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { isVoiceProviderAvailable, useVoiceProviders } from "@/features/settings/voice/use-voice-providers";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
+import { isImeKeydown } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { usePaneSeat } from "@/app/pane-seat";
 import { usePaneTreeVisible } from "@/lib/pane-visibility";
@@ -269,7 +270,7 @@ export function useVoiceInput(
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || isImeKeydown(event)) return;
       event.preventDefault();
       pendingRef.current = null;
       dropped.current++;
