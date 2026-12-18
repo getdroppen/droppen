@@ -30,6 +30,7 @@ import {
 import { recoverySecret } from "../src/lib/hub/recovery-words.js";
 import {
   AgentKeyCheck,
+  type AgentKeyCheckOptions,
   type AgentKeyState,
   agentKeyState,
   ChannelUnavailable,
@@ -376,12 +377,16 @@ test("two pages of a browser, one whose writes storage refused: what it settles 
 
 test("an agent key check asked for again while one runs: that one's answer is not told, and the check runs again on what is newest once it ends", async () => {
   const machine = "m-key-check";
-  const checks: { latest: number | null; answer: (state: AgentKeyState) => void }[] = [];
+  // Each check asks the agent its epoch: answered here, at or past `latest` (current) or before it (behind: no key here to hand over).
+  const checks: { latest: number | null; agent: (epoch: number) => void }[] = [];
   let latest: number | null = 1;
-  const ask = (force = false) => {
-    const at = latest;
-    keyCheck.run(at, force, () => new Promise<AgentKeyState>((resolve) => checks.push({ latest: at, answer: resolve })));
-  };
+  const opts = (at: number | null): AgentKeyCheckOptions => ({
+    agentEpoch: () => new Promise((resolve) => checks.push({ latest: at, agent: resolve })),
+    keyBytes: async () => null,
+    post: async () => ({ status: 200, body: null }),
+    live: () => true,
+  });
+  const ask = (force = false) => keyCheck.run(latest, force, opts(latest));
   // Asked again (as the page does it): on what is newest then.
   const keyCheck = new AgentKeyCheck(machine, () => ask(true));
   const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -392,23 +397,105 @@ test("an agent key check asked for again while one runs: that one's answer is no
   latest = 2;
   ask();
   assert.equal(checks.length, 1);
-  checks[0]!.answer("current");
+  checks[0]!.agent(1);
   await settle();
   assert.equal(agentKeyState(machine), undefined, "what the agent said of the older epoch is not told");
   assert.equal(checks.length, 2);
   assert.equal(checks[1]!.latest, 2, "checked again on the newest");
-  checks[1]!.answer("behind");
+  checks[1]!.agent(0);
   await settle();
   assert.equal(agentKeyState(machine), "behind");
   // The channel opening again while one runs (forced): the same.
   ask(true);
   ask(true);
-  checks[2]!.answer("current");
+  checks[2]!.agent(2);
   await settle();
   assert.equal(agentKeyState(machine), "behind", "the answer from before the channel opened again is not told");
   assert.equal(checks.length, 4);
-  checks[3]!.answer("current");
+  checks[3]!.agent(2);
   await settle();
   assert.equal(agentKeyState(machine), "current");
   assert.equal(checks.length, 4, "and nothing more is asked");
+});
+
+test("an agent key check hands a key over and is told only on the channel it began on, and while it is live", async () => {
+  const machine = "m-key-channel";
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const posts: number[] = [];
+  let key!: (bytes: Uint8Array | null) => void;
+  let live = true;
+  const opts: AgentKeyCheckOptions = {
+    agentEpoch: async () => 0,
+    keyBytes: () => new Promise((resolve) => (key = resolve)),
+    post: async (body) => {
+      posts.push(body.epoch);
+      return { status: 200, body: null };
+    },
+    live: () => live,
+  };
+  const keyCheck = new AgentKeyCheck(machine, () => undefined);
+  // The key is slow to read; the channel goes meanwhile (let go of, moved).
+  keyCheck.run(1, true, opts);
+  await settle();
+  keyCheck.newChannel();
+  key(new Uint8Array(32));
+  await settle();
+  assert.deepEqual(posts, [], "nothing posted on a channel since let go of");
+  assert.equal(agentKeyState(machine), undefined, "and nothing told");
+  // On the same channel, but no longer live (the page let the machine go): the same.
+  keyCheck.run(1, true, opts);
+  await settle();
+  live = false;
+  key(new Uint8Array(32));
+  await settle();
+  assert.deepEqual(posts, []);
+  assert.equal(agentKeyState(machine), undefined);
+  // Live, on its channel: handed over, and told.
+  live = true;
+  keyCheck.run(1, true, opts);
+  await settle();
+  key(new Uint8Array(32));
+  await settle();
+  assert.deepEqual(posts, [1]);
+  assert.equal(agentKeyState(machine), "updated");
+});
+
+test("an agent key check that found no key here to hand over checks again once the key is held — once", async () => {
+  const machine = "m-key-later";
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  let held = false;
+  let asked = 0;
+  const posts: number[] = [];
+  const opts: AgentKeyCheckOptions = {
+    agentEpoch: async () => {
+      asked++;
+      return posts.length ? 1 : 0;
+    },
+    keyBytes: async () => (held ? new Uint8Array(32) : null),
+    post: async (body) => {
+      posts.push(body.epoch);
+      return { status: 200, body: null };
+    },
+    live: () => true,
+  };
+  const keyCheck = new AgentKeyCheck(machine, () => undefined);
+  // The chain names epoch 1 before this device holds its key.
+  keyCheck.run(1, true, opts);
+  await settle();
+  assert.equal(agentKeyState(machine), "behind");
+  // Asked again on the same epoch with the key still missing: no new check of the agent.
+  keyCheck.run(1, false, opts);
+  await settle();
+  assert.equal(asked, 1);
+  // The key comes: the next ask checks again, and hands it over.
+  held = true;
+  keyCheck.run(1, false, opts);
+  await settle();
+  await settle();
+  assert.deepEqual(posts, [1]);
+  assert.equal(agentKeyState(machine), "updated");
+  // Checked: asked again on the same epoch, nothing more.
+  keyCheck.run(1, false, opts);
+  await settle();
+  assert.equal(asked, 2);
 });
