@@ -146,7 +146,7 @@ async fn a_send_goes_under_a_key_and_one_never_answered_names_it() {
     assert!(text.starts_with("cannot reach Droppen server: "), "{text}");
     assert!(
         text.ends_with(
-            "; the message may have been delivered all the same: send_message again with idempotencyKey \"job-8\" (and the same target and message) within the hour to learn what became of it, without sending it twice; later, or once the server has restarted, it may be sent again"
+            "; the message may have been delivered all the same: send_message again with idempotencyKey \"job-8\" from this session, with the same target and message, to learn what became of it without sending it twice: while the first send is under way, or within an hour after it went through on the server, not after this error, on the same run of the server; later, or once the server has restarted, it may be sent again"
         ),
         "{text}"
     );
@@ -156,7 +156,7 @@ async fn a_send_goes_under_a_key_and_one_never_answered_names_it() {
 /// The hint a send with no whole answer ends with, naming `key`.
 fn send_again_under(key: &str) -> String {
     format!(
-        "; the message may have been delivered all the same: send_message again with idempotencyKey \"{key}\" (and the same target and message) within the hour to learn what became of it, without sending it twice; later, or once the server has restarted, it may be sent again"
+        "; the message may have been delivered all the same: send_message again with idempotencyKey \"{key}\" from this session, with the same target and message, to learn what became of it without sending it twice: while the first send is under way, or within an hour after it went through on the server, not after this error, on the same run of the server; later, or once the server has restarted, it may be sent again"
     )
 }
 

@@ -546,7 +546,7 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "delivery": { "type": "string", "enum": ["queue", "steer", "interrupt"], "description": "Delivery mode when the target is busy: 'queue' (default), 'steer' (ahead of in-flight turn when supported), or 'interrupt' (stop the active turn; the message runs next)." },
                     "queuePosition": { "type": "string", "enum": ["head", "tail"], "description": "Where the message waits in the target's queue if it cannot run at once: 'head' (next, ahead of every message still waiting; behind one already steered into the CLI) or 'tail' (after them). Defaults to 'tail' for delivery 'queue' and 'head' for 'steer' and 'interrupt'. With 'steer' it is where the message waits if steering is refused (ACP always queues). While the target's process is still starting, 'head' can go ahead of the message that started it, if the CLI has not taken that message yet." },
                     "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." },
-                    "idempotencyKey": { "type": "string", "description": "Optional key for this send, minted for you when omitted, empty or blank; null is refused, so leave the field out instead. A send whose answer never came names its key in the error: send_message again from this session with that key, the same target and the same message, and you get what became of the first, which it waits for if it is still under way, and nothing is delivered twice. That holds while the first is under way and for an hour after its answer came, on the same run of the server: later, or once the server has restarted, the send may be delivered again. A send that was refused can be made again under its key." }
+                    "idempotencyKey": { "type": "string", "description": "Optional key for this send, minted for you when omitted, empty or blank; null is refused, so leave the field out instead. A send whose answer never came names its key in the error: send_message again from this session with that key, the same target and the same message, and you get what became of the first, which it waits for if it is still under way, and nothing is delivered twice. That holds while the first is under way and for an hour after it went through on the server, not after you saw its error, on the same run of the server: later, or once the server has restarted, the send may be delivered again. A send that was refused can be made again under its key." }
                 }
             }),
             annotations: None,
@@ -856,8 +856,9 @@ fn waiting_as_for(path: &str, request: reqwest::RequestBuilder) -> reqwest::Requ
 /// here. A send whose answer never came, or came cut short, may have gone
 /// all the same, so the error says to make it again under that key, which
 /// answers what became of it and delivers nothing twice for as long as the
-/// server keeps the send: while it is under way, and for an hour after its
-/// answer, on that run of the server ([`super::routes::KeyedSends`]).
+/// server keeps the send: while it is under way, and for an hour after it
+/// went through on the server, which can be before the error came, on that
+/// run of the server ([`super::routes::KeyedSends`]).
 async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut args: Value) -> ToolCallResult {
     if let Value::Object(fields) = &mut args {
         let named = match fields.get("idempotencyKey") {
@@ -882,7 +883,7 @@ async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut
         Ok(result) => result,
         Err(error) => ToolCallResult::text(
             format!(
-                "{}; the message may have been delivered all the same: send_message again with idempotencyKey \"{key}\" (and the same target and message) within the hour to learn what became of it, without sending it twice; later, or once the server has restarted, it may be sent again",
+                "{}; the message may have been delivered all the same: send_message again with idempotencyKey \"{key}\" from this session, with the same target and message, to learn what became of it without sending it twice: while the first send is under way, or within an hour after it went through on the server, not after this error, on the same run of the server; later, or once the server has restarted, it may be sent again",
                 unanswered(&error)
             ),
             true,
