@@ -9,13 +9,16 @@
 // - another page of the browser that stored the key tells this one, which
 //   reads its keyring again (its own copy of the mail is a key held already);
 // - a key request answered while the hub did not take its acknowledgement is
-//   only acknowledged when it comes again: every key goes out once.
+//   only acknowledged when it comes again: every key goes out once;
+// - a page reads its keyring once at a time, however many keys it hears of
+//   meanwhile, and nothing more (nor tells of it) once its account stopped.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type KeyStoreChange, MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { CloudAccount, type CrossTab } from "../src/lib/hub/account.js";
 import { KEYRING_RETRY_MS } from "../src/lib/hub/account/limits.js";
 import { MAIL_KEY_REQUEST, MAIL_USER_KEY } from "../src/lib/hub/api.js";
+import { keysStoredMessage } from "../src/lib/hub/keyring.js";
 import { browserOf, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
 
 /** A memory key store whose transactions (`update`) fail while `refuse` is set: as a disk that is full at the commit. */
@@ -208,4 +211,69 @@ test("a key request answered while the hub refused its acknowledgement is only a
   assert.equal(await a.receiveMail(), 0);
   assert.deepEqual(sent().slice(before.length), answered);
   assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_KEY_REQUEST), "acknowledged at last");
+});
+
+/** `account`'s keyring reads held until `release`d, counted: how many are under way at once at most. */
+function heldReads(account: CloudAccount) {
+  const reads = { started: 0, running: 0, most: 0, waiting: [] as (() => void)[] };
+  const refresh = account.keyring.refresh.bind(account.keyring);
+  account.keyring.refresh = async () => {
+    reads.started++;
+    reads.most = Math.max(reads.most, ++reads.running);
+    await new Promise<void>((resolve) => reads.waiting.push(resolve));
+    try {
+      await refresh();
+    } finally {
+      reads.running--;
+    }
+  };
+  const release = () => {
+    for (const fn of reads.waiting.splice(0)) fn();
+  };
+  return { reads, release };
+}
+
+test("a page that hears of many keys stored by another page in a row reads its keyring once while that read runs, and once more after it", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  const tab = browserTabs();
+  const page = await CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: tab() });
+  await page.sync();
+  const other = tab();
+  const { reads, release } = heldReads(page);
+  for (let i = 0; i < 20; i++) other.post(keysStoredMessage(page.account));
+  await turns();
+  assert.equal(reads.started, 1, "one read while it runs");
+  release();
+  await turns();
+  release();
+  await turns();
+  assert.equal(reads.started, 2, "and one more for what was heard meanwhile");
+  assert.equal(reads.most, 1);
+  // Nothing owed any more.
+  release();
+  await turns();
+  assert.equal(reads.started, 2);
+  page.stopSession();
+});
+
+test("a keyring read under way when the account stops tells nothing once it lands", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  const tab = browserTabs();
+  const page = await CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: tab() });
+  await page.sync();
+  const { reads, release } = heldReads(page);
+  tab().post(keysStoredMessage(page.account));
+  await turns();
+  assert.equal(reads.started, 1);
+  let changes = 0;
+  page.onChange(() => changes++);
+  page.stopSession();
+  const before = changes;
+  release();
+  await turns();
+  assert.equal(changes, before, "nothing told after the stop");
 });

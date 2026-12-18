@@ -87,6 +87,8 @@ export class HostEnrollment {
   /** The next {@link tell} after a keyring read that failed, and how long it waits (doubling). */
   private tellRetry: ReturnType<typeof setTimeout> | null = null;
   private tellWait = KEYRING_RETRY_MS;
+  /** The keyring read {@link tell} has under way (one per page). */
+  private telling: Promise<void> | null = null;
   private stopped = false;
   /**
    * Key requests (mail ids) this page answered while the hub did not take
@@ -118,31 +120,44 @@ export class HostEnrollment {
   /**
    * Read the keyring again for the key epochs stored and not told of yet
    * ({@link owed}), and tell the page — whether or not the read worked: the
-   * vaults say what they hold already. One that failed is made again later
-   * ({@link KEYRING_RETRY_MS}, doubling up to {@link KEYRING_RETRY_MAX_MS}).
+   * vaults say what they hold already. One read at a time: however many ask
+   * while it runs, what is owed once it ends is read for once more. One that
+   * failed is made again later ({@link KEYRING_RETRY_MS}, doubling up to
+   * {@link KEYRING_RETRY_MAX_MS}). Nothing more once the account stopped.
    */
-  private async tell(): Promise<void> {
-    const at = this.owed;
-    if (this.told >= at) return;
-    if (this.tellRetry) clearTimeout(this.tellRetry);
-    this.tellRetry = null;
+  private tell(): Promise<void> {
+    if (!this.telling && !this.stopped && this.told < this.owed) this.telling = this.tellOwed();
+    return this.telling ?? Promise.resolve();
+  }
+
+  private async tellOwed(): Promise<void> {
     try {
-      await this.deps.keyring.refresh();
-      this.told = Math.max(this.told, at);
-      this.tellWait = KEYRING_RETRY_MS;
-    } catch (error) {
-      // later: on a timer, and with the next look at the mail
-      console.warn("cloud account: could not read the keyring again after keys were stored:", error);
-      if (!this.stopped && !this.tellRetry) {
-        this.tellRetry = setTimeout(() => {
-          this.tellRetry = null;
-          void this.tell();
-        }, this.tellWait);
-        (this.tellRetry as { unref?: () => void }).unref?.();
-        this.tellWait = Math.min(this.tellWait * 2, KEYRING_RETRY_MAX_MS);
+      while (!this.stopped && this.told < this.owed) {
+        const at = this.owed;
+        if (this.tellRetry) clearTimeout(this.tellRetry);
+        this.tellRetry = null;
+        try {
+          await this.deps.keyring.refresh();
+          if (this.stopped) return;
+          this.told = Math.max(this.told, at);
+          this.tellWait = KEYRING_RETRY_MS;
+        } catch (error) {
+          if (this.stopped) return;
+          // later: on a timer, and with the next look at the mail
+          console.warn("cloud account: could not read the keyring again after keys were stored:", error);
+          this.tellRetry = setTimeout(() => {
+            this.tellRetry = null;
+            void this.tell();
+          }, this.tellWait);
+          (this.tellRetry as { unref?: () => void }).unref?.();
+          this.tellWait = Math.min(this.tellWait * 2, KEYRING_RETRY_MAX_MS);
+          return;
+        } finally {
+          if (!this.stopped) this.basics.emit();
+        }
       }
     } finally {
-      this.basics.emit();
+      this.telling = null;
     }
   }
 
