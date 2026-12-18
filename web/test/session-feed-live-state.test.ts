@@ -37,11 +37,17 @@ function snapshot(id: string, endIndex: number) {
   };
 }
 
-/** A pool on fake sockets whose state re-reads the test answers (`answers`, or `refusals`), counted. */
-function setup(t: TestContext, persisted?: FeedState) {
+/**
+ * A pool on fake sockets whose state re-reads the test answers (`answers`, or
+ * `refusals`), counted, with the signal each was sent with (`signals`) and when
+ * (`sentAt`). `idleSockets` keeps that many sockets open once nobody looks.
+ */
+function setup(t: TestContext, persisted?: FeedState, idleSockets = 0) {
   const sockets: FakeSocket[] = [];
   const answers: ((fresh: Record<string, unknown> | null) => void)[] = [];
   const refusals: ((error: Error) => void)[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
+  const sentAt: number[] = [];
   const deps: FeedPoolDeps = {
     socketUrl: async (path) => path,
     openSocket: (url) => {
@@ -51,21 +57,49 @@ function setup(t: TestContext, persisted?: FeedState) {
     },
     noteFailure: () => undefined,
     fetchHistory: async () => ({ status: 500, error: "unused" }),
-    fetchState: () =>
+    fetchState: (_source, _id, _held, signal) =>
       new Promise((resolve, reject) => {
         answers.push(resolve as never);
         refusals.push(reject);
+        signals.push(signal);
+        sentAt.push(Date.now());
       }),
     ...(persisted ? { persist: { load: async () => persisted, save: () => undefined } } : {}),
   };
-  const pool = createSessionFeedPool(deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
+  const pool = createSessionFeedPool(deps, { cached: 8, idleSockets, idleMs: 60_000 });
   t.after(() => {
     for (const feed of pool.held()) feed.stop();
   });
   const feed = pool.feed("claude", "a");
-  pool.acquire(feed, pin());
-  return { feed, sockets, answers, refusals, live: () => feed.getView().stateLive };
+  let release = pool.acquire(feed, pin());
+  return {
+    feed,
+    sockets,
+    answers,
+    refusals,
+    signals,
+    sentAt,
+    live: () => feed.getView().stateLive,
+    /** The last view of it goes; and one comes back. */
+    leave: () => release(),
+    come: () => void (release = pool.acquire(feed, pin())),
+  };
 }
+
+/** Re-reads given up on after `timeoutMs` and tried again after `retryMs` here. */
+function quickReads(t: TestContext) {
+  const timing = feedPool.stateReadTiming;
+  const was = { ...timing };
+  Object.assign(timing, { timeoutMs: 60, retryMs: 20, maxRetryMs: 80 });
+  t.after(() => void Object.assign(timing, was));
+}
+const until = async (check: () => boolean, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
 
 test("a snapshot off the socket is the state as it is now; a drop ends that until the state is told again", async (t) => {
   const { sockets, live } = setup(t);
@@ -220,20 +254,6 @@ test("hidden and shown twice: the first showing's re-read, landing after the sec
 
 /* ── a re-read that fails is tried again, with nothing else to ask it ──── */
 
-/** Re-reads given up on after `timeoutMs` and tried again after `retryMs` here. */
-function quickReads(t: TestContext) {
-  const timing = feedPool.stateReadTiming;
-  const was = { ...timing };
-  Object.assign(timing, { timeoutMs: 60, retryMs: 20, maxRetryMs: 80 });
-  t.after(() => void Object.assign(timing, was));
-}
-const until = async (check: () => boolean, ms = 2000) => {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-};
 
 for (const failure of ["no answer (null)", "refused", "never answers"] as const) {
   test(`shown again over a healthy socket, a re-read that fails (${failure}) is tried again, with no next frame to ask it`, async (t) => {
@@ -273,4 +293,55 @@ test("a re-read waiting to be tried again stops when nobody is looking", async (
   turn("visible");
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(answers.length, 1, "stopped: not tried again");
+});
+
+/* ── a re-read answers for the subscription and the showing it was sent on ── */
+
+const COPY = () => ({ ...snapshot("a", 3), type: undefined }) as unknown as FeedState;
+
+test("a re-read asked while the new socket is still connecting, landing once it is open but before its first frame, does not make the state live", async (t) => {
+  const { feed, sockets, answers, live } = setup(t, COPY());
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(DELTA("a:2"));
+  answers[0]!({ canSend: true, questions: [] });
+  await flush();
+  assert.equal(live(), true);
+  sockets[0]!.close();
+  feed.retryNow();
+  await flush();
+  assert.equal(sockets.length, 2, "reconnecting");
+  const asked = answers.length;
+  // The server queue settles meanwhile, and the state is asked for.
+  feed.refreshState();
+  sockets[1]!.open();
+  for (const answer of answers.slice(asked)) answer({ canSend: true, questions: [] });
+  await flush();
+  assert.equal(live(), false, "read before the new subscription answered, it is not the state it keeps current");
+  sockets[1]!.frame(DELTA("a:3"));
+  assert.ok(answers.length > asked, "the new subscription's own state is asked for");
+  answers.at(-1)!({ canSend: true, questions: [] });
+  await flush();
+  assert.equal(live(), true);
+});
+
+test("a re-read asked while the page is hidden, landing once it is shown, does not make the state live", async (t) => {
+  const turn = fakePage(t);
+  const { feed, sockets, answers, live } = setup(t);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("a", 10));
+  turn("hidden");
+  const asked = answers.length;
+  // The server queue settles while the page is put away.
+  feed.refreshState();
+  const whileHidden = answers.length - asked;
+  turn("visible");
+  for (const answer of answers.slice(asked, asked + whileHidden)) answer({ canSend: true });
+  await flush();
+  assert.equal(live(), false, "what was read while hidden is not the state now");
+  assert.ok(answers.length > asked + whileHidden, "shown, it is read again");
+  answers.at(-1)!({ canSend: true });
+  await flush();
+  assert.equal(live(), true);
 });

@@ -436,6 +436,10 @@ interface Run {
   // once, over a socket of its own.
   retrying: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
+  // The socket whose subscription has answered (its first snapshot, delta or
+  // reset): the one a state read answers for. Not one still connecting, nor
+  // one opened but not yet subscribed.
+  answered: FeedSocket | null;
   // One resync in flight per socket: every delta that misses while it is out
   // is covered by its answer, which is cut from the server's latest read.
   resyncPending: boolean;
@@ -671,9 +675,20 @@ export class SessionFeed {
     }, delay);
   }
 
+  /**
+   * Whether a state read now answers for the state the socket keeps current:
+   * a page on screen, and a socket that is open and whose subscription has
+   * answered. Read before that, the device's answer may predate what the
+   * subscription starts from, and is the state of no moment this page lives in.
+   */
+  private stateReadable(): boolean {
+    const ws = this.run?.ws;
+    return !!ws && this.run?.answered === ws && ws.readyState === SOCKET_OPEN && pageShown();
+  }
+
   /** The window moved on or the page came back, over a state not told since: ask for it. */
   private askStateIfStale(): void {
-    if (this.view.stateLive || this.view.data === null || this.stateAsked || !pageShown()) return;
+    if (this.view.stateLive || this.view.data === null || this.stateAsked || !this.stateReadable()) return;
     this.stateAsked = true;
     this.refreshState();
   }
@@ -845,6 +860,7 @@ export class SessionFeed {
       resyncPending: false,
       resyncNeedsReset: false,
       refused: false,
+      answered: null,
     };
     this.run = run;
     this.drafts.clear();
@@ -989,6 +1005,7 @@ export class SessionFeed {
       if (typeof m !== "object" || m === null) return;
       if (!answered && (m.type === "snapshot" || m.type === "delta" || m.type === "reset")) {
         answered = true;
+        run.answered = ws;
         connLog.emit("reconnect.replay", {
           feedResume: m.type,
           held,
@@ -1403,7 +1420,11 @@ export class SessionFeed {
    * answered or a block already lifted.
    */
   refreshState(): void {
-    if (!isSessionSource(this.source)) return;
+    // Not on a socket still connecting or not yet subscribed, nor on a page
+    // put away: its first frame, or the page shown again, asks then. With no
+    // socket at all, what the device says is folded in, and live it is not.
+    const run = this.run;
+    if (!isSessionSource(this.source) || (run !== null && !this.stateReadable())) return;
     const epoch = this.epoch;
     const version = this.stateVersion;
     const seq = ++this.refreshSeq;
@@ -1418,8 +1439,11 @@ export class SessionFeed {
     void Promise.race([this.deps.fetchState(this.source, this.id, held), late]).finally(() => clearTimeout(timer)).then(
       (fresh) => {
         if (seq === this.refreshSeq) this.stateAsked = false;
-        // Sent for a moment since gone: whatever it says is not the state now.
+        // Sent for a moment since gone: whatever it says is not the state now,
+        // and none of it is folded in. Nor is an answer for a socket that is
+        // not the one up now.
         if (generation !== this.liveGeneration || this.epoch !== epoch) return;
+        if (this.run !== run || (run !== null && (run.ws !== ws || ws?.readyState !== SOCKET_OPEN || !pageShown()))) return;
         if (!fresh) return this.retryStateLater(generation);
         if (this.stateVersion !== version || seq <= this.refreshLanded) return;
         this.refreshLanded = seq;
@@ -1431,7 +1455,7 @@ export class SessionFeed {
         // what makes it the right merge for both writers.
         this.setData((prev) => (prev ? foldState(prev, fresh) : prev));
         // Told by the device itself, while the socket it was asked on, which keeps it current, is up.
-        if (ws && this.run?.ws === ws && ws.readyState === SOCKET_OPEN) this.markStateLive();
+        this.markStateLive();
       },
       () => {
         if (seq === this.refreshSeq) this.stateAsked = false;
