@@ -438,6 +438,10 @@ mod tests {
     fn event(id: &[u8; 4], property: Option<&[u8; 4]>) -> Retained<NSAppleEventDescriptor> {
         let class = AnyClass::get(c"NSAppleEventDescriptor").expect("NSAppleEventDescriptor");
         let target: Option<&NSAppleEventDescriptor> = None;
+        // SAFETY: `class` is `NSAppleEventDescriptor`, whose
+        // `+appleEventWithEventClass:eventID:targetDescriptor:returnID:transactionID:` takes
+        // `AEEventClass` and `AEEventID` (`u32`), a nullable target descriptor, `AEReturnID`
+        // (`i16`) and `AETransactionID` (`i32`), and returns an `NSAppleEventDescriptor`.
         let event: Retained<NSAppleEventDescriptor> = unsafe {
             msg_send![
                 class,
@@ -449,7 +453,12 @@ mod tests {
             ]
         };
         if let Some(property) = property {
+            // SAFETY: `+[NSAppleEventDescriptor descriptorWithEnumCode:]` takes an `OSType`
+            // (`u32`) and returns an `NSAppleEventDescriptor`.
             let value: Retained<NSAppleEventDescriptor> = unsafe { msg_send![class, descriptorWithEnumCode: u32::from_be_bytes(*property)] };
+            // SAFETY: `event` and `value` are live descriptors, and
+            // `-[NSAppleEventDescriptor setParamDescriptor:forKeyword:]` takes a descriptor
+            // and an `AEKeyword` (`u32`) and returns `void`.
             let _: () = unsafe { msg_send![&*event, setParamDescriptor: &*value, forKeyword: PROPERTY_DATA] };
         }
         event

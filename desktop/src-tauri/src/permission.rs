@@ -267,9 +267,17 @@ mod macos {
         #[ivars = DroppenUIDelegateIvars]
         struct DroppenWebViewUIDelegate;
 
+        // SAFETY: the superclass is `NSObject`, which implements the `NSObject`
+        // protocol, and this class overrides none of its methods.
         unsafe impl NSObjectProtocol for DroppenWebViewUIDelegate {}
 
+        // SAFETY: every `WKUIDelegate` method is optional, so none is missing, and
+        // WebKit calls them on the main thread, which the `MainThreadOnly` class assumes.
         unsafe impl WKUIDelegate for DroppenWebViewUIDelegate {
+            // SAFETY: selector, argument and return types match objc2-web-kit's
+            // `WKUIDelegate` declaration (the `Option` is WebKit's nullable return).
+            // The selector is in the `none` method family, so `method_id` hands the
+            // view back autoreleased, as the caller expects.
             #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
             unsafe fn webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures(
                 &self,
@@ -281,6 +289,9 @@ mod macos {
                 self.create_web_view(web_view, configuration, navigation_action, window_features)
             }
 
+            // SAFETY: selector and argument types match objc2-web-kit's `WKUIDelegate`
+            // declaration. The block takes WebKit's nullable `NSArray<NSURL *> *`, so
+            // the null passed below (no files chosen) is a valid argument.
             #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
             unsafe fn webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler(
                 &self,
@@ -307,6 +318,9 @@ mod macos {
                 completion_handler.call((std::ptr::null_mut(),));
             }
 
+            // SAFETY: selector and argument types match objc2-web-kit's `WKUIDelegate`
+            // declaration; `WKMediaCaptureType` and `WKPermissionDecision` are its
+            // `NSInteger` enums.
             #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
             unsafe fn webView_requestMediaCapturePermissionForOrigin_initiatedByFrame_type_decisionHandler(
                 &self,
