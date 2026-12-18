@@ -378,6 +378,65 @@ test("a host put in the old one's place, asked in that same commit, keeps its qu
   await act(async () => page.unmount());
 });
 
+test("drawn as the app draws them, the page and then its host: a page put in place that asks as it opens is asked in the app's dialog, never the browser's", async (t) => {
+  const native: string[] = [];
+  const was = window.confirm;
+  window.confirm = (message?: string) => {
+    native.push(String(message));
+    return false;
+  };
+  t.after(() => {
+    window.confirm = was;
+  });
+  let fromB!: Promise<boolean>;
+  function AsksOnMount() {
+    React.useEffect(() => {
+      fromB = requestConfirm("asked as device b's page opens?");
+    }, []);
+    return null;
+  }
+  // The plugin registry draws its children first and the host after them.
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <React.Fragment key="a">
+        <span />
+        <ConfirmHost />
+      </React.Fragment>,
+      { withRouter: false, flushMs: 0 },
+    );
+  });
+  let open = true;
+  t.after(() => {
+    if (open) page.unmount();
+  });
+  // Another device's page put in place, the whole tree with it.
+  await act(async () =>
+    page.rerender(
+      <React.Fragment key="b">
+        <AsksOnMount />
+        <ConfirmHost />
+      </React.Fragment>,
+    ),
+  );
+  await settle();
+  assert.deepEqual(native, [], "the browser's dialog is never asked: the macOS app's would say no, unseen");
+  await until("drawn in the app's dialog", () => dialog() !== null);
+  await act(async () => void click(button("confirm")!));
+  assert.equal(await fromB, true, "and answered there");
+  open = false;
+  await act(async () => page.unmount());
+});
+
+test("with no host on the page at all, the browser's own dialog is asked", async (t) => {
+  const was = window.confirm;
+  window.confirm = () => true;
+  t.after(() => {
+    window.confirm = was;
+  });
+  assert.equal(await requestConfirm("asked of a view drawn alone?"), true);
+});
+
 test("under StrictMode the host's replayed mount keeps what it is asking", async () => {
   let page!: Awaited<ReturnType<typeof harness.mountTree>>;
   await act(async () => {
