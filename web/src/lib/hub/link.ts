@@ -39,7 +39,11 @@
  * every frame sent on it lost and every request over it waiting for nothing.
  * A beat that comes far later than due means this page's timers were held (a
  * background tab, a phone asleep): what was not heard meanwhile says nothing
- * about the connection, so it gets one more interval from then.
+ * about the connection, so it gets one more interval from then. The heartbeat
+ * starts at the `welcome`; until then each connection has {@link SIGN_IN_MS}
+ * to be signed in, or it is given up and the next one tried — a network that
+ * went away between the challenge and the welcome leaves a socket that says
+ * nothing and never closes.
  *
  * What the hub says of the machines ({@link HubLink.presence}) is kept across
  * connections, for display, but it is only *fresh* ({@link
@@ -51,7 +55,8 @@
  * a machine is now: a channel is placed on fresh presence only
  * ({@link HubLink.waitPresence}). {@link HubLink.wake} is for the page coming
  * back (in view, online again): it reconnects at once rather than at the end
- * of a backoff that grew while it was away, or checks the connection now.
+ * of a backoff that grew while it was away, or checks the connection now — or
+ * gives up a sign-in that has hung since before the pause.
  */
 import { decodeFrame, encodeAttestation, type Attestation, type Frame, fromHex, hex, signHubLogin } from "@/lib/e2e";
 import { connLog, deltaOf, errorFields, type SampleFn } from "@/lib/connection-log";
@@ -103,6 +108,14 @@ export const SILENCE_MS = 25_000;
  * just come back to is what made every wake cost tens of seconds.
  */
 export const WAKE_PROBE_MS = 2_000;
+/**
+ * How long a connection has, from the dial, to be signed in (the hub's
+ * `welcome`) before it is given up and the next one tried: the heartbeat that
+ * finds a dead connection only starts at the welcome. As long as a caller of
+ * {@link HubLink.waitOpen} waits, so a slow network that is still getting
+ * there is not cut off sooner than that.
+ */
+export const SIGN_IN_MS = 15_000;
 /** The hub's close for a refused sign-in (a bad or expired session among other things). */
 export const SIGN_IN_REFUSED = 4401;
 /** At most one session renewal per this long for refused sign-ins. */
@@ -136,6 +149,8 @@ export interface LinkOptions {
   stableMs?: number;
   /** How long the wake-up ping waits for an answer; {@link WAKE_PROBE_MS} unless a test says otherwise. */
   probeMs?: number;
+  /** How long a connection has to be signed in; {@link SIGN_IN_MS} unless a test says otherwise. */
+  signInMs?: number;
 }
 
 type Listener<T> = (value: T) => void;
@@ -166,6 +181,8 @@ export class HubLink extends SocketLink<LinkState> {
   private stopClockJump: (() => void) | null = null;
   private openedAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The deadline of the sign-in now in progress (from the dial to the `welcome`). */
+  private signInTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private nonce = 0;
   /** When each ping still unanswered went (`perf`), for the connection log's round trips. */
@@ -277,7 +294,7 @@ export class HubLink extends SocketLink<LinkState> {
   }
 
   /** Resolves once signed in (now, if already), rejects after `timeoutMs`. */
-  waitOpen(timeoutMs = 15_000): Promise<void> {
+  waitOpen(timeoutMs = SIGN_IN_MS): Promise<void> {
     if (this.state === "open") return Promise.resolve();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -329,7 +346,11 @@ export class HubLink extends SocketLink<LinkState> {
    * cache): closed, connect now — not at the end of a backoff that grew while
    * it was away; open, ask it to prove it in {@link WAKE_PROBE_MS}: a beat
    * alone would let a socket that died in the pause stand for up to a whole
-   * silence, which on a phone is what every return to the app cost.
+   * silence, which on a phone is what every return to the app cost. Still
+   * signing in after longer than that probe allows, the connection is from
+   * before the pause and given up now: a fresh one is the quicker way in than
+   * the rest of its deadline. One dialled a moment ago (the page coming back
+   * is often two events in a row) is left to finish.
    */
   wake(): void {
     if (this.stopped) return;
@@ -341,6 +362,15 @@ export class HubLink extends SocketLink<LinkState> {
       this.backoff = BACKOFF_MIN;
       this.clockSkewBackoff.reset();
       this.connect();
+      return;
+    }
+    if (this.state === "connecting" && this.socket) {
+      const limitMs = this.opts.probeMs ?? WAKE_PROBE_MS;
+      const elapsedMs = this.now() - this.dialledAt;
+      if (elapsedMs < limitMs) return;
+      connLog.emit("timeout", { timer: "WAKE_PROBE_MS", limitMs, elapsedMs: Math.round(elapsedMs), on: "hub", state: this.state });
+      this.giveUp(this.socket, "the sign-in did not finish before the page came back");
+      this.reconnectNow();
       return;
     }
     if (this.state !== "open" || !this.socket) return;
@@ -356,17 +386,40 @@ export class HubLink extends SocketLink<LinkState> {
     this.startProbe(limitMs, () => {
       if (this.socket !== socket || this.state !== "open") return;
       connLog.emit("timeout", { timer: "WAKE_PROBE_MS", limitMs, elapsedMs: Math.round(this.now() - this.lastHeard), on: "hub" });
-      this.logDrop(4000, "the wake-up ping went unanswered");
-      this.lastClose = null;
-      this.dropConnection();
-      // A dead connection will not finish a closing handshake: let it go in its own time.
-      try {
-        socket.close(4000, "the wake-up ping went unanswered");
-      } catch {
-        // already gone
-      }
+      this.giveUp(socket, "the wake-up ping went unanswered");
       this.reconnectNow();
     });
+  }
+
+  /**
+   * Let go of `socket`, the connection now, as dead: forget it (its channels
+   * hear {@link LINK_LOST}) and close it without waiting — a dead connection
+   * will not finish a closing handshake, so it goes in its own time. The
+   * caller says when the next one is tried.
+   */
+  private giveUp(socket: SocketLike, reason: string): void {
+    this.logDrop(4000, reason);
+    this.lastClose = null;
+    this.dropConnection();
+    try {
+      socket.close(4000, reason);
+    } catch {
+      // already gone
+    }
+  }
+
+  /** `socket` was not signed in within its deadline: give it up, and try again after the backoff. */
+  private signInTimedOut(socket: SocketLike, limitMs: number): void {
+    this.signInTimer = null;
+    if (this.socket !== socket || this.state !== "connecting") return;
+    connLog.emit("timeout", { timer: "SIGN_IN_MS", limitMs, elapsedMs: Math.round(this.now() - this.dialledAt), on: "hub" });
+    this.giveUp(socket, "the hub did not sign this page in in time");
+    this.scheduleReconnect();
+  }
+
+  private clearSignIn(): void {
+    if (this.signInTimer) clearTimeout(this.signInTimer);
+    this.signInTimer = null;
   }
 
   /** The next connection now, not at the end of a backoff that was waiting for a socket this page has given up on. */
@@ -392,6 +445,7 @@ export class HubLink extends SocketLink<LinkState> {
 
   private connect(): void {
     if (this.stopped) return;
+    this.clearSignIn();
     this.stopJumpWatch();
     this.socketClockSkew = null;
     this.setRetryAt(null);
@@ -410,6 +464,8 @@ export class HubLink extends SocketLink<LinkState> {
     }
     socket.binaryType = "arraybuffer";
     this.socket = socket;
+    const signInMs = this.opts.signInMs ?? SIGN_IN_MS;
+    this.signInTimer = setTimeout(() => this.signInTimedOut(socket, signInMs), signInMs);
     socket.onmessage = (ev) => {
       if (!this.heard(socket, ev.data)) return;
       if (this.doubted) {
@@ -497,6 +553,7 @@ export class HubLink extends SocketLink<LinkState> {
       case "welcome":
         // A new connection: whether this hub carries channels is not known yet,
         // nor where the machines are now (its `presence` comes next).
+        this.clearSignIn();
         this.socketClockSkew = null;
         this.clockSkewBackoff.reset();
         this.stopJumpWatch();
@@ -593,15 +650,7 @@ export class HubLink extends SocketLink<LinkState> {
       connLog.emit("link.late", { lateMs: now - beatBefore - heartbeat, heartbeatMs: heartbeat, on: "hub" });
     } else if (now - this.lastHeard >= silence) {
       connLog.emit("timeout", { timer: "SILENCE_MS", limitMs: silence, elapsedMs: now - this.lastHeard, on: "hub" });
-      this.logDrop(4000, "the hub went silent");
-      this.lastClose = null;
-      this.dropConnection();
-      // A dead connection will not finish a closing handshake: nobody waits for it.
-      try {
-        socket.close(4000, "the hub went silent");
-      } catch {
-        // already gone
-      }
+      this.giveUp(socket, "the hub went silent");
       this.scheduleReconnect();
       return;
     }
@@ -613,8 +662,9 @@ export class HubLink extends SocketLink<LinkState> {
     }
   }
 
-  /** Forget the connection: stop the heartbeat and tell every channel it is gone. */
+  /** Forget the connection: stop the heartbeat and the sign-in deadline, and tell every channel it is gone. */
   private dropConnection(): void {
+    this.clearSignIn();
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
     this.answered();
