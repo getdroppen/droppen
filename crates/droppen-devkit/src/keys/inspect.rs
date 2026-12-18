@@ -116,7 +116,12 @@ pub fn open_machine_copies(
 /// a package sealed by an admin no longer current can be the only way back
 /// in for its epoch (the hub keeps one per sender and epoch for that), so it
 /// must open — as [`wrap::open_from_recovery`], which this parses the name for.
-pub fn open_recovery_package(keys: &droppen_proto::chain::RecoveryKeys, chain: &ChainState, name: &str, blob: &[u8]) -> Option<(u32, Zeroizing<Vec<u8>>)> {
+pub fn open_recovery_package(
+    keys: &droppen_proto::chain::RecoveryKeys,
+    chain: &ChainState,
+    name: &str,
+    blob: &[u8],
+) -> Option<(u32, Zeroizing<Vec<u8>>)> {
     let parts: Vec<&str> = name.split('/').collect();
     let (epoch, sender) = match parts.as_slice() {
         ["rk", epoch, sender] | ["rk", epoch, sender, _] | ["rk", epoch, sender, _, _] => (*epoch, *sender),

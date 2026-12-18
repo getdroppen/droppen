@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rand::rngs::OsRng;
-use rand::RngCore;
 use droppen_proto::chain::{recovery_keys, Action, ChainClock, ChainState, Entry, Signer};
 use droppen_proto::pairing::{channel_id, Answer, Delivery, Hello, Offer};
 use droppen_proto::pake::{Cpace, Role};
 use droppen_proto::wrap::{self, context};
+use rand::rngs::OsRng;
+use rand::RngCore;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -169,14 +169,7 @@ impl Device {
     /// the name already holds something (the same or another blob).
     pub async fn put_key(&self, name: &str, blob: &[u8]) -> Result<bool> {
         let (url, body) = (format!("{}/v1/keys/{name}", self.hub.http), json!({"blob": hex(blob)}));
-        let (status, v) = droppen_client::http::request(
-            &self.http,
-            reqwest::Method::PUT,
-            &url,
-            Some(&self.token),
-            Some(&body),
-        )
-        .await?;
+        let (status, v) = droppen_client::http::request(&self.http, reqwest::Method::PUT, &url, Some(&self.token), Some(&body)).await?;
         if status == reqwest::StatusCode::CONFLICT {
             return Ok(false);
         }

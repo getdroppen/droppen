@@ -90,9 +90,7 @@ impl Device {
             .user_keys
             .get(&latest)
             .ok_or_else(|| format!("this device does not hold user key epoch {latest}, the newest (take it from the mail first)"))?;
-        chain
-            .check_user_key(latest, uk)
-            .map_err(|e| format!("user key epoch {latest}: {e}"))?;
+        chain.check_user_key(latest, uk).map_err(|e| format!("user key epoch {latest}: {e}"))?;
         Ok(Some(latest))
     }
 
@@ -156,7 +154,11 @@ impl Device {
         }
         for (host, epoch, mk) in machines {
             let mail = self.mail_host_key(host, *epoch, mk).await?;
-            failed.extend(mail.failed.into_iter().map(|(to, why)| format!("{host}'s key epoch {epoch} to {to}: {why}")));
+            failed.extend(
+                mail.failed
+                    .into_iter()
+                    .map(|(to, why)| format!("{host}'s key epoch {epoch} to {to}: {why}")),
+            );
         }
         for why in &failed {
             eprintln!("droppen-devkit: {context_label}: {why}");
@@ -349,7 +351,9 @@ impl Device {
     pub async fn remove3_and_rotate_hosts(&mut self, device: &str) -> Result<Rotation3> {
         self.sync_chain().await?;
         if held_user_key(self.chain.as_ref().ok_or("no chain")?, device) {
-            return Err(format!("{device} held the user key: remove it with remove_and_rotate3, which turns that over too"));
+            return Err(format!(
+                "{device} held the user key: remove it with remove_and_rotate3, which turns that over too"
+            ));
         }
         self.rotate3(vec![Action::RemoveDevice3(device.into())], false).await
     }

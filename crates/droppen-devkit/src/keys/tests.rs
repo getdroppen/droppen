@@ -202,17 +202,8 @@ fn who_held_the_user_key_and_when_it_is_stale_follow_the_chains_history() {
 #[test]
 fn key_epochs_split_past_the_entrys_limit_as_the_web_does() {
     use droppen_proto::chain::MAX_KEY_COMMITS;
-    let user = || {
-        Some(KeyCommit {
-            epoch: 3,
-            hash: [1; 32],
-        })
-    };
-    let machines = |n: usize| -> Vec<(String, KeyCommit)> {
-        (0..n)
-            .map(|i| (format!("m-{i}"), KeyCommit { epoch: 0, hash: [2; 32] }))
-            .collect()
-    };
+    let user = || Some(KeyCommit { epoch: 3, hash: [1; 32] });
+    let machines = |n: usize| -> Vec<(String, KeyCommit)> { (0..n).map(|i| (format!("m-{i}"), KeyCommit { epoch: 0, hash: [2; 32] })).collect() };
     assert!(key_epochs(None, Vec::new()).is_empty());
     let shape = |actions: Vec<Action>| -> Vec<(bool, usize)> {
         actions
