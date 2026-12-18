@@ -826,6 +826,8 @@ export class MachineMirror {
         place = null;
       }
       if (this.closed || this.sessions.get(key) !== slot) continue;
+      // Asked on what has changed since (its entry's epoch, the keys): an old answer, never committed — the rename that change set off names it.
+      if (this.keysSeen !== named || (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se !== se) continue;
       if (place ? place === slot.place : !slot.place) {
         slot.se = se;
         slot.named = named;

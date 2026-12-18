@@ -7,7 +7,7 @@
 // with its progress said to whoever listens — and given up on once it stops
 // moving, or at a cap.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { type CopyEvents, type CopyFollow, type CopyName, type CopySource, HubCopySource } from "../src/lib/hub/copy-source.js";
 import { decodeSignedHead, FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1, fromHex, generateDeviceKeys, hex, indexStream, MemoryKeyStore, statusStream, streamId } from "../src/lib/e2e/index.js";
 import { isStoredCopy, KEPT_OPENED, MachineMirror, metaKey, MIRROR_SCHEMA, mirrorSeal, SESSION_WAIT_CAP_MS, SESSION_WAIT_MS, streamRecordKey } from "../src/lib/hub/mirror.js";
@@ -832,6 +832,44 @@ test("a session being renamed tells nothing of the epoch it is renamed from — 
   await until(() => said(before).includes("under 1"), "the channel shows epoch 1's copy");
   assert.ok(!said(before).includes("under 0, later"));
   assert.deepEqual(mirror.sessionNow("claude", "a")?.state.items, [{ kind: "user", text: "under 1" }]);
+});
+
+/** A page reading session `a` from the copy on the offline feed socket (sub 1): the frames sent it, and the item texts of those for sub 1 (`from` on). */
+async function offlineFeed(t: TestContext, mirror: MachineMirror) {
+  const socket = offlineTransport(mirror, offlineOpts).openSocket("/api/events?v=2&z=1");
+  t.after(() => socket.close());
+  const frames: Record<string, any>[] = [];
+  socket.onmessage = (e) => frames.push(JSON.parse(e.data as string));
+  const said = (from = 0) => frames.slice(from).filter((f) => f.sub === 1).flatMap((f) => ((f.items ?? []) as { text?: string }[]).map((i) => i.text));
+  await until(() => frames.some((f) => f.type === "hello"), "the socket is open");
+  socket.send(JSON.stringify({ type: "sub", feeds: [{ sub: 1, source: "claude", id: "a", limit: 100 }] }));
+  return { socket, frames, said };
+}
+
+test("a session named again for two keys in a row, the first naming answered last, stays its session's: what its follow brings next is read, held and sent on an open offline channel", async (t) => {
+  const { source, mirror, indexSays } = await epochWorld();
+  t.after(() => mirror.close());
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  const { said } = await offlineFeed(t, mirror);
+  await until(() => source.session("a") !== undefined, "followed");
+  source.session("a")!.events.onState({ state: feedCopy("first"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => said().includes("first"), "the channel shows it");
+  // Keys for other epochs come twice; only the naming the first sets off is held up, so the second's is answered first.
+  let namings = 0;
+  source.hold = (name) => name.id === "a" && ++namings === 1;
+  source.addKey(1);
+  await until(() => source.waits() === 1, "the first naming is under way");
+  source.addKey(2);
+  await settle();
+  source.release();
+  await settle();
+  assert.deepEqual(source.followedUnder("a"), [0], "the same name all along: one follow");
+  source.session("a")!.events.onState({ state: feedCopy("next"), at: markAt(2), reset: true, bodies: [], freshestMs: 2 });
+  await settle();
+  assert.deepEqual(mirror.sessionNow("claude", "a")?.state.items, [{ kind: "user", text: "next" }], "read");
+  assert.deepEqual((await mirror.sessionHeld("claude", "a"))?.state.items, [{ kind: "user", text: "next" }], "held");
+  await until(() => said().includes("next"), "sent on the channel", 2_000);
 });
 
 test("a session whose name the stream layer keeps refusing is named so once per entry and keys: its reader answers at once, nothing is left unhandled, and the sessions after it are renamed all the same", async (t) => {
