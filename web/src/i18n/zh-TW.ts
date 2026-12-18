@@ -98,7 +98,7 @@ export const zhTW: Record<string, string> = {
   "remove attachment": "移除附件",
   "remove {{name}}": "移除 {{name}}",
   "at most {{max}} attachments to a message, so these were not added: {{names}}": "一則訊息最多 {{max}} 個附件，以下未加入：{{names}}",
-  "the returned message's {{count}} attachments do not fit beside the uploads going on (at most {{max}}), so it waits in the queue below as it was": "退回的訊息帶有 {{count}} 個附件，放不進正在上傳的附件旁邊（最多 {{max}} 個），所以它按原樣留在下方的佇列裡",
+  "the returned message's {{count}} attachments do not fit beside the ones here and going up (at most {{max}}), so it waits in the queue as it was": "退回的訊息帶有 {{count}} 個附件，與這裡已有和正在上傳的附件合計放不下（最多 {{max}} 個），所以它按原樣留在佇列裡",
   "remove the failed attachment to send": "移除失敗的附件後才能傳送",
   "drag to resize": "拖曳調整寬度",
   "view image": "檢視圖片",

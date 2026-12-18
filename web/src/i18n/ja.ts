@@ -98,7 +98,7 @@ export const ja: Record<string, string> = {
   "remove attachment": "添付を削除",
   "remove {{name}}": "{{name}} を削除",
   "at most {{max}} attachments to a message, so these were not added: {{names}}": "1 件のメッセージに添付できるのは {{max}} 個までのため、次は追加されませんでした：{{names}}",
-  "the returned message's {{count}} attachments do not fit beside the uploads going on (at most {{max}}), so it waits in the queue below as it was": "返されたメッセージの添付ファイル {{count}} 件は、アップロード中のファイルと合わせると入りきらないため（最大 {{max}} 件）、そのまま下のキューに残っています",
+  "the returned message's {{count}} attachments do not fit beside the ones here and going up (at most {{max}}), so it waits in the queue as it was": "返されたメッセージの添付ファイル {{count}} 件は、ここにあるファイルやアップロード中のファイルと合わせると入りきらないため（最大 {{max}} 件）、そのままキューに残っています",
   "remove the failed attachment to send": "送信するには失敗した添付を削除してください",
   "drag to resize": "ドラッグで幅を調整",
   "view image": "画像を表示",

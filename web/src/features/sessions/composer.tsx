@@ -543,7 +543,7 @@ export const Composer = memo(function Composer({
     if (attachments.length > 0) return false;
     const toRestore = request.attachments ?? [];
     // No room beside another pane's uploads under way: it stays in the queue, paths and all.
-    if (toRestore.length > 0 && attachmentState.putBack(toRestore) === null) return false;
+    if (toRestore.length > 0 && attachmentState.putBack(toRestore, request.message.clientMessageId) === null) return false;
     setTextImmediate(request.typedText ?? request.message.text);
     return true;
   };
@@ -949,7 +949,7 @@ export const Composer = memo(function Composer({
           readyAttachmentsRef={readyAttachmentsRef}
           draftSenderRef={draftSenderRef}
           draftApiRef={draftApiRef}
-          attachments={attachmentState}
+          attachments={{ ...attachmentState, heldBack: queue.some((m) => m.clientMessageId === attachmentState.heldBackFor) ? attachmentState.heldBack : 0 }}
           disabled={shut}
           onSubmit={() => void submit()}
           placeholder={

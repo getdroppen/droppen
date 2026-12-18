@@ -106,8 +106,9 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
   const [attachments, setState] = useState<ComposerAttachment[]>(initial);
   // The files the last add had no room for, named (never dropped unsaid).
   const [refused, setRefused] = useState<string[]>([]);
-  // A returned message's attachments with no room to come back ([`putBack`]): how many.
-  const [heldBack, setHeldBack] = useState(0);
+  // A returned message's attachments with no room to come back ([`putBack`]): how many, and the message's id.
+  const [held, setHeld] = useState<{ count: number; id?: string } | null>(null);
+  const setHeldBack = (count: number, id?: string) => setHeld(count > 0 ? { count, id } : null);
   // The list as of the last change — what the next change starts from, and
   // `addFiles` counts its room in. Set here, not in a state updater: React
   // runs one of those at once only when nothing else on this component is
@@ -282,10 +283,10 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
    * and the composer says so (`heldBack`). Put back regardless, it used to
    * make one more than a message may carry, or drop another pane's.
    */
-  const putBack = (list: readonly ComposerAttachment[]): ComposerAttachment[] | null => {
+  const putBack = (list: readonly ComposerAttachment[], id?: string): ComposerAttachment[] | null => {
     const failed = current.current.filter((a) => a.status === "error").length;
     if (shared && !shared.fits(storedAttachments(list), MAX_ATTACHMENTS - failed)) {
-      setHeldBack(list.length);
+      setHeldBack(list.length, id);
       return null;
     }
     const elsewhere = shared ? shared.count() - shared.ready().length - current.current.filter((a) => a.status === "uploading").length : 0;
@@ -314,7 +315,9 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     putBack,
     /** The files the last add had no room for (at most [`MAX_ATTACHMENTS`]). */
     refused,
-    heldBack,
+    heldBack: held?.count ?? 0,
+    /** The message held back ([`putBack`]'s `id`): its notice is about it alone. */
+    heldBackFor: held?.id,
     anyUploading,
     anyFailed: attachments.some((a) => a.status === "error"),
   };
@@ -548,7 +551,7 @@ export function ComposerBox({
       )}
       {attachments.heldBack > 0 && (
         <p data-attachments-held-back="" data-signal="warn" className="px-2.5 pt-1.5 font-mono text-2xs break-words text-warn-fg">
-          {t("the returned message's {{count}} attachments do not fit beside the uploads going on (at most {{max}}), so it waits in the queue below as it was", {
+          {t("the returned message's {{count}} attachments do not fit beside the ones here and going up (at most {{max}}), so it waits in the queue as it was", {
             count: attachments.heldBack,
             max: MAX_ATTACHMENTS,
           })}

@@ -449,6 +449,36 @@ test("an upload that never answers, its pane closed, gives its place back after 
   assert.equal(stored(id).attachments?.length, MAX_ATTACHMENTS);
 });
 
+test("a refused message held back from the draft: its notice names no place, and goes once the message leaves the queue", async (t) => {
+  const posted: Posted[] = [];
+  const id = "held-back-gone";
+  const files = Array.from({ length: MAX_ATTACHMENTS }, (_, i) => `part-${i}.txt`);
+  const up = uploads([...files, "late.txt"], ["late.txt"]);
+  let refuse!: () => void;
+  const refused = new Promise<void>((resolve) => (refuse = resolve));
+  const answer = async () => {
+    await refused;
+    return Response.json({ error: "bad_request" }, { status: 400 });
+  };
+  const page = await mountPanes(device(posted, up.answer, answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), ...files));
+  await until("the uploads", () => names("a").length === MAX_ATTACHMENTS);
+  await act(async () => void typeInto(field("a"), "all the parts"));
+  await act(async () => void enter(field("a")));
+  await until("the send", () => messages(posted).length === 1);
+  await act(async () => void paste(field("b"), "late.txt"));
+  await settle();
+  await act(async () => refuse());
+  await settle(80);
+  const notice = () => document.querySelector('[data-pane="a"] [data-attachments-held-back]');
+  assert.ok(notice(), "held back, and said so");
+  assert.doesNotMatch(notice()?.textContent ?? "", /below|above/, "naming no place: the queue is where it is drawn");
+  await act(async () => void click(document.querySelector('[data-pane="a"] button[title="remove from queue"]')!));
+  await settle(80);
+  assert.equal(notice() === null, true, "the message gone from the queue, its notice goes too");
+});
+
 const uncarded = (requestId: string) => ({
   requestId, toolUseId: null, state: "pending",
   questions: [{ question: "Which branch?", header: "branch", multiSelect: false, options: [{ label: "main", description: "" }] }],
