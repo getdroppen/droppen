@@ -98,9 +98,12 @@ use droppen_provider::{AccountChoice, Placement, SendOptions};
 #[cfg(test)]
 use picks::{apply_cold_picks, check_choice, check_options, check_switched_effort, message};
 
-/// How long an agent may take to start and open a session
-/// ([`droppen_provider::AGENT_START_TIMEOUT`]).
-const START_TIMEOUT: Duration = droppen_provider::AGENT_START_TIMEOUT;
+/// How long an agent may take to start and open a session.
+///
+/// Generous: `initialize` may import a whole framework and its plugins (an
+/// agent may be a Python program), and `session/load` reads and replays the
+/// whole history.
+const START_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long a check waits for `initialize` to be answered.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -138,15 +141,13 @@ struct Recorded {
 /// is busy — it is not removed, archived or started twice — and a message
 /// sent to it meanwhile queues behind the first.
 ///
-/// Dropped before [`AcpRuns::acp_attach`] took it — the start failed, or a
-/// new session's request was given up on — it takes its handle out again and
+/// Dropped before [`AcpRuns::acp_attach`] took it — the start
+/// failed, or its request was given up on — it takes its handle out again and
 /// puts back the one it replaced, and says so to the session's feed and the
-/// list; the messages on their way are dropped, and their senders told why
-/// the agent did not start ([`Handle::failure`]), or that it exited before it
-/// took them. A session reopened for a message is started on a task of its
-/// own ([`AcpRuns::acp_reopen`]), which no request's end drops.
-struct Starting {
-    runs: Arc<AcpRuns>,
+/// list; the messages on their way are dropped, and their senders told the
+/// agent exited before it took them.
+struct Starting<'a> {
+    runs: &'a AcpRuns,
     /// The session's id.
     id: String,
     handle: Handle,
@@ -154,7 +155,7 @@ struct Starting {
     replaced: Option<Handle>,
 }
 
-impl Drop for Starting {
+impl Drop for Starting<'_> {
     fn drop(&mut self) {
         if self.rx.is_none() {
             return;

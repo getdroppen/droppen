@@ -1,7 +1,7 @@
 //! ACP session lifecycle: starting, sending, queued message actions, permission
 //! replies, archiving and unarchiving, and cold-start driver attachment.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,11 +74,6 @@ impl AcpRuns {
     /// Hand a message to the session `id`, starting its own agent if needed:
     /// the one its transcript is kept under, whatever else is configured now.
     /// Under the gate as [`AcpRuns::acp_start`] is.
-    ///
-    /// A session its agent reopens is reopened on a task of its own
-    /// ([`AcpRuns::acp_reopen`]): reloading it can take longer than the
-    /// request waits, and one given up on leaves the reopen going, with the
-    /// message on its way.
     pub(crate) async fn acp_send(self: &Arc<Self>, gate: &SpawnGate, id: &str, text: &str, options: &SendOptions) -> Result<Sent, InjectError> {
         let (agent_id, file) = acp_store(&self.host.paths)
             .locate_agent(id)
@@ -132,13 +127,9 @@ impl AcpRuns {
                 self.check_picks(&agent, &offered, &available, modes.as_ref(), known, &message)?;
                 let delivery = handle.deliver(message, options.placement());
                 permit.ungate();
-                match (delivery.taken_raw().await, handle.failure()) {
-                    (Ok(sent), _) => return Ok(sent),
-                    // It went to a process that could not be started: what
-                    // stopped that stops this message too, and a start of its
-                    // own would only end the same way.
-                    (Err(_), Some(error)) => return Err(error),
-                    (Err(_), None)
+                match delivery.taken_raw().await {
+                    Ok(sent) => return Ok(sent),
+                    Err(_)
                         if attempt < 4
                             && !self
                                 .acp_handle(id)
@@ -154,7 +145,7 @@ impl AcpRuns {
                         }
                         continue;
                     }
-                    (Err(_), None) => {
+                    Err(_) => {
                         return Err(InjectError::message(format!("{name} exited before it took the message")));
                     }
                 }
@@ -189,14 +180,24 @@ impl AcpRuns {
             let (starting, delivery) = self.acp_starting(&agent, id, message);
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Acp, Some(id));
-            // Not this request's to end: an agent that reloads a session
-            // replays its whole history first, and a request given up on that
-            // took the agent with it would end every retry the same way, at
-            // the same point. The placeholder keeps a second start away
-            // meanwhile, and takes the messages sent to the session.
-            let handle = starting.handle.clone();
-            tokio::spawn(self.clone().acp_reopen(permit.detach(), starting, agent, file, outcome));
-            return delivery.taken(&name).await.map_err(|exited| handle.failure().unwrap_or(exited));
+            permit.ungate();
+            // Written by this server when the session was created; a header
+            // without the agent's id is from before this server minted its own,
+            // when the two were the same.
+            let header = read_header(&file).await.unwrap_or_default();
+            let recorded = Recorded {
+                file,
+                agent_session: header.agent_session_id.unwrap_or_else(|| id.to_string()),
+                cwd: header.cwd,
+            };
+            let open = self.acp_open(&permit, &agent, id, Some(recorded), None, &outcome.notices).await?;
+            if outcome.skipped_model || outcome.skipped_effort || outcome.skipped_permission {
+                if let Some(picks) = self.host.picks.get() {
+                    picks.clear_stale_picks(Source::Acp, id, outcome.skipped_model, outcome.skipped_effort, outcome.skipped_permission);
+                }
+            }
+            self.acp_attach(starting, agent, id, open);
+            return delivery.taken(&name).await;
         }
         Err(InjectError::message("ACP agent exited before it took the message"))
     }
@@ -206,7 +207,7 @@ impl AcpRuns {
     /// meanwhile, with its last turn as the handle it replaces left it, and
     /// its feed and the list are told at once rather than at their next poll.
     /// Under the spawn gate.
-    fn acp_starting(self: &Arc<Self>, agent: &AcpAgent, id: &str, message: Message) -> (Starting, Delivery) {
+    fn acp_starting(&self, agent: &AcpAgent, id: &str, message: Message) -> (Starting<'_>, Delivery) {
         let (tx, rx) = mpsc::unbounded_channel();
         let key = self.host.key_of(Source::Acp, id);
         let mut servers = self.acp_servers.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,7 +219,7 @@ impl AcpRuns {
         drop(servers);
         self.host.announce(Source::Acp, id);
         let starting = Starting {
-            runs: self.clone(),
+            runs: self,
             id: id.to_string(),
             handle,
             rx: Some(rx),
@@ -370,43 +371,6 @@ impl AcpRuns {
         true
     }
 
-    /// Reopen the session `starting` holds a place for, recorded in `file`,
-    /// where it ran (`session/load`), and give it its driver; `outcome` is what
-    /// the saved picks it reopens with left out. On a task of its own, under a
-    /// permit that no longer holds the gate ([`AcpRuns::acp_send`]). A reopen
-    /// that fails says why on the placeholder before dropping it, so that each
-    /// message waiting for it is told ([`Handle::fail`]).
-    async fn acp_reopen(self: Arc<Self>, permit: SpawnPermit<'static>, starting: Starting, agent: AcpAgent, file: PathBuf, outcome: ColdPickOutcome) {
-        let id = starting.id.clone();
-        // Written by this server when the session was created; a header
-        // without the agent's id is from before this server minted its own,
-        // when the two were the same.
-        let header = read_header(&file).await.unwrap_or_default();
-        let recorded = Recorded {
-            file,
-            agent_session: header.agent_session_id.unwrap_or_else(|| id.clone()),
-            cwd: header.cwd,
-        };
-        match self.acp_open(&permit, &agent, &id, Some(recorded), None, &outcome.notices).await {
-            Ok(open) => {
-                if outcome.skipped_model || outcome.skipped_effort || outcome.skipped_permission {
-                    if let Some(picks) = self.host.picks.get() {
-                        picks.clear_stale_picks(
-                            Source::Acp,
-                            &id,
-                            outcome.skipped_model,
-                            outcome.skipped_effort,
-                            outcome.skipped_permission,
-                        );
-                    }
-                }
-                self.acp_attach(starting, agent, &id, open);
-            }
-            // Said first: `starting`, dropped after it, drops the messages.
-            Err(error) => starting.handle.fail(error),
-        }
-    }
-
     /// Start `agent` for the session `id` and open it: a new one in `cwd`, or
     /// the `recorded` one, reopened where it ran with `session/load`. Not under
     /// the spawn gate: this is what can take as long as [`crate::START_TIMEOUT`].
@@ -501,7 +465,7 @@ impl AcpRuns {
     /// `starting` put in the map. The messages on their way are in its channel
     /// already, so the driver takes them first; one whose agent was edited
     /// meanwhile is retiring, and ends once it has run them.
-    pub(super) fn acp_attach(self: &Arc<Self>, mut starting: Starting, agent: AcpAgent, id: &str, open: Open) {
+    pub(super) fn acp_attach(self: &Arc<Self>, mut starting: Starting<'_>, agent: AcpAgent, id: &str, open: Open) {
         let rx = starting.rx.take().expect("a session is attached once");
         let (in_flight, retire) = starting.handle.counters();
         let Open {

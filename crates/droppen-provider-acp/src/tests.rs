@@ -6,9 +6,6 @@ use droppen_instance::paths::Paths;
 use serde_json::json;
 use std::process::Stdio;
 
-/// Sessions reopened for a message, whatever becomes of its request.
-mod cold_reopen;
-
 /// The ACP provider and no other, on the base's own injection registry
 /// at a home ([`droppen_provider::testing::injection_registry`]: stand-in
 /// logins, spawns decorated with nothing). No server is built.
@@ -1012,8 +1009,8 @@ impl droppen_http::refresh::RefreshSink for Told {
 /// starts again for its next message: the process, then `session/load`,
 /// held here. Its feed and the list are told at once, not at their next
 /// poll. Meanwhile the session still says how its last turn ended, as it
-/// did before the message was sent. A send given up on leaves it so: the
-/// agent goes on starting, with the message on its way ([`cold_reopen`]).
+/// did before the message was sent; a start given up on puts that back as
+/// it was, and says so too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_reads_as_working_while_its_agent_restarts_for_a_message() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -1076,13 +1073,12 @@ async fn a_session_reads_as_working_while_its_agent_restarts_for_a_message() {
 
     sending.abort();
     let _ = sending.await;
-    assert_eq!(told.take(), Vec::<String>::new(), "nothing changed to tell");
-    let resident = state.providers.resident_info(Source::Acp, &id).expect("the agent is still starting");
-    assert_eq!(resident.phase, droppen_sessions::ResidentPhase::Starting);
+    assert_eq!(told.take(), announced, "so is the start given up on");
+    assert!(state.providers.resident_info(Source::Acp, &id).is_none(), "no agent process is left");
     assert_eq!(
         shown(state.providers.injection_for(Source::Acp, &id)),
         last,
-        "the last turn stays on view"
+        "the session is as the start found it"
     );
 }
 

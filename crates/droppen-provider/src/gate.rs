@@ -145,19 +145,6 @@ impl SpawnPermit<'_> {
         self.guard = None;
     }
 
-    /// Give up the gate and keep the rest, for a start that goes on in a task
-    /// of its own: an ACP session reopened for a message, once its placeholder
-    /// is in the map, is opened whatever becomes of the request that asked
-    /// for it. The placeholder keeps a second start away, as a lease's entry
-    /// does for a respawn.
-    pub fn detach(self) -> SpawnPermit<'static> {
-        SpawnPermit {
-            claim: self.claim,
-            guard: None,
-            claims: self.claims,
-        }
-    }
-
     /// The claim, for the driver that runs the session from here; the gate
     /// stays with the permit.
     pub fn lease(&mut self) -> SessionLease {

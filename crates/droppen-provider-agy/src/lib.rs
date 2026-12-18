@@ -54,8 +54,7 @@ use tokio::sync::mpsc;
 use crate::driver::{Driver, DriverInit, Handle, Message, State};
 use crate::models::AgyModels;
 
-/// How long Antigravity may take to start and open a session, as any ACP agent.
-pub(crate) const START_TIMEOUT: Duration = droppen_provider::AGENT_START_TIMEOUT;
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Launch configuration for one `agy acp` child process.
 pub(crate) struct AgyLaunchSpec {
