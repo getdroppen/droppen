@@ -125,6 +125,8 @@ export class MeStore {
     this.inflight = (async () => {
       try {
         const view = await this.read();
+        // A read from before a stop: a newer one (after it) may have said already what holds; this one says nothing.
+        if (life !== this.life) return;
         this.view = view;
         if (view.plan && pushes === this.planPushes) this.plan = view.plan;
         const now = this.now();
