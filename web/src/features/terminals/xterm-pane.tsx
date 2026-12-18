@@ -61,8 +61,9 @@ const ATTACH_MAX_MS = 120_000;
 
 /**
  * The signals of one return (online, then the network change; back in view,
- * and shown from the back-forward cache) come within this of the first: the
- * dial the first set off is left to finish, or to stay attached.
+ * and shown from the back-forward cache) come within this of the first, on
+ * the wall clock and the monotonic one alike: the dial the first set off is
+ * left to finish, or to stay attached.
  */
 export const BURST_MS = 1_000;
 
@@ -93,7 +94,10 @@ export interface StaleSources {
  * that slept through any of these can still be called open, with nothing it
  * sends arriving. A focus, or a look at another tab, is not. Told once the
  * page is in view; back in view and shown from the cache in one return, once.
- * Returns the stop.
+ * Each telling comes with its return's number: the same as the one before
+ * while it is still the same return — in view since, and within
+ * {@link BURST_MS} on both clocks — and the next one otherwise. Returns the
+ * stop.
  *
  * How long the page was away is read on both clocks, and either saying long
  * enough is enough: the monotonic one may stand still while the device
@@ -105,7 +109,7 @@ export interface StaleSources {
  * not hold (`build/local-boot.ts`), and the pane's one lazy chunk is xterm's
  * own (`test/terminal-chunk-stability.test.ts`).
  */
-export function watchStale(onStale: () => void, sources: StaleSources = {}): () => void {
+export function watchStale(onStale: (batch: number) => void, sources: StaleSources = {}): () => void {
   const g = globalThis as { document?: StaleSources["document"]; navigator?: { connection?: Listening } };
   const doc = sources.document ?? g.document;
   const win = sources.window ?? (globalThis as Listening);
@@ -127,6 +131,8 @@ export function watchStale(onStale: () => void, sources: StaleSources = {}): () 
   if (doc?.visibilityState === "hidden") hide();
   let moved = false;
   let restored = false;
+  /** The return the last telling was of. */
+  let batch = 0;
   const check = () => {
     if (doc?.visibilityState === "hidden") return;
     const away = hiddenAt !== null && since(hiddenAt, AWAY_MS);
@@ -136,8 +142,9 @@ export function watchStale(onStale: () => void, sources: StaleSources = {}): () 
     // Back in view and shown from the cache, one after the other: one return.
     if (!moved && (!back || (toldAt !== null && !since(toldAt, BURST_MS)))) return;
     moved = false;
+    if (toldAt === null || since(toldAt, BURST_MS)) batch += 1;
     toldAt = instant();
-    onStale();
+    onStale(batch);
   };
   const visibility = () => {
     if (doc?.visibilityState === "hidden") hide();
@@ -174,10 +181,12 @@ export interface TerminalLinkOptions {
   failed: (streak: number) => void;
   /** Whether the pane is on screen. */
   visible: () => boolean;
-  /** Where the page coming back from far enough away is heard (default {@link watchStale}). */
-  stale?: (fn: () => void) => () => void;
-  /** The clock for short spans (default `performance.now`): one a wall clock set back cannot fool. */
+  /** Where the page coming back from far enough away is heard, with its return's number (default {@link watchStale}). */
+  stale?: (fn: (batch?: number) => void) => () => void;
+  /** A clock no setting moves (default `performance.now`). */
   now?: () => number;
+  /** The wall clock (default `Date.now`): the one that goes on while a device sleeps. */
+  wall?: () => number;
 }
 
 export interface TerminalLink {
@@ -202,14 +211,17 @@ export interface TerminalLink {
  * direct dial with no first frame within {@link ATTACH_MS} is given up.
  *
  * Every dial has its number, and only the current one's ticket and socket
- * are heard: one let go of, or given up, says nothing more to the pane.
+ * are heard: one let go of, or given up, says nothing more to the pane, and
+ * its ticket's request, if still on its way, is aborted.
  *
  * And when the page comes back from far enough away ({@link watchStale}),
  * a direct socket is re-attached at once rather than trusted, whatever dial
  * was under way: on screen now; off screen, let go of at once and dialed
  * once the pane is shown, unless a dial after the return attached meanwhile.
- * The rest of the same return ({@link BURST_MS}) leaves the dial the first
- * signal set off alone, attached or not. One reached through the machine's
+ * The rest of the same return — the same return's number, and within
+ * {@link BURST_MS} of that dial on both clocks, so a sleep between them is
+ * never taken for a moment — leaves the dial the first signal set off alone,
+ * attached or not. One reached through the machine's
  * channel (`tunneled`) is left to that channel, which has its own way back.
  */
 export function linkTerminal({
@@ -221,6 +233,7 @@ export function linkTerminal({
   visible,
   stale = watchStale,
   now = monotonic,
+  wall = Date.now,
 }: TerminalLinkOptions): TerminalLink {
   let socket: SocketLike | null = null;
   /** Whether {@link socket} has painted the attach: keys go out on it. */
@@ -236,12 +249,14 @@ export function linkTerminal({
   let patience = ATTACH_MS;
   /** Which dial is the current one: an earlier one's ticket and socket are not heard. */
   let dial = 0;
-  /** The dial the page's last return set off, and when. */
-  let burstDial = 0;
-  let burstAt = Number.NEGATIVE_INFINITY;
-  /** The page came back while the pane was off screen, as of dial `doubtedAt`: re-attach once it is shown. */
+  /** The current dial's ticket request, while it is on its way. */
+  let ticket: AbortController | null = null;
+  /** The dial the page's last return set off: which return, and when on both clocks. */
+  let burst: { dial: number; batch: number | undefined; wall: number; mono: number } | null = null;
+  /** The page came back while the pane was off screen, as of dial `doubtedAt` (return `doubtedBatch`): re-attach once it is shown. */
   let doubted = false;
   let doubtedAt = 0;
+  let doubtedBatch: number | undefined;
   /** Set by the first successful attach: a later one is re-attaching. */
   let attachedBefore = false;
 
@@ -265,6 +280,8 @@ export function linkTerminal({
   /** Let go of the current dial, wherever it is: its ticket and its socket are heard no more. */
   const drop = () => {
     dial += 1;
+    ticket?.abort();
+    ticket = null;
     unwait();
     if (socket) retire(socket);
     socket = null;
@@ -285,27 +302,30 @@ export function linkTerminal({
     retry();
   };
 
-  const connect = (resumed = false) => {
+  /** Dial again: `resumed`, for the page's return numbered `batch`. */
+  const connect = (resumed = false, batch?: number) => {
     clearTimeout(timer);
     timer = undefined;
     unwait();
+    ticket?.abort();
     const mine = ++dial;
-    if (resumed) {
-      burstDial = mine;
-      burstAt = now();
-    }
+    if (resumed) burst = { dial: mine, batch, wall: wall(), mono: now() };
     if (!transport().tunneled) deadline = setTimeout(() => giveUp(mine), patience);
     // A login-protected server wants a one-shot ticket in the URL, which is a
     // round-trip; the pane may be gone by the time it lands, or have dialed
-    // again. Through the machine's transport as it is at each attempt
-    // (`lib/machines`).
+    // again — then it is aborted, and its answer unheard either way. Through
+    // the machine's transport as it is at each attempt (`lib/machines`).
+    const asked = new AbortController();
+    ticket = asked;
     void transport()
-      .socketUrl(`/api/terminals/${id}/ws`)
+      .socketUrl(`/api/terminals/${id}/ws`, { signal: asked.signal })
       .then(
         (url) => {
+          if (ticket === asked) ticket = null;
           if (!disposed && mine === dial) attach(url, mine);
         },
         () => {
+          if (ticket === asked) ticket = null;
           // No ticket, no attach: keep the same escalating backoff.
           if (disposed || mine !== dial) return;
           unwait();
@@ -395,8 +415,15 @@ export function linkTerminal({
     };
   };
 
-  /** The page is back from far enough away: dial again, rather than trust what it had. */
-  const redial = () => {
+  /** Whether `at` was a moment ago on both clocks (neither set back nor gone on). */
+  const lately = (at: { wall: number; mono: number }) => {
+    const w = wall() - at.wall;
+    const m = now() - at.mono;
+    return w >= 0 && w < BURST_MS && m >= 0 && m < BURST_MS;
+  };
+
+  /** The page is back from far enough away (its return numbered `batch`): dial again, rather than trust what it had. */
+  const redial = (batch?: number) => {
     if (disposed || ended || transport().tunneled) return;
     if (!visible()) {
       // Nothing goes out on what it had from now on; dialed once shown. A
@@ -404,16 +431,17 @@ export function linkTerminal({
       drop();
       doubted = true;
       doubtedAt = dial;
+      doubtedBatch = batch;
       setLink("reconnecting");
       return;
     }
     // Another signal of the return that dialed: that dial is the fresh one.
-    if (!doubted && timer === undefined && dial === burstDial && now() - burstAt < BURST_MS) return;
+    if (!doubted && timer === undefined && burst !== null && dial === burst.dial && batch === burst.batch && lately(burst)) return;
     doubted = false;
     drop();
     attempt = 0;
     setLink("reconnecting");
-    connect(true);
+    connect(true, batch);
   };
 
   connect();
@@ -425,7 +453,7 @@ export function linkTerminal({
     },
     resize: (cols, rows) => send({ type: "resize", cols, rows }),
     shown: () => {
-      if (doubted) redial();
+      if (doubted) redial(doubtedBatch);
     },
     dispose() {
       disposed = true;

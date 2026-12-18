@@ -45,14 +45,17 @@ class FakeSocket implements SocketLike {
 /** A ticket's round trip, and whatever it set off. */
 const settle = () => new Promise<void>((done) => setImmediate(done));
 
-type Ticket = { path: string; grant: () => void; refuse: () => void };
+type Ticket = { path: string; signal?: AbortSignal; grant: () => void; refuse: () => void };
 
 /**
  * A pane on a direct transport (or the channel's, `tunneled`), with timers
  * and both clocks in the test's hands: `wait` moves them all. Tickets come
  * at once, or (`tickets: "held"`) only when the test grants or refuses them.
  */
-function pane(t: TestContext, opts: { visible?: boolean; tunneled?: boolean; tickets?: "held"; stale?: (fn: () => void) => () => void; clock?: { now: number } } = {}) {
+function pane(
+  t: TestContext,
+  opts: { visible?: boolean; tunneled?: boolean; tickets?: "held"; stale?: (fn: (batch?: number) => void) => () => void; clock?: { now: number; wall: number } } = {},
+) {
   // A second pane in one test starts the clocks over.
   t.mock.timers.reset();
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
@@ -61,18 +64,20 @@ function pane(t: TestContext, opts: { visible?: boolean; tunneled?: boolean; tic
   const painted: string[] = [];
   const failures: number[] = [];
   const tickets: Ticket[] = [];
-  const clock = opts.clock ?? { now: 0 };
+  const clock = opts.clock ?? { now: 0, wall: 1_000_000 };
   let visible = opts.visible ?? true;
-  let stale: (() => void) | undefined;
+  let stale: ((batch?: number) => void) | undefined;
   let subscribed = 0;
   let unsubscribed = 0;
   const link = linkTerminal({
     id: "t1",
     transport: () => ({
       tunneled: opts.tunneled,
-      socketUrl: (path: string) =>
+      socketUrl: (path: string, options?: { signal?: AbortSignal }) =>
         opts.tickets === "held"
-          ? new Promise<string>((grant, refuse) => tickets.push({ path, grant: () => grant(`ws://machine.test${path}`), refuse: () => refuse(new Error("no ticket")) }))
+          ? new Promise<string>((grant, refuse) =>
+              tickets.push({ path, signal: options?.signal, grant: () => grant(`ws://machine.test${path}`), refuse: () => refuse(new Error("no ticket")) }),
+            )
           : Promise.resolve(`ws://machine.test${path}`),
       openSocket: () => {
         const ws = new FakeSocket();
@@ -92,12 +97,13 @@ function pane(t: TestContext, opts: { visible?: boolean; tunneled?: boolean; tic
     visible: () => visible,
     stale:
       opts.stale ??
-      ((fn: () => void) => {
+      ((fn: (batch?: number) => void) => {
         subscribed += 1;
         stale = fn;
         return () => void (unsubscribed += 1);
       }),
     now: () => clock.now,
+    wall: () => clock.wall,
   } as Parameters<typeof linkTerminal>[0]);
   return {
     link,
@@ -112,8 +118,8 @@ function pane(t: TestContext, opts: { visible?: boolean; tunneled?: boolean; tic
     get unsubscribed() {
       return unsubscribed;
     },
-    /** The page came back from far enough away to doubt its sockets. */
-    resume: () => stale?.(),
+    /** The page came back from far enough away to doubt its sockets (its return numbered `batch`). */
+    resume: (batch?: number) => stale?.(batch),
     show() {
       visible = true;
       link.shown();
@@ -124,6 +130,7 @@ function pane(t: TestContext, opts: { visible?: boolean; tunneled?: boolean; tic
     /** `ms` gone by, on every clock and timer. */
     wait(ms: number) {
       clock.now += ms;
+      clock.wall += ms;
       t.mock.timers.tick(ms);
     },
     /** The newest socket, opened and painted with `replay`. */
@@ -336,16 +343,71 @@ test("the rest of a return leaves the dial its first signal set off alone, attac
   assert.equal(fresh.closed, true);
 });
 
-test("the burst is timed on the pane's own clock: the wall clock set back does not make an old dial fresh", async (t) => {
+test("the burst holds only while both clocks say a moment, for the same return: a clock set back or gone on ends it", async (t) => {
+  const moves: [string, (clock: { now: number; wall: number }) => void][] = [
+    ["the wall clock set back", (c) => void (c.wall -= 60 * 60_000)],
+    ["the wall clock gone on through a sleep the monotonic one stood still in", (c) => void (c.wall += 60_000)],
+    ["the monotonic clock gone on, the wall clock set back as much", (c) => void (c.now += 60_000)],
+  ];
+  for (const [what, move] of moves) {
+    const clock = { now: 0, wall: 1_000_000 };
+    const p = pane(t, { clock });
+    await p.attach();
+    p.resume(1);
+    await settle();
+    move(clock);
+    p.resume(1);
+    await settle();
+    assert.equal(p.sockets.length, 3, `${what}: the same return's number, but not a moment on`);
+  }
+  // A moment on, on both: the same return is left alone, another return's number is not.
   const p = pane(t);
   await p.attach();
-  p.resume();
+  p.resume(1);
   await settle();
-  t.mock.timers.setTime(0);
-  p.wait(5_000);
-  p.resume();
+  p.wait(200);
+  p.resume(1);
   await settle();
-  assert.equal(p.sockets.length, 3, "five seconds on, whatever Date says");
+  assert.equal(p.sockets.length, 2);
+  p.resume(2);
+  await settle();
+  assert.equal(p.sockets.length, 3, "another return, however soon");
+});
+
+test("a dial let go of aborts its ticket's request, whatever lets it go, and the late answer does nothing", async (t) => {
+  const timedOut = pane(t, { tickets: "held" });
+  timedOut.wait(ATTACH_MS);
+  assert.equal(timedOut.tickets[0]!.signal?.aborted, true, "at its deadline");
+  timedOut.tickets[0]!.grant();
+  await settle();
+  assert.equal(timedOut.sockets.length, 0, "granted late: no socket");
+
+  const replaced = pane(t, { tickets: "held" });
+  replaced.resume();
+  assert.equal(replaced.tickets[0]!.signal?.aborted, true, "at a return");
+  assert.equal(replaced.tickets[1]!.signal?.aborted, false, "not the new dial's");
+  replaced.tickets[0]!.refuse();
+  await settle();
+  replaced.wait(5_000);
+  await settle();
+  assert.equal(replaced.tickets.length, 2, "refused late: no retry");
+  assert.deepEqual(replaced.failures, []);
+
+  const hidden = pane(t, { tickets: "held", visible: false });
+  hidden.resume();
+  assert.equal(hidden.tickets[0]!.signal?.aborted, true, "at a return off screen");
+
+  const unmounted = pane(t, { tickets: "held" });
+  unmounted.link.dispose();
+  assert.equal(unmounted.tickets[0]!.signal?.aborted, true, "at unmount");
+
+  // One that came is over: nothing to abort when its socket goes.
+  const done = pane(t, { tickets: "held" });
+  done.tickets[0]!.grant();
+  const ws = await done.attach();
+  done.link.dispose();
+  assert.equal(ws.closed, true);
+  assert.equal(done.tickets[0]!.signal?.aborted, false);
 });
 
 test("a page back while its terminal waits out a backoff dials now, not at the end of it", async (t) => {
@@ -628,8 +690,8 @@ test("the watcher lets go of every listener when stopped", () => {
 test("the page's own watcher and the pane: online, a first frame at 80 ms, the network change at 200 ms, one re-attach", async (t) => {
   const w = watcher();
   w.stop();
-  const clock = { now: 0 };
-  const p = pane(t, { clock, stale: (fn) => watchStale(fn, { ...w.sources, monotonic: () => clock.now }) });
+  const clock = { now: 0, wall: 1_000_000 };
+  const p = pane(t, { clock, stale: (fn) => watchStale(fn, { ...w.sources, now: () => clock.wall, monotonic: () => clock.now }) });
   const old = await p.attach();
   w.win.fire("online");
   await settle();
@@ -652,6 +714,62 @@ test("the page's own watcher and the pane: online, a first frame at 80 ms, the n
   await settle();
   assert.equal(p.sockets.length, 3);
   p.link.dispose();
+});
+
+test("the page's own watcher and the pane: a return, its first frame at 80 ms, then a sleep the monotonic clock stood still in, re-attaches on waking", async (t) => {
+  for (const asleep of ["out of sight", "in view"]) {
+    const w = watcher();
+    w.stop();
+    const clock = { now: 0, wall: 1_000_000 };
+    const p = pane(t, { clock, stale: (fn) => watchStale(fn, { ...w.sources, now: () => clock.wall, monotonic: () => clock.now }) });
+    await p.attach();
+    w.win.fire("online");
+    await settle();
+    p.wait(80);
+    const fresh = await p.attach();
+    assert.equal(p.sockets.length, 2, asleep);
+    // A minute asleep: the wall clock goes on; the monotonic one and the timers stand still.
+    if (asleep === "out of sight") w.hide();
+    clock.wall += 60_000;
+    if (asleep === "out of sight") w.show();
+    else w.connection.fire("change");
+    await settle();
+    assert.equal(p.sockets.length, 3, `${asleep}: dialed again on waking`);
+    assert.equal(fresh.closed, true, asleep);
+    const next = p.sockets[2]!;
+    p.link.input("before the handshake");
+    next.open();
+    p.link.input("before the replay");
+    next.frame("$ ");
+    p.link.input("z");
+    assert.deepEqual(next.keys(), ["z"], `${asleep}: nothing typed before its first frame, and nothing replayed`);
+    assert.deepEqual(fresh.keys(), [], asleep);
+    p.link.dispose();
+  }
+});
+
+test("each telling of the watcher carries its return's number: the same within one return, the next after it", () => {
+  const w = watcher();
+  const batches: number[] = [];
+  w.stop();
+  const stop = watchStale((batch) => void batches.push(batch), w.sources);
+  w.win.fire("online");
+  w.wait(200);
+  w.connection.fire("change");
+  assert.deepEqual(batches, [1, 1], "online, then the network change: one return");
+  w.wait(BURST_MS);
+  w.connection.fire("change");
+  assert.deepEqual(batches, [1, 1, 2], "a moment later is another");
+  // Out of sight in between: another, however short the time.
+  w.hide();
+  w.connection.fire("change");
+  w.show();
+  assert.deepEqual(batches, [1, 1, 2, 3]);
+  // The wall clock gone on while the monotonic one stood still: another.
+  w.clock.wall += 60_000;
+  w.win.fire("online");
+  assert.deepEqual(batches, [1, 1, 2, 3, 4]);
+  stop();
 });
 
 test("by default the watcher hears the page itself: its document, window and navigator.connection", (t) => {
