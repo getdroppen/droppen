@@ -37,6 +37,7 @@ import {
   clearPendingReencrypt,
   deliverMachineKey,
   flushPendingReencrypts,
+  forgetPendingReencrypts,
   mailMachineKey,
   notePendingReencrypt,
   pendingReencrypts,
@@ -219,6 +220,8 @@ test("issuing a machine key commits it, puts its blob before delivering it, and 
   for (const m of courier.mailed) await a.chain!.checkMachineKey("m-1", m.epoch, fromHex(m.key));
   const keys = await a.machineKeys("m-1");
   assert.deepEqual([...keys.keys()].sort(), [0, 1, 2]);
+  // The re-encryption the second noted is this test's: every fake hub's account has the same id.
+  forgetPendingReencrypts(a.account);
 });
 
 test("a re-encryption that could only go by mailbox is noted, and asked again in the next channel", async () => {
@@ -373,6 +376,72 @@ test("two pages of a browser, one whose writes storage refused: what it settles 
   two.clearPendingReencrypt(account, item("m-2", 1));
   assert.deepEqual([machines(one), machines(two)], [[], []]);
   assert.equal(kept.size, 0);
+});
+
+test("two pages of a browser: an entry one noted while storage refused writes never takes the place of a newer epoch the other wrote since, and both pages' entries stay", async (t) => {
+  const kept = new Map<string, string>();
+  let full = false;
+  const refuse = () => {
+    if (full) throw new DOMException("the quota has been exceeded", "QuotaExceededError");
+  };
+  withStorage(t, {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => {
+      refuse();
+      kept.set(k, v);
+    },
+    removeItem: (k) => {
+      refuse();
+      kept.delete(k);
+    },
+  });
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=three");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=four");
+  const account = "a-newer-epoch";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  // Storage full: the first page notes m-1 at epoch 1 in its memory only. Room again: the other page writes epoch 2.
+  full = true;
+  one.notePendingReencrypt(account, item("m-1", 1));
+  full = false;
+  two.notePendingReencrypt(account, item("m-1", 2));
+  assert.deepEqual(machines(one), ["m-1@2"], "the newer epoch, whichever page noted it");
+  // The first page writes again (another machine's): the newer epoch stays, beside its own.
+  one.notePendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual(machines(two), ["m-1@2", "m-2@1"]);
+});
+
+test("two pages of a browser: a forget while storage refused writes hides what was noted before it, not what the other page notes after", async (t) => {
+  const kept = new Map<string, string>();
+  let full = false;
+  const refuse = () => {
+    if (full) throw new DOMException("the quota has been exceeded", "QuotaExceededError");
+  };
+  withStorage(t, {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => {
+      refuse();
+      kept.set(k, v);
+    },
+    removeItem: (k) => {
+      refuse();
+      kept.delete(k);
+    },
+  });
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=five");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=six");
+  const account = "a-forget";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  two.notePendingReencrypt(account, item("m-1", 1));
+  // Full: the first page forgets them all (a wipe), in its memory only.
+  full = true;
+  one.forgetPendingReencrypts(account);
+  assert.deepEqual(machines(one), []);
+  // Room again: what the other page notes after the forget is not hidden by it.
+  full = false;
+  two.notePendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual(machines(one), ["m-2@1"], "a forget hides only what was noted before it");
 });
 
 test("an agent key check asked for again while one runs: that one's answer is not told, and the check runs again on what is newest once it ends", async () => {
