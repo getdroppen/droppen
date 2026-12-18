@@ -286,7 +286,7 @@ function Features() {
     <Section id="features">
       <SectionBody>
         <SectionHead compact title={t("What you can do from your phone.")} />
-        <ul className="mx-6 grid rounded-md border border-border max-md:mx-4 sm:grid-cols-2 lg:grid-cols-3">
+        <ul className="mx-6 grid overflow-hidden rounded-md border border-border max-md:mx-4 sm:grid-cols-2 lg:grid-cols-3">
           {items.map(({ icon: Icon, title, body }) => (
             <li
               key={title}
@@ -429,7 +429,7 @@ function Pricing({ signedIn, signup }: { signedIn: boolean; signup: SignupMode }
             </a>
           }
         />
-        <div className="mx-6 grid divide-y divide-border rounded-md border border-border max-md:mx-4 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+        <div className="mx-6 grid divide-y divide-border overflow-hidden rounded-md border border-border max-md:mx-4 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
           <Plan
             name={t("Free")}
             price="$0"
