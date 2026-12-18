@@ -9,6 +9,7 @@ import { errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import type { components } from "@/api/schema";
 import { CapsLabel } from "@/components/ui/caps-label";
+import { requestConfirm } from "@/components/confirm-dialog";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -1017,9 +1018,8 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
     [],
   );
 
-
   const archiveFolder = useCallback(async (dir: string, list: SessionSummary[]) => {
-    if (!window.confirm(t('Archive all {{n}} sessions under "{{dir}}"?', { n: list.length, dir: basename(dir) }))) return;
+    if (!(await requestConfirm(t('Archive all {{n}} sessions under "{{dir}}"?', { n: list.length, dir: basename(dir) }), { title: t("archive all ({{n}})", { n: list.length }), confirmLabel: t("archive"), danger: true }))) return;
     const results = await Promise.allSettled(
       list.map((s) =>
         api

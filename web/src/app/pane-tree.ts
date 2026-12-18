@@ -4,6 +4,7 @@
  * layout can round-trip through the server unchanged.
  */
 import type { MachineKey } from "@/lib/machines/key";
+import { randomUuid } from "@/lib/random-id";
 
 /**
  * What a leaf shows. A session, a chat, a terminal or a folder is on one
@@ -111,9 +112,12 @@ export type PaneNode = LeafNode | SplitNode;
 export const MAX_LEAVES = 6;
 export const MIN_RATIO = 0.1;
 
-/** Random ids: persisted trees must not collide with ids minted after a reload. */
+/**
+ * Random ids: persisted trees must not collide with ids minted after a reload.
+ * Not `crypto.randomUUID`, which a page over plain HTTP on a LAN does not have.
+ */
 export function newPaneId(prefix: string): string {
-  return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  return `${prefix}-${randomUuid().slice(0, 8)}`;
 }
 
 export function countLeaves(node: PaneNode): number {

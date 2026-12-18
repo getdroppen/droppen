@@ -25,6 +25,12 @@ export interface PermissionSession {
 
 type Decision = { kind: "select"; optionId: string } | { kind: "cancel" };
 
+/** Why decisions wait, said on the card; and, when there is one, what reading again is (`retry`). */
+export interface PermissionHold {
+  note: string;
+  retry?: () => void;
+}
+
 /**
  * Every pending tool permission prompt for the current session, docked above
  * the composer so it is immediately actionable on phone and desktop alike.
@@ -32,15 +38,19 @@ type Decision = { kind: "select"; optionId: string } | { kind: "cancel" };
 export function PendingPermissions({
   permissions,
   session,
+  hold = null,
 }: {
   permissions: readonly SessionPermission[];
-  session: PermissionSession;
+  /** Where to send a decision; absent where the session cannot be reached, and the prompts are only shown. */
+  session?: PermissionSession;
+  /** Decisions wait, and the cards say why: whether the session can take one is not known yet. */
+  hold?: PermissionHold | null;
 }) {
   if (permissions.length === 0) return null;
   return (
     <div data-permissions-dock="" className="flex flex-col">
       {permissions.map((permission) => (
-        <PermissionCard key={permission.requestId} record={permission} session={session} />
+        <PermissionCard key={permission.requestId} record={permission} session={session} hold={hold} />
       ))}
     </div>
   );
@@ -52,9 +62,11 @@ export function PendingPermissions({
 export function PermissionCard({
   record,
   session,
+  hold = null,
 }: {
   record: SessionPermission;
   session?: PermissionSession;
+  hold?: PermissionHold | null;
 }) {
   const api = useApi();
   const [local, setLocal] = useState<SessionPermission | null>(null);
@@ -74,15 +86,20 @@ export function PermissionCard({
       if (settled) setLocal(settled);
     },
   });
+  const send = (decision: Decision) => {
+    if (hold) return;
+    decide.mutate(decision);
+  };
   const permission = effectivePermission(record, local) ?? record;
   const refusal = decide.error && !settledPermissionOf(decide.error) ? errorText(decide.error) : null;
   return (
     <PermissionCardView
       permission={permission}
       busy={decide.isPending}
+      hold={hold}
       error={refusal}
-      onSelect={session ? (optionId) => decide.mutate({ kind: "select", optionId }) : undefined}
-      onCancel={session ? () => decide.mutate({ kind: "cancel" }) : undefined}
+      onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
+      onCancel={session ? () => send({ kind: "cancel" }) : undefined}
     />
   );
 }
@@ -107,12 +124,15 @@ function optionClass(kind: PermissionOptionKind): string {
 export function PermissionCardView({
   permission,
   busy = false,
+  hold = null,
   error = null,
   onSelect,
   onCancel,
 }: {
   permission: SessionPermission;
   busy?: boolean;
+  /** Offered, not yet to be pressed, and why. */
+  hold?: PermissionHold | null;
   error?: string | null;
   onSelect?: (optionId: string) => void;
   onCancel?: () => void;
@@ -155,7 +175,7 @@ export function PermissionCardView({
         )}
 
         {open ? (
-          <fieldset disabled={busy} className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <fieldset disabled={busy || hold !== null} data-held={hold !== null || undefined} className="mt-0.5 flex flex-wrap items-center gap-1.5">
             {permission.options.map((option) => (
               <button
                 key={option.id}
@@ -183,6 +203,11 @@ export function PermissionCardView({
             )}
             {busy && <CircleNotchIcon className="size-3 animate-spin text-muted" />}
           </fieldset>
+        ) : permission.state === "pending" ? (
+          // Open, with nowhere here to send a decision: said so, not drawn as settled.
+          <div data-settled="pending" className="font-mono text-[10px] text-warn-fg">
+            ? {t("waiting for a decision")}
+          </div>
         ) : (
           <div
             data-settled={permission.state}
@@ -205,6 +230,16 @@ export function PermissionCardView({
           </div>
         )}
 
+        {open && hold && (
+          <p data-permission-hold="" data-signal="warn" className="font-mono text-2xs leading-4 break-words text-warn-fg">
+            {hold.note}
+            {hold.retry && (
+              <button type="button" data-permission-retry="" onClick={hold.retry} className="ml-2 underline hover:text-fg">
+                {t("retry")}
+              </button>
+            )}
+          </p>
+        )}
         {error && (
           <p data-signal="failed" className="font-mono text-2xs leading-4 break-words text-danger">
             {t("send failed:")} {error}

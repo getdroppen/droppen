@@ -358,22 +358,40 @@ async function waitForSwReady(page: Page): Promise<void> {
   });
 }
 
-async function triggerSwUpdate(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    if (!("serviceWorker" in navigator)) return;
+/**
+ * What came of asking for an update of the worker (`triggerSwUpdate`):
+ * "took-over", the worker of what the server serves now controls the page,
+ * with nothing newer pending (the one this update installed, or, nothing
+ * newer to install, the one in charge already); "waiting", it is installed
+ * (or activating) 8 s after the call, the one before still controlling the
+ * page; "redundant", the one the update brought went redundant (its install
+ * failed); "timed-out", none of these within the 8 s; "no-worker", the page
+ * has none to update.
+ */
+type SwUpdate = "took-over" | "waiting" | "redundant" | "timed-out" | "no-worker";
+
+async function triggerSwUpdate(page: Page): Promise<SwUpdate> {
+  return page.evaluate(async (): Promise<SwUpdate> => {
+    const deadline = Date.now() + 8000;
+    const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    if (!("serviceWorker" in navigator)) return "no-worker";
     const reg = await navigator.serviceWorker.getRegistration();
-    if (!reg) return;
-    let sawUpdate = Boolean(reg.installing || reg.waiting);
-    const onUpdateFound = () => {
-      sawUpdate = true;
-    };
-    reg.addEventListener("updatefound", onUpdateFound, { once: true });
-    const changed = new Promise<void>((resolveChange) => {
-      navigator.serviceWorker.addEventListener("controllerchange", () => resolveChange(), { once: true });
-    });
-    await reg.update();
-    if (!sawUpdate && !reg.installing && !reg.waiting) return;
-    await Promise.race([changed, new Promise((r) => setTimeout(r, 8000))]);
+    if (!reg) return "no-worker";
+    const asked = await Promise.race([reg.update().then(() => true), pause(Math.max(0, deadline - Date.now())).then(() => false)]);
+    if (!asked) return "timed-out";
+    // The newest worker now: the one this update installs or, nothing newer,
+    // the one in charge. Its taking over is what counts, not any
+    // controllerchange: the worker the page loaded with may still claim it.
+    const target = reg.installing ?? reg.waiting ?? reg.active;
+    if (!target) return "no-worker";
+    while (Date.now() < deadline) {
+      if (target.state === "redundant") return "redundant";
+      if (navigator.serviceWorker.controller === target && !reg.installing && !reg.waiting) return "took-over";
+      await pause(25);
+    }
+    const controller = navigator.serviceWorker.controller;
+    const installed = target.state === "installed" || target.state === "activating";
+    return installed && controller !== null && controller !== target ? "waiting" : "timed-out";
   });
 }
 
@@ -457,7 +475,7 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
         expect(await currentPageEntry(page)).toBe(entryA);
 
         harness.setBuild("B");
-        if (swUpdate) await triggerSwUpdate(page);
+        if (swUpdate) expect(await triggerSwUpdate(page)).toBe("took-over");
 
         await page.locator('nav a[href="/settings"]').click();
         await expect(page.getByRole("heading", { name: /偏好设置|Preferences/i })).toBeVisible({ timeout: 15_000 });
@@ -472,7 +490,7 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
         expect(await currentPageEntry(page)).toBe(entryA);
 
         harness.setBuild("B");
-        if (swUpdate) await triggerSwUpdate(page);
+        if (swUpdate) expect(await triggerSwUpdate(page)).toBe("took-over");
 
         await page.locator('nav a[href="/terminals"]').click();
         await expect(page.locator(".xterm").or(page.getByText("terminal 1")).first()).toBeVisible({ timeout: 15_000 });
@@ -622,9 +640,13 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
         await waitForSwReady(page);
 
         harness.setBuild("B");
+        const logged: string[] = [];
+        page.on("console", (msg) => void logged.push(msg.text()));
         await page.goto(`${harness.url}/sessions`);
-        await triggerSwUpdate(page);
+        // Desktop Chromium does not hand this page to the new worker within 8 s, on main too: so Build B is checked here itself.
+        expect(["took-over", "waiting"]).toContain(await triggerSwUpdate(page));
         expect(await currentPageEntry(page)).toBe(entryB);
+        expect(logged, "Build B's own code ran on the page").toContain("e2e-build-B");
 
         if (dirty) await page.keyboard.press("Control+d");
 
