@@ -628,14 +628,18 @@ export class SessionFeed {
    */
   private readingAnchorIndex(): number | null {
     let lowest: number | null = null;
+    let unknown = false;
     for (const viewer of this.viewers) {
       if (viewer.current !== false) continue;
       const src = this.anchorSources.get(viewer);
       const idx = typeof src === "function" ? src() : (src?.current ?? null);
-      if (idx === null) return null;
+      if (idx === null) {
+        unknown = true;
+        continue;
+      }
       if (lowest === null || idx < lowest) lowest = idx;
     }
-    return lowest;
+    return unknown ? null : lowest;
   }
 
   // ------------------------------------------------------------ lifecycle
@@ -950,6 +954,10 @@ export class SessionFeed {
     if (m.type === "snapshot") {
       const rawSnapshot = snapshotOf(m);
       if (!rawSnapshot) return;
+      if (this.view.data && !this.mayTrim()) {
+        // Capture the current visible anchor synchronously before snapshot commits.
+        this.readingAnchorIndex();
+      }
       const snapshot = updateFeedWindow(rawSnapshot, trimLiveWindow(rawSnapshot));
       // A reconnect snapshot has no verifiable lineage for pages loaded
       // before its tail, so replace the window instead of mixing versions.
@@ -1001,6 +1009,10 @@ export class SessionFeed {
           }
           nextData = updateFeedWindow(prev, trimLiveWindow(spliced));
         } else {
+          if (!this.mayTrim()) {
+            // Capture the current visible anchor synchronously before reset commits.
+            this.readingAnchorIndex();
+          }
           this.savedScroll = null;
           nextData = updateFeedWindow(prev, trimLiveWindow(window));
         }

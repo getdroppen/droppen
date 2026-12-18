@@ -37,12 +37,18 @@ import {
 import { formatSessionNotice } from "@/features/sessions/session-notices";
 import type { FeedConnection, FeedState, SavedScroll } from "@/features/sessions/session-feed-pool";
 import {
+  JUMP_GRACE_MS,
   NO_UNREAD,
+  REPIN_GAP_PX,
   anchorScrollDelta,
+  bindTranscriptScrollInput,
   bottomGap,
   captureViewportAnchor,
   clampScrollToBottomIfDrifted,
+  compensateUnpinnedHeadShift,
   createBottomClampGuard,
+  handleJumpClick,
+  handleJumpPointerDown,
   isDeliberateHistoryBrowse,
   lastContentBottom,
   pinAfterScroll,
@@ -95,7 +101,9 @@ import {
   externalResultsForGroup,
   firstTimestamp,
   pairToolResults,
+  runningStepGroup,
   sameExternalResults,
+  samePairing,
   type Chunk,
 } from "@/features/sessions/transcript-groups";
 import { useFeedSessionTitle } from "@/app/global-feed";
@@ -251,23 +259,6 @@ function sameExternalByIndex(
   if (a === b) return true;
   if (!a || !b || a.size !== b.size) return false;
   for (const [idx, map] of a) if (!sameExternalResults(map, b.get(idx))) return false;
-  return true;
-}
-
-function samePairing(a: ReturnType<typeof pairToolResults>, b: ReturnType<typeof pairToolResults>): boolean {
-  if (a === b) return true;
-  if (
-    a.resultFor.size !== b.resultFor.size ||
-    a.consumed.size !== b.consumed.size ||
-    a.taskStatusFor.size !== b.taskStatusFor.size ||
-    a.noticeJoined.size !== b.noticeJoined.size
-  ) {
-    return false;
-  }
-  for (const [k, v] of a.resultFor) if (b.resultFor.get(k) !== v) return false;
-  for (const item of a.consumed) if (!b.consumed.has(item)) return false;
-  for (const [k, v] of a.taskStatusFor) if (b.taskStatusFor.get(k) !== v) return false;
-  for (const item of a.noticeJoined) if (!b.noticeJoined.has(item)) return false;
   return true;
 }
 
@@ -461,6 +452,7 @@ export function SessionDetailInner({
   // pass where it stops can settle the pin.
   const loadingWas = useRef(false);
   const loadingLaterWas = useRef(false);
+  const resyncWas = useRef(false);
   // Mirrors of the two refs above for rendering the floating button. Kept as
   // refs *and* state so a socket frame that changes neither costs no render.
   const jumpShownRef = useRef(false);
@@ -469,6 +461,8 @@ export function SessionDetailInner({
   // Until this moment, a landing is lined up on a row's start rather than left
   // wherever the height put it. A reader's own scroll ends it early.
   const landingUntil = useRef(0);
+  const jumpGraceUntil = useRef(0);
+  const jumpPointerPendingRef = useRef(false);
   // Client-only SPA (no SSR hydration): initialize from the live media query on
   // frame 1 so touch devices never flash a keyboard-shortcut hint before effect.
   const isCoarsePointer = useMediaQuery("(pointer: coarse)", { defaultValue: false, initializeWithValue: true });
@@ -512,6 +506,8 @@ export function SessionDetailInner({
   const windowHasMoreAfter = data ? windowHasMoreAfterOf(data) : false;
   const windowHasMoreAfterRef = useRef(windowHasMoreAfter);
   windowHasMoreAfterRef.current = windowHasMoreAfter;
+  const isResyncingRef = useRef(isResyncing);
+  isResyncingRef.current = isResyncing;
   const windowTotalRef = useRef(data?.totalItems ?? data?.endIndex ?? 0);
   windowTotalRef.current = data?.totalItems ?? data?.endIndex ?? 0;
   // Whether the machine's own state is in, the test the composer's row reads
@@ -698,20 +694,11 @@ export function SessionDetailInner({
    */
   const rows = useMemo(() => {
     const startIndex = data?.startIndex ?? 0;
-    // The run a live turn is still writing into: its newest fold, and only
-    // while the turn is in flight. It stays open so the steps can be watched
-    // land. The newest call is not in it — `chunkItems` keeps that one out of
-    // any fold — which is why this is the last fold rather than the last chunk.
-    let running: Chunk | undefined;
-    if (live) {
-      for (let i = chunks.length - 1; i >= 0; i--) {
-        const chunk = chunks[i]!;
-        if (chunk.kind === "group") {
-          running = chunk;
-          break;
-        }
-      }
-    }
+    // The active fold a live turn is still extending, if any. It defaults to
+    // collapsed while `chunkItems` keeps the newest executing call outside the
+    // fold, and `runningStepGroup` stops at turn/prose boundaries so older
+    // turns' groups are never tagged live.
+    const running = runningStepGroup(chunks, live);
     // Every row carries its absolute index (`data-ti`): the one thing the
     // in-session search needs to find the row a match is drawn in. A wrapper
     // rather than a prop, because a row is a dozen different components.
@@ -806,6 +793,7 @@ export function SessionDetailInner({
     );
     if (next !== jumpShownRef.current) {
       jumpShownRef.current = next;
+      if (!next) jumpPointerPendingRef.current = false;
       setJumpShown(next);
     }
     if (effectivePinned && unreadCursor.current.count !== 0) {
@@ -841,27 +829,25 @@ export function SessionDetailInner({
     lastScrollTop.current = el.scrollTop;
   }, [scheduleBottomClamp]);
   /** Put the view back on the newest row and follow it again. */
-  const glueToBottom = useCallback(
-    (smooth: boolean) => {
-      const el = scrollRef.current;
-      if (!el) return;
-      cancelBottomClamp();
-      openedForLatestRef.current = true;
-      if (windowHasMoreAfterRef.current) {
-        prependAnchor.current = null;
-        appendAnchor.current = null;
-        pendingJumpToTail.current = true;
-        void jumpToTail();
-        return;
-      }
-      const maxTop = scrollToBottom(el, { smooth });
-      lastScrollTop.current = el.scrollTop;
-      // Pinned from this instant, not when the animation lands: the height can
-      // change while it runs, and the observer below has to keep chasing it.
-      publishPin(true, { ...boxOf(el), scrollTop: maxTop });
-    },
-    [cancelBottomClamp, jumpToTail, publishPin],
-  );
+  const glueToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    cancelBottomClamp();
+    openedForLatestRef.current = true;
+    jumpGraceUntil.current = performance.now() + JUMP_GRACE_MS;
+    if (windowHasMoreAfterRef.current) {
+      prependAnchor.current = null;
+      appendAnchor.current = null;
+      pendingJumpToTail.current = true;
+      void jumpToTail();
+      return;
+    }
+    scrollToBottom(el, { smooth: false });
+    const box = boxOf(el);
+    lastScrollTop.current = box.scrollTop;
+    publishPin(bottomGap(box) <= REPIN_GAP_PX, box);
+    scheduleBottomClamp();
+  }, [cancelBottomClamp, jumpToTail, publishPin, scheduleBottomClamp]);
 
   const beginLoadEarlier = useCallback(
     // `keepPinned` is the automatic top-up below, which runs while the view is
@@ -899,6 +885,7 @@ export function SessionDetailInner({
       if (auto && laterHistoryError) return null;
       const request = loadLater({ auto });
       if (!request) return null;
+      pendingJumpToTail.current = false;
       prependAnchor.current = null;
       appendAnchor.current = captureViewportAnchor(el, rowsRef.current, "bottom", {
         startIndex: data.startIndex,
@@ -1026,6 +1013,8 @@ export function SessionDetailInner({
       scrollAnchorTimer.current = null;
     }
     pendingJumpToTail.current = false;
+    jumpGraceUntil.current = 0;
+    jumpPointerPendingRef.current = false;
     autoLoadedFrom.current = -1;
     unreadCursor.current = NO_UNREAD;
     jumpShownRef.current = cachedMoreAfter && !savedHasNewItems;
@@ -1144,23 +1133,31 @@ export function SessionDetailInner({
     observer.observe(rows);
     // A hand on the transcript ends the landing window and cancels any pending
     // post-shrink clamp; programmatic scrolls do not.
-    const stopLanding = () => {
-      landingUntil.current = 0;
-      pendingJumpToTail.current = false;
-      cancelBottomClamp();
-    };
-    el.addEventListener("wheel", stopLanding, { passive: true });
-    el.addEventListener("touchmove", stopLanding, { passive: true });
-    el.addEventListener("pointerdown", stopLanding);
+    const unbindInput = bindTranscriptScrollInput(el, {
+      inJumpGrace: () => performance.now() < jumpGraceUntil.current,
+      isWaitingTailResync: () => pendingJumpToTail.current && windowHasMoreAfterRef.current && isResyncingRef.current,
+      onGraceInput: () => {
+        if (stickToBottom.current && !windowHasMoreAfterRef.current) scheduleBottomClamp();
+      },
+      onExplicitPointerDown: () => {
+        jumpGraceUntil.current = 0;
+      },
+      onClearLanding: (cancelPendingJump) => {
+        landingUntil.current = 0;
+        if (cancelPendingJump) pendingJumpToTail.current = false;
+        cancelBottomClamp();
+      },
+      onUpwardWheel: () => {
+        if (stickToBottom.current) publishPin(false, boxOf(el));
+      },
+    });
     return () => {
       cancelBottomClamp();
       topUpIfShortRef.current = null;
       observer.disconnect();
-      el.removeEventListener("wheel", stopLanding);
-      el.removeEventListener("touchmove", stopLanding);
-      el.removeEventListener("pointerdown", stopLanding);
+      unbindInput();
     };
-  }, [hasFeed, publishPin, cancelBottomClamp, stickAtBottom]);
+  }, [hasFeed, publishPin, cancelBottomClamp, scheduleBottomClamp, stickAtBottom]);
 
   const bgPanel = data
     ? backgroundPanel({
@@ -1216,6 +1213,7 @@ export function SessionDetailInner({
 
     if (windowHasMoreAfter) {
       stickToBottom.current = false;
+      if (resyncWas.current && !isResyncing) pendingJumpToTail.current = false;
     } else if (pendingJumpToTail.current) {
       pendingJumpToTail.current = false;
       stickToBottom.current = true;
@@ -1315,21 +1313,16 @@ export function SessionDetailInner({
       }
       lastScrollTop.current = el.scrollTop;
     } else if (sameSession && windowStart > prevCommitted.startIndex) {
-      // Compensate any unpinned head trim or snapshot window replacement (e.g.
-      // cached -> live snapshot or tail-catchup `reset` splice). When the old
-      // anchor is no longer in the replacement window, fall back to the live
-      // bottom instead of stranding the viewport at the top of the new window.
-      const anchor = lastVisibleAnchor.current;
-      const delta =
-        anchor && anchor.index >= windowStart && anchor.index < windowEnd
-          ? anchorScrollDelta(el, rowsRef.current, anchor)
-          : null;
-      if (delta !== null) {
-        if (Math.abs(delta) > 0.5) el.scrollTop = Math.max(0, el.scrollTop + delta);
-      } else if (!windowHasMoreAfter && !search.jumping) {
+      const outcome = compensateUnpinnedHeadShift(el, rowsRef.current, {
+        anchor: lastVisibleAnchor.current,
+        windowStart,
+        windowEnd,
+        prevHeight,
+        fallBackToBottom: transitionedFromCached && !windowHasMoreAfter && !search.jumping,
+      });
+      if (outcome === "pinned") {
         stickToBottom.current = true;
         openedForLatestRef.current = true;
-        scrollToBottom(el);
       }
       lastScrollTop.current = el.scrollTop;
     }
@@ -1363,6 +1356,7 @@ export function SessionDetailInner({
     if ((earlierSettled || laterSettled) && !search.jumping && !windowHasMoreAfter) settlePin();
     loadingWas.current = isLoadingEarlier;
     loadingLaterWas.current = isLoadingLater;
+    resyncWas.current = isResyncing;
 
     topUpIfShort(box);
     // A transcript too short to scroll never fires a scroll event, and its
@@ -1639,6 +1633,11 @@ export function SessionDetailInner({
           const el = scrollRef.current;
           if (!el || !paneVisibleRef.current || el.clientHeight === 0) return;
           const box = boxOf(el);
+          if (performance.now() < jumpGraceUntil.current && stickToBottom.current && !windowHasMoreAfterRef.current && !search.jumping) {
+            if (clampScrollToBottomIfDrifted(el)) scheduleBottomClamp();
+            lastScrollTop.current = el.scrollTop;
+            return;
+          }
           // Mid-jump or detached from the tail (`hasMoreAfter`), never re-pin
           // onto a window slice that is not at the newest messages.
           const pinned =
@@ -1856,7 +1855,8 @@ export function SessionDetailInner({
             inert={!jumpShown}
             aria-label={t("jump to the newest messages")}
             title={t("jump to the newest messages")}
-            onClick={() => glueToBottom(true)}
+            onPointerDown={(e) => handleJumpPointerDown(e, jumpPointerPendingRef, glueToBottom)}
+            onClick={(e) => handleJumpClick(e, jumpPointerPendingRef, glueToBottom)}
             className={cn(
               "ml-auto flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 border border-border-strong bg-bg px-1.5 text-muted hover:bg-hover hover:text-fg",
               !jumpShown && "invisible",

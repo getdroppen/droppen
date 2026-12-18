@@ -4,13 +4,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BOTTOM_SLACK_PX,
+  REPIN_GAP_PX,
   ROW_SNAP_MAX_CUT_PX,
+  anchorScrollDelta,
+  bindTranscriptScrollInput,
   bottomGap,
+  captureViewportAnchor,
   clampScrollToBottomIfDrifted,
+  compensateUnpinnedHeadShift,
   createBottomClampGuard,
+  handleJumpClick,
+  handleJumpPointerDown,
   holdBottomEdge,
   isAtBottom,
   isDeliberateHistoryBrowse,
+  isUpwardWheel,
   lastContentBottom,
   maxScrollTop,
   NO_UNREAD,
@@ -132,8 +140,9 @@ test("scrolling up surrenders the pin, scrolling back to the bottom takes it aga
   // Still unpinned wherever the user stops, however the height moves.
   assert.ok(!pinAfterScroll(false, box(400, 9000), 400));
   assert.ok(!pinAfterScroll(false, box(3000, 5000), 400));
-  // Back within the slack of the bottom: following the newest rows resumes.
-  assert.ok(pinAfterScroll(false, box(4150, 5000), 3000));
+  // Back within REPIN_GAP_PX of the bottom while moving downwards: following resumes.
+  assert.ok(!pinAfterScroll(false, box(4150, 5000), 3000), "50px gap must not magnetically re-pin");
+  assert.ok(pinAfterScroll(false, box(4200 - REPIN_GAP_PX, 5000), 3000), "scrolling down within REPIN_GAP_PX re-pins");
 });
 
 test("sub-pixel drift is not a user scrolling up", () => {
@@ -623,5 +632,244 @@ test("createBottomClampGuard schedules a single cancellable rAF and replaces pri
   } finally {
     globalThis.requestAnimationFrame = origRaf;
     globalThis.cancelAnimationFrame = origCaf;
+  }
+});
+
+test("pinAfterScroll never silently re-pins an unpinned reader on shrink clamp, -1px upward wheel, or near-bottom micro-jitter", () => {
+  // S1: Unpinned reader parked above bottom while content shrinks and browser clamps scrollTop to bottomGap = 0.
+  assert.equal(
+    pinAfterScroll(false, box(3200, 4000, 800), 3500),
+    false,
+    "content shrink clamp must not silently re-pin an unpinned reader",
+  );
+  // S3a: Pinned reader starting a slow trackpad scroll up by -1px immediately unpins.
+  assert.equal(
+    pinAfterScroll(true, box(4199, 5000, 800), 4200),
+    false,
+    "-1px upward scroll from exact bottom must surrender pin",
+  );
+  // S3b: Unpinned reader 64px off bottom experiencing a +2px downward jitter stays unpinned.
+  assert.equal(
+    pinAfterScroll(false, box(4138, 5000, 800), 4136),
+    false,
+    "small downward jitter at 62px bottomGap must not magnetically re-pin",
+  );
+  // Explicit downward scroll reaching within REPIN_GAP_PX re-pins.
+  assert.equal(
+    pinAfterScroll(false, box(4194, 5000, 800), 4138),
+    true,
+    "scrolling downwards to 6px from bottom re-pins",
+  );
+});
+
+test("captureViewportAnchor skips zero-height rows inside open StepGroups and anchorScrollDelta falls back to collapsed StepGroup", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<!doctype html><div id='scroller'><div id='rows'></div></div>");
+  const doc = dom.window.document;
+  const scroller = doc.getElementById("scroller") as HTMLElement;
+  const rows = doc.getElementById("rows") as HTMLElement;
+  Object.defineProperty(scroller, "clientHeight", { value: 600, configurable: true });
+  Object.defineProperty(scroller, "scrollHeight", { value: 4000, configurable: true });
+  scroller.getBoundingClientRect = () =>
+    ({ top: 0, bottom: 600, left: 0, right: 400, width: 400, height: 600, x: 0, y: 0 }) as DOMRect;
+
+  // Expanded StepGroup(base=180) with alternating visible tool_use and 0-height consumed tool_result rows.
+  const details = doc.createElement("details");
+  details.open = true;
+  details.setAttribute("data-ti-group", "180");
+  details.getBoundingClientRect = () =>
+    ({ top: -1500, bottom: 1500, left: 0, right: 400, width: 400, height: 3000, x: 0, y: -1500 }) as DOMRect;
+  rows.appendChild(details);
+
+  const itemEls: HTMLElement[] = [];
+  for (let idx = 180; idx < 260; idx++) {
+    const el = doc.createElement("div");
+    el.setAttribute("data-ti", String(idx));
+    const isConsumedResult = idx % 2 === 1;
+    const top = -1450 + (idx - 180) * 36;
+    el.getBoundingClientRect = () =>
+      isConsumedResult
+        ? ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 }) as DOMRect
+        : ({ top, bottom: top + 30, left: 0, right: 400, width: 400, height: 30, x: 0, y: top }) as DOMRect;
+    details.appendChild(el);
+    itemEls.push(el);
+  }
+
+  // S6: Binary search must skip 0-height consumed tool_result rows inside open StepGroup
+  // and land on the visible item near top=0 (idx ~ 220), NOT mis-map to group 180.
+  const anchor = captureViewportAnchor(scroller, rows, "top", { startIndex: 0, endIndex: 800 });
+  assert.equal(anchor.kind, "item");
+  assert.ok(anchor.index >= 218 && anchor.index <= 224, `expected visible item near 220, got ${anchor.index}`);
+
+  // S4: Now simulate head-trim remounting the enclosing StepGroup collapsed at base=202:
+  // `[data-ti="${anchor.index}"]` has height=0, while `[data-ti-group="202"]` has summary height=27.
+  details.open = false;
+  details.setAttribute("data-ti-group", "202");
+  details.getBoundingClientRect = () =>
+    ({ top: 140, bottom: 167, left: 0, right: 400, width: 400, height: 27, x: 0, y: 140 }) as DOMRect;
+  for (const el of itemEls) {
+    el.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 }) as DOMRect;
+  }
+
+  const delta = anchorScrollDelta(scroller, rows, anchor);
+  assert.equal(delta, 140 - anchor.offsetTop, "item anchor inside collapsed StepGroup falls back to group summary rect");
+
+  // S4 fallback: when delta is null and fallBackToBottom is false, unpinned reader is never kicked to bottom.
+  let top = 1200;
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => top,
+    set: (v: number) => { top = v; },
+    configurable: true,
+  });
+  const outcome = compensateUnpinnedHeadShift(scroller, rows, {
+    anchor: null,
+    windowStart: 202,
+    windowEnd: 802,
+    prevHeight: 4500,
+    fallBackToBottom: false,
+  });
+  assert.equal(outcome, "preserved");
+  assert.equal(top, 700, "preserves reading offset by height delta when anchor is null");
+
+  // L1: when the captured anchor was evicted ahead of windowStart, land at window top (0)
+  // rather than applying a distorted net height difference.
+  top = 1200;
+  const evictedOutcome = compensateUnpinnedHeadShift(scroller, rows, {
+    anchor: { ...anchor, index: 120 },
+    windowStart: 202,
+    windowEnd: 802,
+    prevHeight: 4500,
+    fallBackToBottom: false,
+  });
+  assert.equal(evictedOutcome, "preserved");
+  assert.equal(top, 0, "evicted anchor (< windowStart) lands cleanly at surviving window top");
+  dom.window.close();
+});
+
+test("jump button helpers trigger on pointerdown, suppress follow-up click-through, and filter wheel gestures", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<!doctype html><div id='scroller'><pre id='code'></pre></div><button id='jump'></button><details id='row'><summary id='sum'>tool</summary></details>");
+  const doc = dom.window.document;
+  const jumpBtn = doc.getElementById("jump")!;
+  const summary = doc.getElementById("sum")!;
+  const scroller = doc.getElementById("scroller") as HTMLElement;
+  const code = doc.getElementById("code") as HTMLElement;
+
+  let jumps = 0;
+  const pending = { current: false };
+  let prevented = false;
+
+  // Right-click ignored.
+  handleJumpPointerDown(
+    { pointerType: "mouse", button: 2, preventDefault: () => { prevented = true; } },
+    pending,
+    () => { jumps++; },
+  );
+  assert.equal(jumps, 0);
+  assert.equal(prevented, false);
+
+  // Left-click / touch pointerdown fires immediately; capture suppressor swallows click-through on exposed <summary>.
+  let summaryClicks = 0;
+  summary.addEventListener("click", () => { summaryClicks++; });
+  handleJumpPointerDown(
+    { pointerType: "touch", button: 0, preventDefault: () => { prevented = true; }, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+  );
+  assert.equal(jumps, 1);
+  assert.equal(prevented, true);
+
+  // Synthesized follow-up click landing on exposed <summary> is swallowed and resets pending.
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 0, "follow-up touch click-through onto exposed summary must be suppressed");
+  assert.equal(pending.current, false, "pending flag resets after follow-up click");
+
+  // R2-L2: Slow 500ms tap (pointerdown -> 500ms hold -> pointerup -> click) still suppresses click-through.
+  handleJumpPointerDown(
+    { pointerType: "touch", button: 0, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+  );
+  await new Promise((r) => setTimeout(r, 500));
+  dom.window.dispatchEvent(new dom.window.Event("pointerup"));
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 0, "slow 500ms press still swallows follow-up click after pointerup");
+  assert.equal(pending.current, false);
+
+  // Subsequent deliberate click on <summary> works normally.
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 1, "subsequent deliberate click on summary reaches handler");
+
+  // Keyboard activation (detail=0) always triggers jump.
+  handleJumpClick({ detail: 0 }, pending, () => { jumps++; });
+  assert.equal(jumps, 3, "keyboard Enter/Space triggers jump");
+
+  // R2-L3: bindTranscriptScrollInput keydown cancellation only honors upward keys scoped to el/body.
+  const otherPane = doc.createElement("div");
+  const otherChild = doc.createElement("div");
+  otherPane.appendChild(otherChild);
+  doc.body.appendChild(otherPane);
+  let cancelledCount = 0;
+  const unbind = bindTranscriptScrollInput(scroller, {
+    inJumpGrace: () => false,
+    isWaitingTailResync: () => true,
+    onGraceInput: () => {},
+    onClearLanding: (cancelPending) => {
+      if (cancelPending) cancelledCount++;
+    },
+    onExplicitPointerDown: () => {},
+    onUpwardWheel: () => {},
+  });
+  for (const key of ["ArrowDown", "PageDown", "End", " "]) {
+    doc.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+  assert.equal(cancelledCount, 0, "downward keys and Space must not cancel pending tail jump");
+  for (const key of ["ArrowUp", "PageUp", "Home"]) {
+    otherChild.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+  assert.equal(cancelledCount, 0, "upward keys in a sibling split pane must not cancel this pane's tail jump");
+  code.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  doc.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+  assert.equal(cancelledCount, 2, "upward keys inside scroller or on document.body cancel pending tail jump");
+  unbind();
+
+  // L3: isUpwardWheel ignores ctrlKey pinch-zoom and scrollable inner containers with scrollTop > 0.
+  assert.equal(isUpwardWheel({ deltaY: -1, deltaX: 0 } as unknown as Event), true);
+  assert.equal(isUpwardWheel({ deltaY: -10, deltaX: 0, ctrlKey: true } as unknown as Event, scroller), false, "ignores pinch-zoom ctrlKey");
+  assert.equal(isUpwardWheel({ deltaY: 10, deltaX: 0 } as unknown as Event, scroller), false);
+  assert.equal(isUpwardWheel({ deltaY: -1, deltaX: 20 } as unknown as Event, scroller), false);
+  assert.equal(isUpwardWheel({} as Event, scroller), false);
+
+  code.style.overflowY = "auto";
+  let codeTop = 40;
+  Object.defineProperty(code, "scrollHeight", { value: 600, configurable: true });
+  Object.defineProperty(code, "clientHeight", { value: 200, configurable: true });
+  Object.defineProperty(code, "scrollTop", {
+    get: () => codeTop,
+    set: (v: number) => { codeTop = v; },
+    configurable: true,
+  });
+  // Preserve global Element/HTMLElement compatibility in jsdom test by passing real dom nodes.
+  const origElement = globalThis.Element;
+  const origHTMLElement = globalThis.HTMLElement;
+  globalThis.Element = dom.window.Element;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  try {
+    assert.equal(
+      isUpwardWheel({ deltaY: -10, deltaX: 0, target: code } as unknown as Event, scroller),
+      false,
+      "wheel inside nested scrollable <pre> with scrollTop > 0 must not unpin transcript",
+    );
+    codeTop = 0;
+    assert.equal(
+      isUpwardWheel({ deltaY: -10, deltaX: 0, target: code } as unknown as Event, scroller),
+      true,
+      "wheel inside nested <pre> already at scrollTop === 0 chains up and unpins transcript",
+    );
+  } finally {
+    globalThis.Element = origElement;
+    globalThis.HTMLElement = origHTMLElement;
+    dom.window.close();
   }
 });

@@ -54,14 +54,21 @@ export function stepRowKey(item: TranscriptItem, absoluteIndex: number): string 
 }
 
 /**
+ * Whether the active in-flight [`StepGroup`] defaults to expanded while its
+ * turn is running. Kept as a single switch so the live expansion policy can be
+ * toggled in one place.
+ */
+export const EXPAND_LIVE_STEP_GROUP: boolean = false;
+
+/**
  * A folded run of steps. `base` is the absolute index of its first item: every
  * row is tagged with its own (`data-ti`), so a search can find the row an item
  * landed in even when it is folded away in here.
  *
- * `live` is the run a turn in flight is still writing into. It stays open while
- * it is the newest thing, so the steps can be watched as they land instead of
- * the whole turn reading as one growing `N steps` line; when the turn ends it
- * folds, unless the reader opened it themselves.
+ * `live` is the run a turn in flight is still writing into. When
+ * {@link EXPAND_LIVE_STEP_GROUP} is enabled it opens while active unless the
+ * reader collapsed it; when the turn ends it folds unless the reader explicitly
+ * opened it.
  */
 export const StepGroup = memo(function StepGroup({
   items,
@@ -77,18 +84,31 @@ export const StepGroup = memo(function StepGroup({
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
-  const [open, setOpen] = useState(live);
-  const openedByHand = useRef(false);
+  const initialOpen = live && EXPAND_LIVE_STEP_GROUP;
+  const [open, setOpen] = useState<boolean>(initialOpen);
+  const expectedOpenRef = useRef<boolean>(initialOpen);
+  const userPrefRef = useRef<"open" | "closed" | null>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    if (live) setOpen(true);
-    else if (!openedByHand.current) setOpen(false);
+    if (live) {
+      // Kept behind the single-point EXPAND_LIVE_STEP_GROUP policy switch
+      // (currently false -> live groups stay collapsed unless user opened them).
+      if (EXPAND_LIVE_STEP_GROUP && userPrefRef.current !== "closed") {
+        expectedOpenRef.current = true;
+        setOpen(true);
+      }
+    } else if (userPrefRef.current !== "open") {
+      expectedOpenRef.current = false;
+      setOpen(false);
+      if (userPrefRef.current === "closed") userPrefRef.current = null;
+    }
   }, [live]);
   useEffect(() => {
     const el = detailsRef.current;
     if (!el) return;
     const onOpenFold = () => {
-      openedByHand.current = true;
+      userPrefRef.current = "open";
+      expectedOpenRef.current = true;
       setOpen(true);
     };
     el.addEventListener(OPEN_FOLD_EVENT, onOpenFold);
@@ -169,14 +189,16 @@ export const StepGroup = memo(function StepGroup({
       open={open}
       onToggle={(e) => {
         if (e.target !== e.currentTarget) return;
-        setOpen(e.currentTarget.open);
+        const nextOpen = e.currentTarget.open;
+        if (nextOpen !== expectedOpenRef.current) {
+          expectedOpenRef.current = nextOpen;
+          userPrefRef.current = nextOpen ? "open" : "closed";
+        }
+        setOpen(nextOpen);
       }}
     >
       <summary
         data-signal={summarySignal}
-        onClick={() => {
-          openedByHand.current = true;
-        }}
         className={cn(
           "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
           inBubble
