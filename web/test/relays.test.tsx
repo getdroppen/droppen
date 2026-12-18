@@ -18,7 +18,17 @@ import { until } from "./stream-fixtures.js";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
-import { chooseAuto, medianAfterFirst, RelayPool, type RelayDirectory } from "../src/lib/hub/relays.js";
+import {
+  AUTO_FAILBACK_COOLDOWN_MS,
+  chooseAuto,
+  medianAfterFirst,
+  PING_TIMEOUT_MS,
+  RelayPool,
+  RTT_CACHE_KEY,
+  RTT_CACHE_TTL_MS,
+  type RelayDirectory,
+} from "../src/lib/hub/relays.js";
+import { evaluateAutoFailback, isFailbackBetter } from "../src/lib/hub/relay-failback.js";
 import { RelayLink } from "../src/lib/hub/relay-link.js";
 import { RelaySection } from "../src/features/cloud/relays.js";
 import { decodeFrame, encodeFrame, fromHex, generateDeviceKeys, hex, verifyHubLogin } from "../src/lib/e2e/index.js";
@@ -295,4 +305,396 @@ test("a manual relay that does not answer for 30 s gives way to automatic", asyn
   await pool.checkManualReachable();
   assert.equal(pool.manual, null, "30 s without an answer");
   assert.deepEqual(pool.notice, { relay: "nrt-1", city: "tokyo", why: "failed" });
+});
+
+function synthDir(over: Partial<RelayDirectory> = {}): RelayDirectory {
+  return {
+    relays: [
+      { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 },
+      { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 },
+      { id: "c-1", city: "gamma", region: "c", origin: "wss://c-1.example", state: "up", load: 0.1 },
+    ],
+    limit: 3,
+    accountSet: [],
+    emergency: [],
+    agents: {},
+    throttled: false,
+    ...over,
+  };
+}
+
+test("automatic cold start: zero device RTT sorts by agents[machine] instead of lexicographic first relay", () => {
+  const d = synthDir({
+    agents: { "m-1": { "a-1": 180, "b-1": 12, "c-1": 80 } },
+  });
+  const choice = chooseAuto({
+    directory: d,
+    machine: "m-1",
+    deviceRtt: () => null,
+    usable: () => true,
+    current: null,
+    now: NOW,
+    on: new Set(["a-1", "b-1", "c-1"]),
+  });
+  assert.equal(choice?.relay.id, "b-1", "picks fastest agent-reported relay rather than directory index 0");
+  assert.equal(choice?.score, null, "device RTT is still unmeasured");
+
+  // Load penalty (> 0.8 -> x1.5) applies during agent-only fallback too.
+  const loaded = synthDir({
+    relays: d.relays.map((r) => (r.id === "b-1" ? { ...r, load: 0.9 } : r)),
+    agents: { "m-1": { "a-1": 180, "b-1": 60, "c-1": 80 } },
+  });
+  assert.equal(
+    chooseAuto({ directory: loaded, machine: "m-1", deviceRtt: () => null, usable: () => true, current: null, now: NOW })?.relay.id,
+    "c-1",
+    "60 * 1.5 = 90 loses to c-1's 80",
+  );
+
+  // Only when both sides have no RTTs at all does it preserve directory order.
+  assert.equal(
+    chooseAuto({ directory: synthDir(), machine: "m-1", deviceRtt: () => null, usable: () => true, current: null, now: NOW })?.relay.id,
+    "a-1",
+  );
+});
+
+test("automatic: missing agent RTT is never rewarded as 0 ms; empty agent report degrades to deviceRtt", () => {
+  const d = synthDir({
+    relays: synthDir().relays.slice(0, 2),
+    agents: { "m-1": { "b-1": 15 } },
+  });
+  // Old formula scored a-1 as 45 + 0 = 45 < b-1 (35 + 15 = 50).
+  assert.equal(
+    chooseAuto({ directory: d, machine: "m-1", deviceRtt: rtts({ "a-1": 45, "b-1": 35 }), usable: () => true, current: null, now: NOW })?.relay.id,
+    "b-1",
+    "dual-measured b-1 beats a-1 missing agent RTT",
+  );
+  // Even if a-1 has a lower device RTT, dual-measured b-1 strictly outranks single-ended a-1.
+  assert.equal(
+    chooseAuto({ directory: d, machine: "m-1", deviceRtt: rtts({ "a-1": 5, "b-1": 35 }), usable: () => true, current: "a-1", now: NOW })?.relay.id,
+    "b-1",
+  );
+  // Empty/absent agent report degrades cleanly to pure deviceRtt.
+  const noAgent = synthDir({ relays: synthDir().relays.slice(0, 2), agents: { "m-1": {} } });
+  assert.equal(
+    chooseAuto({ directory: noAgent, machine: "m-1", deviceRtt: rtts({ "a-1": 45, "b-1": 35 }), usable: () => true, current: null, now: NOW })?.relay.id,
+    "b-1",
+  );
+  assert.equal(
+    chooseAuto({ directory: noAgent, machine: "m-1", deviceRtt: rtts({ "a-1": 20, "b-1": 35 }), usable: () => true, current: null, now: NOW })?.relay.id,
+    "a-1",
+  );
+});
+
+test("localStorage warm-start RTT cache: read/write, origin change invalidation, 24h TTL expiry, and corrupt/throwing storage fallback", async () => {
+  let now = NOW;
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const d = synthDir({ relays: synthDir().relays.slice(0, 2) });
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const first = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage,
+    now: () => now,
+    fetchImpl: async (url) => {
+      await delay(url.includes("a-1") ? 45 : 2);
+      return new Response(null, { status: 204 });
+    },
+  });
+  await first.refresh();
+  await first.measure();
+  const rttA = first.rtt("a-1");
+  const rttB = first.rtt("b-1");
+  assert.ok(store.has(RTT_CACHE_KEY), "measure() persists RTT priors");
+  assert.ok(rttA !== null && rttB !== null && rttA > rttB + 20, `expected a-1 (${rttA}) slower than b-1 (${rttB})`);
+
+  // A fresh pool reloads warm priors immediately before measuring.
+  const warm = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage,
+    now: () => now + 60_000,
+  });
+  await warm.refresh();
+  assert.equal(warm.rtt("b-1"), rttB);
+  assert.equal(warm.choose("m-1")?.relay.id, "b-1", "warm prior picks b-1 immediately");
+
+  // Origin change invalidates the stale entry for b-1.
+  const changedOrigin = synthDir({
+    relays: [
+      d.relays[0]!,
+      { ...d.relays[1]!, origin: "wss://b-1-new.example" },
+    ],
+  });
+  const afterOriginChange = new RelayPool({
+    api: { relays: async () => structuredClone(changedOrigin), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage,
+    now: () => now + 60_000,
+  });
+  await afterOriginChange.refresh();
+  assert.equal(afterOriginChange.rtt("b-1"), null, "origin change drops stale cached RTT");
+  assert.equal(afterOriginChange.rtt("a-1"), rttA, "unchanged origin stays cached");
+
+  // 24h TTL expiry evicts stale entries.
+  const expired = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage,
+    now: () => now + RTT_CACHE_TTL_MS + 1,
+  });
+  await expired.refresh();
+  assert.equal(expired.rtt("a-1"), null);
+  assert.equal(expired.rtt("b-1"), null);
+
+  // Corrupt JSON and throwing storage degrade silently without throwing.
+  store.set(RTT_CACHE_KEY, "{not valid json");
+  const corrupt = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage,
+    now: () => now,
+  });
+  await corrupt.refresh();
+  assert.equal(corrupt.rtt("a-1"), null);
+
+  const brokenStorage = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("quota");
+    },
+    removeItem: () => {
+      throw new Error("denied");
+    },
+  };
+  const safePool = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage: brokenStorage,
+    now: () => now,
+    fetchImpl: async () => new Response(null, { status: 204 }),
+  });
+  await safePool.refresh();
+  await safePool.measure();
+  assert.ok(safePool.rtt("a-1") !== null, "measure still succeeds when storage throws");
+});
+
+test("passive link.rttMs on one open link does not suppress unmeasured peers before measure()", async () => {
+  const d = synthDir({
+    relays: synthDir().relays.slice(0, 2),
+    agents: { "m-1": { "a-1": 180, "b-1": 12 } },
+  });
+  const fakeLink = {
+    relay: "a-1",
+    state: "open",
+    rttMs: 210,
+    channels: 1,
+    presence: new Map<string, "online" | "offline">(),
+    onState: () => () => undefined,
+    onPresence: () => () => undefined,
+    open: async () => undefined,
+    close: () => undefined,
+  } as unknown as RelayLink;
+  const pool = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage: null,
+    now: () => NOW,
+    makeLink: () => fakeLink,
+  });
+  await pool.refresh();
+  await pool.link(d.relays[0]!);
+  assert.equal(pool.rtt("a-1"), 210, "display rtt still shows open link heartbeat");
+  assert.equal(
+    pool.choose("m-1", new Set(), new Set(["a-1", "b-1"]))?.relay.id,
+    "b-1",
+    "passive link.rttMs alone does not suppress unmeasured faster peer b-1",
+  );
+});
+
+test("ping() per-probe timeout prevents deadlock and 4 probes tolerate 1 failure but reject >=3 failures", async (t) => {
+  const d = synthDir();
+  const counts = new Map<string, number>();
+  let abortedCount = 0;
+  const origPerfNow = performance.now;
+  let fakePerf = 100;
+  performance.now = () => fakePerf;
+  try {
+    const pool = new RelayPool({
+      api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+      account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+      storage: null,
+      now: () => NOW,
+      pingTimeoutMs: 40,
+      fetchImpl: (url, init) => {
+        const id = url.includes("a-1") ? "a-1" : url.includes("b-1") ? "b-1" : "c-1";
+        const n = (counts.get(id) ?? 0) + 1;
+        counts.set(id, n);
+        if (id === "a-1") {
+          // Hanging relay: never resolves unless aborted by per-probe timeout.
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              abortedCount++;
+              reject(new Error("aborted"));
+            });
+          });
+        }
+        if (id === "b-1") {
+          // 1 transient 502 on 2nd probe; remaining 3 probes succeed -> median of 2 post-warmup samples.
+          if (n === 2) return Promise.resolve(new Response(null, { status: 502 }));
+          fakePerf += n === 1 ? 90 : n === 3 ? 20 : 30;
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        // c-1: 3 failures out of 4 -> null.
+        if (n === 1) {
+          fakePerf += 15;
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return Promise.resolve(new Response(null, { status: 503 }));
+      },
+    });
+    t.after(() => pool.stop());
+    await pool.refresh();
+    const started = Date.now();
+    await pool.measure();
+    assert.ok(Date.now() - started < 1000, "measure() finishes promptly instead of deadlocking on hanging relay");
+    assert.ok(abortedCount >= 1, "per-probe timeout aborts hanging fetch");
+    assert.equal(PING_TIMEOUT_MS, 2500);
+    assert.equal(pool.rtt("a-1"), null, "hanging relay resolves to null");
+    assert.equal(pool.rtt("b-1"), 25, "single failure out of 4 still produces valid post-warmup median (20,30 -> 25)");
+    assert.equal(pool.rtt("c-1"), null, "3 failures out of 4 returns null");
+  } finally {
+    performance.now = origPerfNow;
+  }
+});
+
+test("waitMeasured(600): immediate 0ms with cache, bounded wait without cache, no dangling timers", async (t) => {
+  const d = synthDir({ relays: synthDir().relays.slice(0, 2) });
+  // 1) With warm cache: returns immediately without starting slow wait.
+  const store = new Map<string, string>([
+    [RTT_CACHE_KEY, JSON.stringify({ v: 1, entries: { "b-1": { rtt: 15, at: NOW, origin: "wss://b-1.example" } } })],
+  ]);
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  let fetchCalls = 0;
+  const warmPool = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage,
+    now: () => NOW,
+    fetchImpl: async () => {
+      fetchCalls++;
+      return new Response(null, { status: 204 });
+    },
+  });
+  t.after(() => warmPool.stop());
+  await warmPool.refresh();
+  const t0 = Date.now();
+  await warmPool.waitMeasured(600);
+  assert.ok(Date.now() - t0 < 50, "warm cache resolves waitMeasured immediately");
+  assert.equal(fetchCalls, 0, "no blocking probe started when warm prior exists");
+
+  // 2) Cold start with slow/hanging relay: waitMeasured(60) bounds wait and picks already-finished fast peer.
+  const coldPool = new RelayPool({
+    api: { relays: async () => structuredClone(d), relayTickets: async () => ({ tickets: [], errors: [] }) } as never,
+    account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+    storage: null,
+    now: () => NOW,
+    pingTimeoutMs: 500,
+    fetchImpl: (url, init) => {
+      if (url.includes("a-1")) {
+        return new Promise<Response>((_res, rej) => {
+          init?.signal?.addEventListener("abort", () => rej(new Error("aborted")));
+        });
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    },
+  });
+  t.after(() => coldPool.stop());
+  await coldPool.refresh();
+  const coldStart = Date.now();
+  await coldPool.waitMeasured(60);
+  const elapsed = Date.now() - coldStart;
+  assert.ok(elapsed < 350, `bounded by waitMeasured timeout (took ${elapsed} ms)`);
+  assert.equal(coldPool.choose("m-1")?.relay.id, "b-1", "fast relay finished within window and is selected over hanging a-1");
+});
+
+test("evaluateAutoFailback: enforces >=30% & >=30ms threshold, 90s cooldown with cold-start exemption, manual & direct guards", () => {
+  const d = synthDir({ relays: synthDir().relays.slice(0, 2) });
+  assert.equal(isFailbackBetter(70, 100), true, "exact 30% and 30ms boundary passes");
+  assert.equal(isFailbackBetter(49, 70), false, "30% but only 21ms saving does not pass");
+  assert.equal(isFailbackBetter(85, 100), false, "15% saving does not pass");
+  assert.equal(isFailbackBetter(10, 20), false, "50% but only 10ms saving does not pass");
+
+  const base = (over: Partial<Parameters<typeof evaluateAutoFailback>[0]> = {}) =>
+    evaluateAutoFailback({
+      status: "open",
+      live: true,
+      moving: false,
+      connecting: false,
+      route: { kind: "relay", relay: d.relays[0]!, mode: "auto" },
+      manual: null,
+      paths: { direct: false, relayRttMs: 200, directRttMs: null, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 },
+      directory: d,
+      machine: "m-1",
+      now: NOW,
+      lastFailbackAt: null,
+      openedUnmeasured: false,
+      on: new Set(["a-1", "b-1"]),
+      deviceRtt: rtts({ "a-1": 200, "b-1": 20 }),
+      measuredRtt: rtts({ "a-1": 200, "b-1": 20 }),
+      usable: () => true,
+      choose: () =>
+        chooseAuto({
+          directory: d,
+          machine: "m-1",
+          deviceRtt: rtts({ "a-1": 200, "b-1": 20 }),
+          usable: () => true,
+          current: "a-1",
+          now: NOW,
+          on: new Set(["a-1", "b-1"]),
+        }),
+      ...over,
+    });
+
+  assert.equal(base().target, "b-1", "200ms -> 20ms triggers failback");
+  assert.equal(
+    base({
+      deviceRtt: rtts({ "a-1": 100, "b-1": 85 }),
+      measuredRtt: rtts({ "a-1": 100, "b-1": 85 }),
+    }).target,
+    null,
+    "15% better is below 30% threshold",
+  );
+  assert.equal(
+    base({
+      deviceRtt: rtts({ "a-1": 20, "b-1": 10 }),
+      measuredRtt: rtts({ "a-1": 20, "b-1": 10 }),
+    }).target,
+    null,
+    "10ms better is below 30ms threshold",
+  );
+  assert.equal(base({ lastFailbackAt: NOW - AUTO_FAILBACK_COOLDOWN_MS + 1000 }).target, null, "blocked within 90s cooldown");
+  assert.equal(
+    base({ lastFailbackAt: NOW - AUTO_FAILBACK_COOLDOWN_MS + 1000, openedUnmeasured: true }).target,
+    "b-1",
+    "unmeasured cold-start channel is exempt from initial cooldown",
+  );
+  assert.equal(base({ lastFailbackAt: NOW - AUTO_FAILBACK_COOLDOWN_MS }).target, "b-1", "allowed once 90s cooldown elapses");
+  assert.equal(base({ route: { kind: "relay", relay: d.relays[0]!, mode: "manual" } }).target, null, "manual route never auto-fails back");
+  assert.equal(base({ manual: "a-1" }).target, null, "pending manual preference never auto-fails back");
+  assert.equal(
+    base({ paths: { direct: true, relayRttMs: 200, directRttMs: 12, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 } }).target,
+    null,
+    "active direct path skips relay failback",
+  );
 });

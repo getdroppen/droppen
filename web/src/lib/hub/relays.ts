@@ -6,17 +6,23 @@
  * **Automatic (the default, no prompt).** For each new channel the pool
  * scores every relay that is `up` — this device's round trip plus the one
  * the machine reported (`GET /v1/relays` `agents`), half again when its load
- * is over 0.8 — and takes the lowest. While the relay it used last still
- * works, it moves only for one at least 20% and 15 ms better; it never moves
- * a live channel. A relay the machine is signed in on (presence `via`) wins
- * unless another is clearly better: the Hub keeps one relay in the account's
- * set (two with the standby preference) and the machine is on it, so a page
- * goes where the machine already is and need not wait for it to move. With
- * the account's set full (`relay.max`), only members
- * (and relays that may replace a member idle for a week) are candidates. The
- * members the Hub put in the set itself, for the agents (§2.7), have
- * `last_used_ms` 0 — no device used them — so they count as idle: they never
- * keep a page from the relay it would choose.
+ * is over 0.8 — and takes the lowest. When no candidate has a device round
+ * trip yet, it orders candidates by the machine's reported RTTs rather than
+ * directory order; when the machine reported some relays but missed another,
+ * dual-measured relays rank ahead of the missing one instead of treating the
+ * missing leg as 0 ms. While the relay it used last still works, a new
+ * channel moves only for one at least 20% and 15 ms better; an open `auto`
+ * relay channel moves make-before-break after `measure()` only when another
+ * relay is at least 30% and 30 ms better (with a 90 s cooldown and skipped
+ * while a direct path is active). A relay the machine is signed in on
+ * (presence `via`) wins unless another is clearly better: the Hub keeps one
+ * relay in the account's set (two with the standby preference) and the
+ * machine is on it, so a page goes where the machine already is and need not
+ * wait for it to move. With the account's set full (`relay.max`), only
+ * members (and relays that may replace a member idle for a week) are
+ * candidates. The members the Hub put in the set itself, for the agents
+ * (§2.7), have `last_used_ms` 0 — no device used them — so they count as
+ * idle: they never keep a page from the relay it would choose.
  *
  * **Manual.** The user may pick a relay; the choice is this device's alone
  * (`localStorage` `rh.relays.manual`) and holds until they go back to
@@ -24,10 +30,13 @@
  * sign-ins or channels in a row): then the pool goes back to automatic and
  * says why in one quiet line (`notice`), no dialog.
  *
- * **Measuring.** Four `GET /v1/ping` per relay, the first dropped (DNS,
- * TLS), the median of the rest: at start, when the network changes, when the
- * picker opens, and every 15 minutes; a connected relay's `ping`/`pong` is
- * used as it comes.
+ * **Measuring.** Four `GET /v1/ping` per relay (2.5 s per-probe timeout, up
+ * to one failure tolerated), the first successful sample dropped (DNS, TLS)
+ * and the median of the rest kept (and persisted in `rh.relays.rtts` for 24 h
+ * as a warm-start prior): at start, when the network changes, when the picker
+ * opens, and every 15 minutes; a connected relay's `ping`/`pong` is used as
+ * it comes. On a cold start with no cached RTTs, opening a channel waits at
+ * most 600 ms for initial measurements before choosing.
  *
  * **Tickets** (`POST /v1/relays/tickets`) last 15 minutes; open connections
  * are renewed every 10 minutes. **Connections** are made when a channel
@@ -46,7 +55,19 @@
 import { connLog, errorFields } from "@/lib/connection-log";
 import { safeLocalStorage as defaultStorage } from "@/lib/storage";
 import type { HubApi } from "./api";
+import {
+  type CachedRtt,
+  collectKnownAgentRtts,
+  compareScoredRelays,
+  readRttCache,
+  RTT_CACHE_TTL_MS,
+  scoreRelayCandidate,
+  validRtt,
+  writeRttCache,
+} from "./relay-failback";
 import { RelayLink } from "./relay-link";
+
+export { AUTO_FAILBACK_COOLDOWN_MS, RTT_CACHE_KEY, RTT_CACHE_TTL_MS } from "./relay-failback";
 
 export interface RelayEntry {
   id: string;
@@ -105,6 +126,10 @@ const UNREACHABLE_GIVE_UP_MS = 30_000;
 const MANUAL_CHECK_EVERY_MS = 10_000;
 /** A ticket is fetched again with less than this left. */
 const TICKET_MARGIN_MS = 60_000;
+/** Per-probe timeout for `GET /v1/ping` so a dead relay never stalls `measure()`. */
+export const PING_TIMEOUT_MS = 2500;
+/** Max time a cold start without cached RTTs waits for initial measurements before choosing. */
+export const INITIAL_MEASURE_WAIT_MS = 600;
 
 interface Ticket {
   ticket: string;
@@ -133,6 +158,8 @@ export interface RelayPoolOptions {
   now?: () => number;
   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
   makeLink?: (relay: RelayEntry, ticket: () => Promise<string>) => RelayLink;
+  /** Per-probe timeout override for `GET /v1/ping` (defaults to {@link PING_TIMEOUT_MS}). */
+  pingTimeoutMs?: number;
 }
 
 /** `wss://x` → `https://x`. */
@@ -145,7 +172,9 @@ export function httpOf(origin: string): string {
 /** The median of the last `n - 1` of `samples` (the first is dropped: DNS, TLS). */
 export function medianAfterFirst(samples: number[]): number | null {
   const rest = samples.slice(1).sort((a, b) => a - b);
-  return rest[Math.floor(rest.length / 2)] ?? null;
+  if (rest.length === 0) return null;
+  const mid = Math.floor(rest.length / 2);
+  return rest.length % 2 === 1 ? rest[mid]! : (rest[mid - 1]! + rest[mid]!) / 2;
 }
 
 /** Whether a relay scored `a` is clearly better than one scored `b`: 20% and 15 ms. */
@@ -181,30 +210,28 @@ export function chooseAuto(input: {
     else emergency = true; // none of the set works: the Hub gives an emergency ticket
   }
   const agent = machine ? directory.agents[machine] : undefined;
-  const score = (r: RelayEntry): number | null => {
-    const mine = deviceRtt(r.id);
-    if (mine === null) return null;
-    let s = mine + (agent?.[r.id] ?? 0);
-    if ((r.load ?? 0) > 0.8) s *= 1.5;
-    return s;
-  };
-  const scored = candidates.map((r) => ({ r, s: score(r) }));
-  // Measured ones first, lowest score; unmeasured ones keep the list's order.
-  scored.sort((a, b) => (a.s ?? Number.POSITIVE_INFINITY) - (b.s ?? Number.POSITIVE_INFINITY));
+  const knownAgentRtts = collectKnownAgentRtts(agent, candidates);
+  const deviceRtts = new Map<string, number | null>(candidates.map((r) => [r.id, validRtt(deviceRtt(r.id))]));
+  const anyDeviceRtt = [...deviceRtts.values()].some((v) => v !== null);
+  const agentOnly = !anyDeviceRtt && knownAgentRtts.length > 0;
+  const scored = candidates.map((r) => scoreRelayCandidate(r, deviceRtts.get(r.id) ?? null, agent, knownAgentRtts, agentOnly));
+  scored.sort(compareScoredRelays);
   let best = scored[0];
   if (!best) return null;
   const held = scored.find((x) => x.r.id === current);
   if (held && best.r.id !== held.r.id && held.s !== null && best.s !== null) {
-    if (!clearlyBetter(best.s, held.s)) best = held;
+    const keepHeld = held.complete === best.complete ? !clearlyBetter(best.s, held.s) : held.complete && !best.complete;
+    if (keepHeld) best = held;
   }
   // A relay the machine is signed in on wins unless another is clearly better
   // (both measured): one it is not on means waiting for it to sign in there,
   // and one more relay in the account's set (§2.7: the Hub keeps one).
   const attached = on ? scored.find((x) => on.has(x.r.id)) : undefined;
   if (attached && on && !on.has(best.r.id)) {
-    if (best.s === null || attached.s === null || !clearlyBetter(best.s, attached.s)) best = attached;
+    const beatAttached = best.s !== null && attached.s !== null && (best.complete || !attached.complete) && clearlyBetter(best.s, attached.s);
+    if (!beatAttached) best = attached;
   }
-  return { relay: best.r, mode: "auto", emergency: emergency && !members.includes(best.r.id), score: best.s };
+  return { relay: best.r, mode: "auto", emergency: emergency && !members.includes(best.r.id), score: agentOnly ? null : best.s };
 }
 
 export class RelayPool {
@@ -214,6 +241,7 @@ export class RelayPool {
   /** The relay the last channel went through. */
   current: string | null = null;
   private readonly rtts = new Map<string, number | null>();
+  private readonly cachedRtts: Map<string, CachedRtt>;
   private readonly failures = new Map<string, { count: number; why: string; atMs: number }>();
   /** When the list was last fetched (the page's clock). */
   private loadedAt: number | null = null;
@@ -221,19 +249,29 @@ export class RelayPool {
   private readonly links = new Map<string, RelayLink>();
   private readonly idleSince = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
+  private readonly measureListeners = new Set<() => void>();
   private readonly timers: ReturnType<typeof setInterval>[] = [];
   private loading: Promise<void> | null = null;
   private measuring: Promise<void> | null = null;
+  private measureAbort: AbortController | null = null;
+  private measuredOnce = false;
   private readonly onlineHandler = () => void this.measure();
   /** Since when the manual relay has not answered its ping. */
   private unreachableSince: number | null = null;
   /** Bumped on every change, for `useSyncExternalStore`. */
   version = 0;
 
-  constructor(private readonly opts: RelayPoolOptions) {}
+  constructor(private readonly opts: RelayPoolOptions) {
+    this.cachedRtts = readRttCache(this.storage(), this.now());
+  }
 
   private now(): number {
     return (this.opts.now ?? Date.now)();
+  }
+
+  /** The pool's clock (ms), shared with auto-failback cooldown checks. */
+  nowMs(): number {
+    return this.now();
   }
 
   private storage() {
@@ -243,6 +281,12 @@ export class RelayPool {
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  /** Hear each time {@link measure} finishes a pass over the directory. */
+  onMeasure(fn: () => void): () => void {
+    this.measureListeners.add(fn);
+    return () => this.measureListeners.delete(fn);
   }
 
   private changed(): void {
@@ -267,6 +311,8 @@ export class RelayPool {
   stop(): void {
     for (const t of this.timers.splice(0)) clearInterval(t);
     globalThis.removeEventListener?.("online", this.onlineHandler);
+    this.measureAbort?.abort();
+    this.measureAbort = null;
     for (const link of this.links.values()) link.close();
     this.links.clear();
   }
@@ -279,6 +325,7 @@ export class RelayPool {
         this.directory = await this.opts.api.relays(this.opts.account.session.token);
         this.loadedAt = this.now();
         const dir = this.directory;
+        this.pruneCachedRtts(dir);
         connLog.emit("relay.list", {
           ms: this.loadedAt - asked,
           relays: dir.relays.map((r) => (r.state === "up" ? r.id : `${r.id}(${r.state})`)).join(" ") || null,
@@ -338,20 +385,118 @@ export class RelayPool {
     void this.renewOpen(TICKET_RENEW_WITHIN_MS);
   }
 
-  /** This device's round trip to `id` (ms): a connected relay's ping, else the last measurement. */
-  rtt(id: string): number | null {
-    const link = this.links.get(id);
-    if (link?.state === "open" && link.rttMs !== null) return link.rttMs;
+  /** Warm-start cached RTT for `id`, discarding expired or origin-mismatched entries. */
+  private cachedRtt(id: string): number | null {
+    const entry = this.cachedRtts.get(id);
+    if (!entry) return null;
+    const now = this.now();
+    if (now - entry.at >= RTT_CACHE_TTL_MS || entry.at > now + RTT_CACHE_TTL_MS) {
+      this.cachedRtts.delete(id);
+      return null;
+    }
+    const listed = this.directory?.relays.find((r) => r.id === id);
+    if (listed && entry.origin !== undefined && entry.origin !== listed.origin) {
+      this.cachedRtts.delete(id);
+      return null;
+    }
+    return entry.rtt;
+  }
+
+  private pruneCachedRtts(dir: RelayDirectory): void {
+    const byId = new Map(dir.relays.map((r) => [r.id, r]));
+    const now = this.now();
+    for (const [id, entry] of [...this.cachedRtts]) {
+      const listed = byId.get(id);
+      if (now - entry.at >= RTT_CACHE_TTL_MS || entry.at > now + RTT_CACHE_TTL_MS || (listed && entry.origin !== undefined && entry.origin !== listed.origin)) {
+        this.cachedRtts.delete(id);
+      }
+    }
+  }
+
+  /** Session-measured HTTP ping RTT for `id` (`null` if not measured or unreachable). */
+  measuredRtt(id: string): number | null {
     return this.rtts.get(id) ?? null;
   }
 
-  /** Time every listed relay (`GET /v1/ping` ×4). */
-  measure(): Promise<void> {
+  /** Device RTT used for scoring: avoids letting one open link's passive RTT suppress unmeasured peers. */
+  private choiceRtt(id: string): number | null {
+    if (this.rtts.has(id)) {
+      const link = this.links.get(id);
+      if (link?.state === "open" && link.rttMs !== null) return link.rttMs;
+      return this.rtts.get(id) ?? null;
+    }
+    return this.cachedRtt(id);
+  }
+
+  /** Whether any usable `up` relay in the directory has a known device RTT (measured or warm-cached). */
+  hasAnyDeviceRtt(): boolean {
+    const dir = this.directory;
+    if (!dir) return false;
+    return dir.relays.some((r) => r.state === "up" && this.usable(r.id) && this.choiceRtt(r.id) !== null);
+  }
+
+  /**
+   * Wait up to `timeoutMs` for initial measurements when no relay has a known
+   * device RTT yet (cold start without warm cache); returns immediately once
+   * any usable candidate already has a valid RTT.
+   */
+  async waitMeasured(timeoutMs = INITIAL_MEASURE_WAIT_MS): Promise<void> {
+    if (!this.directory || this.directory.relays.length === 0) return;
+    if (this.hasAnyDeviceRtt()) return;
+    const pending = this.measuring ?? (this.measuredOnce ? null : this.measure());
+    if (!pending || timeoutMs <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        pending.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /** This device's round trip to `id` (ms): a connected relay's ping, else the last measurement or warm prior. */
+  rtt(id: string): number | null {
+    const link = this.links.get(id);
+    if (link?.state === "open" && link.rttMs !== null) return link.rttMs;
+    if (this.rtts.has(id)) return this.rtts.get(id) ?? null;
+    return this.cachedRtt(id);
+  }
+
+  /** Time every listed relay (`GET /v1/ping` ×4, bounded per probe and tolerant of 1 failure). */
+  measure(signal?: AbortSignal): Promise<void> {
     const dir = this.directory;
     if (!dir) return Promise.resolve();
     this.measuring ??= (async () => {
+      const abort = new AbortController();
+      this.measureAbort = abort;
+      const onExternalAbort = () => abort.abort();
+      if (signal) {
+        if (signal.aborted) abort.abort();
+        else signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
       try {
-        await Promise.all(dir.relays.map(async (r) => this.rtts.set(r.id, await this.ping(r.origin))));
+        await Promise.all(
+          dir.relays.map(async (r) => {
+            const ms = await this.ping(r.origin, abort.signal);
+            if (abort.signal.aborted) return;
+            this.rtts.set(r.id, ms);
+            if (ms !== null) this.cachedRtts.set(r.id, { rtt: ms, at: this.now(), origin: r.origin });
+            else this.cachedRtts.delete(r.id);
+          }),
+        );
+        if (abort.signal.aborted) return;
+        this.measuredOnce = true;
+        if (dir.relays.length > 0) {
+          const listed = new Set(dir.relays.map((r) => r.id));
+          for (const id of [...this.cachedRtts.keys()]) {
+            if (!listed.has(id)) this.cachedRtts.delete(id);
+          }
+        }
+        writeRttCache(this.storage(), this.cachedRtts, this.now());
         // Each relay's `GET /v1/ping` median (ms; `-`: it did not answer).
         const rtt = (id: string) => {
           const ms = this.rtts.get(id);
@@ -359,27 +504,61 @@ export class RelayPool {
         };
         connLog.emit("relay.measure", { rtts: dir.relays.map((r) => `${r.id}=${rtt(r.id)}`).join(" ") || null });
         this.changed();
+        for (const fn of [...this.measureListeners]) fn();
       } finally {
+        signal?.removeEventListener("abort", onExternalAbort);
+        if (this.measureAbort === abort) this.measureAbort = null;
         this.measuring = null;
       }
     })();
     return this.measuring;
   }
 
-  private async ping(origin: string): Promise<number | null> {
+  private pingOnce(
+    fetchImpl: (input: string, init?: RequestInit) => Promise<Response>,
+    url: string,
+    signal?: AbortSignal,
+  ): Promise<number | null> {
+    if (signal?.aborted) return Promise.resolve(null);
+    const controller = new AbortController();
+    const timeoutMs = this.opts.pingTimeoutMs ?? PING_TIMEOUT_MS;
+    return new Promise<number | null>((resolve) => {
+      let settled = false;
+      const finish = (value: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      const onAbort = () => {
+        controller.abort();
+        finish(null);
+      };
+      const timer = setTimeout(onAbort, timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const t0 = performance.now();
+      Promise.resolve()
+        .then(() => fetchImpl(url, { cache: "no-store", mode: "cors", credentials: "omit", signal: controller.signal }))
+        .then(
+          (res) => finish(res.ok ? performance.now() - t0 : null),
+          () => finish(null),
+        );
+    });
+  }
+
+  private async ping(origin: string, signal?: AbortSignal): Promise<number | null> {
     const fetchImpl = this.opts.fetchImpl ?? ((input: string, init?: RequestInit) => globalThis.fetch(input, init));
     const url = `${httpOf(origin)}/v1/ping`;
     const samples: number[] = [];
+    let failures = 0;
     for (let i = 0; i < 4; i++) {
-      const t0 = performance.now();
-      try {
-        const res = await fetchImpl(url, { cache: "no-store", mode: "cors", credentials: "omit" });
-        if (!res.ok) return null;
-      } catch {
-        return null;
-      }
-      samples.push(performance.now() - t0);
+      if (signal?.aborted) return null;
+      const ms = await this.pingOnce(fetchImpl, url, signal);
+      if (ms !== null) samples.push(ms);
+      else if (++failures > 1) return null;
     }
+    if (samples.length < 3) return null;
     return medianAfterFirst(samples);
   }
 
@@ -417,6 +596,8 @@ export class RelayPool {
     if (rtt !== null) {
       this.unreachableSince = null;
       this.rtts.set(manual, rtt);
+      this.cachedRtts.set(manual, { rtt, at: this.now(), origin: entry.origin });
+      writeRttCache(this.storage(), this.cachedRtts, this.now());
       return;
     }
     const now = this.now();
@@ -506,8 +687,25 @@ export class RelayPool {
     return chooseAuto({
       directory: dir,
       machine,
-      deviceRtt: (id) => this.rtt(id),
+      deviceRtt: (id) => this.choiceRtt(id),
       usable: (id) => (opts.benched || this.usable(id)) && !exclude.has(id),
+      on,
+      current: this.current,
+      now: this.now(),
+    });
+  }
+
+  /** Automatic choice using fresh `measure()` RTTs first (apples-to-apples for auto-failback). */
+  chooseMeasured(machine: string | null, on?: ReadonlySet<string>): RelayChoice | null {
+    const dir = this.directory;
+    if (!dir) return null;
+    this.checkManual();
+    if (this.manual) return null;
+    return chooseAuto({
+      directory: dir,
+      machine,
+      deviceRtt: (id) => this.measuredRtt(id) ?? this.choiceRtt(id),
+      usable: (id) => this.usable(id),
       on,
       current: this.current,
       now: this.now(),

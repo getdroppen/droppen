@@ -76,6 +76,7 @@ export const DEVICE_KEYS = [
   "rh.lang",
   "rh.hub.",
   "rh.relays.manual",
+  "rh.relays.rtts",
   "rh.cloud.signout-failures",
   // A browser just signed out and removed that the account still lists, for the sign-in screen (sessionStorage).
   "rh.cloud.signout-still-listed",

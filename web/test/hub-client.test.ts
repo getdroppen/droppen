@@ -1551,3 +1551,212 @@ test("re-review: what a refused handshake taught (verified) is kept, not left to
   assert.equal(account.chain!.seq, entry.draft.seq, "the refusal's entry is in this view");
   assert.equal(hex(account.chain!.head), hex(head));
 });
+
+test("controlled auto-failback: moves live auto channel to much faster relay, enforces 90s cooldown, skips manual/direct, and keeps live channel on move failure", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  for (const r of [relayA, relayB]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => queueMicrotask(() => relayB.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  let now = 1_760_000_000_000;
+  let rttMap: Record<string, number | null> = { "a-1": 65, "b-1": null };
+  const directory: RelayDirectory = {
+    relays: [rA, rB],
+    limit: 2,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const played = (id: string) => (id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage,
+    now: () => now,
+    fetchImpl: async (url) => {
+      const id = url.includes("b-1") ? "b-1" : "a-1";
+      const ms = rttMap[id];
+      if (ms === null || ms === undefined) return new Response(null, { status: 503 });
+      await delay(ms);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  const measureWith = async (next: Record<string, number | null>) => {
+    rttMap = next;
+    await pool.measure();
+  };
+
+  await pool.refresh();
+  await measureWith({ "a-1": 65, "b-1": null });
+
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "initial"), { method: "POST", path: "/api/sessions", body: "initial" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+
+  // 1) Insufficient improvement (~13% / ~8ms) does NOT move.
+  await measureWith({ "a-1": 60, "b-1": 52 });
+  await flush(30);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1", "small saving stays on a-1");
+
+  // 2) Much faster b-1 (65ms -> 2ms) triggers seamless make-before-break auto-failback.
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "b-1");
+  assert.equal(channel.status, "open");
+  assert.deepEqual(await echo(channel, "after-failback"), { method: "POST", path: "/api/sessions", body: "after-failback" });
+
+  // 3) Within 90s cooldown, flipping latencies does NOT ping-pong back to a-1.
+  now += 30_000;
+  await measureWith({ "a-1": 2, "b-1": 65 });
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "b-1", "blocked by 90s cooldown");
+
+  // 4) After 90s cooldown elapses, auto-failback is allowed again.
+  now += 65_000;
+  await measureWith({ "a-1": 2, "b-1": 65 });
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "a-1");
+  assert.deepEqual(await echo(channel, "after-cooldown"), { method: "POST", path: "/api/sessions", body: "after-cooldown" });
+
+  // 5) Active healthy direct path skips auto-failback even after cooldown.
+  now += 95_000;
+  channel.paths = { direct: true, relayRttMs: 65, directRttMs: 10, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 };
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1", "direct path skips relay auto-failback");
+  channel.paths = { direct: false, relayRttMs: 65, directRttMs: null, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 };
+
+  // 6) Failed auto-failback keeps original live channel on a-1 and enters 90s cooldown.
+  relayB.live.close(1000);
+  relayB.down = true;
+  const bSocketsBefore = relayB.sockets.length;
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await until(() => relayB.sockets.length > bSocketsBefore);
+  await flush(40);
+  assert.equal(channel.status, "open", "original channel remains open after failed failback");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+  assert.deepEqual(await echo(channel, "still-on-a1"), { method: "POST", path: "/api/sessions", body: "still-on-a1" });
+  const bSocketsAfterFail = relayB.sockets.length;
+  now += 15_000;
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await flush(40);
+  assert.equal(relayB.sockets.length, bSocketsAfterFail, "failed failback enters 90s cooldown and does not retry immediately");
+  relayB.down = false;
+
+  // 7) Manual relay selection is NEVER overridden by auto-failback.
+  now += 95_000;
+  pool.setManual("a-1");
+  await channel.move();
+  assert.equal(channel.route?.kind === "relay" ? channel.route.mode : null, "manual");
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1", "manual route never auto-fails back");
+});
+
+test("cold-start unmeasured fallback channel is exempt from initial failback cooldown on first measure()", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  for (const r of [relayA, relayB]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => queueMicrotask(() => relayB.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  const now = 1_760_000_000_000;
+  const directory: RelayDirectory = {
+    relays: [rA, rB],
+    limit: 2,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  let failPings = true;
+  const played = (id: string) => (id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage: null,
+    now: () => now,
+    fetchImpl: async (url) => {
+      if (failPings) return new Response(null, { status: 503 });
+      await delay(url.includes("b-1") ? 2 : 65);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  // First connect happens with zero device RTTs (cold-start unmeasured fallback -> lands on a-1).
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "cold"), { method: "POST", path: "/api/sessions", body: "cold" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+
+  // Simulate a recent failback timestamp (within 90s) to verify the unmeasured cold-start channel exempts the first correction.
+  (channel as unknown as { lastFailbackAt: number | null }).lastFailbackAt = now - 5_000;
+  failPings = false;
+  await pool.measure();
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "b-1");
+  assert.deepEqual(await echo(channel, "corrected"), { method: "POST", path: "/api/sessions", body: "corrected" });
+});
