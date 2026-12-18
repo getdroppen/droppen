@@ -89,6 +89,8 @@ export class HostEnrollment {
   private tellWait = KEYRING_RETRY_MS;
   /** The keyring read {@link tell} has under way (one per page). */
   private telling: Promise<void> | null = null;
+  /** The machine key epochs ({@link keyringGap}) the keyring copy was found without at a look at the mail, each read again for once. */
+  private readonly gaps = new Set<string>();
   private stopped = false;
   /**
    * Key requests (mail ids) this page answered, in full or in part, while the
@@ -112,6 +114,27 @@ export class HostEnrollment {
     if (m.account !== this.basics.account || m.keys !== true) return;
     this.owed++;
     void this.tell();
+  }
+
+  /**
+   * Whether the keyring copy lacks a machine key the chain names (an active
+   * host's newest) and not read again for yet: another page of this browser
+   * may have put it there after this one read it — told of it where pages can
+   * tell each other ({@link heardKeys}), found so at a look at the mail where
+   * they cannot.
+   */
+  private keyringGap(): boolean {
+    const chain = this.basics.state;
+    if (!chain || !this.deps.isAdmin()) return false;
+    let found = false;
+    for (const h of chain.hosts()) {
+      const epoch = h.status.type === "active" ? chain.latestMachineEpoch(h.info.id) : null;
+      const gap = `${h.info.id}@${epoch}`;
+      if (epoch === null || this.gaps.has(gap) || this.deps.keyring.machineBlobs(h.info.id).some((b) => b.mkEpoch === epoch)) continue;
+      this.gaps.add(gap);
+      found = true;
+    }
+    return found;
   }
 
   /** No more reads of the keyring on a timer (the account stopped). */
@@ -318,6 +341,8 @@ export class HostEnrollment {
       let userKey: FreshUserKey | null = null;
       try {
         await this.deps.keyring.put(keyName.machine(id, mkEpoch, ukEpoch), await wrapMachineKey(await this.deps.vault.key(ukEpoch), this.basics.account, id, mkEpoch, ukEpoch, mk));
+        // In the keyring now: this browser's other pages (told of a new user key before it, if one came) read it again.
+        this.deps.vault.tellOtherPages();
       } finally {
         // After the blob (a device that reads the keyring as the mail lands finds it), and whether or not it went in.
         if (newUk) userKey = { epoch: freshEpoch!, recovery, ...(await this.mailUserKey(freshEpoch!, newUk)) };
@@ -470,7 +495,8 @@ export class HostEnrollment {
     if (this.deps.standing() !== "active" || !this.basics.state || !this.deps.pinned()) return 0;
     const mail = await this.deps.api.mailbox(this.deps.token());
     if (!mail.length) {
-      // Keys stored and not told of yet (a keyring read that failed): read for at any look at the mail.
+      // Keys stored and not told of yet (a keyring read that failed), or missing from it: read for at any look at the mail.
+      if (this.keyringGap()) this.owed++;
       await this.tell();
       return 0;
     }
@@ -595,7 +621,7 @@ export class HostEnrollment {
       for (const id of askingHostKeys) await this.answer(requests.get(id) ?? [], () => this.deps.answerHostKeyRequest(id), `${id} the machine keys it asked for`);
     } finally {
       // What was stored is told, whatever failed after it.
-      this.owed += fresh;
+      this.owed += fresh + (this.keyringGap() ? 1 : 0);
       await this.tell();
     }
     if (unacked.length) throw unacked[0];
