@@ -69,16 +69,22 @@ class FakeRequest {
   url: string;
   method: string;
   headers: Headers;
-  constructor(url: string, init: { method?: string; headers?: HeadersInit } = {}) {
+  signal: AbortSignal | undefined;
+  constructor(url: string, init: { method?: string; headers?: HeadersInit; signal?: AbortSignal } = {}) {
     this.url = url;
     this.method = init.method ?? "GET";
     this.headers = new Headers(init.headers);
+    this.signal = init.signal;
   }
 }
 (globalThis as unknown as { Request: unknown }).Request = FakeRequest;
 
-(globalThis as unknown as { fetch: unknown }).fetch = async (req: { url?: string } | string) => {
+/** The signal each ticket request was made with, in order. */
+const ticketSignals: (AbortSignal | undefined)[] = [];
+
+(globalThis as unknown as { fetch: unknown }).fetch = async (req: { url?: string; signal?: AbortSignal } | string) => {
   const url = typeof req === "string" ? req : (req.url ?? "");
+  if (url === "/api/auth/ticket") ticketSignals.push(typeof req === "string" ? undefined : req.signal);
   if (url === "/api/auth/status") return json({ authRequired: true, setupRequired: false, user: "svc", desktopApp: false });
   if (url === "/api/auth/login") return json({ token: "token-2", expiresAt: new Date(now + 86_400_000).toISOString(), username: "svc" });
   if (url === "/api/auth/ticket") {
@@ -110,6 +116,7 @@ const {
 } = await import("../src/lib/auth.js");
 const { DownloadLink, HostImage, interceptDownloadClick, startDownload, useDownloadTicket } =
   await import("../src/components/host-file.js");
+const { wsUrl } = await import("../src/lib/ws-url.js");
 
 // The status is cached for the life of the module, so one call arms
 // `authRequired()` for every test in this file.
@@ -135,6 +142,26 @@ const DOWNLOAD = "/api/fs/download?path=%2Froot%2Fa.txt";
 // ---------------------------------------------------------------------------
 // A click does not trust what was rendered
 // ---------------------------------------------------------------------------
+
+test("a socket's ticket request carries the attempt's signal, so a dial given up aborts it; a shared download ticket's carries none", async () => {
+  reset();
+  const asked = new AbortController();
+  const g = globalThis as { location?: unknown };
+  const before = g.location;
+  g.location = { protocol: "http:", host: "machine.test" };
+  try {
+    assert.equal(await wsUrl("/api/terminals/t1/ws", { signal: asked.signal }), "ws://machine.test/api/terminals/t1/ws?ticket=T1");
+  } finally {
+    if (before === undefined) delete g.location;
+    else g.location = before;
+  }
+  assert.equal(ticketSignals.at(-1), asked.signal, "wsUrl hands it on");
+  const other = new AbortController();
+  await fetchTicket("ws", other.signal);
+  assert.equal(ticketSignals.at(-1), other.signal);
+  await fetchTicket("download", other.signal);
+  assert.equal(ticketSignals.at(-1), undefined, "not one caller's to abort");
+});
 
 test("a click with a stale cache mints before the download starts", async () => {
   reset();
