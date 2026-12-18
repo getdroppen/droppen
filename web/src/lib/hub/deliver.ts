@@ -364,6 +364,36 @@ export async function flushPendingReencrypts(
   return asked;
 }
 
+/**
+ * A re-encryption asked for while the channel could not open (the key went by
+ * mailbox) is asked again once it does ({@link flushPendingReencrypts}): for
+ * machine `machine`, on the channel `bound` says is up, one run at a time.
+ */
+export class ReencryptFlush {
+  private flushing = false;
+
+  constructor(
+    private readonly account: Pick<CloudAccount, "account" | "pinnedMachineKey" | "assertNotForked">,
+    private readonly machine: string,
+    private readonly bound: () => (PipeOpener & { current(): boolean }) | null,
+  ) {}
+
+  run(): void {
+    const { account } = this;
+    const on = this.bound();
+    if (!on || this.flushing || !pendingReencrypts(account.account).some((p) => p.machine === this.machine)) return;
+    this.flushing = true;
+    void flushPendingReencrypts(account.account, this.machine, (item) => account.pinnedMachineKey(item), (body) => {
+      account.assertNotForked();
+      return postMachineKey(on, body);
+    })
+      .catch((error: unknown) => console.warn("cloud: re-encryption:", error))
+      .finally(() => {
+        this.flushing = false;
+      });
+  }
+}
+
 /** The error code of an agent's JSON answer, if it has one. */
 function conflictCode(body: unknown): string | null {
   const code = (body as { error?: unknown } | null)?.error;

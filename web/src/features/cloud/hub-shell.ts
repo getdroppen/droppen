@@ -52,7 +52,7 @@ import type { KeyStore } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
 import { type AccountMain, accountMain, type HubApi, HubApiError } from "@/lib/hub/api";
 import { HubCopySource, StreamBudget } from "@/lib/hub/copy-source";
-import { AgentKeyCheck, agentKeyEpoch, flushPendingReencrypts, linkCourier, pendingReencrypts, postMachineKey, type RenewalCourier } from "@/lib/hub/deliver";
+import { AgentKeyCheck, agentKeyEpoch, linkCourier, postMachineKey, ReencryptFlush, type RenewalCourier } from "@/lib/hub/deliver";
 import type { HubLink, PresenceState } from "@/lib/hub/link";
 import { MachineChannel } from "@/lib/hub/machine";
 import { deviceTransact, MachineMirror, mirrorSeal, sweepCopies, type Transact } from "@/lib/hub/mirror";
@@ -234,7 +234,7 @@ export class HubMachine implements MachineDriver {
   private presenceSince: { state: MachineInfo["state"]; since: number };
   private path: { info: MachineInfo["path"]; at: number } = { info: undefined, at: 0 };
   private readonly keyCheck: AgentKeyCheck;
-  private flushing = false;
+  private readonly reencrypts: ReencryptFlush;
   private disposed = false;
   private rememberedName: string | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -251,6 +251,7 @@ export class HubMachine implements MachineDriver {
     // Its channel, through a relay (or the hub); it may also run over a direct path next to it.
     this.channel = new MachineChannel(link, account, key, { direct: true, relays });
     this.keyCheck = new AgentKeyCheck(key, () => this.recheckKey(true));
+    this.reencrypts = new ReencryptFlush(account, key, () => (this.disposed ? null : this.channel.bound()));
     // Its copy on this device, from the hub, opened here with its keys as the account comes to hold them.
     this.source = HubCopySource.following({
       account,
@@ -558,18 +559,7 @@ export class HubMachine implements MachineDriver {
 
   /** A re-encryption asked for while the channel could not open (the key went by mailbox) is asked again once it does. */
   private flushReencrypts(): void {
-    const { account } = this.opts;
-    const on = this.channel.bound();
-    if (!on || this.flushing || this.disposed || !pendingReencrypts(account.account).some((p) => p.machine === this.key)) return;
-    this.flushing = true;
-    void flushPendingReencrypts(account.account, this.key, (item) => account.pinnedMachineKey(item), (body) => {
-      account.assertNotForked();
-      return postMachineKey(on, body);
-    })
-      .catch((error: unknown) => console.warn("cloud: re-encryption:", error))
-      .finally(() => {
-        this.flushing = false;
-      });
+    this.reencrypts.run();
   }
 
   /** Stop everything kept for it: the controller, the channel, the copy (what it still had to save goes with it). */
