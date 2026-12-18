@@ -557,3 +557,37 @@ test("a look at an unanswered decision that comes back after the session's state
   await until("it can be decided again", offered, 2000);
   assert.equal(decisions(posted).length, 1, "by a press only");
 });
+
+/** `device`, whose decisions are refused with the request as `winner` left it (a `409`). */
+function refusing(posted: Posted[], winner: Record<string, unknown>): Transport {
+  const base = device(posted);
+  return {
+    ...base,
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname.includes("/permissions/")) {
+        posted.push({ path: url.pathname, body: ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown> });
+        return Response.json({ error: "permission_settled", hint: "bob already decided this permission", permission: winner }, { status: 409 });
+      }
+      return base.fetch(request);
+    },
+  };
+}
+
+test("a decision refused (409) in the composer: its card stays shut until the session's state lists the request decided, and then goes, nothing drawn decided or failed", async (t) => {
+  const posted: Posted[] = [];
+  const id = "s-refused";
+  const bobs = { ...PERMISSION, state: "resolved", selectedOptionId: "once", answeredBy: "bob", answeredAt: "2026-12-01T10:00:03Z" };
+  const page = await mountComposer(refusing(posted, bobs), "claude", id, feed("claude", id, { permissions: [PERMISSION] }));
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
+  await until("refused, and shut as listed decided", () => unknownNote() !== null, 2000);
+  assert.equal(document.querySelector('[data-settled="resolved"]') === null, true, "not drawn as the winner's on the refusal alone");
+  assert.equal(document.querySelector('[data-permission-id] [data-signal="failed"]') === null, true, "nor as an error");
+  await page.move(feed("claude", id, { permissions: [bobs] }));
+  await settle();
+  // The composer docks pending prompts only: a decided one is the transcript's to tell, not a card's.
+  assert.equal(document.querySelector("[data-permission-id]") === null, true, "listed decided: the card goes");
+  assert.equal(document.querySelector('[data-settled="resolved"]') === null, true, "and no winner is drawn in its place");
+  assert.equal(decisions(posted).length, 1, "one decision, by the press");
+});
