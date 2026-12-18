@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -32,10 +33,23 @@ use super::status::{
 };
 use super::token::MCP_SERVER_NAME;
 
+/// How long a call waits for the server's answer: every tool but a send and
+/// a start is answered at once.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `send_message` and `start_session` wait instead
+/// ([`longer_wait`]). Either may have to start the target's agent and open
+/// its session first, which takes up to
+/// [`droppen_provider::AGENT_OPEN_BUDGET`] at worst — a reopened session
+/// replays its whole history, and a try that ran out of time is made again
+/// in a new process. [`HTTP_TIMEOUT`] more covers what the server does
+/// around that.
+const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(droppen_provider::AGENT_OPEN_BUDGET.as_secs() + HTTP_TIMEOUT.as_secs());
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum bytes accepted for a single JSON-RPC line on stdin (1 MiB).
 const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// How many calls are answered at once ([`serve_lines`]); the next line is
+/// read once one of them is done.
+const MAX_CALLS_IN_FLIGHT: usize = 16;
 /// Maximum bytes accepted for a `DROPPEN_AGENTS_CONFIG` JSON file (64 KiB).
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
@@ -354,13 +368,31 @@ pub async fn run() -> Result<(), String> {
     serve_lines(rx, stdout, &client, &creds).await
 }
 
+/// Answer the requests on `rx`, a line each, writing each answer to `writer`
+/// as a line of its own once it is ready. Up to [`MAX_CALLS_IN_FLIGHT`] calls
+/// run at once, so a send waiting for its target's agent to start holds up
+/// no `ping`, read or answer behind it; each answer carries its request's
+/// id, and they are written one at a time, in the order they are ready.
 async fn serve_lines<W: Write>(
     mut rx: mpsc::Receiver<std::io::Result<StdinLine>>,
     mut writer: W,
     client: &reqwest::Client,
     creds: &Credentials,
 ) -> Result<(), String> {
-    while let Some(item) = rx.recv().await {
+    let mut running = FuturesUnordered::new();
+    loop {
+        let item = tokio::select! {
+            // A call that is done is answered before another line is read.
+            biased;
+            Some(response) = running.next(), if !running.is_empty() => {
+                write_response(&mut writer, &response)?;
+                continue;
+            }
+            item = rx.recv(), if running.len() < MAX_CALLS_IN_FLIGHT => item,
+        };
+        let Some(item) = item else {
+            break;
+        };
         let line = match item.map_err(|error| format!("stdin read failed: {error}"))? {
             StdinLine::Line(line) => line,
             StdinLine::TooLong => {
@@ -409,7 +441,11 @@ async fn serve_lines<W: Write>(
             continue;
         }
 
-        let response = dispatch(client, creds, id, &req.method, req.params).await;
+        let (method, params) = (req.method, req.params);
+        running.push(async move { dispatch(client, creds, id, &method, params).await });
+    }
+    // Stdin is closed: what is still running is answered, then nothing more.
+    while let Some(response) = running.next().await {
         write_response(&mut writer, &response)?;
     }
     Ok(())
@@ -801,31 +837,53 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
         Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
     };
     let url = format!("{base_url}{path}");
-    execute_request(client.post(&url).bearer_auth(token).json(&parsed)).await
+    let mut request = client.post(&url).bearer_auth(token).json(&parsed);
+    if let Some(wait) = longer_wait(path) {
+        request = request.timeout(wait);
+    }
+    execute_request(request).await
+}
+
+/// The wait a call to `path` gets in place of the client's [`HTTP_TIMEOUT`]:
+/// a send's or a start's, which may start the target's agent first.
+fn longer_wait(path: &str) -> Option<Duration> {
+    matches!(path, AGENTS_SEND_PATH | AGENTS_SESSIONS_PATH).then_some(SPAWN_HTTP_TIMEOUT)
 }
 
 async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if status.is_success() {
-                ToolCallResult::text(text, false)
-            } else {
-                let message = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("hint")
-                            .or_else(|| v.get("error"))
-                            .or_else(|| v.get("message"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| format!("HTTP {}: {text}", status.as_u16()));
-                ToolCallResult::text(message, true)
-            }
-        }
-        Err(error) => ToolCallResult::text(format!("cannot reach Droppen server: {error}"), true),
+    answered(req).await.unwrap_or_else(|error| ToolCallResult::text(unanswered(&error), true))
+}
+
+/// The server's answer to `req`, or why there was none: an answer cut short
+/// is none.
+async fn answered(req: reqwest::RequestBuilder) -> Result<ToolCallResult, reqwest::Error> {
+    let resp = req.send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if status.is_success() {
+        return Ok(ToolCallResult::text(text, false));
+    }
+    let message = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get("hint")
+                .or_else(|| v.get("error"))
+                .or_else(|| v.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("HTTP {}: {text}", status.as_u16()));
+    Ok(ToolCallResult::text(message, true))
+}
+
+/// What a call the server never answered, or answered cut short, says.
+fn unanswered(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        format!("Droppen server did not answer in time: {error}")
+    } else if error.is_body() || error.is_decode() {
+        format!("Droppen server's answer was cut short: {error}")
+    } else {
+        format!("cannot reach Droppen server: {error}")
     }
 }
 
