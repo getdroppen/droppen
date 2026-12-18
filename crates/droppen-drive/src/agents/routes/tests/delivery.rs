@@ -1,8 +1,11 @@
 //! A send whose caller goes away before the target takes it, as an MCP client
 //! that gives up on a target still reopening its session does: the delivery
 //! goes on, and is counted, audited and settled as it ends — or given back,
-//! when the target refuses it then — as if the caller had waited. A send
-//! made again under its key waits for the first and delivers nothing twice.
+//! when the target refuses it then — as if the caller had waited. A person's
+//! message is settled the same way, and a send made again under its key
+//! waits for the first and delivers nothing twice.
+
+use std::time::SystemTime;
 
 use gotcha::Json;
 use tokio::sync::oneshot;
@@ -218,4 +221,69 @@ async fn a_send_refused_under_a_key_can_be_made_again_under_it() {
     let sent = send().await.expect("sent").0;
     assert_eq!(sent.duplicate, None, "a send of its own, not a replay of the refusal");
     assert_eq!(delivered(&cfg, "target", "try again"), 1);
+}
+
+/// A person's message, with an attachment, whose client goes away before the
+/// session takes it is settled once the session does: the attachment marked
+/// sent, so the uploads sweep keeps it with the session; the settings it was
+/// sent with kept; and the session's run of agent messages ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_whose_client_goes_away_is_settled_with_its_attachment() {
+    let (_dir, state, cfg) = sender_and_target();
+    send_agent_message(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiJson(to_target("from an agent", SendDeliveryMode::Queue, None)),
+    )
+    .await
+    .expect("an agent's message first");
+    assert_eq!(state.drive.agents.hop_for("claude/target"), Some(1));
+    let uploads = state.drive.paths.uploads_dir();
+    let upload = uploads.join(uuid::Uuid::new_v4().to_string()).join("shot.png");
+    let unsent = uploads.join(uuid::Uuid::new_v4().to_string()).join("other.png");
+    for file in [&upload, &unsent] {
+        std::fs::create_dir_all(file.parent().expect("its directory")).expect("upload dir");
+        std::fs::write(file, b"png").expect("upload");
+    }
+
+    let (entered, release) = gate_send(&cfg, "target");
+    let handler = tokio::spawn(send_message(
+        State(state.clone()),
+        droppen_auth::MaybeIdentity(None),
+        None,
+        ApiPath((Source::Claude, "target".to_string())),
+        ApiJson(SendMessage {
+            text: "look at this".to_string(),
+            model: Optional(Some("model-from-the-composer".to_string())),
+            effort: Default::default(),
+            permission: Default::default(),
+            account_id: None,
+            images: Optional(Some(vec![upload.to_string_lossy().into_owned()])),
+            files: Default::default(),
+            client_message_id: Default::default(),
+        }),
+    ));
+    given_up(handler, entered).await;
+    let _ = release.send(());
+
+    settled("its settings kept", || {
+        state
+            .drive
+            .composer
+            .session(Source::Claude, "target")
+            .is_some_and(|choice| choice.model.0.as_deref() == Some("model-from-the-composer"))
+    })
+    .await;
+    assert_eq!(delivered(&cfg, "target", "look at this"), 1);
+    assert_eq!(state.drive.agents.hop_for("claude/target"), None, "a person's message ends the run");
+    // A day and more later, the sweep takes what no message was sent with.
+    let long_ago = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for file in [&upload, &unsent] {
+        std::fs::File::open(file.parent().expect("its directory"))
+            .and_then(|dir| dir.set_modified(long_ago))
+            .expect("aged");
+    }
+    droppen_workbench::files::FileRoots::of(&state.drive.paths).sweep_uploads().await;
+    assert!(upload.exists(), "the attachment sent is kept");
+    assert!(!unsent.exists(), "one never sent is swept");
 }

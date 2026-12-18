@@ -311,7 +311,14 @@ pub async fn send_message(
         &body.account_id,
     )?;
     let Some(client_id) = body.client_message_id.0.clone() else {
-        return deliver_message(state, source, id, body, None, by, sender).await.map(Json);
+        // On a task of its own, as a keyed send is: a message whose session
+        // has to start first can be handed over after its client went away,
+        // and is then settled as if it had stayed — its attachments marked
+        // sent, its settings kept, the session's hop streak reset.
+        return tokio::spawn(deliver_message(state, source, id, body, None, by, sender))
+            .await
+            .unwrap_or_else(|_| Err(ApiError::internal("failed to deliver the message")))
+            .map(Json);
     };
     idempotent::validate_id(&client_id)?;
     let receipts = state.drive.injections.host.receipts().clone();
