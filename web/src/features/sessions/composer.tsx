@@ -223,6 +223,9 @@ function ComposerDraftBox({
       (snapshot) => {
         textRef.current = snapshot.text;
         setTextState(snapshot.text);
+        // Another pane on this session: its uploaded attachments are this
+        // draft's too, or the next keystroke here would write them away.
+        readyAttachmentsRef.current = attachments.adopt(snapshot.attachments ?? []);
       },
       draftSenderRef.current,
     );
@@ -602,13 +605,6 @@ export const Composer = memo(function Composer({
   const sendUnknown = send.error instanceof SendUnknown;
   const sendRefused = send.isError && !sendUnknown;
   const queuePaused = (failed || sendRefused) && queue.length > 0;
-  const queueHeadAction = localQueueHeadAction({
-    source,
-    canSend,
-    injectionRunning,
-    sending: send.isPending,
-    steering: codexSteering,
-  });
   // The agent is blocked on a question, so what goes in next is its answer:
   // the server takes a message sent now as the question's free-text answer
   // rather than queueing it behind the turn that is waiting for it. The notice
@@ -639,6 +635,17 @@ export const Composer = memo(function Composer({
     row: detail.summary,
   });
   const questionPending = questionHoldsSend(detail.questions);
+  // And it holds what this tab has queued, as being shut does: the drain and
+  // ▶ alike (`QueueDrainState.held`).
+  const held = questionPending || shut;
+  const queueHeadAction = localQueueHeadAction({
+    source,
+    canSend,
+    injectionRunning,
+    sending: send.isPending,
+    steering: codexSteering,
+    held,
+  });
   const sendsAnswer = answering && canSend && queue.length === 0;
   const willQueue =
     !sendsAnswer &&
@@ -670,12 +677,13 @@ export const Composer = memo(function Composer({
   // observable. The drain below is level-triggered, so that window is a render
   // it could fire in twice — and because `dispatchNext` marks the head as
   // sending synchronously, the second shot would not be a duplicate but
-  // something worse: message #2 overtaking #1 on the wire.
+  // something worse: message #2 overtaking #1 on the wire. A second press of
+  // send in that window is the same race (`submit`).
   const dispatching = useRef(false);
   // The entry stays in the outbox, marked `sending`, until the server answers:
   // a page closed mid-send then knows to ask about it, rather than forgetting it.
   const dispatchEntry = (entry: OutgoingMessage | undefined) => {
-    if (dispatching.current || entry === undefined || !canSend || send.isPending) {
+    if (dispatching.current || entry === undefined || !canSend || held || send.isPending) {
       return;
     }
     // `unsent` keeps its id, `failed` gets a new one; see `prepareResend`.
@@ -709,6 +717,7 @@ export const Composer = memo(function Composer({
         sending: send.isPending,
         // Never past a message whose fate is unknown, or one waiting on a decision.
         headBlocked: !headSendable(queue),
+        held,
       })
     ) {
       dispatchNext();
@@ -721,8 +730,12 @@ export const Composer = memo(function Composer({
   const submit = () => {
     const submittedText = textRef.current;
     const message = submittedText.trim();
+    // As of the last change, not the last render: a second press before the
+    // next render finds the attachments the first one took already gone.
+    const attached = attachmentState.latest();
     if (
-      (!message && attachments.length === 0) ||
+      (!message && attached.length === 0) ||
+      dispatching.current ||
       send.isPending ||
       shut ||
       !stateIn ||
@@ -738,9 +751,9 @@ export const Composer = memo(function Composer({
     }
     setSendQueued(false);
 
-    const submittedAttachments = [...attachments];
+    const submittedAttachments = [...attached];
     const { images, files } = attachmentPaths(submittedAttachments);
-    const immediate = canSend && queue.length === 0;
+    const immediate = canSend && queueRef.current.length === 0;
     if (immediate) {
       // Keep preview object URLs alive while the request is in flight so a
       // refusal can put the attachments straight back into the composer.
@@ -765,7 +778,15 @@ export const Composer = memo(function Composer({
       return;
     }
     setQueue([...queueRef.current, { ...out, state: "sending" }]);
-    send.mutate({ message: out, typed: true, typedText: submittedText, attachments: submittedAttachments });
+    dispatching.current = true;
+    send.mutate(
+      { message: out, typed: true, typedText: submittedText, attachments: submittedAttachments },
+      {
+        onSettled: () => {
+          dispatching.current = false;
+        },
+      },
+    );
   };
 
   // Runs each render (guarded by `sendQueued`): if `submit()` returns early
@@ -812,7 +833,8 @@ export const Composer = memo(function Composer({
         stopping={interrupt.isPending}
         onStop={bannerCanStop(banner) ? () => interrupt.mutate() : undefined}
       />
-      <PendingPermissions permissions={pendingPermissions} session={{ source, id }} />
+      {/* Decided only where the session can be reached: on a copy, or with its agent gone, shown and not offered. */}
+      <PendingPermissions permissions={pendingPermissions} session={shut || !stateIn ? undefined : { source, id }} />
       <AnswerNotice show={answering} blocked={questionPending} />
       <AwaitingBackgroundNotice resident={residentOf(detail.summary)} />
       <RotationNotice source={source} id={id} rotation={detail.rotation} />
@@ -883,6 +905,7 @@ export const Composer = memo(function Composer({
         paused={queuePaused}
         steering={codexSteering}
         headAction={queueHeadAction}
+        held={held}
         checking={checkingReceipts}
         onSendHead={dispatchNext}
         onSteerHead={() => {

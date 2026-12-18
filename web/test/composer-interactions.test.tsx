@@ -1,0 +1,437 @@
+// The session composer, mounted for real against a fake device, at the
+// moments its guards have to hold:
+//
+// - a question the agent is blocked on, or a composer that is shut, holds this
+//   tab's queue too, not only what is typed: a queued message sent then would
+//   be taken by the server as the question's answer, or go to an agent that is
+//   gone;
+// - a failed attachment can be removed with no pointer to hover with (a phone,
+//   a keyboard), or the composer could never send again;
+// - two presses before the next render send one message, not two under two ids;
+// - two panes on one session share one draft, attachments and all;
+// - a permission prompt is decided only where the session can be reached.
+//
+// `import * as React` because the test directory is outside the tsconfig's
+// `include`, so tsx compiles JSX here with the classic runtime.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { bootLiveTest } from "./live-harness.js";
+
+const harness = await bootLiveTest({ act: true, resizeObserver: true });
+const { act } = await import("react");
+const { Composer } = await import("../src/features/sessions/composer.js");
+const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
+const { flushSessionDraft, readSessionDraftSnapshot, sessionDraftKey, writeSessionDraft } = await import("../src/features/sessions/session-draft.js");
+const { machineStorageKey } = await import("../src/lib/machines/storage.js");
+const { acpAgentsKey } = await import("../src/features/sessions/acp-agent.js");
+type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
+type Transport = import("../src/lib/transport/index.js").Transport;
+type Source = "claude" | "codex" | "acp";
+
+const { LOCAL } = harness;
+// An image's preview is an object URL, and Node's own refuses a jsdom file.
+URL.createObjectURL = () => "blob:preview";
+URL.revokeObjectURL = () => undefined;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = (ms = 40) => act(async () => void (await sleep(ms)));
+
+interface Posted {
+  path: string;
+  body: Record<string, unknown>;
+}
+
+/** What the composer reads of the device besides the session. */
+const READS: Record<string, unknown> = {
+  "/api/prefs": { composerSend: "enter", transcriptStyle: "flat" },
+  "/api/composer-prefs": { defaults: {}, sessions: {} },
+  "/api/models": { source: "cache", models: [{ id: "sonnet", label: "Sonnet", efforts: ["low", "high"], defaultEffort: "high" }] },
+  "/api/accounts": { accounts: [], local: null },
+  "/api/quota": { accounts: [], claude: null, codex: null },
+  "/api/acp/agents": { agents: [], presets: [] },
+};
+
+/**
+ * The device: uploads land (or fail, or wait), messages and decisions are
+ * recorded. `upload` is told which upload this is, counting from 1: the
+ * multipart body a jsdom form makes is not one Node can read back.
+ */
+function device(posted: Posted[], upload: (n: number) => Promise<Response> | Response = (n) => uploaded(n)): Transport {
+  let n = 0;
+  return {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "GET" && url.pathname in READS) return Response.json(READS[url.pathname]);
+      if (url.pathname.endsWith("/checklist")) return Response.json({ done: 0, total: 0, items: [] });
+      if (url.pathname === "/api/uploads" && request.method === "POST") return upload(++n);
+      if (request.method === "POST") {
+        const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
+        posted.push({ path: url.pathname, body });
+        if (url.pathname.endsWith("/message")) return Response.json({ ok: true, qid: `q-${posted.length}` });
+        return Response.json({});
+      }
+      return Response.json({});
+    },
+    socketUrl: async (path) => path,
+    openSocket: harness.noopSocket,
+  };
+}
+
+/** Upload `n` landed, as the file the test pasted `n`th. */
+function uploaded(n: number, name = `file-${n}.txt`): Response {
+  return Response.json({ path: `/uploads/u-${n}/${name}`, name, isImage: name.endsWith(".png") });
+}
+
+/** The feed's state for a session: idle, sendable, nothing open — unless `over` says otherwise. */
+function feed(source: Source, id: string, over: Partial<FeedState> & { summary?: Record<string, unknown> } = {}): FeedState {
+  const { summary, ...rest } = over;
+  return {
+    items: [],
+    startIndex: 0,
+    endIndex: 0,
+    totalItems: 0,
+    hasMoreBefore: false,
+    summary: {
+      source,
+      id,
+      title: "a demo session",
+      cwd: "/home/demo/app",
+      updatedAt: "2026-12-01T10:00:00Z",
+      startedAt: "2026-12-01T09:00:00Z",
+      scope: "owned",
+      status: "idle",
+      activity: "idle",
+      unread: false,
+      unreadCount: 0,
+      resident: null,
+      ...summary,
+    },
+    canSend: true,
+    sendBlockReason: null,
+    injection: null,
+    permissions: [],
+    questions: [],
+    receipts: [],
+    cliChoice: { model: "sonnet", effort: "high", permission: "acceptEdits", at: "2026-12-01T09:30:00Z" },
+    account: null,
+    rotation: null,
+    contextTokens: 1200,
+    contextWindow: 200000,
+    claudeRoot: "local",
+    isLive: true,
+    ...rest,
+  } as unknown as FeedState;
+}
+
+const QUESTION = {
+  requestId: "ask-1",
+  toolUseId: "toolu-ask-1",
+  state: "pending",
+  questions: [{ question: "Which branch?", header: "branch", multiSelect: false, options: [{ label: "main", description: "" }, { label: "next", description: "" }] }],
+  answers: null,
+  response: null,
+  answeredBy: null,
+  answeredAt: null,
+};
+
+const PERMISSION = {
+  requestId: "perm-1",
+  toolCallId: "call-1",
+  title: "rm -rf build",
+  toolName: "shell",
+  reason: "Deletes a directory",
+  input: '{"command": "rm -rf build"}',
+  options: [
+    { id: "once", name: "Allow once", kind: "allow_once" },
+    { id: "deny", name: "Deny", kind: "reject_once" },
+  ],
+  state: "pending",
+  selectedOptionId: null,
+  answeredBy: null,
+  answeredAt: null,
+  createdAt: "2026-12-01T10:00:00Z",
+};
+
+/** This tab's outbox for a session, as an earlier visit left it. */
+function seedOutbox(source: Source, id: string, texts: string[]) {
+  const outbox = texts.map((text, i) => ({ clientMessageId: `seed-${id}-${i}`, text, state: "saved" }));
+  localStorage.setItem(machineStorageKey(LOCAL, `queue.${source}.${id}`), JSON.stringify(outbox));
+}
+
+/**
+ * A composer whose feed state the test moves on. The device's ACP agents are
+ * known already, as they are once the session list has loaded: an agent that
+ * is gone is known to be gone from the first render.
+ */
+async function mountComposer(transport: Transport, source: Source, id: string, initial: FeedState) {
+  harness.openLocalMachine(transport);
+  let move!: (next: FeedState) => void;
+  const drafts = createDraftStore();
+  function Pane() {
+    const [detail, setDetail] = React.useState(initial);
+    move = setDetail;
+    return <Composer source={source} id={id} detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+  }
+  const page = await harness.mountTree(<Pane />, {
+    flushMs: 60,
+    seed: (client) => client.setQueryData(acpAgentsKey(LOCAL), READS["/api/acp/agents"]),
+  });
+  return {
+    ...page,
+    move: (next: FeedState) => act(async () => move(next)),
+    unmount: () => {
+      flushSessionDraft();
+      page.unmount();
+      localStorage.clear();
+    },
+  };
+}
+
+const messages = (posted: Posted[]) => posted.filter((p) => p.path.endsWith("/message")).map((p) => p.body.text);
+const button = (title: string) => document.querySelector<HTMLButtonElement>(`button[title="${title}"]`);
+const click = (el: HTMLElement) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+const nativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+function typeInto(field: HTMLTextAreaElement, value: string) {
+  nativeValue.call(field, value);
+  field.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
+function paste(field: HTMLTextAreaElement, file: File) {
+  const event = new window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { files: [file] } });
+  field.dispatchEvent(event);
+}
+
+/* ── a question, or a shut composer, holds the queue ────────────────────── */
+
+test("a pending question holds the queued messages: neither the drain nor ▶ sends one as its answer", async (t) => {
+  const posted: Posted[] = [];
+  const id = "hold-question";
+  seedOutbox("claude", id, ["and then update the changelog"]);
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id, { canSend: false }));
+  t.after(() => page.unmount());
+  assert.ok(document.body.textContent?.includes("and then update the changelog"), "the queued message is listed");
+
+  // The agent asks; the server still takes a message — as the question's free-text answer.
+  await page.move(feed("claude", id, { questions: [QUESTION] as never }));
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "the drain does not send it as the answer");
+  const play = button("send this queued message now");
+  if (play) {
+    assert.ok(play.disabled, "▶ is held too");
+    await act(async () => void click(play));
+    await settle();
+  }
+  assert.deepEqual(messages(posted), [], "▶ does not send it either");
+
+  // Answered in the card: the queue goes on.
+  await page.move(feed("claude", id, { questions: [{ ...QUESTION, state: "answered" }] as never }));
+  await settle(80);
+  assert.deepEqual(messages(posted), ["and then update the changelog"], "once the question settles it goes, as an ordinary message");
+});
+
+test("a shut composer (its ACP agent removed) holds the queued messages too", async (t) => {
+  const posted: Posted[] = [];
+  const id = "hold-removed";
+  seedOutbox("acp", id, ["one more thing"]);
+  const page = await mountComposer(device(posted), "acp", id, feed("acp", id, { summary: { acpAgent: "gone-agent" } }));
+  t.after(() => page.unmount());
+  await settle(120);
+  assert.ok(document.querySelector("textarea")?.disabled, "the composer is shut: its agent is not on this device any more");
+  assert.deepEqual(messages(posted), [], "and nothing queued goes to the agent that is gone");
+  const play = button("send this queued message now");
+  if (play) {
+    await act(async () => void click(play));
+    await settle();
+  }
+  assert.deepEqual(messages(posted), [], "not by ▶ either");
+});
+
+/* ── a failed attachment can always be removed ──────────────────────────── */
+
+test("a failed upload's remove button is always there to press, and removing it lets the message go", async (t) => {
+  const posted: Posted[] = [];
+  const id = "failed-upload";
+  const page = await mountComposer(
+    device(posted, () => Response.json({ error: "file too large" }, { status: 413 })),
+    "claude",
+    id,
+    feed("claude", id),
+  );
+  t.after(() => page.unmount());
+  const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    typeInto(box, "the report");
+    paste(box, new window.File(["x"], "report.pdf", { type: "application/pdf" }));
+  });
+  await settle(60);
+  assert.ok(document.body.textContent?.includes("remove the failed attachment to send"), "sending is held by the failure");
+  const remove = document.querySelector<HTMLButtonElement>('[data-attachment] button[aria-label="remove attachment"]');
+  assert.ok(remove, "the failed attachment has a remove button with a name");
+  const classes = remove.className.split(/\s+/);
+  assert.ok(!classes.includes("hidden"), `not display:none until a hover no phone or keyboard can give (${remove.className})`);
+  assert.ok(!classes.includes("opacity-0"), "and not invisible: a failed one shows its × outright");
+
+  await act(async () => void click(remove));
+  await settle();
+  assert.equal(document.querySelectorAll("[data-attachment]").length, 0, "removed");
+  const send = document.querySelector<HTMLButtonElement>('button[aria-label="send"]')!;
+  assert.equal(send.disabled, false, "and the message can go again");
+  await act(async () => void click(send));
+  await settle(60);
+  assert.deepEqual(messages(posted), ["the report"]);
+});
+
+test("a ready attachment's remove button is reachable without a hover: by Tab, and outright on a touch screen", async (t) => {
+  const posted: Posted[] = [];
+  const id = "ready-upload";
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => void paste(box, new window.File(["x"], "notes.txt", { type: "text/plain" })));
+  await settle(60);
+  const remove = document.querySelector<HTMLButtonElement>('[data-attachment] button[aria-label="remove attachment"]');
+  assert.ok(remove, "the remove button");
+  const classes = remove.className.split(/\s+/);
+  assert.ok(!classes.includes("hidden"), "in the tab order, not display:none");
+  for (const shown of ["group-hover:opacity-100", "group-focus-within:opacity-100", "focus-visible:opacity-100", "pointer-coarse:opacity-100"]) {
+    assert.ok(classes.includes(shown), `${shown} (${remove.className})`);
+  }
+  assert.ok(classes.some((c) => /^after:-inset-/.test(c)), "and a press target larger than the 14px mark");
+});
+
+/* ── one press, one message ─────────────────────────────────────────────── */
+
+test("two presses before the next render send one message, under one id", async (t) => {
+  const posted: Posted[] = [];
+  const id = "double-press";
+  // A draft with an uploaded attachment, as a reload restores it.
+  writeSessionDraft(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }), "", [
+    { path: "/uploads/u-0/diagram.png", name: "diagram.png", isImage: true },
+  ]);
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  const send = document.querySelector<HTMLButtonElement>('button[aria-label="send"]');
+  assert.ok(send && !send.disabled, "the attachment alone can be sent");
+  await act(async () => {
+    click(send);
+    click(send);
+  });
+  await settle(60);
+  assert.equal(messages(posted).length, 1, `one message, not a second "look at the attached file(s)" (${JSON.stringify(messages(posted))})`);
+  assert.deepEqual(posted[0]?.body.images, ["/uploads/u-0/diagram.png"]);
+
+  // Enter, then Enter again before a render: the same.
+  const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    typeInto(box, "and the legend");
+  });
+  await act(async () => {
+    box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await settle(60);
+  assert.deepEqual(messages(posted).slice(1), ["and the legend"]);
+});
+
+/* ── two panes, one draft ───────────────────────────────────────────────── */
+
+test("two panes on one session: an attachment added in one is not wiped by typing in the other", async (t) => {
+  const posted: Posted[] = [];
+  const id = "two-panes";
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  harness.openLocalMachine(
+    // Pane B's file is the first upload, and is held; pane A's, the second, lands at once.
+    device(posted, async (n) => {
+      if (n === 1) await held;
+      return uploaded(n, n === 1 ? "slow.txt" : "photo.png");
+    }),
+  );
+  const drafts = createDraftStore();
+  const pane = (name: string) => (
+    <div data-pane={name}>
+      <Composer source="claude" id={id} detail={feed("claude", id)} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+    </div>
+  );
+  const page = await harness.mountTree(
+    <>
+      {pane("a")}
+      {pane("b")}
+    </>,
+    { flushMs: 60 },
+  );
+  t.after(() => {
+    release();
+    flushSessionDraft();
+    page.unmount();
+    localStorage.clear();
+  });
+  const field = (name: string) => document.querySelector<HTMLTextAreaElement>(`[data-pane="${name}"] textarea`)!;
+  const thumbs = (name: string) => document.querySelectorAll(`[data-pane="${name}"] [data-attachment]`).length;
+  const stored = () => readSessionDraftSnapshot(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }));
+
+  // Pane B starts an upload that is still on its way when pane A's lands.
+  await act(async () => void paste(field("b"), new window.File(["s"], "slow.txt", { type: "text/plain" })));
+  await settle();
+  await act(async () => void paste(field("a"), new window.File(["p"], "photo.png", { type: "image/png" })));
+  await settle(60);
+  assert.deepEqual(stored().attachments?.map((a) => a.name), ["photo.png"], "pane A's upload is in the draft");
+  assert.equal(thumbs("b"), 2, "pane B shows it beside its own upload, which is still going");
+
+  // Typing in pane B writes the draft back with pane A's attachment in it.
+  await act(async () => void typeInto(field("b"), "both files"));
+  flushSessionDraft();
+  assert.deepEqual(stored().attachments?.map((a) => a.name), ["photo.png"], "typing in pane B keeps pane A's attachment");
+  assert.equal(stored().text, "both files");
+
+  // Pane B's upload lands: both are in the draft, and in both panes.
+  await act(async () => {
+    release();
+    await sleep(60);
+  });
+  flushSessionDraft();
+  assert.deepEqual(stored().attachments?.map((a) => a.name).sort(), ["photo.png", "slow.txt"]);
+  assert.equal(thumbs("a"), 2, "pane A shows pane B's upload too");
+  assert.equal(thumbs("b"), 2);
+});
+
+/* ── a permission is decided only where the session can be reached ─────── */
+
+test("a pending permission is shown, not offered, while the composer cannot send to the session", async (t) => {
+  const posted: Posted[] = [];
+  const id = "perm-copy";
+  // A window drawn from the machine's copy: the machine's own state is not in yet.
+  const page = await mountComposer(device(posted), "acp", id, feed("acp", id, { fromCopy: true, permissions: [PERMISSION] } as never));
+  t.after(() => page.unmount());
+  await settle(60);
+  assert.ok(document.querySelector('[data-permission="pending"]'), "the prompt is shown");
+  assert.equal(document.querySelectorAll("[data-permission-option], [data-permission-cancel]").length, 0, "with nothing to press");
+  assert.match(document.querySelector('[data-permission="pending"] [data-settled="pending"]')?.textContent ?? "", /waiting for a decision/, "said to be waiting, not drawn as settled");
+
+  // The machine's state is in: now it can be decided.
+  await page.move(feed("acp", id, { permissions: [PERMISSION] } as never));
+  await settle(60);
+  const allow = document.querySelector<HTMLButtonElement>('[data-permission-option="once"]');
+  assert.ok(allow, "offered once the session can be reached");
+  await act(async () => void click(allow));
+  await settle(60);
+  assert.deepEqual(posted.map((p) => p.path), [`/api/sessions/acp/${id}/permissions/perm-1`]);
+});
+
+test("a pending permission of a session whose agent was removed is shown, not offered", async (t) => {
+  const posted: Posted[] = [];
+  const id = "perm-removed";
+  const page = await mountComposer(
+    device(posted),
+    "acp",
+    id,
+    feed("acp", id, { summary: { acpAgent: "gone-agent" }, permissions: [PERMISSION] } as never),
+  );
+  t.after(() => page.unmount());
+  await settle(120);
+  assert.ok(document.querySelector('[data-permission="pending"]'), "the prompt is shown");
+  assert.equal(document.querySelectorAll("[data-permission-option], [data-permission-cancel]").length, 0, "with nothing to press");
+  assert.deepEqual(posted, []);
+});

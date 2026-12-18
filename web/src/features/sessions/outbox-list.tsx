@@ -21,6 +21,7 @@ export function OutboxList({
   paused,
   steering,
   headAction,
+  held = false,
   checking,
   onSendHead,
   onSteerHead,
@@ -35,6 +36,8 @@ export function OutboxList({
   steering: boolean;
   /** What the head of a `saved` queue can do right now. */
   headAction: "send" | "steer" | null;
+  /** Nothing here may go now (a question waits for its card's answer, or the composer is shut): no ▶ sends. */
+  held?: boolean;
   /** A receipt lookup is in flight. */
   checking: boolean;
   onSendHead: () => void;
@@ -94,12 +97,13 @@ export function OutboxList({
             ) : state === "unsent" || state === "failed" ? (
               <button
                 type="button"
+                disabled={held}
                 title={
                   state === "unsent"
                     ? t("resend under the same message id — it cannot run twice")
                     : t("resend as a new message")
                 }
-                onClick={() => onResend(message)} data-signal="ok" className="flex size-5 shrink-0 items-center justify-center rounded text-ok hover:bg-hover"
+                onClick={() => onResend(message)} data-signal="ok" className="flex size-5 shrink-0 items-center justify-center rounded text-ok hover:bg-hover disabled:opacity-40"
               >
                 <PlayIcon className="size-3" />
               </button>

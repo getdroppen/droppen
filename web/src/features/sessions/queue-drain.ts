@@ -71,6 +71,13 @@ export interface QueueDrainState {
    * it says. See `send-receipts.ts`.
    */
   headBlocked?: boolean;
+  /**
+   * Nothing this tab holds may go now, whatever the session would take: a
+   * question is waiting for its answer in its card — and the server takes a
+   * message sent then as that answer, which the next queued one is not — or
+   * the composer is shut (a copy, an agent that is gone).
+   */
+  held?: boolean;
 }
 
 /**
@@ -95,8 +102,10 @@ export function localQueueHeadAction(input: {
   injectionRunning: boolean;
   sending: boolean;
   steering: boolean;
+  /** As [`QueueDrainState.held`]: ▶ is held as well as the drain. */
+  held?: boolean;
 }): "send" | "steer" | null {
-  if (input.sending || input.steering) return null;
+  if (input.sending || input.steering || input.held) return null;
   if (input.canSend) return "send";
   // Claude's busy messages have already crossed the wire into its resident
   // queue and are rendered by ServerQueue. A one-shot Codex run is the sole
@@ -113,6 +122,7 @@ export function shouldDrainQueue(state: QueueDrainState): boolean {
     !state.failed &&
     !state.sendFailed &&
     !state.sending &&
-    !state.headBlocked
+    !state.headBlocked &&
+    !state.held
   );
 }

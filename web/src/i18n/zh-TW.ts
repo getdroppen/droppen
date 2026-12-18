@@ -855,6 +855,7 @@ export const zhTW: Record<string, string> = {
   "send as your answer": "作為回答傳送",
   "answer the question above first": "先回答上面的問題",
   "permission required": "需要授權",
+  "waiting for a decision": "等待決定",
   "PERMISSION": "權限請求",
   "decided": "已處理",
   "cancelled": "已取消",

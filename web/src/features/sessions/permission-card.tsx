@@ -34,7 +34,8 @@ export function PendingPermissions({
   session,
 }: {
   permissions: readonly SessionPermission[];
-  session: PermissionSession;
+  /** Where to send a decision; absent where the session cannot be reached, and the prompts are only shown. */
+  session?: PermissionSession;
 }) {
   if (permissions.length === 0) return null;
   return (
@@ -183,6 +184,11 @@ export function PermissionCardView({
             )}
             {busy && <CircleNotchIcon className="size-3 animate-spin text-muted" />}
           </fieldset>
+        ) : permission.state === "pending" ? (
+          // Open, with nowhere here to send a decision: said so, not drawn as settled.
+          <div data-settled="pending" className="font-mono text-[10px] text-warn-fg">
+            ? {t("waiting for a decision")}
+          </div>
         ) : (
           <div
             data-settled={permission.state}

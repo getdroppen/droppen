@@ -193,16 +193,37 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     return dropped;
   };
 
+  /**
+   * Mirror another composer of the same draft — a second pane on the session:
+   * its uploaded attachments become this list's (the ones already here keep
+   * their previews), while what this one is still uploading, or failed to,
+   * stays. Returns the uploaded ones, as the draft now stores them.
+   */
+  const adopt = (stored: readonly StoredAttachment[]): StoredAttachment[] => {
+    const prev = current.current;
+    const here = new Map(prev.flatMap((a) => (a.status === "ready" && a.path ? [[a.path, a] as const] : [])));
+    const kept = stored.map((s): ComposerAttachment => here.get(s.path) ?? { key: `draft-${s.path}`, file: null, name: s.name, isImage: s.isImage, preview: "", status: "ready", path: s.path });
+    const next = [...kept, ...prev.filter((a) => a.status !== "ready")];
+    if (next.length !== prev.length || next.some((a, i) => a !== prev[i])) {
+      prev.forEach((a) => a.status === "ready" && a.preview && !kept.includes(a) && URL.revokeObjectURL(a.preview));
+      update(() => next);
+    }
+    return storedAttachments(next);
+  };
+
   const anyUploading = attachments.some((a) => a.status === "uploading");
   useUnsavedState("upload", anyUploading);
 
   return {
     attachments,
+    /** The list as of the last change, which a render may not have drawn yet. */
+    latest: () => current.current,
     addFiles,
     remove,
     clear,
     take,
     putBack,
+    adopt,
     anyUploading,
     anyFailed: attachments.some((a) => a.status === "error"),
   };
@@ -259,12 +280,19 @@ function AttachmentThumb({ attachment: a, onRemove }: { attachment: ComposerAtta
         </span>
       )}
       {a.status === "uploading" && <CircleNotchIcon className="absolute inset-0 m-auto size-4 animate-spin text-fg" />}
+      {/* Shown on hover, and with no hover to give: by Tab, on a touch screen,
+          and always once failed — a failed one holds sending until it goes.
+          The press target is larger than the mark (`after:`). */}
       <button
         type="button"
         title={t("remove attachment")}
+        aria-label={t("remove attachment")}
         onClick={onRemove}
         data-signal="danger"
-        className="absolute -top-1 -right-1 hidden size-3.5 items-center justify-center bg-danger text-white group-hover:flex"
+        className={cn(
+          "absolute -top-1 -right-1 flex size-3.5 items-center justify-center bg-danger text-white after:absolute after:-inset-1 pointer-coarse:after:-inset-2",
+          a.status !== "error" && "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+        )}
       >
         <XIcon className="size-2.5" />
       </button>
