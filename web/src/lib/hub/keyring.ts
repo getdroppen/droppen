@@ -699,6 +699,10 @@ export class Keyring {
   private entries = new Map<string, KeyringEntry>();
   private loaded = false;
   private readonly serial = new Serial();
+  /** Bumped by {@link wipe}: what a read or write from before it brings is not kept. */
+  private life = 0;
+  /** The cached copy's writes and a wipe's delete, one at a time: none from before a wipe lands after it. */
+  private readonly writes = new Serial();
 
   constructor(
     private readonly backend: KeyringBackend,
@@ -711,7 +715,9 @@ export class Keyring {
   /** The cached copy, if nothing newer is held. */
   async load(): Promise<void> {
     if (this.loaded) return;
+    const life = this.life;
     const cached = (await this.store.get(keyringCache(this.account))) as Partial<CachedKeyring> | undefined;
+    if (life !== this.life) return;
     if (!this.loaded && cached?.v === 1 && Array.isArray(cached.entries)) {
       for (const e of cached.entries) {
         if (typeof e?.name === "string" && typeof e.blob === "string") this.entries.set(e.name, { name: e.name, blob: fromHex(e.blob), updatedMs: e.updatedMs ?? 0 });
@@ -720,18 +726,24 @@ export class Keyring {
     this.loaded = true;
   }
 
-  private save(): Promise<void> {
-    const value: CachedKeyring = { v: 1, entries: [...this.entries.values()].map((e) => ({ name: e.name, blob: hex(e.blob), updatedMs: e.updatedMs })) };
-    return this.store.put(keyringCache(this.account), value);
+  private save(life: number): Promise<void> {
+    return this.writes.run(async () => {
+      if (life !== this.life) return;
+      const value: CachedKeyring = { v: 1, entries: [...this.entries.values()].map((e) => ({ name: e.name, blob: hex(e.blob), updatedMs: e.updatedMs })) };
+      await this.store.put(keyringCache(this.account), value);
+    });
   }
 
   /** The hub's keyring, replacing the cached copy. */
   refresh(): Promise<void> {
+    const life = this.life;
     return this.serial.run(async () => {
       const list = await this.backend.list();
+      // Wiped since it was asked for: what it read is not kept.
+      if (life !== this.life) return;
       this.entries = new Map(list.filter((e) => validKeyName(e.name)).map((e) => [e.name, e]));
       this.loaded = true;
-      await this.save();
+      await this.save(life);
     });
   }
 
@@ -749,6 +761,7 @@ export class Keyring {
   put(base: string, blob: Uint8Array): Promise<string> {
     const first = keyName.written(base, this.writer);
     if (!validKeyName(first)) return Promise.reject(new Error(`not a keyring name: ${first}`));
+    const life = this.life;
     return this.serial.run(async () => {
       let name = first;
       for (let attempt = 0; ; attempt++) {
@@ -761,8 +774,9 @@ export class Keyring {
           name = keyName.written(base, this.writer, hex(crypto.getRandomValues(new Uint8Array(4))));
         }
       }
+      if (life !== this.life) return name;
       this.entries.set(name, { name, blob: copy(blob), updatedMs: Date.now() });
-      await this.save();
+      await this.save(life);
       return name;
     });
   }
@@ -809,10 +823,11 @@ export class Keyring {
     });
   }
 
-  /** Forget the cached copy (a removed device's wipe). */
+  /** Forget the cached copy (a removed device's wipe), and whatever a read or write under way would bring back. */
   async wipe(): Promise<void> {
+    this.life++;
     this.entries.clear();
-    await this.store.delete(keyringCache(this.account));
+    await this.writes.run(() => this.store.delete(keyringCache(this.account)));
   }
 }
 
