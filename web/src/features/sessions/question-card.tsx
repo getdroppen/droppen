@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -44,11 +44,7 @@ import {
   type Unconfirmed,
 } from "./decision-flight";
 import {
-  answerKeptFor,
-  answerNoted,
   clearQuestionDraft,
-  noteAnswerReplied,
-  noteAnswerSent,
   questionDraftKey,
   readQuestionDraft,
   writeQuestionDraft,
@@ -193,7 +189,7 @@ function RequestCard({
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
     // What to settle travels with the action: never the card's props at the time it lands.
-    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle; draftKey: string | null }) => {
+    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle }) => {
       if (action.kind === "look") return lookAgain(target, route(target));
       const release = registerUnsavedState("question-draft");
       try {
@@ -217,12 +213,7 @@ function RequestCard({
         release();
       }
     },
-    onSuccess: (question, { target, draftKey }) => {
-      confirmDecision(target, question);
-      // Its reply: nothing of the answer can be taken back now, in any page.
-      const storage = browserStorage();
-      if (storage && draftKey) noteAnswerReplied(storage, draftKey, target.requestId);
-    },
+    onSuccess: (question, { target }) => confirmDecision(target, question),
     // A refusal naming the question settled may name a moment the device takes back: see `noteRefused`.
     onError: (error, { target }) => {
       if (settledQuestionOf(error)) noteRefused(target);
@@ -232,11 +223,8 @@ function RequestCard({
   });
   const send = (action: Settle) => {
     if (!target || !takeDecision(target, action.kind === "look")) return;
-    // Out until its reply, for every page that shares the draft: see `noteAnswerSent`.
-    const storage = browserStorage();
-    if (action.kind === "answer" && storage && draftKey) noteAnswerSent(storage, draftKey, target.requestId);
     try {
-      settle.mutate({ target, action, draftKey });
+      settle.mutate({ target, action });
     } catch {
       // It never started: the request is given back, as a failed settle gives it.
       releaseDecision(target);
@@ -265,55 +253,13 @@ function RequestCard({
   useUnsavedState("question-draft", hasQuestionDraft);
   // A settled question is never answered again, so its draft has nothing left
   // to restore. `expired` stays answerable and keeps its own. Not while an
-  // answer is on its way, though, nor while one sent from this page or another
-  // of the browser's has had no reply for less than `SENT_KEPT_MS`
-  // (`answerKeptFor`): settled may then be that answer taken, which the device
-  // gives back if it cannot deliver it, and the question is answerable again,
-  // draft and all. The question listed open again calls the wait off. A
-  // request shut until known (`useDecisionUnconfirmed`) has no say in it: that
-  // keeps a second decision from going, not the draft past its time.
-  //
-  // Run out, the note clears the draft only once the device, asked then,
-  // lists the question settled, and nothing has stamped the note since
-  // (`answerNoted`): what this page last heard may be old (its stream gone
-  // since), and another page may have seen the question given back and
-  // written the draft again. Listed open, not listed, not read, or written
-  // since, it is kept.
+  // answer is on its way, though: settled may then be that answer taken, which
+  // the device gives back if it cannot deliver it.
   const settled = question !== null && !questionIsOpen(question.state) && !busy;
-  const lookUp = useRef<((signal: AbortSignal) => Promise<SessionQuestion | null>) | null>(null);
-  lookUp.current = target ? (signal) => route(target).look(signal) : null;
   useEffect(() => {
     const storage = browserStorage();
     if (!settled || !storage || !draftKey) return;
-    if (requestId === undefined || answerNoted(storage, draftKey, requestId) === null) {
-      clearQuestionDraft(storage, draftKey, requestId);
-      return;
-    }
-    const id = requestId;
-    const calledOff = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const runOut = async () => {
-      const kept = answerKeptFor(storage, draftKey, id);
-      if (kept > 0) {
-        timer = setTimeout(runOut, kept);
-        return;
-      }
-      const noted = answerNoted(storage, draftKey, id);
-      let listed: SessionQuestion | null;
-      try {
-        listed = (await lookUp.current?.(calledOff.signal)) ?? null;
-      } catch {
-        return;
-      }
-      if (calledOff.signal.aborted || listed === null || questionIsOpen(listed.state)) return;
-      if (answerNoted(storage, draftKey, id) === noted) clearQuestionDraft(storage, draftKey, id);
-      else void runOut();
-    };
-    void runOut();
-    return () => {
-      clearTimeout(timer);
-      calledOff.abort();
-    };
+    clearQuestionDraft(storage, draftKey, requestId);
   }, [settled, draftKey, requestId]);
   return (
     <QuestionCardView

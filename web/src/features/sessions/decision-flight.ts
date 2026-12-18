@@ -22,8 +22,7 @@
  * takes it back if delivering fails; and a list can leave a request out. So
  * while a decision of this page's has had no answer of its own (still out, or
  * given up on, refused, or beaten by a `409`), a request listed decided may be
- * that moment: it stays in doubt here (and a question's draft is kept by a
- * note beside it, `question-draft.ts`). A look lets a decision be made again
+ * that moment: it stays in doubt here. A look lets a decision be made again
  * only when it lists the request still open; anything else, and a `409`,
  * keeps the request shut ([`useDecisionUnconfirmed`]) until a look finds it
  * open, or the session's state, having listed it decided, lists it open

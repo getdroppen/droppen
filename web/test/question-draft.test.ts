@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  answerKeptFor,
   clearQuestionDraft,
-  noteAnswerReplied,
-  noteAnswerSent,
   questionDraftKey,
   readQuestionDraft,
-  SENT_KEPT_MS,
   writeQuestionDraft,
 } from "../src/features/sessions/question-draft.js";
 import { EMPTY_DRAFT, togglePick, typeOther } from "../src/features/sessions/session-questions.js";
@@ -153,19 +149,4 @@ test("a draft on the call's key whose owner cannot be read is not removed for an
   writeQuestionDraft(flaky, key, typeOther(EMPTY_DRAFT, 0, "for the new request", false), "req-2");
   assert.equal(storage.values.get(key), stored, "the call's key is kept");
   assert.deepEqual(readQuestionDraft(storage, key, "req-1").other, { 0: "kept" });
-});
-
-test("an answer sent from a draft is noted beside it until its reply, for ten minutes at most, and per request", () => {
-  const storage = new MemoryStorage();
-  noteAnswerSent(storage, key, "req-1", 1_000);
-  assert.equal(answerKeptFor(storage, key, "req-1", 1_000), SENT_KEPT_MS, "sent just now: all of it left");
-  assert.equal(answerKeptFor(storage, key, "req-1", 1_000 + SENT_KEPT_MS - 1), 1, "what is left of it, to be read again then");
-  assert.equal(answerKeptFor(storage, key, "req-1", 1_000 + SENT_KEPT_MS), 0, "past that, nothing of it is taken back any more");
-  assert.equal(answerKeptFor(storage, key, "req-1", 0), SENT_KEPT_MS, "a clock set back keeps it no longer than that");
-  assert.equal(answerKeptFor(storage, key, "req-2", 1_000), 0, "the call asked again: another request's answer is its own");
-  noteAnswerReplied(storage, key, "req-1");
-  assert.equal(answerKeptFor(storage, key, "req-1", 1_000), 0, "its reply came");
-  noteAnswerSent(storage, key, "req-1", 1_000);
-  clearQuestionDraft(storage, key, "req-1");
-  assert.equal(answerKeptFor(storage, key, "req-1", 1_000), 0, "a draft cleared takes its note with it");
 });
