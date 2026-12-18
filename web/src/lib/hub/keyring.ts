@@ -61,7 +61,6 @@ import {
   requireCommitted,
   type SealContext,
   Serial,
-  storeKeepsCryptoKeys,
   underKeyStoreLock,
   unwrapUnder,
   updateKeyStore,
@@ -71,9 +70,11 @@ import {
 } from "@/lib/e2e";
 import type { CrossTab } from "./account-storage";
 import type { KeyringEntry } from "./api";
-import { deviceKey, forgetDeviceKey, isAesKey } from "./device-key";
+import { isAesKey } from "./device-key";
+import { LOCAL_WRAP, localWrapKey } from "./local-wrap";
 
-const LOCAL_WRAP = "local-wrap/v1";
+export { forgetLocalWrapKey } from "./local-wrap";
+
 const UK_LABEL = utf8("rh/v1 local UK\0");
 const HK_LABEL = utf8("rh/v1 local MK\0");
 const RN_LABEL = utf8("rh/v1 local renewal\0");
@@ -108,70 +109,6 @@ export const keysStoredMessage = (account: string) => ({ account, keys: true });
 
 function ukAad(account: string, epoch: number): Bytes {
   return new Writer().raw(UK_LABEL).str16(account).u32(epoch).finish();
-}
-
-/** One device-local wrap key per key store, however many vaults use it (two creating it at once would orphan one's keys). */
-const localKeys = new WeakMap<KeyStore, Promise<CryptoKey>>();
-
-/** The records sealed under the device-local wrap key, every account's: the user keys and the hosts' machine keys, with their lists, and the renewals under way. */
-const SEALED_LOCALLY = ["uk/", "uk-epochs/", "hk/", "hk-index/", "rn/"];
-
-/**
- * Every record sealed under a device-local wrap key that is gone, with the
- * lists that name them — to forget: a vault that still listed an epoch would
- * skip it when another device sends it again (`put`), and would not say it
- * lacks keys.
- */
-async function sealedLocally(store: KeyStore): Promise<string[]> {
-  if (!store.list) {
-    console.warn("keyring: this key store cannot list its records: what the old local key sealed stays listed");
-    return [];
-  }
-  const names: string[] = [];
-  for (const prefix of SEALED_LOCALLY) names.push(...(await store.list(prefix)));
-  return names;
-}
-
-function localWrapKey(store: KeyStore): Promise<CryptoKey> {
-  let key = localKeys.get(store);
-  if (!key) {
-    // Kept, but handed back as nothing (WebKit, for a stored `CryptoKey` it
-    // cannot unseal) is read again: a new one orphans every key sealed
-    // under it. Only when that one will never open again (the store keeps
-    // new keys fine) is it replaced — and what it sealed forgotten, so that
-    // another device sending those keys again restores them. Otherwise fail
-    // this time: the next use reads it again.
-    key = deviceKey(store, LOCAL_WRAP, {
-      usages: ["encrypt", "decrypt", "unwrapKey"],
-      unreadable: "this browser could not read the key its user keys are sealed under; reload the page",
-      // Decided under the lock, on one more read: another page may have made it, or this read may work now.
-      make: (_existing, fresh) =>
-        underKeyStoreLock("rh-local-wrap", async () => {
-          const again = await store.get(LOCAL_WRAP);
-          if (isAesKey(again)) return again;
-          // Kept but handed back as nothing here (whatever the first read said): replaced only if it provably never opens again.
-          if (again !== undefined) {
-            if (!(await storeKeepsCryptoKeys(store))) throw new Error("this browser could not read the key its user keys are sealed under; reload the page");
-            // The store keeps new keys: one more read before deciding this one never opens again — it may now.
-            const last = await store.get(LOCAL_WRAP);
-            if (isAesKey(last)) return last;
-            console.warn("keyring: the device-local key will never open again: what it sealed is forgotten, and other devices send it again");
-          }
-          // The new key and the forgetting of what the old one sealed in one commit: a store that will not take it changes
-          // nothing (the old key and what it sealed stay), and none of it goes if another page's new key is taken instead.
-          return fresh(again !== undefined ? await sealedLocally(store) : []);
-        }),
-    });
-    key.catch(() => localKeys.delete(store));
-    localKeys.set(store, key);
-  }
-  return key;
-}
-
-/** Forget the device-local wrap key (a removed device's wipe). */
-export async function forgetLocalWrapKey(store: KeyStore): Promise<void> {
-  localKeys.delete(store);
-  await forgetDeviceKey(store, LOCAL_WRAP);
 }
 
 /** This browser's `UK` epochs for one account, encrypted at rest under the device-local key. */
