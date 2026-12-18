@@ -428,9 +428,13 @@ export class AgentKeyCheck {
   private running = false;
   private stale = false;
   private checked: number | null | undefined;
-  /** The epoch the last check found no key here to hand over for (`keyBytes` gave none). */
+  /** The epoch the last check found no key here to hand over for (`keyBytes` gave none, or could not read it). */
   private keyless: number | null = null;
   private probing = false;
+  /** Asked again for the epoch checked while its key was being read (a check's, a probe's): looked for once more after that read. */
+  private asked = false;
+  /** What the latest ask asked with. */
+  private opts: AgentKeyCheckOptions | null = null;
   /** Bumped by {@link newChannel}. */
   private channel = 0;
 
@@ -452,8 +456,11 @@ export class AgentKeyCheck {
 
   /** Check the agent against `latest`, unless that was checked last and nothing forces it (or the key it lacked is here now). */
   run(latest: number | null, force: boolean, opts: AgentKeyCheckOptions): void {
+    this.opts = opts;
     if (!force && latest === this.checked) {
-      if (latest !== null && latest === this.keyless) this.probe(latest, opts);
+      // Its key being read now: whatever that read finds, it is looked for once more after it (it may have come meanwhile).
+      if (this.running || this.probing) this.asked = true;
+      else if (latest !== null && latest === this.keyless) this.probe(latest, opts);
       return;
     }
     if (this.running) {
@@ -463,13 +470,15 @@ export class AgentKeyCheck {
     this.running = true;
     this.checked = latest;
     this.keyless = null;
+    this.asked = false;
     const channel = this.channel;
     const live = () => channel === this.channel && opts.live();
     void checkAgentKey({
       latest,
       agentEpoch: opts.agentEpoch,
       keyBytes: async (epoch) => {
-        const key = await opts.keyBytes(epoch);
+        // One that could not be read is not here either: looked for again as one not here yet.
+        const key = await opts.keyBytes(epoch).catch(() => null);
         if (!key) this.keyless = epoch;
         return key;
       },
@@ -482,10 +491,17 @@ export class AgentKeyCheck {
       .catch((error: unknown) => console.warn("cloud: agent key check:", error))
       .finally(() => {
         this.running = false;
-        if (!this.stale) return;
+        if (!this.stale) return this.lookAgain();
         this.stale = false;
         this.again();
       });
+  }
+
+  /** Asked again while the key lacked was being read ({@link asked}): one more look for it. */
+  private lookAgain(): void {
+    if (!this.asked || !this.opts) return;
+    this.asked = false;
+    if (typeof this.checked === "number" && this.keyless === this.checked) this.probe(this.checked, this.opts);
   }
 
   /** Whether the key the last check lacked is here now (from the mail, or another device): if so, check again — once. */
@@ -498,7 +514,8 @@ export class AgentKeyCheck {
       .then((key) => {
         this.probing = false;
         key?.fill(0);
-        if (key && this.keyless === latest && this.checked === latest && opts.live()) this.run(latest, true, opts);
+        if (key && this.keyless === latest && this.checked === latest && opts.live()) this.run(latest, true, this.opts ?? opts);
+        else this.lookAgain();
       });
   }
 }

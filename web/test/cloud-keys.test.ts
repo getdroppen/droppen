@@ -568,3 +568,82 @@ test("an agent key check that found no key here to hand over checks again once t
   await settle();
   assert.equal(asked, 2);
 });
+
+/** An agent behind on epoch 1, and its key here read by hand (`reads`): each read answered with `answer`. */
+function keyLater(machine: string) {
+  const reads: ((key: Uint8Array | null | Error) => void)[] = [];
+  const posts: number[] = [];
+  const opts: AgentKeyCheckOptions = {
+    agentEpoch: async () => (posts.length ? 1 : 0),
+    keyBytes: () =>
+      new Promise<Uint8Array | null>((resolve, reject) => reads.push((key) => (key instanceof Error ? reject(key) : resolve(key)))),
+    post: async (body) => {
+      posts.push(body.epoch);
+      return { status: 200, body: null };
+    },
+    live: () => true,
+  };
+  return { keyCheck: new AgentKeyCheck(machine, () => undefined), opts, reads, posts };
+}
+const settled = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+test("an agent key check: the key coming while the check still reads it (its read finds none) is looked for once more, and handed over", async () => {
+  const { keyCheck, opts, reads, posts } = keyLater("m-key-meanwhile");
+  keyCheck.run(1, true, opts);
+  await settled();
+  assert.equal(reads.length, 1, "the check reads the key");
+  // The key is stored now, and the page asks again — before that read, made earlier, says there was none.
+  keyCheck.run(1, false, opts);
+  reads[0]!(null);
+  await settled();
+  assert.equal(reads.length, 2, "looked for once more");
+  reads[1]!(new Uint8Array(32));
+  await settled();
+  assert.equal(reads.length, 3, "found: the agent checked again, the key read to hand over");
+  reads[2]!(new Uint8Array(32));
+  await settled();
+  assert.deepEqual(posts, [1]);
+  assert.equal(agentKeyState("m-key-meanwhile"), "updated");
+});
+
+test("an agent key check: asks while a look for the missing key runs make one more look once it ends, however many", async () => {
+  const { keyCheck, opts, reads, posts } = keyLater("m-key-probes");
+  keyCheck.run(1, true, opts);
+  await settled();
+  reads[0]!(null);
+  await settled();
+  assert.equal(agentKeyState("m-key-probes"), "behind");
+  // A look for it (the account changed), and two more asks while it runs.
+  keyCheck.run(1, false, opts);
+  await settled();
+  assert.equal(reads.length, 2);
+  keyCheck.run(1, false, opts);
+  keyCheck.run(1, false, opts);
+  reads[1]!(null);
+  await settled();
+  assert.equal(reads.length, 3, "one more look, not two");
+  reads[2]!(new Uint8Array(32));
+  await settled();
+  reads[3]!(new Uint8Array(32));
+  await settled();
+  assert.deepEqual(posts, [1]);
+});
+
+test("an agent key check: a key that could not be read is looked for again when the page next asks", async () => {
+  const { keyCheck, opts, reads, posts } = keyLater("m-key-unread");
+  keyCheck.run(1, true, opts);
+  await settled();
+  reads[0]!(new Error("the key store did not answer"));
+  await settled();
+  assert.equal(agentKeyState("m-key-unread"), "behind");
+  keyCheck.run(1, false, opts);
+  await settled();
+  assert.equal(reads.length, 2, "looked for again");
+  reads[1]!(new Uint8Array(32));
+  await settled();
+  reads[2]!(new Uint8Array(32));
+  await settled();
+  assert.deepEqual(posts, [1]);
+});
