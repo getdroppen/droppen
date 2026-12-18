@@ -97,7 +97,7 @@ export function createVoiceRecordingCheck({ base, out, results, failures, snap }
           const { visuals, m } = await visit(state, lang);
           const where = { state, lang };
           results.push({ ...scope, ...where, visuals, ...m });
-          if (visuals.invalidRadiusShadow.length) fail("V1-V2", { ...where, found: visuals.invalidRadiusShadow.slice(0, 3) }, "square corners and no shadow");
+          if (visuals.invalidRadiusShadow.length) fail("V1-V2", { ...where, found: visuals.invalidRadiusShadow.slice(0, 3) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
           if (visuals.invalidBorderW.length) fail("V3", { ...where, found: visuals.invalidBorderW.slice(0, 3) }, "1px rules");
           if (visuals.invalidColor.length) fail("V4", { ...where, found: visuals.invalidColor.slice(0, 3) }, "colour only on signals");
 

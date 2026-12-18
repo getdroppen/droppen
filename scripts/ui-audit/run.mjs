@@ -33,6 +33,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { startStaticServer } from "../lib/static-server.mjs";
 import { createMcpCheck } from "./checks/mcp.mjs";
 import { createListCheck } from "./checks/list.mjs";
+import { createRailHintCheck } from "./checks/rail-hint.mjs";
 import { createSessionChecks } from "./checks/sessions.mjs";
 import { createSettingsAndAccountsChecks } from "./checks/settings-and-accounts.mjs";
 import { createShellAndCloudChecks } from "./checks/shell-and-cloud.mjs";
@@ -352,6 +353,8 @@ async function main(argv = process.argv.slice(2)) {
       { name: "voice-recording", run: createVoiceRecordingCheck(ctx) },
       { name: "mcp", run: createMcpCheck(ctx) },
       { name: "list", run: createListCheck(ctx) },
+      // A hover hint belongs to the desktop rail; a phone has no hover.
+      { name: "rail-hint", when: (theme, view) => view.name === "desktop", run: createRailHintCheck(ctx) },
     ];
 
     const { exitCode } = await runAudit({
