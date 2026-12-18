@@ -504,8 +504,8 @@ export class HubLink extends SocketLink<LinkState> {
       this.clockSkewBackoff.reset();
       this.setClockSkew(null);
       if (ev.code === SIGN_IN_REFUSED && this.opts.renew && now - this.lastRenewMs > RENEW_EVERY_MS) {
-        // The session may have expired or been replaced: a fresh one for the next sign-in — the next dial, unless the
-        // page dialled again while it was being had (it came back): that connection is the next one, and is left alone.
+        // The session may have expired or been replaced: a fresh one for the next sign-in, and then the next dial — unless
+        // the page dialled again while it was asked for (it came back): that connection is the next one, and is left alone.
         this.lastRenewMs = now;
         connLog.emit("hub.renew");
         const attempt = this.attempt;
