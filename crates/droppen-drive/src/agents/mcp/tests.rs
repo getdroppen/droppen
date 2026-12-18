@@ -7,6 +7,9 @@ use gotcha::axum::{
 use std::collections::HashMap;
 use std::io::Cursor;
 
+/// How long each tool waits for the server.
+mod timeouts;
+
 async fn run_framed_lines(raw_input: &[u8], limit: usize, base_url: &str) -> Vec<Value> {
     let mut cursor = Cursor::new(raw_input);
     let (tx, rx) = mpsc::channel(32);

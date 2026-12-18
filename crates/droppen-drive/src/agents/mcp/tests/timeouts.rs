@@ -1,0 +1,77 @@
+//! How long each tool waits for the server. A send or a start may have to
+//! start the target's agent first, and an ACP session reopened for a message
+//! replays its whole history: those two wait as long as that may take. Every
+//! other tool is answered at once, and keeps the client's own wait.
+
+use super::*;
+
+/// A server that answers every call `after` it came, as one whose target
+/// agent takes that long to open its session; and its address.
+async fn answering_after(after: Duration) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new().fallback(move || async move {
+        tokio::time::sleep(after).await;
+        Json(json!({ "ok": true }))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = gotcha::axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), server)
+}
+
+/// Every tool, with arguments it takes.
+fn every_tool() -> Vec<(&'static str, Value)> {
+    vec![
+        ("list_agents", Value::Null),
+        ("send_message", json!({"target": "worker-a", "message": "go on"})),
+        ("cancel_queued_message", json!({"target": "worker-a", "qid": "q-1", "reason": "obsolete"})),
+        ("read_session", json!({"target": "worker-a"})),
+        ("start_session", json!({"cwd": "/repo", "initialPrompt": "do work"})),
+        ("archive_session", json!({"target": "worker-a", "reason": "done"})),
+        ("unarchive_session", json!({"target": "worker-a", "reason": "again"})),
+        ("list_pending", Value::Null),
+        (
+            "answer_permission",
+            json!({"target": "worker-a", "requestId": "p1", "decision": "allow", "reason": "safe"}),
+        ),
+        (
+            "answer_question",
+            json!({"target": "worker-a", "requestId": "q1", "response": "A", "reason": "asked"}),
+        ),
+        ("list_accounts", Value::Null),
+        ("subscribe_status", json!({"target": "worker-a", "events": ["exit"]})),
+        ("set_status_receipts", json!({"enabled": false})),
+    ]
+}
+
+/// A server slower than the client's own wait — here scaled down from the
+/// 30 s every other call keeps, as a session reloaded for longer than that
+/// is: a send and a start still get their answer, and every other tool gives
+/// up at the client's wait.
+#[tokio::test]
+async fn a_send_and_a_start_outwait_the_wait_every_other_tool_keeps() {
+    let (base_url, server) = answering_after(Duration::from_millis(800)).await;
+    let client = droppen_base::outbound::plain_client(Some(Duration::from_millis(200))).expect("a client");
+    let tools = every_tool();
+    assert_eq!(tools.len(), tool_definitions().len(), "every tool is here");
+    for (tool, args) in tools {
+        let result = call_tool(&client, &base_url, "rha1.test-token", tool, args).await;
+        let text = &result.content[0].text;
+        if matches!(tool, "send_message" | "start_session") {
+            assert!(!result.is_error, "{tool}: {text}");
+        } else {
+            assert!(result.is_error && text.starts_with("cannot reach Droppen server"), "{tool}: {text}");
+        }
+    }
+    server.abort();
+}
+
+/// What the longer wait is made of: an agent's start and its session's
+/// opening, twice — the second time without the extra MCP servers that ran
+/// the first out of time. Every other call keeps 30 s.
+#[test]
+fn a_send_and_a_start_wait_for_an_agent_to_open_its_session_twice() {
+    assert_eq!(HTTP_TIMEOUT, Duration::from_secs(30));
+    assert!(SPAWN_HTTP_TIMEOUT > 2 * droppen_provider::AGENT_START_TIMEOUT, "{SPAWN_HTTP_TIMEOUT:?}");
+}
