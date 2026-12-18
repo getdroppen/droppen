@@ -21,6 +21,7 @@ use crate::routes::DriveState;
 use super::super::bus::{wrap_cross_session_message, ThrottleError};
 use super::super::store;
 use super::super::token::AgentsCaller;
+use super::keyed::fingerprint;
 use super::resolve::{
     bus_send_options, can_receive, fallback_self_peer, is_chat, observe_owned_names, parse_rfc3339_filter, preferred_agent_name, resolve_target,
     sender_display_name, to_archived_peer, to_peer, truncate_chars, validate_idempotency_key, AgentRequestCtx, PendingIndex, ResolvedTarget,
@@ -270,7 +271,7 @@ pub async fn send_agent_message(
     // hop, input record and audit entry are settled as the delivery ends,
     // not dropped with the request. A send made again under its key waits
     // for this one, and is answered as it is ([`super::keyed`]).
-    let keyed = idempotency_key.map(|key| (format!("{caller_ref}:{key}"), format!("{target_ref}\n{message}")));
+    let keyed = idempotency_key.map(|key| (format!("{caller_ref}:{key}"), fingerprint(&target_ref, message)));
     let keys = state.drive.clone();
     let delivery = async move {
         let drive = &state.drive;

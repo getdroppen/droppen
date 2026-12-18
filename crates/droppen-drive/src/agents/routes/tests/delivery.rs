@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::agents::routes::keyed::REUSED;
+use crate::agents::routes::keyed::{fingerprint, REUSED};
 
 /// Hold `MockProvider::send` for `id` at its gate: told when the send
 /// reaches the provider, and released when the target is to take it.
@@ -180,6 +180,11 @@ async fn a_send_made_again_under_its_key_waits_for_the_first_and_delivers_once()
     assert_eq!(audit[0].request_id.as_deref(), Some(answer.qid.as_str()), "the first's message");
     assert_eq!(delivered(&cfg, "target", "just once"), 1);
     assert_eq!(state.drive.agents.rate_spent("claude/sender", "claude/target"), 1);
+    assert_eq!(
+        state.drive.agents.keyed.kept(),
+        [fingerprint("claude/target", "just once")],
+        "what it was is kept as a digest"
+    );
 
     let later = send_agent_message(
         State(state.clone()),
