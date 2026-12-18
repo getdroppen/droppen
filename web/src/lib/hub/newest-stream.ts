@@ -83,6 +83,8 @@ export class NewestStream<S> {
       if (!known.has(hex(c.stream)) || !this.subs.has(hex(c.stream))) this.follow(c, null);
     }
     if (at < 0 && this.current) this.follow(this.current, null);
+    // The one shown said already that it has nothing, and older names came with these: looked at now, not never.
+    else this.lookBack();
   }
 
   private follow(at: NamedStream, saved: SavedStream<S> | null): void {
@@ -125,17 +127,20 @@ export class NewestStream<S> {
 
   /** The shown name has nothing and nothing was saved for it: look one epoch further back. Say when everything looked at has answered. */
   private settle(): void {
-    if (this.closed) return;
-    const shown = this.current;
-    const entry = shown ? this.subs.get(hex(shown.stream)) : undefined;
-    if (entry?.synced && !entry.exists && !entry.sub.hasState && this.shown + 1 < this.candidates.length) {
-      this.shown += 1;
-      this.events.onSwitch?.(this.candidates[this.shown]!);
-      this.follow(this.candidates[this.shown]!, null);
-      return;
-    }
+    if (this.closed || this.lookBack()) return;
     const all = [...this.subs.values()];
     if (all.length && all.every((e) => e.synced)) this.events.onSynced?.(all.some((e) => e.exists));
+  }
+
+  /** The shown name has caught up with nothing in it and nothing saved: show (and follow) the next older one, if there is one. Whether it did. */
+  private lookBack(): boolean {
+    const shown = this.current;
+    const entry = shown ? this.subs.get(hex(shown.stream)) : undefined;
+    if (this.closed || !entry?.synced || entry.exists || entry.sub.hasState || this.shown + 1 >= this.candidates.length) return false;
+    this.shown += 1;
+    this.events.onSwitch?.(this.candidates[this.shown]!);
+    this.follow(this.candidates[this.shown]!, null);
+    return true;
   }
 
   close(): void {

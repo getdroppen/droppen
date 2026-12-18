@@ -273,3 +273,32 @@ test("a key epoch that arrives while the copy is still reading the device is fol
   mirror.close();
   client.close();
 });
+
+/** The hub says `stream` is not there (yet), on its latest `sub`. */
+async function absent(link: FakeStreamLink, stream: Uint8Array) {
+  const at = () => link.subs().filter((s) => hex(s.stream) === hex(stream) && link.routes.has(s.ch)).at(-1);
+  await until(() => at() !== undefined);
+  link.control({ t: "stream_synced", ch: at()!.ch, stream: hex(stream), next_seq: 0, exists: false });
+}
+
+test("an index and a status with nothing under the only epoch held are looked for under an older one once its key comes", async () => {
+  // An agent that still writes under its first epoch; the page was handed only the newer one at first.
+  const { machine, index, status } = await machineWith(["a"]);
+  const mk1 = await rotate(machine, 1);
+  const link = new FakeStreamLink();
+  const client = new StreamClient({ link, machineSignKey: machine.signPublic, epochs: new Map([[1, mk1]]), fetchPage: async () => new Uint8Array(), retryDelay: () => 0 });
+  const mirror = new MachineMirror({ account: "a-1", machine: "m-1", source: HubCopySource.over({ mk: mk1, client }), transact: new FakeKv().transact, followSessions: false });
+  await mirror.start();
+  await absent(link, await indexStream(mk1));
+  await absent(link, await statusStream(mk1));
+  await flush(10);
+  assert.equal(mirror.rows(), null, "nothing under the newer names");
+  // The older epoch's key comes: its names are looked at, and what they hold is shown.
+  assert.equal(await client.addEpochs(new Map([[0, machine.mk]])), 1);
+  await serve(link, index);
+  await serve(link, status);
+  await until(() => mirror.rows()?.map((r) => r.id).join() === "a", "the index under the older name", 2_000);
+  await until(() => (mirror as unknown as { status: { state: unknown } | null }).status?.state != null, "and the status", 2_000);
+  mirror.close();
+  client.close();
+});
