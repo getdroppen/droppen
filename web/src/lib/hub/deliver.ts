@@ -363,6 +363,47 @@ export async function checkAgentKey(opts: {
   }
 }
 
+/**
+ * One machine's agent key checks ({@link checkAgentKey}), as its page asks
+ * for them: after every channel open (`force`), and whenever the chain's
+ * newest key epoch for it moves. One at a time — and one asked for while
+ * another runs (a newer epoch, the channel open again) means the running
+ * one's answer is about what no longer holds: it is not told, and once it
+ * ends `again` asks on what is newest then.
+ */
+export class AgentKeyCheck {
+  private running = false;
+  private stale = false;
+  private checked: number | null | undefined;
+
+  constructor(
+    private readonly machine: string,
+    private readonly again: () => void,
+  ) {}
+
+  /** Check the agent against `latest` (`check` asks it), unless that was checked last and nothing forces it. */
+  run(latest: number | null, force: boolean, check: () => Promise<AgentKeyState>): void {
+    if (!force && latest === this.checked) return;
+    if (this.running) {
+      this.stale = true;
+      return;
+    }
+    this.running = true;
+    this.checked = latest;
+    void check()
+      .then((state) => {
+        if (!this.stale) noteAgentKeyState(this.machine, state);
+      })
+      .catch((error: unknown) => console.warn("cloud: agent key check:", error))
+      .finally(() => {
+        this.running = false;
+        if (!this.stale) return;
+        this.stale = false;
+        this.again();
+      });
+  }
+}
+
 const agentKeys = new Map<string, AgentKeyState>();
 const agentKeyListeners = new Set<() => void>();
 
