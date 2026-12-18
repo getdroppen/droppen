@@ -50,6 +50,7 @@ import { FilePreview } from "./file-preview";
 import { UploadButton } from "./files-operations";
 import { useCopy } from "@/lib/clipboard";
 import { formatBytes, formatTime } from "@/lib/format";
+import { isImeKeydown } from "@/lib/ime";
 import { useApi, useMachine } from "@/lib/machines/context";
 import { useMachineSettings } from "@/lib/machines/queries";
 import { mq } from "@/lib/machines/query";
@@ -265,6 +266,12 @@ export function FilesBrowser({
           value={pathInput}
           onChange={(e) => setPathInput(e.target.value)}
           onKeyDown={(e) => {
+            // The Enter that confirms an input method's candidate is not
+            // the form's: cancelled, it does not submit the path half-typed.
+            if (isImeKeydown(e)) {
+              if (e.key === "Enter") e.preventDefault();
+              return;
+            }
             if (e.key === "Escape") {
               setPathInput(directory);
               e.currentTarget.blur();

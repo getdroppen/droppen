@@ -3,7 +3,7 @@
  * and sending them.
  */
 import { useMutation } from "@tanstack/react-query";
-import { useAcpAgentLook } from "@/features/sessions/acp-agent-icons";
+import { useAcpAgentPresence } from "@/features/sessions/acp-agent-icons";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText, EXTERNAL_SESSION } from "@/api/errors";
@@ -45,7 +45,7 @@ import { injectionFailurePausesQueue, localQueueHeadAction, shouldDrainQueue } f
 import { ServerQueue } from "@/features/sessions/server-queue";
 import { RotationNotice } from "@/features/sessions/rotation-notice";
 import { AnswerNotice } from "@/features/sessions/question-card";
-import { PendingPermissions } from "@/features/sessions/permission-card";
+import { PendingPermissions, type PermissionHold } from "@/features/sessions/permission-card";
 import { pendingPermissionsOf } from "@/features/sessions/session-permissions";
 import { composerAnswersQuestion, questionHoldsSend, sentOutcome } from "@/features/sessions/session-questions";
 import { DeliveryPreviews, useDeliveryPreviews } from "@/features/sessions/delivery-preview-view";
@@ -326,10 +326,21 @@ export const Composer = memo(function Composer({
   // The machine's offline copy is read-only: nothing is queued for later
   // (architecture doc §4: no offline queue), so the composer is shut, not deferred.
   const readOnlyCopy = useShowingCopy();
+  // A decision is made for the agent: not before the device's list says it is
+  // still there (loading, failed, or being read again, it may be gone).
+  const agent = useAcpAgentPresence(source === "acp", detail.summary.acpAgent);
   // So is an ACP session whose agent was removed: it is read, not continued,
-  // until an agent with its id is added again — nothing waits for that.
-  const agentRemoved = useAcpAgentLook(source === "acp" ? detail.summary.acpAgent : null).removed;
-  const shut = readOnlyCopy || agentRemoved;
+  // until an agent with its id is added again — nothing waits for that. The
+  // last list read that leaves the agent out keeps it shut while it is read
+  // again or fails to be; its permission waits on the list as it is read now,
+  // and says why.
+  const shut = readOnlyCopy || agent?.gone === true;
+  const permissionHold: PermissionHold | null =
+    agent?.state !== "unknown"
+      ? null
+      : agent.why === "failed"
+        ? { note: t("could not check that this session's agent is still set up"), retry: agent.retry }
+        : { note: agent.why === "unnamed" ? t("this session does not say which agent it ran on") : t("checking that this session's agent is still set up…") };
   // Another device's session in the local app (its gateway, S1-7): nothing
   // here can go to it — not a message, a model or an attachment — until S2.
   const otherDevice = useInfoOf(useMachine()).readOnly === true;
@@ -812,7 +823,8 @@ export const Composer = memo(function Composer({
         stopping={interrupt.isPending}
         onStop={bannerCanStop(banner) ? () => interrupt.mutate() : undefined}
       />
-      <PendingPermissions permissions={pendingPermissions} session={{ source, id }} />
+      {/* Decided only where the session can be reached: on a copy, or with its agent gone, shown and not offered. */}
+      <PendingPermissions permissions={pendingPermissions} session={readOnlyCopy || agent?.state === "removed" || !stateIn ? undefined : { source, id }} hold={permissionHold} />
       <AnswerNotice show={answering} blocked={questionPending} />
       <AwaitingBackgroundNotice resident={residentOf(detail.summary)} />
       <RotationNotice source={source} id={id} rotation={detail.rotation} />
