@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
+import { messageRoute, seedId, type MessageRoute } from "./message-route.js";
 
 const harness = await bootLiveTest({ act: true, resizeObserver: true });
 const { act } = await import("react");
@@ -57,13 +58,15 @@ const READS: Record<string, unknown> = {
 
 /**
  * The device: uploads land (or fail, or wait), messages and decisions are
- * recorded. `upload` is told which upload this is, counting from 1: the
- * multipart body a jsdom form makes is not one Node can read back.
+ * recorded, a message answered as its route answers it (`route`). `upload` is
+ * told which upload this is, counting from 1: the multipart body a jsdom form
+ * makes is not one Node can read back.
  */
 function device(
   posted: Posted[],
   upload: (n: number) => Promise<Response> | Response = (n) => uploaded(n),
   agents: () => Promise<Response> | Response = () => Response.json(READS["/api/acp/agents"]),
+  route: MessageRoute = messageRoute(),
 ): Transport {
   let n = 0;
   return {
@@ -76,7 +79,7 @@ function device(
       if (request.method === "POST") {
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
         posted.push({ path: url.pathname, body });
-        if (url.pathname.endsWith("/message")) return Response.json({ ok: true, qid: `q-${posted.length}` });
+        if (url.pathname.endsWith("/message")) return route.answer(body);
         return Response.json({});
       }
       return Response.json({});
@@ -163,7 +166,7 @@ const PERMISSION = {
 
 /** This tab's outbox for a session, as an earlier visit left it. */
 function seedOutbox(source: Source, id: string, texts: string[]) {
-  const outbox = texts.map((text, i) => ({ clientMessageId: `seed-${id}-${i}`, text, state: "saved" }));
+  const outbox = texts.map((text) => ({ clientMessageId: seedId(), text, state: "saved" }));
   localStorage.setItem(machineStorageKey(LOCAL, `queue.${source}.${id}`), JSON.stringify(outbox));
 }
 
@@ -228,11 +231,15 @@ test("a pending question holds the queued messages: neither the drain nor ▶ se
   const posted: Posted[] = [];
   const id = "hold-question";
   seedOutbox("claude", id, ["and then update the changelog"]);
-  const page = await mountComposer(device(posted), "claude", id, feed("claude", id, { canSend: false }));
+  // The device takes a message as the answer while the question is open.
+  let open = false;
+  const route = messageRoute({ asking: () => open });
+  const page = await mountComposer(device(posted, undefined, undefined, route), "claude", id, feed("claude", id, { canSend: false }));
   t.after(() => page.unmount());
   assert.ok(document.body.textContent?.includes("and then update the changelog"), "the queued message is listed");
 
   // The agent asks; the server still takes a message — as the question's free-text answer.
+  open = true;
   await page.move(feed("claude", id, { questions: [QUESTION] as never }));
   await settle(80);
   assert.deepEqual(messages(posted), [], "the drain does not send it as the answer");
@@ -245,9 +252,12 @@ test("a pending question holds the queued messages: neither the drain nor ▶ se
   assert.deepEqual(messages(posted), [], "▶ does not send it either");
 
   // Answered in the card: the queue goes on.
+  open = false;
   await page.move(feed("claude", id, { questions: [{ ...QUESTION, state: "answered" }] as never }));
   await settle(80);
   assert.deepEqual(messages(posted), ["and then update the changelog"], "once the question settles it goes, as an ordinary message");
+  assert.equal(route.answers[0]?.answered, undefined, "the device took it as one, no question open");
+  await until("off the queue", () => JSON.parse(localStorage.getItem(machineStorageKey(LOCAL, `queue.claude.${id}`)) ?? "[]").length === 0);
 });
 
 test("a shut composer (its ACP agent removed) holds the queued messages too", async (t) => {

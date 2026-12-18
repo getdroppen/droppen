@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
+import { messageRoute, type MessageRoute } from "./message-route.js";
 
 const harness = await bootLiveTest({ act: true, resizeObserver: true });
 const { act } = await import("react");
@@ -72,8 +73,8 @@ function uploads(order: string[] = [], slow: string[] = []) {
   };
 }
 
-/** The device: uploads as `upload` answers them; messages recorded, and answered by `message` (accepted, if not given). */
-function device(posted: Posted[], upload: (request: Request) => Promise<Response>, message?: () => Promise<Response>): Transport {
+/** The device: uploads as `upload` answers them; messages recorded, and answered by `message`, or as the route answers them (`route`). */
+function device(posted: Posted[], upload: (request: Request) => Promise<Response>, message?: () => Promise<Response>, route: MessageRoute = messageRoute()): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
@@ -84,7 +85,7 @@ function device(posted: Posted[], upload: (request: Request) => Promise<Response
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
         posted.push({ path: url.pathname, body });
         if (message && url.pathname.endsWith("/message")) return message();
-        return Response.json({ ok: true, qid: `q-${posted.length}` });
+        return url.pathname.endsWith("/message") ? route.answer(body) : Response.json({});
       }
       return Response.json({});
     },
@@ -487,7 +488,7 @@ const uncarded = (requestId: string) => ({
 const asking = (id: string, ...requestIds: string[]) => ({ ...feed(id), questions: requestIds.map(uncarded) }) as unknown as FeedState;
 
 /** One pane whose feed the test moves on (`move`), and whose state is known to be current as `live` says. */
-async function mountMoving(transport: Transport, id: string, initial: FeedState, live = true) {
+async function mountMoving(transport: Transport, id: string, initial: FeedState, live = true, onQueueChanged: () => void = () => undefined) {
   harness.openLocalMachine(transport);
   const drafts = createDraftStore();
   let move!: (next: FeedState) => void;
@@ -499,7 +500,7 @@ async function mountMoving(transport: Transport, id: string, initial: FeedState,
     setLive = set;
     return (
       <div data-pane="a">
-        <Composer source="claude" id={id} detail={detail} live={isLive} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+        <Composer source="claude" id={id} detail={detail} live={isLive} drafts={drafts} subtasks={[]} onQueueChanged={onQueueChanged} />
       </div>
     );
   }
@@ -568,7 +569,8 @@ test("an answer pressed for a question still open when its upload lands goes, as
   const posted: Posted[] = [];
   const id = "answer-kept";
   const up = uploads(["shot.txt"], ["shot.txt"]);
-  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+  const route = messageRoute({ asking: () => true });
+  const page = await mountMoving(device(posted, up.answer, undefined, route), id, asking(id, "ask-a"));
   t.after(() => page.unmount());
   await act(async () => void paste(field("a"), "shot.txt"));
   await act(async () => void typeInto(field("a"), "the main branch"));
@@ -580,6 +582,9 @@ test("an answer pressed for a question still open when its upload lands goes, as
   });
   await until("the answer", () => messages(posted).length === 1);
   assert.equal(messages(posted)[0]!.body.text, "the main branch");
+  assert.equal(route.answers[0]?.answered, true, "taken by the device as the question's answer");
+  await settle(80);
+  assert.deepEqual(outboxTexts(id), [], "and nothing is left queued");
 });
 
 /** An answer to the question with no card `ask-a`, pressed with `shot.txt` still going up. */
@@ -621,7 +626,8 @@ test("an answer pressed, its upload landing while the state is not known to be c
   const posted: Posted[] = [];
   const id = "answer-unsure-then-live";
   const up = uploads(["shot.txt"], ["shot.txt"]);
-  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+  const route = messageRoute({ asking: () => true });
+  const page = await mountMoving(device(posted, up.answer, undefined, route), id, asking(id, "ask-a"));
   t.after(() => page.unmount());
   await pressAnswer();
   await page.live(false);
@@ -635,8 +641,31 @@ test("an answer pressed, its upload landing while the state is not known to be c
   await until("the answer", () => messages(posted).length === 1);
   assert.equal(messages(posted)[0]!.body.text, "the main branch");
   assert.deepEqual(messages(posted)[0]!.body.files, ["/uploads/shot.txt"]);
+  assert.equal(route.answers[0]?.answered, true, "taken by the device as the question's answer");
   await settle(80);
   assert.deepEqual(outboxTexts(id), [], "it went as itself, never by the queue");
+});
+
+test("an answer the device could not take as one (answered elsewhere a moment before) goes as an ordinary message: the state is asked for at once, and nothing is left queued", async (t) => {
+  const posted: Posted[] = [];
+  const id = "answer-lost";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  const route = messageRoute({ asking: () => "lost" });
+  let asked = 0;
+  const page = await mountMoving(device(posted, up.answer, undefined, route), id, asking(id, "ask-a"), true, () => void asked++);
+  t.after(() => page.unmount());
+  await pressAnswer();
+  const before = asked;
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await until("sent", () => messages(posted).length === 1);
+  await settle(80);
+  assert.equal(route.answers[0]?.answered, false, "delivered as an ordinary message");
+  assert.ok(asked > before, "and the state read again at once, so the card and the queue say where it went");
+  assert.deepEqual(outboxTexts(id), []);
+  assert.equal(messages(posted).length, 1);
 });
 
 test("a message pressed as one for the queue (the state not known to be current, a question listed) is not sent as the answer when its upload lands once the state is current", async (t) => {
@@ -924,4 +953,3 @@ test("the previews a closed composer drew are let go with it", async (t) => {
   up.land("going.png");
   await settle();
 });
-

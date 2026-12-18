@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
+import { messageRoute, seedId, UUID } from "./message-route.js";
 
 const harness = await bootLiveTest({ act: true, resizeObserver: true });
 const { act } = await import("react");
@@ -60,28 +61,38 @@ function held() {
   };
 }
 
-/** A `clientMessageId` as the device checks it (`idempotent::validate_id`): hex, in groups of 8-4-4-4-12. */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * The device: messages and decisions recorded and answered (after `gate`, if
  * one is given; the `n`th message refused with `refuse(n)`'s body, as 409); the
  * ACP agent list as `agents` answers it.
  *
- * A message is answered as the device's route answers it (`SendMessageResult`):
+ * A message is answered as the device's route answers it (`messageRoute`):
  * one whose `clientMessageId` is not a UUID is refused, and one already taken
- * under its id is answered again as the first time, `duplicate`.
+ * under its id is answered again as the first time, `duplicate`. The `n`th
+ * message gets no answer at all if `lose(n, body)` says so (the device has not
+ * taken it yet; the test has it taken when it likes, by `route`); the receipts
+ * are what `receipts` says of the ids asked about.
  */
 function device(
   posted: Posted[],
-  opts: { gate?: () => Promise<void>; agents?: () => Promise<unknown>; refuse?: (n: number) => Record<string, unknown> | null } = {},
+  opts: {
+    gate?: () => Promise<void>;
+    agents?: () => Promise<unknown>;
+    refuse?: (n: number) => Record<string, unknown> | null;
+    lose?: (n: number, body: Record<string, unknown>) => boolean;
+    receipts?: (ids: string[]) => { receipts: unknown[]; unknown: string[] };
+  } = {},
+  route = messageRoute(),
 ): Transport {
-  const taken = new Map<string, Record<string, unknown>>();
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
       if (request.method === "GET" && url.pathname === "/api/acp/agents") return Response.json(await (opts.agents?.() ?? AGENTS));
       if (request.method === "GET" && url.pathname in READS) return Response.json(READS[url.pathname]);
+      if (request.method === "GET" && url.pathname.endsWith("/receipts")) {
+        const ids = (url.searchParams.get("ids") ?? "").split(",").filter(Boolean);
+        return Response.json(opts.receipts?.(ids) ?? { receipts: [], unknown: [] });
+      }
       if (url.pathname.endsWith("/checklist")) return Response.json({ done: 0, total: 0, items: [] });
       if (request.method === "POST") {
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
@@ -89,17 +100,10 @@ function device(
         if (url.pathname.endsWith("/message")) {
           const n = posted.filter((p) => p.path.endsWith("/message")).length;
           await opts.gate?.();
-          const clientMessageId = body.clientMessageId;
-          if (typeof clientMessageId !== "string" || !UUID.test(clientMessageId)) {
-            return Response.json({ error: "invalid clientMessageId: expected a UUID" }, { status: 400 });
-          }
+          if (opts.lose?.(n, body)) throw new TypeError("network error: no answer");
           const refusal = opts.refuse?.(n);
-          if (refusal) return Response.json(refusal, { status: 409 });
-          const first = taken.get(clientMessageId);
-          if (first) return Response.json({ ...first, duplicate: true });
-          const answer = { accepted: true, queued: false, qid: `q-${n}` };
-          taken.set(clientMessageId, answer);
-          return Response.json(answer);
+          if (refusal && typeof body.clientMessageId === "string" && UUID.test(body.clientMessageId)) return Response.json(refusal, { status: 409 });
+          return route.answer(body);
         }
         return Response.json({});
       }
@@ -143,10 +147,9 @@ const PERMISSION = {
 };
 const resident = (over: Record<string, unknown>) => ({ phase: "working", queued: 0, queuedMessages: [], background: 0, ...over });
 
-let seeded = 0;
 /** Messages queued before the composer opens, each under an id of its own the device takes (a UUID); their ids. */
 function seedOutbox(source: Source, id: string, texts: string[]): string[] {
-  const outbox = texts.map((text) => ({ clientMessageId: `00000000-0000-4000-8000-${(++seeded).toString(16).padStart(12, "0")}`, text, state: "saved" }));
+  const outbox = texts.map((text) => ({ clientMessageId: seedId(), text, state: "saved" }));
   localStorage.setItem(machineStorageKey(LOCAL, `queue.${source}.${id}`), JSON.stringify(outbox));
   return outbox.map((m) => m.clientMessageId);
 }
@@ -448,6 +451,42 @@ test("a queued message refused once goes again with ▶ under the id it was queu
   await until("the second try", () => messages(posted).length === 2);
   assert.deepEqual(ids(posted), [queued, queued], "the same message, under the same id");
   await until("the device's answer", () => outboxOf("claude", id).length === 0);
+});
+
+test("a send that got no answer, the device saying it has not seen it and taking it just after, goes again with ▶ under its id: answered as the one taken (duplicate), it leaves the queue, sent no third time", async (t) => {
+  const posted: Posted[] = [];
+  const id = "lost-then-duplicate";
+  const route = messageRoute();
+  const late: Record<string, unknown>[] = [];
+  const transport = device(
+    posted,
+    {
+      lose: (n, body) => n === 1 && late.push(body) > 0,
+      // Asked while it is still on its way: never seen. It lands a moment after.
+      receipts: (asked) => {
+        const lookup = { receipts: [], unknown: asked };
+        late.splice(0).forEach((body) => void route.answer(body));
+        return lookup;
+      },
+    },
+    route,
+  );
+  const page = await mountComposer(transport, "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  await typeAndSend("did this arrive");
+  await until("the first try", () => messages(posted).length === 1);
+  const resend = () => document.querySelector<HTMLButtonElement>('button[title="resend under the same message id — it cannot run twice"]');
+  await until("listed as never seen, to go again with ▶", () => resend() !== null);
+  assert.equal(route.answers.length, 1, "the device took it after all");
+  await act(async () => void click(resend()!));
+  await until("the second try", () => messages(posted).length === 2);
+  const [first] = ids(posted);
+  assert.deepEqual(ids(posted), [first, first], "the same message, under the same id");
+  assert.equal(route.answers[1]?.duplicate, true, "answered as the one it already had");
+  assert.equal(route.answers[1]?.qid, route.answers[0]?.qid);
+  await until("off the queue", () => outboxOf("claude", id).length === 0);
+  await settle(120);
+  assert.equal(messages(posted).length, 2, "and not sent again");
 });
 
 /* ── one queue for every pane of a session ──────────────────────────────── */
