@@ -176,8 +176,8 @@ export function freshDownloadTicket(): string | null {
   return freshTicket(downloadTicket, Date.now());
 }
 
-async function mintTicket(scope: TicketScope): Promise<string> {
-  const res = await pageApi().POST("/api/auth/ticket", { body: { scope } });
+async function mintTicket(scope: TicketScope, signal?: AbortSignal): Promise<string> {
+  const res = await pageApi().POST("/api/auth/ticket", { body: { scope }, signal });
   if (!res.data) throw new ApiError(res.error);
   return res.data.ticket;
 }
@@ -211,9 +211,12 @@ function mintDownloadTicket(): Promise<string> {
  * live-ticket cap. Per click is the other side of that line and is fine — a
  * click is rare, and it is the one moment at which we know a URL is about to be
  * spent rather than merely rendered.
+ *
+ * `signal` aborts a `ws` ticket's request (one attempt's own); a shared
+ * `download` one is not any one caller's to abort.
  */
-export async function fetchTicket(scope: TicketScope): Promise<string> {
-  if (scope !== "download") return mintTicket(scope);
+export async function fetchTicket(scope: TicketScope, signal?: AbortSignal): Promise<string> {
+  if (scope !== "download") return mintTicket(scope, signal);
   return freshDownloadTicket() ?? mintDownloadTicket();
 }
 
