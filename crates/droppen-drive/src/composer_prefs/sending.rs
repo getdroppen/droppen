@@ -272,35 +272,46 @@ impl Drop for Sending {
     }
 }
 
-/// Forget the messages the other runs of `owner`, the server `run` is a run
-/// of, left on their way, and the marks of each session nothing else is on
-/// its way to; how many sessions' marks changed. Only for the run that
-/// holds its instance's lock: the server's other runs have then ended, so
-/// what they left counted was never settled and never will be, while
-/// another server's runs, one of the same name included, may still have
-/// theirs under way. `run` is taken to be `owner`'s from then on.
-pub(super) fn forget_exited_runs(db: &Db, run: &Run, owner: &str) -> usize {
-    let owner = run.owner.get_or_init(|| owner.to_string());
-    let mut forgotten = 0;
-    for key in db.kv_scope(scope::COMPOSER_SENDING).into_keys() {
-        let changed = db.write_immediate(|tx| {
-            let Some(mut marks) = Marks::parse(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref()) else {
-                return Ok(false);
-            };
-            if !marks.forget_other_runs(run, owner) {
-                return Ok(false);
+impl super::ComposerPrefsStore {
+    /// Forget the messages this server's earlier runs left on their way,
+    /// which they stopped without settling (a crash, or a write that failed
+    /// as one settled): counted still, they would keep their sessions' marks
+    /// for ever. `owner` is this server's identity, the uuid its instance
+    /// keeps ([`droppen_instance::identity::ensure`]), which the messages it
+    /// hands over are counted under from then on. Returns how many sessions'
+    /// marks changed.
+    ///
+    /// For the server that holds its instance's lock only, once it does: its
+    /// other runs have ended then. Another server's are left alone, as they
+    /// may still have messages on their way, one of the same name with a
+    /// data directory of its own included; and so are those of a server
+    /// that never knew who it was, whose runs cannot be told apart.
+    pub fn reclaim_exited_runs(&self, owner: &str) -> usize {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let db = self.db();
+        let run = &self.run;
+        let owner = run.owner.get_or_init(|| owner.to_string());
+        let mut forgotten = 0;
+        for key in db.kv_scope(scope::COMPOSER_SENDING).into_keys() {
+            let changed = db.write_immediate(|tx| {
+                let Some(mut marks) = Marks::parse(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref()) else {
+                    return Ok(false);
+                };
+                if !marks.forget_other_runs(run, owner) {
+                    return Ok(false);
+                }
+                match marks.stored() {
+                    Some(marks) => kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?,
+                    None => kv_remove_in(tx, scope::COMPOSER_SENDING, &key)?,
+                }
+                Ok(true)
+            });
+            match changed {
+                Ok(true) => forgotten += 1,
+                Ok(false) => {}
+                Err(error) => tracing::warn!(key = %key, %error, "cannot forget the messages an earlier run left on their way"),
             }
-            match marks.stored() {
-                Some(marks) => kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?,
-                None => kv_remove_in(tx, scope::COMPOSER_SENDING, &key)?,
-            }
-            Ok(true)
-        });
-        match changed {
-            Ok(true) => forgotten += 1,
-            Ok(false) => {}
-            Err(error) => tracing::warn!(key = %key, %error, "cannot forget the messages an earlier run left on their way"),
         }
+        forgotten
     }
-    forgotten
 }

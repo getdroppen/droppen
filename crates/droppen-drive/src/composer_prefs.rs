@@ -358,24 +358,6 @@ impl ComposerPrefsStore {
         Sending::new(self.db(), self.run.clone(), source, session_id, local_key(source, session_id))
     }
 
-    /// Forget the messages this server's earlier runs left on their way,
-    /// which they stopped without settling (a crash, or a write that failed
-    /// as one settled): counted still, they would keep their sessions' marks
-    /// for ever. `owner` is this server's identity, the uuid its instance
-    /// keeps ([`droppen_instance::identity::ensure`]), which the messages it
-    /// hands over are counted under from then on. Returns how many sessions'
-    /// marks changed.
-    ///
-    /// For the server that holds its instance's lock only, once it does: its
-    /// other runs have ended then. Another server's are left alone, as they
-    /// may still have messages on their way, one of the same name with a
-    /// data directory of its own included; and so are those of a server
-    /// that never knew who it was, whose runs cannot be told apart.
-    pub fn reclaim_exited_runs(&self, owner: &str) -> usize {
-        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        sending::forget_exited_runs(&self.db(), &self.run, owner)
-    }
-
     /// Record the model, effort and (safe, missing) permission a message just
     /// ran under so a subsequent cold `--resume` reproduces the exact settings.
     ///
