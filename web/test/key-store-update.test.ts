@@ -2,10 +2,14 @@
 // (`KeyStore.update`), the list read again inside it: two pages of a browser
 // without Web Locks, each on its own connection, never drop each other's
 // epoch, and a write the store does not commit is never taken for one it kept.
+// The device-local wrap key they are sealed under is made the same way: two
+// pages making the first at once both seal under the one committed.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { indexedDbKeyStore } from "../src/lib/e2e/index.js";
-import { HostKeyVault, UserKeyVault } from "../src/lib/hub/keyring.js";
+import { indexedDbKeyStore, MemoryKeyStore } from "../src/lib/e2e/index.js";
+import { MAIL_USER_KEY } from "../src/lib/hub/api.js";
+import { forgetLocalWrapKey, HostKeyVault, UserKeyVault } from "../src/lib/hub/keyring.js";
+import { createV2Genesis, FakeCourier, FakeKeysHub, pairBrowser } from "./fake-keys-hub.js";
 
 /** No Web Locks until the test ends (a browser without them; Node 22 has none, newer Node does). */
 function withoutWebLocks(t: TestContext): void {
@@ -166,4 +170,79 @@ test("a wipe takes the list and every record it names in one commit, an epoch an
   // Whichever went first, no record is left that no list names.
   const listed = (idb.data.get("uk-epochs/a-1") as number[] | undefined) ?? [];
   assert.deepEqual(left.filter((k) => k.startsWith("uk/")).sort(), listed.map((e) => `uk/a-1/${e}`).sort());
+});
+
+/** Each epoch's bytes, as a page of the browser reads them back now (on a connection of its own). */
+async function readBack(idb: ReturnType<typeof serialIndexedDb>): Promise<Map<number, string>> {
+  const vault = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-1");
+  return vault.withAllRaw(async (keys) => new Map(keys.map((k) => [k.epoch, Buffer.from(k.key).toString("hex")])));
+}
+
+test("two pages of a browser without Web Locks storing the first user keys on an empty store at once both seal under the one wrap key kept", async (t) => {
+  withoutWebLocks(t);
+  const idb = serialIndexedDb();
+  const one = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-1");
+  const two = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-1");
+  const [k0, k1] = [raw(), raw()];
+  assert.deepEqual(await Promise.all([one.put(0, k0), two.put(1, k1)]), [true, true]);
+  // A page that comes later opens both, one by one.
+  const back = await readBack(idb);
+  assert.deepEqual([...back.keys()].sort(), [0, 1]);
+  assert.equal(back.get(0), Buffer.from(k0).toString("hex"));
+  assert.equal(back.get(1), Buffer.from(k1).toString("hex"));
+});
+
+test("a first wrap key the key store does not commit is not taken for kept: the put fails, and the next one makes a key that holds", async (t) => {
+  withoutWebLocks(t);
+  const idb = serialIndexedDb();
+  const vault = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), "a-1");
+  idb.state.abortCommits = 1;
+  const k0 = raw();
+  await assert.rejects(vault.put(0, k0), (e: unknown) => e instanceof DOMException && e.name === "QuotaExceededError", "said only once its commit failed");
+  assert.ok(!idb.data.has("local-wrap/v1"), "no wrap key kept");
+  assert.deepEqual(await vault.epochs(), []);
+  // Tried again: a wrap key made and committed now, and the epoch sealed under it.
+  assert.ok(await vault.put(0, k0));
+  assert.ok(idb.data.has("local-wrap/v1"));
+  assert.equal((await readBack(idb)).get(0), Buffer.from(k0).toString("hex"), "a page that comes later opens it");
+});
+
+test("a user key from the mail that needs a new wrap key, which the key store did not commit, is not acknowledged: the mail comes again", async (t) => {
+  withoutWebLocks(t);
+  const idb = serialIndexedDb();
+  const store = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok", store);
+  await createV2Genesis(a, true);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  await b.sync();
+  await b.removeDevice(c.deviceId, new FakeCourier());
+  await a.sync();
+  const inTheMail = () => hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY);
+  assert.ok(inTheMail());
+  // The device-local wrap key gone (a browser that dropped it): the new key is sealed under a new one, whose commit fails.
+  await forgetLocalWrapKey(store);
+  idb.state.abortCommits = 1;
+  await assert.rejects(a.receiveMail());
+  assert.ok(inTheMail(), "the hub keeps the mail of a key not stored");
+  assert.equal(await a.receiveMail(), 1);
+  assert.ok(!inTheMail());
+  // A page that comes later opens it (epoch 0 went under the wrap key forgotten).
+  const later = new UserKeyVault(indexedDbKeyStore(idb.factory, "rh-e2e-test"), a.account);
+  assert.equal(await later.withRaw(1, async (key) => key.length), 32);
+});
+
+test("a wrap key kept but handed back as nothing, in a store that keeps new keys, is replaced: what it sealed goes with it, and the new key holds", async () => {
+  const store = new MemoryKeyStore();
+  // As WebKit hands back a stored key it can no longer unseal.
+  await store.put("local-wrap/v1", null);
+  await store.put("uk/a-2/0", { v: 1, iv: new Uint8Array(12), ct: new Uint8Array(48) });
+  await store.put("uk-epochs/a-2", [0]);
+  const vault = new UserKeyVault(store, "a-2");
+  const k1 = raw();
+  assert.ok(await vault.put(1, k1));
+  assert.equal(await store.get("uk/a-2/0"), undefined, "what the old key sealed is forgotten");
+  assert.deepEqual(await vault.epochs(), [1]);
+  assert.equal(await vault.withRaw(1, async (key) => Buffer.from(key).toString("hex")), Buffer.from(k1).toString("hex"));
 });
