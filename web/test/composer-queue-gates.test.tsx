@@ -62,9 +62,13 @@ function held() {
 
 /**
  * The device: messages and decisions recorded and answered (after `gate`, if
- * one is given); the ACP agent list as `agents` answers it.
+ * one is given; the `n`th message refused with `refuse(n)`'s body, as 409); the
+ * ACP agent list as `agents` answers it.
  */
-function device(posted: Posted[], opts: { gate?: () => Promise<void>; agents?: () => Promise<unknown> } = {}): Transport {
+function device(
+  posted: Posted[],
+  opts: { gate?: () => Promise<void>; agents?: () => Promise<unknown>; refuse?: (n: number) => Record<string, unknown> | null } = {},
+): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
@@ -75,7 +79,10 @@ function device(posted: Posted[], opts: { gate?: () => Promise<void>; agents?: (
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
         posted.push({ path: url.pathname, body });
         if (url.pathname.endsWith("/message")) {
+          const n = posted.filter((p) => p.path.endsWith("/message")).length;
           await opts.gate?.();
+          const refusal = opts.refuse?.(n);
+          if (refusal) return Response.json(refusal, { status: 409 });
           return Response.json({ ok: true, qid: `q-${posted.length}` });
         }
         return Response.json({});
@@ -352,6 +359,42 @@ test("a slow send across the session going another instance's and back does not 
   await typeAndSend("second");
   await until("the second send", () => messages(posted).length === 2, 3000);
   assert.deepEqual(messages(posted), ["first", "second"]);
+});
+
+const EXTERNAL = { error: "external_session", hint: "another instance holds this session" };
+const readOnly = () => /another instance holds this session/.test(document.body.textContent ?? "") && !document.querySelector("textarea");
+
+test("a slow send refused as another instance's, the session ours again before the refusal lands, does not leave the composer read-only", async (t) => {
+  const posted: Posted[] = [];
+  const id = "late-external";
+  const gate = held();
+  const page = await mountComposer(device(posted, { gate: gate.wait, refuse: (n) => (n === 1 ? EXTERNAL : null) }), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  await typeAndSend("first");
+  await until("the first send", () => messages(posted).length === 1);
+  await page.move(feed("claude", id, { summary: { scope: "external" } }));
+  await settle();
+  await page.move(feed("claude", id));
+  await settle();
+  await act(async () => gate.release());
+  await settle(80);
+  assert.equal(readOnly(), false, "the refusal is older than the frame that gave the session back");
+  await typeAndSend("second");
+  await until("the second send", () => messages(posted).length === 2, 3000);
+  assert.deepEqual(messages(posted), ["first", "second"]);
+});
+
+test("a send refused as another instance's before any frame says so blocks the composer: the refusal is the news", async (t) => {
+  const posted: Posted[] = [];
+  const id = "early-external";
+  const page = await mountComposer(device(posted, { refuse: () => EXTERNAL }), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  await typeAndSend("first");
+  await until("the refusal", readOnly);
+  // A frame that still says nothing new about the session leaves it so.
+  await page.move(feed("claude", id, { totalItems: 1 }));
+  await settle(80);
+  assert.equal(readOnly(), true);
 });
 
 test("under StrictMode two queued messages go, each once, in order", async (t) => {

@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+import { ApiError, EXTERNAL_SESSION } from "@/api/errors";
 import type { components } from "@/api/schema";
 
 type SessionScope = components["schemas"]["SessionScope"];
@@ -30,4 +32,50 @@ export function externalSendBlock(input: {
   return {
     reason: (stated ? input.sendBlockReason : null) ?? input.refusal?.hint ?? null,
   };
+}
+
+/** A send's error, if it is the `external_session` refusal [`externalSendBlock`] shows. */
+export function externalRefusal(error: unknown): ApiError | null {
+  return error instanceof ApiError && error.code === EXTERNAL_SESSION ? error : null;
+}
+
+/**
+ * Drops a send's `external_session` refusal once it is spent, as
+ * [`externalSendBlock`] needs: when the state frame stops saying external,
+ * which covers the session released by whoever owned it.
+ *
+ * Never while a send is out: there is no refusal to drop then, and a reset
+ * would let go of the send under way. A frame that gave the session back
+ * meanwhile is not forgotten, though: a refusal that lands after it describes
+ * a moment before it, and used to keep the composer read-only until the scope
+ * changed again. That one is dropped as the send settles, and the state read
+ * again (`recheck`), so a session still not ours says so in its own frame.
+ * Any other refusal stays, and the queue it paused with it.
+ */
+export function useSpentRefusalReset(
+  scope: SessionScope,
+  send: { isPending: boolean; error: unknown; reset: () => void },
+  recheck: () => void,
+) {
+  const { isPending, reset } = send;
+  const pending = useRef(isPending);
+  pending.current = isPending;
+  const givenBack = useRef(false);
+  useEffect(() => {
+    if (scope === "external") givenBack.current = false;
+    else if (pending.current) givenBack.current = true;
+    else reset();
+  }, [scope, reset]);
+  const refused = externalRefusal(send.error) !== null;
+  const recheckRef = useRef(recheck);
+  recheckRef.current = recheck;
+  useEffect(() => {
+    if (isPending) return;
+    const spent = givenBack.current && refused;
+    givenBack.current = false;
+    if (spent) {
+      reset();
+      recheckRef.current();
+    }
+  }, [isPending, refused, reset]);
 }

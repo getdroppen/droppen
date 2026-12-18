@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useAcpAgentLook, useAcpAgentPresence } from "@/features/sessions/acp-agent-icons";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ApiError, errorText, EXTERNAL_SESSION } from "@/api/errors";
+import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ChecklistChip, ComposerChoiceChips, ComposerQuota, ContextRing, useComposerChoice } from "@/features/sessions/composer-controls";
@@ -69,7 +69,7 @@ import {
   type OutgoingMessage,
 } from "@/features/sessions/send-receipts";
 import { useOutboxResolution } from "@/features/sessions/use-outbox-resolution";
-import { externalSendBlock } from "@/features/sessions/send-block";
+import { externalRefusal, externalSendBlock, useSpentRefusalReset } from "@/features/sessions/send-block";
 import { ContinueOnAccountButton, looksLikeLoginFailure, type OpenSession } from "@/features/sessions/continue-on-account";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { MachineLink } from "@/app/machine-route";
@@ -558,17 +558,8 @@ export const Composer = memo(function Composer({
 
   // An `external_session` refusal describes the moment it was made, not the
   // session, and a spent one would keep the read-only block over a composer that
-  // can send again. Dropping it when the frame stops saying external covers the
-  // session released by whoever owned it.
-  // Never while a send is out: there is no refusal to drop then, and a reset
-  // would let go of the send under way.
-  const scope = detail.summary.scope;
-  const resetSend = send.reset;
-  const sendPending = useRef(false);
-  sendPending.current = send.isPending;
-  useEffect(() => {
-    if (scope !== "external" && !sendPending.current) resetSend();
-  }, [scope, resetSend]);
+  // can send again (`useSpentRefusalReset`).
+  useSpentRefusalReset(detail.summary.scope, send, onQueueChanged);
 
   const interrupt = useMutation({
     networkMode: "always",
@@ -804,7 +795,7 @@ export const Composer = memo(function Composer({
   const block = externalSendBlock({
     scope: detail.summary.scope,
     sendBlockReason: detail.sendBlockReason,
-    refusal: send.error instanceof ApiError && send.error.code === EXTERNAL_SESSION ? send.error : null,
+    refusal: externalRefusal(send.error),
   });
   if (block) {
     return (
