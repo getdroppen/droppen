@@ -208,7 +208,8 @@ test("the input method's Enter held down when focus leaves the field: its key-up
   g.later(300);
   await act(async () => void g.field.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true })));
   await g.key(keydown("Enter", { repeat: true }));
-  assert.deepEqual(g.seen.map((s) => s.send), [false, true], "after focus went, the field's Enter is the reader's");
+  // A repeat is never a press here, so whose it is says it.
+  assert.deepEqual(g.seen.map((s) => s.ime), [true, false], "after focus went, the field's Enter is the reader's");
 });
 
 test("a key let go ends the grace: a candidate picked with Space, and Enter 60 ms later, sends", async (t) => {
