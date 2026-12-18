@@ -839,13 +839,13 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
         Ok(parsed) => parsed,
         Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
     };
-    execute_request(post(client, base_url, path, token, &parsed)).await
+    let request = client.post(format!("{base_url}{path}")).bearer_auth(token).json(&parsed);
+    execute_request(waiting_as_for(path, request)).await
 }
 
-/// A POST of `body` to `path`, waiting as long as a call to it gets
+/// `request`, a call to `path`, waiting as long as a call to it gets
 /// ([`longer_wait`]).
-fn post(client: &reqwest::Client, base_url: &str, path: &str, token: &str, body: &impl Serialize) -> reqwest::RequestBuilder {
-    let request = client.post(format!("{base_url}{path}")).bearer_auth(token).json(body);
+fn waiting_as_for(path: &str, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     match longer_wait(path) {
         Some(wait) => request.timeout(wait),
         None => request,
@@ -875,7 +875,8 @@ async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut
         Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
     };
     let key = parsed.idempotency_key.clone().unwrap_or_default();
-    match answered(post(client, base_url, AGENTS_SEND_PATH, token, &parsed)).await {
+    let request = client.post(format!("{base_url}{AGENTS_SEND_PATH}")).bearer_auth(token).json(&parsed);
+    match answered(waiting_as_for(AGENTS_SEND_PATH, request)).await {
         Ok(result) => result,
         Err(error) => ToolCallResult::text(
             format!(
