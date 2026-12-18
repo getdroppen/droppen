@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -46,6 +47,9 @@ const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(droppen_provider::AGENT
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum bytes accepted for a single JSON-RPC line on stdin (1 MiB).
 const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// How many calls are answered at once ([`serve_lines`]); the next line is
+/// read once one of them is done.
+const MAX_CALLS_IN_FLIGHT: usize = 16;
 /// Maximum bytes accepted for a `DROPPEN_AGENTS_CONFIG` JSON file (64 KiB).
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
@@ -364,13 +368,31 @@ pub async fn run() -> Result<(), String> {
     serve_lines(rx, stdout, &client, &creds).await
 }
 
+/// Answer the requests on `rx`, a line each, writing each answer to `writer`
+/// as a line of its own once it is ready. Up to [`MAX_CALLS_IN_FLIGHT`] calls
+/// run at once, so a send waiting for its target's agent to start holds up
+/// no `ping`, read or answer behind it; each answer carries its request's
+/// id, and they are written one at a time, in the order they are ready.
 async fn serve_lines<W: Write>(
     mut rx: mpsc::Receiver<std::io::Result<StdinLine>>,
     mut writer: W,
     client: &reqwest::Client,
     creds: &Credentials,
 ) -> Result<(), String> {
-    while let Some(item) = rx.recv().await {
+    let mut running = FuturesUnordered::new();
+    loop {
+        let item = tokio::select! {
+            // A call that is done is answered before another line is read.
+            biased;
+            Some(response) = running.next(), if !running.is_empty() => {
+                write_response(&mut writer, &response)?;
+                continue;
+            }
+            item = rx.recv(), if running.len() < MAX_CALLS_IN_FLIGHT => item,
+        };
+        let Some(item) = item else {
+            break;
+        };
         let line = match item.map_err(|error| format!("stdin read failed: {error}"))? {
             StdinLine::Line(line) => line,
             StdinLine::TooLong => {
@@ -419,7 +441,11 @@ async fn serve_lines<W: Write>(
             continue;
         }
 
-        let response = dispatch(client, creds, id, &req.method, req.params).await;
+        let (method, params) = (req.method, req.params);
+        running.push(async move { dispatch(client, creds, id, &method, params).await });
+    }
+    // Stdin is closed: what is still running is answered, then nothing more.
+    while let Some(response) = running.next().await {
         write_response(&mut writer, &response)?;
     }
     Ok(())
