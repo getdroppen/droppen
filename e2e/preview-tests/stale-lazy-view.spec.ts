@@ -640,12 +640,13 @@ test.describe("stale lazy views after same-port A -> B deployment", () => {
         await waitForSwReady(page);
 
         harness.setBuild("B");
+        const logged: string[] = [];
+        page.on("console", (msg) => void logged.push(msg.text()));
         await page.goto(`${harness.url}/sessions`);
-        // B installs. Whether it takes this page over yet is the browser's
-        // call (Chromium waits for the worker in charge to finish what it is
-        // doing): either way the page runs Build B, the drift this is about.
+        // Desktop Chromium does not hand this page to the new worker within 8 s, on main too: so Build B is checked here itself.
         expect(["took-over", "waiting"]).toContain(await triggerSwUpdate(page));
         expect(await currentPageEntry(page)).toBe(entryB);
+        expect(logged, "Build B's own code ran on the page").toContain("e2e-build-B");
 
         if (dirty) await page.keyboard.press("Control+d");
 
