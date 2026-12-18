@@ -28,7 +28,7 @@ import {
   unwrapUnder,
 } from "../src/lib/e2e/index.js";
 import { recoverySecret } from "../src/lib/hub/recovery-words.js";
-import { ChannelUnavailable, deliverMachineKey, flushPendingReencrypts, mailMachineKey, pendingReencrypts } from "../src/lib/hub/deliver.js";
+import { ChannelUnavailable, clearPendingReencrypt, deliverMachineKey, flushPendingReencrypts, mailMachineKey, notePendingReencrypt, pendingReencrypts } from "../src/lib/hub/deliver.js";
 import { keyName, parseKeyName, UserKeyVault, validKeyName } from "../src/lib/hub/keyring.js";
 import { CloudAccount } from "../src/lib/hub/account.js";
 import { browserStorage, containsBytes, createV2Genesis, FakeCourier, FakeKeysHub, RecordingKeyStore } from "./fake-keys-hub.js";
@@ -266,4 +266,48 @@ test("two pages of a browser keeping different user key epochs at once both keep
   const [mailed, rotated] = await Promise.all([one.put(1, crypto.getRandomValues(new Uint8Array(32))), two.put(2, crypto.getRandomValues(new Uint8Array(32)))]);
   assert.deepEqual([mailed, rotated], [true, true]);
   assert.deepEqual(await new UserKeyVault(store, "a-1").epochs(), [0, 1, 2], "neither page's epoch is dropped from the list");
+});
+
+/** `localStorage` as `storage` until the test ends. */
+function withStorage(t: TestContext, storage: Pick<Storage, "getItem" | "setItem" | "removeItem">): void {
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true, writable: true });
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  });
+}
+
+test("a re-encryption noted while the browser's storage will not take it is still the list this page reads, an emptied one too, until storage takes one again", (t) => {
+  const kept = new Map<string, string>();
+  let full = false;
+  const refuse = () => {
+    if (full) throw new DOMException("the quota has been exceeded", "QuotaExceededError");
+  };
+  withStorage(t, {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => {
+      refuse();
+      kept.set(k, v);
+    },
+    removeItem: (k) => {
+      refuse();
+      kept.delete(k);
+    },
+  });
+  const account = "a-storage-full";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  notePendingReencrypt(account, item("m-1", 1));
+  // Storage still reads, but takes nothing more.
+  full = true;
+  notePendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual(pendingReencrypts(account).map((p) => p.machine).sort(), ["m-1", "m-2"], "what was noted last, not what storage still holds");
+  clearPendingReencrypt(account, item("m-1", 1));
+  clearPendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual(pendingReencrypts(account), [], "emptied, though storage still holds the older list");
+  // Room again: the next one is written, and storage is the list again.
+  full = false;
+  notePendingReencrypt(account, item("m-3", 2));
+  assert.deepEqual(pendingReencrypts(account).map((p) => p.machine), ["m-3"]);
+  assert.equal(kept.size, 1);
 });

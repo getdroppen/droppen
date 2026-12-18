@@ -188,6 +188,12 @@ export interface PendingReencrypt {
 }
 
 const pendingKey = (account: string) => `rh.hub.reencrypt.v2.${account}`;
+/**
+ * The noted lists this page holds in memory: where there is no storage, and
+ * where storage would not take the last write (full) — then what it still
+ * holds is older, and the list here is the one read (an empty one too) until
+ * a write goes through.
+ */
 const pendingMemory = new Map<string, PendingReencrypt[]>();
 
 function isPending(p: unknown): p is PendingReencrypt {
@@ -206,7 +212,7 @@ function isPending(p: unknown): p is PendingReencrypt {
 
 export function pendingReencrypts(account: string): PendingReencrypt[] {
   const s = storage();
-  if (!s) return [...(pendingMemory.get(account) ?? [])];
+  if (!s || pendingMemory.has(account)) return [...(pendingMemory.get(account) ?? [])];
   try {
     const list = JSON.parse(s.getItem(pendingKey(account)) ?? "[]") as unknown;
     return Array.isArray(list) ? list.filter(isPending) : [];
@@ -224,6 +230,7 @@ function savePending(account: string, list: PendingReencrypt[]): void {
   try {
     if (list.length) s.setItem(pendingKey(account), JSON.stringify(list));
     else s.removeItem(pendingKey(account));
+    pendingMemory.delete(account);
   } catch {
     pendingMemory.set(account, list);
   }
