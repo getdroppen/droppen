@@ -28,7 +28,6 @@ import {
   confirmDecision,
   DecisionTimedOut,
   DecisionUnconfirmed,
-  inDoubt,
   lookAgain,
   noteRecord,
   noteRefused,
@@ -191,7 +190,7 @@ function RequestCard({
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
     // What to settle travels with the action: never the card's props at the time it lands.
-    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle; late: boolean; draftKey: string | null }) => {
+    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle; draftKey: string | null }) => {
       if (action.kind === "look") return lookAgain(target, route(target));
       const release = registerUnsavedState("question-draft");
       try {
@@ -220,29 +219,28 @@ function RequestCard({
       const storage = browserStorage();
       if (storage && draftKey) noteAnswerReplied(storage, draftKey, target.requestId);
     },
-    onError: (error, { target, late }) => {
-      const settled = settledQuestionOf(error);
-      if (settled) noteRefused(target, settled, late);
+    // A refusal naming the question settled may name a moment the device takes back: see `noteRefused`.
+    onError: (error, { target }) => {
+      if (settledQuestionOf(error)) noteRefused(target);
     },
     // The mutation's own, not the call's: it runs with the card gone too.
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (action: Settle) => {
-    // After one of this page's went unanswered, a refusal may name that one: see `noteRefused`.
-    const late = target !== null && inDoubt(target);
     if (!target || !takeDecision(target, action.kind === "look")) return;
     // Out until its reply, for every page that shares the draft: see `noteAnswerSent`.
     const storage = browserStorage();
     if (action.kind === "answer" && storage && draftKey) noteAnswerSent(storage, draftKey, target.requestId);
     try {
-      settle.mutate({ target, action, late, draftKey });
+      settle.mutate({ target, action, draftKey });
     } catch {
       // It never started: the request is given back, as a failed settle gives it.
       releaseDecision(target);
     }
   };
-  // A lost race is not an error to show: the card simply turns into what the
-  // winner left, who and when included.
+  // A refusal naming the question settled is not an error to show: the card
+  // is shut as listed decided, and draws the winner (who and when included)
+  // once the session's state lists it (see `noteRefused`).
   const failure = settle.error;
   const refusal =
     !failure || settledQuestionOf(failure) || failure instanceof DecisionUnconfirmed

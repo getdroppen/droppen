@@ -765,6 +765,44 @@ test("an expired question's answer with no reply, its page gone: another page of
   assert.equal(Object.keys(localStorage).filter((k) => k.startsWith(key)).length, 0, "and so does the note that it was out");
 });
 
+test("an answer refused at once (409) with the question answered, which the device then takes back, the session's state listing it expired all along: never drawn answered, it can be checked again, drawn again or not, and goes again only by a press", async (t) => {
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const session = { source: "claude" as const, id: "s-first-409" };
+  const expired = { ...record("first-409"), state: "expired" } as SessionQuestion;
+  // Another screen's answer, taken on the device and not yet sent: this page's is refused with it. Its send then fails.
+  const taken = { ...expired, state: "answered", answers: { [COLOUR.question]: "Blue" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
+  let onDevice = taken;
+  const answer = () =>
+    posted.length === 1
+      ? Promise.resolve(Response.json({ error: "question_settled", hint: "already answered", question: taken }, { status: 409 }))
+      : Promise.resolve(answered("first-409", "Green")());
+  harness.openLocalMachine(device(posted, answer, async () => Response.json({ questions: [onDevice] }), looked));
+  localStorage.clear();
+  const card = (current: SessionQuestion) => <QuestionCard item={call("first-409")} record={current} session={session} />;
+  const page = await harness.mountTree(card(expired), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("refused", () => posted.length === 1);
+  await settle(60);
+  assert.equal(document.querySelector('[data-settled="answered"]') === null, true, "a refusal naming the question answered is not drawn as its answer");
+  assert.equal(document.querySelector("[data-question-unconfirmed]") !== null, true, "it says the device lists it answered, and offers to check again");
+  // The device takes the other answer back; the session's state never listed it answered.
+  onDevice = expired;
+  await act(async () => page.rerender(<span />));
+  await act(async () => page.rerender(card({ ...expired })));
+  await settle(60);
+  assert.equal(document.querySelector('[data-settled="answered"]') === null, true, "drawn again: still not drawn answered");
+  assert.equal(other()[0]?.value, "Green", "the typed answer is there");
+  await pressLook("[data-question-look]");
+  await until("looked again: open, so it can be answered", () => document.querySelector("[data-question-unconfirmed]") === null, 2000);
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("answered, by a press", () => posted.length === 2);
+  await until("settled on its reply", () => document.querySelector('[data-settled="answered"]') !== null);
+});
+
 test("a press after an unanswered one, refused with the first one's taken answer (409) that the device then takes back: never drawn answered, and it goes again only by a press, drawn again or not", async (t) => {
   quickTimeout(t);
   const posted: Posted[] = [];

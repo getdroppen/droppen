@@ -15,18 +15,19 @@
  * asked what became of the request instead (`sendDecision`), and a decision
  * is never sent again unasked.
  *
- * What the device lists is not the last word, though, whether a look reads it
- * or the session's own state brings it. The device marks a decision taken
- * before it delivers it (an expired question's answer before its message is
- * sent, a permission before it is written to the CLI), and takes it back if
- * delivering fails; and a list can leave a request out. So while a decision
- * of this page's has had no answer of its own ([`useDecisionInDoubt`]: still
- * out, or given up on, refused, or beaten by a `409`), a request listed
- * decided may be that moment: nothing is let go for it. A look lets a decision
- * be made again only when it lists the request still open; anything else keeps
- * the request shut ([`useDecisionUnconfirmed`]) until a look finds it open, or
- * the session's state, having listed it decided, lists it open again: taken
- * back ([`noteRecord`]).
+ * What the device lists is not the last word, though, whether a look reads it,
+ * a `409` names it, or the session's own state brings it. The device marks a
+ * decision taken before it delivers it (an expired question's answer before
+ * its message is sent, a permission before it is written to the CLI), and
+ * takes it back if delivering fails; and a list can leave a request out. So
+ * while a decision of this page's has had no answer of its own
+ * ([`useDecisionInDoubt`]: still out, or given up on, refused, or beaten by a
+ * `409`), a request listed decided may be that moment: nothing is let go for
+ * it. A look lets a decision be made again only when it lists the request
+ * still open; anything else, and a `409`, keeps the request shut
+ * ([`useDecisionUnconfirmed`]) until a look finds it open, or the session's
+ * state, having listed it decided, lists it open again: taken back
+ * ([`noteRecord`]).
  */
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { MachineKey } from "@/lib/machines/key";
@@ -100,7 +101,7 @@ export function releaseDecision(target: DecisionTarget): void {
  * What the device answered for `target`: the request as it left it, drawn
  * until the session's state lists it decided too ([`noteRecord`]).
  */
-export function noteDecided(target: DecisionTarget, record: unknown): void {
+function noteDecided(target: DecisionTarget, record: unknown): void {
   keep(decided, keyOf(target), record);
   changed();
 }
@@ -112,24 +113,22 @@ export function confirmDecision(target: DecisionTarget, record: unknown): void {
 }
 
 /**
- * A decision refused with the request as another left it (a `409`). Fresh,
- * that is the race lost, and drawn as the winner left it. After one of this
- * page's went unanswered (`late`), it may be that one, taken and not yet
- * delivered: the request is shut as listed decided, and nothing is drawn
- * decided until the session's state says so.
+ * A decision refused with the request as another left it (a `409`). That may
+ * be another screen's decision, delivered; or one the device has only taken,
+ * another screen's or one of this page's that went unanswered, and takes back
+ * if delivering it fails. Which, nobody here can tell, so nothing is drawn
+ * decided on it: the request is shut as listed decided (`seen`) until the
+ * session's state says more ([`noteRecord`]) or a look finds it open
+ * ([`lookAgain`]).
  */
-export function noteRefused(target: DecisionTarget, record: unknown, late: boolean): void {
-  if (!late) return noteDecided(target, record);
-  const doubt = doubts.get(keyOf(target));
-  if (doubt && doubt.shut !== "seen") {
+export function noteRefused(target: DecisionTarget): void {
+  const key = keyOf(target);
+  const doubt = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
+  if (!doubts.has(key)) keep(doubts, key, doubt);
+  if (doubt.shut !== "seen") {
     doubt.shut = "seen";
     changed();
   }
-}
-
-/** Whether a decision of this page's on `target` has had no answer of its own yet. */
-export function inDoubt(target: DecisionTarget): boolean {
-  return doubts.has(keyOf(target));
 }
 
 /**
