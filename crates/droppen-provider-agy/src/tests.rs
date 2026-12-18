@@ -51,7 +51,9 @@ impl Drop for ChildPathGuard {
 /// - `agy usage --json` (returning per-HOME quota JSON)
 /// - `agy acp ...` (minimal JSON-RPC 2.0 ACP server supporting `initialize`,
 ///   `session/new`, `session/prompt`, and simulating a rate limit on a
-///   configured `--gemini-dir` marker)
+///   configured `--gemini-dir` marker); in the working directory, a
+///   `fail_load_internal` file answers `session/load` with an internal error,
+///   and a `replay_on_load` file has it replay three updates before it answers
 fn install_fake_agy(bin_dir: &Path, log_file: &Path, limit_marker: Option<&str>) -> PathBuf {
     let log_json = serde_json::to_string(&log_file.display().to_string()).expect("log path json");
     let marker_py = match limit_marker {
@@ -280,6 +282,15 @@ if args and args[0] == "acp":
                 sys.stdout.write(json.dumps(err) + "\n")
                 sys.stdout.flush()
                 continue
+            if os.path.exists(os.path.join(os.getcwd(), "fail_load_internal")):
+                err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32603, "message": "internal error"}}}}
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
+                continue
+            if os.path.exists(os.path.join(os.getcwd(), "replay_on_load")):
+                for i in range(3):
+                    update = {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"replayed {{i}}"}}}}
+                    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": sid, "update": update}}}}) + "\n")
             if "bad-mcp" in mcp_names:
                 err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "failed to start MCP server bad-mcp"}}}}
                 sys.stdout.write(json.dumps(err) + "\n")
@@ -1690,3 +1701,6 @@ async fn legacy_unbound_agy_session_lazily_binds_to_agy_local_on_resume() {
         "legacy unbound AGY session must be lazily bound to AGY Local"
     );
 }
+
+/// Reopening an idle session's conversation, or not.
+mod reopen_refusal;

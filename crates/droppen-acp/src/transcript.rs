@@ -60,22 +60,65 @@ pub async fn read_header(file_path: &Path) -> Option<Header> {
 /// `session` header), alongside its original `cwd`.
 pub async fn read_latest_header(file_path: &Path) -> Option<Header> {
     let mut header = read_header(file_path).await?;
-    if let Ok(lines) = read_tail_lines(file_path, HEAD_BYTES as u64).await {
-        for line in lines.iter().rev() {
-            if !line.contains("\"session_switch\"") {
-                continue;
-            }
-            if let Some(entry) = try_parse(line) {
-                if entry.get("type").and_then(Value::as_str) == Some("session_switch") {
-                    if let Some(next_id) = entry.get("agentSessionId").and_then(Value::as_str).filter(|id| valid_id(id)) {
-                        header.agent_session_id = Some(next_id.to_owned());
-                        break;
-                    }
-                }
-            }
-        }
+    if let Some(next_id) = latest_switch(file_path).await {
+        header.agent_session_id = Some(next_id);
     }
     Some(header)
+}
+
+const SWITCHES_MAX: usize = 256;
+
+/// How far each transcript has been read for [`latest_switch`], and what it said.
+static SWITCHES: LazyLock<droppen_sessions::util::BoundedMap<PathBuf, (u64, Option<String>)>> =
+    LazyLock::new(|| droppen_sessions::util::BoundedMap::new(SWITCHES_MAX));
+
+/// The `agentSessionId` the newest `session_switch` record names, however
+/// far from the end it is: a session goes on for megabytes after a switch,
+/// and the id it then reopens with is that one, not the header's.
+///
+/// The first ask reads the file back to front until it finds one, the whole
+/// file when there is none, a chunk at a time ([`BackwardLines`]); later asks
+/// read only what was appended since, with [`CHOICE_OVERLAP`] for a line still
+/// being written then. A read that fails is not remembered.
+///
+/// [`BackwardLines`]: droppen_sessions::util::BackwardLines
+async fn latest_switch(file_path: &Path) -> Option<String> {
+    let len = tokio::fs::metadata(file_path).await.ok()?.len();
+    let known = SWITCHES.get(file_path).filter(|(read, _)| *read <= len);
+    if let Some((read, id)) = &known {
+        if *read == len {
+            return id.clone();
+        }
+    }
+    let budget = known.as_ref().map_or(u64::MAX, |(read, _)| len - read + CHOICE_OVERLAP);
+    let mut lines = droppen_sessions::util::BackwardLines::open_until(file_path, len, budget).await.ok()?;
+    let newest = loop {
+        match lines.next_line().await {
+            Ok(Some(line)) if line.contains("\"session_switch\"") => {
+                if let Some(id) = try_parse(&line).as_ref().and_then(switched_to) {
+                    break Some(id);
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break None,
+            Err(_) => return known.and_then(|(_, id)| id),
+        }
+    };
+    let id = newest.or_else(|| known.and_then(|(_, id)| id));
+    SWITCHES.insert(file_path.to_path_buf(), (len, id.clone()));
+    id
+}
+
+/// The native id a `session_switch` record moved the session to.
+fn switched_to(entry: &Map<String, Value>) -> Option<String> {
+    if entry.get("type").and_then(Value::as_str) != Some("session_switch") {
+        return None;
+    }
+    entry
+        .get("agentSessionId")
+        .and_then(Value::as_str)
+        .filter(|id| valid_id(id))
+        .map(str::to_owned)
 }
 
 const CHOICES_MAX: usize = 256;
@@ -321,5 +364,7 @@ pub async fn purge_archived_dir(dir: &Path, cutoff_ms: i64, skip: &(dyn Fn(&str)
     }
 }
 
+#[cfg(test)]
+mod latest_header_tests;
 #[cfg(test)]
 mod tests;
