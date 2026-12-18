@@ -29,6 +29,18 @@ fn gate_send(cfg: &Arc<Mutex<HarnessConfig>>, id: &str) -> (oneshot::Receiver<()
     (entered_rx, release_tx)
 }
 
+/// Hold the next lookup of session `id` ([`HarnessConfig::find_gates`]):
+/// told when it begins, and released when it is to find the session.
+fn gate_find(cfg: &Arc<Mutex<HarnessConfig>>, id: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    cfg.lock()
+        .unwrap()
+        .find_gates
+        .insert((Source::Claude, id.to_string()), (entered_tx, release_rx));
+    (entered_rx, release_tx)
+}
+
 /// A send of `message` to `claude/target`, under `key` if one is given.
 fn to_target(message: &str, delivery: SendDeliveryMode, key: Option<&str>) -> SendAgentMessageBody {
     SendAgentMessageBody {
@@ -372,6 +384,53 @@ async fn a_message_refused_after_its_client_went_away_leaves_nothing_behind() {
         .expect("aged");
     droppen_workbench::files::FileRoots::of(&state.drive.paths).sweep_uploads().await;
     assert!(!upload.exists(), "an attachment never sent is swept");
+}
+
+/// A pick saved while a person's message is still being looked up, before
+/// it is handed over, and after its client went away, stays: the message is
+/// on its way from the moment it comes, so the pick comes after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pick_saved_while_a_message_given_up_on_is_looked_up_stays() {
+    let (_dir, state, cfg) = sender_and_target();
+    let (entered, release) = gate_find(&cfg, "target");
+    let handler = tokio::spawn(send_message(
+        State(state.clone()),
+        droppen_auth::MaybeIdentity(None),
+        None,
+        ApiPath((Source::Claude, "target".to_string())),
+        ApiJson(SendMessage {
+            text: "looked up slowly".to_string(),
+            model: Optional(Some("model-it-carries".to_string())),
+            effort: Default::default(),
+            permission: Default::default(),
+            account_id: None,
+            images: Default::default(),
+            files: Default::default(),
+            client_message_id: Default::default(),
+        }),
+    ));
+    given_up(handler, entered).await;
+    let picked = ComposerChoice {
+        model: Optional(Some("model-picked-after".to_string())),
+        ..Default::default()
+    };
+    state
+        .drive
+        .composer
+        .update(Source::Claude, ModelRule::NAMED, Some("target"), &picked)
+        .await
+        .expect("picked");
+    let _ = release.send(());
+
+    let on_its_way = || droppen_instance::db::at(state.drive.paths.config_db()).kv_get(droppen_instance::db::scope::COMPOSER_SENDING, "claude/target");
+    settled("the message delivered and settled", || {
+        delivered(&cfg, "target", "looked up slowly") == 1 && on_its_way().is_none()
+    })
+    .await;
+    assert_eq!(
+        state.drive.composer.session(Source::Claude, "target").and_then(|choice| choice.model.0).as_deref(),
+        Some("model-picked-after")
+    );
 }
 
 /// A pick saved while a person's message is on its way stays as it was

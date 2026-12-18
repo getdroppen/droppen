@@ -13,7 +13,7 @@ use gotcha::{api, GotchaRouter, Json, Schematic, State};
 use serde::{Deserialize, Serialize};
 
 use super::attachments::resolve_attachments;
-use super::composer_prefs::ComposerChoice;
+use super::composer_prefs::{ComposerChoice, Sending};
 use super::idempotent::{self, Begun, Key};
 use crate::feed;
 use droppen_accounts::store::{AccountError, AccountProvider};
@@ -316,12 +316,22 @@ pub async fn send_message(
         body.permission.as_deref(),
         &body.account_id,
     )?;
+    // On its way from here, before anything is looked up or the session
+    // started: a pick saved meanwhile comes after it, and is kept over the
+    // settings it carries, whatever becomes of the client.
+    let sending = state.drive.composer.sending(source, &id);
     let Some(client_id) = body.client_message_id.0.clone() else {
         // On a task of its own, as a keyed send is: a message whose session
         // has to start first can be handed over after its client went away,
         // and is then settled as if it had stayed — its attachments marked
         // sent, its settings kept, the session's hop streak reset.
-        return tokio::spawn(deliver_message(state, source, id, body, None, by, sender))
+        let handover = Handover {
+            qid: None,
+            by,
+            sender,
+            sending,
+        };
+        return tokio::spawn(deliver_message(state, source, id, body, handover))
             .await
             .unwrap_or_else(|_| Err(ApiError::internal("failed to deliver the message")))
             .map(Json);
@@ -342,7 +352,13 @@ pub async fn send_message(
         Begun::Owned { qid } => {
             let work = {
                 let (state, id) = (state.clone(), id.clone());
-                async move { Ok((to_answer(&deliver_message(state, source, id, body, Some(qid), by, sender).await?)?, None)) }
+                let handover = Handover {
+                    qid: Some(qid),
+                    by,
+                    sender,
+                    sending,
+                };
+                async move { Ok((to_answer(&deliver_message(state, source, id, body, handover).await?)?, None)) }
             };
             let answer = idempotent::settle(receipts, client_id, work).await?;
             // The receipt the answer just wrote rides on the next state frame.
@@ -363,18 +379,20 @@ enum Sender {
     Plugin,
 }
 
-/// Everything [`send_message`] does once its body is valid and, for a named
-/// message, its id is claimed: `qid` is the queue id that claim chose, and
-/// `by` and `sender` who is sending it.
-async fn deliver_message(
-    state: DriveState,
-    source: Source,
-    id: String,
-    body: SendMessage,
+/// How a message through [`send_message`] is handed over: the queue id a
+/// named message's claim chose, who is sending it, and its place among the
+/// messages on their way to the session, taken as it came ([`Sending`]).
+struct Handover {
     qid: Option<String>,
     by: Option<String>,
     sender: Sender,
-) -> Result<SendMessageResult, ApiError> {
+    sending: Sending,
+}
+
+/// Everything [`send_message`] does once its body is valid and, for a named
+/// message, its id is claimed.
+async fn deliver_message(state: DriveState, source: Source, id: String, body: SendMessage, handover: Handover) -> Result<SendMessageResult, ApiError> {
+    let Handover { qid, by, sender, sending } = handover;
     let drive = &state.drive;
     let images = body.images.0.unwrap_or_default();
     let attachments = body.files.0.unwrap_or_default();
@@ -498,10 +516,6 @@ async fn deliver_message(
         Sender::Person => drive.agent_status.note_user_input(source, &id, qid.as_deref()),
         Sender::Plugin => drive.agent_status.note_plugin_input(source, &id, qid.as_deref()),
     };
-    // On its way from here: the settings it ran under are kept below only
-    // where no pick, and no message sent after it, came first, however long
-    // the session took to take it.
-    let sending = drive.composer.sending(source, &id);
     let sent = match drive
         .providers
         .send_to_session(source, &id, summary.cwd.as_ref().map(String::as_str), &body.text, &options)

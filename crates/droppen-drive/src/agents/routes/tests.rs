@@ -126,6 +126,10 @@ struct HarnessConfig {
     /// sends fail by that time. Its future dropped before then, nothing is
     /// handed over.
     send_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    /// A gate per session for `MockReader::find`, `(entered_tx, release_rx)`:
+    /// the next lookup of the session says it began, and finds it once
+    /// released, as a slow read of its transcript does.
+    find_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 struct MockReader {
@@ -213,7 +217,14 @@ impl Transcripts for MockReader {
         Box::pin(std::future::ready(out))
     }
     fn find<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, Option<SessionSummary>> {
-        Box::pin(std::future::ready(self.summary(id)))
+        let gate = self.cfg.lock().unwrap().find_gates.remove(&(self.source, id.to_string()));
+        Box::pin(async move {
+            if let Some((entered, release)) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+            self.summary(id)
+        })
     }
     fn is_archived<'a>(&'a self, _: &'a Paths, id: &'a str) -> BoxFuture<'a, bool> {
         let archived = self.cfg.lock().unwrap().archived.contains(&(self.source, id.to_string()));
