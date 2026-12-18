@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { QueryClient } from "@tanstack/react-query";
 import { addressOn, CountedPipe, endHubShell, HubShell, mainMachine, selectedMachine, switchPath } from "../src/features/cloud/hub-shell.js";
-import type { Pipe, PipeMessage } from "../src/lib/transport/tunnel.js";
+import type { Pipe, PipeMessage, PipeMeta, PipeOpener } from "../src/lib/transport/tunnel.js";
 import { type AccountMain, HubApiError } from "../src/lib/hub/api.js";
 import { connLog } from "../src/lib/connection-log.js";
 import { MuxError } from "../src/lib/e2e/mux.js";
@@ -1547,17 +1547,21 @@ test("CountedPipe forwards optional ack and drain only when inner defines them, 
  * `key`'s agent as the page's key check meets it over the machine's channel:
  * `/rh/info` answered by hand (`infos`, each with the agent's epoch), every
  * `/rh/machine-key` post recorded; the key read back from the keyring by hand
- * too (`keys`). The chain names `latest` as the newest epoch.
+ * too (`keys`). The chain names `latest` as the newest epoch. The channel's
+ * installs are counted (`installed`, `moved`: its listeners told a moment
+ * later, as a seamless move tells them), and its close can come (`ending`):
+ * pipes bound to an install before (`bound`) then fail, and open nothing.
  */
 function agentEnd(shell: HubShell, account: ReturnType<typeof fakeAccount>, key: string, latest = 1) {
   const channel = shell.machine(key)!.channel;
   const end = { infos: [] as ((mkEpoch: number) => void)[], posts: [] as string[], keys: [] as ((bytes: Uint8Array | null) => void)[], pipes: 0 };
+  const installs = { n: 0, ending: false };
   Object.assign(account, {
     machineKeyBytes: () => new Promise<Uint8Array | null>((resolve) => end.keys.push(resolve)),
     assertNotForked: () => undefined,
   });
   account.chain.latestMachineEpoch = () => latest as never;
-  channel.open = (_kind, meta) => {
+  const agentPipe = (meta: PipeMeta): Pipe => {
     end.pipes++;
     let sent = "";
     const answer = (status: number, body: unknown) =>
@@ -1583,11 +1587,39 @@ function agentEnd(shell: HubShell, account: ReturnType<typeof fakeAccount>, key:
     };
     return pipe;
   };
-  /** A channel installed (opened, moved), as `MachineChannel` tells it. */
-  const installed = () => {
+  channel.open = (_kind, meta) => agentPipe(meta);
+  (channel as unknown as { bound(): (PipeOpener & { current(): boolean }) | null }).bound = () => {
+    if (installs.ending) return null;
+    const at = installs.n;
+    const current = () => at === installs.n && !installs.ending;
+    return {
+      current,
+      open: (_kind, meta) => {
+        if (current()) return agentPipe(meta);
+        const gone: Pipe = { send: () => undefined, close: () => undefined, onmessage: null, onclose: null };
+        queueMicrotask(() => gone.onclose?.(4502));
+        return gone;
+      },
+    };
+  };
+  const tell = () => {
     for (const fn of [...(channel as unknown as { openListeners: Set<() => void> }).openListeners]) fn();
   };
-  return { end, installed };
+  /** A channel installed (opened, moved), as `MachineChannel` tells it. */
+  const installed = () => {
+    installs.n++;
+    tell();
+  };
+  /** Moved: the new channel is in at once, its listeners told only a while later. */
+  const moved = () => {
+    installs.n++;
+    setTimeout(tell, 5);
+  };
+  /** The channel's close came: it is ending, though not done with what came before (still `open`). */
+  const ending = () => {
+    installs.ending = true;
+  };
+  return { end, installed, moved, ending };
 }
 
 test("the agent key check: a key read slowly is not posted once its device was let go of, and its channel is not opened again for it", async (t) => {
@@ -1670,4 +1702,56 @@ test("the agent key check: the chain naming a new epoch before its key is here c
   account.changed();
   await flush(10);
   assert.equal(end.infos.length, 2);
+});
+
+test("the agent key check: one under way when the channel's close came (still open, ending) posts nothing, tells nothing, and dials nothing", async (t) => {
+  const { link, account, shell } = world([{ id: "m-key-d" }]);
+  link.set("m-key-d", "online");
+  shell.start();
+  t.after(() => shell.stop());
+  const dials = dialer(shell, "m-key-d");
+  const { end, installed, ending } = agentEnd(shell, account, "m-key-d");
+  shell.select("m-key-d");
+  await until(() => shell.machine("m-key-d")!.transport.current === "live");
+  installed();
+  await until(() => end.infos.length === 1);
+  end.infos[0]!(0);
+  await until(() => end.keys.length === 1);
+  // The close reaches the channel while the key is read: its status still says open.
+  ending();
+  const ensures = dials.ensures;
+  end.keys[0]!(new Uint8Array(32));
+  await flush(20);
+  assert.equal(shell.machine("m-key-d")!.channel.status, "open");
+  assert.deepEqual(end.posts, [], "no key posted on a channel ending");
+  assert.equal(dials.ensures, ensures, "nor a channel dialled for it");
+  assert.equal(agentKeyState("m-key-d"), undefined);
+});
+
+test("the agent key check: a post that comes after a seamless move but before the move is told goes nowhere; the agent is checked on the new channel once it is", async (t) => {
+  const { link, account, shell } = world([{ id: "m-key-e" }]);
+  link.set("m-key-e", "online");
+  shell.start();
+  t.after(() => shell.stop());
+  dialer(shell, "m-key-e");
+  const { end, installed, moved } = agentEnd(shell, account, "m-key-e");
+  shell.select("m-key-e");
+  await until(() => shell.machine("m-key-e")!.transport.current === "live");
+  installed();
+  await until(() => end.infos.length === 1);
+  end.infos[0]!(0);
+  await until(() => end.keys.length === 1);
+  // Moved; the key read back before the page hears of the move.
+  moved();
+  end.keys[0]!(new Uint8Array(32));
+  await flush(3);
+  assert.deepEqual(end.posts, [], "not posted on the channel moved from, nor on the new one unasked");
+  assert.equal(agentKeyState("m-key-e"), undefined);
+  // Told of the move: the agent is asked again on the new channel, and handed its key there.
+  await until(() => end.infos.length === 2, "asked again on the new channel", 2_000);
+  end.infos[1]!(0);
+  await until(() => end.keys.length === 2);
+  end.keys[1]!(new Uint8Array(32));
+  await until(() => agentKeyState("m-key-e") === "updated");
+  assert.equal(end.posts.length, 1);
 });

@@ -838,6 +838,22 @@ export class MachineChannel implements PipeOpener {
   }
 
   open(kind: PipeKind, meta: PipeMeta): Pipe {
+    return this.pipe(kind, meta, () => this.ensure());
+  }
+
+  /**
+   * Pipes on the channel installed now and on no other: once that one is let
+   * go of — closed, its close come (ending), moved from — they fail, and
+   * none opens (dials) a channel again. `null` while none is up.
+   */
+  bound(): (PipeOpener & { current(): boolean }) | null {
+    const driver = this.live();
+    if (!driver) return null;
+    const current = () => this.live() === driver;
+    return { current, open: (kind, meta) => this.pipe(kind, meta, () => (current() ? Promise.resolve(driver) : Promise.reject(new Error("that channel was let go of")))) };
+  }
+
+  private pipe(kind: PipeKind, meta: PipeMeta, on: () => Promise<ChannelDriver>): Pipe {
     // A head that cannot be written (a path over 64 KiB) throws here, before anything is counted.
     let head: Uint8Array;
     try {
@@ -850,7 +866,7 @@ export class MachineChannel implements PipeOpener {
       this.pipesOpen = Math.max(0, this.pipesOpen - 1);
     });
     this.pipesOpen += 1;
-    this.ensure().then(
+    on().then(
       (driver) => {
         // The channel refusing the stream (a head over `MAX_META`, every stream in use) fails the pipe: never one left waiting.
         let stream: ReturnType<ChannelDriver["open"]>;

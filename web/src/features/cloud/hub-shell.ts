@@ -538,30 +538,33 @@ export class HubMachine implements MachineDriver {
    */
   recheckKey(force = false): void {
     const { account } = this.opts;
-    if (!account.isAdmin || this.disposed || this.channel.status !== "open") return;
+    // On the channel up now only: one let go of (closed, ending, moved from) fails what is asked on it, and dials nothing.
+    const on = this.channel.bound();
+    if (!account.isAdmin || this.disposed || !on) return;
     const latest = account.chain?.latestMachineEpoch(this.key) ?? null;
     // Asked again while one runs (a newer epoch, the channel open again): that one's answer is dropped, and this asked once it ends.
     this.keyCheck.run(latest, force, {
-      agentEpoch: () => agentKeyEpoch(this.channel),
+      agentEpoch: () => agentKeyEpoch(on),
       keyBytes: (epoch) => account.machineKeyBytes(this.key, epoch),
       // No key leaves a page whose view forked, however long the check took to get here.
       post: (body) => {
         account.assertNotForked();
-        return postMachineKey(this.channel, body);
+        return postMachineKey(on, body);
       },
       // Nor one that no longer manages the account or has the machine open, nor for an epoch no longer the newest.
-      live: () => account.isAdmin && !this.disposed && this.channel.status === "open" && (account.chain?.latestMachineEpoch(this.key) ?? null) === latest,
+      live: () => account.isAdmin && !this.disposed && on.current() && (account.chain?.latestMachineEpoch(this.key) ?? null) === latest,
     });
   }
 
   /** A re-encryption asked for while the channel could not open (the key went by mailbox) is asked again once it does. */
   private flushReencrypts(): void {
     const { account } = this.opts;
-    if (this.channel.status !== "open" || this.flushing || this.disposed || !pendingReencrypts(account.account).some((p) => p.machine === this.key)) return;
+    const on = this.channel.bound();
+    if (!on || this.flushing || this.disposed || !pendingReencrypts(account.account).some((p) => p.machine === this.key)) return;
     this.flushing = true;
     void flushPendingReencrypts(account.account, this.key, (item) => account.pinnedMachineKey(item), (body) => {
       account.assertNotForked();
-      return postMachineKey(this.channel, body);
+      return postMachineKey(on, body);
     })
       .catch((error: unknown) => console.warn("cloud: re-encryption:", error))
       .finally(() => {
