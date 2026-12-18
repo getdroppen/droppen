@@ -860,10 +860,11 @@ export class RenewalRunner {
         !this.elsewhere(host)
       );
     });
-    this.schedule();
+    this.schedule(now);
     const next = renewalOrder(due, exposed, (h) => account.renews(h))[0];
-    // Renewed: what it changed may make the next one due. Failed: woken for its next try (`failed` set when).
+    // Renewed: what it changed may make the next one due. Failed: woken for its next try (`failed` set when), at once if that went by meanwhile.
     if (next && (await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) this.again = true;
+    else if (next && (this.runs.get(next)?.nextMs ?? Infinity) <= this.now()) this.again = true;
     else if (next) this.schedule();
   }
 
@@ -908,7 +909,7 @@ export class RenewalRunner {
   }
 
   /**
-   * Wake for the earliest retry that is due later — and for when another
+   * Wake for the earliest retry that is due later than `now` (the clock a caller judged what is due on, so none slips between) — and for when another
    * page's attempt or staging is to be taken for abandoned ({@link abandoned}):
    * a staging is committed only by the page that asked for it (or, should that
    * one go away, the next page of its browser: `CloudAccount.resumeRenewal`),
@@ -916,13 +917,12 @@ export class RenewalRunner {
    * withdraw it and start again, while the host waits with its device role
    * suspended.
    */
-  private schedule(): void {
+  private schedule(now = this.now()): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    const now = this.now();
     const retries = [...this.runs.values()].map((r) => (r.outcome === null && r.nextMs !== null && r.nextMs > now ? r.nextMs : Infinity));
     // By the hub's clock, as `abandoned` reads it: on this page's, a moment past.
-    const skew = this.hubNow() - now;
+    const skew = this.hubNow() - this.now();
     const abandons = (this.view?.hosts ?? []).flatMap((row) => {
       const at = this.running === row.host ? null : abandonsAt(row);
       return at === null || at - skew + 1000 <= now ? [] : [at - skew + 1000];

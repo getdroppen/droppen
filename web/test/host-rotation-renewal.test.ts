@@ -3010,3 +3010,89 @@ test("the runner: a retry that fails is tried again at its next delay, with noth
   assert.equal(agents.rotateCalls.length, 4, "the first try and one for each delay");
   runner.stop();
 });
+
+test("the runner: a look just before a retry is due wakes for it, though the clock moves on before the look ends", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  let t = 1_000_000;
+  // Armed: the next read of the clock gives `t`, and every read after it a moment later (the retry time).
+  let moveOn: number | null = null;
+  const now = () => {
+    if (moveOn === null) return t;
+    const read = t;
+    t = moveOn;
+    moveOn = null;
+    return read;
+  };
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [60_000, 60_000, 60_000], now });
+  runner.start();
+  await until(() => runner.status("m-1").kind === "retrying");
+  const at = (runner.status("m-1") as { atMs: number }).atMs;
+  agents.rotateError = null;
+  // Something else makes the runner look a moment before the retry is due — and the clock reaches it during that look.
+  t = at - 1;
+  let armed = true;
+  const off = runner.onChange(() => {
+    // The last word before what is due is read: the clock moves on right after that read.
+    if (armed) {
+      armed = false;
+      moveOn = at;
+    }
+  });
+  link.set("m-9", "online");
+  await until(() => rotated(a).length === 1, "the retry still goes, woken for");
+  off();
+  assert.equal(agents.rotateCalls.length, 2);
+  runner.stop();
+});
+
+test("the runner: a retry whose time went by while the hub's renewals were read again after the failure goes then, once — and not while its host is offline", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  let t = 1_000_000;
+  // Nothing the account says wakes the runner here (it says plenty during an attempt): only its own looks, presence and its timer.
+  const onChange = a.onChange.bind(a);
+  a.onChange = () => onChange(() => undefined);
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [40, 60_000, 60_000], now: () => t });
+  // The read after the failure is held while the clock passes the retry's time (a slow hub, a page asleep).
+  let release: (() => void) | null = null;
+  const rotations = a.api.rotations.bind(a.api);
+  a.api.rotations = async (token) => {
+    if (release === null && runner.status("m-1").kind === "retrying") {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return rotations(token);
+  };
+  runner.start();
+  await until(() => release !== null);
+  t += 100;
+  release!();
+  await until(() => agents.rotateCalls.length === 2, "tried again once its time went by");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(agents.rotateCalls.length, 2, "once");
+  // That one failed too. Offline when its next time goes by: nothing is tried, and the runner does not look again and again.
+  assert.equal(runner.status("m-1").kind, "retrying");
+  link.set("m-1", "offline");
+  t += 60_001;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  let looks = 0;
+  const off = runner.onChange(() => looks++);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  off();
+  assert.ok(looks <= 2, `the runner looked again ${looks} times in 150 ms with nothing it could do`);
+  assert.equal(agents.rotateCalls.length, 2);
+  // Back: it goes, and renews.
+  agents.rotateError = null;
+  link.set("m-1", "online");
+  await until(() => rotated(a).length === 1);
+  assert.equal(agents.rotateCalls.length, 3);
+  runner.stop();
+});
