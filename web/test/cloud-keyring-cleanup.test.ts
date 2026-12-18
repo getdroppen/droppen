@@ -273,3 +273,23 @@ test("a user key taken from the mail is told, and the keyring read again, though
   assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY), "acknowledged this time");
   off();
 });
+
+test("the keyring: a read under way when the copy is wiped keeps nothing of what it brings, in memory or on the device", async () => {
+  const store = new MemoryKeyStore();
+  const listed: ((entries: { name: string; blob: Uint8Array; updatedMs: number }[]) => void)[] = [];
+  const keyring = new Keyring({ list: () => new Promise((resolve) => listed.push(resolve)), put: async () => ({ stored: true }) }, store, "a-1", "d-me");
+  const reading = keyring.refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(listed.length, 1);
+  await keyring.wipe();
+  listed[0]!([{ name: "mk/m-1/0/0/d-old", blob: new Uint8Array([1, 2, 3]), updatedMs: 1 }]);
+  await reading;
+  assert.deepEqual(keyring.list(), [], "nothing in memory");
+  assert.equal(await store.get("keyring/a-1"), undefined, "nor a copy on the device");
+  // A read asked for after the wipe is kept as ever.
+  const again = keyring.refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  listed[1]!([{ name: "mk/m-1/0/0/d-old", blob: new Uint8Array([1, 2, 3]), updatedMs: 1 }]);
+  await again;
+  assert.equal(keyring.list().length, 1);
+});
