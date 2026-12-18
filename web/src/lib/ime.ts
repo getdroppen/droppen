@@ -18,7 +18,7 @@ const CONFIRMING_KEYS = ["Enter", "Escape"];
 const MODIFIER_KEYS = ["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "Fn"];
 
 /** The last composition's end, and the one key that has taken its grace (`claimed`). */
-let lastEnd: { target: EventTarget | null; at: number; claimed: Event | null } | null = null;
+let lastEnd: { target: EventTarget | null; at: number; claimed: KeyboardEvent | null } | null = null;
 
 /** A composition ended on `event.target`: a key on the same field just after it is still the input method's. */
 export function noteCompositionEnd(event: { target: EventTarget | null }): void {
@@ -29,10 +29,12 @@ export function noteCompositionEnd(event: { target: EventTarget | null }): void 
  * Whether `event` is the one key the last composition's end gives its grace
  * to: an Enter or Esc on the same field, inside the window, and the first such
  * key — asked about as often as anything likes, it stays the same answer.
+ * Held down, that key repeats: its repeats are the input method's as well,
+ * until it is let go (which ends the grace).
  */
 function graceFor(event: KeyboardEvent): boolean {
   if (lastEnd === null || !CONFIRMING_KEYS.includes(event.key) || lastEnd.target !== event.target) return false;
-  if (lastEnd.claimed !== null) return lastEnd.claimed === event;
+  if (lastEnd.claimed !== null) return lastEnd.claimed === event || (event.repeat && event.key === lastEnd.claimed.key);
   if (imeClock.now() - lastEnd.at >= COMPOSITION_END_GRACE_MS) return false;
   lastEnd.claimed = event;
   return true;
