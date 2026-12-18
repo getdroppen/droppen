@@ -166,8 +166,8 @@ async fn a_send_made_again_under_its_key_waits_for_the_first_and_delivers_once()
     given_up(first, entered).await;
 
     let again = sending(&state, "sender", to_target("just once", SendDeliveryMode::Queue, Some("job-1")));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!again.is_finished(), "it waits for the first");
+    settled("the send made again to wait for the first", || state.drive.agents.keyed.joined() == 1).await;
+    assert!(!again.is_finished(), "it waits for the first, still held");
     let _ = release.send(());
     let answer = tokio::time::timeout(Duration::from_secs(5), again)
         .await

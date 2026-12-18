@@ -1,6 +1,7 @@
 //! Calls on one connection are answered as they are done: a send waiting for
 //! its target's agent to open the session holds up no `ping`, no read and no
-//! answer to a permission behind it, and is answered in its turn.
+//! answer to a permission behind it, and is answered in its turn, even once
+//! its input has ended.
 
 use std::sync::Arc;
 
@@ -75,6 +76,7 @@ async fn a_send_waiting_for_its_target_holds_up_no_call_behind_it() {
             .await
             .expect("answered while the send waits")
             .expect("an answer");
+        assert!(answer.get("error").is_none(), "{answer}");
         assert_ne!(answer["result"]["isError"], true, "{answer}");
         first.push(answer["id"].as_i64().expect("an id"));
     }
@@ -82,11 +84,16 @@ async fn a_send_waiting_for_its_target_holds_up_no_call_behind_it() {
     assert_eq!(first, [2, 3, 4, 5], "everything behind the send, and not the send");
     assert!(answers.try_recv().is_err(), "the send is still waiting");
 
+    // The input ends while the send still waits: the server answers it, and
+    // ends once it has.
+    drop(lines);
+    assert!(!serving.is_finished(), "it still has the send to answer");
     opened.notify_one();
     let sent = tokio::time::timeout(Duration::from_secs(10), answers.recv())
         .await
         .expect("the send is answered once its target opens")
         .expect("an answer");
+    assert!(sent.get("error").is_none(), "{sent}");
     assert_eq!(sent["id"], 1);
     assert_eq!(sent["result"]["isError"], false, "{sent}");
     assert!(
@@ -94,7 +101,6 @@ async fn a_send_waiting_for_its_target_holds_up_no_call_behind_it() {
         "{sent}"
     );
 
-    drop(lines);
     tokio::time::timeout(Duration::from_secs(10), serving)
         .await
         .expect("ends with its input")
