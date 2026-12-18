@@ -104,7 +104,8 @@ function isEmpty(draft: QuestionDraft): boolean {
 /**
  * Whether the draft at `key` is `requestId`'s to remove: it names that request,
  * or none (stored before drafts named one, and read as any request's). With
- * no `requestId`, whatever is there.
+ * no `requestId`, whatever is there. One that cannot be read is nobody's to
+ * remove: it may be the only copy of another request's.
  */
 function ownDraft(storage: DraftStorage, key: string, requestId: string | undefined): boolean {
   if (requestId === undefined) return true;
@@ -112,32 +113,33 @@ function ownDraft(storage: DraftStorage, key: string, requestId: string | undefi
     const named = (JSON.parse(storage.getItem(key) ?? "null") as Partial<StoredQuestionDraft> | null)?.requestId;
     return typeof named !== "string" || named === requestId;
   } catch {
-    return true;
+    return false;
   }
 }
 
 /**
  * Keep `draft` for `requestId`, in its own place; emptied, it is removed. What
  * the call's key holds for it (`ownDraft`) is moved there, and no other
- * request's draft is touched.
+ * request's draft is touched. Moved once the new place is written: a write
+ * that fails (storage full) leaves the call's key as it was, to be read back.
  */
 export function writeQuestionDraft(storage: DraftStorage, key: string, draft: QuestionDraft, requestId?: string): void {
+  const at = requestId === undefined ? key : slotOf(key, requestId);
   try {
-    if (requestId !== undefined && ownDraft(storage, key, requestId)) storage.removeItem(key);
-    const at = requestId === undefined ? key : slotOf(key, requestId);
     if (isEmpty(draft)) {
       storage.removeItem(at);
-      return;
+    } else {
+      const stored: StoredQuestionDraft = {
+        version: 1,
+        ...(requestId !== undefined ? { requestId } : {}),
+        picked: Object.fromEntries(Object.entries(draft.picked).filter(([, ticks]) => ticks.length > 0)),
+        other: Object.fromEntries(Object.entries(draft.other).filter(([, text]) => text !== "")),
+      };
+      storage.setItem(at, JSON.stringify(stored));
     }
-    const stored: StoredQuestionDraft = {
-      version: 1,
-      ...(requestId !== undefined ? { requestId } : {}),
-      picked: Object.fromEntries(Object.entries(draft.picked).filter(([, ticks]) => ticks.length > 0)),
-      other: Object.fromEntries(Object.entries(draft.other).filter(([, text]) => text !== "")),
-    };
-    storage.setItem(at, JSON.stringify(stored));
+    if (requestId !== undefined && ownDraft(storage, key, requestId)) storage.removeItem(key);
   } catch {
-    // storage unavailable: the card's in-memory draft still works
+    // storage unavailable or full: what it holds stays, and the card's in-memory draft still works
   }
 }
 

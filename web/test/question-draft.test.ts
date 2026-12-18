@@ -121,3 +121,32 @@ test("a draft stored on the call's key before requests had their own is still re
   assert.deepEqual(readQuestionDraft(unnamed, key, "req-9").picked, { 0: [1] }, "one naming no request is any request's");
 });
 
+/** Storage that is full: nothing new can be written, what is there stays. */
+class FullStorage extends MemoryStorage {
+  override setItem(): void {
+    throw new DOMException("quota exceeded", "QuotaExceededError");
+  }
+}
+
+test("a draft on the call's key that cannot be moved (storage full) stays where it was, and is read back", () => {
+  const storage = new FullStorage({ [key]: JSON.stringify({ version: 1, requestId: "req-1", picked: {}, other: { 0: "kept" } }) });
+  writeQuestionDraft(storage, key, typeOther(EMPTY_DRAFT, 0, "kept, and more", false), "req-1");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-1").other, { 0: "kept" }, "drawn again, the draft as it was last stored");
+});
+
+test("a draft on the call's key whose owner cannot be read is not removed for another request's", () => {
+  const stored = JSON.stringify({ version: 1, requestId: "req-1", picked: {}, other: { 0: "kept" } });
+  let unreadable = 1;
+  const storage = new MemoryStorage({ [key]: stored });
+  const flaky: DraftStorage = {
+    getItem: (name) => {
+      if (name === key && unreadable-- > 0) throw new DOMException("busy", "InvalidStateError");
+      return storage.getItem(name);
+    },
+    setItem: (name, value) => storage.setItem(name, value),
+    removeItem: (name) => storage.removeItem(name),
+  };
+  writeQuestionDraft(flaky, key, typeOther(EMPTY_DRAFT, 0, "for the new request", false), "req-2");
+  assert.equal(storage.values.get(key), stored, "the call's key is kept");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-1").other, { 0: "kept" });
+});
