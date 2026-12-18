@@ -49,22 +49,35 @@ const changed = () => {
   for (const listener of [...listeners]) listener();
 };
 
+/**
+ * Put a question to the hosts on the page (`make` it with its id and the
+ * hosts it is asked of). With none listening yet, a microtask later: a page
+ * put in place in one commit runs its own effects — a question asked as it
+ * opens — before the host drawn after it has subscribed, and the app draws
+ * its host after the page. Still none then, and the browser's own dialog is
+ * asked (`native`): a view drawn alone, in a test.
+ */
+function ask(make: (id: number, asked: ReadonlySet<object>) => Question, native: () => void) {
+  const put = () => {
+    queue = [...queue, make(++asked, new Set(hosts))];
+    changed();
+  };
+  if (listeners.size > 0) put();
+  else queueMicrotask(() => (listeners.size > 0 ? put() : native()));
+}
+
 /** Ask; resolves `true` for yes. */
 export function requestConfirm(message: string, options: ConfirmOptions = {}): Promise<boolean> {
-  if (listeners.size === 0) return Promise.resolve(window.confirm(message));
-  return new Promise((answer) => {
-    queue = [...queue, { ...options, id: ++asked, hosts: new Set(hosts), kind: "confirm", message, answer }];
-    changed();
-  });
+  return new Promise((answer) =>
+    ask((id, hosts) => ({ ...options, id, hosts, kind: "confirm", message, answer }), () => answer(window.confirm(message))),
+  );
 }
 
 /** Ask for one line of text; resolves it trimmed (never empty), or `null` when cancelled. */
 export function requestPrompt(message: string, options: PromptOptions = {}): Promise<string | null> {
-  if (listeners.size === 0) return Promise.resolve(window.prompt(message, options.value)?.trim() || null);
-  return new Promise((answer) => {
-    queue = [...queue, { ...options, id: ++asked, hosts: new Set(hosts), kind: "prompt", message, answer }];
-    changed();
-  });
+  return new Promise((answer) =>
+    ask((id, hosts) => ({ ...options, id, hosts, kind: "prompt", message, answer }), () => answer(window.prompt(message, options.value)?.trim() || null)),
+  );
 }
 
 /**
