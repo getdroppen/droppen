@@ -9,6 +9,12 @@
 //! server's: a pick made on the other server sharing the database counts as
 //! one made here. They are read and changed in the transaction that writes
 //! the session's row, so a pick and a message settling cannot cross.
+//!
+//! The messages on their way are counted by the run of the server that
+//! handed each over ([`Run`]), so that what a run left counted when it
+//! stopped without settling them, as when it crashed, can be told from what
+//! another server still has on its way, and forgotten
+//! ([`forget_exited_runs`]).
 
 use std::sync::Arc;
 
@@ -33,13 +39,37 @@ struct Mark {
 }
 
 /// A session's marks while a message is on its way to it: a count that only
-/// goes up, how many messages are on their way, and each field's marks.
+/// goes up, how many messages each run has on their way, and each field's
+/// marks.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Marks {
     count: u64,
-    waiting: u64,
+    waiting: Vec<Waiting>,
     model: Mark,
     effort: Mark,
+}
+
+/// How many messages one run of a server has on their way to the session.
+#[derive(Debug, Serialize, Deserialize)]
+struct Waiting {
+    instance: String,
+    run: String,
+    count: u64,
+}
+
+impl Waiting {
+    fn of(&self, run: &Run) -> bool {
+        self.instance == run.instance && self.run == run.id
+    }
+}
+
+/// One run of a server: the instance it serves, which one server serves at
+/// a time (it holds the instance's lock), and an id minted as the run's
+/// store is ([`super::ComposerPrefsStore::new`]).
+#[derive(Debug, Clone)]
+pub(super) struct Run {
+    pub(super) instance: String,
+    pub(super) id: String,
 }
 
 impl Marks {
@@ -64,6 +94,42 @@ impl Marks {
         self.count
     }
 
+    /// One more message of `run`'s on its way.
+    fn one_more(&mut self, run: &Run) {
+        match self.waiting.iter_mut().find(|waiting| waiting.of(run)) {
+            Some(waiting) => waiting.count += 1,
+            None => self.waiting.push(Waiting {
+                instance: run.instance.clone(),
+                run: run.id.clone(),
+                count: 1,
+            }),
+        }
+    }
+
+    /// One message of `run`'s no longer on its way.
+    fn one_less(&mut self, run: &Run) {
+        if let Some(at) = self.waiting.iter().position(|waiting| waiting.of(run)) {
+            self.waiting[at].count = self.waiting[at].count.saturating_sub(1);
+            if self.waiting[at].count == 0 {
+                self.waiting.remove(at);
+            }
+        }
+    }
+
+    /// Forget what the other runs of `run`'s instance have on their way;
+    /// whether there was any.
+    fn forget_other_runs(&mut self, run: &Run) -> bool {
+        let before = self.waiting.len();
+        self.waiting.retain(|waiting| waiting.instance != run.instance || waiting.run == run.id);
+        self.waiting.len() != before
+    }
+
+    /// The marks to store back, or none to store once no message is on its
+    /// way.
+    fn stored(&self) -> Option<String> {
+        (!self.waiting.is_empty()).then(|| self.encoded())
+    }
+
     /// The marks stored as `encoded` once the session's `fields` were
     /// picked, to be stored back: none when no message is on its way, as
     /// then none keeps anything.
@@ -83,6 +149,7 @@ impl Marks {
 /// it is no longer on its way.
 pub(crate) struct Sending {
     db: Arc<Db>,
+    run: Run,
     pub(super) source: Source,
     pub(super) session_id: String,
     pub(super) key: String,
@@ -99,11 +166,11 @@ struct On {
 }
 
 impl Sending {
-    pub(super) fn new(db: Arc<Db>, source: Source, session_id: &str, key: String) -> Self {
+    pub(super) fn new(db: Arc<Db>, run: Run, source: Source, session_id: &str, key: String) -> Self {
         let on = db.write_immediate(|tx| {
             let mut marks = Marks::parse(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref()).unwrap_or_default();
             let at = marks.next();
-            marks.waiting += 1;
+            marks.one_more(&run);
             kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks.encoded())?;
             Ok(On {
                 at,
@@ -116,6 +183,7 @@ impl Sending {
             .ok();
         Self {
             db,
+            run,
             source,
             session_id: session_id.to_string(),
             key,
@@ -180,15 +248,45 @@ impl Drop for Sending {
             let Some(mut marks) = Marks::parse(kv_get_in(tx, scope::COMPOSER_SENDING, key)?.as_deref()) else {
                 return Ok(());
             };
-            marks.waiting = marks.waiting.saturating_sub(1);
-            if marks.waiting == 0 {
-                kv_remove_in(tx, scope::COMPOSER_SENDING, key)
-            } else {
-                kv_set_in(tx, scope::COMPOSER_SENDING, key, &marks.encoded())
+            marks.one_less(&self.run);
+            match marks.stored() {
+                Some(marks) => kv_set_in(tx, scope::COMPOSER_SENDING, key, &marks),
+                None => kv_remove_in(tx, scope::COMPOSER_SENDING, key),
             }
         });
         if let Err(error) = left {
             tracing::warn!(key = %key, %error, "cannot mark a message no longer on its way");
         }
     }
+}
+
+/// Forget the messages the other runs of `run`'s instance left on their
+/// way, and the marks of each session nothing else is on its way to; how
+/// many sessions' marks changed. Only for the run that holds the instance's
+/// lock: the instance's other runs have then ended, so what they left
+/// counted was never settled and never will be, while another instance's
+/// runs may still have theirs under way.
+pub(super) fn forget_exited_runs(db: &Db, run: &Run) -> usize {
+    let mut forgotten = 0;
+    for key in db.kv_scope(scope::COMPOSER_SENDING).into_keys() {
+        let changed = db.write_immediate(|tx| {
+            let Some(mut marks) = Marks::parse(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref()) else {
+                return Ok(false);
+            };
+            if !marks.forget_other_runs(run) {
+                return Ok(false);
+            }
+            match marks.stored() {
+                Some(marks) => kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?,
+                None => kv_remove_in(tx, scope::COMPOSER_SENDING, &key)?,
+            }
+            Ok(true)
+        });
+        match changed {
+            Ok(true) => forgotten += 1,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(key = %key, %error, "cannot forget the messages an earlier run left on their way"),
+        }
+    }
+    forgotten
 }

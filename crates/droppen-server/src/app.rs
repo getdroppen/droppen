@@ -411,6 +411,15 @@ impl RemoteHandApp {
                 // owner's move, like the adoptions: a throwaway server must not
                 // stop the real one's.
                 state.drive.mcp.reclaim_hosted();
+                // What an earlier run of this instance that died left counted
+                // of the messages it had on their way: never settled, it would
+                // keep their sessions' composer marks for ever. An owner's move
+                // too: only with the lock held have the instance's other runs
+                // surely ended, and another instance's server is left its own.
+                let reclaimed = state.drive.composer.reclaim_exited_runs();
+                if reclaimed > 0 {
+                    tracing::info!(sessions = reclaimed, "forgot the messages an earlier run left on their way");
+                }
                 let (adopted_terminals, runs, adopted_apps, _) = tokio::join!(
                     state.terminals.readopt_all(),
                     state.drive.providers.adopt_all(),

@@ -31,7 +31,7 @@
 //! still find the picks; the rollback floor has since risen to a build that
 //! reads the database. Nothing reads the file any more.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 
 use gotcha::Schematic;
@@ -48,7 +48,7 @@ use droppen_sessions::Source;
 mod sending;
 
 pub(crate) use sending::Sending;
-use sending::{Field, Marks};
+use sending::{Field, Marks, Run};
 
 /// Maximum number of per-session entries returned in the bulk
 /// `GET /api/composer-prefs` snapshot (newest `updatedAt` first).
@@ -138,6 +138,9 @@ pub struct ComposerPrefsStore {
     /// for safe permission backfill, avoiding repeated tail reads when a
     /// transcript carries no permission mode.
     permission_backfill_checked: Arc<Mutex<HashSet<String>>>,
+    /// The run of the server this store is, which the messages it hands
+    /// over are counted under ([`Self::sending`]).
+    run: Run,
 }
 
 /// How [`ComposerPrefsStore::merge_session_choice`] merges a choice in.
@@ -223,10 +226,15 @@ fn sent_patch(model: Option<&str>, effort: Option<&str>, permission: Option<&str
 impl ComposerPrefsStore {
     /// A store rooted at the given path set.
     pub fn new(paths: Arc<Paths>) -> Self {
+        let run = Run {
+            instance: paths.instance().to_string(),
+            id: uuid::Uuid::new_v4().to_string(),
+        };
         Self {
             paths,
             write_lock: Arc::new(Mutex::new(())),
             permission_backfill_checked: Arc::new(Mutex::new(HashSet::new())),
+            run,
         }
     }
 
@@ -347,7 +355,22 @@ impl ComposerPrefsStore {
     /// with [`Self::settle_sent_choice`].
     pub(crate) fn sending(&self, source: Source, session_id: &str) -> Sending {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        Sending::new(self.db(), source, session_id, local_key(source, session_id))
+        Sending::new(self.db(), self.run.clone(), source, session_id, local_key(source, session_id))
+    }
+
+    /// Forget the messages this instance's earlier runs left on their way,
+    /// which they stopped without settling (a crash, or a write that failed
+    /// as one settled): counted still, they would keep their sessions' marks
+    /// for ever. Returns how many sessions' marks changed.
+    ///
+    /// For the server that holds the instance's lock only, once it does: the
+    /// instance's other runs have ended then. Another instance's runs are
+    /// left alone, as they may still have messages on their way; and a
+    /// server without the lock, as a test's in-process one, would forget
+    /// what the one holding it has on its way.
+    pub fn reclaim_exited_runs(&self) -> usize {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        sending::forget_exited_runs(&self.db(), &self.run)
     }
 
     /// Record the model, effort and (safe, missing) permission a message just
@@ -726,13 +749,17 @@ impl ComposerPrefsStore {
     }
 
     /// All persisted per-session keys (`<source>/<id>`) in `scope::COMPOSER`,
-    /// excluding `defaults`.
+    /// excluding `defaults`, and in `scope::COMPOSER_SENDING`: a session's
+    /// marks can outlast its row, and are swept with it ([`Self::delete_keys`]).
     pub fn session_keys(&self) -> Vec<String> {
-        self.db()
+        let db = self.db();
+        let keys: BTreeSet<String> = db
             .kv_scope(scope::COMPOSER)
             .into_keys()
             .filter(|key| key != DEFAULTS_KEY)
-            .collect()
+            .chain(db.kv_scope(scope::COMPOSER_SENDING).into_keys())
+            .collect();
+        keys.into_iter().collect()
     }
 
     /// Delete specific confirmed-orphan per-session keys (`<source>/<id>`) from

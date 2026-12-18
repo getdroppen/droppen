@@ -150,3 +150,46 @@ async fn no_mark_is_left_once_no_message_is_on_its_way() {
     drop(y);
     assert_eq!(marks(), None);
 }
+
+/// The server of instance `name` on the machine, over its state database;
+/// a restart of the one [`store`] is, when `name` is that one's.
+fn server_of(dir: &tempfile::TempDir, name: &str) -> ComposerPrefsStore {
+    ComposerPrefsStore::new(Arc::new(Paths::for_instance(dir.path().to_path_buf(), name)))
+}
+
+/// A server that stopped with a message on its way, never settled, left it
+/// counted. Back, it forgets that one, and not the message another
+/// instance's server still has on its way: that one keeps what it ran
+/// under, as it would have, and once it is taken no mark is left.
+#[tokio::test]
+async fn a_restarted_server_forgets_what_it_left_on_its_way_and_not_what_another_instance_has() {
+    let (dir, before) = store();
+    let other = server_of(&dir, "other");
+    // Its server stopped with it on its way: it is never dropped.
+    std::mem::forget(before.sending(Source::Acp, "s1"));
+    let on_its_way = other.sending(Source::Acp, "s1");
+    drop(before);
+
+    let restarted = server_of(&dir, droppen_instance::instance::DEFAULT_INSTANCE);
+    let marks = || droppen_instance::db::at(restarted.paths.config_db()).kv_get(scope::COMPOSER_SENDING, "acp/s1");
+    assert_eq!(restarted.reclaim_exited_runs(), 1, "the one session's marks");
+    assert!(marks().is_some(), "the other instance's message is still on its way");
+    assert_eq!(restarted.reclaim_exited_runs(), 0, "nothing more to forget");
+
+    settle(&other, &on_its_way, sent(Some("model-other"), Some("high"))).await;
+    assert_eq!(stored(&restarted), (Some("model-other".to_string()), Some("high".to_string())));
+    drop(on_its_way);
+    assert_eq!(marks(), None, "no mark is left");
+}
+
+/// The marks a server left of a session with no row of its own are listed
+/// with the rows, so they go with the sweep of the sessions that are gone.
+#[tokio::test]
+async fn marks_left_of_a_session_with_no_row_are_swept_with_the_rows() {
+    let (_dir, store) = store();
+    std::mem::forget(store.sending(Source::Acp, "gone"));
+    assert_eq!(store.session_keys(), ["acp/gone"]);
+    store.prune_orphans(&HashSet::new(), &HashSet::from([Source::Acp]));
+    let marks = droppen_instance::db::at(store.paths.config_db()).kv_get(scope::COMPOSER_SENDING, "acp/gone");
+    assert_eq!(marks, None);
+}
