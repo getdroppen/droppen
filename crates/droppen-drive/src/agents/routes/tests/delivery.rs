@@ -2,13 +2,15 @@
 //! that gives up on a target still reopening its session does: the delivery
 //! goes on, and is counted, audited and settled as it ends — or given back,
 //! when the target refuses it then — as if the caller had waited. A person's
-//! message is settled the same way, keeping a pick made meanwhile; and a
-//! send made again under its key waits for the first, or is answered as it
-//! was whatever has become of its target, and delivers nothing twice.
+//! message is settled the same way, keeping a pick made meanwhile, as is the
+//! answer to an expired question, which goes out as a message; and a send
+//! made again under its key waits for the first, or is answered as it was
+//! whatever has become of its target, and delivers nothing twice.
 
 use std::time::SystemTime;
 
 use gotcha::Json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -365,4 +367,87 @@ async fn a_pick_saved_while_a_message_is_on_its_way_stays() {
     assert_eq!(choice.model.0.as_deref(), Some("model-picked-meanwhile"), "the pick stays");
     assert_eq!(choice.effort.0.as_deref(), Some("high"), "what no pick came after is the message's");
     assert_eq!(delivered(&cfg, "target", "with these"), 1);
+}
+
+/// `POST path` with `body` to the server at `addr`, on a connection of its
+/// own that is left open, to be given up on ([`hang_up`]).
+async fn post_held(addr: std::net::SocketAddr, path: &str, body: &Value) -> tokio::net::TcpStream {
+    let body = serde_json::to_vec(body).expect("encode body");
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    stream.write_all(head.as_bytes()).await.expect("the request's head");
+    stream.write_all(&body).await.expect("its body");
+    stream
+}
+
+/// Close the client's side of `stream`, and read until the server closes
+/// its own, with no answer: it let the request go.
+async fn hang_up(mut stream: tokio::net::TcpStream) {
+    stream.shutdown().await.expect("our side closed");
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer))
+        .await
+        .expect("the server closes its side");
+    match read {
+        Ok(_) => assert!(answer.is_empty(), "no answer: {}", String::from_utf8_lossy(&answer)),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset, "{error}"),
+    }
+}
+
+/// The answer to an expired question goes out as a message. Answered over a
+/// real connection whose client goes away before the session takes that
+/// message — the server reads the client's end and drops the request — the
+/// answer is delivered all the same, once, and the question stays answered;
+/// one the session refuses then leaves its question open again, to be
+/// answered once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_questions_answer_whose_client_goes_away_is_delivered_once_or_given_back() {
+    let (_dir, state, cfg) = sender_and_target();
+    let questions = state.drive.injections.host.questions();
+    let now = droppen_provider::questions::now_ms();
+    for (request, asked) in [("req-delivered", "Retry?"), ("req-refused", "Try again?")] {
+        questions.open(request, "target", None, &make_question(asked), now);
+        questions.close(request, QuestionState::Expired, now + 1);
+    }
+    let app = gotcha::axum::Router::new()
+        .route(
+            "/api/sessions/{source}/{id}/questions/{requestId}/answer",
+            gotcha::axum::routing::post(answer_question),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = gotcha::axum::serve(listener, app).await;
+    });
+    let state_of = |request: &str| questions.get(request).map(|stored| stored.state);
+
+    let (entered, release) = gate_send(&cfg, "target");
+    let answer = serde_json::json!({"answers": {"Retry?": "Yes"}});
+    let request = post_held(addr, "/api/sessions/claude/target/questions/req-delivered/answer", &answer).await;
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("the answer reached the session")
+        .expect("entered");
+    hang_up(request).await;
+    let _ = release.send(());
+    settled("the answer delivered", || delivered(&cfg, "target", "Retry?") == 1).await;
+    assert_eq!(state_of("req-delivered"), Some(QuestionState::Answered));
+
+    let (entered, release) = gate_send(&cfg, "target");
+    let answer = serde_json::json!({"answers": {"Try again?": "Yes"}});
+    let request = post_held(addr, "/api/sessions/claude/target/questions/req-refused/answer", &answer).await;
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("the answer reached the session")
+        .expect("entered");
+    hang_up(request).await;
+    cfg.lock().unwrap().fail_send = true;
+    let _ = release.send(());
+    settled("the question open again", || state_of("req-refused") == Some(QuestionState::Expired)).await;
+    assert_eq!(delivered(&cfg, "target", "Try again?"), 0, "refused");
+    server.abort();
 }

@@ -172,7 +172,13 @@ pub async fn new_session(State(state): State<DriveState>, ApiJson(body): ApiJson
     )?;
     state.drive.providers.check_start(body.source, body.acp_agent.as_deref())?;
     let Some(client_id) = body.client_message_id.0.clone() else {
-        return start_session(state, body, None).await.map(Json);
+        // On a task of its own, as a start under a `clientMessageId` is: a
+        // session whose client went away while its agent started is started
+        // all the same, and its first message run and settled.
+        return tokio::spawn(start_session(state, body, None))
+            .await
+            .unwrap_or_else(|_| Err(ApiError::internal("failed to start the session")))
+            .map(Json);
     };
     idempotent::validate_id(&client_id)?;
     let receipts = state.drive.injections.host.receipts().clone();

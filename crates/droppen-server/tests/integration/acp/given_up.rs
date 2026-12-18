@@ -6,7 +6,9 @@
 //! next message without reloading again; and it is settled as if its sender
 //! had stayed: a person's message keeps the model it ran on, a cross-session
 //! send is audited. A send made again under its key is answered as the
-//! first, delivering nothing twice.
+//! first, delivering nothing twice. A start given up on while its agent opens
+//! the session is started all the same: its first message run once, by the
+//! process that opened it, and the start settled.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -229,4 +231,135 @@ async fn a_send_given_up_on_under_its_key_is_delivered_once_and_answered_again_a
     assert_eq!(reopening.prompts_with("a keyed send given up on").len(), 1, "nothing delivered twice");
     assert_eq!(again["qid"].as_str(), reopening.audited_sends()[0].request_id.as_deref(), "the first send's answer");
     reopening.server.stop().await;
+}
+
+/// The file in a new session's working directory that holds its agent's
+/// `session/new` while it is there. A probe of what the agent offers runs
+/// elsewhere, and is not held.
+const NEW_HELD: &str = "new-held";
+
+/// A server with the stand-in as the agent `fake`, a caller session on it,
+/// and as the agent `held-new`, which holds `session/new` while [`NEW_HELD`]
+/// is in its working directory; and that directory, for the session to
+/// start, with the file in it.
+async fn starting() -> (tempfile::TempDir, TestServer, String, PathBuf) {
+    let home = tempfile::tempdir().expect("tempdir");
+    let program = install_fake(home.path());
+    let dirs = workdirs(home.path(), &["work-caller", "work-new"]);
+    let server = TestServer::start_at(home.path(), None).await;
+    configure(&server, &program).await;
+    configure_env(&server, "held-new", &program, &format!("FAKE_AGENT_HOLD_WHILE=session/new={NEW_HELD}")).await;
+    let caller = start(&server, "fake", &dirs[0], "caller ready").await;
+    wait_for(&server, &caller, "the caller's turn", finished).await;
+    std::fs::write(dirs[1].join(NEW_HELD), "").expect("held");
+    (home, server, caller, dirs[1].clone())
+}
+
+/// The start in `workdir` that was given up on: its agent's `session/new`
+/// is let go, and its first message, `text`, runs once, in the process that
+/// opened the session. That session is on record, and takes its next message
+/// in the same process. Its id.
+async fn started_all_the_same(server: &TestServer, workdir: &Path, text: &str) -> String {
+    std::fs::remove_file(workdir.join(NEW_HELD)).expect("let go");
+    let prompts = || -> Vec<Value> {
+        calls(workdir)
+            .into_iter()
+            .filter(|call| call["method"] == "session/prompt")
+            .filter(|call| call["params"]["prompt"][0]["text"].as_str().unwrap_or_default().contains(text))
+            .collect()
+    };
+    until("the first message's turn", || prompts().len() == 1).await;
+    let opened: Vec<Value> = calls(workdir).into_iter().filter(|call| call["method"] == "session/new").collect();
+    assert_eq!(opened.len(), 1, "one session opened: {opened:?}");
+    assert_eq!(prompts()[0]["pid"], opened[0]["pid"], "by the process that opened it");
+
+    let list = server.get_json("/api/sessions?source=acp").await;
+    let workdir = workdir.to_string_lossy();
+    let on_record: Vec<&Value> = list["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .filter(|session| session["cwd"] == *workdir)
+        .collect();
+    assert_eq!(on_record.len(), 1, "the session is on record: {list:#}");
+    let id = on_record[0]["id"].as_str().expect("its id").to_string();
+    wait_for(server, &id, "the first turn to end", finished).await;
+    let (status, body) = server
+        .json("POST", &format!("/api/sessions/acp/{id}/message"), &json!({"text": "and the next"}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let workdir = Path::new(workdir.as_ref());
+    until("the next turn", || {
+        calls(workdir).iter().any(|call| {
+            call["method"] == "session/prompt" && call["params"]["prompt"][0]["text"].as_str().unwrap_or_default().contains("and the next")
+        })
+    })
+    .await;
+    let next = calls(workdir)
+        .into_iter()
+        .rev()
+        .find(|call| call["method"] == "session/prompt")
+        .expect("the next prompt");
+    assert_eq!(next["pid"], opened[0]["pid"], "in the same process");
+    let reopened = calls(workdir).into_iter().filter(|call| call["method"] == "session/load").count();
+    assert_eq!(reopened, 0, "not reopened");
+    id
+}
+
+/// A start from New Session, with no `clientMessageId`, and an attachment.
+#[tokio::test]
+async fn a_start_given_up_on_while_its_agent_opens_the_session_is_started_and_settled() {
+    let (_home, server, _caller, workdir) = starting().await;
+    let upload = server.paths.uploads_dir().join(uuid::Uuid::new_v4().to_string()).join("note.txt");
+    std::fs::create_dir_all(upload.parent().expect("its directory")).expect("upload dir");
+    std::fs::write(&upload, "a note").expect("upload");
+    let body = json!({
+        "source": "acp",
+        "acpAgent": "held-new",
+        "cwd": workdir,
+        "text": "a start given up on",
+        "files": [upload],
+    });
+    let request = post_held(&server, "/api/sessions/new", &[], &body).await;
+    until("session/new", || calls(&workdir).iter().any(|call| call["method"] == "session/new")).await;
+    give_up(request).await;
+
+    started_all_the_same(&server, &workdir, "a start given up on").await;
+    assert!(
+        upload.parent().expect("its directory").join(".sent").exists(),
+        "its attachment is marked sent, so the uploads sweep keeps it"
+    );
+    server.stop().await;
+}
+
+/// A start over the agent bus, with no `idempotencyKey`.
+#[tokio::test]
+async fn a_start_session_given_up_on_while_its_agent_opens_the_session_is_started_and_on_record_as_the_callers() {
+    let (_home, server, caller, workdir) = starting().await;
+    let secret = droppen_notify::notify::store::secret(&server.paths).await.expect("agent bus secret");
+    let source = droppen_sessions::Source::parse("acp").expect("acp source");
+    let token = droppen_drive::agents::mint_token_with_secret(&secret, server.paths.instance(), source, &caller);
+    let bearer = format!("Bearer {token}");
+    let body = json!({
+        "source": "acp",
+        "acpAgent": "held-new",
+        "cwd": workdir,
+        "initialPrompt": "a bus start given up on",
+        "statusReceipts": false,
+    });
+    let request = post_held(&server, "/api/agents/sessions", &[("Authorization", &bearer)], &body).await;
+    until("session/new", || calls(&workdir).iter().any(|call| call["method"] == "session/new")).await;
+    give_up(request).await;
+
+    let id = started_all_the_same(&server, &workdir, "a bus start given up on").await;
+    let (status, listed) = server
+        .request("GET", "/api/agents?createdBy=self", &[("Authorization", &bearer)], &[])
+        .await;
+    assert_eq!(status, 200, "{listed}");
+    let listed: Value = serde_json::from_str(&listed).expect("json");
+    let spawned = listed["agents"].as_array().expect("agents");
+    assert_eq!(spawned.len(), 1, "{listed:#}");
+    assert_eq!(spawned[0]["createdBy"], format!("acp/{caller}"), "{listed:#}");
+    assert_eq!(spawned[0]["id"], id, "{listed:#}");
+    server.stop().await;
 }
