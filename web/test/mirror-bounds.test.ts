@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FMT_INDEX_V1, FMT_STATUS_V1, hex, indexStream, statusStream, streamId } from "../src/lib/e2e/index.js";
 import { HubCopySource, StreamBudget } from "../src/lib/hub/copy-source.js";
-import { MachineMirror, type MirrorSeal, mirrorSeal, streamPrefix, streamRecordKey, sweepCopies } from "../src/lib/hub/mirror.js";
+import { MachineMirror, type MirrorSeal, mirrorSeal, streamPrefix, streamRecordKey, sweepCopies, type Transact } from "../src/lib/hub/mirror.js";
 import { StreamClient } from "../src/lib/hub/streams.js";
 import { MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { FakeKv, FakeStreamLink, flush, makeMachine, type Machine, rotate, StreamWriter, until } from "./stream-fixtures.js";
@@ -239,6 +239,37 @@ test("a session refused for want of room is asked for again as soon as there is 
   assert.equal(following(link).has(a), false, "no room: refused");
   occupied.release();
   await until(() => following(link).has(a));
+  mirror.close();
+  client.close();
+});
+
+test("a key epoch that arrives while the copy is still reading the device is followed all the same: the index and the status under its names too", async () => {
+  const { machine, index, status } = await machineWith(["a"]);
+  const link = new FakeStreamLink();
+  const client = new StreamClient({ link, machineSignKey: machine.signPublic, epochs: machine.epochs, fetchPage: async () => new Uint8Array(), retryDelay: () => 0 });
+  const kv = new FakeKv();
+  // The device is slow to answer the copy's first read.
+  let asked = false;
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  const transact: Transact = (mode, act, ms) => {
+    if (asked) return kv.transact(mode, act, ms);
+    asked = true;
+    return answered.then(() => kv.transact(mode, act, ms));
+  };
+  const mirror = new MachineMirror({ account: "a-1", machine: "m-1", source: HubCopySource.over({ mk: machine.mk, client }), transact, followSessions: false });
+  const started = mirror.start();
+  await until(() => asked, "the copy reads the device");
+  // Meanwhile the machine renewed its key, and the page was handed the new epoch.
+  const mk1 = await rotate(machine, 1);
+  assert.equal(await client.addEpochs(machine.epochs), 1);
+  answer();
+  await started;
+  await serve(link, index);
+  await serve(link, status);
+  const newest = [hex(await indexStream(mk1)), hex(await statusStream(mk1))];
+  await until(() => newest.every((n) => following(link).has(n)), "the new epoch's index and status are followed", 2_000);
+  assert.ok(following(link).has(hex(index.stream)), "and the old ones, until the machine moves");
   mirror.close();
   client.close();
 });
