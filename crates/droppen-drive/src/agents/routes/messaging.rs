@@ -23,7 +23,7 @@ use super::super::store;
 use super::super::token::AgentsCaller;
 use super::resolve::{
     bus_send_options, can_receive, fallback_self_peer, is_chat, observe_owned_names, parse_rfc3339_filter, preferred_agent_name, resolve_target,
-    sender_display_name, to_archived_peer, to_peer, truncate_chars, AgentRequestCtx, PendingIndex, ResolvedTarget,
+    sender_display_name, to_archived_peer, to_peer, truncate_chars, validate_idempotency_key, AgentRequestCtx, PendingIndex, ResolvedTarget,
 };
 use super::types::{
     AgentPeer, AgentQueuedMessage, AgentTranscriptItem, CancelQueuedMessageBody, CancelQueuedMessageResponse, ListAgentsQuery, ListAgentsResponse,
@@ -224,6 +224,10 @@ pub async fn send_agent_message(
             return Err(ApiError::bad_request(format!("reason exceeds the {MAX_REASON_CHARS} character limit")));
         }
     }
+    let idempotency_key = match body.idempotency_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(validate_idempotency_key(raw)?),
+        None => None,
+    };
 
     let eligible_targets: Vec<&SessionSummary> = sessions.iter().filter(|s| !is_chat(&drive.paths, s)).collect();
     let all_meta = store::all_meta(&drive.paths);
@@ -264,8 +268,11 @@ pub async fn send_agent_message(
     // can take minutes to take the message, and a message handed over is
     // delivered whatever becomes of the caller's connection. Its rate slot,
     // hop, input record and audit entry are settled as the delivery ends,
-    // not dropped with the request.
-    let task = tokio::spawn(async move {
+    // not dropped with the request. A send made again under its key waits
+    // for this one, and is answered as it is ([`super::keyed`]).
+    let keyed = idempotency_key.map(|key| (format!("{caller_ref}:{key}"), format!("{target_ref}\n{message}")));
+    let keys = state.drive.clone();
+    let delivery = async move {
         let drive = &state.drive;
         let message = body.message.trim();
         let reservation = drive.agents.reserve(&caller_ref, &target_ref, Instant::now()).map_err(|err| match err {
@@ -386,7 +393,7 @@ pub async fn send_agent_message(
             "agents: delivered cross-session message"
         );
 
-        Ok(Json(SendAgentMessageResponse {
+        Ok(SendAgentMessageResponse {
             accepted: true,
             queued,
             delivery_status,
@@ -397,10 +404,16 @@ pub async fn send_agent_message(
             steer_note,
             target: target_ref,
             hop,
-        }))
-    });
-    task.await
-        .unwrap_or_else(|_| Err(ApiError::internal("failed to deliver cross-session message")))
+            duplicate: None,
+        })
+    };
+    let answer = match keyed {
+        Some((key, what)) => keys.agents.keyed.send(key, what, delivery).await,
+        None => tokio::spawn(delivery)
+            .await
+            .unwrap_or_else(|_| Err(ApiError::internal("failed to deliver cross-session message"))),
+    };
+    answer.map(Json)
 }
 
 /// `POST /api/agents/queue/cancel` — cancel an unsteered queued message on another owned session.

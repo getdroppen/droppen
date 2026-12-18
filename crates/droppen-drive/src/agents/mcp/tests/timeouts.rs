@@ -1,7 +1,10 @@
 //! How long each tool waits for the server. A send or a start may have to
-//! start the target's agent first, and an ACP session reopened for a message
-//! replays its whole history: those two wait as long as that may take. Every
-//! other tool is answered at once, and keeps the client's own wait.
+//! start the target's agent and open its session first, which takes up to
+//! [`droppen_provider::AGENT_OPEN_BUDGET`]: those two wait longer than that.
+//! Every other tool is answered at once, and keeps the client's own wait. A
+//! send whose answer never came names the key to make it again under.
+
+use std::sync::{Arc, Mutex};
 
 use super::*;
 
@@ -48,7 +51,7 @@ fn every_tool() -> Vec<(&'static str, Value)> {
 /// A server slower than the client's own wait — here scaled down from the
 /// 30 s every other call keeps, as a session reloaded for longer than that
 /// is: a send and a start still get their answer, and every other tool gives
-/// up at the client's wait.
+/// up at the client's wait, saying so.
 #[tokio::test]
 async fn a_send_and_a_start_outwait_the_wait_every_other_tool_keeps() {
     let (base_url, server) = answering_after(Duration::from_millis(800)).await;
@@ -61,17 +64,86 @@ async fn a_send_and_a_start_outwait_the_wait_every_other_tool_keeps() {
         if matches!(tool, "send_message" | "start_session") {
             assert!(!result.is_error, "{tool}: {text}");
         } else {
-            assert!(result.is_error && text.starts_with("cannot reach Droppen server"), "{tool}: {text}");
+            assert!(
+                result.is_error && text.starts_with("Droppen server did not answer in time: "),
+                "{tool}: {text}"
+            );
         }
     }
     server.abort();
 }
 
-/// What the longer wait is made of: an agent's start and its session's
-/// opening, twice — the second time without the extra MCP servers that ran
-/// the first out of time. Every other call keeps 30 s.
+/// What the longer wait is made of: the longest a provider takes to open a
+/// session for a message, and the wait every other call keeps on top for
+/// what the server does around that. Only a send and a start get it.
 #[test]
-fn a_send_and_a_start_wait_for_an_agent_to_open_its_session_twice() {
+fn a_send_and_a_start_outwait_the_longest_opening_of_a_session() {
     assert_eq!(HTTP_TIMEOUT, Duration::from_secs(30));
-    assert!(SPAWN_HTTP_TIMEOUT > 2 * droppen_provider::AGENT_START_TIMEOUT, "{SPAWN_HTTP_TIMEOUT:?}");
+    assert!(SPAWN_HTTP_TIMEOUT > droppen_provider::AGENT_OPEN_BUDGET, "{SPAWN_HTTP_TIMEOUT:?}");
+    assert_eq!(SPAWN_HTTP_TIMEOUT - droppen_provider::AGENT_OPEN_BUDGET, HTTP_TIMEOUT);
+    assert_eq!(longer_wait(AGENTS_SESSIONS_PATH), Some(SPAWN_HTTP_TIMEOUT));
+    for path in [
+        AGENTS_LIST_PATH,
+        AGENTS_QUEUE_CANCEL_PATH,
+        AGENTS_SESSIONS_ARCHIVE_PATH,
+        AGENTS_PERMISSIONS_ANSWER_PATH,
+    ] {
+        assert_eq!(longer_wait(path), None, "{path}");
+    }
+}
+
+/// A send goes under a key: the caller's, or one minted for it. One whose
+/// answer never came says which, to make it again under.
+#[tokio::test]
+async fn a_send_goes_under_a_key_and_one_never_answered_names_it() {
+    let bodies: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let app = Router::new().route(
+        AGENTS_SEND_PATH,
+        post({
+            let bodies = bodies.clone();
+            move |Json(body): Json<Value>| async move {
+                bodies.lock().unwrap().push(body);
+                Json(json!({ "accepted": true }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+    let server = tokio::spawn(async move {
+        let _ = gotcha::axum::serve(listener, app).await;
+    });
+    let client = http_client().expect("the client");
+    for args in [
+        json!({"target": "worker-a", "message": "go on"}),
+        json!({"target": "worker-a", "message": "go on", "idempotencyKey": "job-7"}),
+    ] {
+        let result = call_tool(&client, &base_url, "rha1.test-token", "send_message", args).await;
+        assert!(!result.is_error, "{}", result.content[0].text);
+    }
+    server.abort();
+    let bodies = bodies.lock().unwrap().clone();
+    let minted = bodies[0]["idempotencyKey"].as_str().expect("a key was minted");
+    assert!(uuid::Uuid::parse_str(minted).is_ok(), "{minted}");
+    assert_eq!(bodies[1]["idempotencyKey"], "job-7", "the caller's own key");
+
+    // A server that hangs up without answering.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+    let hanging_up = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let args = json!({"target": "worker-a", "message": "go on", "idempotencyKey": "job-8"});
+    let result = call_tool(&client, &base_url, "rha1.test-token", "send_message", args).await;
+    let text = &result.content[0].text;
+    assert!(result.is_error, "{text}");
+    assert!(text.starts_with("cannot reach Droppen server: "), "{text}");
+    assert!(
+        text.ends_with(
+            "; the message may have been delivered all the same: send_message again with idempotencyKey \"job-8\" (and the same target and message) to learn what became of it, without sending it twice"
+        ),
+        "{text}"
+    );
+    hanging_up.abort();
 }

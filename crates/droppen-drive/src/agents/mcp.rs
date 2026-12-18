@@ -36,14 +36,15 @@ use super::token::MCP_SERVER_NAME;
 /// a start is answered at once.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `send_message` and `start_session` wait instead
-/// ([`longer_wait`]). Either may have to start the target's agent first, and
-/// an ACP agent may take [`droppen_provider::AGENT_START_TIMEOUT`] to open its
-/// session — a reopened one replays its whole history — and as long again
-/// when its extra MCP servers ran the first try out of time and it is opened
-/// without them. Half a minute more covers what the server does around that.
-/// A send given up on still goes on, so a shorter wait only loses the answer;
-/// it would also invite a retry, which delivers the message twice.
-const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(2 * droppen_provider::AGENT_START_TIMEOUT.as_secs() + HTTP_TIMEOUT.as_secs());
+/// ([`longer_wait`]). Either may have to start the target's agent and open
+/// its session first, which takes up to
+/// [`droppen_provider::AGENT_OPEN_BUDGET`] at worst — a reopened session
+/// replays its whole history, and a try that ran out of time is made again
+/// in a new process. [`HTTP_TIMEOUT`] more covers what the server does
+/// around that. A send given up on still goes on, so a shorter wait would
+/// only lose its answer; a send made again under its key is answered with
+/// it ([`send_message`]).
+const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(droppen_provider::AGENT_OPEN_BUDGET.as_secs() + HTTP_TIMEOUT.as_secs());
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum bytes accepted for a single JSON-RPC line on stdin (1 MiB).
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -518,7 +519,8 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "message": { "type": "string", "description": "Plain-text message to send (max 16 KiB)." },
                     "delivery": { "type": "string", "enum": ["queue", "steer", "interrupt"], "description": "Delivery mode when the target is busy: 'queue' (default), 'steer' (ahead of in-flight turn when supported), or 'interrupt' (stop the active turn; the message runs next)." },
                     "queuePosition": { "type": "string", "enum": ["head", "tail"], "description": "Where the message waits in the target's queue if it cannot run at once: 'head' (next, ahead of every message still waiting; behind one already steered into the CLI) or 'tail' (after them). Defaults to 'tail' for delivery 'queue' and 'head' for 'steer' and 'interrupt'. With 'steer' it is where the message waits if steering is refused (ACP always queues). While the target's process is still starting, 'head' can go ahead of the message that started it, if the CLI has not taken that message yet." },
-                    "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." }
+                    "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." },
+                    "idempotencyKey": { "type": "string", "description": "Optional key for this send, minted for you when omitted. A send whose answer never came names its key in the error: send_message again with that key, the same target and the same message, and you get what became of the first, which it waits for if it is still under way; nothing is delivered twice. A send that was refused can be made again under its key." }
                 }
             }),
             annotations: None,
@@ -745,7 +747,7 @@ async fn call_tool(
             let url = format!("{base_url}{AGENTS_LIST_PATH}");
             execute_request(client.get(&url).bearer_auth(token).query(&params)).await
         }
-        "send_message" => post_json_tool::<SendAgentMessageBody>(client, base_url, AGENTS_SEND_PATH, token, args).await,
+        "send_message" => send_message(client, base_url, token, args).await,
         "cancel_queued_message" => post_json_tool::<CancelQueuedMessageBody>(client, base_url, AGENTS_QUEUE_CANCEL_PATH, token, args).await,
         "read_session" => {
             let args: ReadSessionArgs = match serde_json::from_value(args) {
@@ -819,34 +821,77 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
     execute_request(request).await
 }
 
+/// `send_message`, under an idempotency key: the caller's, or one minted
+/// here. A send whose answer never came may have gone all the same, so the
+/// error says to make it again under that key, which answers what became of
+/// it and delivers nothing twice.
+async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut args: Value) -> ToolCallResult {
+    if let Value::Object(fields) = &mut args {
+        let named = fields
+            .get("idempotencyKey")
+            .and_then(Value::as_str)
+            .is_some_and(|key| !key.trim().is_empty());
+        if !named {
+            fields.insert("idempotencyKey".into(), Value::String(uuid::Uuid::new_v4().to_string()));
+        }
+    }
+    let parsed: SendAgentMessageBody = match serde_json::from_value(args) {
+        Ok(parsed) => parsed,
+        Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+    };
+    let key = parsed.idempotency_key.clone().unwrap_or_default();
+    let url = format!("{base_url}{AGENTS_SEND_PATH}");
+    let request = client.post(&url).bearer_auth(token).json(&parsed).timeout(SPAWN_HTTP_TIMEOUT);
+    match answered(request).await {
+        Ok(result) => result,
+        Err(error) => ToolCallResult::text(
+            format!(
+                "{}; the message may have been delivered all the same: send_message again with idempotencyKey \"{key}\" (and the same target and message) to learn what became of it, without sending it twice",
+                unanswered(&error)
+            ),
+            true,
+        ),
+    }
+}
+
 /// The wait a call to `path` gets in place of the client's [`HTTP_TIMEOUT`]:
-/// a send's or a start's, which may start the target's agent first.
+/// a start's, which may start the target's agent first, as a send may
+/// ([`send_message`]).
 fn longer_wait(path: &str) -> Option<Duration> {
-    matches!(path, AGENTS_SEND_PATH | AGENTS_SESSIONS_PATH).then_some(SPAWN_HTTP_TIMEOUT)
+    (path == AGENTS_SESSIONS_PATH).then_some(SPAWN_HTTP_TIMEOUT)
 }
 
 async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if status.is_success() {
-                ToolCallResult::text(text, false)
-            } else {
-                let message = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("hint")
-                            .or_else(|| v.get("error"))
-                            .or_else(|| v.get("message"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| format!("HTTP {}: {text}", status.as_u16()));
-                ToolCallResult::text(message, true)
-            }
-        }
-        Err(error) => ToolCallResult::text(format!("cannot reach Droppen server: {error}"), true),
+    answered(req).await.unwrap_or_else(|error| ToolCallResult::text(unanswered(&error), true))
+}
+
+/// The server's answer to `req`, or why there was none.
+async fn answered(req: reqwest::RequestBuilder) -> Result<ToolCallResult, reqwest::Error> {
+    let resp = req.send().await?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if status.is_success() {
+        return Ok(ToolCallResult::text(text, false));
+    }
+    let message = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get("hint")
+                .or_else(|| v.get("error"))
+                .or_else(|| v.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("HTTP {}: {text}", status.as_u16()));
+    Ok(ToolCallResult::text(message, true))
+}
+
+/// What a call the server never answered says.
+fn unanswered(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        format!("Droppen server did not answer in time: {error}")
+    } else {
+        format!("cannot reach Droppen server: {error}")
     }
 }
 

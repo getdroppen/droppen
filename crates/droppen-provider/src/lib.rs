@@ -12,6 +12,7 @@ use std::time::Duration;
 use droppen_sessions::{InjectionRunState, Source};
 
 mod adoption;
+mod budget;
 pub mod chat_attachments;
 pub mod children;
 pub mod common;
@@ -36,6 +37,7 @@ pub mod testing;
 mod traits;
 
 pub use adoption::{signal_name, Adopted};
+pub use budget::{agent_open_budget, AGENT_OPEN_BUDGET, AGENT_OPEN_TRIES, AGENT_RESTART_SLACK, AGENT_START_TIMEOUT};
 pub use common::{AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
@@ -48,14 +50,6 @@ pub use registry::{
     has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt,
 };
 pub use traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, StalePicks, WrittenAt};
-
-/// How long an agent driven over ACP may take to start and open a session.
-///
-/// Generous: `initialize` may import a whole framework and its plugins (an
-/// agent may be a Python program), and `session/load` reads and replays the
-/// whole history. The ACP providers' limit, and what a caller of the agent
-/// bus whose call may start such an agent has to allow for.
-pub const AGENT_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 // Crate items that `testing` and the tests below reach through the crate root.
 #[cfg(any(test, feature = "test-support"))]

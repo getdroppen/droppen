@@ -1,55 +1,221 @@
-//! A cross-session send whose caller goes away before the target takes the
-//! message, as an MCP client that gives up on a target still reopening its
-//! session does: the delivery goes on, and is counted and audited as it ends,
-//! as if the caller had waited.
+//! A send whose caller goes away before the target takes it, as an MCP client
+//! that gives up on a target still reopening its session does: the delivery
+//! goes on, and is counted, audited and settled as it ends — or given back,
+//! when the target refuses it then — as if the caller had waited. A send
+//! made again under its key waits for the first and delivers nothing twice.
+
+use gotcha::Json;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use super::*;
+use crate::agents::routes::keyed::REUSED;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_send_whose_caller_goes_away_is_settled_once_the_target_takes_it() {
-    let (dir, state, cfg) = build_harness();
-    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
-    add_session(dir.path(), &cfg, "target", SessionScope::Owned, "/repo");
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+/// Hold `MockProvider::send` for `id` at its gate: told when the send
+/// reaches the provider, and released when the target is to take it.
+fn gate_send(cfg: &Arc<Mutex<HarnessConfig>>, id: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
     cfg.lock()
         .unwrap()
         .send_gates
-        .insert((Source::Claude, "target".to_string()), (entered_tx, release_rx));
+        .insert((Source::Claude, id.to_string()), (entered_tx, release_rx));
+    (entered_rx, release_tx)
+}
 
-    let handler = tokio::spawn(send_agent_message(
-        State(state.clone()),
-        caller_of("sender"),
-        ApiJson(SendAgentMessageBody {
-            target: "claude/target".to_string(),
-            message: "while you were away".to_string(),
-            delivery: SendDeliveryMode::Queue,
-            queue_position: None,
-            reason: None,
-        }),
-    ));
-    tokio::time::timeout(Duration::from_secs(5), entered_rx)
+/// A send of `message` to `claude/target`, under `key` if one is given.
+fn to_target(message: &str, delivery: SendDeliveryMode, key: Option<&str>) -> SendAgentMessageBody {
+    SendAgentMessageBody {
+        target: "claude/target".to_string(),
+        message: message.to_string(),
+        delivery,
+        queue_position: None,
+        reason: None,
+        idempotency_key: key.map(str::to_string),
+    }
+}
+
+/// `from` sends `body`, on a task of its own: a request in flight.
+fn sending(state: &DriveState, from: &str, body: SendAgentMessageBody) -> JoinHandle<Result<Json<SendAgentMessageResponse>, ApiError>> {
+    tokio::spawn(send_agent_message(State(state.clone()), caller_of(from), ApiJson(body)))
+}
+
+/// Once the send has reached the provider, the caller's connection drops,
+/// and the handler's future with it.
+async fn given_up<T>(handler: JoinHandle<T>, entered: oneshot::Receiver<()>) {
+    tokio::time::timeout(Duration::from_secs(5), entered)
         .await
         .expect("the send reached the provider")
         .expect("entered");
-    // The caller's connection drops, and the handler's future with it.
     handler.abort();
-    let _ = handler.await;
-    let _ = release_tx.send(());
+    match handler.await {
+        Err(error) => assert!(error.is_cancelled(), "{error}"),
+        Ok(_) => panic!("the handler finished before it was given up on"),
+    }
+}
 
+/// Wait for `what` to hold, polling.
+async fn settled(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while store::list_audit(&state.paths, Some("claude/target"), 5).is_empty() {
-        assert!(Instant::now() < deadline, "the delivery was never audited");
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// How many times `text` was handed to session `id`.
+fn delivered(cfg: &Arc<Mutex<HarnessConfig>>, id: &str, text: &str) -> usize {
+    let cfg = cfg.lock().unwrap();
+    cfg.delivered_texts.iter().filter(|(to, sent)| to == id && sent.contains(text)).count()
+}
+
+/// A harness with sessions `sender` and `target`.
+fn sender_and_target() -> (tempfile::TempDir, DriveState, Arc<Mutex<HarnessConfig>>) {
+    let (dir, state, cfg) = build_harness();
+    add_session(dir.path(), &cfg, "sender", SessionScope::Owned, "/repo");
+    add_session(dir.path(), &cfg, "target", SessionScope::Owned, "/repo");
+    (dir, state, cfg)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_whose_caller_goes_away_is_delivered_once_and_settled() {
+    let (_dir, state, cfg) = sender_and_target();
+    let (entered, release) = gate_send(&cfg, "target");
+    let handler = sending(&state, "sender", to_target("while you were away", SendDeliveryMode::Queue, None));
+    given_up(handler, entered).await;
+    assert_eq!(
+        state.drive.agents.rate_spent("claude/sender", "claude/target"),
+        1,
+        "its slot is held meanwhile"
+    );
+    let _ = release.send(());
+
+    settled("the delivery's audit entry", || {
+        !store::list_audit(&state.paths, Some("claude/target"), 5).is_empty()
+    })
+    .await;
     let audit = store::list_audit(&state.paths, Some("claude/target"), 5);
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].action, "send_message");
     assert_eq!(audit[0].content_sha256, sha256_hex(b"while you were away"));
+    assert!(audit[0].summary.contains("status=delivered"), "{}", audit[0].summary);
     assert_eq!(state.drive.agents.hop_for("claude/target"), Some(1), "its hop is kept");
-    let delivered = cfg.lock().unwrap().delivered_texts.clone();
+    assert_eq!(state.drive.agents.rate_spent("claude/sender", "claude/target"), 1, "its slot stays spent");
+    assert_eq!(delivered(&cfg, "target", "while you were away"), 1, "delivered once");
+}
+
+/// One the target refuses once its caller has gone gives back what it took:
+/// its rate slot, and no hop and no audit entry are left of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_refused_after_its_caller_went_away_gives_its_slot_back() {
+    let (_dir, state, cfg) = sender_and_target();
+    let (entered, release) = gate_send(&cfg, "target");
+    let handler = sending(&state, "sender", to_target("refused later", SendDeliveryMode::Queue, None));
+    given_up(handler, entered).await;
+    cfg.lock().unwrap().fail_send = true;
+    let _ = release.send(());
+
+    settled("its slot given back", || {
+        state.drive.agents.rate_spent("claude/sender", "claude/target") == 0
+    })
+    .await;
+    assert_eq!(state.drive.agents.hop_for("claude/target"), None);
+    assert!(store::list_audit(&state.paths, Some("claude/target"), 5).is_empty());
+    assert_eq!(delivered(&cfg, "target", "refused later"), 0);
+}
+
+/// A steer whose caller goes away is still steered once the target takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_whose_caller_goes_away_is_steered() {
+    let (_dir, state, cfg) = sender_and_target();
+    cfg.lock().unwrap().busy_sessions.insert((Source::Claude, "target".to_string()));
+    let (entered, release) = gate_send(&cfg, "target");
+    let handler = sending(&state, "sender", to_target("change of plan", SendDeliveryMode::Steer, None));
+    given_up(handler, entered).await;
+    let _ = release.send(());
+
+    settled("the delivery's audit entry", || {
+        !store::list_audit(&state.paths, Some("claude/target"), 5).is_empty()
+    })
+    .await;
+    let audit = store::list_audit(&state.paths, Some("claude/target"), 5);
     assert!(
-        delivered.iter().any(|(id, text)| id == "target" && text.contains("while you were away")),
-        "{delivered:?}"
+        audit[0].summary.contains("delivery=steer") && audit[0].summary.contains("status=steered"),
+        "{}",
+        audit[0].summary
     );
+    let queue = cfg.lock().unwrap().queues[&(Source::Claude, "target".to_string())].clone();
+    assert_eq!(queue.len(), 1);
+    assert!(queue[0].steered, "{queue:?}");
+    assert_eq!(audit[0].request_id.as_deref(), Some(queue[0].id.as_str()));
+}
+
+/// A send made again under its key while the first is still on its way
+/// waits for it, and is answered as it is: one delivery, one audit entry,
+/// one rate slot. Made again once it is in, it is answered at once; a key is
+/// for one message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_made_again_under_its_key_waits_for_the_first_and_delivers_once() {
+    let (_dir, state, cfg) = sender_and_target();
+    let (entered, release) = gate_send(&cfg, "target");
+    let first = sending(&state, "sender", to_target("just once", SendDeliveryMode::Queue, Some("job-1")));
+    given_up(first, entered).await;
+
+    let again = sending(&state, "sender", to_target("just once", SendDeliveryMode::Queue, Some("job-1")));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!again.is_finished(), "it waits for the first");
+    let _ = release.send(());
+    let answer = tokio::time::timeout(Duration::from_secs(5), again)
+        .await
+        .expect("answered once the first is")
+        .expect("joined")
+        .expect("the first's answer")
+        .0;
+    assert_eq!(answer.duplicate, Some(true));
+    let audit = store::list_audit(&state.paths, Some("claude/target"), 5);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].request_id.as_deref(), Some(answer.qid.as_str()), "the first's message");
+    assert_eq!(delivered(&cfg, "target", "just once"), 1);
+    assert_eq!(state.drive.agents.rate_spent("claude/sender", "claude/target"), 1);
+
+    let later = send_agent_message(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiJson(to_target("just once", SendDeliveryMode::Queue, Some("job-1"))),
+    )
+    .await
+    .expect("replayed")
+    .0;
+    assert_eq!((later.duplicate, later.qid.as_str()), (Some(true), answer.qid.as_str()));
+    assert_eq!(delivered(&cfg, "target", "just once"), 1);
+
+    let reused = send_agent_message(
+        State(state.clone()),
+        caller_of("sender"),
+        ApiJson(to_target("something else", SendDeliveryMode::Queue, Some("job-1"))),
+    )
+    .await
+    .expect_err("a key is for one message");
+    assert_eq!((reused.status(), reused.body()["error"].as_str()), (StatusCode::CONFLICT, Some(REUSED)));
+    assert_eq!(delivered(&cfg, "target", "something else"), 0);
+}
+
+/// A refusal is not kept: the send made again under its key is a new one.
+#[tokio::test]
+async fn a_send_refused_under_a_key_can_be_made_again_under_it() {
+    let (_dir, state, cfg) = sender_and_target();
+    cfg.lock().unwrap().fail_send = true;
+    let send = || {
+        send_agent_message(
+            State(state.clone()),
+            caller_of("sender"),
+            ApiJson(to_target("try again", SendDeliveryMode::Queue, Some("job-2"))),
+        )
+    };
+    let refused = send().await.expect_err("refused");
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    cfg.lock().unwrap().fail_send = false;
+    let sent = send().await.expect("sent").0;
+    assert_eq!(sent.duplicate, None, "a send of its own, not a replay of the refusal");
+    assert_eq!(delivered(&cfg, "target", "try again"), 1);
 }

@@ -122,8 +122,9 @@ struct HarnessConfig {
     archive_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
     /// A gate per session for `MockProvider::send`, `(entered_tx, release_rx)`:
     /// the send says it began, and hands the message over once released, as a
-    /// target whose agent has to start first does. Its future dropped before
-    /// then, nothing is handed over.
+    /// target whose agent has to start first does — or is refused then, when
+    /// sends fail by that time. Its future dropped before then, nothing is
+    /// handed over.
     send_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
 }
 
@@ -354,29 +355,13 @@ impl Models for MockProvider {
     }
 }
 
-impl Run for MockProvider {
-    fn check_start(&self, acp_agent: Option<&str>) -> Result<(), ApiError> {
-        match (self.source, acp_agent) {
-            (Source::Acp, Some(a)) if !a.trim().is_empty() => Ok(()),
-            (Source::Acp, _) => Err(ApiError::bad_request("acpAgent is required for ACP sessions")),
-            (_, None) => Ok(()),
-            (_, Some(_)) => Err(ApiError::bad_request("acpAgent is only for ACP sessions")),
-        }
-    }
-    fn send<'a>(&'a self, _: &'a SpawnGate, to: SendTo<'a>) -> BoxFuture<'a, Result<Sent, InjectError>> {
+impl MockProvider {
+    /// Hand `to` over, as the target's process takes it: refused when sends
+    /// fail, queued behind a busy session's turn.
+    fn send_now(&self, to: &SendTo<'_>) -> Result<Sent, InjectError> {
         let mut cfg = self.cfg.lock().unwrap();
-        let gate = cfg.send_gates.remove(&(self.source, to.id.to_string()));
-        if let Some((entered_tx, release_rx)) = gate {
-            drop(cfg);
-            return Box::pin(async move {
-                let _ = entered_tx.send(());
-                let _ = release_rx.await;
-                self.cfg.lock().unwrap().delivered_texts.push((to.id.to_string(), to.text.to_string()));
-                Ok(Sent::default())
-            });
-        }
         if cfg.fail_send {
-            return Box::pin(std::future::ready(Err(InjectError::message("simulated send failure"))));
+            return Err(InjectError::message("simulated send failure"));
         }
         cfg.delivered_texts.push((to.id.to_string(), to.text.to_string()));
         cfg.delivered_settings.push((
@@ -404,13 +389,35 @@ impl Run for MockProvider {
             if to.options.interrupt {
                 cfg.interrupted_sessions.push(key);
             }
-            return Box::pin(std::future::ready(Ok(Sent {
+            return Ok(Sent {
                 queued: true,
                 position: Some(at + 1),
                 interrupted: to.options.interrupt,
-            })));
+            });
         }
-        Box::pin(std::future::ready(Ok(Sent::default())))
+        Ok(Sent::default())
+    }
+}
+
+impl Run for MockProvider {
+    fn check_start(&self, acp_agent: Option<&str>) -> Result<(), ApiError> {
+        match (self.source, acp_agent) {
+            (Source::Acp, Some(a)) if !a.trim().is_empty() => Ok(()),
+            (Source::Acp, _) => Err(ApiError::bad_request("acpAgent is required for ACP sessions")),
+            (_, None) => Ok(()),
+            (_, Some(_)) => Err(ApiError::bad_request("acpAgent is only for ACP sessions")),
+        }
+    }
+    fn send<'a>(&'a self, _: &'a SpawnGate, to: SendTo<'a>) -> BoxFuture<'a, Result<Sent, InjectError>> {
+        let gate = self.cfg.lock().unwrap().send_gates.remove(&(self.source, to.id.to_string()));
+        if let Some((entered_tx, release_rx)) = gate {
+            return Box::pin(async move {
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+                self.send_now(&to)
+            });
+        }
+        Box::pin(std::future::ready(self.send_now(&to)))
     }
     fn start<'a>(&'a self, _: &'a SpawnGate, at: StartAt<'a>) -> BoxFuture<'a, Result<String, InjectError>> {
         let mut cfg = self.cfg.lock().unwrap();
@@ -854,6 +861,7 @@ async fn caller_validation_rejects_archived_deleted_chat_and_external_on_all_rou
                 delivery: SendDeliveryMode::Queue,
                 queue_position: None,
                 reason: None,
+                idempotency_key: None,
             }),
         )
         .await
@@ -929,6 +937,7 @@ async fn cwd_prefix_uses_path_boundaries_and_chat_targets_return_404() {
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -989,6 +998,7 @@ async fn a_cross_session_message_carries_the_sessions_own_picks_and_names_no_set
                 delivery: SendDeliveryMode::Queue,
                 queue_position: None,
                 reason: None,
+                idempotency_key: None,
             }),
         )
         .await
@@ -1029,6 +1039,7 @@ async fn failed_send_rolls_back_rate_quota_and_hop_state() {
                 delivery: SendDeliveryMode::Queue,
                 queue_position: None,
                 reason: None,
+                idempotency_key: None,
             }),
         )
         .await
@@ -1047,6 +1058,7 @@ async fn failed_send_rolls_back_rate_quota_and_hop_state() {
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -1072,6 +1084,7 @@ async fn send_hop(state: &DriveState, from: &str, to: &str) -> Result<u32, ApiEr
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -1660,6 +1673,7 @@ async fn start_session_enforces_permission_non_escalation_cwd_idempotency_quotas
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -2273,6 +2287,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -2296,6 +2311,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -2314,6 +2330,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -2333,6 +2350,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             delivery: SendDeliveryMode::Steer,
             queue_position: None,
             reason: Some("boss changed requirements".to_string()),
+            idempotency_key: None,
         }),
     )
     .await
@@ -2385,6 +2403,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             delivery: SendDeliveryMode::Steer,
             queue_position: None,
             reason: Some("prefer immediate".to_string()),
+            idempotency_key: None,
         }),
     )
     .await
@@ -2410,6 +2429,7 @@ async fn send_message_delivery_modes_queue_steer_interrupt_and_audit() {
             delivery: SendDeliveryMode::Interrupt,
             queue_position: None,
             reason: Some("old instruction superseded".to_string()),
+            idempotency_key: None,
         }),
     )
     .await
@@ -2458,6 +2478,7 @@ async fn send_to_worker(
             delivery,
             queue_position,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -2622,6 +2643,7 @@ async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -2636,6 +2658,7 @@ async fn cancel_queued_message_enforces_guardrails_and_updates_read_session() {
             delivery: SendDeliveryMode::Steer,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -4150,6 +4173,7 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -4292,6 +4316,7 @@ async fn start_session_persists_all_choices_and_agent_name_survives_exit_and_col
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
