@@ -213,6 +213,14 @@ export function useDecisionInDoubt(target: DecisionTarget | null): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+/** Nothing of this page's decisions is known any more, as in another page or this one loaded again; for tests. */
+export function forgetDecisionsForTests(): void {
+  flying.clear();
+  doubts.clear();
+  decided.clear();
+  changed();
+}
+
 /** How long a decision, and then a look at what became of it, may go unanswered; a test sets its own. */
 export const decisionTiming = { timeoutMs: 20_000 };
 

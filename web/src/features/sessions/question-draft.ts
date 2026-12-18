@@ -26,6 +26,16 @@
  * Plain text and tick indexes, and nothing a question's text says: a settled
  * question is never answered again, so a stale key only has to be readable
  * until it is cleared.
+ *
+ * Not while an answer from it may still be taken back, though. The device
+ * marks an expired question's answer taken before it sends the message, and
+ * takes it back if the send fails: a page that sees the question answered
+ * then may be seeing that moment. The page that sent the answer knows (its
+ * decision has had no reply of its own); another page of the same browser,
+ * or the same page loaded again, does not, and would clear the draft they
+ * share. So a sent answer is noted beside its draft (`noteAnswerSent`) until
+ * its reply comes (`noteAnswerReplied`), and a settled card keeps a draft
+ * whose answer went out less than [`SENT_KEPT_MS`] ago (`answerUnreplied`).
  */
 import type { MachineKey } from "@/lib/machines/key";
 import { machineStorageKey } from "@/lib/machines/storage";
@@ -55,6 +65,45 @@ export function questionDraftKey(
 
 /** Where `requestId`'s draft is kept under the call's key `key`. */
 const slotOf = (key: string, requestId: string) => `${key}#${requestId}`;
+
+/** Where it is noted that an answer to `requestId` went out from the draft under `key`, and when. */
+const sentOf = (key: string, requestId: string) => `${slotOf(key, requestId)}!sent`;
+
+/**
+ * How long a sent answer with no reply keeps its draft from a card that draws
+ * the question settled. The device takes an answer back only while that
+ * answer's own request is being handled, and a card gives the request up
+ * after twenty seconds; ten minutes is far past both.
+ */
+export const SENT_KEPT_MS = 10 * 60_000;
+
+/** An answer to `requestId` went out from the draft under `key` (at `now`), and has had no reply yet. */
+export function noteAnswerSent(storage: DraftStorage, key: string, requestId: string, now = Date.now()): void {
+  try {
+    storage.setItem(sentOf(key, requestId), String(now));
+  } catch {
+    // storage unavailable or full: only this page knows the answer is out
+  }
+}
+
+/** The answer to `requestId` had its reply: nothing of it can be taken back now. */
+export function noteAnswerReplied(storage: DraftStorage, key: string, requestId: string): void {
+  try {
+    storage.removeItem(sentOf(key, requestId));
+  } catch {
+    // storage unavailable: nothing was noted
+  }
+}
+
+/** Whether an answer to `requestId` went out from the draft under `key` less than [`SENT_KEPT_MS`] before `now`, with no reply yet. */
+export function answerUnreplied(storage: DraftStorage, key: string, requestId: string, now = Date.now()): boolean {
+  try {
+    const at = Number(storage.getItem(sentOf(key, requestId)) ?? Number.NaN);
+    return Number.isFinite(at) && now - at < SENT_KEPT_MS;
+  } catch {
+    return false;
+  }
+}
 
 /** Indexes are question positions: a model may repeat a label, and a tick has to name the button. */
 function isIndex(key: string): boolean {
@@ -150,7 +199,10 @@ export function writeQuestionDraft(storage: DraftStorage, key: string, draft: Qu
  */
 export function clearQuestionDraft(storage: DraftStorage, key: string, requestId?: string): void {
   try {
-    if (requestId !== undefined) storage.removeItem(slotOf(key, requestId));
+    if (requestId !== undefined) {
+      storage.removeItem(slotOf(key, requestId));
+      storage.removeItem(sentOf(key, requestId));
+    }
     if (ownDraft(storage, key, requestId)) storage.removeItem(key);
   } catch {
     // storage unavailable: nothing to clear
