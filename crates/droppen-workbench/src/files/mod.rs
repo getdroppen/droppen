@@ -21,17 +21,17 @@
 //! A name in backticks such as `sessions` in these docs is a module of the
 //! server, which this crate cannot link to.
 
-pub mod media;
 mod fence;
+pub mod media;
 mod models;
 mod uploads;
 
 use std::sync::Arc;
 
 use gotcha::axum::body::Body;
+use gotcha::axum::extract::FromRef;
 use gotcha::axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
 use gotcha::axum::response::Response;
-use gotcha::axum::extract::FromRef;
 use gotcha::{api, GotchaRouter, Json, Multipart, State};
 use tokio::io::AsyncReadExt;
 
@@ -40,10 +40,11 @@ use droppen_http::error::ApiError;
 use droppen_http::extract::ApiQuery;
 use droppen_instance::paths::Paths;
 
-pub use fence::{resolve_safe, FileRoots};
 use fence::{extension, FileFieldExt, ATTACHMENT_LIMIT, UPLOAD_LIMIT};
+pub use fence::{resolve_safe, FileRoots};
 pub use models::{
-    Access, Attachment, FileUpload, FsDownloadQuery, FsEntry, FsError, FsKind, FsList, FsListQuery, FsRead, FsReadQuery, FsUpload, FsUploadQuery, Reach,
+    Access, Attachment, FileUpload, FsDownloadQuery, FsEntry, FsError, FsKind, FsList, FsListQuery, FsRead, FsReadQuery, FsUpload, FsUploadQuery,
+    Reach,
 };
 
 // What `tests` reaches through `use super::*`.
@@ -105,9 +106,6 @@ pub(crate) const INLINE_CSP: &str = "sandbox; default-src 'none'; style-src 'uns
 // ---------------------------------------------------------------------------
 // Listing and reading
 // ---------------------------------------------------------------------------
-
-
-
 
 /// A file's bytes as a stream, so the response is chunked.
 ///
@@ -178,7 +176,8 @@ pub async fn fs_list(
     #[api(skip)] who: MaybeIdentity,
     ApiQuery(query): ApiQuery<FsListQuery>,
 ) -> Result<Json<FsList>, ApiError> {
-    FileRoots::of(&state.paths).list_dir(Reach::of(&who), query.path.as_deref())
+    FileRoots::of(&state.paths)
+        .list_dir(Reach::of(&who), query.path.as_deref())
         .await
         .map(Json)
         .map_err(|error| error.into_api("cannot list directory"))
@@ -197,7 +196,8 @@ pub async fn fs_read(
     #[api(skip)] who: MaybeIdentity,
     ApiQuery(query): ApiQuery<FsReadQuery>,
 ) -> Result<Json<FsRead>, ApiError> {
-    FileRoots::of(&state.paths).read_file_safe(Reach::of(&who), &query.path)
+    FileRoots::of(&state.paths)
+        .read_file_safe(Reach::of(&who), &query.path)
         .await
         .map(Json)
         .map_err(|error| error.into_api("cannot read file"))
@@ -210,8 +210,12 @@ pub async fn fs_read(
     summary = "Download a file",
     skip_response,
     responses(
-        response(status = 200, content_type = "application/octet-stream",
-                 body = "droppen_http::openapi_ext::BinaryBody", description = "Raw file bytes as an attachment"),
+        response(
+            status = 200,
+            content_type = "application/octet-stream",
+            body = "droppen_http::openapi_ext::BinaryBody",
+            description = "Raw file bytes as an attachment"
+        ),
         response(status = 400, body = "droppen_http::error::Error", description = "Invalid path")
     )
 )]
@@ -221,7 +225,8 @@ pub async fn fs_download(
     ApiQuery(query): ApiQuery<FsDownloadQuery>,
 ) -> Result<Response, ApiError> {
     let fallback = "cannot download file";
-    let (path, name) = FileRoots::of(&state.paths).stat_for_download(Reach::of(&who), &query.path)
+    let (path, name) = FileRoots::of(&state.paths)
+        .stat_for_download(Reach::of(&who), &query.path)
         .await
         .map_err(|error| error.into_api(fallback))?;
 
@@ -276,7 +281,8 @@ pub async fn fs_upload(
 ) -> Result<Json<FsUpload>, ApiError> {
     let fallback = "cannot save file";
     let file = multipart.take_file_field().await.map_err(|error| error.into_api(fallback))?;
-    FileRoots::of(&state.paths).save_upload(Reach::of(&who), &query.dir, &file)
+    FileRoots::of(&state.paths)
+        .save_upload(Reach::of(&who), &query.dir, &file)
         .await
         .map(Json)
         .map_err(|error| error.into_api(fallback))
@@ -294,7 +300,8 @@ pub async fn fs_upload(
 pub async fn upload_attachment(State(state): State<FilesState>, multipart: Multipart) -> Result<Json<Attachment>, ApiError> {
     let fallback = "cannot save image";
     let file = multipart.take_file_field().await.map_err(|error| error.into_api(fallback))?;
-    FileRoots::of(&state.paths).save_attachment(&file)
+    FileRoots::of(&state.paths)
+        .save_attachment(&file)
         .await
         .map(Json)
         .map_err(|error| error.into_api(fallback))
@@ -321,7 +328,9 @@ impl FilesState {
             )
             .route(
                 "/api/uploads",
-                gotcha::post(upload_attachment).layer(gotcha::axum::extract::DefaultBodyLimit::max((ATTACHMENT_LIMIT + MULTIPART_OVERHEAD) as usize)),
+                gotcha::post(upload_attachment).layer(gotcha::axum::extract::DefaultBodyLimit::max(
+                    (ATTACHMENT_LIMIT + MULTIPART_OVERHEAD) as usize,
+                )),
             )
     }
 }

@@ -360,7 +360,6 @@ enum Through {
     Reopened,
 }
 
-
 /// `real`, in a reopened directory, is let through unless it is a regular
 /// file with another name — a hard link — which may be anything in the
 /// fenced trees ([`FileRoots::fence`]). What is not there yet (an upload's target) is
