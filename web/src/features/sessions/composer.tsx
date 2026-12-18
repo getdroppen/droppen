@@ -775,10 +775,13 @@ export const Composer = memo(function Composer({
 
     const submittedAttachments = [...attached];
     const { images, files } = attachmentPaths(submittedAttachments);
-    // Not while another pane of the session has a send out: then it joins the queue.
-    // An answer goes as itself or not at all: never into the queue, as a message.
-    const immediate = batch?.answer ? gates.sendsAnswer && outbox.take() : !batch?.queue && gates.typedGoesNow(queueRef.current.length) && outbox.take();
-    if (batch?.answer && !immediate) return false;
+    // Not while another pane has a send out: a message joins the queue; an answer (as pressed) waits in the box, for that question, never queued as a message.
+    const asAnswer = batch ? batch.answer : gates.sendsAnswer;
+    const immediate = asAnswer ? gates.sendsAnswer && outbox.take() : !batch?.queue && gates.typedGoesNow(queueRef.current.length) && outbox.take();
+    if (asAnswer && !immediate) {
+      if (!batch) pressedSend.press({ text: submittedText, keys: attached.map((a) => a.key), as: { kind: "answer", to: asking ?? null } });
+      return false;
+    }
     // Keep preview object URLs alive while the request is in flight so a
     // refusal can put the attachments straight back into the composer; a
     // queued message carries paths, not previews.

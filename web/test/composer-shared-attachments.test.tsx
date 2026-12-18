@@ -74,7 +74,7 @@ function uploads(order: string[] = [], slow: string[] = []) {
 }
 
 /** The device: uploads as `upload` answers them; messages recorded, and answered by `message`, or as the route answers them (`route`). */
-function device(posted: Posted[], upload: (request: Request) => Promise<Response>, message?: () => Promise<Response>, route: MessageRoute = messageRoute()): Transport {
+function device(posted: Posted[], upload: (request: Request) => Promise<Response>, message?: (body: Record<string, unknown>) => Promise<Response>, route: MessageRoute = messageRoute()): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
@@ -84,7 +84,7 @@ function device(posted: Posted[], upload: (request: Request) => Promise<Response
       if (request.method === "POST") {
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
         posted.push({ path: url.pathname, body });
-        if (message && url.pathname.endsWith("/message")) return message();
+        if (message && url.pathname.endsWith("/message")) return message(body);
         return url.pathname.endsWith("/message") ? route.answer(body) : Response.json({});
       }
       return Response.json({});
@@ -722,6 +722,64 @@ test("an answer pressed while another pane's send is out waits for it, and then 
   await settle(80);
   assert.deepEqual(outboxTexts(id), []);
 });
+
+/**
+ * Messages answered as `route` answers them when they come, the first one's
+ * answer held back until `release`: another pane's send out, holding the
+ * session's send lock.
+ */
+function firstHeld(route: MessageRoute) {
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => (release = resolve));
+  let n = 0;
+  return {
+    release: () => release(),
+    message: async (body: Record<string, unknown>) => {
+      const answer = route.answer(body);
+      if (++n === 1) await first;
+      return answer;
+    },
+  };
+}
+/** What the delivery previews over every pane's composer read: the messages sent that nothing else shows yet. */
+const previewTexts = () => [...document.querySelectorAll('[aria-live="polite"] > div')].map((preview) => preview.textContent ?? "");
+
+for (const presses of [1, 2]) {
+  test(`an answer pressed with nothing going up${presses > 1 ? ", and pressed again while it waits," : ""} while another pane's send is out, waits in the box for it, then goes once as that answer: it is not queued as a message`, async (t) => {
+    const posted: Posted[] = [];
+    const id = `typed-answer-behind-lock-${presses}`;
+    let open = false;
+    const route = messageRoute({ asking: () => open });
+    const lock = firstHeld(route);
+    const page = await mountPanes(device(posted, uploads().answer, lock.message, route), id, ["a", "b"]);
+    t.after(() => page.unmount());
+    // The right pane's message is out, holding the session's send lock, when the agent asks.
+    await act(async () => void typeInto(field("b"), "an earlier note"));
+    await act(async () => void enter(field("b")));
+    await until("the note out", () => messages(posted).length === 1);
+    open = true;
+    await page.move(asking(id, "ask-a"));
+    await settle();
+    await act(async () => void typeInto(field("a"), "the main branch"));
+    assert.ok(document.querySelector('[data-pane="a"] button[title="send as your answer"]'), "the button says it goes as the answer");
+    for (let n = 0; n < presses; n++) {
+      await act(async () => void enter(field("a")));
+      await settle(80);
+      assert.equal(messages(posted).length, 1, "the answer waits for the send that is out");
+      assert.deepEqual(outboxTexts(id), ["an earlier note:sending"], "and is not queued as a message");
+      assert.equal(field("a").value, "the main branch", "it stays in the box");
+    }
+    await act(async () => lock.release());
+    await until("the answer", () => messages(posted).length === 2);
+    assert.equal(messages(posted)[1]!.body.text, "the main branch");
+    assert.equal(route.answers[1]?.answered, true, "taken by the device as the question's answer");
+    await settle(120);
+    assert.equal(messages(posted).length, 2, "once");
+    assert.deepEqual(outboxTexts(id), [], "and nothing is left queued");
+    assert.equal(field("a").value, "", "sent, it leaves the box");
+    assert.equal(previewTexts().some((text) => text.includes("the main branch")), false, "and no preview waits for an echo of it");
+  });
+}
 
 test("an answer left unsent for a question asked since, sent again by hand: it goes once, and the notice goes with it", async (t) => {
   const posted: Posted[] = [];
