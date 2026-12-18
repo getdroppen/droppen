@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleNotchIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -14,12 +14,14 @@ import {
   noteDecided,
   releaseDecision,
   sendDecision,
+  settleUnconfirmed,
   takeDecision,
   useDecided,
   useDecisionInFlight,
   useDecisionUnconfirmed,
   type DecisionRoute,
   type DecisionTarget,
+  type Unconfirmed,
 } from "./decision-flight";
 import {
   effectivePermission,
@@ -98,6 +100,11 @@ export function PermissionCard({
   const busy = useDecisionInFlight(target);
   const unconfirmed = useDecisionUnconfirmed(target);
   const local = useDecided<SessionPermission>(target);
+  // The session's own state has it decided: what a decision that went unanswered left unknown is known.
+  const decidedHere = record.state !== "pending";
+  useEffect(() => {
+    if (target && unconfirmed && decidedHere) settleUnconfirmed(target);
+  }, [target, unconfirmed, decidedHere]);
   // Where a decision that went unanswered is looked up: the device's list of the session's prompts.
   const route = (target: PermissionTarget): DecisionRoute<SessionPermission> => ({
     look: async (signal) => {
@@ -192,7 +199,7 @@ export function PermissionCardView({
   permission,
   busy = false,
   hold = null,
-  unconfirmed = false,
+  unconfirmed = null,
   error = null,
   onSelect,
   onCancel,
@@ -202,8 +209,8 @@ export function PermissionCardView({
   busy?: boolean;
   /** Offered, not yet to be pressed, and why. */
   hold?: PermissionHold | null;
-  /** A decision went unanswered and the device could not say what became of it: none is made until it can. */
-  unconfirmed?: boolean;
+  /** A decision went unanswered and is not known to have gone ([`Unconfirmed`]): none is made until it is. */
+  unconfirmed?: Unconfirmed | null;
   error?: string | null;
   onSelect?: (optionId: string) => void;
   onCancel?: () => void;
@@ -248,8 +255,8 @@ export function PermissionCardView({
 
         {open ? (
           <fieldset
-            disabled={busy || hold !== null || unconfirmed}
-            data-held={hold !== null || unconfirmed || undefined}
+            disabled={busy || hold !== null || unconfirmed !== null}
+            data-held={hold !== null || unconfirmed !== null || undefined}
             className="mt-0.5 flex flex-wrap items-center gap-1.5"
           >
             {permission.options.map((option) => (
@@ -316,9 +323,11 @@ export function PermissionCardView({
             )}
           </p>
         )}
-        {open && unconfirmed && (
+        {open && unconfirmed !== null && (
           <p data-permission-unconfirmed="" data-signal="warn" className="font-mono text-2xs leading-4 break-words text-warn-fg">
-            {t("the device did not answer, and could not say whether it took the decision")}
+            {unconfirmed === "seen"
+              ? t("the device lists this as decided, but the session has not said so yet")
+              : t("the device did not answer, and could not say whether it took the decision")}
             {onLookAgain && (
               <button type="button" data-permission-look="" disabled={busy} onClick={onLookAgain} className="ml-2 underline hover:text-fg disabled:opacity-40">
                 {t("check again")}

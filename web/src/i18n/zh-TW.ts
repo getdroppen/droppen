@@ -864,6 +864,7 @@ export const zhTW: Record<string, string> = {
   "checking that this session's agent is still set up…": "正在確認此工作階段的 agent 是否仍已設定…",
   "the device did not answer in time, and still shows this open": "裝置未及時回應，且仍顯示此項待處理",
   "the device did not answer, and could not say whether it took the decision": "裝置未回應，也無法確認它是否已收到這個決定",
+  "the device lists this as decided, but the session has not said so yet": "裝置顯示這一項已決定，但工作階段還沒有確認",
   "PERMISSION": "權限請求",
   "decided": "已處理",
   "cancelled": "已取消",

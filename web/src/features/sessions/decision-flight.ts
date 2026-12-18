@@ -14,6 +14,14 @@
  * And a decision that never answers does not keep it forever: the device is
  * asked what became of the request instead (`sendDecision`), and a decision
  * is never sent again unasked.
+ *
+ * What a look finds is not the last word, though. The device can list a
+ * request decided for a moment and then give it back (an expired question's
+ * answer is marked taken before its message is sent, and taken back if the
+ * send fails), and a list can leave a request out. So a look lets a decision
+ * be made again only when it lists the request still open; anything else keeps
+ * the request shut ([`useDecisionUnconfirmed`]) until the session's own state
+ * says it is decided ([`settleUnconfirmed`]) or a look finds it open.
  */
 import { useCallback, useSyncExternalStore } from "react";
 import type { MachineKey } from "@/lib/machines/key";
@@ -30,7 +38,8 @@ export interface DecisionTarget {
 const KEPT = 64;
 
 const flying = new Set<string>();
-const unconfirmed = new Set<string>();
+/** Requests whose decision went unanswered, by what a look found: nothing it could read (`unknown`), or the request decided (`seen`). */
+const unconfirmed = new Map<string, Unconfirmed>();
 const decided = new Map<string, unknown>();
 const listeners = new Set<() => void>();
 const changed = () => {
@@ -88,11 +97,23 @@ export function useDecided<T>(target: DecisionTarget | null): T | null {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/** Whether a decision on `target` went unanswered and the device could not say what became of it: nothing is decided until it can. */
-export function useDecisionUnconfirmed(target: DecisionTarget | null): boolean {
+/**
+ * Why nobody knows what became of a decision that went unanswered: the device
+ * could not be read, or did not list the request (`unknown`); or it listed the
+ * request decided, which the session's state has not said yet (`seen`).
+ */
+export type Unconfirmed = "unknown" | "seen";
+
+/** Whether a decision on `target` went unanswered and is not known to have gone ([`Unconfirmed`]); `null` if not. Nothing is decided until it is. */
+export function useDecisionUnconfirmed(target: DecisionTarget | null): Unconfirmed | null {
   const key = target ? keyOf(target) : null;
-  const read = useCallback(() => key !== null && unconfirmed.has(key), [key]);
+  const read = useCallback(() => (key === null ? null : (unconfirmed.get(key) ?? null)), [key]);
   return useSyncExternalStore(subscribe, read, read);
+}
+
+/** The session's own state says `target` is decided: whatever a decision on it left unknown is known now. */
+export function settleUnconfirmed(target: DecisionTarget): void {
+  if (unconfirmed.delete(keyOf(target))) changed();
 }
 
 /** How long a decision, and then a look at what became of it, may go unanswered; a test sets its own. */
@@ -106,7 +127,7 @@ export class DecisionTimedOut extends Error {
   }
 }
 
-/** The device did not answer a decision in time, and could not be asked what became of it. */
+/** The device did not answer a decision in time, and a look could not tell that it is still open ([`Unconfirmed`]). */
 export class DecisionUnconfirmed extends Error {
   constructor() {
     super("the device did not answer, and could not say whether it took the decision");
@@ -140,20 +161,21 @@ export interface DecisionRoute<T> {
 /**
  * A decision's round trip, bounded. A POST that is not answered in
  * [`decisionTiming`] is given up on, and the device is asked what became of
- * the request: decided (this decision landed late, or another screen's did)
- * and the card settles on that; still open, and it failed
- * ([`DecisionTimedOut`]) and can be made again. If the device cannot say
- * either, nobody knows whether it went: the request stays shut
- * ([`DecisionUnconfirmed`], [`useDecisionUnconfirmed`]) until a look says
- * ([`lookAgain`]). Sending it again unasked could decide twice.
+ * the request. Listed still open, the decision failed ([`DecisionTimedOut`])
+ * and can be made again. Anything else, and nobody knows yet whether it went:
+ * listed decided (this decision landing late, another screen's, or a moment
+ * the device takes back), not listed, or not read at all. The request stays
+ * shut ([`DecisionUnconfirmed`], [`useDecisionUnconfirmed`]) until the
+ * session's state says it is decided or a look finds it open ([`lookAgain`]).
+ * Sending it again unasked could decide twice.
  */
 export async function sendDecision<T>(target: DecisionTarget, post: (signal: AbortSignal) => Promise<T>, route: DecisionRoute<T>): Promise<T> {
   const answer = await within(decisionTiming.timeoutMs, post);
   return answer === TIMED_OUT ? lookAgain(target, route) : answer;
 }
 
-/** Ask the device what became of a decision on `target` that went unanswered; as [`sendDecision`]. */
-export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<T>): Promise<T> {
+/** Ask the device what became of a decision on `target` that went unanswered; as [`sendDecision`], it never settles one. */
+export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<T>): Promise<never> {
   const key = keyOf(target);
   let record: T | null | typeof TIMED_OUT;
   try {
@@ -161,12 +183,14 @@ export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<
   } catch {
     record = TIMED_OUT;
   }
-  if (record === TIMED_OUT) {
-    unconfirmed.add(key);
-    changed();
-    throw new DecisionUnconfirmed();
+  if (record !== TIMED_OUT && record !== null && route.open(record)) {
+    if (unconfirmed.delete(key)) changed();
+    throw new DecisionTimedOut();
   }
-  if (unconfirmed.delete(key)) changed();
-  if (record !== null && !route.open(record)) return record;
-  throw new DecisionTimedOut();
+  const why: Unconfirmed = record !== TIMED_OUT && record !== null ? "seen" : "unknown";
+  if (unconfirmed.get(key) !== why) {
+    unconfirmed.set(key, why);
+    changed();
+  }
+  throw new DecisionUnconfirmed();
 }

@@ -31,12 +31,14 @@ import {
   noteDecided,
   releaseDecision,
   sendDecision,
+  settleUnconfirmed,
   takeDecision,
   useDecided,
   useDecisionInFlight,
   useDecisionUnconfirmed,
   type DecisionRoute,
   type DecisionTarget,
+  type Unconfirmed,
 } from "./decision-flight";
 import { clearQuestionDraft, questionDraftKey, readQuestionDraft, writeQuestionDraft } from "./question-draft";
 import type { DraftStorage } from "./session-draft";
@@ -155,6 +157,11 @@ function RequestCard({
   const busy = useDecisionInFlight(target);
   const unconfirmed = useDecisionUnconfirmed(target);
   const local = useDecided<SessionQuestion>(target);
+  // The session's own state has it settled: what an answer that went unanswered left unknown is known.
+  const settledHere = record !== undefined && !questionIsOpen(record.state);
+  useEffect(() => {
+    if (target && unconfirmed && settledHere) settleUnconfirmed(target);
+  }, [target, unconfirmed, settledHere]);
   // Where a settle that went unanswered is looked up: the device's list of the session's questions.
   const route = (target: QuestionTarget): DecisionRoute<SessionQuestion> => ({
     look: async (signal) => {
@@ -276,7 +283,7 @@ export function QuestionCardView({
   question,
   draft = EMPTY_DRAFT,
   busy = false,
-  unconfirmed = false,
+  unconfirmed = null,
   error = null,
   onDraft = () => {},
   onSubmit,
@@ -289,8 +296,8 @@ export function QuestionCardView({
   draft?: QuestionDraft;
   /** An answer or a dismissal is in flight: everything is disabled. */
   busy?: boolean;
-  /** An answer went unanswered and the device could not say what became of it: nothing is sent until it can. */
-  unconfirmed?: boolean;
+  /** An answer went unanswered and is not known to have gone ([`Unconfirmed`]): nothing is sent until it is. */
+  unconfirmed?: Unconfirmed | null;
   /** Why the last attempt failed, when it did not fail by losing a race. */
   error?: string | null;
   onDraft?: (next: QuestionDraft) => void;
@@ -329,15 +336,17 @@ export function QuestionCardView({
             state={question.state}
             draft={draft}
             busy={busy}
-            shut={unconfirmed}
+            shut={unconfirmed !== null}
             error={error}
             onDraft={onDraft}
             onSubmit={onSubmit!}
             onDismiss={onDismiss}
           />
-          {unconfirmed && (
+          {unconfirmed !== null && (
             <p data-question-unconfirmed="" data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
-              {t("the device did not answer, and could not say whether it took the decision")}
+              {unconfirmed === "seen"
+                ? t("the device lists this as decided, but the session has not said so yet")
+                : t("the device did not answer, and could not say whether it took the decision")}
               {onLookAgain && (
                 <button type="button" data-question-look="" disabled={busy} onClick={onLookAgain} className="ml-2 underline hover:text-fg disabled:opacity-40">
                   {t("check again")}
