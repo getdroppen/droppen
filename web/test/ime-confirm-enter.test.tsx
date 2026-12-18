@@ -174,6 +174,38 @@ test("Enter pressed anew after the input method's, its key-up not heard: the rea
   assert.deepEqual(g.seen.map((s) => s.ime), [true, false, false], "only the candidate's Enter is the input method's");
 });
 
+for (const [other, name] of [
+  ["Control", "Ctrl"],
+  ["a", "another key"],
+] as const) {
+  test(`the input method's Enter held down, ${name} pressed and let go meanwhile: still held, its repeats send nothing`, async (t) => {
+    const g = await graceField(t);
+    await g.end();
+    await g.key(keydown("Enter"));
+    g.later(300);
+    await g.key(keydown(other));
+    if (other === "a") await act(async () => void g.field.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType: "insertText", data: "a" })));
+    await g.keyup(other);
+    g.later(33);
+    await g.key(keydown("Enter", { repeat: true }));
+    const enters = () => g.seen.filter((s) => s.key === "Enter").map((s) => s.send);
+    assert.deepEqual(enters(), [false, false], `the held Enter's repeat after ${name} is still the input method's`);
+    await g.keyup("Enter");
+    await g.key(keydown("Enter"));
+    assert.deepEqual(enters(), [false, false, true], "let go and pressed again: it sends");
+  });
+}
+
+test("the input method's Enter held down when focus leaves the field: its key-up may go unheard, so the hold ends there", async (t) => {
+  const g = await graceField(t);
+  await g.end();
+  await g.key(keydown("Enter"));
+  g.later(300);
+  await act(async () => void g.field.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true })));
+  await g.key(keydown("Enter", { repeat: true }));
+  assert.deepEqual(g.seen.map((s) => s.send), [false, true], "after focus went, the field's Enter is the reader's");
+});
+
 test("a key let go ends the grace: a candidate picked with Space, and Enter 60 ms later, sends", async (t) => {
   const g = await graceField(t);
   // Chromium's order: the picking key's keydown is marked, the composition ends, the key comes up.
