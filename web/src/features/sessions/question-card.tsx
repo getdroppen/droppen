@@ -148,12 +148,12 @@ function RequestCard({
   const machine = useMachine();
   const [draft, setDraft] = useState<QuestionDraft>(() => {
     const storage = browserStorage();
-    return storage && draftKey ? readQuestionDraft(storage, draftKey, requestId) : EMPTY_DRAFT;
+    return storage && draftKey ? readQuestionDraft(storage, draftKey) : EMPTY_DRAFT;
   });
   const setStoredDraft = (next: QuestionDraft) => {
     setDraft(next);
     const storage = browserStorage();
-    if (storage && draftKey) writeQuestionDraft(storage, draftKey, next, requestId);
+    if (storage && draftKey) writeQuestionDraft(storage, draftKey, next);
   };
   // Taken as an answer (or a dismissal) is sent, given back once it settles:
   // the fieldset disables the card only at the next render, and a tap before
@@ -257,8 +257,8 @@ function RequestCard({
   useEffect(() => {
     const storage = browserStorage();
     if (!settled || !storage || !draftKey) return;
-    clearQuestionDraft(storage, draftKey, requestId);
-  }, [settled, draftKey, requestId]);
+    clearQuestionDraft(storage, draftKey);
+  }, [settled, draftKey]);
   return (
     <QuestionCardView
       item={item}
