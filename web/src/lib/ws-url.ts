@@ -31,10 +31,10 @@ export function withTicket(url: string, ticket: string | null): string {
  * already handled a layer down, by the api client, which sends the browser to
  * the login page.
  */
-export async function wsUrl(path: string): Promise<string> {
+export async function wsUrl(path: string, options: { signal?: AbortSignal } = {}): Promise<string> {
   const url = `${wsOrigin()}${path}`;
   if (!authRequired()) return url;
-  return withTicket(url, await fetchTicket("ws"));
+  return withTicket(url, await fetchTicket("ws", options.signal));
 }
 
 /** How many attempts in a row may fail before we ask whether we are still logged in. */

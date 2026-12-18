@@ -90,9 +90,11 @@ export interface Transport {
    * Per attempt, never cached: the direct transport mints a one-shot ticket
    * into it where a login is required. Rejects when the attempt cannot be made
    * at all, which callers treat like a refused connection. Opaque to callers,
-   * and only good for the transport that minted it.
+   * and only good for the transport that minted it. `signal` aborts the
+   * direct transport's ticket request, for an attempt given up while it is on
+   * its way; a transport with no request of its own needs none.
    */
-  socketUrl(path: string): Promise<string>;
+  socketUrl(path: string, options?: { signal?: AbortSignal }): Promise<string>;
   /**
    * A socket for an address from {@link socketUrl}. It opens asynchronously,
    * like a `WebSocket`: `onopen` once the server has accepted it, or straight
