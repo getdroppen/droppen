@@ -857,7 +857,7 @@ fn waiting_as_for(path: &str, request: reqwest::RequestBuilder) -> reqwest::Requ
 /// all the same, so the error says to make it again under that key, which
 /// answers what became of it and delivers nothing twice for as long as the
 /// server keeps the send: while it is under way, and for an hour after its
-/// answer, on that run of the server ([`super::routes::keyed`]).
+/// answer, on that run of the server ([`super::routes::KeyedSends`]).
 async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut args: Value) -> ToolCallResult {
     if let Value::Object(fields) = &mut args {
         let named = match fields.get("idempotencyKey") {
