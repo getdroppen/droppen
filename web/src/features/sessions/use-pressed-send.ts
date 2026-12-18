@@ -9,12 +9,14 @@
  * Removing a held attachment, its upload failing, or the text being emptied
  * lets the press go, as the conversation starters' does (`use-pressed-start`).
  *
- * And it goes as what it was pressed as. A message pressed with no question
- * open that meets one when its uploads land is no answer to it: it joins the
- * queue. An answer pressed for one question goes only to that one: asked
- * another since, or one it cannot tell apart, it is left in the composer to be
- * read again (`dropped`), never sent as an answer to what it was not written
- * for.
+ * And it goes as what it was pressed as: as the press read on the button. A
+ * message pressed to join the queue, or one that meets a question when its
+ * uploads land, joins the queue: it is no answer to it. An answer pressed for
+ * one question goes only to that one, and only as an answer: asked another
+ * since, or one it cannot tell apart, it is left in the composer to be read
+ * again (`dropped`), never sent as an answer to what it was not written for,
+ * and never queued as a message either. Until it can go as that answer (the
+ * state current, the session's send lock free) it waits, in the composer.
  */
 import { useEffect, useState } from "react";
 import type { ComposerAttachment, ComposerAttachments } from "./composer-box";
@@ -47,8 +49,12 @@ export function draftText(initial: string): DraftText {
   };
 }
 
-/** What a press was: a message, or the answer to the question then open (by its request; `null` for one that names none). */
-export type PressedAs = { kind: "message" } | { kind: "answer"; to: string | null };
+/**
+ * What a press was: a message, sent or joining the queue as the button said
+ * (`queue`), or the answer to the question then open (by its request; `null`
+ * for one that names none).
+ */
+export type PressedAs = { kind: "message"; queue: boolean } | { kind: "answer"; to: string | null };
 
 /**
  * The question a message typed now answers, given whether it answers one
@@ -73,9 +79,10 @@ export interface PressedSend {
 /**
  * `asking` is the question a message typed now answers, as [`PressedAs`]
  * names it, or `undefined` with none open. `go` is handed the press and its
- * attachments once they have landed, and whether it must join the queue
- * (`queue`: a message that meets a question), and says whether the message
- * went: if not (a send still out), it is asked again at the next render.
+ * attachments once they have landed, and whether a message must join the
+ * queue (`queue`: pressed to, or meeting a question), and says whether it
+ * went — or, a message, joined the queue: if not (an answer that cannot go as
+ * one yet, a send still out), it is asked again at the next render.
  */
 export function usePressedSend(
   attachments: ComposerAttachments,
@@ -99,7 +106,7 @@ export function usePressedSend(
       setDropped(true);
       return;
     }
-    if (go(pressed, held, pressed.as.kind === "message" && asking !== undefined)) setPressed(null);
+    if (go(pressed, held, pressed.as.kind === "message" && (pressed.as.queue || asking !== undefined))) setPressed(null);
   });
   return {
     waiting: pressed !== null,

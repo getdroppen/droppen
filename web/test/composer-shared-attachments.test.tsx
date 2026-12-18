@@ -105,19 +105,22 @@ function feed(id: string): FeedState {
   } as unknown as FeedState;
 }
 
-/** Panes `names` on one session, side by side, their state as `live` says (moved with `setLive`). */
+/** Panes `names` on one session, side by side, their state as `live` says (moved with `setLive`), and their feed as `move` does. */
 async function mountPanes(transport: Transport, id: string, names: string[], live = true) {
   harness.openLocalMachine(transport);
   const drafts = createDraftStore();
   let setLive!: (live: boolean) => void;
+  let setDetail!: (next: FeedState) => void;
   function Panes() {
     const [isLive, set] = React.useState(live);
+    const [detail, setFeed] = React.useState(() => feed(id));
     setLive = set;
+    setDetail = setFeed;
     return (
       <>
         {names.map((name) => (
           <div key={name} data-pane={name}>
-            <Composer source="claude" id={id} detail={feed(id)} live={isLive} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+            <Composer source="claude" id={id} detail={detail} live={isLive} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
           </div>
         ))}
       </>
@@ -129,6 +132,7 @@ async function mountPanes(transport: Transport, id: string, names: string[], liv
   });
   return {
     live: (next: boolean) => act(async () => setLive(next)),
+    move: (next: FeedState) => act(async () => setDetail(next)),
     unmount: () => {
       flushSessionDraft();
       page.unmount();
@@ -376,17 +380,20 @@ const uncarded = (requestId: string) => ({
 });
 const asking = (id: string, ...requestIds: string[]) => ({ ...feed(id), questions: requestIds.map(uncarded) }) as unknown as FeedState;
 
-/** One pane whose feed the test moves on (`move`). */
-async function mountMoving(transport: Transport, id: string, initial: FeedState) {
+/** One pane whose feed the test moves on (`move`), and whose state is known to be current as `live` says. */
+async function mountMoving(transport: Transport, id: string, initial: FeedState, live = true) {
   harness.openLocalMachine(transport);
   const drafts = createDraftStore();
   let move!: (next: FeedState) => void;
+  let setLive!: (live: boolean) => void;
   function Pane() {
     const [detail, setDetail] = React.useState(initial);
+    const [isLive, set] = React.useState(live);
     move = setDetail;
+    setLive = set;
     return (
       <div data-pane="a">
-        <Composer source="claude" id={id} detail={detail} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+        <Composer source="claude" id={id} detail={detail} live={isLive} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
       </div>
     );
   }
@@ -396,6 +403,7 @@ async function mountMoving(transport: Transport, id: string, initial: FeedState)
   });
   return {
     move: (next: FeedState) => act(async () => move(next)),
+    live: (next: boolean) => act(async () => setLive(next)),
     unmount: () => {
       flushSessionDraft();
       page.unmount();
@@ -466,6 +474,118 @@ test("an answer pressed for a question still open when its upload lands goes, as
   });
   await until("the answer", () => messages(posted).length === 1);
   assert.equal(messages(posted)[0]!.body.text, "the main branch");
+});
+
+/** An answer to the question with no card `ask-a`, pressed with `shot.txt` still going up. */
+async function pressAnswer() {
+  await act(async () => void paste(field("a"), "shot.txt"));
+  await act(async () => void typeInto(field("a"), "the main branch"));
+  await act(async () => void enter(field("a")));
+  await settle();
+}
+const dropped = () => document.querySelector("[data-pressed-dropped]") !== null;
+
+test("an answer pressed, its upload landing while the state is not known to be current, is not queued as a message: answered elsewhere meanwhile, it is left to be read again", async (t) => {
+  const posted: Posted[] = [];
+  const id = "answer-unsure-then-answered";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+  t.after(() => page.unmount());
+  await pressAnswer();
+  await page.live(false);
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "nothing goes on a state not known to be current");
+  assert.deepEqual(outboxTexts(id), [], "and the answer is not queued as a message of its own");
+  assert.equal(field("a").value, "the main branch", "it stays in the composer");
+  // The question was answered on another screen; the state is current again.
+  await page.move(feed(id));
+  await page.live(true);
+  await settle(120);
+  assert.deepEqual(messages(posted), [], "never sent as a new message");
+  assert.deepEqual(outboxTexts(id), []);
+  assert.equal(field("a").value, "the main branch", "still there to be read again");
+  assert.ok(dropped(), "and the composer says why it did not go");
+});
+
+test("an answer pressed, its upload landing while the state is not known to be current, goes as that answer once it is, the question still open", async (t) => {
+  const posted: Posted[] = [];
+  const id = "answer-unsure-then-live";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+  t.after(() => page.unmount());
+  await pressAnswer();
+  await page.live(false);
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.deepEqual(messages(posted), []);
+  await page.live(true);
+  await until("the answer", () => messages(posted).length === 1);
+  assert.equal(messages(posted)[0]!.body.text, "the main branch");
+  assert.deepEqual(messages(posted)[0]!.body.files, ["/uploads/shot.txt"]);
+  await settle(80);
+  assert.deepEqual(outboxTexts(id), [], "it went as itself, never by the queue");
+});
+
+test("a message pressed as one for the queue (the state not known to be current, a question listed) is not sent as the answer when its upload lands once the state is current", async (t) => {
+  const posted: Posted[] = [];
+  const id = "queued-not-answer";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"), false);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "shot.txt"));
+  await act(async () => void typeInto(field("a"), "for later"));
+  assert.ok(document.querySelector('[data-pane="a"] button[title="add to queue"]'), "the button says it joins the queue");
+  await act(async () => void enter(field("a")));
+  await settle();
+  await page.live(true);
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await settle(120);
+  assert.deepEqual(messages(posted), [], "not taken as the answer it was not pressed as");
+  assert.deepEqual(outboxTexts(id), ["for later:saved"], "it joined the queue, held while the question is open");
+});
+
+test("an answer pressed while another pane's send is out waits for it, and then goes as that answer: it is not queued as a message", async (t) => {
+  const posted: Posted[] = [];
+  const id = "answer-behind-lock";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => (release = resolve));
+  const message = async () => {
+    if (messages(posted).length === 1) await first;
+    return Response.json({ accepted: true, queued: false, qid: `q-${posted.length}` });
+  };
+  const page = await mountPanes(device(posted, up.answer, message), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  // The right pane's message is out, holding the session's send lock, when the agent asks.
+  await act(async () => void typeInto(field("b"), "an earlier note"));
+  await act(async () => void enter(field("b")));
+  await until("the note out", () => messages(posted).length === 1);
+  await page.move(asking(id, "ask-a"));
+  await settle();
+  await pressAnswer();
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.equal(messages(posted).length, 1, "the answer waits for the send that is out");
+  assert.deepEqual(outboxTexts(id), ["an earlier note:sending"], "and is not queued as a message");
+  assert.equal(field("a").value, "the main branch");
+  await act(async () => release());
+  await until("the answer", () => messages(posted).length === 2);
+  assert.equal(messages(posted)[1]!.body.text, "the main branch");
+  await settle(80);
+  assert.deepEqual(outboxTexts(id), []);
 });
 
 test("a pressed send whose text is emptied and typed anew while its upload goes up is not sent: the new text stays", async (t) => {

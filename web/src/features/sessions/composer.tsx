@@ -402,7 +402,7 @@ export const Composer = memo(function Composer({
   // `questionPending`, `shut`, or `!stateIn` holds, the next render once those clear retries automatically.
   // And as what it was pressed as: a message, or the answer to the question then open (`usePressedSend`).
   const asking = questionAsked(composerAnswersQuestion({ questions: detail.questions, permissions: detail.permissions, row: detail.summary }), detail.questions);
-  const pressedSend = usePressedSend(attachmentState, textRef, asking, (pressed, held, queue) => submit({ text: pressed.text, attachments: held, queue }));
+  const pressedSend = usePressedSend(attachmentState, textRef, asking, (pressed, held, queue) => submit({ text: pressed.text, attachments: held, queue, answer: pressed.as.kind === "answer" }));
   const sendQueued = pressedSend.waiting;
 
   const deliveryQueue = useMemo(() => detail.summary.resident?.queuedMessages ?? [], [detail.summary.resident]);
@@ -745,8 +745,9 @@ export const Composer = memo(function Composer({
   const { anyFailed } = attachmentState;
   useUnsavedState("session-draft", attachments.length > 0 || sendQueued || send.isPending || queue.length > 0);
 
-  // A press (no `batch`), or a pressed one whose uploads have landed (`queue`: it may not go past the queue): whether it went.
-  const submit = (batch?: { text: string; attachments: ComposerAttachment[]; queue: boolean }): boolean => {
+  // A press (no `batch`), or a pressed one whose uploads have landed (`queue`: it may not go past the queue;
+  // `answer`: it goes now as the answer, or not yet): whether it went.
+  const submit = (batch?: { text: string; attachments: ComposerAttachment[]; queue: boolean; answer: boolean }): boolean => {
     const submittedText = batch?.text ?? textRef.current;
     const message = submittedText.trim();
     // As of the last change, not the last render: a second press before the
@@ -764,14 +765,18 @@ export const Composer = memo(function Composer({
     }
     if (attached.some((a) => a.status === "uploading")) {
       // Uploads are already racing; this message goes the moment they land.
-      pressedSend.press({ text: submittedText, keys: attached.map((a) => a.key), as: asking === undefined ? { kind: "message" } : { kind: "answer", to: asking } });
+      // As the button reads now: the answer, or a message (to the queue, or not).
+      const as = gates.sendsAnswer ? { kind: "answer" as const, to: asking ?? null } : { kind: "message" as const, queue: willQueue };
+      pressedSend.press({ text: submittedText, keys: attached.map((a) => a.key), as });
       return false;
     }
 
     const submittedAttachments = [...attached];
     const { images, files } = attachmentPaths(submittedAttachments);
     // Not while another pane of the session has a send out: then it joins the queue.
-    const immediate = !batch?.queue && gates.typedGoesNow(queueRef.current.length) && outbox.take();
+    // An answer goes as itself or not at all: never into the queue, as a message.
+    const immediate = batch?.answer ? gates.sendsAnswer && outbox.take() : !batch?.queue && gates.typedGoesNow(queueRef.current.length) && outbox.take();
+    if (batch?.answer && !immediate) return false;
     // Keep preview object URLs alive while the request is in flight so a
     // refusal can put the attachments straight back into the composer; a
     // queued message carries paths, not previews.
