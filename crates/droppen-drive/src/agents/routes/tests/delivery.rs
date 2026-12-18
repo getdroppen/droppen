@@ -81,10 +81,19 @@ async fn settled(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-/// How many times `text` was handed to session `id`.
+/// What a message handed over says, out of the envelope a cross-session
+/// message comes in.
+fn said(sent: &str) -> &str {
+    match sent.strip_prefix("<cross-session-message").and_then(|rest| rest.split_once(">\n\n")) {
+        Some((_, body)) => body.strip_suffix("\n</cross-session-message>").unwrap_or(body),
+        None => sent,
+    }
+}
+
+/// How many times a message saying exactly `text` was handed to session `id`.
 fn delivered(cfg: &Arc<Mutex<HarnessConfig>>, id: &str, text: &str) -> usize {
     let cfg = cfg.lock().unwrap();
-    cfg.delivered_texts.iter().filter(|(to, sent)| to == id && sent.contains(text)).count()
+    cfg.delivered_texts.iter().filter(|(to, sent)| to == id && said(sent) == text).count()
 }
 
 /// A harness with sessions `sender` and `target`.
@@ -548,7 +557,10 @@ async fn an_expired_questions_answer_whose_client_goes_away_is_delivered_once_or
         .expect("entered");
     hang_up(request).await;
     let _ = release.send(());
-    settled("the answer delivered", || delivered(&cfg, "target", "Retry?") == 1).await;
+    settled("the answer delivered", || {
+        delivered(&cfg, "target", "Answer to your question \"Retry?\": Yes") == 1
+    })
+    .await;
     assert_eq!(state_of("req-delivered"), Some(QuestionState::Answered));
 
     let (entered, release) = gate_send(&cfg, "target");
@@ -562,6 +574,7 @@ async fn an_expired_questions_answer_whose_client_goes_away_is_delivered_once_or
     cfg.lock().unwrap().fail_send = true;
     let _ = release.send(());
     settled("the question open again", || state_of("req-refused") == Some(QuestionState::Expired)).await;
-    assert_eq!(delivered(&cfg, "target", "Try again?"), 0, "refused");
+    let handed: Vec<String> = cfg.lock().unwrap().delivered_texts.iter().map(|(_, sent)| sent.clone()).collect();
+    assert_eq!(handed, ["Answer to your question \"Retry?\": Yes"], "the other refused, so never handed over");
     server.abort();
 }

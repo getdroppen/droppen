@@ -75,12 +75,10 @@ impl Reopening {
         prefs["sessions"][format!("acp/{}", self.target)]["model"].clone()
     }
 
-    /// The target's prompts with `text` in them, in order.
-    fn prompts_with(&self, text: &str) -> Vec<Value> {
-        self.target_calls("session/prompt")
-            .into_iter()
-            .filter(|call| call["params"]["prompt"][0]["text"].as_str().unwrap_or_default().contains(text))
-            .collect()
+    /// Wait for the target to be idle with nothing queued: a message
+    /// delivered twice would be in its prompts by then.
+    async fn drained(&self) {
+        wait_for(&self.server, &self.target, "the target idle with nothing queued", drained).await;
     }
 
     /// Wait for the target's agent to be reloading the session.
@@ -102,16 +100,14 @@ impl Reopening {
 
     /// The target ran `text` once, in the process that reloaded the session,
     /// which reloaded it once; that process takes the next message too,
-    /// without reloading it again.
+    /// without reloading it again. Its prompts, in full, once it is idle
+    /// with nothing queued: its first turn's, `text`, and the next.
     async fn delivered_once_by_the_reopening_process(&self, text: &str) {
-        until("the message's turn", || self.prompts_with(text).len() == 1).await;
+        until("the message's turn", || said_in(&self.target_calls("session/prompt")).iter().any(|said| said == text)).await;
         wait_for(&self.server, &self.target, "the message's turn to end", finished).await;
         let loads = self.target_calls("session/load");
         assert_eq!(loads.len(), 1, "one reload: {loads:?}");
         let pid = &loads[0]["pid"];
-        let ran = self.prompts_with(text);
-        assert_eq!(ran.len(), 1, "delivered once: {ran:?}");
-        assert_eq!(&ran[0]["pid"], pid, "by the process that reloaded the session");
 
         let (status, body) = self
             .server
@@ -122,10 +118,37 @@ impl Reopening {
             )
             .await;
         assert_eq!(status, 200, "{body}");
-        until("the next turn", || self.prompts_with("and the next").len() == 1).await;
-        assert_eq!(&self.prompts_with("and the next")[0]["pid"], pid, "in the same process");
+        until("the next turn", || self.target_calls("session/prompt").len() >= 3).await;
+        self.drained().await;
+        let prompts = self.target_calls("session/prompt");
+        assert_eq!(said_in(&prompts), ["target ready", text, "and the next"], "delivered once: {prompts:?}");
+        assert_eq!(&prompts[1]["pid"], pid, "by the process that reloaded the session");
+        assert_eq!(&prompts[2]["pid"], pid, "the next in the same process");
         assert_eq!(self.target_calls("session/load").len(), 1, "not reloaded again");
     }
+}
+
+/// What each prompt says, out of the envelope a cross-session message
+/// comes in.
+fn said_in(prompts: &[Value]) -> Vec<String> {
+    prompts
+        .iter()
+        .map(|call| {
+            let text = call["params"]["prompt"][0]["text"].as_str().unwrap_or_default();
+            match text.strip_prefix("<cross-session-message").and_then(|rest| rest.split_once(">\n\n")) {
+                Some((_, body)) => body.strip_suffix("\n</cross-session-message>").unwrap_or(body).to_string(),
+                None => text.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// A session idle, with nothing queued.
+fn drained(detail: &Value) -> bool {
+    finished(detail)
+        && detail["summary"]["resident"]["queuedMessages"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
 }
 
 /// Wait for `what` to hold, polling.
@@ -230,12 +253,18 @@ async fn a_send_given_up_on_under_its_key_is_delivered_once_and_answered_again_a
     let (status, again) = post_as_acp_agent(&reopening.server, &reopening.caller, "/api/agents/send", &body).await;
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["duplicate"], true, "{again}");
-    assert_eq!(reopening.prompts_with("a keyed send given up on").len(), 1, "nothing delivered twice");
+    let qid = again["qid"].as_str().filter(|qid| !qid.is_empty()).expect("the first send's qid");
+
+    reopening.drained().await;
+    let prompts = reopening.target_calls("session/prompt");
     assert_eq!(
-        again["qid"].as_str(),
-        reopening.audited_sends()[0].request_id.as_deref(),
-        "the first send's answer"
+        said_in(&prompts),
+        ["target ready", "a keyed send given up on", "and the next"],
+        "nothing delivered twice: {prompts:?}"
     );
+    let audited = reopening.audited_sends();
+    assert_eq!(audited.len(), 1, "audited once: {audited:?}");
+    assert_eq!(audited[0].request_id.as_deref(), Some(qid), "the first send's answer");
     reopening.server.stop().await;
 }
 
@@ -267,14 +296,8 @@ async fn starting() -> (tempfile::TempDir, TestServer, String, PathBuf) {
 /// in the same process. Its id.
 async fn started_all_the_same(server: &TestServer, workdir: &Path, text: &str) -> String {
     std::fs::remove_file(workdir.join(NEW_HELD)).expect("let go");
-    let prompts = || -> Vec<Value> {
-        calls(workdir)
-            .into_iter()
-            .filter(|call| call["method"] == "session/prompt")
-            .filter(|call| call["params"]["prompt"][0]["text"].as_str().unwrap_or_default().contains(text))
-            .collect()
-    };
-    until("the first message's turn", || prompts().len() == 1).await;
+    let prompts = || -> Vec<Value> { calls(workdir).into_iter().filter(|call| call["method"] == "session/prompt").collect() };
+    until("the first message's turn", || !prompts().is_empty()).await;
     let opened: Vec<Value> = calls(workdir).into_iter().filter(|call| call["method"] == "session/new").collect();
     assert_eq!(opened.len(), 1, "one session opened: {opened:?}");
     assert_eq!(prompts()[0]["pid"], opened[0]["pid"], "by the process that opened it");
@@ -295,18 +318,11 @@ async fn started_all_the_same(server: &TestServer, workdir: &Path, text: &str) -
         .await;
     assert_eq!(status, 200, "{body}");
     let workdir = Path::new(workdir.as_ref());
-    until("the next turn", || {
-        calls(workdir).iter().any(|call| {
-            call["method"] == "session/prompt" && call["params"]["prompt"][0]["text"].as_str().unwrap_or_default().contains("and the next")
-        })
-    })
-    .await;
-    let next = calls(workdir)
-        .into_iter()
-        .rev()
-        .find(|call| call["method"] == "session/prompt")
-        .expect("the next prompt");
-    assert_eq!(next["pid"], opened[0]["pid"], "in the same process");
+    until("the next turn", || prompts().len() >= 2).await;
+    wait_for(server, &id, "the session idle with nothing queued", drained).await;
+    let ran = prompts();
+    assert_eq!(said_in(&ran), [text, "and the next"], "its first message once, then the next: {ran:?}");
+    assert_eq!(ran[1]["pid"], opened[0]["pid"], "in the same process");
     let reopened = calls(workdir).into_iter().filter(|call| call["method"] == "session/load").count();
     assert_eq!(reopened, 0, "not reopened");
     id
@@ -331,6 +347,11 @@ async fn a_start_given_up_on_while_its_agent_opens_the_session_is_started_and_se
     give_up(request).await;
 
     started_all_the_same(&server, &workdir, "a start given up on").await;
+    let first = calls(&workdir)
+        .into_iter()
+        .find(|call| call["method"] == "session/prompt")
+        .expect("the first prompt");
+    assert_eq!(first["params"]["prompt"][1]["resource"]["text"], "a note", "its attachment with it: {first}");
     assert!(
         upload.parent().expect("its directory").join(".sent").exists(),
         "its attachment is marked sent, so the uploads sweep keeps it"
