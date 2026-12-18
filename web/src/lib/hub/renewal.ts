@@ -815,8 +815,7 @@ export class RenewalRunner {
     this.note();
     this.emit();
     this.retryWaiting(chain);
-    const now = this.now();
-    const due = [...exposed.keys()].filter((host) => {
+    const runnable = (host: string, at: number) => {
       const run = this.runs.get(host);
       return (
         account.renews(host) &&
@@ -826,17 +825,24 @@ export class RenewalRunner {
         !account.isolated(host) &&
         !this.needsCode(host) &&
         !run?.outcome &&
-        (run?.nextMs === null || run?.nextMs === undefined || run.nextMs <= now) &&
+        (run?.nextMs === null || run?.nextMs === undefined || run.nextMs <= at) &&
         this.opts.link.presence.get(host)?.state === "online" &&
         !this.elsewhere(host)
       );
-    });
+    };
+    const now = this.now();
+    const due = [...exposed.keys()].filter((host) => runnable(host, now));
     this.schedule(now);
     const next = renewalOrder(due, exposed, (h) => account.renews(h))[0];
-    // Renewed: what it changed may make the next one due. Failed: woken for its next try (`failed` set when), at once if that went by meanwhile.
+    // Renewed: what it changed may make the next one due. Failed: one reading of the clock for what is due and for the
+    // wake (`failed` set its next try) — any host it finds free to go (this one, its time gone by meanwhile; another,
+    // whose wake the timer cleared above had not run) gets one more look; else the runner wakes for the next retry.
     if (next && (await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) this.again = true;
-    else if (next && (this.runs.get(next)?.nextMs ?? Infinity) <= this.now()) this.again = true;
-    else if (next) this.schedule();
+    else if (next) {
+      const after = this.now();
+      if ([...exposed.keys()].some((host) => runnable(host, after))) this.again = true;
+      else this.schedule(after);
+    }
   }
 
   /**
