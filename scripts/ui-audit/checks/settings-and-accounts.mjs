@@ -39,6 +39,35 @@ async function auditSettings(theme, view, context) {
 
   const before = await measure(page);
 
+  // The switches (one on, one off) at every font size the app offers: the
+  // thumb 2px inside the track on top, bottom and its end, square, its corner
+  // the track's less 2px (docs/ui-spec.md §2), and V1/V2 on track and thumb.
+  const switches = [];
+  for (const size of ["87.5%", "100%", "112.5%", "125%"]) {
+    const fits = await page.evaluate(async (size) => {
+      document.documentElement.style.fontSize = size;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      return [...document.querySelectorAll("[data-audit-switch-track]")].map((track) => {
+        const thumb = track.firstElementChild;
+        const t = track.getBoundingClientRect();
+        const b = thumb.getBoundingClientRect();
+        const r = (n) => +n.toFixed(2);
+        return {
+          on: track.closest('[role="switch"]')?.getAttribute("aria-checked") === "true",
+          track: { w: r(t.width), h: r(t.height), radius: getComputedStyle(track).borderTopLeftRadius },
+          thumb: { w: r(b.width), h: r(b.height), radius: getComputedStyle(thumb).borderTopLeftRadius },
+          inset: { top: r(b.top - t.top), bottom: r(t.bottom - b.bottom), start: r(b.left - t.left), end: r(t.right - b.right) },
+        };
+      });
+    }, size);
+    const shapes = (await inspectVisualInvariants(page, { only: "[data-audit-switch-track], [data-audit-switch-track] *" })).invalidRadiusShadow;
+    switches.push({ size, fits, shapes });
+  }
+  await page.evaluate(async () => {
+    document.documentElement.style.fontSize = "";
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+
   const trigger = page.locator('[data-audit-row="model"] button');
   const baseBorder = await trigger.evaluate((e) => getComputedStyle(e).borderColor);
   await trigger.hover();
@@ -81,6 +110,42 @@ async function auditSettings(theme, view, context) {
     };
   });
   await snap(page, { path: `${out}/select-open-${theme}-${view.name}.png` });
+  // The open list as it is on the page (its portal and rows): V1/V2 with the
+  // first and then the last row highlighted, and where those rows and the
+  // chosen one sit: 2px in from the list's edge on both axes, a corner the
+  // list's less 2px (docs/ui-spec.md §2).
+  const rows = {};
+  for (const [end, key] of [["first", "Home"], ["last", "End"]]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(150);
+    rows[end] = await page.evaluate((end) => {
+      const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+      const popup = list?.closest('[class*="shadow-popover"]') ?? list;
+      if (!popup) return null;
+      popup.setAttribute("data-audit-open-list", "");
+      const options = [...list.querySelectorAll('[role="option"]')];
+      const fit = (row) => {
+        if (!row) return null;
+        const p = popup.getBoundingClientRect();
+        const b = row.getBoundingClientRect();
+        const r = (n) => +n.toFixed(2);
+        const rs = getComputedStyle(row);
+        return {
+          text: (row.textContent ?? "").trim(),
+          highlighted: row.hasAttribute("data-highlighted"),
+          bg: rs.backgroundColor,
+          inset: { left: r(b.left - p.left), right: r(p.right - b.right), top: r(b.top - p.top), bottom: r(p.bottom - b.bottom) },
+          radius: [rs.borderTopLeftRadius, rs.borderTopRightRadius, rs.borderBottomRightRadius, rs.borderBottomLeftRadius],
+        };
+      };
+      return {
+        listRadius: getComputedStyle(popup).borderTopLeftRadius,
+        row: fit(end === "first" ? options[0] : options.at(-1)),
+        chosen: fit(options.find((o) => o.hasAttribute("data-selected"))),
+      };
+    }, end);
+    rows[end].shapes = (await inspectVisualInvariants(page, { rootSelector: "[data-audit-open-list]", fallbackBody: false })).invalidRadiusShadow;
+  }
   await page.keyboard.press("Escape");
   await page.waitForTimeout(350);
   await page.waitForFunction(() => !document.querySelector('[role="listbox"]'), undefined, { timeout: 2000 }).catch(() => undefined);
@@ -98,7 +163,7 @@ async function auditSettings(theme, view, context) {
 
   await snap(page, { path: `${out}/settings-${theme}-${view.name}.png` });
 
-  const record = { mode: "fixture", theme, viewport: view.name, inputFocus, tabFocus, checkboxFocus, before, select: { baseBorder, hoverBorder, open }, empty };
+  const record = { mode: "fixture", theme, viewport: view.name, inputFocus, tabFocus, checkboxFocus, before, switches, select: { baseBorder, hoverBorder, open, rows }, empty };
   results.push(record);
 
   // ---- target invariants (docs/ui-spec.md) ----
@@ -154,6 +219,33 @@ async function auditSettings(theme, view, context) {
   }
   if (!open.selected?.check) fail("select.check", null, "a check on the selected row");
   if (!empty.open || !empty.text) fail("select.empty", empty, "an open list with a sentence when there are no options");
+  const near = (a, b) => Math.abs(a - b) <= 0.6;
+  for (const end of ["first", "last"]) {
+    const at = rows[end];
+    const row = at?.row;
+    const want = parseFloat(at?.listRadius ?? "0") - 2;
+    const sides = end === "first" ? ["left", "right", "top"] : ["left", "right", "bottom"];
+    if (!row || !row.highlighted || row.bg === "rgba(0, 0, 0, 0)") fail(`select.${end}-row`, row, `the ${end} row highlighted, with a fill`);
+    else if (!sides.every((side) => near(row.inset[side], 2)) || !row.radius.every((r) => near(parseFloat(r), want))) {
+      fail(`select.${end}-row`, { inset: row.inset, radius: row.radius, list: at.listRadius }, `2px in on ${sides.join("/")}, ${want}px corners (the list's less 2px)`);
+    }
+    const chosen = at?.chosen;
+    if (!chosen || !near(chosen.inset.left, 2) || !near(chosen.inset.right, 2) || !chosen.radius.every((r) => near(parseFloat(r), want))) {
+      fail("select.chosen-row", chosen, `the chosen row 2px in on both sides, ${want}px corners`);
+    }
+    if (at?.shapes.length) fail("select.radius-shadow", { end, shapes: at.shapes.slice(0, 5) }, "V1/V2 on the open list and its rows");
+  }
+  for (const { size, fits, shapes } of switches) {
+    if (fits.length < 2 || !fits.some((f) => f.on) || !fits.some((f) => !f.on)) fail("choice.switch-states", { size, fits }, "a switch on and one off");
+    for (const f of fits) {
+      const end = f.on ? f.inset.end : f.inset.start;
+      const want = parseFloat(f.track.radius) - 2;
+      if (!near(f.inset.top, 2) || !near(f.inset.bottom, 2) || !near(end, 2) || !near(f.thumb.w, f.thumb.h) || !near(parseFloat(f.thumb.radius), want)) {
+        fail("choice.switch-thumb", { size, ...f }, `the thumb square and 2px in on top, bottom and its ${f.on ? "right" : "left"} end, a ${want}px corner`);
+      }
+    }
+    if (shapes.length) fail("choice.switch-radius-shadow", { size, shapes: shapes.slice(0, 5) }, "V1/V2 on the switch's track and thumb");
+  }
   if (before.invalidBorders.length) fail("visual.radius-shadow", before.invalidBorders, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
   await page.close();
 }

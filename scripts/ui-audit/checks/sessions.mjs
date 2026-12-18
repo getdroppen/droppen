@@ -122,7 +122,9 @@ async function auditNewChat(theme, view, context) {
   else {
     if (claude.composer.borderW !== "1px") fail("new-chat.composer-border", claude.composer.borderW, "1px");
   }
-  if (claude.shapes.length) fail("new-chat.radius-shadow", claude.shapes.slice(0, 5), "V1/V2: corners on the ladder and concentric, shadows from the tokens");
+  for (const [state, { shapes }] of Object.entries(snapshots)) {
+    if (shapes.length) fail("new-chat.radius-shadow", { state, shapes: shapes.slice(0, 5) }, "V1/V2 in every state: corners on the ladder and concentric, shadows from the tokens");
+  }
   if (!claude.textarea) fail("new-chat.textarea", null, "a textarea inside the composer");
   if (!claude.tabs || Math.round(claude.tabs.rect.h) !== 32) fail("new-chat.segmented-height", claude.tabs?.rect.h, "32px");
   if (!claude.send || Math.round(claude.send.rect.w) !== 26 || Math.round(claude.send.rect.h) !== 26) {

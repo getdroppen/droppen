@@ -25,35 +25,40 @@ export async function runPool(tasks, limit) {
 /**
  * The corner ladder in px (docs/ui-spec.md §1, V1): `rounded-xs` 3, `-sm` (and
  * plain `rounded`) 4, `-md`/`-lg` 6, `-xl` and up 8, and the concentric inner
- * corners 5 and 2. Status dots and radio circles (`[data-shape]`) are round.
+ * corners 5 and 2. A status dot, a radio or a tour tick marked `[data-shape]`
+ * is round instead: the element itself, small and round-ended (`ROUND_MAX`).
  */
 export const RADIUS_LADDER = [0, 2, 3, 4, 5, 6, 8];
 
 /** How far (px) a measured corner or inset may be off and still count. */
 const TOLERANCE = 0.6;
 
+/** The largest `[data-shape]` (its shorter side, px) that may be round instead of on the ladder. */
+const ROUND_MAX = 16;
+
 /**
  * V1/V2 as plain functions over computed values. Self-contained (it closes
  * over nothing), so the same source runs in Node for the unit tests and in
  * the page through `page.evaluate`.
  */
-export function shapeRules(ladder, tolerance) {
-  /** Top-level comma split: `rgb(0, 0, 0) 0px 1px, …` keeps its colours whole. */
-  const splitLayers = (value) => {
+export function shapeRules(ladder, tolerance, roundMax) {
+  /** Split `value` on `sep` outside parentheses: `rgb(0, 0, 0) 0px 1px, …` keeps its colours whole. */
+  const splitTop = (value, sep) => {
     const out = [];
     let depth = 0;
     let cur = "";
     for (const ch of value) {
       if (ch === "(") depth++;
       if (ch === ")") depth--;
-      if (ch === "," && depth === 0) {
-        out.push(cur.trim());
+      if (sep.test(ch) && depth === 0) {
+        if (cur.trim()) out.push(cur.trim());
         cur = "";
       } else cur += ch;
     }
     if (cur.trim()) out.push(cur.trim());
     return out;
   };
+  const splitLayers = (value) => splitTop(value, /,/);
   /** The alpha of a computed colour (`rgba(…, a)`, `color(… / a)`, `transparent`). */
   const alpha = (color) => {
     if (!color || color === "transparent") return 0;
@@ -88,32 +93,81 @@ export function shapeRules(ladder, tolerance) {
     const drop = elevation(value);
     return drop === "" || tokens.includes(drop) ? null : "shadow-not-token";
   };
-  /** One corner's radius as written: `4px`, `4px 6px` (elliptical), `50%`. */
-  const cornerValues = (value, box) =>
-    String(value ?? "0")
-      .trim()
-      .split(/\s+/)
-      .map((v, i) => (v.endsWith("%") ? (Number.parseFloat(v) / 100) * (i === 0 ? box.w : box.h) : Number.parseFloat(v) || 0));
-  /** `null` when every value of a corner is on the ladder; else why not. */
+  /** A computed length along an axis `size` px long: `4px`, `0`, `50%`; `null` for anything else (a `calc()` the browser kept). */
+  const length = (token, size) => {
+    const px = /^(-?\d*\.?\d+(?:e[+-]?\d+)?)px$/i.exec(token);
+    if (px) return Number(px[1]);
+    const pct = /^(\d*\.?\d+(?:e[+-]?\d+)?)%$/i.exec(token);
+    if (pct) return (Number(pct[1]) / 100) * size;
+    return token === "0" ? 0 : null;
+  };
+  /**
+   * One corner's radius as written, `[horizontal, vertical]` px: `4px` is both,
+   * `4px 6px` is elliptical, a percentage is of the box's width on one axis and
+   * its height on the other. `null` when either value is not a px length or a
+   * percentage: it is reported, never read as 0.
+   */
+  const cornerValues = (value, box) => {
+    const tokens = splitTop(String(value ?? "0").trim() || "0", /\s/);
+    if (tokens.length > 2) return null;
+    const [h, v = h] = tokens;
+    const x = length(h, box.w);
+    const y = length(v, box.h);
+    return x === null || y === null ? null : [x, y];
+  };
+  const onLadder = (r) => ladder.some((step) => Math.abs(step - r) < 0.01);
+  /** `null` when a corner is on the ladder on both axes; else why not. */
   const radiusProblem = (value, box) => {
     const values = cornerValues(value, box);
-    if (values.every((r) => ladder.some((step) => Math.abs(step - r) < 0.01))) return null;
+    if (!values) return "radius-unparsed";
+    if (values.every(onLadder)) return null;
     return values.some((r) => r > Math.max(...ladder) + 0.01) ? "radius-over-ladder" : "radius-off-ladder";
   };
-  /** A corner's radius as the browser draws it: the first value, no more than half the box. */
-  const drawn = (value, box) => Math.min(cornerValues(value, box)[0], box.w / 2, box.h / 2);
   /**
-   * An inner box in an outer box's corner (`corner` tl|tr|bl|br). Closer to
-   * both edges than the outer radius, the inner corner is nested: it must be
-   * concentric, the same inset on both axes and the outer radius less it.
-   * At least the outer radius away on either axis, the two never share a curve.
+   * The four corners (`{ tl, tr, br, bl }`, computed values) as the browser
+   * draws them, `[horizontal, vertical]` px each: where two radii along a side
+   * add up to more than the side, every radius shrinks by the same factor
+   * (CSS Backgrounds, "corner overlap"). `null` when a corner is not parsed.
+   */
+  const drawnCorners = (corners, box) => {
+    const r = {};
+    for (const c of ["tl", "tr", "br", "bl"]) {
+      const v = cornerValues(corners[c], box);
+      if (!v) return null;
+      r[c] = v.map((n) => Math.max(0, n));
+    }
+    const sides = [
+      [r.tl[0] + r.tr[0], box.w],
+      [r.bl[0] + r.br[0], box.w],
+      [r.tl[1] + r.bl[1], box.h],
+      [r.tr[1] + r.br[1], box.h],
+    ];
+    const f = Math.min(1, ...sides.filter(([sum]) => sum > 0).map(([sum, side]) => side / sum));
+    return Object.fromEntries(Object.entries(r).map(([c, [x, y]]) => [c, [x * f, y * f]]));
+  };
+  /** Round-ended: every corner a half of the shorter side on both axes (a circle or a pill), and small. */
+  const roundEnded = (drawn, box) => {
+    const half = Math.min(box.w, box.h) / 2;
+    return half * 2 <= roundMax + tolerance && Object.values(drawn).every((xy) => xy.every((r) => Math.abs(r - half) < tolerance));
+  };
+  /**
+   * An inner box in an outer box's corner (`corner` tl|tr|bl|br); `ro` and `ri`
+   * are drawn radii, `[horizontal, vertical]` (or one number for both). Closer
+   * to both edges than the outer radius, the inner corner is nested: it must be
+   * concentric, the same inset on both axes and, on each axis, the outer
+   * radius less it. At least the outer radius away on either axis, the two
+   * never share a curve.
    */
   const nesting = (outer, inner, ro, ri, corner) => {
+    const [rox, roy] = Array.isArray(ro) ? ro : [ro, ro];
+    const [rix, riy] = Array.isArray(ri) ? ri : [ri, ri];
     const dx = corner[1] === "l" ? inner.x - outer.x : outer.x + outer.w - (inner.x + inner.w);
     const dy = corner[0] === "t" ? inner.y - outer.y : outer.y + outer.h - (inner.y + inner.h);
-    const nested = ro > tolerance && dx > -tolerance && dy > -tolerance && dx < ro - tolerance && dy < ro - tolerance;
-    const concentric = Math.abs(dx - dy) < tolerance && Math.abs(ro - ri - dx) < tolerance;
-    return { dx: +dx.toFixed(2), dy: +dy.toFixed(2), ro: +ro.toFixed(2), ri: +ri.toFixed(2), nested, concentric };
+    const nested = Math.min(rox, roy) > tolerance && dx > -tolerance && dy > -tolerance && dx < rox - tolerance && dy < roy - tolerance;
+    const concentric = Math.abs(dx - dy) < tolerance && Math.abs(rox - rix - dx) < tolerance && Math.abs(roy - riy - dy) < tolerance;
+    const fix = (n) => +n.toFixed(2);
+    const want = Math.abs(rox - dx - (roy - dy)) < tolerance ? fix(rox - dx) : [fix(rox - dx), fix(roy - dy)];
+    return { dx: fix(dx), dy: fix(dy), ro: [fix(rox), fix(roy)], ri: [fix(rix), fix(riy)], nested, concentric, want };
   };
   /**
    * In a page: the elevation of each shadow token, as `elevation()` writes it.
@@ -129,14 +183,14 @@ export function shapeRules(ladder, tolerance) {
       probe.remove();
       return value;
     });
-  return { alpha, parseShadow, elevation, shadowProblem, radiusProblem, drawn, nesting, tokensInPage };
+  return { alpha, parseShadow, elevation, shadowProblem, cornerValues, radiusProblem, drawnCorners, roundEnded, nesting, tokensInPage };
 }
 
 /**
  * V1 and V2 on the visible elements of `roots`: every corner on the ladder
- * (or a `[data-shape]` circle), concentric where one box sits in another's
- * corner, and no drop shadow but a token's. Runs in the page; `rules` is
- * `shapeRules()`.
+ * (or, for a small round-ended `[data-shape]` itself, round), concentric where
+ * one box sits in another's corner, and no drop shadow but a token's. Runs in
+ * the page; `rules` is `shapeRules()`.
  */
 function shapeProblemsInPage(opts, rules) {
   const { rootSelector, fallbackBody, extraSelectors, skipFormControls, only } = opts;
@@ -147,9 +201,13 @@ function shapeProblemsInPage(opts, rules) {
     const r = e.getBoundingClientRect();
     return { x: r.x, y: r.y, w: r.width, h: r.height };
   };
-  const exempt = (e) => e.closest("[data-shape], .xterm") || (skipFormControls && e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox"));
+  const nativeControl = (e) => skipFormControls && e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox");
+  // A terminal's own DOM is its renderer's (xterm.js): its corners are not ours to hold to the ladder. V2 still applies.
+  const thirdParty = (e) => e.closest(".xterm");
   const CORNERS = { tl: ["Top", "Left"], tr: ["Top", "Right"], bl: ["Bottom", "Left"], br: ["Bottom", "Right"] };
   const radiusOf = (st, c) => st[`border${CORNERS[c][0]}${CORNERS[c][1]}Radius`];
+  const cornersOf = (st) => Object.fromEntries(Object.keys(CORNERS).map((c) => [c, radiusOf(st, c)]));
+  const width = (st, side) => Number.parseFloat(st[`border${side}Width`]) || 0;
   const edge = (st, side) => Number.parseFloat(st[`border${side}Width`]) > 0 && st[`border${side}Style`] !== "none" && rules.alpha(st[`border${side}Color`]) > 0;
   const shadowed = (st) => rules.parseShadow(st.boxShadow).some((l) => l.visible);
   const fill = (st) => rules.alpha(st.backgroundColor) > 0 || st.backgroundImage !== "none";
@@ -163,7 +221,7 @@ function shapeProblemsInPage(opts, rules) {
     .flatMap((r) => [r, ...r.querySelectorAll("*")])
     .filter((e) => {
       const r = e.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === "visible" && !exempt(e);
+      return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === "visible" && !nativeControl(e);
     });
   const problems = [];
   for (const e of elements) {
@@ -181,42 +239,49 @@ function shapeProblemsInPage(opts, rules) {
         ...extra,
       });
     if (!checked) continue;
-    const radius = Object.keys(CORNERS).map((c) => rules.radiusProblem(radiusOf(st, c), b)).find(Boolean);
-    if (radius) report(radius);
     const shadow = rules.shadowProblem(st.boxShadow, tokens);
     if (shadow) report(shadow);
+    if (thirdParty(e)) continue;
+    const drawn = rules.drawnCorners(cornersOf(st), b);
+    const round = e.hasAttribute("data-shape") && drawn && rules.roundEnded(drawn, b);
+    const radius = round ? null : Object.keys(CORNERS).map((c) => rules.radiusProblem(radiusOf(st, c), b)).find(Boolean);
+    if (radius) report(radius);
+    if (!drawn) continue;
     // The nearest ancestor that draws itself is the box this one sits in.
     let outer = e.parentElement;
     while (outer && (outer.getBoundingClientRect().width === 0 || !paints(getComputedStyle(outer)))) outer = outer.parentElement;
-    if (!outer || exempt(outer)) continue;
+    if (!outer || thirdParty(outer)) continue;
     const ost = getComputedStyle(outer);
     const ob = box(outer);
+    const odrawn = rules.drawnCorners(cornersOf(ost), ob);
+    if (!odrawn) continue;
     for (const c of Object.keys(CORNERS)) {
       if (!paintsCorner(st, c, ost)) continue;
-      const ri = rules.drawn(radiusOf(st, c), b);
-      // A square box in a corner that clips it takes the corner's curve.
-      if (ri < 0.5 && clips(ost)) continue;
-      const n = rules.nesting(ob, b, rules.drawn(radiusOf(ost, c), ob), ri, c);
-      if (n.nested && !n.concentric) {
-        report("not-concentric", { corner: c, outer: { tag: outer.tagName, radius: ost.borderRadius }, inset: [n.dx, n.dy], want: +(n.ro - n.dx).toFixed(2) });
-        break;
-      }
+      const n = rules.nesting(ob, b, odrawn[c], drawn[c], c);
+      if (!n.nested || n.concentric) continue;
+      // A square box flush in a corner that clips it (no gap to the outer's
+      // line on either axis) is cut by that corner's own curve: concentric.
+      const [y, x] = CORNERS[c];
+      const flush = Math.abs(n.dx - width(ost, x)) < 0.6 && Math.abs(n.dy - width(ost, y)) < 0.6;
+      if (drawn[c].every((r) => r < 0.5) && clips(ost) && flush) continue;
+      report("not-concentric", { corner: c, outer: { tag: outer.tagName, radius: ost.borderRadius }, inset: [n.dx, n.dy], want: n.want });
+      break;
     }
   }
   return problems;
 }
 
 /** The same rules in Node, for a single measured value (one control's corner). */
-export const RULES = shapeRules(RADIUS_LADDER, TOLERANCE);
+export const RULES = shapeRules(RADIUS_LADDER, TOLERANCE, ROUND_MAX);
 
 /** The page's shadow tokens, for `RULES.shadowProblem` on a value measured there. */
 export function elevationTokens(page) {
-  return page.evaluate(`(${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}).tokensInPage()`);
+  return page.evaluate(`(${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}, ${ROUND_MAX}).tokensInPage()`);
 }
 
 /** Run `shapeProblemsInPage` in `page` with the rules' source alongside it. */
 function shapeProblems(page, opts) {
-  return page.evaluate(`(${shapeProblemsInPage})(${JSON.stringify(opts)}, (${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}))`);
+  return page.evaluate(`(${shapeProblemsInPage})(${JSON.stringify(opts)}, (${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}, ${ROUND_MAX}))`);
 }
 
 /**
@@ -243,19 +308,27 @@ export async function inspectVisualInvariants(
       const root = document.querySelector(rootSelector) ?? (fallbackBody ? document.body : null);
       const roots = [...(root ? [root] : []), ...extraSelectors.flatMap((sel) => [...document.querySelectorAll(sel)])];
       const probe = document.body.appendChild(document.createElement("span"));
-      // Every neutral token, the layered surfaces and strokes included: they lean a little cool.
-      const tokens = new Set(
-        ["app", "bg", "panel", "tray", "raised", "card", "pop", "hover", "selected", "border", "border-tray", "border-card", "border-pop", "border-field", "border-strong", "fg", "muted", "faint", "dim", "mark"].map((name) => {
-          probe.style.color = `var(--color-${name})`;
-          return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
-        }),
-      );
+      // Every neutral token, the layered surfaces and strokes included: they
+      // lean a little cool. Kept with their alpha: an opaque token may be worn
+      // at any opacity (`bg-fg/10`), a see-through one only at its own, so an
+      // opaque colour cannot pass for the hover or selection tint (V5).
+      const tokens = new Map();
+      for (const name of ["app", "bg", "panel", "tray", "raised", "card", "pop", "hover", "selected", "border", "border-tray", "border-card", "border-pop", "border-field", "border-strong", "fg", "muted", "faint", "dim", "mark"]) {
+        probe.style.color = `var(--color-${name})`;
+        const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(getComputedStyle(probe).color);
+        if (!m) continue;
+        const key = `${m[1]},${m[2]},${m[3]}`;
+        tokens.set(key, [...(tokens.get(key) ?? []), m[4] === undefined ? 1 : Number(m[4])]);
+      }
       probe.remove();
       const gray = (c) => {
         const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
         if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
         const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || tokens.has(`${m[1]},${m[2]},${m[3]}`);
+        if (Math.max(r, g, b) - Math.min(r, g, b) < 3) return true;
+        const alphas = tokens.get(`${m[1]},${m[2]},${m[3]}`);
+        const a = m[4] === undefined ? 1 : Number(m[4]);
+        return !!alphas && (alphas.includes(1) || alphas.some((t) => Math.abs(t - a) < 0.005));
       };
       const isFormControl = (e) => e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox");
       const all = roots
