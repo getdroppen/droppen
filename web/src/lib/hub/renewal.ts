@@ -862,9 +862,9 @@ export class RenewalRunner {
     });
     this.schedule();
     const next = renewalOrder(due, exposed, (h) => account.renews(h))[0];
-    if (!next || !(await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) return;
-    // Renewed: what it changed may make the next one due.
-    this.again = true;
+    // Renewed: what it changed may make the next one due. Failed: woken for its next try (`failed` set when).
+    if (next && (await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) this.again = true;
+    else if (next) this.schedule();
   }
 
   /**
@@ -920,7 +920,7 @@ export class RenewalRunner {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const now = this.now();
-    const retries = [...this.runs.values()].map((r) => (r.outcome === null && r.nextMs !== null ? r.nextMs : Infinity));
+    const retries = [...this.runs.values()].map((r) => (r.outcome === null && r.nextMs !== null && r.nextMs > now ? r.nextMs : Infinity));
     // By the hub's clock, as `abandoned` reads it: on this page's, a moment past.
     const skew = this.hubNow() - now;
     const abandons = (this.view?.hosts ?? []).flatMap((row) => {

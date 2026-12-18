@@ -2970,3 +2970,43 @@ test("pins: this device's guard is kept as \"1\" under rh.hub.renewal.localAssur
   assert.equal(storage.getItem(key), null);
   assert.equal((await tabOf(a, null)).localAssured(), false);
 });
+
+test("the runner: a retry that falls due while its host is offline waits for the host to come back, without waking itself over and over", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [40, 60_000, 60_000] });
+  runner.start();
+  await until(() => runner.status("m-1").kind === "retrying");
+  assert.equal(agents.rotateCalls.length, 1);
+  // Offline before its retry is due: once it is, nothing can go until presence says the host is back.
+  link.set("m-1", "offline");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  let looks = 0;
+  const off = runner.onChange(() => looks++);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  off();
+  assert.ok(looks <= 2, `the runner looked again ${looks} times in 150 ms with nothing it could do`);
+  assert.equal(agents.rotateCalls.length, 1, "and tried nothing");
+  assert.deepEqual(runner.status("m-1"), { kind: "offline" });
+  // Back: the retry goes at once, and it renews.
+  agents.rotateError = null;
+  link.set("m-1", "online");
+  await until(() => rotated(a).length === 1);
+  runner.stop();
+});
+
+test("the runner: a retry that fails is tried again at its next delay, with nothing else to wake the runner", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [20, 20, 20] });
+  runner.start();
+  await until(() => runner.status("m-1").kind === "stuck");
+  assert.equal(agents.rotateCalls.length, 4, "the first try and one for each delay");
+  runner.stop();
+});
