@@ -1375,6 +1375,41 @@ test("an install that fails in a cache of its build there before keeps that cach
   }
 });
 
+test("an install that fails after writing its note, in a cache of its build there before, keeps that cache with its note: an activate that noted it earlier leaves it, a later one lets it go", async () => {
+  const stores = new Storage();
+  await releaseA(stores);
+  // B's cache as an install of B left it.
+  await installedB(stores);
+  const filledBy = async () => (await (await stores.get(`${CACHE}-${RELEASE_B.build}`)!.match(BEFORE))!.json()).install as string;
+  const first = await filledBy();
+  const online = (): Record<string, Answer> => ({ "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS] });
+  // C, the next build (B's files, under another id), installed, noting B's cache as it is.
+  const c = worker({ ...RELEASE_B, build: "c", stores, network: online() });
+  await c.install();
+  // B's install again: its note written, then its entry chunk lost as its mark comes off.
+  const b = worker({ ...RELEASE_B, stores, network: online() });
+  stores.onDelete = (cache, path) => {
+    if (path === INSTALLING && cache === stores.get(b.cacheName)) void cache.delete("/assets/app-2.js", { ignoreVary: true });
+  };
+  await assert.rejects(b.install(), /lost/);
+  stores.onDelete = undefined;
+  const kept = stores.get(b.cacheName);
+  assert.ok(kept, "B's cache: kept");
+  assert.equal(await kept.match(INSTALLING), undefined, "unmarked");
+  assert.notEqual(await filledBy(), first, "with the note this install wrote");
+  // C takes over, offline: B's cache, filled since C noted it, stays for now, and C opens as it should.
+  for (const path of Object.keys(c.network)) delete c.network[path];
+  await c.activate();
+  assert.ok(stores.has(b.cacheName), "left by C's activate");
+  assert.equal(await (await c.navigate("/sessions"))!.text(), SHELL_B, "C opens offline");
+  assert.equal(await (await c.get("/assets/app-2.js"))!.text(), APP_B);
+  // The next build's activate lets it go.
+  const d = worker({ ...RELEASE_B, build: "d", stores, network: online() });
+  await d.install();
+  await d.activate();
+  assert.deepEqual([...stores.keys()], [d.cacheName], "B's and C's caches go then");
+});
+
 test("an install that cannot so much as mark its cache leaves no cache behind, nor does a retry, nor one that finds its cache empty", async () => {
   const stores = new Storage();
   const a = await releaseA(stores);
