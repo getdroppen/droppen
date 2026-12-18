@@ -609,6 +609,22 @@ pub fn ahead_notice(from: &str, to: &str, near: &Near, until: Option<&str>) -> S
     }
 }
 
+/// The line a session is shown when a window of its account is about to run
+/// out and no account in the pool is known to have room to move it to:
+/// `A 的 5 小时额度已用 96%，没有余量足够的账号可以提前切换，继续使用 A（23:10 重置）`.
+pub fn ahead_stuck_notice(from: &str, near: &Near, until: Option<&str>) -> String {
+    let used = format!(
+        "{}已用 {}%",
+        spaced(&format!("{from} 的"), &window_words(near.class, &near.scope)),
+        percent_text(near.used_percent)
+    );
+    let stays = format!("{used}，没有余量足够的账号可以提前切换，继续使用 {from}");
+    match until {
+        Some(until) => format!("{stays}（{until} 重置）"),
+        None => stays,
+    }
+}
+
 /// The message a held session is handed when its own account's limit lifts
 /// and nothing else took it over: the same account, carrying on.
 pub fn resumed_prompt(account: &str) -> String {

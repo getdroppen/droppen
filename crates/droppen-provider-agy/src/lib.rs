@@ -36,7 +36,7 @@ use droppen_acp::mcp::McpNoticeTracker;
 use droppen_acp::option_cache::{Offered, OptionCache};
 use droppen_acp::runtime::Transcript;
 use droppen_acp::store::{archive_file, unarchive_file};
-use droppen_acp::transcript::{read_latest_header, Record};
+use droppen_acp::transcript::{has_conversation, read_latest_header, Record};
 use droppen_base::process_env::{clean_env_bare, Env};
 use droppen_instance::paths::Paths;
 use droppen_provider::children::ProcessTableCache;
@@ -91,6 +91,11 @@ fn agy_program(_home: &Path) -> String {
     "agy".to_string()
 }
 
+/// What a session says when Antigravity answered it has no such conversation
+/// and it went on in a new one ([`droppen_acp::conn::refused_reopen`]).
+const NEW_CONVERSATION: &str = "Antigravity has no record of this session's conversation (it may belong to another account), \
+so the session goes on in a new one: the agent does not have the earlier context.";
+
 /// Spawn `agy` with `spec` in `workdir`.
 pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Paths) -> Result<StartedAcp, InjectError> {
     let mut base_env: Env = clean_env_bare();
@@ -112,6 +117,14 @@ pub(crate) async fn launch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Pat
         guard: FsGuard::of(paths),
     })
     .await
+}
+
+/// [`launch_agy`], for a process that reopens a conversation: whether what
+/// it replays is kept for the caller ([`droppen_acp::conn::Conn::keep_replay`]).
+pub(crate) async fn relaunch_agy(spec: &AgyLaunchSpec, workdir: &Path, paths: &Paths, keep_replay: bool) -> Result<StartedAcp, InjectError> {
+    let mut started = launch_agy(spec, workdir, paths).await?;
+    started.conn.keep_replay(keep_replay);
+    Ok(started)
 }
 
 /// Live Antigravity sessions and per-login option cache.
@@ -360,7 +373,10 @@ impl AgyRuns {
         let turbo = options.permission.as_deref().or(options.picks.permission.as_deref()) == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
-        let launch = || launch_agy(&spec, &workdir, &self.host.paths);
+        // A reopened conversation's replay only goes into a transcript with
+        // none of it (`append_replay_if_empty`): one that has it lets it go.
+        let keep_replay = !has_conversation(&transcript_path).await;
+        let launch = || relaunch_agy(&spec, &workdir, &self.host.paths, keep_replay);
         let started = launch().await?;
 
         // Try reopening the native session; if the account changed while idle
@@ -371,7 +387,17 @@ impl AgyRuns {
             let request = self.open_request(id, &workdir, Some(prev_agent_sid)).await;
             match self.open_in(started, request, launch).await {
                 Ok((started, opened)) => (started, opened, false),
+                // Not Antigravity saying it has no such conversation: it ran
+                // out of time, exited, stopped reading, or failed to load one
+                // it may well have. A new conversation now would put this
+                // one's context out of reach for good, so the session keeps it
+                // and this send fails; the next reopens it.
+                Err(error) if !droppen_acp::conn::refused_reopen(&error) => {
+                    tracing::warn!(session = %id, %error, "Antigravity did not reopen the session's conversation; keeping it for the next try");
+                    return Err(error);
+                }
                 Err(_) => {
+                    tracing::info!(session = %id, "Antigravity has no record of the session's conversation; starting a new one");
                     let fresh = launch().await?;
                     let fresh_request = self.open_request(id, &workdir, None).await;
                     let (fresh, opened) = self.open_in(fresh, fresh_request, launch).await?;
@@ -398,7 +424,8 @@ impl AgyRuns {
                 account_id: account_id.as_deref(),
             }
             .stamped();
-            transcript.append(&[switch]).await;
+            let notice = Record::Notice { message: NEW_CONVERSATION }.stamped();
+            transcript.append(&[switch, notice]).await;
         }
         transcript.append_replay_if_empty(&opened.replay).await;
         if let Some(notice) = self.mcp_notice(id, &opened.dropped) {
