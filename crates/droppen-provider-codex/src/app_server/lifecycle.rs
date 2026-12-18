@@ -146,8 +146,7 @@ impl CodexRuns {
         let live_message = prepare_message(&self.host.paths, text, options).await?;
         let mut cold_options = options.starting();
         let mut skipped_notices: Vec<String> = Vec::new();
-        let mut skipped_permission = false;
-        let mut skipped_effort = false;
+        let mut stale = droppen_provider::StalePicks::default();
         // A stale stored permission pick must never block a send that left
         // permission open; explicit caller choices are already validated above.
         if options.permission.is_none() {
@@ -163,8 +162,7 @@ impl CodexRuns {
                         "Skipped saved permission mode \"{}\" on resume because Codex no longer supports it.",
                         self.host.redact(permission)
                     ));
-                    cold_options.permission = None;
-                    skipped_permission = true;
+                    stale.permission = cold_options.permission.take();
                 }
             }
         }
@@ -194,8 +192,7 @@ impl CodexRuns {
                                 "Skipped saved effort \"{}\" on resume because Codex does not support it for the active model.",
                                 self.host.redact(effort)
                             ));
-                            cold_options.effort = None;
-                            skipped_effort = true;
+                            stale.effort = cold_options.effort.take();
                         }
                     }
                 }
@@ -293,9 +290,9 @@ impl CodexRuns {
             for notice in &skipped_notices {
                 self.host.record_notice(Source::Codex, id, notice.clone());
             }
-            if skipped_permission || skipped_effort {
+            if !stale.is_empty() {
                 if let Some(picks) = self.host.picks.get() {
-                    picks.clear_stale_picks(Source::Codex, id, false, skipped_effort, skipped_permission);
+                    picks.clear_stale_picks(Source::Codex, id, &stale);
                 }
             }
             let sent = delivery.taken().await?;

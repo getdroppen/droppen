@@ -1,5 +1,8 @@
 use super::*;
 
+/// Stale picks cleared only as the resume read them.
+mod stale;
+
 fn store() -> (tempfile::TempDir, ComposerPrefsStore) {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = ComposerPrefsStore::new(Arc::new(Paths::new(dir.path().to_path_buf())));
