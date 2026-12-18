@@ -11,7 +11,9 @@
 // connection one more interval instead of dropping it for a silence nobody
 // was there to hear. The relay link (`lib/hub/relay-link.ts`) takes a late
 // beat the same way. Between tries, the link says when the next one is (the
-// bar's countdown).
+// bar's countdown). A sign-in that stalls before the welcome — where the
+// heartbeat has not started yet — is given up at its deadline, or at once
+// when the page comes back to it, and a welcome or a stop ends that deadline.
 import assert from "node:assert/strict";
 import { until } from "./stream-fixtures.js";
 import test from "node:test";
@@ -36,6 +38,12 @@ class HubSocket {
   presenceAfterWelcome = false;
   /** Unreachable: closes before its challenge (the phone is offline). */
   unreachable = false;
+  /** Takes the login and then says nothing at all, nor closes: the network went away between the challenge and the welcome. */
+  stallBeforeWelcome = false;
+  /** How long the welcome takes after the login (a slow network, still working). */
+  welcomeDelayMs = 0;
+  /** The page answered the challenge. */
+  loggedIn = false;
   readonly openedAt = performance.now();
   pings = 0;
   closed: number | null = null;
@@ -55,12 +63,17 @@ class HubSocket {
 
   send(data: string | ArrayBufferLike | ArrayBufferView): void {
     if (typeof data === "string") {
-      if ((JSON.parse(data) as { t?: string }).t === "login")
-        setTimeout(() => {
-          this.text({ t: "welcome" });
-          if (this.silentAfterWelcome) this.answering = false;
-          if (this.presenceAfterWelcome) setTimeout(() => this.text({ t: "presence", machines: [{ id: "m-1", state: "online", since_ms: 1, via: [{ relay: "r-1" }] }] }), 5);
-        }, 0);
+      if ((JSON.parse(data) as { t?: string }).t !== "login") return;
+      this.loggedIn = true;
+      if (this.stallBeforeWelcome) {
+        this.answering = false;
+        return;
+      }
+      setTimeout(() => {
+        this.text({ t: "welcome" });
+        if (this.silentAfterWelcome) this.answering = false;
+        if (this.presenceAfterWelcome) setTimeout(() => this.text({ t: "presence", machines: [{ id: "m-1", state: "online", since_ms: 1, via: [{ relay: "r-1" }] }] }), 5);
+      }, this.welcomeDelayMs);
       return;
     }
     const frame = decodeFrame(data as Uint8Array);
@@ -78,10 +91,21 @@ class HubSocket {
   }
 }
 
-async function linkWith(
+type LinkTestOptions = {
+  heartbeatMs: number;
+  silenceMs: number;
+  stableMs?: number;
+  probeMs?: number;
+  signInMs?: number;
+  now?: () => number;
+  random?: () => number;
+};
+
+/** A started link, not waited on: its first connection is still signing in. */
+async function startLink(
   t: { after(fn: () => void): void },
-  opts: { heartbeatMs: number; silenceMs: number; stableMs?: number; probeMs?: number; now?: () => number; random?: () => number },
-  configure: (socket: HubSocket) => void = () => undefined,
+  opts: LinkTestOptions,
+  configure: (socket: HubSocket, index: number) => void = () => undefined,
 ) {
   const sockets: HubSocket[] = [];
   const keys = await generateDeviceKeys();
@@ -94,7 +118,7 @@ async function linkWith(
     signKey: keys.sign.privateKey,
     makeSocket: () => {
       const s = new HubSocket();
-      configure(s);
+      configure(s, sockets.length);
       sockets.push(s);
       return s;
     },
@@ -103,8 +127,17 @@ async function linkWith(
   });
   t.after(() => link.stop());
   link.start();
-  await link.waitOpen(5_000);
   return { link, sockets };
+}
+
+async function linkWith(
+  t: { after(fn: () => void): void },
+  opts: LinkTestOptions,
+  configure: (socket: HubSocket, index: number) => void = () => undefined,
+) {
+  const started = await startLink(t, opts, configure);
+  await started.link.waitOpen(5_000);
+  return started;
 }
 
 test("a hub connection that goes silent without closing is replaced, and its channels hear LINK_LOST at once", async (t) => {
@@ -280,6 +313,55 @@ test("while the link waits out its backoff it says when the next try is, and not
   assert.equal(link.retryAt, clock + 250, "the wake started the backoff over");
   link.stop();
   assert.equal(link.retryAt, null, "a stopped link tries nothing");
+});
+
+test("a sign-in that stalls between the challenge and the welcome is given up at its deadline, and dialled again", async (t) => {
+  // The network goes away after the page answered the challenge, and the
+  // browser never says the socket closed. The heartbeat starts at the
+  // welcome, so without a deadline of its own nothing would ever notice.
+  const { link, sockets } = await startLink(t, { heartbeatMs: 10_000, silenceMs: 60_000, signInMs: 80 }, (s, i) => (s.stallBeforeWelcome = i === 0));
+  await until(() => sockets.length === 2 && link.state === "open", "signed in on a second connection", 2_000);
+  assert.equal(sockets[0]!.closed, 4000, "the stalled socket is closed on the way out");
+});
+
+test("waking to a sign-in that has hung since before the pause replaces it at once", async (t) => {
+  // A deadline long enough that only the wake can save it.
+  const { link, sockets } = await startLink(t, { heartbeatMs: 10_000, silenceMs: 60_000, signInMs: 60_000, probeMs: 30 }, (s, i) => (s.stallBeforeWelcome = i === 0));
+  await until(() => sockets[0]?.loggedIn === true, "the page answered the challenge");
+  await sleep(60);
+  assert.equal(link.state, "connecting");
+  const woke = Date.now();
+  link.wake();
+  assert.equal(sockets[0]!.closed, 4000, "given up on the spot");
+  await until(() => sockets.length === 2 && link.state === "open", "signed in on a new connection", 1_500);
+  assert.ok(Date.now() - woke < 1_000, "replaced on waking, not at the end of the deadline");
+});
+
+test("a wake moments after a dial leaves that sign-in to finish", async (t) => {
+  // `online` and `visibilitychange` land together: the first wake dialled, the second must not undo it.
+  const { link, sockets } = await startLink(t, { heartbeatMs: 10_000, silenceMs: 60_000, signInMs: 60_000, probeMs: 500 }, (s) => (s.welcomeDelayMs = 50));
+  assert.equal(link.state, "connecting");
+  link.wake();
+  await link.waitOpen(2_000);
+  assert.equal(sockets.length, 1, "the sign-in in progress was kept");
+  assert.equal(sockets[0]!.closed, null);
+});
+
+test("the sign-in deadline ends with the welcome, and with the link stopped: neither leaves a drop behind", async (t) => {
+  const { link, sockets } = await linkWith(t, { heartbeatMs: 10_000, silenceMs: 60_000, signInMs: 50 });
+  await sleep(150);
+  assert.equal(link.state, "open", "a connection signed in is not dropped when its sign-in would have run out");
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0]!.closed, null);
+
+  // Stopped while a sign-in hangs: nothing is dialled when its deadline passes.
+  const stalled = await startLink(t, { heartbeatMs: 10_000, silenceMs: 60_000, signInMs: 50 }, (s) => (s.stallBeforeWelcome = true));
+  await until(() => stalled.sockets[0]?.loggedIn === true, "the page answered the challenge");
+  stalled.link.stop();
+  await sleep(150);
+  assert.equal(stalled.sockets.length, 1, "no second dial");
+  assert.equal(stalled.sockets[0]!.closed, 1000, "closed by the stop, not later by the deadline");
+  assert.equal(stalled.link.state, "closed");
 });
 
 /** A relay socket: lets the device in, and answers pings while `answering`. */

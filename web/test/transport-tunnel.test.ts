@@ -316,7 +316,7 @@ test("the feed hub runs unchanged over a tunnel socket: subscribe, hello, frames
   assert.equal(end.meta.path, "/api/events?v=2&z=1");
 
   end.upgraded();
-  assert.deepEqual(events, ["open"]);
+  assert.deepEqual(events, [], "not up until the server has said hello");
   assert.deepEqual(end.sent(), [
     { type: "sub", feeds: [{ sub: 1, source: "claude", id: "a", since: 4, fp: "f4", limit: 100 }] },
   ]);
@@ -324,6 +324,7 @@ test("the feed hub runs unchanged over a tunnel socket: subscribe, hello, frames
   end.text({ type: "hello", compress: "deflate-raw" });
   assert.equal(hub.mode, "mux");
   assert.ok(hub.compressed);
+  assert.deepEqual(events, ["open"]);
   assert.deepEqual(feedHeard, ["open"]);
 
   end.text({ sub: 1, type: "delta", fromIndex: 4, items: [] });
@@ -353,9 +354,10 @@ test("the feed hub runs unchanged over a tunnel socket: subscribe, hello, frames
   // The feed's own reconnect asks for a channel again, before the pipe is up.
   const reopened = hub.open({ source: "claude", id: "a" })!;
   again.upgraded();
-  assert.deepEqual(events, ["open", "close", "open"]);
+  assert.deepEqual(events, ["open", "close"]);
   assert.deepEqual(again.sent(), [{ type: "sub", feeds: [{ sub: 2, source: "claude", id: "a" }] }]);
   again.text({ type: "hello" });
+  assert.deepEqual(events, ["open", "close", "open"]);
   assert.equal(reopened.readyState, 1);
 });
 
