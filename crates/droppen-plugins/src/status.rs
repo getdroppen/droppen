@@ -1,3 +1,16 @@
+//! Per-instance plugin switches, status evaluation, and feed announcements.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use droppen_instance::db::scope;
+use droppen_plugin_sdk::{sdk_version, Manifest, PluginStatus};
+use serde::{Deserialize, Serialize};
+
+use super::assets::entry_url;
+use super::install::Installed;
+use super::{store, FeedFrame, PluginError, Plugins};
+
 /// The `state.db` row holding `id`'s droppen.app switch, in scope `plugins`.
 ///
 /// A key no plugin id can name: ids carry no `:`.
@@ -58,7 +71,7 @@ impl Plugins {
             .ok()
     }
 
-    fn record(&self, id: &str, decision: &Decision) {
+    pub(super) fn record(&self, id: &str, decision: &Decision) {
         let value = serde_json::to_string(decision).expect("a decision serialises");
         droppen_instance::db::at(&self.instance_db).kv_set(scope::PLUGINS, id, &value);
     }
@@ -163,7 +176,7 @@ impl Plugins {
         Some(status)
     }
 
-    fn evaluate(&self, package: &Installed, key: Option<&str>) -> PluginStatus {
+    pub(super) fn evaluate(&self, package: &Installed, key: Option<&str>) -> PluginStatus {
         let manifest = &package.manifest;
         let id = manifest.id.as_str();
         let mut status = manifest.effective( self.force_on.contains(id), self.force_off.contains(id), self.decision(id).as_ref(), &package.build);

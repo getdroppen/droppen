@@ -78,13 +78,16 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use droppen_plugin_sdk::{sdk_version, valid_id, Doc, DocMeta, DocWrite, Manifest, PluginStatus, PutDoc};
-use serde::{Deserialize, Serialize};
-
-use droppen_instance::db::scope;
 use droppen_http::refresh::Refresh;
 use droppen_instance::paths::Paths;
-use install::{Installed, InstallError};
+use droppen_plugin_sdk::{valid_id, Doc, DocMeta, DocWrite, Manifest, PluginStatus, PutDoc};
+use serde::Serialize;
+
+#[cfg(test)]
+use assets::content_type;
+pub use assets::{entry_url, Asset, PackageBundle, PackageEncoding, PackageFile, MAX_PACKAGE_BUNDLE_BYTES};
+use install::{InstallError, Installed};
+pub use status::{CloudDecision, Decision, DecisionReason, PluginManifestExt};
 pub use store::{Store, StoreError};
 
 /// What the host tells every client over the feed, tagged `type`.

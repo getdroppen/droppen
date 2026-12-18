@@ -1,3 +1,13 @@
+//! Plugin capability keys, asset serving, and cloud package bundles.
+
+use std::path::{Path, PathBuf};
+
+use droppen_instance::db::scope;
+use droppen_plugin_sdk::valid_id;
+
+use super::install::{self, InstallError};
+use super::{LockRecoverExt, PluginError, Plugins};
+
 /// The `state.db` row holding the capability key, in scope `plugins`.
 ///
 /// A key no plugin id can name: ids are lower-case, and this one is not.
@@ -182,7 +192,7 @@ impl Plugins {
 
     /// The instance's capability key, made on first need and remembered for
     /// the life of the process.
-    fn asset_key(&self) -> String {
+    pub(super) fn asset_key(&self) -> String {
         {
             let cached = self.asset_key.lock_or_recover();
             if let Some(key) = cached.as_ref() {
@@ -337,7 +347,7 @@ fn same_file(left: &Path, right: &Path) -> bool {
 }
 
 /// The media type of a file inside a package, by extension, as §2 lists them.
-fn content_type(path: &str) -> &'static str {
+pub(super) fn content_type(path: &str) -> &'static str {
     let extension = path.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
     match extension.as_deref() {
         Some("js" | "mjs") => "text/javascript",
