@@ -10,12 +10,18 @@ import { newClientMessageId } from "../src/features/sessions/send-receipts.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-/** `globalThis.crypto` as an insecure context has it: random bytes, and no `randomUUID`. */
-function insecureContext(t: TestContext): void {
+type Fill = <T extends ArrayBufferView | null>(array: T) => T;
+
+/**
+ * `globalThis.crypto` as an insecure context has it: random bytes, and no
+ * `randomUUID`. The bytes are the runtime's, or `fill`'s for a test that
+ * must know them.
+ */
+function insecureContext(t: TestContext, fill?: Fill): void {
   const real = Object.getOwnPropertyDescriptor(globalThis, "crypto");
   assert.ok(real, "the runtime has a crypto global");
   const secure = globalThis.crypto;
-  const insecure = { getRandomValues: <T extends ArrayBufferView | null>(array: T): T => secure.getRandomValues(array) };
+  const insecure = { getRandomValues: fill ?? (<T extends ArrayBufferView | null>(array: T): T => secure.getRandomValues(array)) };
   Object.defineProperty(globalThis, "crypto", { value: insecure, configurable: true, writable: true });
   t.after(() => Object.defineProperty(globalThis, "crypto", real));
 }
@@ -45,10 +51,23 @@ test("a screen with no layout yet opens on a picker over plain HTTP", (t) => {
   assert.deepEqual(leaf.content, { kind: "picker" });
 });
 
-test("pane ids stay random over plain HTTP: a reload never mints one already in the tree", (t) => {
-  insecureContext(t);
-  const ids = new Set(Array.from({ length: 200 }, () => (parseLayout(undefined) as { id: string }).id));
-  assert.equal(ids.size, 200);
+test("pane ids over plain HTTP are the page's random bytes, one draw each, so a reload mints a new one", (t) => {
+  // Counted bytes, not random ones: the test knows each id before it is minted.
+  let draws = 0;
+  insecureContext(t, (array) => {
+    draws++;
+    if (array) {
+      const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+      bytes.fill(0);
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(0, draws);
+    }
+    return array;
+  });
+  const random = t.mock.method(Math, "random");
+  const ids = Array.from({ length: 3 }, () => (parseLayout(undefined) as { id: string }).id);
+  assert.equal(draws, 3, "one draw of the page's random bytes per id");
+  assert.deepEqual(ids, ["pane-00000001", "pane-00000002", "pane-00000003"], "the id is those bytes, in hex");
+  assert.equal(random.mock.callCount(), 0, "never Math.random while the page has random bytes");
 });
 
 test("the shared id helper: randomUUID where it exists, random bytes where not, Math.random as the last resort", async () => {
