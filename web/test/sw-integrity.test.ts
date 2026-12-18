@@ -22,6 +22,10 @@ const CACHE = /^const CACHE = "([^"]+)";$/m.exec(SOURCE)![1]!;
 const INSTALLING = /^const INSTALLING = "([^"]+)";$/m.exec(SOURCE)![1]!;
 /** Where a build's cache notes the caches there were when its install began. */
 const BEFORE = /^const BEFORE = "([^"]+)";$/m.exec(SOURCE)![1]!;
+/** The request header the worker keeps its own copies under, and their Vary. */
+const COPY = /^const COPY = "([^"]+)";$/m.exec(SOURCE)![1]!;
+/** Whether `res` is kept as the worker keeps an asset: its content type, and a Vary on COPY alone. */
+const ownForm = (res: Response) => [...res.headers.keys()].join() === "content-type,vary" && res.headers.get("vary") === COPY;
 const sha = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 const APP = "console.log('the app')";
@@ -37,14 +41,21 @@ const legacyMarked = (origin = "wss://droppen.test") => SHELL.replace("<head>", 
 const JS = { "content-type": "text/javascript; charset=utf-8" };
 const HTML = { "content-type": "text/html; charset=utf-8" };
 
-/** One kept response, and the Accept of the request it was kept for (what a `Vary: Accept` compares). */
-type Entry = { accept: string | null; res: Response; size: number };
+/** One kept response, and the headers of the request it was kept for (what its Vary compares). */
+type Entry = { headers: Record<string, string>; res: Response; size: number };
+
+/**
+ * How an engine's put treats what is there under the URL: the standard's
+ * replaces every copy the request matches (Vary minded) with the new one;
+ * WebKit's writes over the first of them in place, leaving the rest;
+ * Chromium keeps one copy a URL, whatever its Vary.
+ */
+type Engine = "standard" | "webkit" | "chromium";
 
 /**
  * One Cache: request URL → its responses, as the browser keeps them. One sent
- * with `Vary: Accept` answers only a request asking the same Accept (`*`:
- * none), unless asked with `ignoreVary`; a put replaces what the request it
- * is kept for matches.
+ * with a Vary answers only a request with the same values of the headers it
+ * names (`*`: none), unless asked with `ignoreVary`.
  */
 class FakeCache {
   entries = new Map<string, Entry[]>();
@@ -52,14 +63,15 @@ class FakeCache {
   private key(req: Request | string) {
     return new URL(typeof req === "string" ? req : req.url, ORIGIN).href;
   }
-  private static accept(req: Request | string) {
-    return typeof req === "string" ? null : req.headers.get("accept");
+  private static headers(req: Request | string) {
+    return typeof req === "string" ? {} : Object.fromEntries(req.headers);
   }
   private static fits(entry: Entry, req: Request | string, ignoreVary = false) {
     if (ignoreVary) return true;
-    const vary = (entry.res.headers.get("vary") ?? "").toLowerCase().split(",").map((v) => v.trim());
+    const vary = (entry.res.headers.get("vary") ?? "").toLowerCase().split(",").map((v) => v.trim()).filter(Boolean);
     if (vary.includes("*")) return false;
-    return !vary.includes("accept") || entry.accept === FakeCache.accept(req);
+    const asked = FakeCache.headers(req);
+    return vary.every((name) => (entry.headers[name] ?? null) === (asked[name] ?? null));
   }
   async match(req: Request | string, opts: { ignoreVary?: boolean } = {}) {
     return this.entries.get(this.key(req))?.find((e) => FakeCache.fits(e, req, opts.ignoreVary))?.res.clone();
@@ -67,17 +79,25 @@ class FakeCache {
   async matchAll(req: Request | string, opts: { ignoreVary?: boolean } = {}) {
     return (this.entries.get(this.key(req)) ?? []).filter((e) => FakeCache.fits(e, req, opts.ignoreVary)).map((e) => e.res.clone());
   }
-  /** A put replaces, all at once, what its request matches; or, with no room for it, changes nothing. */
+  /** A put changes what is there all at once (as its engine does), or, with no room for it, nothing. */
   async put(req: Request | string, res: Response) {
     const key = this.key(req);
     const size = (await res.clone().arrayBuffer()).byteLength;
     const before = this.entries.get(key) ?? [];
-    const kept = before.filter((e) => !FakeCache.fits(e, req));
-    const freed = before.reduce((n, e) => n + e.size, 0) - kept.reduce((n, e) => n + e.size, 0);
-    if (this.storage && (this.storage.full || this.storage.used() - freed + size > this.storage.limit)) {
+    const entry = { headers: FakeCache.headers(req), res: res.clone(), size };
+    const engine = this.storage?.engine ?? "standard";
+    const first = before.findIndex((e) => FakeCache.fits(e, req));
+    const after =
+      engine === "chromium"
+        ? [entry]
+        : engine === "webkit" && first >= 0
+          ? before.map((e, i) => (i === first ? entry : e))
+          : [...before.filter((e) => !FakeCache.fits(e, req)), entry];
+    const bytes = (list: Entry[]) => list.reduce((n, e) => n + e.size, 0);
+    if (this.storage && (this.storage.full || this.storage.used() - bytes(before) + bytes(after) > this.storage.limit)) {
       throw new DOMException("the origin's storage is full", "QuotaExceededError");
     }
-    this.entries.set(key, [...kept, { accept: FakeCache.accept(req), res: res.clone(), size }]);
+    this.entries.set(key, after);
   }
   async delete(req: Request | string, opts: { ignoreVary?: boolean } = {}) {
     const key = this.key(req);
@@ -94,7 +114,7 @@ class FakeCache {
     return [...this.entries]
       .filter(([url]) => req === undefined || url === this.key(req))
       .flatMap(([url, list]) => list.filter((e) => req === undefined || FakeCache.fits(e, req, opts.ignoreVary)).map((e) => ({ url, e })))
-      .map(({ url, e }) => new Request(url, e.accept === null ? {} : { headers: { accept: e.accept } }));
+      .map(({ url, e }) => new Request(url, { headers: e.headers }));
   }
   /** Its bodies' bytes, for {@link Storage}'s quota. */
   bytes() {
@@ -102,8 +122,9 @@ class FakeCache {
     for (const list of this.entries.values()) for (const e of list) n += e.size;
     return n;
   }
+  /** What it keeps under `path`, however it was kept. */
   async text(path: string) {
-    return (await this.match(path))?.text();
+    return (await this.match(path, { ignoreVary: true }))?.text();
   }
   /** Marked as an install's cache: what an install that died part way leaves, its mark still there. */
   async installing() {
@@ -120,6 +141,8 @@ class FakeCache {
 class Storage extends Map<string, FakeCache> {
   /** No room left at all: every put fails, changing nothing. */
   full = false;
+  /** Whose puts its caches make. */
+  engine: Engine = "standard";
   /** Told of each delete from one of its caches, before it is done. */
   onDelete?: (cache: FakeCache, path: string) => void;
   constructor(public limit = Number.POSITIVE_INFINITY) {
@@ -300,7 +323,7 @@ test("a tampered asset from the network is refused and never cached", async () =
   const res = await sw.get("/assets/app-1.js");
   assert.equal(res!.status, 502);
   assert.doesNotMatch(await res!.text(), /evil/);
-  assert.equal(await (await sw.cache()).match("/assets/app-1.js"), undefined);
+  assert.equal(await (await sw.cache()).match("/assets/app-1.js", { ignoreVary: true }), undefined);
   assert.deepEqual(sw.fetched, ["/assets/app-1.js", "/assets/app-1.js (reload)"], "asked the network itself once more");
 });
 
@@ -323,7 +346,7 @@ test("an asset the build does not list comes from the network and is never kept;
   await (await sw.cache()).put("/assets/newer-2.js", new Response(EVIL, { headers: JS }));
   const res = await sw.get("/assets/newer-2.js");
   assert.equal(await res!.text(), "newer");
-  assert.equal(await (await sw.cache()).match("/assets/newer-2.js"), undefined);
+  assert.equal(await (await sw.cache()).match("/assets/newer-2.js", { ignoreVary: true }), undefined);
 });
 
 test("an unlisted /assets/* path answered with 200 text/html is normalized to 404 no-store", async () => {
@@ -331,7 +354,7 @@ test("an unlisted /assets/* path answered with 200 text/html is normalized to 40
   const res = await sw.get("/assets/stale-0.js");
   assert.equal(res!.status, 404);
   assert.equal(res!.headers.get("cache-control"), "no-store");
-  assert.equal(await (await sw.cache()).match("/assets/stale-0.js"), undefined);
+  assert.equal(await (await sw.cache()).match("/assets/stale-0.js", { ignoreVary: true }), undefined);
 });
 
 test("install precaches the shell and the boot set only with the listed bytes, replacing a tampered copy, and fails without them", async () => {
@@ -347,7 +370,7 @@ test("install precaches the shell and the boot set only with the listed bytes, r
   const tampered = worker({ precache: ["/assets/app-1.js", "/assets/vendor-1.js"], network: { "/sessions": [SHELL, HTML], "/assets/app-1.js": [APP, JS], "/assets/vendor-1.js": [EVIL, JS] } });
   await assert.rejects(tampered.install(), /vendor-1\.js/);
   assert.equal(tampered.skipped, false);
-  assert.equal(await (await tampered.cache()).match("/assets/vendor-1.js"), undefined);
+  assert.equal(await (await tampered.cache()).match("/assets/vendor-1.js", { ignoreVary: true }), undefined);
 });
 
 test("install precaches the translations of the languages this browser shows, with the listed bytes, and no other's", async () => {
@@ -364,7 +387,7 @@ test("install precaches the translations of the languages this browser shows, wi
   const first = worker({ precache: ["/assets/app-1.js"], languages, table, httpCache: { "/assets/app-1.js": APP, "/assets/lang-zh-CN-2.js": ZH }, network: { "/sessions": [SHELL, HTML], "/assets/lang-ja-2.js": [JA, JS] } });
   await first.install();
   assert.equal(await (await first.cache()).text("/assets/lang-zh-CN-2.js"), ZH, "from the HTTP cache");
-  assert.equal(await (await first.cache()).match("/assets/lang-ja-2.js"), undefined);
+  assert.equal(await (await first.cache()).match("/assets/lang-ja-2.js", { ignoreVary: true }), undefined);
   assert.deepEqual(languageFetches(first), ["/assets/lang-zh-CN-2.js"], "ja not fetched at all");
 
   // A release: the older build's ja chunk in its cache says this browser shows ja; the new one comes before the reload.
@@ -377,7 +400,7 @@ test("install precaches the translations of the languages this browser shows, wi
   assert.deepEqual(languageFetches(update), ["/assets/lang-ja-2.js"], "zh-CN not fetched at all");
   await update.activate();
   assert.deepEqual([...update.stores.keys()], [update.cacheName], "the older build's cache goes on activate");
-  assert.equal(await (await update.cache()).match("/assets/lang-ja-1.js"), undefined, "and its chunk with it");
+  assert.equal(await (await update.cache()).match("/assets/lang-ja-1.js", { ignoreVary: true }), undefined, "and its chunk with it");
 
   // An English reader's browser: none.
   const english = worker({ precache: ["/assets/app-1.js"], languages, table, network: { "/sessions": [SHELL, HTML], "/assets/app-1.js": [APP, JS], "/assets/lang-ja-2.js": [JA, JS], "/assets/lang-zh-CN-2.js": [ZH, JS] } });
@@ -388,7 +411,7 @@ test("install precaches the translations of the languages this browser shows, wi
   // Bytes that are not the listed ones are not kept, from either cache or the network, and the install fails.
   const tampered = worker({ precache: [], languages, table, httpCache: { "/assets/lang-zh-CN-2.js": EVIL }, network: { "/sessions": [SHELL, HTML], "/assets/lang-zh-CN-2.js": [EVIL, JS] } });
   await assert.rejects(tampered.install(), /lang-zh-CN-2\.js/);
-  assert.equal(await (await tampered.cache()).match("/assets/lang-zh-CN-2.js"), undefined);
+  assert.equal(await (await tampered.cache()).match("/assets/lang-zh-CN-2.js", { ignoreVary: true }), undefined);
 });
 
 test("install precaches cloud translation chunks on hub-served pages only so offline cloud opens stay translated", async () => {
@@ -438,7 +461,7 @@ test("install precaches cloud translation chunks on hub-served pages only so off
   await hubSw.activate();
   assert.equal(await (await hubSw.cache()).text("/assets/lang-zh-CN-2.js"), ZH_BOOT);
   assert.equal(await (await hubSw.cache()).text("/assets/lang-cloud-zh-CN-2.js"), ZH_CLOUD, "cloud chunk precached on hub");
-  assert.equal(await (await hubSw.cache()).match("/assets/lang-cloud-ja-2.js"), undefined, "unshown language cloud chunk skipped");
+  assert.equal(await (await hubSw.cache()).match("/assets/lang-cloud-ja-2.js", { ignoreVary: true }), undefined, "unshown language cloud chunk skipped");
   // Going offline afterwards still serves the cloud translation chunk cleanly.
   for (const p of Object.keys(hubSw.network)) delete hubSw.network[p];
   assert.equal(await (await hubSw.get("/assets/lang-cloud-zh-CN-2.js"))!.text(), ZH_CLOUD);
@@ -454,7 +477,7 @@ test("install precaches cloud translation chunks on hub-served pages only so off
   });
   await localSw.install();
   assert.equal(await (await localSw.cache()).text("/assets/lang-zh-CN-2.js"), ZH_BOOT);
-  assert.equal(await (await localSw.cache()).match("/assets/lang-cloud-zh-CN-2.js"), undefined, "local page skips cloud chunk");
+  assert.equal(await (await localSw.cache()).match("/assets/lang-cloud-zh-CN-2.js", { ignoreVary: true }), undefined, "local page skips cloud chunk");
 });
 
 test("the first release with per-language chunks, or after the kill switch: the language the browser's own languages pick is precached", async () => {
@@ -470,7 +493,7 @@ test("the first release with per-language chunks, or after the kill switch: the 
   await sw.install();
   await sw.activate();
   assert.equal(await (await sw.cache()).text("/assets/lang-zh-TW-2.js"), ZH);
-  assert.equal(await (await sw.cache()).match("/assets/lang-zh-CN-2.js"), undefined);
+  assert.equal(await (await sw.cache()).match("/assets/lang-zh-CN-2.js", { ignoreVary: true }), undefined);
   // Offline, the reload after it finds its words.
   for (const path of Object.keys(sw.network)) delete sw.network[path];
   assert.equal(await (await sw.get("/assets/lang-zh-TW-2.js"))!.text(), ZH);
@@ -525,7 +548,7 @@ test("install precaches the cloud app's chunks too, only on a page a hub serves:
   await (await local.cache()).put("/", new Response(marked(), { headers: HTML }));
   await local.install();
   assert.equal(await (await local.cache()).text("/assets/app-1.js"), APP);
-  assert.equal(await (await local.cache()).match("/assets/cloud-app-1.js"), undefined);
+  assert.equal(await (await local.cache()).match("/assets/cloud-app-1.js", { ignoreVary: true }), undefined);
   assert.deepEqual(local.fetched, ["/sessions", "/assets/app-1.js"]);
   // A hub's page that loaded the cloud chunk before any worker saw its requests: from the HTTP cache.
   const firstHub = worker({ ...opts, network: { "/sessions": [marked(), HTML], "/assets/app-1.js": [APP, JS] }, httpCache: { "/assets/cloud-app-1.js": CLOUD } });
@@ -569,7 +592,7 @@ test("activate carries this build's assets from the old cache before dropping it
   const cache = await sw.cache();
   assert.equal(await cache.text("/assets/app-1.js"), APP, "a boot asset is carried over");
   assert.equal(await cache.text("/assets/lang-ja-1.js"), LANG, "and a language chunk the page had");
-  assert.equal(await cache.match("/assets/gone-1.js"), undefined, "not a path this build lists");
+  assert.equal(await cache.match("/assets/gone-1.js", { ignoreVary: true }), undefined, "not a path this build lists");
   assert.equal(await cache.text("/"), SHELL, "the old shell is not this build's: its own is");
   assert.equal(sw.stores.has("rh-sw-v1"), false, "the old cache is gone");
 });
@@ -676,7 +699,7 @@ test("the cache every build shared before is left alone by an update that fails,
   await online.activate();
   assert.deepEqual([...stores.keys()], [online.cacheName]);
   assert.equal(await (await online.cache()).text("/assets/vendor-1.js"), VENDOR, "carried from the shared cache");
-  assert.equal(await (await online.cache()).match("/assets/app-1.js"), undefined, "not this build's");
+  assert.equal(await (await online.cache()).match("/assets/app-1.js", { ignoreVary: true }), undefined, "not this build's");
 });
 
 test("an install whose cache is deleted under it (an earlier worker's activate) fails rather than take over without it", async () => {
@@ -731,7 +754,7 @@ test("the first line carries what this build lists from the oldest cache name, a
   await next.activate();
   assert.equal(next.cacheName, "droppen-sw-v2-b");
   assert.deepEqual([...v2.keys()], [next.cacheName], "every cache before it goes");
-  assert.equal(await (await next.cache()).match("/assets/lazy-1.js"), undefined, "a lazy chunk is carried from none of them");
+  assert.equal(await (await next.cache()).match("/assets/lazy-1.js", { ignoreVary: true }), undefined, "a lazy chunk is carried from none of them");
 });
 
 test("the kill switch: the worker as it is, CACHE bumped by hand, takes nothing from any cache before it", async () => {
@@ -749,7 +772,7 @@ test("the kill switch: the worker as it is, CACHE bumped by hand, takes nothing 
   await b.activate();
   assert.equal(b.cacheName, `${NEXT}-b`);
   assert.deepEqual([...stores.keys()], [b.cacheName], "and every cache before it goes");
-  assert.equal(await (await b.cache()).match("/assets/lazy-1.js"), undefined, "a lazy chunk is not carried from any of them");
+  assert.equal(await (await b.cache()).match("/assets/lazy-1.js", { ignoreVary: true }), undefined, "a lazy chunk is not carried from any of them");
 });
 
 /** A's cache's name (`releaseA`'s build). */
@@ -767,7 +790,7 @@ async function installedB(stores: Map<string, FakeCache>, extra: Partial<Paramet
 test("a build whose cache lost its shell or a boot chunk after its install lets go of nothing; a navigation makes it whole, deleting nothing", async () => {
   const lose: [string, (stores: Map<string, FakeCache>, b: ReturnType<typeof worker>) => Promise<unknown>][] = [
     ["its whole cache", async (stores, b) => stores.delete(b.cacheName)],
-    ["only its own entry chunk", async (_, b) => (await b.cache()).delete("/assets/app-2.js")],
+    ["only its own entry chunk", async (_, b) => (await b.cache()).delete("/assets/app-2.js", { ignoreVary: true })],
     ["only its shell", async (_, b) => (await b.cache()).delete("/")],
   ];
   for (const [what, loss] of lose) {
@@ -862,8 +885,9 @@ test("an asset is kept only with a content type of its kind, from its own URL, a
   sw.stores.set(CACHE, old);
   await sw.install();
   for (const path of ["/assets/app-2.js", "/assets/vendor-1.js", "/assets/app-2.css"]) {
-    const kept = (await (await sw.cache()).match(path))!;
-    assert.deepEqual([...kept.headers.keys()], ["content-type"], `${path}: its content type alone`);
+    const kept = (await (await sw.cache()).matchAll(path, { ignoreVary: true }));
+    assert.equal(kept.length, 1, path);
+    assert.ok(ownForm(kept[0]!), `${path}: its content type alone, and the worker's Vary`);
   }
   assert.deepEqual(
     sw.fetched.filter((f) => f.startsWith("/assets/")),
@@ -890,14 +914,14 @@ test("only a listed asset's own URL is carried or kept: never a query's variant 
   b.network["/assets/lazy-1.js"] = [LAZY, JS];
   for (const variant of ["/assets/lazy-1.js?v=2", "/assets/lazy-1.js?"]) {
     assert.equal(await (await b.get(variant))!.text(), LAZY, variant);
-    assert.equal(await (await b.cache()).match(variant), undefined, variant);
+    assert.equal(await (await b.cache()).match(variant, { ignoreVary: true }), undefined, variant);
   }
-  assert.equal(await (await b.cache()).match("/assets/lazy-1.js"), undefined);
+  assert.equal(await (await b.cache()).match("/assets/lazy-1.js", { ignoreVary: true }), undefined);
   // Nor served from what a page kept under one.
   await (await b.cache()).put(`${ORIGIN}/assets/vendor-1.js?`, new Response(VENDOR, { headers: JS }));
   delete b.network["/assets/vendor-1.js"];
   await assert.rejects(b.get("/assets/vendor-1.js?"), "not this build's to serve: the network's, which has none");
-  assert.equal(await (await b.cache()).match(`${ORIGIN}/assets/vendor-1.js?`), undefined, "and dropped");
+  assert.equal(await (await b.cache()).match(`${ORIGIN}/assets/vendor-1.js?`, { ignoreVary: true }), undefined, "and dropped");
   // Its own URL: kept.
   assert.equal(await (await b.get("/assets/lazy-1.js"))!.text(), LAZY);
   assert.equal(await (await b.cache()).text("/assets/lazy-1.js"), LAZY);
@@ -973,7 +997,7 @@ test("a navigation of the worker before, held while the next one installs, delet
   const stores = new Map<string, FakeCache>();
   await releaseA(stores);
   // A's cache short of its vendor chunk: its navigation has something to repair.
-  await stores.get(RELEASE_A_CACHE)!.delete("/assets/vendor-1.js");
+  await stores.get(RELEASE_A_CACHE)!.delete("/assets/vendor-1.js", { ignoreVary: true });
   // A again, as the browser starts it afresh to answer a navigation, its answer still on its way.
   let release!: () => void;
   const held = new Promise<void>((done) => (release = done));
@@ -1010,11 +1034,14 @@ test("activate lets go only of the caches there when its install began, and neve
   const c = await new FakeCache().installing();
   stores.set(`${CACHE}-c`, c);
   // B's entry chunk lost: its activate fetches it again, and is held there.
-  await (await b.cache()).delete("/assets/app-2.js");
+  await (await b.cache()).delete("/assets/app-2.js", { ignoreVary: true });
   online();
   holding = true;
   const activating = b.activate();
-  while (b.fetched.filter((f) => f === "/assets/app-2.js").length < 2) await new Promise((done) => setImmediate(done));
+  for (let i = 0; b.fetched.filter((f) => f === "/assets/app-2.js").length < 2; i++) {
+    if (i > 10_000) assert.fail("activate never fetched the entry chunk again");
+    await new Promise((done) => setImmediate(done));
+  }
   // Meanwhile C's install finishes, and another cache is made.
   await c.delete(INSTALLING);
   stores.set(`${CACHE}-d`, new FakeCache());
@@ -1032,7 +1059,7 @@ test("an asset asked for at run time is served only as a complete 200 of the lis
     const res = (await sw.get("/assets/app-1.js"))!;
     assert.equal(res.status, 502, `${status}: refused`);
     assert.deepEqual(sw.fetched, ["/assets/app-1.js", "/assets/app-1.js (reload)"], `${status}: asked once more`);
-    assert.equal(await (await sw.cache()).match("/assets/app-1.js"), undefined, `${status}: not kept`);
+    assert.equal(await (await sw.cache()).match("/assets/app-1.js", { ignoreVary: true }), undefined, `${status}: not kept`);
   }
   // A partial answer first, then the whole asset: that one, kept.
   let asked = 0;
@@ -1051,7 +1078,7 @@ test("an asset asked for at run time is served only as a complete 200 of the lis
   const gone = worker({ network: { "/assets/app-1.js": 404 } });
   const missing = (await gone.get("/assets/app-1.js"))!;
   assert.equal(missing.status, 404);
-  assert.equal(await (await gone.cache()).match("/assets/app-1.js"), undefined);
+  assert.equal(await (await gone.cache()).match("/assets/app-1.js", { ignoreVary: true }), undefined);
 });
 
 /** A copy kept with a `Vary: Accept`, and a request asking with `accept`. */
@@ -1068,35 +1095,48 @@ async function offlineA(stores: Map<string, FakeCache> = new Map()) {
 }
 
 test("of a URL's copies kept one per Vary, the good one is found and kept alone: a bad one beside it never costs it", async () => {
-  const sw = await offlineA();
+  for (const engine of ["standard", "webkit", "chromium"] as const) {
+    await copiesKeptOtherwise(engine);
+  }
+});
+
+/** Release A offline, its two boot chunks each kept twice by a page — a bad copy under one Accept, then a good one under another — on `engine`. */
+async function copiesKeptOtherwise(engine: Engine) {
+  const stores = new Storage();
+  stores.engine = engine;
+  const sw = await offlineA(stores);
   const cache = await sw.cache();
-  // A bad copy kept first, for one Accept; the good one after it, for another.
+  // In place of the worker's copy: a bad copy kept first, for one Accept; the good one after it, for another.
   for (const [path, body] of [
     ["/assets/app-1.js", APP],
     ["/assets/vendor-1.js", VENDOR],
   ] as const) {
+    await cache.delete(path, { ignoreVary: true });
     await cache.put(asking(path, "text/html"), varied(EVIL));
     await cache.put(asking(path, "*/*"), varied(body));
-    assert.equal((await cache.matchAll(path, { ignoreVary: true })).length, 2, path);
+    // Chromium keeps the last alone; the others keep both.
+    assert.equal((await cache.matchAll(path, { ignoreVary: true })).length, engine === "chromium" ? 1 : 2, `${engine} ${path}`);
   }
   for (const [path, body, accept] of [
     ["/assets/app-1.js", APP, "text/html"],
     ["/assets/vendor-1.js", VENDOR, "*/*"],
   ] as const) {
     const res = (await sw.request(asking(path, accept)))!;
-    assert.equal(res.status, 200, path);
-    assert.equal(await res.text(), body, path);
+    assert.equal(res.status, 200, `${engine} ${path}`);
+    assert.equal(await res.text(), body, `${engine} ${path}`);
     const kept = await cache.matchAll(path, { ignoreVary: true });
-    assert.equal(kept.length, 1, `${path}: kept alone`);
-    assert.deepEqual([...kept[0]!.headers.keys()], ["content-type"], path);
-    assert.equal(await kept[0]!.text(), body, path);
+    assert.equal(kept.length, 1, `${engine} ${path}: kept alone`);
+    assert.ok(ownForm(kept[0]!), `${engine} ${path}`);
+    assert.equal(await kept[0]!.text(), body, `${engine} ${path}`);
   }
-});
+}
 
 test("with no room left, a good copy that cannot be kept again is still served and stays where it was, and a fetched one is served", async () => {
   const stores = new Storage();
   const sw = await offlineA(stores);
   const cache = await sw.cache();
+  // In place of the worker's copy: a good one kept otherwise.
+  await cache.delete("/assets/app-1.js", { ignoreVary: true });
   await cache.put(asking("/assets/app-1.js", "text/html"), varied(APP));
   stores.full = true;
   const res = (await sw.request(asking("/assets/app-1.js", "*/*")))!;
@@ -1107,12 +1147,12 @@ test("with no room left, a good copy that cannot be kept again is still served a
   assert.equal(await kept[0]!.text(), APP);
   // One that comes from the network: served, and not kept.
   stores.full = false;
-  await cache.delete("/assets/vendor-1.js");
+  await cache.delete("/assets/vendor-1.js", { ignoreVary: true });
   stores.full = true;
   sw.network["/assets/vendor-1.js"] = [VENDOR, JS];
   const fetched = (await sw.get("/assets/vendor-1.js"))!;
   assert.equal(await fetched.text(), VENDOR);
-  assert.equal(await cache.match("/assets/vendor-1.js"), undefined);
+  assert.equal(await cache.match("/assets/vendor-1.js", { ignoreVary: true }), undefined);
 });
 
 test("an earlier cache's good copy behind a bad one of another Vary is still taken by the install and carried by activate", async () => {
@@ -1235,7 +1275,7 @@ test("a navigation makes this build's cache whole for the languages it shows, as
     network: { "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS], "/assets/lang-ja-2.js": [LANG, JS] },
   });
   assert.equal(await (await b.cache()).text("/assets/lang-ja-2.js"), LANG, "precached");
-  await (await b.cache()).delete("/assets/lang-ja-2.js");
+  await (await b.cache()).delete("/assets/lang-ja-2.js", { ignoreVary: true });
   await b.activate();
   assert.ok(stores.has(RELEASE_A_CACHE), "offline, short of it: A's cache is kept");
   online();
@@ -1256,7 +1296,7 @@ test("a navigation that brings this build's shell in the other mode makes the ca
   online();
   await b.activate();
   assert.deepEqual([...stores.keys()], [b.cacheName], "whole for the local shell");
-  assert.equal(await (await b.cache()).match("/assets/cloud-2.js"), undefined, "no cloud chunk for a local page");
+  assert.equal(await (await b.cache()).match("/assets/cloud-2.js", { ignoreVary: true }), undefined, "no cloud chunk for a local page");
   // The same build, now served by a hub.
   b.network["/sessions"] = [markedB, HTML];
   b.network["/assets/cloud-2.js"] = [CLOUD, JS];
@@ -1279,7 +1319,7 @@ test("a good copy kept with a Vary is found whatever a request asks, and kept ag
   for (const path of Object.keys(sw.network)) delete sw.network[path];
   // After: a page writes one the same way.
   const cache = await sw.cache();
-  await cache.delete("/assets/app-1.js");
+  await cache.delete("/assets/app-1.js", { ignoreVary: true });
   await cache.put(askingHtml("/assets/app-1.js"), varied(APP));
   const asScript = (path: string) => new Request(`${ORIGIN}${path}`, { headers: { accept: "*/*" } });
   assert.equal(await cache.match(asScript("/assets/app-1.js")), undefined, "a lookup that minds the Vary misses it");
@@ -1287,9 +1327,9 @@ test("a good copy kept with a Vary is found whatever a request asks, and kept ag
   for (const path of ["/assets/app-1.js", "/assets/vendor-1.js"]) {
     const res = (await sw.request(asScript(path)))!;
     assert.equal(res.status, 200, path);
-    const kept = (await cache.match(asScript(path)))!;
-    assert.ok(kept, `${path}: kept again, for any request`);
-    assert.deepEqual([...kept.headers.keys()], ["content-type"], path);
+    const kept = await cache.matchAll(path, { ignoreVary: true });
+    assert.equal(kept.length, 1, `${path}: kept again, alone`);
+    assert.ok(ownForm(kept[0]!), path);
   }
   assert.equal(await (await sw.request(asScript("/assets/app-1.js")))!.text(), APP);
 });

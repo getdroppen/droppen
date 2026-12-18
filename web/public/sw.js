@@ -19,9 +19,10 @@
  *   and still do. Only under its own URL (no query, this origin), answered
  *   200 by that URL with a content type its kind takes (ASSET_KINDS), and
  *   kept rebuilt from those bytes with that type alone: nothing else of the
- *   response it came in (a Vary, an encoding) goes with it. A cached copy
- *   that does not pass is deleted and fetched again; a fetched one that does
- *   not is refused, never handed to the page. An asset
+ *   response it came in (a Vary, an encoding) goes with it. It is kept under
+ *   the worker's own request (COPY), which no copy kept any other way
+ *   shares. A cached copy that does not pass is deleted and fetched again; a
+ *   fetched one that does not is refused, never handed to the page. An asset
  *   this build does not list (a newer release's, while this worker is the
  *   older one) passes through from the network and is never cached. The
  *   offline shell is kept and served only when it is this build's with no
@@ -221,10 +222,31 @@ async function checkedAsset(url, res) {
   }
 }
 
-/* Whether `res` is kept as this worker keeps an asset: its content type, and no other header. */
-function plain(res) {
+/* The request header the worker keeps its own copy of an asset under, and
+ * the one header that copy's Vary names. A copy kept any other way (by an
+ * older worker, or a page) has a request without it: no request of theirs
+ * matches the worker's copy, so each of them can be deleted by its own
+ * request while the worker's stays. The worker looks its copies up
+ * regardless of Vary. */
+const COPY = "X-Droppen-Copy";
+
+/* The request the worker keeps its copy of the asset `path` under. */
+function ownRequest(path) {
+  return new Request(new URL(path, self.location.origin).href, { headers: { [COPY]: "1" } });
+}
+
+/* Whether `res` is kept as this worker keeps an asset: its content type, and a Vary on COPY. */
+function ownForm(res) {
   const names = [...res.headers.keys()];
-  return names.length === 1 && names[0] === "content-type";
+  return names.length === 2 && names[0] === "content-type" && names[1] === "vary" && res.headers.get("vary") === COPY;
+}
+
+/* Keep `good` (an asset as `checkedAsset` rebuilt it) as the asset `path` in
+ * `cache`, as this worker keeps one: under its own request, with its bytes,
+ * its content type and a Vary on COPY. */
+async function keep(cache, path, good) {
+  const bytes = await good.clone().arrayBuffer();
+  await cache.put(ownRequest(path), new Response(bytes, { status: 200, headers: { "content-type": good.headers.get("content-type") ?? "", vary: COPY } }));
 }
 
 /* The first of `copies` that is the listed asset `path` (`checkedAsset`), rebuilt; else null. */
@@ -244,13 +266,14 @@ async function goodCopy(cache, path) {
 }
 
 /* This build's copy of the listed asset `path`, as `goodCopy` finds it, and
- * from then on kept as this worker keeps an asset: one copy, with its
- * content type alone. None of its copies the asset: they all go. A good one
- * kept otherwise (a Vary, other headers, other copies beside it) is written
- * under each copy's own request in turn. Each write replaces what that
- * request matches — that copy, and a plain one — all at once, or, failing
- * (no room), changes nothing: the cache holds a good copy all along, and
- * still does if one fails, the asset returned all the same. */
+ * from then on the one copy, kept as this worker keeps an asset (`keep`).
+ * None of its copies the asset: they all go. A good one kept otherwise (with
+ * other headers, or other copies beside it) is kept the worker's way first,
+ * then read back; only once that copy is there with the listed bytes does
+ * every other copy go, each by its own request, which never matches the
+ * worker's. A write that fails (no room), or a read-back that does not
+ * pass, deletes nothing: a good copy stays, and the asset is returned all
+ * the same. */
 async function ownCopy(cache, path) {
   const copies = await cache.matchAll(path, { ignoreVary: true });
   const good = await firstGood(path, copies);
@@ -258,11 +281,15 @@ async function ownCopy(cache, path) {
     if (copies.length > 0) await cache.delete(path, { ignoreVary: true });
     return null;
   }
-  if (copies.length === 1 && plain(copies[0])) return good;
+  if (copies.length === 1 && ownForm(copies[0])) return good;
   try {
-    for (const req of await cache.keys(path, { ignoreVary: true })) await cache.put(req, good.clone());
+    await keep(cache, path, good);
+    if ((await firstGood(path, (await cache.matchAll(path, { ignoreVary: true })).filter(ownForm))) === null) return good;
+    for (const req of await cache.keys(path, { ignoreVary: true })) {
+      if (req.headers.get(COPY) !== "1") await cache.delete(req);
+    }
   } catch {
-    /* kept as it was, a good copy among them */
+    /* as it was, a good copy among them */
   }
   return good;
 }
@@ -498,11 +525,11 @@ async function fill(cache, earlier, url) {
   if ((await ownCopy(cache, url)) !== null) return;
   for (const from of earlier) {
     const good = await goodCopy(from, url);
-    if (good !== null) return cache.put(url, good);
+    if (good !== null) return keep(cache, url, good);
   }
   const res = await fetchListed(url, url);
   if (res === null || !res.ok) throw new Error(`${url}: not the bytes this build lists`);
-  await cache.put(url, res);
+  await keep(cache, url, res);
 }
 
 /* Whether two shells' bytes are the same. */
@@ -586,7 +613,7 @@ async function carryFrom(from, cache) {
       const path = assetPath(req.url);
       if (path === null || (await ownCopy(cache, path)) !== null) continue;
       const good = await goodCopy(from, path);
-      if (good !== null) await cache.put(path, good);
+      if (good !== null) await keep(cache, path, good);
     } catch {
       /* this one stays behind */
     }
@@ -782,7 +809,7 @@ self.addEventListener("fetch", (e) => {
         const res = await fetchListed(req, path);
         if (res === null) return refused(path);
         // Kept if there is room: served either way.
-        if (res.ok) e.waitUntil(cache.put(path, res.clone()).catch(() => undefined));
+        if (res.ok) e.waitUntil(keep(cache, path, res).catch(() => undefined));
         return res;
       })(),
     );
