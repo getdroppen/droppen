@@ -24,7 +24,20 @@ import {
   type SessionQuestion,
 } from "./session-questions";
 import { useApi, useMachine } from "@/lib/machines/context";
-import { type DecisionTarget, noteDecided, releaseDecision, takeDecision, useDecided, useDecisionInFlight } from "./decision-flight";
+import {
+  DecisionTimedOut,
+  DecisionUnconfirmed,
+  lookAgain,
+  noteDecided,
+  releaseDecision,
+  sendDecision,
+  takeDecision,
+  useDecided,
+  useDecisionInFlight,
+  useDecisionUnconfirmed,
+  type DecisionRoute,
+  type DecisionTarget,
+} from "./decision-flight";
 import { clearQuestionDraft, questionDraftKey, readQuestionDraft, writeQuestionDraft } from "./question-draft";
 import type { DraftStorage } from "./session-draft";
 
@@ -36,7 +49,8 @@ export interface QuestionSession {
   id: string;
 }
 
-type Settle = { kind: "answer"; body: AnswerQuestion } | { kind: "dismiss" };
+// `look`: nothing settled, a look at what became of a settle that went unanswered.
+type Settle = { kind: "answer"; body: AnswerQuestion } | { kind: "dismiss" } | { kind: "look" };
 type QuestionTarget = DecisionTarget & QuestionSession;
 
 /**
@@ -119,6 +133,7 @@ function RequestCard({
   draftKey: string | null;
   answerable: boolean;
 }) {
+  const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
   const [draft, setDraft] = useState<QuestionDraft>(() => {
@@ -138,33 +153,46 @@ function RequestCard({
     [machine, session?.source, session?.id, requestId],
   );
   const busy = useDecisionInFlight(target);
+  const unconfirmed = useDecisionUnconfirmed(target);
   const local = useDecided<SessionQuestion>(target);
+  // Where a settle that went unanswered is looked up: the device's list of the session's questions.
+  const route = (target: QuestionTarget): DecisionRoute<SessionQuestion> => ({
+    look: async (signal) => {
+      const res = await api.GET("/api/sessions/{source}/{id}/questions", {
+        params: { path: { source: target.source, id: target.id } },
+        signal,
+      });
+      if (!res.data) throw new ApiError(res.error);
+      return res.data.questions.find((question) => question.requestId === target.requestId) ?? null;
+    },
+    open: (question) => questionIsOpen(question.state),
+  });
   const settle = useMutation({
     // What to settle travels with the action: never the card's props at the time it lands.
     mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle }) => {
+      if (action.kind === "look") return lookAgain(target, route(target));
       const release = registerUnsavedState("question-draft");
       try {
         const path = { source: target.source, id: target.id, requestId: target.requestId };
-        if (action.kind === "answer") {
-          const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/answer", {
-            params: { path },
-            body: action.body,
-          });
-          // ApiError, not Error: a `409` carries the question as the winner left
-          // it, and `settledQuestionOf` reads it back out.
-          if (res.error || !res.data) throw new ApiError(res.error);
-          return res.data;
-        }
-        const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/dismiss", {
-          params: { path },
-        });
-        if (res.error || !res.data) throw new ApiError(res.error);
-        return res.data;
+        return await sendDecision(
+          target,
+          async (signal) => {
+            const res =
+              action.kind === "answer"
+                ? await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/answer", { params: { path }, body: action.body, signal })
+                : await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/dismiss", { params: { path }, signal });
+            // ApiError, not Error: a `409` carries the question as the winner left
+            // it, and `settledQuestionOf` reads it back out.
+            if (res.error || !res.data) throw new ApiError(res.error);
+            return res.data.question;
+          },
+          route(target),
+        );
       } finally {
         release();
       }
     },
-    onSuccess: (result, { target }) => noteDecided(target, result.question),
+    onSuccess: (question, { target }) => noteDecided(target, question),
     onError: (error, { target }) => {
       const settled = settledQuestionOf(error);
       if (settled) noteDecided(target, settled);
@@ -173,12 +201,23 @@ function RequestCard({
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (action: Settle) => {
-    if (!target || !takeDecision(target)) return;
-    settle.mutate({ target, action });
+    if (!target || !takeDecision(target, action.kind === "look")) return;
+    try {
+      settle.mutate({ target, action });
+    } catch {
+      // It never started: the request is given back, as a failed settle gives it.
+      releaseDecision(target);
+    }
   };
   // A lost race is not an error to show: the card simply turns into what the
   // winner left, who and when included.
-  const refusal = settle.error && !settledQuestionOf(settle.error) ? errorText(settle.error) : null;
+  const failure = settle.error;
+  const refusal =
+    !failure || settledQuestionOf(failure) || failure instanceof DecisionUnconfirmed
+      ? null
+      : failure instanceof DecisionTimedOut
+        ? t("the device did not answer in time, and still shows this open")
+        : errorText(failure);
   const answers = answerable && record !== undefined && target !== null;
   const question = effectiveQuestion(record, local);
   const hasQuestionDraft =
@@ -203,10 +242,12 @@ function RequestCard({
       question={question}
       draft={draft}
       busy={busy}
+      unconfirmed={unconfirmed}
       error={refusal}
       onDraft={setStoredDraft}
       onSubmit={answers ? (body) => send({ kind: "answer", body }) : undefined}
       onDismiss={answers ? () => send({ kind: "dismiss" }) : undefined}
+      onLookAgain={() => send({ kind: "look" })}
     />
   );
 }
@@ -232,10 +273,12 @@ export function QuestionCardView({
   question,
   draft = EMPTY_DRAFT,
   busy = false,
+  unconfirmed = false,
   error = null,
   onDraft = () => {},
   onSubmit,
   onDismiss,
+  onLookAgain,
 }: {
   item: TranscriptItem;
   /** The record to draw, already reconciled with what this screen was told. */
@@ -243,11 +286,14 @@ export function QuestionCardView({
   draft?: QuestionDraft;
   /** An answer or a dismissal is in flight: everything is disabled. */
   busy?: boolean;
+  /** An answer went unanswered and the device could not say what became of it: nothing is sent until it can. */
+  unconfirmed?: boolean;
   /** Why the last attempt failed, when it did not fail by losing a race. */
   error?: string | null;
   onDraft?: (next: QuestionDraft) => void;
   onSubmit?: (body: AnswerQuestion) => void;
   onDismiss?: () => void;
+  onLookAgain?: () => void;
 }) {
   const { t } = useTranslation();
   // The record's copy first: the transcript only carries the structured
@@ -274,16 +320,29 @@ export function QuestionCardView({
         )}
       </div>
       {open ? (
-        <OpenQuestion
-          entries={entries}
-          state={question.state}
-          draft={draft}
-          busy={busy}
-          error={error}
-          onDraft={onDraft}
-          onSubmit={onSubmit!}
-          onDismiss={onDismiss}
-        />
+        <>
+          <OpenQuestion
+            entries={entries}
+            state={question.state}
+            draft={draft}
+            busy={busy}
+            shut={unconfirmed}
+            error={error}
+            onDraft={onDraft}
+            onSubmit={onSubmit!}
+            onDismiss={onDismiss}
+          />
+          {unconfirmed && (
+            <p data-question-unconfirmed="" data-signal="warn" className="mt-1.5 font-mono text-2xs leading-4 break-words text-warn-fg">
+              {t("the device did not answer, and could not say whether it took the decision")}
+              {onLookAgain && (
+                <button type="button" data-question-look="" disabled={busy} onClick={onLookAgain} className="ml-2 underline hover:text-fg disabled:opacity-40">
+                  {t("check again")}
+                </button>
+              )}
+            </p>
+          )}
+        </>
       ) : question !== null && entries.length > 0 ? (
         <SettledQuestion question={question} entries={entries} />
       ) : (
@@ -315,6 +374,7 @@ function OpenQuestion({
   state,
   draft,
   busy,
+  shut,
   error,
   onDraft,
   onSubmit,
@@ -324,6 +384,8 @@ function OpenQuestion({
   state: QuestionState;
   draft: QuestionDraft;
   busy: boolean;
+  /** Nothing can be pressed, with nothing on its way either (`unconfirmed`). */
+  shut: boolean;
   error: string | null;
   onDraft: (next: QuestionDraft) => void;
   onSubmit: (body: AnswerQuestion) => void;
@@ -339,7 +401,7 @@ function OpenQuestion({
   return (
     // A disabled fieldset disables every control inside it, which is the whole
     // of "nothing can be pressed twice while the answer is on its way".
-    <fieldset disabled={busy} className="mt-1 flex min-w-0 flex-col gap-2">
+    <fieldset disabled={busy || shut} className="mt-1 flex min-w-0 flex-col gap-2">
       {state === "expired" && (
         <p className="font-mono text-2xs leading-4 text-muted">
           {t(

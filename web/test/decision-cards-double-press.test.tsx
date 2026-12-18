@@ -3,7 +3,9 @@
 // and two presses can land before it: a double tap, Allow and then Deny on a
 // slow frame, an Enter held down. Each one used to be a POST of its own, two
 // contradicting decisions racing on the wire, and the loser's error drawn
-// under a card that had in fact been decided.
+// under a card that had in fact been decided. And a decision that never
+// started, or never answered, must not keep the request taken for good, nor
+// be sent again unasked.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -17,6 +19,7 @@ const harness = await bootLiveTest({ act: true });
 const { act } = await import("react");
 const { PendingPermissions } = await import("../src/features/sessions/permission-card.js");
 const { QuestionCard } = await import("../src/features/sessions/question-card.js");
+const flight = await import("../src/features/sessions/decision-flight.js");
 const { questionDraftKey } = await import("../src/features/sessions/question-draft.js");
 const { LOCAL } = harness;
 type Transport = import("../src/lib/transport/index.js").Transport;
@@ -34,12 +37,24 @@ interface Posted {
   body: unknown;
 }
 
-/** The device: every decision recorded, and answered only when the test lets it (`answer`). */
-function device(posted: Posted[], answer: (path: string, body: unknown) => Promise<Response>): Transport {
+/**
+ * The device: every decision recorded, and answered only when the test lets it
+ * (`answer`); a read of a session's prompts or questions answered by `look`.
+ */
+function device(
+  posted: Posted[],
+  answer: (path: string, body: unknown) => Promise<Response>,
+  look: (path: string) => Promise<Response> = async () => Response.json({}),
+  looked: string[] = [],
+): Transport {
   return {
     fetch: async (request: Request) => {
       const url = new URL(request.url, "http://device.test");
-      if (request.method !== "POST") return Response.json({});
+      if (request.method !== "POST") {
+        if (!/\/(permissions|questions)$/.test(url.pathname)) return Response.json({});
+        looked.push(url.pathname);
+        return look(url.pathname);
+      }
       const body = await request.json().catch(() => null);
       posted.push({ path: url.pathname, body });
       return answer(url.pathname, body);
@@ -353,6 +368,148 @@ test("a question whose answer failed can be answered again", async (t) => {
   await act(async () => void click(red()));
   await settle();
   assert.equal(posted.length, 2, "and a second press sends again");
+});
+
+/* ── a decision that never started, or never answered ───────────────────── */
+
+/** Decisions given up on after `ms` here, not after the app's twenty seconds. */
+function quickTimeout(t: test.TestContext, ms = 80) {
+  const was = flight.decisionTiming.timeoutMs;
+  flight.decisionTiming.timeoutMs = ms;
+  t.after(() => {
+    flight.decisionTiming.timeoutMs = was;
+  });
+}
+
+const listed = (permission: SessionPermission) => async () => Response.json({ permissions: [permission] });
+const never = () => new Promise<Response>(() => {});
+
+test("a decision whose send throws before it starts gives the request back: a second press sends", async (t) => {
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, async () => resolvedOnce()));
+  const page = await harness.mountTree(pane(PERMISSION, "s-throws"), { withRouter: false });
+  t.after(() => page.unmount());
+  // The mutation cannot be built, once: `mutate` throws where it is called.
+  const cache = page.queryClient.getMutationCache();
+  const build = cache.build.bind(cache);
+  let refused = 0;
+  cache.build = ((...args: Parameters<typeof cache.build>) => {
+    if (refused++ === 0) throw new Error("could not start");
+    return build(...args);
+  }) as typeof cache.build;
+  await act(async () => {
+    try {
+      click(document.querySelector('[data-permission-option="once"]')!);
+    } catch {
+      // React reports a handler's throw; the card is what is checked here.
+    }
+  });
+  await settle();
+  assert.equal(posted.length, 0, "nothing went");
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset')?.disabled, false, "and the card is not left busy");
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await until("the decision", () => posted.length === 1);
+  await until("settled", () => document.querySelector('[data-settled="resolved"]') !== null);
+});
+
+test("a question's send that throws before it starts gives the request back too", async (t) => {
+  const posted: Posted[] = [];
+  const page = await mountQuestion(posted, "throws", async () => answered("throws", "Red")());
+  t.after(() => page.unmount());
+  const cache = page.queryClient.getMutationCache();
+  const build = cache.build.bind(cache);
+  let refused = 0;
+  cache.build = ((...args: Parameters<typeof cache.build>) => {
+    if (refused++ === 0) throw new Error("could not start");
+    return build(...args);
+  }) as typeof cache.build;
+  const red = () => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!;
+  await act(async () => {
+    try {
+      click(red());
+    } catch {
+      // As above.
+    }
+  });
+  await settle();
+  assert.equal(posted.length, 0);
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-question="pending"] fieldset')?.disabled, false, "not left busy");
+  await act(async () => void click(red()));
+  await until("the answer", () => posted.length === 1);
+});
+
+test("a decision that never answers, the card drawn again meanwhile: busy, then the device is asked; still open, it can be decided again by a press, and nothing is resent unasked", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  harness.openLocalMachine(device(posted, never, listed(PERMISSION), looked));
+  const page = await harness.mountTree(pane(PERMISSION, "s-hung"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  // Switched away and back while it is out.
+  await act(async () => page.rerender(<span />));
+  await act(async () => page.rerender(pane(PERMISSION, "s-hung")));
+  const fieldset = () => document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset');
+  assert.equal(fieldset()?.disabled, true, "busy: its decision is out");
+  await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+  assert.equal(posted.length, 1, "a press now sends nothing");
+
+  await until("the device asked what became of it", () => looked.length === 1, 2000);
+  await until("free again: the device still shows it open", () => fieldset()?.disabled === false, 2000);
+  await settle(200);
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  assert.deepEqual(looked, ["/api/sessions/acp/s-hung/permissions"]);
+  await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+  await until("the second decision, pressed", () => posted.length === 2);
+  assert.deepEqual(posted[1]!.body, { optionId: "deny" });
+});
+
+test("a decision that never answers, which the device took (it landed late): the card settles on that, nothing sent again", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  const taken = { ...PERMISSION, state: "resolved", selectedOptionId: "once", answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionPermission;
+  harness.openLocalMachine(device(posted, never, listed(taken)));
+  const page = await harness.mountTree(pane(PERMISSION, "s-landed"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await until("settled on the device's record", () => document.querySelector('[data-settled="resolved"]') !== null, 2000);
+  assert.equal(document.querySelector('[data-signal="failed"]'), null, "not drawn as a failure");
+  assert.equal(posted.length, 1);
+});
+
+test("a decision that never answers, and the device cannot say what became of it: nothing is decided until a look says", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  let reads = 0;
+  harness.openLocalMachine(
+    device(posted, never, async () => (++reads === 1 ? Response.json({ error: "unreachable" }, { status: 502 }) : listed(PERMISSION)())),
+  );
+  const page = await harness.mountTree(pane(PERMISSION, "s-unsure"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await until("said not to be known", () => document.querySelector("[data-permission-unconfirmed]") !== null, 2000);
+  const fieldset = () => document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset');
+  assert.equal(fieldset()?.disabled, true, "nothing to press");
+  await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+  await settle(150);
+  assert.equal(posted.length, 1, "and nothing sent, by a press or on its own");
+  await act(async () => void click(document.querySelector("[data-permission-look]")!));
+  await until("looked again: still open", () => fieldset()?.disabled === false, 2000);
+  assert.equal(document.querySelector("[data-permission-unconfirmed]"), null);
+  assert.equal(posted.length, 1, "a look sends no decision");
+});
+
+test("an answer that never answers, which the device took: the question card settles on that", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  const taken = { ...record("hung-q"), state: "answered", answers: { [COLOUR.question]: "Red" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
+  harness.openLocalMachine(device(posted, never, async () => Response.json({ questions: [taken] })));
+  localStorage.clear();
+  const page = await harness.mountTree(<QuestionCard item={call("hung-q")} record={record("hung-q")} session={{ source: "claude", id: "s-hung-q" }} />, { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click([...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!));
+  await until("settled on the device's record", () => document.querySelector('[data-settled="answered"]') !== null, 2000);
+  assert.equal(posted.length, 1);
 });
 
 /* ── a draft is its request's ───────────────────────────────────────────── */

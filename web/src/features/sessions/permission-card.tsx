@@ -7,7 +7,20 @@ import type { components } from "@/api/schema";
 import { cn } from "@/lib/cn";
 import { formatExactTime, formatTime } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
-import { type DecisionTarget, noteDecided, releaseDecision, takeDecision, useDecided, useDecisionInFlight } from "./decision-flight";
+import {
+  DecisionTimedOut,
+  DecisionUnconfirmed,
+  lookAgain,
+  noteDecided,
+  releaseDecision,
+  sendDecision,
+  takeDecision,
+  useDecided,
+  useDecisionInFlight,
+  useDecisionUnconfirmed,
+  type DecisionRoute,
+  type DecisionTarget,
+} from "./decision-flight";
 import {
   effectivePermission,
   hasRejectOption,
@@ -24,7 +37,8 @@ export interface PermissionSession {
   id: string;
 }
 
-type Decision = { kind: "select"; optionId: string } | { kind: "cancel" };
+// `look`: no decision, a look at what became of one that went unanswered.
+type Decision = { kind: "select"; optionId: string } | { kind: "cancel" } | { kind: "look" };
 type PermissionTarget = DecisionTarget & { source: Source };
 
 /** Why decisions wait, said on the card; and, when there is one, what reading again is (`retry`). */
@@ -70,6 +84,7 @@ export function PermissionCard({
   session?: PermissionSession;
   hold?: PermissionHold | null;
 }) {
+  const { t } = useTranslation();
   const api = useApi();
   const machine = useMachine();
   // The request this card decides, shared with every other card of it (another
@@ -81,17 +96,38 @@ export function PermissionCard({
     [machine, session?.source, session?.id, record.requestId],
   );
   const busy = useDecisionInFlight(target);
+  const unconfirmed = useDecisionUnconfirmed(target);
   const local = useDecided<SessionPermission>(target);
+  // Where a decision that went unanswered is looked up: the device's list of the session's prompts.
+  const route = (target: PermissionTarget): DecisionRoute<SessionPermission> => ({
+    look: async (signal) => {
+      const res = await api.GET("/api/sessions/{source}/{id}/permissions", {
+        params: { path: { source: target.source, id: target.id } },
+        signal,
+      });
+      if (!res.data) throw new ApiError(res.error);
+      return res.data.permissions.find((permission) => permission.requestId === target.requestId) ?? null;
+    },
+    open: (permission) => permission.state === "pending",
+  });
   const decide = useMutation({
     // What to decide travels with the decision: never the card's props at the time it lands.
-    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) => {
-      const res = await api.POST("/api/sessions/{source}/{id}/permissions/{requestId}", {
-        params: { path: { source: target.source, id: target.id, requestId: target.requestId } },
-        body: decision.kind === "select" ? { optionId: decision.optionId } : { cancel: true },
-      });
-      if (res.error || !res.data) throw new ApiError(res.error);
-      return res.data.permission;
-    },
+    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) =>
+      decision.kind === "look"
+        ? lookAgain(target, route(target))
+        : sendDecision(
+            target,
+            async (signal) => {
+              const res = await api.POST("/api/sessions/{source}/{id}/permissions/{requestId}", {
+                params: { path: { source: target.source, id: target.id, requestId: target.requestId } },
+                body: decision.kind === "select" ? { optionId: decision.optionId } : { cancel: true },
+                signal,
+              });
+              if (res.error || !res.data) throw new ApiError(res.error);
+              return res.data.permission;
+            },
+            route(target),
+          ),
     onSuccess: (settled, { target }) => noteDecided(target, settled),
     onError: (error, { target }) => {
       const settled = settledPermissionOf(error);
@@ -101,19 +137,33 @@ export function PermissionCard({
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (decision: Decision) => {
-    if (hold || !target || !takeDecision(target)) return;
-    decide.mutate({ target, decision });
+    const look = decision.kind === "look";
+    if ((hold && !look) || !target || !takeDecision(target, look)) return;
+    try {
+      decide.mutate({ target, decision });
+    } catch {
+      // It never started: the request is given back, as a failed decision gives it.
+      releaseDecision(target);
+    }
   };
   const permission = effectivePermission(record, local) ?? record;
-  const refusal = decide.error && !settledPermissionOf(decide.error) ? errorText(decide.error) : null;
+  const failure = decide.error;
+  const refusal =
+    !failure || settledPermissionOf(failure) || failure instanceof DecisionUnconfirmed
+      ? null
+      : failure instanceof DecisionTimedOut
+        ? t("the device did not answer in time, and still shows this open")
+        : errorText(failure);
   return (
     <PermissionCardView
       permission={permission}
       busy={busy}
       hold={hold}
+      unconfirmed={unconfirmed}
       error={refusal}
       onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
       onCancel={session ? () => send({ kind: "cancel" }) : undefined}
+      onLookAgain={() => send({ kind: "look" })}
     />
   );
 }
@@ -139,17 +189,22 @@ export function PermissionCardView({
   permission,
   busy = false,
   hold = null,
+  unconfirmed = false,
   error = null,
   onSelect,
   onCancel,
+  onLookAgain,
 }: {
   permission: SessionPermission;
   busy?: boolean;
   /** Offered, not yet to be pressed, and why. */
   hold?: PermissionHold | null;
+  /** A decision went unanswered and the device could not say what became of it: none is made until it can. */
+  unconfirmed?: boolean;
   error?: string | null;
   onSelect?: (optionId: string) => void;
   onCancel?: () => void;
+  onLookAgain?: () => void;
 }) {
   const { t } = useTranslation();
   const open = permission.state === "pending" && onSelect !== undefined;
@@ -189,7 +244,11 @@ export function PermissionCardView({
         )}
 
         {open ? (
-          <fieldset disabled={busy || hold !== null} data-held={hold !== null || undefined} className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <fieldset
+            disabled={busy || hold !== null || unconfirmed}
+            data-held={hold !== null || unconfirmed || undefined}
+            className="mt-0.5 flex flex-wrap items-center gap-1.5"
+          >
             {permission.options.map((option) => (
               <button
                 key={option.id}
@@ -250,6 +309,16 @@ export function PermissionCardView({
             {hold.retry && (
               <button type="button" data-permission-retry="" onClick={hold.retry} className="ml-2 underline hover:text-fg">
                 {t("retry")}
+              </button>
+            )}
+          </p>
+        )}
+        {open && unconfirmed && (
+          <p data-permission-unconfirmed="" data-signal="warn" className="font-mono text-2xs leading-4 break-words text-warn-fg">
+            {t("the device did not answer, and could not say whether it took the decision")}
+            {onLookAgain && (
+              <button type="button" data-permission-look="" disabled={busy} onClick={onLookAgain} className="ml-2 underline hover:text-fg disabled:opacity-40">
+                {t("check again")}
               </button>
             )}
           </p>
