@@ -1,9 +1,17 @@
-use super::*;
+use std::collections::BTreeMap;
+
 use droppen_proto::chain::{
-    genesis3_draft, genesis_draft, machine_key_commit, user_key_commit, DeviceInfo, DeviceV3, Flags, KeyCommit, KeyCommits, RecoveryKey,
-    RecoveryKeys,
+    genesis3_draft, genesis_draft, machine_key_commit, recovery_keys, user_key_commit, Action, ChainClock, ChainState, DeviceInfo, DeviceV3, Flags,
+    KeyCommit, KeyCommits, RecoveryKey, RecoveryKeys, Signer,
 };
 use droppen_proto::identity::MachineIdentity;
+use droppen_proto::wrap::{self, context, Purpose, SealContext, SealedKey};
+use rand::rngs::OsRng;
+
+use crate::hex;
+
+use super::inspect::key_epochs;
+use super::{held_user_key, open_machine_copies, open_recovery_package, user_key_stale};
 
 const ACCOUNT: &str = "a-1";
 const UK0: [u8; 32] = [0x10; 32];

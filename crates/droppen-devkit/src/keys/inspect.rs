@@ -1,3 +1,11 @@
+//! Pure read-only chain inspection, keyring unwrap, and recovery-package verification helpers.
+
+use std::collections::BTreeMap;
+
+use droppen_proto::chain::{Action, ChainState};
+use droppen_proto::wrap::{self, context, Purpose, SealContext, SealedKey, WrappedKey};
+use zeroize::Zeroizing;
+
 /// `KeyEpochs` entries for `user` and `machines` (as the web's `rotate`):
 /// the user key with the first [`droppen_proto::chain::MAX_KEY_COMMITS`] machine
 /// keys, the rest in entries of their own; none when there is nothing.

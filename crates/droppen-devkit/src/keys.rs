@@ -9,10 +9,9 @@ use std::time::Duration;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use droppen_proto::chain::{recovery_keys, Action, ChainClock, ChainState, Entry, Signer};
-use droppen_proto::identity::fingerprint;
 use droppen_proto::pairing::{channel_id, Answer, Delivery, Hello, Offer};
 use droppen_proto::pake::{Cpace, Role};
-use droppen_proto::wrap::{self, context, Purpose, SealContext, SealedKey, WrappedKey};
+use droppen_proto::wrap::{self, context};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -26,6 +25,8 @@ mod tests;
 
 /// Mailbox purposes.
 pub use droppen_proto::wrap::{MAIL_MACHINE_KEY, MAIL_PAIRING, MAIL_USER_KEY};
+pub use inspect::{held_user_key, open_machine_copies, open_recovery_package, user_key_stale};
+pub use rotation::{Enrolled3, HostKeyMail, Rotation3};
 
 impl Device {
     /// Sign in to an existing account as a new device (registered at the hub,

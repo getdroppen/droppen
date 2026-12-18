@@ -1,3 +1,17 @@
+//! Key rotation, host enrollment, and host/user key-mail flows for [`Device`].
+
+use std::time::Duration;
+
+use droppen_proto::chain::Action;
+use droppen_proto::identity::fingerprint;
+use droppen_proto::wrap::{self, Purpose, SealContext, SealedKey, MAIL_USER_KEY};
+use rand::rngs::OsRng;
+use rand::RngCore;
+
+use crate::{err, Device, Result};
+
+use super::inspect::{held_user_key, key_epochs, user_key_stale};
+
 impl Device {
     /// Rotate: a new user key and a new key for every machine, committed in
     /// one `KeyEpochs` entry, then (in this order, so a device that refreshes
