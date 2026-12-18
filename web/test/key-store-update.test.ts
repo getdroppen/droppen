@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { indexedDbKeyStore, MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { MAIL_USER_KEY } from "../src/lib/hub/api.js";
-import { forgetLocalWrapKey, HostKeyVault, Keyring, UserKeyVault } from "../src/lib/hub/keyring.js";
+import { forgetLocalWrapKey, HostKeyVault, type KeptRenewal, Keyring, RenewalStash, UserKeyVault } from "../src/lib/hub/keyring.js";
 import { createV2Genesis, FakeCourier, FakeKeysHub, pairBrowser } from "./fake-keys-hub.js";
 
 /** No Web Locks until the test ends (a browser without them; Node 22 has none, newer Node does). */
@@ -307,4 +307,61 @@ test("a record written or deleted on its own is done only once the key store com
   assert.equal(await store.get("x"), 1, "still there, and the delete said so");
   await store.delete("x");
   assert.equal(await store.get("x"), undefined);
+});
+
+/** A renewal of host m-1 asked for by attempt `nonce` (one hex byte, repeated). */
+const renewal = (nonce: string): KeptRenewal => ({ host: "m-1", device: "d-1", nonceHash: nonce.repeat(32), assurance: 0, askedMs: 1 });
+
+/** A memory key store that runs `meanwhile` once, as soon as a renewal's record is touched again after its first read: another page's write in between. */
+class RenewalRace extends MemoryKeyStore {
+  meanwhile: (() => Promise<void>) | null = null;
+  private reads = 0;
+  private async race(): Promise<void> {
+    const run = this.meanwhile;
+    this.meanwhile = null;
+    await run?.();
+  }
+  override async get(name: string): Promise<unknown> {
+    if (name === "rn/a-1/m-1" && ++this.reads > 1) await this.race();
+    return super.get(name);
+  }
+  override async delete(name: string): Promise<void> {
+    if (name === "rn/a-1/m-1") await this.race();
+    return super.delete(name);
+  }
+}
+
+test("a renewal's attempt forgotten by a page whose keys were wiped meanwhile leaves the attempt a page after the wipe kept for the same host", async () => {
+  const store = new MemoryKeyStore();
+  const before = new RenewalStash(store, "a-1");
+  await before.put(renewal("aa"));
+  // The page's forgetting of attempt aa waits on the hub while this browser is wiped, and a page after it keeps attempt bb.
+  await before.retire();
+  await before.wipe();
+  const after = new RenewalStash(store, "a-1");
+  await after.put(renewal("bb"));
+  await before.drop("m-1", "aa".repeat(32));
+  assert.equal((await after.get("m-1"))?.nonceHash, "bb".repeat(32), "attempt bb stays");
+});
+
+test("a renewal's attempt forgotten while another page keeps a new attempt for the host leaves that one: only the very record read is deleted", async () => {
+  const store = new RenewalRace();
+  const one = new RenewalStash(store, "a-1");
+  await one.put(renewal("aa"));
+  const two = new RenewalStash(store, "a-1");
+  store.meanwhile = () => two.put(renewal("bb"));
+  await one.drop("m-1", "aa".repeat(32));
+  assert.equal(store.meanwhile, null, "the other page wrote meanwhile");
+  assert.equal((await two.get("m-1"))?.nonceHash, "bb".repeat(32), "attempt bb stays");
+});
+
+test("a renewal's attempt forgotten where what is kept for the host does not open here is left as it is", async () => {
+  const store = new MemoryKeyStore();
+  const stash = new RenewalStash(store, "a-1");
+  await stash.put(renewal("aa"));
+  // Sealed by another browser, or under a wrap key this page does not hold: it does not open here.
+  const sealed = { v: 1, iv: new Uint8Array(12), ct: new Uint8Array(48) };
+  await store.put("rn/a-1/m-1", sealed);
+  await stash.drop("m-1", "aa".repeat(32));
+  assert.equal(await store.get("rn/a-1/m-1"), sealed, "not deleted");
 });

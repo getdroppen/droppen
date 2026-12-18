@@ -512,7 +512,11 @@ export class RenewalStash {
 
   /** What is kept for `host`: `null` when nothing is, or what is there does not open as this browser sealed it. */
   async get(host: string): Promise<KeptRenewal | null> {
-    const record = await this.store.get(rnRecord(this.account, host));
+    return this.opened(host, await this.store.get(rnRecord(this.account, host)));
+  }
+
+  /** `record` as the renewal kept for `host` (see {@link get}). */
+  private async opened(host: string, record: unknown): Promise<KeptRenewal | null> {
     if (!isStoredUserKey(record) || this.retired) return null;
     try {
       const local = await localWrapKey(this.store);
@@ -523,13 +527,28 @@ export class RenewalStash {
     }
   }
 
-  /** Forget what is kept for `host` — when `nonceHash` is given, only if it is that attempt. */
-  async drop(host: string, nonceHash?: string): Promise<void> {
-    if (nonceHash !== undefined) {
-      const kept = await this.get(host);
-      if (kept && kept.nonceHash !== nonceHash) return;
-    }
-    await this.store.delete(rnRecord(this.account, host));
+  /**
+   * Forget what is kept for `host` — when `nonceHash` is given, only if it is
+   * that attempt: what is kept opens here to it (nothing that does not open
+   * is deleted), and is still that very record, by its iv, in the commit
+   * that deletes it (another page may keep a new attempt meanwhile). Nothing
+   * once retired: a wipe waits for one under way, and one asked for before
+   * it never deletes what a page after it keeps.
+   */
+  drop(host: string, nonceHash?: string): Promise<void> {
+    return this.serial.run(async () => {
+      if (this.retired) return;
+      const name = rnRecord(this.account, host);
+      let record: unknown = null;
+      if (nonceHash !== undefined) {
+        record = await this.store.get(name);
+        if ((await this.opened(host, record))?.nonceHash !== nonceHash || this.retired) return;
+      }
+      await updateKeyStore(this.store, [name], ([now]) => {
+        const same = record === null || (isStoredUserKey(now) && isStoredUserKey(record) && equal(now.iv, record.iv));
+        return same && !this.retired ? { delete: [name], result: undefined } : { result: undefined };
+      });
+    });
   }
 
   /** Forget every renewal kept for this account (a removed device's wipe). */
