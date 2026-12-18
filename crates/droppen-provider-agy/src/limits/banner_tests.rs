@@ -42,6 +42,22 @@ fn the_banner_is_a_quota_limit_a_reset_past_five_hours_is_weekly() {
     assert!(droppen_accounts::rotation::rotates_on(verdict.class) && droppen_accounts::rotation::rotates_on(bare.class));
 }
 
+/// A reset five hours out, or a few minutes past, as the CLI counts it from
+/// a moment ago, is the five-hour window's; one further out is weekly.
+#[test]
+fn a_reset_at_five_hours_is_the_five_hour_window() {
+    let class = |reset: &str| {
+        classify_agy_error(&format!("⚠ Individual quota reached. Resets in {reset}."), Some("gemini-4-neon-high"))
+            .expect("a limit")
+            .class
+    };
+    assert_eq!(class("4h59m59s"), LimitClass::Session);
+    assert_eq!(class("5h0m0s"), LimitClass::Session);
+    assert_eq!(class("5h4m"), LimitClass::Session, "within the slack");
+    assert_eq!(class("5h6m"), LimitClass::Weekly);
+    assert_eq!(class("115h46m36s"), LimitClass::Weekly);
+}
+
 #[test]
 fn the_banner_alone_is_a_marked_refusal() {
     let banner = quota_banner(BANNER, Some("gemini-4-neon-high")).expect("the banner");

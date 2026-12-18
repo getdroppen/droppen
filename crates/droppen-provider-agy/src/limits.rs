@@ -76,7 +76,7 @@ pub fn classify_agy_error(text: &str, current_model: Option<&str>) -> Option<Ver
     // out than the five-hour window can be is a weekly one.
     if quota_words(&lower) {
         let until_ms = limits::read_text(trimmed, None).and_then(|v| v.until_ms);
-        let weekly = until_ms.is_some_and(|until| until - rest::now_ms() > FIVE_HOURS_MS);
+        let weekly = until_ms.is_some_and(|until| until.saturating_sub(rest::now_ms()) > FIVE_HOURS_MS + FIVE_HOURS_SLACK_MS);
         return Some(Verdict {
             class: if weekly { LimitClass::Weekly } else { LimitClass::Session },
             scope,
@@ -113,6 +113,10 @@ pub fn classify_agy_error(text: &str, current_model: Option<&str>) -> Option<Ver
 
 /// The longest a five-hour window can be from its reset.
 const FIVE_HOURS_MS: i64 = 5 * 60 * 60 * 1000;
+
+/// How far past [`FIVE_HOURS_MS`] a reset may still be the five-hour
+/// window's: the CLI counts from when it printed, this clock from now.
+const FIVE_HOURS_SLACK_MS: i64 = 5 * 60 * 1000;
 
 /// Whether `lower` says a quota ran out the way Antigravity does:
 /// `Individual quota reached`, `third-party quota reached`, `You've reached
