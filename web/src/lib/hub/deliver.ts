@@ -307,12 +307,12 @@ export function notePendingReencrypt(account: string, item: PendingReencrypt): v
 
 /**
  * Clear machine `machine`'s re-encryption at epoch `mkEpoch` (the agent took
- * it, or is past it): every noting of that epoch there now, and what this
- * page noted of an older one — a newer epoch stays.
+ * it, or is past it): every noting of that epoch there now, and of an older
+ * one — stored, or noted here — a newer epoch stays.
  */
 export function clearPendingReencrypt(account: string, item: Pick<PendingReencrypt, "machine" | "mkEpoch">): void {
   void changePending(account, (changes) => {
-    for (const p of notingsOf(account, changes, item.machine, item.mkEpoch)) changes.cleared.add(clearedKey(p));
+    for (const p of notingsOf(account, changes, item.machine)) if (p.mkEpoch <= item.mkEpoch) changes.cleared.add(clearedKey(p));
     if ((changes.noted.get(item.machine)?.mkEpoch ?? Number.POSITIVE_INFINITY) <= item.mkEpoch) changes.noted.delete(item.machine);
   });
 }

@@ -491,6 +491,38 @@ test("two pages of a browser: a clear of the newer epoch takes the older one thi
   assert.deepEqual(machines(two), ["m-2@1"], "nor written back once storage takes writes");
 });
 
+/** No Web Locks until the test ends: a page writes its noted list at once. */
+function withoutWebLocks(t: TestContext): void {
+  const nav = globalThis.navigator as { locks?: unknown } | undefined;
+  if (!nav?.locks) return;
+  Object.defineProperty(nav, "locks", { value: undefined, configurable: true });
+  t.after(() => void delete nav.locks);
+}
+
+test("a page whose storage refused the newer epoch it noted, over an older one storage holds: a clear of the newer takes the older too — it never comes back, nor in another page", async (t) => {
+  withoutWebLocks(t);
+  const storage = fullableStorage(t);
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=older-one");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=older-two");
+  const account = "a-older-stored";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  one.notePendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(two), ["m-1@1"], "epoch 1 stored");
+  // Storage full: epoch 2 is noted in this page's memory only, over epoch 1 in storage.
+  storage.full = true;
+  one.notePendingReencrypt(account, item("m-1", 2));
+  assert.deepEqual(machines(one), ["m-1@2"]);
+  // The agent took epoch 2: what is noted of epoch 1 goes with it.
+  one.clearPendingReencrypt(account, item("m-1", 2));
+  assert.deepEqual(machines(one), [], "not epoch 1 back");
+  // Room again: the next write takes the clear with it.
+  storage.full = false;
+  one.notePendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual(machines(one), ["m-2@1"]);
+  assert.deepEqual(machines(two), ["m-2@1"], "nor in the other page");
+});
+
 test("two pages of a browser: a forget or a clear while storage refused writes hides what was there then, not the same epoch the other page notes again after it", async (t) => {
   const storage = fullableStorage(t);
   const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=nine");
