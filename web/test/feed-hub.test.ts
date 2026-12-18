@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { inflateRawSync } from "node:zlib";
-import { compressionAllowed, FeedHub, HEARTBEAT_MS, hubBackoff, SILENCE_MS, type FeedHubDeps } from "../src/app/feed-hub.js";
+import { compressionAllowed, FeedHub, HEARTBEAT_MS, hubBackoff, LINGER_MS, SILENCE_MS, type FeedHubDeps } from "../src/app/feed-hub.js";
 import { homeMachine, openMachine, transportFor } from "../src/lib/machines/registry.js";
 import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
 import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
@@ -761,7 +761,7 @@ function prefetchHub() {
   return { hub, sockets, ticket, tickets: () => urls.length };
 }
 
-test("a socket only a prefetch started goes with its last channel, its heartbeat and retries too, and the next prefetch starts it again", async (t) => {
+test("a socket only a prefetch started goes a while after its last channel, its heartbeat and retries too, and the next prefetch starts it again", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const { hub, sockets, ticket } = prefetchHub();
   t.after(() => hub.stop());
@@ -772,9 +772,12 @@ test("a socket only a prefetch started goes with its last channel, its heartbeat
   sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
   await flush();
   assert.equal(channel.readyState, 1);
-  // Nobody followed the prefetch: its channel goes, and with it the socket nothing else wants.
+  // Nobody followed the prefetch: its channel goes, and a while later the socket nothing else wants.
   channel.close();
-  assert.equal(sockets[0]!.readyState, 3, "let go of with its last channel");
+  await advance(t, LINGER_MS - 1);
+  assert.equal(sockets[0]!.readyState, 1, "kept a moment, for the next prefetch");
+  await advance(t, 1);
+  assert.equal(sockets[0]!.readyState, 3, "then let go of");
   const sent = sockets[0]!.sent.length;
   await advance(t, HEARTBEAT_MS * 3);
   assert.equal(sockets[0]!.sent.length, sent, "no heartbeat on it");
@@ -789,21 +792,44 @@ test("a socket only a prefetch started goes with its last channel, its heartbeat
   assert.equal(next.readyState, 1);
 });
 
+test("a prefetch that moves on to another session takes the socket over: no second dial", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { hub, sockets, ticket } = prefetchHub();
+  t.after(() => hub.stop());
+  const first = hub.open({ source: "claude", id: "a" })!;
+  await ticket();
+  sockets[0]!.open();
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  await flush();
+  first.close();
+  // The next one asks a moment later (its feed reads its window from the device first).
+  await advance(t, 200);
+  const second = hub.open({ source: "claude", id: "b" })!;
+  await flush();
+  assert.equal(second.readyState, 1, "open on the same socket");
+  await advance(t, LINGER_MS * 2);
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0]!.readyState, 1, "kept while it carries a feed");
+});
+
 test("a prefetch's channel closed while its socket is still being dialled leaves no socket behind, nor a retry", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const { hub, sockets, ticket, tickets } = prefetchHub();
+  const { hub, sockets, ticket } = prefetchHub();
   t.after(() => hub.stop());
   hub.open({ source: "claude", id: "a" })!.close();
+  await advance(t, LINGER_MS);
   await ticket();
   assert.equal(sockets.length, 0, "the dial in flight is dropped");
-  // A socket that failed while a prefetch waited, then the prefetch let go: no retry after the backoff either.
+  // A socket that failed while a prefetch waited, then the prefetch let go: nothing is dialled for it after that.
   const waiting = hub.open({ source: "claude", id: "b" })!;
   await ticket();
   sockets[0]!.close();
   waiting.close();
+  await advance(t, LINGER_MS);
+  await ticket();
   await advance(t, 10_000);
-  assert.equal(tickets(), 0, "no retry asked for");
-  assert.equal(sockets.length, 1);
+  await ticket();
+  assert.equal(sockets.length, 1, "no socket opened for nobody");
 });
 
 test("the list started: its socket stays when the last feed channel goes", async (t) => {
