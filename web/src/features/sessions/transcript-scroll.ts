@@ -9,10 +9,23 @@
  * in it.
  */
 
-import { LIVE_WINDOW_CAP } from "./session-feed-state.js";
+import { LIVE_WINDOW_CAP, scrollTopAfterPrepend } from "./session-feed-state.js";
 
 /** Distance from the bottom, in px, that still counts as "at the newest". */
 export const BOTTOM_SLACK_PX = 80;
+
+/**
+ * Maximum distance from the bottom, in px, at which an unpinned reader
+ * scrolling downwards re-pins onto the newest rows.
+ */
+export const REPIN_GAP_PX = 8;
+
+/**
+ * Grace window, in ms, after triggering the jump-to-bottom button during which
+ * trailing momentum wheel/touch events neither cancel a pending tail resync nor
+ * unpin the view.
+ */
+export const JUMP_GRACE_MS = 200;
 
 /**
  * Maximum upward pull, in px, that {@link rowStartAtTop} may apply to line up
@@ -22,17 +35,7 @@ export const BOTTOM_SLACK_PX = 80;
  */
 export const ROW_SNAP_MAX_CUT_PX = BOTTOM_SLACK_PX - 8;
 
-/**
- * Slack, in px, for a `scrollTop` comparison.
- *
- * Fractional device pixels and a clamp against a height that changed in the
- * same frame both move `scrollTop` by less than a pixel without anyone having
- * touched the wheel, and reading that as "the user scrolled up" is what this
- * avoids.
- */
-const DRIFT_PX = 1;
-
-/** Tolerance, in px, below which `scrollTop` is already at the clamped bottom. */
+/** Tolerance, in px, for movement and bottom-clamp comparisons. */
 const BOTTOM_EPSILON_PX = 0.5;
 
 /** The three numbers a scroll container answers about where it is. */
@@ -82,6 +85,126 @@ export function scrollToBottom(
     el.scrollTop = maxTop;
   }
   return maxTop;
+}
+
+/**
+ * Terminate any active compositor deceleration curve on `el` and jump
+ * synchronously to its clamped bottom (`maxScrollTop`).
+ */
+export function jumpToBottomInstant(el: HTMLElement): number {
+  const prevOverflowY = el.style.overflowY;
+  el.style.overflowY = "hidden";
+  void el.offsetHeight;
+  el.style.overflowY = prevOverflowY;
+  return scrollToBottom(el, { smooth: false });
+}
+
+/** Whether `event` is an explicit upward vertical wheel gesture. */
+export function isUpwardWheel(event: Event): boolean {
+  const w = event as { deltaY?: unknown; deltaX?: unknown };
+  if (typeof w.deltaY !== "number" || w.deltaY >= 0) return false;
+  const dx = typeof w.deltaX === "number" ? Math.abs(w.deltaX) : 0;
+  return Math.abs(w.deltaY) >= dx;
+}
+
+/**
+ * Attach `wheel`, `touchmove`, and `pointerdown` listeners to a transcript
+ * scroller with momentum-grace protection after clicking jump-to-bottom.
+ */
+export function bindTranscriptScrollInput(
+  el: HTMLElement,
+  opts: {
+    inJumpGrace: () => boolean;
+    onGraceInput: () => void;
+    onClearLanding: () => void;
+    onExplicitPointerDown: () => void;
+    onUpwardWheel: () => void;
+  },
+): () => void {
+  const onPointerDown = () => {
+    opts.onExplicitPointerDown();
+    opts.onClearLanding();
+  };
+  const onScrollInput = (e: Event) => {
+    if (opts.inJumpGrace()) {
+      opts.onGraceInput();
+      return;
+    }
+    opts.onClearLanding();
+    if (isUpwardWheel(e) && maxScrollTop(el) > 0 && el.scrollTop > 0) {
+      opts.onUpwardWheel();
+    }
+  };
+  el.addEventListener("wheel", onScrollInput, { passive: true });
+  el.addEventListener("touchmove", onScrollInput, { passive: true });
+  el.addEventListener("pointerdown", onPointerDown);
+  return () => {
+    el.removeEventListener("wheel", onScrollInput);
+    el.removeEventListener("touchmove", onScrollInput);
+    el.removeEventListener("pointerdown", onPointerDown);
+  };
+}
+
+/**
+ * Compensate an unpinned scroller after `startIndex` moved forward (head trim,
+ * reset, or cached-to-live snapshot replacement). Returns `"pinned"` only when
+ * replacing a stale cached copy whose anchor was dropped; live unpinned readers
+ * are never kicked to the bottom.
+ */
+export function compensateUnpinnedHeadShift(
+  el: HTMLElement,
+  rows: HTMLElement | null,
+  opts: {
+    anchor: ViewportAnchor | null;
+    windowStart: number;
+    windowEnd: number;
+    prevHeight: number;
+    fallBackToBottom: boolean;
+  },
+): "anchored" | "pinned" | "preserved" {
+  const { anchor, windowStart, windowEnd, prevHeight, fallBackToBottom } = opts;
+  const delta =
+    anchor && anchor.index >= windowStart && anchor.index < windowEnd
+      ? anchorScrollDelta(el, rows, anchor)
+      : null;
+  if (delta !== null) {
+    if (Math.abs(delta) > BOTTOM_EPSILON_PX) el.scrollTop = Math.max(0, el.scrollTop + delta);
+    return "anchored";
+  }
+  if (fallBackToBottom) {
+    scrollToBottom(el);
+    return "pinned";
+  }
+  if (prevHeight > 0) {
+    el.scrollTop = Math.min(maxScrollTop(el), scrollTopAfterPrepend(el.scrollTop, prevHeight, el.scrollHeight));
+  }
+  return "preserved";
+}
+
+/** Handle `pointerdown` on the jump-to-bottom button so inertia cannot swallow the click. */
+export function handleJumpPointerDown(
+  e: { pointerType: string; button: number; preventDefault(): void },
+  pendingRef: { current: boolean },
+  jump: () => void,
+): void {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  e.preventDefault();
+  pendingRef.current = true;
+  jump();
+}
+
+/** Handle `click` on the jump-to-bottom button for keyboard activation without double-firing after `pointerdown`. */
+export function handleJumpClick(
+  e: { detail: number },
+  pendingRef: { current: boolean },
+  jump: () => void,
+): void {
+  if (e.detail !== 0 && pendingRef.current) {
+    pendingRef.current = false;
+    return;
+  }
+  pendingRef.current = false;
+  jump();
 }
 
 /**
@@ -190,10 +313,13 @@ export function holdBottomEdge(el: ScrollBox, pinned: boolean): () => number {
  * that reads as the transcript fighting back.
  */
 export function pinAfterScroll(pinned: boolean, box: ScrollBox, previousTop: number): boolean {
-  if (box.scrollTop < previousTop - DRIFT_PX) return bottomGap(box) <= DRIFT_PX;
-  // Anyone who arrives at the bottom is pinned, however they got there — this
-  // is how scrolling back down resumes following the newest rows.
-  if (isAtBottom(box)) return true;
+  if (box.scrollTop < previousTop - BOTTOM_EPSILON_PX) {
+    return pinned && bottomGap(box) <= BOTTOM_EPSILON_PX;
+  }
+  if (box.scrollTop > previousTop + BOTTOM_EPSILON_PX && bottomGap(box) <= REPIN_GAP_PX) {
+    return true;
+  }
+  if (pinned && isAtBottom(box)) return true;
   return pinned;
 }
 
@@ -557,7 +683,7 @@ export function captureViewportAnchor(
         };
       }
       const group = el.closest<HTMLElement>("[data-ti-group]");
-      if (group) {
+      if (group && !(group as HTMLDetailsElement).open) {
         const gRect = group.getBoundingClientRect();
         if (gRect.height > 0) {
           const gIdx = Number(group.getAttribute("data-ti-group"));
@@ -691,7 +817,16 @@ export function anchorScrollDelta(
     target = rows.querySelector<HTMLElement>(`[data-ti="${anchor.index}"]`)?.closest<HTMLElement>("[data-ti-group]") ?? null;
   }
   if (!target) return null;
-  const rect = target.getBoundingClientRect();
+  let rect = target.getBoundingClientRect();
+  // When an anchored item was folded into a collapsed StepGroup (e.g. a head-trim
+  // remounted the enclosing group collapsed), fall back to the group's summary row.
+  if (rect.height <= 0 && anchor.kind === "item") {
+    const group = target.closest<HTMLElement>("[data-ti-group]");
+    if (group) {
+      target = group;
+      rect = group.getBoundingClientRect();
+    }
+  }
   if (rect.height <= 0) return null;
   const newOffset = rect.top - scroller.getBoundingClientRect().top;
   return newOffset - anchor.offsetTop;

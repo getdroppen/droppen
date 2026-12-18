@@ -1393,3 +1393,27 @@ test("loadLater falls back to network fetch when laterBuffer drifts during the b
   assert.equal(feed.getView().laterHistoryError, null);
   assert.deepEqual([feed.getView().data?.startIndex, feed.getView().data?.endIndex], [300, 620]);
 });
+
+test("snapshot and non-catchup reset synchronously refresh unpinned viewer anchor before patching", async (t) => {
+  const { sockets, feed } = await opened(t);
+  let anchorCalls = 0;
+  const pinned = { current: false };
+  feed.attach(pinned, () => {
+    anchorCalls++;
+    return 150;
+  });
+  const ws = sockets[0]!;
+  ws.open();
+
+  // First snapshot (no prior data yet): no refresh needed.
+  ws.frame(detachedSnapshot(100, 200, 200, "v1"));
+  assert.equal(anchorCalls, 0);
+
+  // Subsequent snapshot while unpinned reader already has data: refreshes anchor synchronously.
+  ws.frame(detachedSnapshot(120, 220, 220, "v2"));
+  assert.equal(anchorCalls, 1, "snapshot refreshes unpinned viewer anchor synchronously");
+
+  // Non-catchup reset while unpinned: refreshes anchor synchronously before patching.
+  ws.frame({ ...detachedSnapshot(130, 230, 230, "v3"), type: "reset" });
+  assert.equal(anchorCalls, 2, "non-catchup reset refreshes unpinned viewer anchor synchronously");
+});

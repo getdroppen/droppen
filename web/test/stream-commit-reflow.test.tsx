@@ -907,10 +907,41 @@ test("bubble mode skips historical bubble re-renders, commits once per delta, an
   endIndex++;
   assert.match(firstStepSummary(), /1 failed/, "cross-run tool_result updates historical TranscriptBubble StepGroup");
 
-  // Positive update path 2: live -> false folds the running StepGroup inside the tail bubble.
+  // Positive update path 2: historical StepGroup before assistant prose stays
+  // collapsed while live, and a new active tail StepGroup opens while live and
+  // folds when live flips false.
+  const priorGroups = view.host.querySelectorAll<HTMLDetailsElement>("details[data-step-group]");
+  assert.equal(
+    priorGroups[priorGroups.length - 1]!.open,
+    false,
+    "finished StepGroup before assistant prose must not reopen while live",
+  );
+  const liveSteps = [
+    item({ role: "assistant", kind: "tool_use", toolName: "Read", toolUseId: "ls-1", text: "x.ts", timestamp: "2026-12-01T00:11:11Z" }),
+    item({ role: "user", kind: "tool_result", resultOf: "ls-1", text: "ok", timestamp: "2026-12-01T00:11:12Z" }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Edit", toolUseId: "ls-2", text: "x.ts", timestamp: "2026-12-01T00:11:13Z" }),
+    item({ role: "user", kind: "tool_result", resultOf: "ls-2", text: "ok", timestamp: "2026-12-01T00:11:14Z" }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: "ls-3", text: "$ test", timestamp: "2026-12-01T00:11:15Z" }),
+    item({ role: "user", kind: "tool_result", resultOf: "ls-3", text: "ok", timestamp: "2026-12-01T00:11:16Z" }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Grep", toolUseId: "ls-4", text: "foo", timestamp: "2026-12-01T00:11:17Z" }),
+  ];
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "delta",
+      sig: view.sig,
+      fromIndex: endIndex,
+      endIndex: endIndex + liveSteps.length,
+      totalItems: endIndex + liveSteps.length,
+      items: liveSteps,
+      prefixFp: "fp-0",
+    });
+  });
+  endIndex += liveSteps.length;
   const groups = view.host.querySelectorAll<HTMLDetailsElement>("details[data-step-group]");
   const tailGroup = groups[groups.length - 1]!;
-  assert.equal(tailGroup.open, true, "tail StepGroup stays open while session is live");
+  assert.equal(tailGroup.open, false, "active tail StepGroup defaults to collapsed while session is live");
+  assert.ok(view.host.textContent?.includes("Grep"), "newest active tool stays visible outside the collapsed group");
   await React.act(async () => {
     view.mux.frame({
       sub: view.subId,
@@ -929,7 +960,11 @@ test("bubble mode skips historical bubble re-renders, commits once per delta, an
       questions: [],
     });
   });
-  assert.equal(tailGroup.open, false, "tail StepGroup folds inside TranscriptBubble when live flips false");
+  assert.equal(tailGroup.open, false, "tail StepGroup stays folded inside TranscriptBubble when live flips false");
+  assert.ok(
+    tailGroup.querySelector("summary")?.textContent?.includes("4 steps"),
+    "turning idle folds the exposed liveTailCut step into the tail StepGroup",
+  );
 });
 
 test("search highlights skip idle scans while closed, paint matches when open, and clear on close", async (t) => {
@@ -1227,18 +1262,47 @@ test(
   });
   assert.match(turn12GroupSummary(), /1 failed/, "cross-run tool_result updates existing StepGroup after prepend");
 
-  // Positive check 2: live -> false after prepend still folds the running tail StepGroup (`runningAbsIndex`).
+  // Positive check 2: historical StepGroup stays collapsed while live, and an
+  // active tail StepGroup after prepend folds when live flips false.
+  const priorGroups = view.host.querySelectorAll<HTMLDetailsElement>("details[data-step-group]");
+  assert.equal(priorGroups[priorGroups.length - 1]!.open, false, "finished StepGroup stays collapsed while live");
+  const activeTailSteps = [
+    item({ role: "assistant", kind: "tool_use", toolName: "Read", toolUseId: "pt-1", text: "a.ts", timestamp: isoAt(201) }),
+    item({ role: "user", kind: "tool_result", resultOf: "pt-1", text: "ok", timestamp: isoAt(202) }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Edit", toolUseId: "pt-2", text: "a.ts", timestamp: isoAt(203) }),
+    item({ role: "user", kind: "tool_result", resultOf: "pt-2", text: "ok", timestamp: isoAt(204) }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Bash", toolUseId: "pt-3", text: "$ test", timestamp: isoAt(205) }),
+    item({ role: "user", kind: "tool_result", resultOf: "pt-3", text: "ok", timestamp: isoAt(206) }),
+    item({ role: "assistant", kind: "tool_use", toolName: "Grep", toolUseId: "pt-4", text: "bar", timestamp: isoAt(207) }),
+  ];
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "delta",
+      sig: view.sig,
+      fromIndex: 201,
+      endIndex: 208,
+      totalItems: 208,
+      items: activeTailSteps,
+      prefixFp: "fp-1",
+    });
+  });
   const allGroups = view.host.querySelectorAll<HTMLDetailsElement>("details[data-step-group]");
   const tailGroup = allGroups[allGroups.length - 1]!;
-  assert.equal(tailGroup.open, true, "tail StepGroup stays open across prepend while live");
+  assert.equal(tailGroup.open, false, "active tail StepGroup defaults to collapsed across prepend while live");
+  assert.ok(view.host.textContent?.includes("Grep"), "newest active tool stays visible outside the collapsed group");
   await React.act(async () => {
     view.mux.frame({
       sub: view.subId,
       type: "state",
-      summary: summaryOf(sessionId, false, 15_000, isoAt(201)),
+      summary: summaryOf(sessionId, false, 15_000, isoAt(208)),
     });
   });
-  assert.equal(tailGroup.open, false, "tail StepGroup folds when live flips false after prepend");
+  assert.equal(tailGroup.open, false, "tail StepGroup stays folded when live flips false after prepend");
+  assert.ok(
+    tailGroup.querySelector("summary")?.textContent?.includes("4 steps"),
+    "turning idle folds the exposed liveTailCut step into the tail StepGroup",
+  );
 });
 
 test(
@@ -2137,4 +2201,171 @@ test("expanding and collapsing a foldable BackgroundTaskPanel re-clamps pinned s
   });
   assert.equal(toggleBtn.getAttribute("aria-expanded"), "false", "clicking summary again folds panel");
   assert.equal(scrollTop, 1840, "collapsing panel triggers ResizeObserver re-clamp back to 2000 - 160");
+});
+
+test("unpinned live reset within 150ms of scrolling preserves position instead of kicking reader to bottom", async (t) => {
+  const initial = Array.from({ length: 120 }, (_, i) =>
+    item({ role: i % 2 === 0 ? "user" : "assistant", kind: "text", text: `Line ${i}`, timestamp: "2026-12-01T00:00:00Z" }),
+  );
+  const sessionId = "90000000-0000-0000-0000-000000000011";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 6000;
+  let scrollTop = 5200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Establish pinned bottom and seed layout height, then scroll up 1200px
+  // (within 150ms debounce window before scrollAnchorTimer fires).
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller))!;
+  await React.act(async () => {
+    ro.trigger(scroller);
+    propsOf(scroller).onScroll?.();
+  });
+  await React.act(async () => {
+    scrollTop = 4000;
+    propsOf(scroller).onScroll?.();
+  });
+
+  // Immediately deliver a live reset advancing startIndex 0 -> 20 while anchor timer hasn't fired
+  // and jsdom has 0-height layout rects (delta === null): must NOT kick reader to bottom!
+  scrollHeight = 5000;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: `${view.sig}-2`,
+      items: initial.slice(20),
+      startIndex: 20,
+      endIndex: 120,
+      totalItems: 120,
+      hasMoreBefore: true,
+      prefixFp: "fp-2",
+    });
+  });
+
+  assert.notEqual(scrollTop, 4200, "unpinned live reader must never be kicked to bottom (4200) on reset");
+  assert.equal(scrollTop, 3000, "unpinned reset preserves approximate reading position via height delta");
+});
+
+test("jump-to-bottom triggers on pointerdown, protects detached resync during 200ms inertia grace, and unpins on upward wheel", async (t) => {
+  const initial = Array.from({ length: 120 }, (_, i) =>
+    item({ role: i % 2 === 0 ? "user" : "assistant", kind: "text", text: `Row ${i}`, timestamp: "2026-12-01T00:00:00Z" }),
+  );
+  const sessionId = "90000000-0000-0000-0000-000000000012";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 6000;
+  let scrollTop = 5200;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Seed pinned baseline at bottom, then test explicit upward wheel (-1px) immediately unpins
+  // so a same-frame ResizeObserver does not yank scrollTop back to bottom.
+  await React.act(async () => {
+    propsOf(scroller).onScroll?.();
+  });
+  const ro = [...InspectableResizeObserver.instances].find((inst) => inst.observed.has(scroller))!;
+  await React.act(async () => {
+    const wheelUp = new window.Event("wheel");
+    Object.defineProperty(wheelUp, "deltaY", { value: -1 });
+    Object.defineProperty(wheelUp, "deltaX", { value: 0 });
+    scroller.dispatchEvent(wheelUp);
+    scrollTop = 5199;
+    scrollHeight = 6040;
+    ro.trigger(scroller);
+  });
+  assert.equal(scrollTop, 5199, "explicit upward wheel unpins immediately before same-frame ResizeObserver");
+
+  // Scroll far up so jump-to-bottom button renders.
+  await React.act(async () => {
+    scrollTop = 1000;
+    propsOf(scroller).onScroll?.();
+  });
+  const jumpBtn = () => view.host.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]');
+  assert.ok(jumpBtn(), "jump button is shown while scrolled up");
+
+  // J1 + J2: pointerdown immediately jumps synchronously to maxScrollTop and hides button even without pointerup/click.
+  await React.act(async () => {
+    propsOf(jumpBtn()!).onPointerDown?.({ pointerType: "mouse", button: 0, preventDefault() {} });
+  });
+  assert.equal(scrollTop, 5240, "pointerdown jumps instantaneously to clamped bottom (6040 - 800)");
+  assert.equal(jumpBtn(), null, "jump button hides once landed at bottom");
+
+  // Trailing -10px momentum scroll inside 200ms grace window clamps back to bottom instead of stranding midway.
+  await React.act(async () => {
+    scrollTop = 5230;
+    propsOf(scroller).onScroll?.();
+  });
+  assert.equal(scrollTop, 5240, "trailing momentum drift inside 200ms grace clamps back to bottom");
+
+  // J3: detached window (`hasMoreAfter === true`): pointerdown requests resync, keeps button visible
+  // while waiting, and trailing wheel inside 200ms grace must NOT cancel pendingJumpToTail.
+  scrollHeight = 6000;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-detached",
+      items: initial.slice(0, 100),
+      startIndex: 0,
+      endIndex: 100,
+      totalItems: 300,
+      hasMoreBefore: false,
+      hasMoreAfter: true,
+      prefixFp: "fp-d",
+    });
+  });
+  scrollTop = 500;
+  assert.ok(jumpBtn(), "jump button is shown on detached window");
+
+  await React.act(async () => {
+    propsOf(jumpBtn()!).onPointerDown?.({ pointerType: "mouse", button: 0, preventDefault() {} });
+  });
+  assert.ok(jumpBtn(), "jump button stays visible while waiting for detached tail resync");
+  assert.ok(
+    view.mux.sent.some((m) => m.type === "resync"),
+    "pointerdown on detached window triggers tail resync",
+  );
+
+  // Fire trailing momentum wheel inside the 200ms grace window — must NOT wipe pendingJumpToTail.
+  await React.act(async () => {
+    const trailingWheel = new window.Event("wheel");
+    Object.defineProperty(trailingWheel, "deltaY", { value: 10 });
+    Object.defineProperty(trailingWheel, "deltaX", { value: 0 });
+    scroller.dispatchEvent(trailingWheel);
+  });
+
+  // Deliver the live tail reset -> must land cleanly at the bottom!
+  scrollHeight = 7000;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-tail",
+      items: initial.slice(0, 100),
+      startIndex: 200,
+      endIndex: 300,
+      totalItems: 300,
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      prefixFp: "fp-tail",
+    });
+  });
+  assert.equal(scrollTop, 6200, "pendingJumpToTail survives trailing inertia wheel inside 200ms grace and lands at bottom");
+  assert.equal(jumpBtn(), null, "jump button hides after detached tail resync lands at bottom");
 });

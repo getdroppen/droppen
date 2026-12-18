@@ -731,11 +731,11 @@ test("a thinking row wears the caret a step fold does and emits no native title 
 const step = (i: number) => call({ toolUseId: `t${i}`, text: `step ${i}` });
 const steps = (n: number) => Array.from({ length: n }, (_, i) => step(i));
 
-test("the run a live turn is writing into stays open", () => {
-  assert.match(draw(<StepGroup items={steps(4)} base={0} live />), /<details[^>]*\bopen=/);
+test("a live step group defaults to collapsed while the active tail step renders outside it", () => {
+  assert.doesNotMatch(draw(<StepGroup items={steps(4)} base={0} live />), /<details[^>]*\bopen=/);
 });
 
-test("a run whose turn has ended is folded again", () => {
+test("a run whose turn has ended stays folded", () => {
   assert.doesNotMatch(draw(<StepGroup items={steps(4)} base={0} />), /<details[^>]*\bopen=/);
 });
 
@@ -801,7 +801,7 @@ test("tool and thinking rows stay single-line and drop outer px-4 inside a StepG
   const html = draw(
     <StepGroup
       base={0}
-      live
+      defaultOpen
       items={[
         item({ kind: "thinking", text: "Check the workspace before editing" }),
         item({ kind: "tool_use", toolName: "Bash", toolUseId: "sl-1", text: "Check workspace status", detail: "git status" }),
