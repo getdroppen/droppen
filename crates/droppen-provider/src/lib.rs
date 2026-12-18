@@ -12,6 +12,7 @@ use std::time::Duration;
 use droppen_sessions::{InjectionRunState, Source};
 
 mod adoption;
+mod budget;
 pub mod chat_attachments;
 pub mod children;
 pub mod common;
@@ -36,6 +37,7 @@ pub mod testing;
 mod traits;
 
 pub use adoption::{signal_name, Adopted};
+pub use budget::{agent_open_budget, AGENT_OPEN_BUDGET, AGENT_OPEN_TRIES, AGENT_RESTART_SLACK, AGENT_START_TIMEOUT};
 pub use common::{AnswerOutcome, PermissionOutcome, PermissionReply, Phase, QueueOutcome, Reply, ResidentState, StopTaskOutcome};
 pub use decoration::{ExtraMcp, McpLease, SpawnDecoration, StdioMcpServer};
 pub use gate::{SessionLease, SpawnGate, SpawnPermit};
