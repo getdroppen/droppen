@@ -255,6 +255,10 @@ pub struct SendAgentMessageBody {
     /// target and message, is answered as the first was, which it waits for
     /// if that is still under way, and delivers nothing twice. A refusal is
     /// not kept, so a send refused under a key can be made again under it.
+    /// Absent, `null`, empty or blank, there is no key, as for a start's
+    /// ([`StartAgentSessionBody::idempotency_key`]): the send is made once,
+    /// and one made again is a message of its own. The MCP client, which
+    /// mints a key when none is given, refuses a `null` one instead.
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
