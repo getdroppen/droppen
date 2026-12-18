@@ -235,18 +235,6 @@ pub(super) struct ColdPickOutcome {
     pub(super) skipped_permission: bool,
 }
 
-impl ColdPickOutcome {
-    /// The stored picks it skipped, each as `picks` read it: what is cleared
-    /// once the session is open, if it is still stored as it was then.
-    pub(super) fn stale(&self, picks: &droppen_provider::Picks) -> droppen_provider::StalePicks {
-        droppen_provider::StalePicks {
-            model: picks.model.clone().filter(|_| self.skipped_model),
-            effort: picks.effort.clone().filter(|_| self.skipped_effort),
-            permission: picks.permission.clone().filter(|_| self.skipped_permission),
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_cold_picks(
     agent: &AcpAgent,

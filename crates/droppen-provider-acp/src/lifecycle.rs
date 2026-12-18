@@ -11,7 +11,7 @@ use droppen_acp::option_cache::Offered;
 use droppen_acp::runtime::Transcript;
 use droppen_acp::store::{archive_file, unarchive_file};
 use droppen_provider::common::{new_uuid, session_workdir, QueueOutcome};
-use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Placement, SendOptions, Sent, SpawnGate, SpawnPermit, StalePicks};
+use droppen_provider::{InjectError, PermissionOutcome, PermissionReply, Placement, SendOptions, Sent, SpawnGate, SpawnPermit};
 use droppen_sessions::Source;
 use tokio::sync::mpsc;
 
@@ -195,8 +195,7 @@ impl AcpRuns {
             // the same point. The placeholder keeps a second start away
             // meanwhile, and takes the messages sent to the session.
             let handle = starting.handle.clone();
-            let stale = outcome.stale(&options.picks);
-            tokio::spawn(self.clone().acp_reopen(permit.detach(), starting, agent, file, outcome.notices, stale));
+            tokio::spawn(self.clone().acp_reopen(permit.detach(), starting, agent, file, outcome));
             return delivery.taken(&name).await.map_err(|exited| handle.failure().unwrap_or(exited));
         }
         Err(InjectError::message("ACP agent exited before it took the message"))
@@ -372,28 +371,12 @@ impl AcpRuns {
     }
 
     /// Reopen the session `starting` holds a place for, recorded in `file`,
-    /// where it ran (`session/load`), and give it its driver; `notices` say
-    /// what the saved picks it reopens with left out, and `stale` is those
-    /// picks as they were read, cleared once it is open if still stored so.
-    /// On a task of its own, under a permit that no longer holds the gate
-    /// ([`AcpRuns::acp_send`]). A reopen that fails says why on the
-    /// placeholder before dropping it, so that each message waiting for it is
-    /// told ([`Handle::fail`]); one that panics says that it stopped.
-    async fn acp_reopen(
-        self: Arc<Self>,
-        permit: SpawnPermit<'static>,
-        starting: Starting,
-        agent: AcpAgent,
-        file: PathBuf,
-        notices: Vec<String>,
-        stale: StalePicks,
-    ) {
-        // Dropped before `starting` should this unwind, so the placeholder
-        // says what became of it before its messages go.
-        let unwinding = Unwinding {
-            handle: Some(starting.handle.clone()),
-            name: agent.name.clone(),
-        };
+    /// where it ran (`session/load`), and give it its driver; `outcome` is what
+    /// the saved picks it reopens with left out. On a task of its own, under a
+    /// permit that no longer holds the gate ([`AcpRuns::acp_send`]). A reopen
+    /// that fails says why on the placeholder before dropping it, so that each
+    /// message waiting for it is told ([`Handle::fail`]).
+    async fn acp_reopen(self: Arc<Self>, permit: SpawnPermit<'static>, starting: Starting, agent: AcpAgent, file: PathBuf, outcome: ColdPickOutcome) {
         let id = starting.id.clone();
         // Written by this server when the session was created; a header
         // without the agent's id is from before this server minted its own,
@@ -404,15 +387,20 @@ impl AcpRuns {
             agent_session: header.agent_session_id.unwrap_or_else(|| id.clone()),
             cwd: header.cwd,
         };
-        match self.acp_open(&permit, &agent, &id, Some(recorded), None, &notices).await {
+        match self.acp_open(&permit, &agent, &id, Some(recorded), None, &outcome.notices).await {
             Ok(open) => {
-                if !stale.is_empty() {
+                if outcome.skipped_model || outcome.skipped_effort || outcome.skipped_permission {
                     if let Some(picks) = self.host.picks.get() {
-                        picks.clear_stale_picks(Source::Acp, &id, &stale);
+                        picks.clear_stale_picks(
+                            Source::Acp,
+                            &id,
+                            outcome.skipped_model,
+                            outcome.skipped_effort,
+                            outcome.skipped_permission,
+                        );
                     }
                 }
                 self.acp_attach(starting, agent, &id, open);
-                unwinding.attached();
             }
             // Said first: `starting`, dropped after it, drops the messages.
             Err(error) => starting.handle.fail(error),
@@ -560,28 +548,5 @@ impl AcpRuns {
             mcp_refresh: starting.handle.mcp_refresh(),
         };
         tokio::spawn(driver.run());
-    }
-}
-
-/// Tells the messages waiting for a reopen that it stopped, should the reopen
-/// unwind before the session's driver has them ([`AcpRuns::acp_reopen`]): as
-/// a reopen that fails does, so that each of them is told the same.
-struct Unwinding {
-    handle: Option<Handle>,
-    name: String,
-}
-
-impl Unwinding {
-    /// The driver has the messages: nothing is left to tell.
-    fn attached(mut self) {
-        self.handle = None;
-    }
-}
-
-impl Drop for Unwinding {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.fail(InjectError::Internal(format!("the start of {} stopped unexpectedly", self.name)));
-        }
     }
 }

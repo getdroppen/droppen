@@ -66,30 +66,9 @@ pub trait PermissionPicks: Send + Sync {
     /// after unarchiving). Model and effort picks are preserved.
     fn clear_permission(&self, _source: Source, _id: &str) {}
 
-    /// Clear the persisted picks a cold resume skipped as stale, so the next
-    /// cold resume does not skip them and say so again (N6). Each is cleared
-    /// only while it is still the value `stale` names, the one the resume
-    /// read: a pick made while the session was reopening is kept.
-    fn clear_stale_picks(&self, _source: Source, _id: &str, _stale: &StalePicks) {}
-}
-
-/// The stored picks a cold resume skipped as stale, each as it read it
-/// ([`PermissionPicks::clear_stale_picks`]); `None` for one it kept.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StalePicks {
-    /// The stored model, skipped.
-    pub model: Option<String>,
-    /// The stored effort, skipped.
-    pub effort: Option<String>,
-    /// The stored permission mode, skipped.
-    pub permission: Option<String>,
-}
-
-impl StalePicks {
-    /// Whether none was skipped.
-    pub fn is_empty(&self) -> bool {
-        self.model.is_none() && self.effort.is_none() && self.permission.is_none()
-    }
+    /// Clear specific stale persisted pick fields after cold resume skipped
+    /// them so subsequent cold resumes do not repeat the same skip and notice (N6).
+    fn clear_stale_picks(&self, _source: Source, _id: &str, _clear_model: bool, _clear_effort: bool, _clear_permission: bool) {}
 }
 
 /// The alerts a run raises for the user's phone. The alert channels sit above
