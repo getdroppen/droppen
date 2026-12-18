@@ -247,6 +247,16 @@ pub async fn evaluate_hold(
     }
 }
 
+/// What [`plan_ahead_switch`] decided, when there is something to do.
+pub enum AheadSwitch {
+    /// Move the session from the first account to the second ahead of `Near`.
+    Move(AccountRef, AccountRef, Near),
+    /// A window of the session's account is about to run out and no pool
+    /// account is known to have room: the session stays, and its user is to
+    /// be told, once a window ([`StuckNotices`]).
+    Stuck(AccountRef, Near),
+}
+
 /// Evaluate whether `session_id` should proactively rotate off `from_id` ahead
 /// of an approaching quota limit.
 ///
@@ -265,7 +275,7 @@ pub async fn plan_ahead_switch(
     background: bool,
     ahead_noted: &mut Option<String>,
     now_ms: i64,
-) -> Option<(AccountRef, AccountRef, Near)> {
+) -> Option<AheadSwitch> {
     let own: Vec<rotation::Window> = host
         .quota
         .cached(&UsageLogin::Account(from_id.to_string()))
@@ -315,9 +325,80 @@ pub async fn plan_ahead_switch(
                 );
                 *ahead_noted = Some(crossing);
             }
-            None
+            Some(AheadSwitch::Stuck(rotation::account_ref(&pool, from_id), near))
         }
-        AheadPlan::Switch(to, near) => Some((rotation::account_ref(&pool, from_id), rotation::account_ref(&pool, &to), near)),
+        AheadPlan::Switch(to, near) => Some(AheadSwitch::Move(
+            rotation::account_ref(&pool, from_id),
+            rotation::account_ref(&pool, &to),
+            near,
+        )),
+    }
+}
+
+/// Two readings of a window whose resets are this close are of one window:
+/// a probe's reset time drifts by seconds, the next window's is hours on.
+const SAME_WINDOW_MS: i64 = 15 * 60 * 1000;
+
+/// The most windows [`StuckNotices`] remembers telling of.
+const STUCK_NOTICES_MAX: usize = 4096;
+
+/// What each session was told of its account's windows about to run out with
+/// nowhere to move ahead to ([`AheadSwitch::Stuck`]), so it is told once a
+/// window, not at every quiet point after: by session, account and window,
+/// with when that window resets. On the [`RunHost`], so a session that exits
+/// when idle and starts again for its next message is still the one told;
+/// only a provider that tells its sessions asks.
+#[derive(Default)]
+pub struct StuckNotices {
+    told: std::sync::Mutex<std::collections::HashMap<(String, String, String), Told>>,
+}
+
+/// One window a session was told of.
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    /// When the window resets, as last read.
+    resets_at_ms: Option<i64>,
+    /// When the session was told.
+    at_ms: i64,
+}
+
+impl StuckNotices {
+    /// Whether session `session_id` is yet to be told that `near`, a window of
+    /// account `account_id`'s, is about to run out with nowhere to move to.
+    /// Once it is, it has been: until that window resets, or the record is
+    /// full and its turn to go comes, windows that reset already first.
+    pub fn first(&self, session_id: &str, account_id: &str, near: &Near, now_ms: i64) -> bool {
+        let key = (session_id.to_string(), account_id.to_string(), near.label.clone());
+        let mut told = self.told.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(said) = told.get_mut(&key).filter(|said| same_window(said.resets_at_ms, near.resets_at_ms)) {
+            said.resets_at_ms = near.resets_at_ms;
+            return false;
+        }
+        if told.len() >= STUCK_NOTICES_MAX && !told.contains_key(&key) {
+            told.retain(|_, said| said.resets_at_ms.is_none_or(|at| at > now_ms));
+            if told.len() >= STUCK_NOTICES_MAX {
+                if let Some(oldest) = told.iter().min_by_key(|(_, said)| said.at_ms).map(|(key, _)| key.clone()) {
+                    told.remove(&oldest);
+                }
+            }
+        }
+        told.insert(
+            key,
+            Told {
+                resets_at_ms: near.resets_at_ms,
+                at_ms: now_ms,
+            },
+        );
+        true
+    }
+}
+
+/// Whether two readings' resets are of one window ([`SAME_WINDOW_MS`]).
+fn same_window(said: Option<i64>, now: Option<i64>) -> bool {
+    match (said, now) {
+        (Some(said), Some(now)) => said.abs_diff(now) <= SAME_WINDOW_MS.unsigned_abs(),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -538,3 +619,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod stuck_tests;

@@ -706,17 +706,27 @@ test("a decision left unknown, its request listed decided (its card gone, only p
 });
 
 test("a look at an unanswered decision that comes back after the session's state has moved on (decided, then pending again) is not written over it", async (t) => {
-  quickDecisions(t);
+  // Long enough for both frames to land while the look is out, well before it is given up on.
+  quickDecisions(t, 400);
   const posted: Posted[] = [];
   const id = "s-look-late";
   let answer!: () => void;
+  let looking = false;
   const looked = new Promise<void>((resolve) => (answer = resolve));
-  const page = await mountComposer(unanswering(posted, () => looked.then(unreadable)), "claude", id, feed("claude", id, { permissions: [PERMISSION] }));
+  const look = () => {
+    looking = true;
+    return looked.then(unreadable);
+  };
+  const page = await mountComposer(unanswering(posted, look), "claude", id, feed("claude", id, { permissions: [PERMISSION] }));
   t.after(() => page.unmount());
   await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
-  await settle(200);
+  // The decision is given up on, and the device is asked what became of it.
+  await until("the look sent", () => looking, 2000);
+  // While it is out, the session's state lists the request decided, then pending again; then it comes back, unread.
+  const sent = Date.now();
   await page.move(feed("claude", id, { permissions: [{ ...PERMISSION, state: "resolved", selectedOptionId: "deny" }] }));
   await page.move(feed("claude", id, { permissions: [PERMISSION] }));
+  assert.equal(Date.now() - sent < 400, true, "both frames landed before the look could be given up on");
   await act(async () => answer());
   await settle(100);
   assert.equal(unknownNote() === null, true, "what the look read is older than what the session's state said since");

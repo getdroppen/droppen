@@ -99,6 +99,7 @@ type LinkTestOptions = {
   signInMs?: number;
   now?: () => number;
   random?: () => number;
+  renew?: () => Promise<void>;
 };
 
 /** A started link, not waited on: its first connection is still signing in. */
@@ -489,4 +490,39 @@ test("the relay link, too, gives a late beat another interval, and drops an unan
   await until(() => link.state === "closed", "dropped");
   const tookMs = Date.now() - woke;
   assert.ok(tookMs < heartbeatMs * 4, `dropped ${tookMs} ms after waking, within about two intervals`);
+});
+
+test("a session renewal that lands after the page came back and signed in again leaves that connection alone", async (t) => {
+  let renewed!: () => void;
+  const renew = () => new Promise<void>((resolve) => (renewed = resolve));
+  const { link, sockets } = await linkWith(t, { heartbeatMs: 1_000, silenceMs: 2_500, renew });
+  // The hub refuses the session (4401): a fresh one is asked for, and the next try waits for it.
+  sockets[0]!.onclose?.({ code: 4401 });
+  assert.equal(link.state, "closed");
+  // Back meanwhile: a connection now, and it signs in.
+  link.wake();
+  await link.waitOpen(5_000);
+  assert.equal(sockets.length, 2);
+  const heard: Frame[] = [];
+  const ch = link.reserve((f) => heard.push(f));
+  // The renewal lands only now: the connection that came up meanwhile is kept, not replaced by the old try's dial.
+  renewed();
+  await sleep(50);
+  assert.equal(sockets.length, 2, "no other connection dialled");
+  assert.equal(link.state, "open");
+  assert.equal(sockets[1]!.closed, null, "the one signed in is not closed");
+  assert.deepEqual(heard, [], "nor are its channels dropped");
+  link.release(ch);
+});
+
+test("a session renewal that lands while the link is still down dials the next connection", async (t) => {
+  let renewed!: () => void;
+  const renew = () => new Promise<void>((resolve) => (renewed = resolve));
+  const { link, sockets } = await linkWith(t, { heartbeatMs: 1_000, silenceMs: 2_500, renew });
+  sockets[0]!.onclose?.({ code: 4401 });
+  await sleep(20);
+  assert.equal(sockets.length, 1, "nothing dialled before the fresh session");
+  renewed();
+  await link.waitOpen(5_000);
+  assert.equal(sockets.length, 2);
 });

@@ -51,22 +51,27 @@
  *   ({@link forgetMirrorKey}): a copy that survived the clear opens for nobody.
  */
 import type { components } from "@/api/schema";
-import { type Bytes, bytes, copy, equal, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
+import { type Bytes, bytes, copy, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
 import { cacheSealed, cacheTransact } from "@/lib/local-cache";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
+import { metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
+import { mergeOpened, nextOpened, type OpenedRef, warmRows } from "./mirror-opened";
+import { dropCopy, isStoredCopy, isStoredMeta, MIRROR_SCHEMA, type StoredCopy, type StoredMeta, type StoredOpened, sweepCopies } from "./mirror-records";
+import { kvOf, type Transact } from "./mirror-store";
 import type { FeedCopy, IndexState, StatusState, SubscriptionProgress } from "./streams";
 
 export { namesOf } from "./copy-source";
+export { foreignMirrorKey, metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
+export { KEPT_OPENED, mergeOpened, nextOpened, WARM_SESSIONS, warmRows } from "./mirror-opened";
+export { dropCopy, isStoredCopy, MIRROR_SCHEMA, type StoredCopy, sweepCopies } from "./mirror-records";
+export { type KvRequest, type KvStore, type Transact } from "./mirror-store";
+
+/** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
+export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (store, done) => act(kvOf(store), done), ms);
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 
-/** Bumped whenever a record changes shape; a record of another version is deleted. 2: sealed at rest. */
-export const MIRROR_SCHEMA = 2;
-/** Sessions opened on this device whose copies are kept. */
-export const KEPT_OPENED = 20;
-/** The most recently updated sessions kept warm (followed, and kept). */
-export const WARM_SESSIONS = 5;
 /** Of the sessions opened in this page, how many stay followed at once. */
 export const FOLLOWED_OPENED = 8;
 /**
@@ -87,37 +92,6 @@ export const SESSION_WAIT_MS = 8000;
  */
 export const SESSION_WAIT_CAP_MS = 60_000;
 
-/** The slice of an `IDBObjectStore` the mirror uses (what `cacheTransact` hands out). */
-export interface KvRequest<T> {
-  readonly result: T;
-  onsuccess: (() => void) | null;
-}
-export interface KvStore {
-  get(key: string): KvRequest<unknown>;
-  put(value: unknown, key: string): unknown;
-  delete(key: string): unknown;
-  /** Every key, or (`prefix`) only those that start with it — read as a key range, not filtered after. */
-  getAllKeys(prefix?: string): KvRequest<unknown[]>;
-}
-/** One transaction: everything `act` starts happens in it. Resolves with what it hands `done`, or `undefined` on any failure. */
-export type Transact = <T>(mode: "readonly" | "readwrite", act: (store: KvStore, done: (value: T) => void) => void, ms?: number) => Promise<T | undefined>;
-
-/** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
-export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (store, done) => act(kvOf(store), done), ms);
-
-function kvOf(store: IDBObjectStore): KvStore {
-  return {
-    get: (key) => store.get(key) as unknown as KvRequest<unknown>,
-    put: (value, key) => store.put(value, key),
-    delete: (key) => store.delete(key),
-    // Callers still check each key's prefix: a store without key ranges (a test's) hands back every key.
-    getAllKeys: (prefix) =>
-      (prefix === undefined || typeof IDBKeyRange === "undefined"
-        ? store.getAllKeys()
-        : store.getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`))) as unknown as KvRequest<unknown[]>,
-  };
-}
-
 export type StreamKind = "index" | "status" | "session";
 
 /** A stream's copy, as sealed: the decrypted state and the signed head it stands at, together. */
@@ -130,64 +104,6 @@ export interface MirrorRecord<S> {
   state: S;
   freshestMs: number | null;
   savedAt: number;
-}
-
-/** A stream's copy at rest: whose it is (as its store key says anyway), and the {@link MirrorRecord} sealed. */
-export interface StoredCopy {
-  v: number;
-  owner: string;
-  machine: string;
-  iv: Uint8Array;
-  ct: Uint8Array;
-}
-
-interface OpenedRef {
-  source: string;
-  id: string;
-  hex: string;
-}
-
-/** An opened-list entry at rest: the stream id in the clear (it is the store key's), which session it is sealed. */
-interface StoredOpened {
-  hex: string;
-  iv: Uint8Array;
-  ct: Uint8Array;
-}
-
-interface StoredMeta {
-  v: number;
-  owner: string;
-  machine: string;
-  opened: StoredOpened[];
-}
-
-const seg = (part: string) => encodeURIComponent(part);
-export const streamPrefix = (account: string, machine: string) => `stream/${seg(account)}/${seg(machine)}/`;
-export const streamRecordKey = (account: string, machine: string, streamHex: string) => `${streamPrefix(account, machine)}${streamHex}`;
-export const metaKey = (account: string, machine: string) => `streammeta/${seg(account)}/${seg(machine)}`;
-
-/** Whether `key` is one of the mirror's keys and belongs to some account other than `account`. */
-export function foreignMirrorKey(key: unknown, account: string): boolean {
-  if (typeof key !== "string") return false;
-  const m = /^(?:stream|streammeta)\/([^/]+)\//.exec(key);
-  return m !== null && m[1] !== seg(account);
-}
-
-/** The opened list after `ref` was opened again: most recent first, at most `keep`. */
-export function nextOpened(list: readonly OpenedRef[], ref: OpenedRef, keep = KEPT_OPENED): OpenedRef[] {
-  return [ref, ...list.filter((o) => o.hex !== ref.hex)].slice(0, keep);
-}
-
-/** Merge this page's opened list over the stored one, by stream: this page's first, at most `keep`. */
-export function mergeOpened<T extends { hex: string }>(mine: readonly T[], theirs: readonly T[], keep = KEPT_OPENED): T[] {
-  const out: T[] = [];
-  for (const o of [...mine, ...theirs]) if (!out.some((x) => x.hex === o.hex)) out.push(o);
-  return out.slice(0, keep);
-}
-
-/** The `n` most recently updated rows. */
-export function warmRows(rows: readonly SessionSummary[], n = WARM_SESSIONS): SessionSummary[] {
-  return [...rows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, n);
 }
 
 const validState: Record<StreamKind, (state: unknown) => boolean> = {
@@ -329,25 +245,6 @@ export function forgetMirrorKey(store: KeyStore = deviceMirrorStore()): Promise<
   return keySerial.run(() => forgetDeviceKey(store, MIRROR_KEY_NAME));
 }
 
-const isIv = (v: unknown): v is Uint8Array => v instanceof Uint8Array && v.length === 12;
-const isCt = (v: unknown): v is Uint8Array => v instanceof Uint8Array && v.length >= 16;
-
-/** Whether `value` is a stream copy in this schema's shape (whether it opens is another matter). */
-export function isStoredCopy(value: unknown): value is StoredCopy {
-  const v = value as Partial<StoredCopy> | undefined;
-  return !!v && typeof v === "object" && v.v === MIRROR_SCHEMA && typeof v.owner === "string" && typeof v.machine === "string" && isIv(v.iv) && isCt(v.ct);
-}
-
-function isStoredOpened(value: unknown): value is StoredOpened {
-  const v = value as Partial<StoredOpened> | undefined;
-  return !!v && typeof v === "object" && typeof v.hex === "string" && isIv(v.iv) && isCt(v.ct);
-}
-
-function isStoredMeta(value: unknown): value is StoredMeta {
-  const v = value as Partial<StoredMeta> | undefined;
-  return !!v && typeof v === "object" && v.v === MIRROR_SCHEMA && typeof v.owner === "string" && typeof v.machine === "string" && Array.isArray(v.opened) && v.opened.every(isStoredOpened);
-}
-
 /** Where a copy of `account`'s `machine` is bound: its stream's record. */
 export const copyAt = (account: string, machine: string, streamHex: string): SealAt => ({ account, machine, key: streamRecordKey(account, machine, streamHex) });
 /** Where an opened-list entry is bound: its stream, in the machine's list. */
@@ -378,75 +275,6 @@ export async function openCopy<S>(seal: MirrorSeal, stored: unknown, at: SealAt,
     return { drop: true };
   }
   return { record: r as MirrorRecord<S> };
-}
-
-/** Delete the copy at `key` if it is still the one that would not do (another tab may have saved a good one since). */
-export function dropCopy(transact: Transact, key: string, seen: unknown): Promise<void> {
-  const ivOf = (v: unknown) => ((v as { iv?: unknown } | null | undefined)?.iv instanceof Uint8Array ? (v as { iv: Uint8Array }).iv : null);
-  return transact<void>(
-    "readwrite",
-    (store) => {
-      const req = store.get(key);
-      req.onsuccess = () => {
-        const now = req.result;
-        if (now === undefined) return;
-        const a = ivOf(now);
-        const b = ivOf(seen);
-        if (!isStoredCopy(now) || (a && b && equal(a, b))) store.delete(key);
-      };
-    },
-    2000,
-  ).then(() => undefined);
-}
-
-const sweeping = new WeakMap<Transact, Map<string, Promise<void>>>();
-
-/**
- * Sweep the device: every copy that is not `account`'s (the device changed
- * hands without a sign-out), and every copy of `account`'s that is not in
- * this schema's sealed shape (plaintext from before it). Copies that are in
- * shape but do not open are deleted as they are read. One sweep at a time per
- * store and account.
- */
-export function sweepCopies(transact: Transact, account: string): Promise<void> {
-  let byAccount = sweeping.get(transact);
-  if (!byAccount) sweeping.set(transact, (byAccount = new Map()));
-  const running = byAccount.get(account);
-  if (running) return running;
-  const copies = `stream/${seg(account)}/`;
-  const metas = `streammeta/${seg(account)}/`;
-  const work = transact<void>(
-    "readwrite",
-    (store) => {
-      // Only the mirror's own keys: the rest of the device copy (the feed
-      // windows, the session lists) is not read at all.
-      const seen = new Set<string>();
-      for (const range of ["stream/", "streammeta/"]) {
-        const keysReq = store.getAllKeys(range);
-        keysReq.onsuccess = () => {
-          for (const key of keysReq.result) {
-            if (typeof key !== "string" || seen.has(key)) continue;
-            seen.add(key);
-            if (foreignMirrorKey(key, account)) {
-              store.delete(key);
-              continue;
-            }
-            const meta = key.startsWith(metas);
-            if (!meta && !key.startsWith(copies)) continue;
-            const req = store.get(key);
-            req.onsuccess = () => {
-              if (!(meta ? isStoredMeta(req.result) : isStoredCopy(req.result))) store.delete(key);
-            };
-          }
-        };
-      }
-    },
-    2000,
-  )
-    .then(() => undefined)
-    .finally(() => byAccount.delete(account));
-  byAccount.set(account, work);
-  return work;
 }
 
 export type MirrorChange =
@@ -618,11 +446,17 @@ interface SessionSlot extends StreamSlot<FeedCopy> {
   key: string;
   /** The index entry's `se` the stream was named from (`undefined`: none, the first epoch). */
   se: unknown;
+  /** The keys it was named under ({@link MachineMirror.keysSeen} then): what names an entry without `se` may change with them. */
+  named: number;
   /** Read back from the device (or found absent). */
   loaded: Promise<void>;
   /** `loaded` has settled, and nobody asked for it since that is still waiting on it. */
   settled: boolean;
   waiters: Set<() => void>;
+  /** What it held or brought while it was not {@link MachineMirror.current} (a rename under way) and did not tell — a read of it refused, what its follow brought: told once it is current again. */
+  unpublished?: boolean;
+  /** Its latest naming by {@link MachineMirror.renameSessions}, and the entry's epoch and keys it was asked on. */
+  asking?: { se: unknown; named: number; place: Promise<string | null> };
 }
 
 export interface MirrorOptions {
@@ -690,6 +524,8 @@ export class MachineMirror {
   private statusFollow: CopyFollow | null = null;
   /** Waiting for the source's first keys (it had none when the copy started). */
   private offKeys: (() => void) | null = null;
+  /** Bumped whenever the source's keys change: what names a session's copy may change with them. */
+  private keysSeen = 0;
   /** Asking again for sessions the source refused for want of room, once there is room. */
   private offRoom: (() => void) | null = null;
   private started = false;
@@ -697,6 +533,8 @@ export class MachineMirror {
   private followingSessions: boolean;
   /** What the page shows of the machine ({@link setView}): in use on its copy or not, and the sessions views show there (`source/id`). */
   private view: { onCopy: boolean; sessions: ReadonlySet<string> } = { onCopy: false, sessions: new Set() };
+  /** The sessions the last {@link reconcile} wants followed: a slot read back once it wants it no more is not followed for it. */
+  private wanted: ReadonlySet<string> = new Set();
 
   constructor(private readonly opts: MirrorOptions) {
     this.transact = opts.transact ?? deviceTransact;
@@ -795,6 +633,11 @@ export class MachineMirror {
   private async begin(source: CopySource): Promise<void> {
     if (this.started) return;
     this.started = true;
+    // Keys that come later (an epoch a session is named under that this device held no key for): named again then.
+    this.offKeys ??= source.onKeys(() => {
+      this.keysSeen++;
+      void this.renameSessions();
+    });
     const [indexPlaces, statusPlaces] = await Promise.all([source.places({ kind: "index" }), source.places({ kind: "status" })]);
     if (!indexPlaces.length || this.closed) return;
     const { account, machine } = this.opts;
@@ -905,11 +748,29 @@ export class MachineMirror {
   private async renameSessions(): Promise<void> {
     for (const [key, slot] of [...this.sessions]) {
       const se = (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se;
-      if (se === slot.se || !slot.settled || this.closed) continue;
-      const place = await this.placeOf(slot.source, slot.id, se);
+      if (!slot.settled || this.closed) continue;
+      // Named under another epoch now — or under keys since changed (an entry without `se` is named by the lowest held; a key this device held none for may be among them).
+      if (se === slot.se && slot.named === this.keysSeen) {
+        // Else named so already, and not asked for again (its name refused, perhaps, or no key held for it): current — its entry back as it was, perhaps, a rename from it still under way — and what it held untold meanwhile told now.
+        this.retell(slot);
+        continue;
+      }
+      const named = this.keysSeen;
+      // One ask per entry and keys: a rename set off meanwhile on the same ones waits for the ask under way.
+      if (!slot.asking || slot.asking.se !== se || slot.asking.named !== named) {
+        // A name the stream layer refuses, as at the first naming: no copy under it — named so, not tried again until the entry or the keys change, and the other sessions go on.
+        slot.asking = { se, named, place: this.placeOf(slot.source, slot.id, se).catch(() => null) };
+      }
+      const place = await slot.asking.place;
       if (this.closed || this.sessions.get(key) !== slot) continue;
-      if (place && place === slot.place) {
+      // Asked on what has changed since (its entry's epoch, the keys): an old answer, never committed — the rename that change set off names it.
+      if (this.keysSeen !== named || (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se !== se) continue;
+      if (place ? place === slot.place : !slot.place) {
         slot.se = se;
+        slot.named = named;
+        // Current again: followed if it is wanted (it was not while it was not current), and what its follow brought meanwhile told now.
+        this.followIfWanted(slot);
+        this.retell(slot);
         continue;
       }
       const followed = slot.sub !== null;
@@ -931,7 +792,8 @@ export class MachineMirror {
           );
         });
       }
-      if (followed) void next.loaded.then(() => this.startFollowing(next));
+      // Followed again only if it is still wanted once its copy is read (the page may have moved on meanwhile).
+      void next.loaded.then(() => this.followIfWanted(next));
       this.emit({ kind: "session", key, fromIndex: null });
     }
   }
@@ -980,9 +842,10 @@ export class MachineMirror {
     return refs.filter((r): r is OpenedRef => r !== null);
   }
 
-  /** This page's opened list as it is stored. */
+  /** This page's opened list as it is stored (and only its entries kept as sealed: no more of them than the list holds). */
   private async sealOpened(list: readonly OpenedRef[]): Promise<StoredOpened[]> {
     const { account, machine } = this.opts;
+    for (const key of [...this.sealedOpened.keys()]) if (!list.some((ref) => ref.hex === key)) this.sealedOpened.delete(key);
     return Promise.all(
       list.map(async (ref) => {
         const known = this.sealedOpened.get(ref.hex);
@@ -1048,6 +911,7 @@ export class MachineMirror {
       loaded: Promise.resolve(),
       settled: false,
       se: (this.row(source, id) as { se?: unknown } | undefined)?.se,
+      named: this.keysSeen,
     };
     slot.loaded = (async () => {
       try {
@@ -1082,17 +946,51 @@ export class MachineMirror {
       }
     })().finally(() => {
       slot.settled = true;
+      // Named under another epoch while it was read (`renameSessions` waits for the read): replaced now, its read followed by nobody.
+      if (this.sessions.get(key) === slot && !this.current(slot)) void this.renameSessions();
     });
     this.sessions.set(key, slot);
     return slot;
   }
 
+  /** Whether `slot` is its session's, named under the epoch its index entry gives it now and the keys held now (else `renameSessions` replaces it). */
+  private current(slot: SessionSlot): boolean {
+    const se = (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se;
+    return !this.closed && this.sessions.get(slot.key) === slot && se === slot.se && slot.named === this.keysSeen;
+  }
+
+  /** `slot` current, and something it held not told while it was not ({@link SessionSlot.unpublished}): its whole copy told now, once. */
+  private retell(slot: SessionSlot): void {
+    if (!slot.unpublished || !this.current(slot)) return;
+    slot.unpublished = false;
+    this.emit({ kind: "session", key: slot.key, fromIndex: null });
+  }
+
+  /**
+   * Follow `slot` if the page still wants it as things stand now — the slot
+   * {@link current}, and the session among those the latest reconcile wants,
+   * waited on, or shown on the copy — not as they stood when its read of the
+   * device was asked for (a reconcile's, a rename's). A reader that asks for
+   * the session follows it itself ({@link session}).
+   */
+  private followIfWanted(slot: SessionSlot): void {
+    if (!this.current(slot)) return;
+    if (this.wanted.has(slot.key) || slot.waiters.size > 0 || (this.view.onCopy && this.view.sessions.has(slot.key))) this.startFollowing(slot);
+  }
+
+  /** Follow a session's copy (not one with no name to follow: no key for its epoch); what an earlier follow heard — nothing there yet — this one says again. */
   private startFollowing(slot: SessionSlot): void {
-    if (slot.sub || slot.missing || this.closed) return;
+    if (slot.sub || !slot.place || !this.current(slot)) return;
+    slot.missing = false;
     const sub = this.follow(slot, (change) => {
       this.wake(slot);
       // A heartbeat moves no item.
       if (!change.reset && change.bodies.length === 0) return;
+      // Named anew meanwhile, the rename under way: not told (nor read, `sessionNow`) unless that rename finds its name the same.
+      if (!this.current(slot)) {
+        slot.unpublished = true;
+        return;
+      }
       const fromIndex = change.reset ? null : change.bodies.reduce<number | null>((min, body) => {
         const from = (body as { fromIndex?: unknown }).fromIndex;
         return typeof from === "number" && (min === null || from < min) ? from : min;
@@ -1198,13 +1096,13 @@ export class MachineMirror {
    * itself when `stallMs` runs out, as a background tab hears nothing (it
    * has no frames): there, a stall is noticed `stallMs` late at most.
    */
-  private waitFor(slot: SessionSlot, stallMs: number, capMs: number): Promise<void> {
+  private waitFor(slot: SessionSlot, stallMs: number, capMs: number): Promise<boolean> {
     const relane = () => this.relane(slot);
-    return new Promise<void>((resolve) => {
+    return new Promise<boolean>((resolve) => {
       const taken = () => slot.sub?.progress?.taken ?? 0;
       let seen = taken();
       let stall = setTimeout(stalled, stallMs);
-      const cap = setTimeout(finish, capMs);
+      const cap = setTimeout(() => finish(true), capMs);
       const off = this.onSessionProgress(slot.source, slot.id, moved);
       function moved(): boolean {
         const now = taken();
@@ -1217,23 +1115,26 @@ export class MachineMirror {
       function stalled() {
         if (!moved()) finish();
       }
-      function finish() {
+      function finish(capped = false) {
         clearTimeout(stall);
         clearTimeout(cap);
         off();
         slot.waiters.delete(finish);
         relane();
-        resolve();
+        resolve(capped);
       }
       slot.waiters.add(finish);
       relane();
     });
   }
 
-  /** The copy of a session if one is in memory now. */
+  /** The copy of a session if one is in memory now — and named as the session is now: not one a rename under way may replace (refused so, it is told once it is named as the session is again). */
   sessionNow(source: string, id: string): SessionCopy | null {
     const slot = this.sessions.get(`${source}/${id}`);
-    return slot?.state ? { source, id, state: slot.state, seq: slot.at?.seq ?? 0, freshestMs: slot.freshestMs } : null;
+    if (!slot?.state) return null;
+    if (this.current(slot)) return { source, id, state: slot.state, seq: slot.at?.seq ?? 0, freshestMs: slot.freshestMs };
+    slot.unpublished = true;
+    return null;
   }
 
   /**
@@ -1260,23 +1161,61 @@ export class MachineMirror {
    * there is none to be had (yet).
    */
   async session(source: string, id: string, waitMs = this.opts.sessionWaitMs ?? SESSION_WAIT_MS): Promise<SessionCopy | null> {
-    let slot = this.sessionSlot(source, id);
-    if (!slot) return null;
-    await slot.loaded;
-    // Let go of meanwhile (it was neither followed nor kept): ask again.
-    if (this.sessions.get(slot.key) !== slot) {
-      slot = this.sessionSlot(source, id);
+    // One cap for the whole wait — the reads of the device and the renames in it too — however often the session is named anew meanwhile;
+    // once it has come it stays come, whatever this page's clock says after (set back).
+    const capMs = this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS;
+    const until = this.now() + capMs;
+    // Nor does that clock set back put it off: `capMs` on the monotonic clock at most, every wait in it held to what is left of that too.
+    const by = performance.now() + capMs;
+    const rest = () => Math.max(0, Math.min(until - this.now(), by - performance.now()));
+    let over = false;
+    const left = () => !over && !(over = rest() <= 0);
+    for (;;) {
+      const slot = this.sessionSlot(source, id);
       if (!slot) return null;
-      await slot.loaded;
+      if ((await this.upTo(slot.loaded, rest())) === "expired") over = true;
+      // Let go of meanwhile (it was neither followed nor kept): ask again. Named anew: renamed first — every time, the reader with it.
+      if (slot.settled && !this.current(slot)) {
+        if (this.sessions.get(slot.key) === slot) {
+          const naming = this.naming(slot);
+          const how = await this.upTo(this.renameSessions(), rest());
+          // Failed, or done and the slot still there as it was, named on the same entry and keys: no progress another try could make.
+          if (how !== "done" || (this.sessions.get(slot.key) === slot && !this.current(slot) && this.naming(slot) === naming)) over = true;
+        }
+        if (left()) continue;
+      }
+      if (slot.settled && this.current(slot)) {
+        this.startFollowing(slot);
+        // Nothing on the device: worth a wait for the hub, if the hub is there —
+        // and if the session is being followed (there may be no room for it).
+        const linkUp = this.opts.source?.reachable === true;
+        if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp && left()) {
+          if (await this.waitFor(slot, waitMs, rest())) over = true;
+          // Named anew while it waited: the reader goes on with the new slot, in what is left of the wait.
+          if (!this.current(slot) && left()) continue;
+        }
+      }
+      // Only a copy named as the session is now: not one a rename is still to replace (the cap came first, a read or a rename under way).
+      const named = this.sessions.get(slot.key);
+      return named && this.current(named) ? this.sessionNow(source, id) : null;
     }
-    this.startFollowing(slot);
-    // Nothing on the device: worth a wait for the hub, if the hub is there —
-    // and if the session is being followed (there may be no room for it).
-    const linkUp = this.opts.source?.reachable === true;
-    if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp) {
-      await this.waitFor(slot, waitMs, this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS);
-    }
-    return this.sessionNow(source, id);
+  }
+
+  /** `work`, waited for `ms` at most: whether it was `done`, `failed`, or the time `expired` first. */
+  private upTo(work: Promise<unknown>, ms: number): Promise<"done" | "failed" | "expired"> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve("expired"), ms);
+      const end = (how: "done" | "failed") => (clearTimeout(timer), resolve(how));
+      work.then(
+        () => end("done"),
+        () => end("failed"),
+      );
+    });
+  }
+
+  /** What `slot`'s session is named on now: its index entry's epoch and the keys held. */
+  private naming(slot: SessionSlot): string {
+    return `${String((this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se)}/${this.keysSeen}`;
   }
 
   /** A session was opened on this device: keep its copy, and follow it while it is among the last few. */
@@ -1312,7 +1251,7 @@ export class MachineMirror {
   private reconcile(): void {
     if (this.closed || !this.opts.source?.keyed) return;
     const rows = this.rows() ?? [];
-    const want = new Set<string>();
+    const want = (this.wanted = new Set<string>());
     if (this.followingSessions) {
       for (const row of warmRows(rows)) want.add(`${row.source}/${row.id}`);
       for (const o of this.opened.slice(0, FOLLOWED_OPENED)) want.add(`${o.source}/${o.id}`);
@@ -1320,7 +1259,7 @@ export class MachineMirror {
     for (const key of want) {
       const [source, ...rest] = key.split("/");
       const slot = this.sessionSlot(source!, rest.join("/"));
-      if (slot) void slot.loaded.then(() => this.startFollowing(slot));
+      if (slot) void slot.loaded.then(() => this.followIfWanted(slot));
     }
     const opened = new Set(this.opened.map((o) => `${o.source}/${o.id}`));
     for (const [key, slot] of this.sessions) {

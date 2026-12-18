@@ -11,7 +11,6 @@ import {
   confirmDecision,
   DecisionTimedOut,
   DecisionUnconfirmed,
-  inDoubt,
   lookAgain,
   noteRecord,
   noteRefused,
@@ -96,7 +95,7 @@ export function PermissionCard({
   // settles. The card greys out only at the next render, and a press before
   // that — a double tap, Allow then Deny — would be a second, contradicting POST.
   const target = useMemo<PermissionTarget | null>(
-    () => (session ? { machine, source: session.source, id: session.id, requestId: record.requestId } : null),
+    () => (session ? { machine, kind: "permission" as const, source: session.source, id: session.id, requestId: record.requestId } : null),
     [machine, session?.source, session?.id, record.requestId],
   );
   const busy = useDecisionInFlight(target);
@@ -124,7 +123,7 @@ export function PermissionCard({
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
     // What to decide travels with the decision: never the card's props at the time it lands.
-    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision; late: boolean }) =>
+    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) =>
       decision.kind === "look"
         ? lookAgain(target, route(target))
         : sendDecision(
@@ -141,20 +140,18 @@ export function PermissionCard({
             route(target),
           ),
     onSuccess: (settled, { target }) => confirmDecision(target, settled),
-    onError: (error, { target, late }) => {
-      const settled = settledPermissionOf(error);
-      if (settled) noteRefused(target, settled, late);
+    // A refusal naming the permission decided may name a moment the device takes back: see `noteRefused`.
+    onError: (error, { target }) => {
+      if (settledPermissionOf(error)) noteRefused(target);
     },
     // The mutation's own, not the call's: it runs with the card gone too.
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (decision: Decision) => {
     const look = decision.kind === "look";
-    // After one of this page's went unanswered, a refusal may name that one: see `noteRefused`.
-    const late = target !== null && inDoubt(target);
     if ((hold && !look) || !target || !takeDecision(target, look)) return;
     try {
-      decide.mutate({ target, decision, late });
+      decide.mutate({ target, decision });
     } catch {
       // It never started: the request is given back, as a failed decision gives it.
       releaseDecision(target);

@@ -40,7 +40,6 @@
 import { type Action, ASSURANCE_AUTO, ASSURANCE_ON_DEVICE, type Assurance, type ChainState, equal, hex, type LoginRole, MAX_PAUSE_ENTRY_LEN, type OpenPause, PAUSE_COMPLETED, PAUSE_START, type PauseRemoval, Serial, verifyHubLogin } from "@/lib/e2e";
 import {
   type CloudAccount,
-  disputeIsolates,
   type Exposure,
   exposedControllers,
   edgeHeld,
@@ -59,6 +58,9 @@ import {
 import { type AccountView, type HostDispute, type HostRotationView, HubApiError, disputePush, rotationPush, type RotationsView } from "./api";
 import type { RenewalCourier } from "./deliver";
 import type { HubLink } from "./link";
+import { flaggedHosts, isolatedHosts } from "./renewal-hosts";
+
+export { flaggedHosts, isolatedHosts } from "./renewal-hosts";
 
 /** How long after a failed automatic attempt to try again: 1, 5 and 30 minutes; after the last, the person is asked (§4.2). */
 export const RENEW_RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000] as const;
@@ -207,37 +209,6 @@ export async function checkRetiredLogin(chain: ChainState, d: HostDispute): Prom
 }
 
 /**
- * The current hosts isolated (§3.8, §7 decision 2): only by a dispute
- * statement checked here, of an automatic renewal with no renewal confirmed
- * on the device after it (R6 review: `disputeIsolates`). The hub's `isolated`
- * flag alone is a note, never this (R6 review: it does not lead the person to
- * remove the device): {@link flaggedHosts}.
- */
-export function isolatedHosts(chain: ChainState, statements: readonly KeptDispute[]): Set<string> {
-  const out = new Set<string>();
-  for (const d of statements) if (disputeIsolates(chain, d)) out.add(d.host);
-  return out;
-}
-
-/**
- * The current hosts the hub flags isolated without evidence checked here (an
- * unverified note, R6 review): sealed no keys and renewed only confirmed on the
- * device — the stricter side — but not isolated on this page. Not once a
- * renewal confirmed on the device is its latest.
- */
-export function flaggedHosts(chain: ChainState, hubIsolated: Iterable<string>, isolated: ReadonlySet<string>): Set<string> {
-  const out = new Set<string>();
-  for (const host of hubIsolated) {
-    const record = chain.machine(host);
-    if (!record || isolated.has(host)) continue;
-    const latest = record.rotatedSeq === null ? undefined : chain.entryAt(record.rotatedSeq)?.draft.action;
-    if (latest?.type === "rotateHostKey" && latest.rotation.assurance === ASSURANCE_ON_DEVICE) continue;
-    out.add(host);
-  }
-  return out;
-}
-
-/**
  * The hosts to renew in turn, from those `due` (exposed and free to go now):
  * first every one that lets no exposed, renewable host control it; when each
  * waits for another (they let each other control them), the longest exposed
@@ -286,6 +257,12 @@ export class RenewalRunner {
   private retiredLogins = new Map<string, number>();
   /** The host this page is renewing now, and how far it is. */
   private running: string | null = null;
+  /**
+   * Hosts whose automatic attempt failed since every host due had its turn:
+   * one due again (its wait gone by meanwhile — a slow read of the hub, a page
+   * held up) goes after those due that are not, never ahead of them each time.
+   */
+  private readonly lately = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private ticking = false;
@@ -844,8 +821,7 @@ export class RenewalRunner {
     this.note();
     this.emit();
     this.retryWaiting(chain);
-    const now = this.now();
-    const due = [...exposed.keys()].filter((host) => {
+    const runnable = (host: string, at: number) => {
       const run = this.runs.get(host);
       return (
         account.renews(host) &&
@@ -855,16 +831,33 @@ export class RenewalRunner {
         !account.isolated(host) &&
         !this.needsCode(host) &&
         !run?.outcome &&
-        (run?.nextMs === null || run?.nextMs === undefined || run.nextMs <= now) &&
+        (run?.nextMs === null || run?.nextMs === undefined || run.nextMs <= at) &&
         this.opts.link.presence.get(host)?.state === "online" &&
         !this.elsewhere(host)
       );
-    });
-    this.schedule();
-    const next = renewalOrder(due, exposed, (h) => account.renews(h))[0];
-    if (!next || !(await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) return;
-    // Renewed: what it changed may make the next one due.
-    this.again = true;
+    };
+    const now = this.now();
+    const due = [...exposed.keys()].filter((host) => runnable(host, now));
+    this.schedule(now);
+    const order = renewalOrder(due, exposed, (h) => account.renews(h));
+    let next = order.find((h) => !this.lately.has(h));
+    if (next === undefined && order.length) {
+      // Every one due failed lately: a turn each again.
+      this.lately.clear();
+      next = order[0];
+    }
+    // Renewed: what it changed may make the next one due. Failed: one reading of the clock for what is due and for the
+    // wake (`failed` set its next try) — any host it finds free to go (this one, its time gone by meanwhile; another,
+    // whose wake the timer cleared above had not run) gets one more look; else the runner wakes for the next retry.
+    if (next && (await this.attempt(next, { assurance: ASSURANCE_AUTO }, true))) {
+      this.lately.delete(next);
+      this.again = true;
+    } else if (next) {
+      this.lately.add(next);
+      const after = this.now();
+      if ([...exposed.keys()].some((host) => runnable(host, after))) this.again = true;
+      else this.schedule(after);
+    }
   }
 
   /**
@@ -908,7 +901,7 @@ export class RenewalRunner {
   }
 
   /**
-   * Wake for the earliest retry that is due later — and for when another
+   * Wake for the earliest retry that is due later than `now` (the clock a caller judged what is due on, so none slips between) — and for when another
    * page's attempt or staging is to be taken for abandoned ({@link abandoned}):
    * a staging is committed only by the page that asked for it (or, should that
    * one go away, the next page of its browser: `CloudAccount.resumeRenewal`),
@@ -916,13 +909,12 @@ export class RenewalRunner {
    * withdraw it and start again, while the host waits with its device role
    * suspended.
    */
-  private schedule(): void {
+  private schedule(now = this.now()): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    const now = this.now();
-    const retries = [...this.runs.values()].map((r) => (r.outcome === null && r.nextMs !== null ? r.nextMs : Infinity));
+    const retries = [...this.runs.values()].map((r) => (r.outcome === null && r.nextMs !== null && r.nextMs > now ? r.nextMs : Infinity));
     // By the hub's clock, as `abandoned` reads it: on this page's, a moment past.
-    const skew = this.hubNow() - now;
+    const skew = this.hubNow() - this.now();
     const abandons = (this.view?.hosts ?? []).flatMap((row) => {
       const at = this.running === row.host ? null : abandonsAt(row);
       return at === null || at - skew + 1000 <= now ? [] : [at - skew + 1000];
@@ -1020,9 +1012,11 @@ export class RenewalRunner {
         run.nextMs = null;
         return;
       case "renewFirst":
-      case "policyUnset":
-        // Out of order on a chain that changed meanwhile, or the policy not chosen: not its failure — the order (`due`), or the admin, says when.
+        // Out of order on a chain that changed meanwhile: not its failure — the order (`due`) says when.
         return;
+      // The policy not chosen as the hub sees it, though this page's chain has one (nothing renews here before): not its
+      // failure either, and nothing this page does changes the hub's word — so not tried again at once, again and again.
+      case "policyUnset":
       case "offline":
       case "inProgress":
         // Not a failure of its own — presence, or the other page, says when — but not at once either.

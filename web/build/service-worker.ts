@@ -26,7 +26,12 @@ import { join } from "node:path";
  * - `LANGUAGES`: each language's translations but English's (`src/i18n/lang-*.ts`),
  *   `{prefix, files}` — its chunk and what that imports beyond the boot set,
  *   and how the chunk's name starts in any build — for the worker to precache
- *   the languages the browser shows (vite.config.ts `languageChunks`).
+ *   the languages the browser shows (vite.config.ts `languageChunks`);
+ * - `BUILD`, last: the first 16 hex digits of the sha256 of the worker with
+ *   everything above filled in, which names the build's own cache. Any change
+ *   to the worker — its code, or any of its tables — gives the next build a
+ *   cache of its own, so installing it never writes to the cache the worker
+ *   before it opens the app from.
  *
  * The worker serves and caches an asset only when its bytes have the sha256
  * listed here, and keeps an offline shell only when it is this one, so
@@ -77,6 +82,9 @@ export function fillServiceWorker(dir: string, boot: readonly string[], opts: { 
     // A function, so nothing in the value is read as a replacement pattern.
     text = text.replace(marker, () => value);
   }
+  const build = 'const BUILD = "";';
+  if (!text.includes(build)) throw new Error(`${file} has no \`${build}\` to fill in`);
+  text = text.replace(build, () => `const BUILD = ${JSON.stringify(sha256(Buffer.from(text, "utf8")).slice(0, 16))};`);
   writeFileSync(file, text);
 }
 

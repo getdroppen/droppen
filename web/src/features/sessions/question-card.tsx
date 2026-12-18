@@ -28,7 +28,6 @@ import {
   confirmDecision,
   DecisionTimedOut,
   DecisionUnconfirmed,
-  inDoubt,
   lookAgain,
   noteRecord,
   noteRefused,
@@ -43,7 +42,15 @@ import {
   type DecisionTarget,
   type Unconfirmed,
 } from "./decision-flight";
-import { clearQuestionDraft, questionDraftKey, readQuestionDraft, writeQuestionDraft } from "./question-draft";
+import {
+  answerUnreplied,
+  clearQuestionDraft,
+  noteAnswerReplied,
+  noteAnswerSent,
+  questionDraftKey,
+  readQuestionDraft,
+  writeQuestionDraft,
+} from "./question-draft";
 import type { DraftStorage } from "./session-draft";
 
 type TranscriptItem = components["schemas"]["TranscriptItem"];
@@ -160,7 +167,7 @@ function RequestCard({
   // the fieldset disables the card only at the next render, and a tap before
   // that — the same option twice, or another one — would be a second POST.
   const target = useMemo<QuestionTarget | null>(
-    () => (session && requestId ? { machine, source: session.source, id: session.id, requestId } : null),
+    () => (session && requestId ? { machine, kind: "question" as const, source: session.source, id: session.id, requestId } : null),
     [machine, session?.source, session?.id, requestId],
   );
   const busy = useDecisionInFlight(target);
@@ -189,7 +196,7 @@ function RequestCard({
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
     // What to settle travels with the action: never the card's props at the time it lands.
-    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle; late: boolean }) => {
+    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle; draftKey: string | null }) => {
       if (action.kind === "look") return lookAgain(target, route(target));
       const release = registerUnsavedState("question-draft");
       try {
@@ -212,27 +219,34 @@ function RequestCard({
         release();
       }
     },
-    onSuccess: (question, { target }) => confirmDecision(target, question),
-    onError: (error, { target, late }) => {
-      const settled = settledQuestionOf(error);
-      if (settled) noteRefused(target, settled, late);
+    onSuccess: (question, { target, draftKey }) => {
+      confirmDecision(target, question);
+      // Its reply: nothing of the answer can be taken back now, in any page.
+      const storage = browserStorage();
+      if (storage && draftKey) noteAnswerReplied(storage, draftKey, target.requestId);
+    },
+    // A refusal naming the question settled may name a moment the device takes back: see `noteRefused`.
+    onError: (error, { target }) => {
+      if (settledQuestionOf(error)) noteRefused(target);
     },
     // The mutation's own, not the call's: it runs with the card gone too.
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (action: Settle) => {
-    // After one of this page's went unanswered, a refusal may name that one: see `noteRefused`.
-    const late = target !== null && inDoubt(target);
     if ((held && action.kind !== "look") || !target || !takeDecision(target, action.kind === "look")) return;
+    // Out until its reply, for every page that shares the draft: see `noteAnswerSent`.
+    const storage = browserStorage();
+    if (action.kind === "answer" && storage && draftKey) noteAnswerSent(storage, draftKey, target.requestId);
     try {
-      settle.mutate({ target, action, late });
+      settle.mutate({ target, action, draftKey });
     } catch {
       // It never started: the request is given back, as a failed settle gives it.
       releaseDecision(target);
     }
   };
-  // A lost race is not an error to show: the card simply turns into what the
-  // winner left, who and when included.
+  // A refusal naming the question settled is not an error to show: the card
+  // is shut as listed decided, and draws the winner (who and when included)
+  // once the session's state lists it (see `noteRefused`).
   const failure = settle.error;
   const refusal =
     !failure || settledQuestionOf(failure) || failure instanceof DecisionUnconfirmed
@@ -252,13 +266,15 @@ function RequestCard({
   useUnsavedState("question-draft", hasQuestionDraft);
   // A settled question is never answered again, so its draft has nothing left
   // to restore. `expired` stays answerable and keeps its own. Not while an
-  // answer of this page's has had no answer of its own, though: settled may
-  // then be that answer taken, which the device gives back if it cannot
-  // deliver it, and the question is answerable again, draft and all.
+  // answer has had no reply of its own, though, from this page or another of
+  // the browser's (`answerUnreplied`): settled may then be that answer taken,
+  // which the device gives back if it cannot deliver it, and the question is
+  // answerable again, draft and all.
   const settled = question !== null && !questionIsOpen(question.state) && !busy && !doubted;
   useEffect(() => {
     const storage = browserStorage();
     if (!settled || !storage || !draftKey) return;
+    if (requestId !== undefined && answerUnreplied(storage, draftKey, requestId)) return;
     clearQuestionDraft(storage, draftKey, requestId);
   }, [settled, draftKey, requestId]);
   return (

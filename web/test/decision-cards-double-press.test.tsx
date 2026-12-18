@@ -756,6 +756,81 @@ test("an expired question's answer still out when the session lists it answered,
   await until("settled on its answer", () => document.querySelector('[data-settled="answered"]') !== null);
 });
 
+test("an expired question's answer with no reply, its page gone: another page of the browser drawing it answered for a moment keeps the draft they share, and the answer goes again from it", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const session = { source: "claude" as const, id: "s-two-pages" };
+  const expired = { ...record("two-pages"), state: "expired" } as SessionQuestion;
+  // The device marks the answer taken before it sends the message, and takes it back if the send fails.
+  const taken = { ...expired, state: "answered", answers: { [COLOUR.question]: "Green" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
+  const answer = () => (posted.length === 1 ? never() : Promise.resolve(answered("two-pages", "Green")()));
+  harness.openLocalMachine(device(posted, answer, async () => Response.json({ questions: [taken] }), looked));
+  localStorage.clear();
+  const key = questionDraftKey(LOCAL, session, "toolu-two-pages");
+  const card = (current: SessionQuestion) => <QuestionCard item={call("two-pages")} record={current} session={session} />;
+  const page = await harness.mountTree(card(expired), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("given up on, and looked up: listed answered", () => looked.length === 1 && document.querySelector("[data-question-unconfirmed]") !== null, 2000);
+  // That page is closed. Another page of the same browser shares its storage, and nothing of its decisions.
+  await act(async () => page.rerender(<span />));
+  flight.forgetDecisionsForTests();
+  await act(async () => page.rerender(card(taken)));
+  await settle(60);
+  assert.deepEqual(readQuestionDraft(localStorage, key, "two-pages").other, { 0: "Green" }, "listed answered while that answer has had no reply: the draft stays");
+  // The send failed on the device: the question is expired again.
+  await act(async () => page.rerender(card(expired)));
+  await settle(60);
+  assert.equal(other()[0]?.value, "Green", "drawn again, the typed answer is there");
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("answered again, by a press", () => posted.length === 2);
+  await until("settled on its reply", () => document.querySelector('[data-settled="answered"]') !== null);
+  await settle(60);
+  assert.deepEqual(readQuestionDraft(localStorage, key, "two-pages").other, {}, "its reply came: the draft goes");
+  assert.equal(Object.keys(localStorage).filter((k) => k.startsWith(key)).length, 0, "and so does the note that it was out");
+});
+
+test("an answer refused at once (409) with the question answered, which the device then takes back, the session's state listing it expired all along: never drawn answered, it can be checked again, drawn again or not, and goes again only by a press", async (t) => {
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const session = { source: "claude" as const, id: "s-first-409" };
+  const expired = { ...record("first-409"), state: "expired" } as SessionQuestion;
+  // Another screen's answer, taken on the device and not yet sent: this page's is refused with it. Its send then fails.
+  const taken = { ...expired, state: "answered", answers: { [COLOUR.question]: "Blue" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
+  let onDevice = taken;
+  const answer = () =>
+    posted.length === 1
+      ? Promise.resolve(Response.json({ error: "question_settled", hint: "already answered", question: taken }, { status: 409 }))
+      : Promise.resolve(answered("first-409", "Green")());
+  harness.openLocalMachine(device(posted, answer, async () => Response.json({ questions: [onDevice] }), looked));
+  localStorage.clear();
+  const card = (current: SessionQuestion) => <QuestionCard item={call("first-409")} record={current} session={session} />;
+  const page = await harness.mountTree(card(expired), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("refused", () => posted.length === 1);
+  await settle(60);
+  assert.equal(document.querySelector('[data-settled="answered"]') === null, true, "a refusal naming the question answered is not drawn as its answer");
+  assert.equal(document.querySelector("[data-question-unconfirmed]") !== null, true, "it says the device lists it answered, and offers to check again");
+  // The device takes the other answer back; the session's state never listed it answered.
+  onDevice = expired;
+  await act(async () => page.rerender(<span />));
+  await act(async () => page.rerender(card({ ...expired })));
+  await settle(60);
+  assert.equal(document.querySelector('[data-settled="answered"]') === null, true, "drawn again: still not drawn answered");
+  assert.equal(other()[0]?.value, "Green", "the typed answer is there");
+  await pressLook("[data-question-look]");
+  await until("looked again: open, so it can be answered", () => document.querySelector("[data-question-unconfirmed]") === null, 2000);
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("answered, by a press", () => posted.length === 2);
+  await until("settled on its reply", () => document.querySelector('[data-settled="answered"]') !== null);
+});
+
 test("a press after an unanswered one, refused with the first one's taken answer (409) that the device then takes back: never drawn answered, and it goes again only by a press, drawn again or not", async (t) => {
   quickTimeout(t);
   const posted: Posted[] = [];
