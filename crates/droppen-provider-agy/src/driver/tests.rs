@@ -42,7 +42,9 @@ use crate::Agy;
 ///   on it is answered the way agy 1.5 does, with its banner as the reply and
 ///   `end_turn` (after some text and a tool call with `quota_out_after_tool`)
 /// - `QUOTE_BANNER_LONG`, `QUOTE_BANNER_SHORT`, `BANNER_IN_TOOL`: answers that
-///   only mention the banner; `BARE_BANNER`: the banner's sentence alone
+///   only mention the banner; `BARE_BANNER`: the banner's sentence alone;
+///   `BANNER_PASTED`: the banner whole after a tool call, as pasted from a log;
+///   `BANNER_EXPLAINED`: the banner, then a line about it
 fn install_driver_fake_agy(bin_dir: &Path, log_file: &Path, limit_marker: Option<&str>) -> PathBuf {
     let log_json = serde_json::to_string(&log_file.display().to_string()).expect("log path json");
     let marker_py = match limit_marker {
@@ -148,6 +150,11 @@ def banner_reply(sid, prompt_text, is_limited):
     elif "BANNER_IN_TOOL" in prompt_text:
         tool(sid, "Read agy.log", BANNER)
         say_text(sid, "Done: the log has one quota banner in it.")
+    elif "BANNER_PASTED" in prompt_text:
+        tool(sid, "Read agy.log", BANNER)
+        say_text(sid, BANNER)
+    elif "BANNER_EXPLAINED" in prompt_text:
+        say_text(sid, BANNER.rstrip("\n") + "\nThat is the account's weekly quota running out.")
     elif "BARE_BANNER" in prompt_text:
         say_text(sid, "Individual quota reached.")
     else:

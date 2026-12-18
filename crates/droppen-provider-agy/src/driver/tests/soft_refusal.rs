@@ -1,7 +1,8 @@
 //! A spent quota agy reports as a turn's answer — its banner, then
 //! `end_turn` — is a limit: the session moves to an account with room and
 //! carries its queue there, or holds the queue and says so. An answer that
-//! only mentions the banner is an answer. And a window about to run out with
+//! only mentions the banner is an answer, and so is the banner on an account
+//! whose own reading has room. And a window about to run out with
 //! nowhere to move ahead to is said in the session, once.
 
 use std::path::{Path, PathBuf};
@@ -359,6 +360,66 @@ async fn an_answer_that_only_mentions_the_banner_is_an_answer() {
     let events = accounts.limit_log().events(Some(&a), 10);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].source, "agy:reply");
+    agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+}
+
+/// The banner whole after a tool call, the way a model pasting it from a log
+/// says it, is an answer while the account's fresh reading of the window it
+/// names has room. The banner said and then explained is an answer whatever
+/// the reading says.
+#[tokio::test]
+async fn the_banner_pasted_on_a_healthy_account_or_explained_is_an_answer() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (bin, work, log) = (home.path().join("bin"), home.path().join("work"), home.path().join("agy-log.jsonl"));
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let (_paths, accounts, providers, alerts) = setup_providers(home.path(), Duration::from_secs(1));
+    let (a, b) = pool(&accounts).await;
+    let agy_bin = install_driver_fake_agy(&bin, &log, Some(&a));
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+    let agy = providers.provider::<Agy>().expect("agy");
+    let work_str = work.to_string_lossy().into_owned();
+    let week = Duration::from_secs(3 * 24 * 3600);
+
+    read_window(&providers, &a, "weekly", 5.0, week);
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "BANNER_PASTED what does the log end on",
+                options: &on(&a),
+            },
+        )
+        .await
+        .expect("start on A");
+    wait_for("the pasted banner answered", || {
+        prompts(&log).len() == 1 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+
+    // Its window spent now: the banner and a line about it is still an answer.
+    read_window(&providers, &a, "weekly", 99.0, week);
+    send(agy, &providers, &session_id, "client-explained", "BANNER_EXPLAINED what did it mean").await;
+    wait_for("the explanation answered", || {
+        prompts(&log).len() == 2 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+
+    assert_eq!(prompts_on(&log, &a).len(), 2, "both answered on A");
+    assert!(prompts_on(&log, &b).is_empty(), "nothing went to B");
+    assert!(accounts.limit_log().events(Some(&a), 10).is_empty(), "no limit recorded");
+    assert_eq!(
+        accounts.session_account_id_for(&session_id, AccountProvider::Agy).await.as_deref(),
+        Some(a.as_str()),
+        "nothing moved"
+    );
+    assert!(
+        alerts.ends().iter().all(|(state, ..)| *state == InjectionRunState::Ok),
+        "{:?}",
+        alerts.ends()
+    );
     agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
 }
 

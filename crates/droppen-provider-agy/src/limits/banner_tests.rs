@@ -84,12 +84,43 @@ fn an_answer_that_quotes_the_banner_is_no_banner() {
     ] {
         assert_eq!(quota_banner(text, None), None, "{text:?}");
     }
-    // At the bound and past it.
-    let at_bound = format!(
-        "Individual quota reached. Resets in 1h.{}",
-        " ".repeat(10) + &"x".repeat(BANNER_MAX_CHARS - 49)
-    );
-    assert_eq!(at_bound.trim().chars().count(), BANNER_MAX_CHARS);
+    // At the bound and past it, every sentence one the banner may say.
+    let lead = "Individual quota reached. Resets in 1h. Upgrade ";
+    let at_bound = format!("{lead}{}.", "x".repeat(BANNER_MAX_CHARS - lead.len() - 1));
+    assert_eq!(at_bound.chars().count(), BANNER_MAX_CHARS);
     assert!(quota_banner(&at_bound, None).is_some(), "{} chars", at_bound.chars().count());
-    assert_eq!(quota_banner(&format!("{at_bound}y"), None), None);
+    assert_eq!(quota_banner(&format!("x{at_bound}"), None), None);
+    assert_eq!(quota_banner(&format!("{lead}x{}.", "x".repeat(BANNER_MAX_CHARS - lead.len() - 1)), None), None);
+}
+
+/// The banner said, then explained: on the next line, on the same line in
+/// another script, or as a sentence the CLI's banner never runs to.
+#[test]
+fn the_banner_then_an_explanation_is_no_banner() {
+    let said = BANNER.trim();
+    for text in [
+        format!("{said}\nThat means this account's weekly quota is spent."),
+        format!("{BANNER}\nThat means this account's weekly quota is spent.\n"),
+        format!("{said} 这表示账号的周额度已用完。"),
+        "⚠ Individual quota reached. Resets in 115h46m36s.这表示账号的周额度已用完。".to_string(),
+        "⚠ Individual quota reached. Resets in 115h46m36s, which means the account is out until next week.".to_string(),
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits, or ask an admin for a bigger plan.".to_string(),
+        "⚠ Individual quota reached. That is why the turn stopped.".to_string(),
+        "⚠ Individual quota reached for this account, so the turn stopped.".to_string(),
+        "⚠ Individual quota reached.. Resets in 2h.".to_string(),
+    ] {
+        assert_eq!(quota_banner(&text, None), None, "{text:?}");
+    }
+
+    // What the CLI says still is one: a trailing newline, a reset with a
+    // fraction in it, the sentences it ends on.
+    assert!(quota_banner(&format!("{BANNER}\n"), None).is_some());
+    for text in [
+        "⚠ Individual quota reached. Resets in 1.5s.",
+        "Model quota exhausted. Try again later.",
+        "⚠ Third-party quota reached. Please switch to a different model.",
+        "⚠ You’ve reached your Gemini quota limit. Resets at 2:30am (Asia/Tokyo).",
+    ] {
+        assert!(quota_banner(text, None).is_some(), "{text:?}");
+    }
 }

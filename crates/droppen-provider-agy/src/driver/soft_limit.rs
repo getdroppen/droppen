@@ -4,10 +4,11 @@
 
 use droppen_accounts::quota::UsageLogin;
 use droppen_accounts::rest;
-use droppen_accounts::rotation::{self, EXHAUSTED_PERCENT};
+use droppen_accounts::rotation::{self, AHEAD_FRESH_MS, EXHAUSTED_PERCENT};
 use droppen_acp::protocol::{ContentBlock, SessionUpdate};
+use droppen_sessions::account::LimitClass;
 
-use crate::limits::{quota_banner, BANNER_MAX_CHARS};
+use crate::limits::{quota_banner, Banner, BANNER_MAX_CHARS};
 use crate::login::agy_model_family;
 
 use super::Driver;
@@ -15,6 +16,24 @@ use super::Driver;
 /// Past this many bytes what a turn said is not kept: four bytes a character
 /// is more than any banner needs.
 const KEPT_BYTES: usize = 4 * BANNER_MAX_CHARS;
+
+/// Under this much gone, a window read in the last [`AHEAD_FRESH_MS`] is not
+/// one a banner can say ran out.
+const ROOM_PERCENT: f64 = 80.0;
+
+/// A banner whose reset is within this of a window's names that window.
+const SAME_RESET_MS: i64 = 15 * 60 * 1000;
+
+/// What the account's own reading says of the quota a banner names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A window it names is spent ([`EXHAUSTED_PERCENT`]).
+    Spent,
+    /// Every window it can name has room ([`ROOM_PERCENT`]).
+    Room,
+    /// No window it names was read recently, or not all have room.
+    Unknown,
+}
 
 /// What the turn in flight said after its last tool call: the agent's text,
 /// while it is short enough to be a banner.
@@ -57,26 +76,45 @@ impl LastWords {
 impl Driver {
     /// The banner a turn that ended with `stop` really ended on, when it did:
     /// agy said its quota is spent rather than answering. The words alone do
-    /// not make it one ([`quota_banner`]): they must carry the CLI's own
-    /// marks, or the account's own reading must say the quota is gone. So a
-    /// model that quotes the banner, at whatever length, is still answering;
-    /// and a refusal the reading has not caught up with yet is still one.
+    /// not make it one ([`quota_banner`]). Then the account's own reading of
+    /// the quota they name decides ([`Driver::own_reading`]): spent, it is a
+    /// refusal; with room, it is not, whatever said it, so a model that quotes
+    /// the banner whole on a healthy account is still answering. Without a
+    /// reading to go by, the CLI's own marks decide; a refusal the reading has
+    /// not caught up with yet is still one.
     pub(super) fn quota_refusal(&self, stop: &str, current_model: Option<&str>) -> Option<String> {
         if stop == "cancelled" {
             return None;
         }
         let said = self.turn.said.text()?;
         let banner = quota_banner(said, current_model)?;
-        (banner.marked || self.own_window_spent(current_model)).then(|| said.trim().to_string())
+        let refused = match self.own_reading(&banner, current_model) {
+            Reading::Spent => true,
+            Reading::Room => false,
+            Reading::Unknown => banner.marked,
+        };
+        refused.then(|| said.trim().to_string())
     }
 
-    /// Whether this process' account has a window this session's model uses
-    /// read as spent ([`EXHAUSTED_PERCENT`]), recently enough to go by.
-    fn own_window_spent(&self, current_model: Option<&str>) -> bool {
+    /// What this process' account's reading says of the quota `banner` names.
+    ///
+    /// Antigravity reads out a five-hour and a weekly window per model family
+    /// (`agy usage`), and its banner names neither: only the family, through
+    /// the model, and when the quota comes back. So the windows it can be are
+    /// the family's, less the five-hour one when the quota comes back further
+    /// out than that window can; and when one of them resets with the banner
+    /// ([`SAME_RESET_MS`]), that one. Each must have been read in the last
+    /// [`AHEAD_FRESH_MS`] and be still to reset to say anything.
+    fn own_reading(&self, banner: &Banner, current_model: Option<&str>) -> Reading {
         let Some(account_id) = self.account_id.as_deref() else {
-            return false;
+            return Reading::Unknown;
         };
-        let own: Vec<rotation::Window> = self
+        let now = rest::now_ms();
+        let family = match banner.verdict.scope.as_str() {
+            scope @ ("gemini" | "3p") => Some(scope),
+            _ => agy_model_family(current_model),
+        };
+        let windows: Vec<rotation::Window> = self
             .host
             .quota
             .cached(&UsageLogin::Account(account_id.to_string()))
@@ -84,6 +122,35 @@ impl Driver {
             .iter()
             .map(rotation::Window::from_quota)
             .collect();
-        rotation::near_window(&own, agy_model_family(current_model), EXHAUSTED_PERCENT, rest::now_ms()).is_some()
+        let mut named: Vec<&rotation::Window> = windows
+            .iter()
+            .filter(|window| rotation::relevant(&window.label, family))
+            .filter(|window| banner.verdict.class != LimitClass::Weekly || !five_hour(&window.label))
+            .collect();
+        let resets_with = |window: &&rotation::Window| {
+            banner
+                .verdict
+                .until_ms
+                .zip(window.resets_at_ms)
+                .is_some_and(|(until, resets)| until.abs_diff(resets) <= SAME_RESET_MS.unsigned_abs())
+        };
+        if named.iter().any(resets_with) {
+            named.retain(resets_with);
+        }
+        let current = |window: &rotation::Window| {
+            window.read_at_ms.is_some_and(|at| now.saturating_sub(at) < AHEAD_FRESH_MS) && window.resets_at_ms.is_none_or(|at| at > now)
+        };
+        if named.iter().copied().any(|window| current(window) && window.used_percent >= EXHAUSTED_PERCENT) {
+            Reading::Spent
+        } else if !named.is_empty() && named.iter().copied().all(|window| current(window) && window.used_percent < ROOM_PERCENT) {
+            Reading::Room
+        } else {
+            Reading::Unknown
+        }
     }
+}
+
+/// Whether a window of this label is a five-hour one (`5h`, `5h (Gemini)`).
+fn five_hour(label: &str) -> bool {
+    label == "5h" || label.starts_with("5h (")
 }
