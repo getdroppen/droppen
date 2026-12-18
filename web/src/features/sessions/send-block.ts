@@ -81,13 +81,19 @@ export function useSpentRefusalReset(scope: SessionScope, send: { isPending: boo
  * hold the queue behind it, after another pane had sent it and been closed.
  * A refused message put back into the composer never stood in the outbox as
  * refused: its refusal stays until the next send, as it did.
+ *
+ * Not an `external_session` refusal: that one says whose the session is, not
+ * what became of the message, and the composer stays read-only on it whatever
+ * becomes of the message, until a state says the session is this instance's
+ * again ([`useSpentRefusalReset`]).
  */
 export function useTakenRefusalReset(
   send: { isError: boolean; error: unknown; variables?: { message: OutgoingMessage }; reset: () => void },
   outbox: readonly OutgoingMessage[],
 ) {
   const { reset } = send;
-  const id = send.isError && !(send.error instanceof SendUnknown) ? send.variables?.message.clientMessageId : undefined;
+  const failed = send.isError && !(send.error instanceof SendUnknown) && externalRefusal(send.error) === null;
+  const id = failed ? send.variables?.message.clientMessageId : undefined;
   const standing = id !== undefined && outbox.some((m) => m.clientMessageId === id && m.state === "refused");
   // The refusal whose message this pane has seen stand in the outbox as refused.
   const seen = useRef<string | undefined>(undefined);

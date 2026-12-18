@@ -773,6 +773,41 @@ for (const taken of ["sent again with ▶", "removed"] as const) {
   });
 }
 
+const readOnlyIn = (pane: "a" | "b") =>
+  (document.querySelector(`[data-pane="${pane}"]`)?.textContent ?? "").includes(EXTERNAL.hint) && inPane(pane, "textarea") === null;
+
+test("a queued message refused as another instance's, removed in another pane while the state is still being read: the first pane stays read-only, and nothing written there is queued, until a state gives the session back", async (t) => {
+  const posted: Posted[] = [];
+  const id = "two-panes-external-removed";
+  seedOutbox("claude", id, ["run it here"]);
+  const doubts: (boolean | undefined)[] = [];
+  const page = await mountTwoPanes(device(posted, { refuse: (n) => (n === 1 ? EXTERNAL : null) }), "claude", id, feed("claude", id), { doubts });
+  t.after(() => {
+    page.unmount();
+    localStorage.clear();
+  });
+  await until("the refusal", () => readOnlyIn("a"));
+  assert.ok(doubts.includes(true), "the state the refusal contradicts is read again, and has not answered");
+  await page.second();
+  await settle();
+  assert.deepEqual(storedTexts("claude", id), ["run it here"], "kept in the outbox as refused, for every pane");
+  await act(async () => void click(inPane("b", 'button[title="remove from queue"]')!));
+  await settle(80);
+  assert.deepEqual(storedTexts("claude", id), [], "removed in the other pane");
+  // Were the first pane not read-only, a message written there would join the queue: the state is not current.
+  if (inPane("a", "textarea") !== null) await typeAndSendIn("a", "written in the left pane");
+  await settle(80);
+  assert.deepEqual(storedTexts("claude", id), [], "nothing written in the first pane joins the queue");
+  assert.equal(readOnlyIn("a"), true, "the first pane is still read-only: whose the session is waits for a state that says");
+  assert.deepEqual(messages(posted), ["run it here"]);
+  // The session given back, as a frame says it, and read as it is now: the first pane can write again.
+  await page.move(feed("claude", id, { summary: { scope: "external" } }));
+  await page.move(feed("claude", id));
+  await page.live(true);
+  await settle(80);
+  assert.equal(readOnlyIn("a"), false, "given back, the first pane is no longer read-only");
+});
+
 test("a send refused as another instance's after the frames gave the session back: the box shows the draft put back, and nothing queued goes until the state is read again", async (t) => {
   const posted: Posted[] = [];
   const id = "late-external-two-panes";
