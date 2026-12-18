@@ -492,10 +492,10 @@ async fn deliver_message(
         Sender::Person => drive.agent_status.note_user_input(source, &id, qid.as_deref()),
         Sender::Plugin => drive.agent_status.note_plugin_input(source, &id, qid.as_deref()),
     };
-    // What the session's settings are as the message goes: the ones it ran
-    // under are kept below only where no pick came after, however long the
-    // session took to take it.
-    let over = drive.composer.sent_over(source, &id);
+    // On its way from here: the settings it ran under are kept below only
+    // where no pick, and no message sent after it, came first, however long
+    // the session took to take it.
+    let sending = drive.composer.sending(source, &id);
     let sent = match drive
         .providers
         .send_to_session(source, &id, summary.cwd.as_ref().map(String::as_str), &body.text, &options)
@@ -532,17 +532,15 @@ async fn deliver_message(
     } else {
         requested_permission.as_deref()
     };
+    let sent_choice = ComposerChoice {
+        model: Optional(pin_model.map(str::to_owned)),
+        effort: Optional(requested_effort),
+        permission: Optional(pin_permission.map(str::to_owned)),
+        ..Default::default()
+    };
     if let Err(error) = drive
         .composer
-        .pin_sent_choice(
-            source,
-            drive.providers.model_rule(source),
-            &id,
-            pin_model,
-            requested_effort.as_deref(),
-            pin_permission,
-            Some(&over),
-        )
+        .settle_sent_choice(&sending, drive.providers.model_rule(source), &sent_choice)
         .await
     {
         tracing::warn!(session = %id, %error, "cannot record the session's sent settings");

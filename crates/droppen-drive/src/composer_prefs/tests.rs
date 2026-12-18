@@ -1,5 +1,7 @@
 use super::*;
 
+/// What a message on its way ran under, kept only where nothing came after.
+mod sending;
 /// Stale picks cleared only as the resume read them.
 mod stale;
 
@@ -359,7 +361,7 @@ async fn bulk_snapshot_caps_send_rows_while_point_lookups_stay_durable() {
     for n in 0..MAX_SESSION_ENTRIES + 5 {
         let id = format!("{n:04}");
         store
-            .pin_sent_choice(Source::Claude, ModelRule::NAMED, &id, Some("opus"), Some("high"), Some("plan"), None)
+            .pin_sent_choice(Source::Claude, ModelRule::NAMED, &id, Some("opus"), Some("high"), Some("plan"))
             .await
             .expect("pin");
     }
@@ -433,7 +435,7 @@ async fn start_send_and_model_switch_persist_model_effort_and_permission() {
 
     // Sending a message updates explicit model/effort without replacing permission.
     store
-        .pin_sent_choice(Source::Claude, ModelRule::NAMED, "s1", Some("opus"), Some("medium"), Some("plan"), None)
+        .pin_sent_choice(Source::Claude, ModelRule::NAMED, "s1", Some("opus"), Some("medium"), Some("plan"))
         .await
         .expect("pin");
     let sent = store.session(Source::Claude, "s1").expect("row");

@@ -45,6 +45,11 @@ use droppen_provider::models::ModelRule;
 use droppen_sessions::Source;
 use droppen_base::time::iso8601;
 
+mod sending;
+
+pub(crate) use sending::Sending;
+use sending::{Field, OnTheirWay};
+
 /// Maximum number of per-session entries returned in the bulk
 /// `GET /api/composer-prefs` snapshot (newest `updatedAt` first).
 ///
@@ -110,16 +115,6 @@ pub struct ComposerPrefs {
 #[error("{0}")]
 pub struct ComposerPrefsError(pub String);
 
-/// A session's stored model and effort as a message was handed over
-/// ([`ComposerPrefsStore::sent_over`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SentOver {
-    /// The stored model, if any.
-    pub model: Option<String>,
-    /// The stored effort, if any.
-    pub effort: Option<String>,
-}
-
 /// The bounds `ComposerChoiceSchema` puts on each field: the send routes' own
 /// ([`crate::routes::validate_flags`]), so a choice the composer keeps
 /// is one a message can be sent with.
@@ -143,6 +138,20 @@ pub struct ComposerPrefsStore {
     /// for safe permission backfill, avoiding repeated tail reads when a
     /// transcript carries no permission mode.
     permission_backfill_checked: Arc<Mutex<HashSet<String>>>,
+    /// The messages on their way to a session ([`Sending`]), in this server.
+    on_their_way: Arc<Mutex<OnTheirWay>>,
+}
+
+/// How [`ComposerPrefsStore::merge_session_choice`] merges a choice in.
+struct Merge<'a> {
+    /// The choice's model and effort go over the stored ones, as a message
+    /// ran under them, rather than only where none is stored.
+    over: bool,
+    /// A dangerous permission is stored as such: a start's explicit choice.
+    allow_dangerous: bool,
+    /// The message the choice is of, on its way: its model and effort go
+    /// only where it keeps them ([`Sending`]).
+    sending: Option<&'a Sending>,
 }
 
 /// The document shape, which is how the rows are read and written: the two
@@ -203,6 +212,16 @@ fn merge(base: Option<&ComposerChoice>, patch: &ComposerChoice, stamp: &str) -> 
     }
 }
 
+/// The choice a message, or a start, carries.
+fn sent_patch(model: Option<&str>, effort: Option<&str>, permission: Option<&str>) -> ComposerChoice {
+    ComposerChoice {
+        model: Optional(model.map(str::to_owned)),
+        effort: Optional(effort.map(str::to_owned)),
+        permission: Optional(permission.map(str::to_owned)),
+        ..Default::default()
+    }
+}
+
 impl ComposerPrefsStore {
     /// A store rooted at the given path set.
     pub fn new(paths: Arc<Paths>) -> Self {
@@ -210,6 +229,7 @@ impl ComposerPrefsStore {
             paths,
             write_lock: Arc::new(Mutex::new(())),
             permission_backfill_checked: Arc::new(Mutex::new(HashSet::new())),
+            on_their_way: Arc::default(),
         }
     }
 
@@ -284,6 +304,15 @@ impl ComposerPrefsStore {
             let key = local_key(source, session_id);
             let merged = merge(prefs.sessions.get(&key), patch, &stamp);
             write_row(&db, &key, &merged);
+            // A message on its way to the session keeps the pick.
+            let mut way = self.on_their_way.lock().unwrap_or_else(|e| e.into_inner());
+            if patch.model.0.is_some() {
+                way.picked(&key, Field::Model);
+            }
+            if patch.effort.0.is_some() {
+                way.picked(&key, Field::Effort);
+            }
+            drop(way);
             prefs.sessions.insert(key, merged);
         }
 
@@ -306,18 +335,15 @@ impl ComposerPrefsStore {
     /// session starts from. A row created here has no earlier pick of its own,
     /// so it is stamped with the moment it first appears.
     pub async fn pin_permission(&self, source: Source, rule: ModelRule, session_id: &str, permission: &str) -> Result<(), ComposerPrefsError> {
-        self.pin_sent_choice(source, rule, session_id, None, None, Some(permission), None).await
+        self.pin_sent_choice(source, rule, session_id, None, None, Some(permission)).await
     }
 
-    /// Session `(source, session_id)`'s stored model and effort as a message
-    /// is handed over: what [`Self::pin_sent_choice`] writes the message's
-    /// own over only while each is still stored so.
-    pub fn sent_over(&self, source: Source, session_id: &str) -> SentOver {
-        let choice = self.session(source, session_id);
-        SentOver {
-            model: choice.as_ref().and_then(|c| c.model.0.clone()),
-            effort: choice.and_then(|c| c.effort.0),
-        }
+    /// A message for session `(source, session_id)` is handed over, and on
+    /// its way until the [`Sending`] is dropped: what it ran under is kept
+    /// with [`Self::settle_sent_choice`].
+    pub(crate) fn sending(&self, source: Source, session_id: &str) -> Sending {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        Sending::new(&self.on_their_way, source, session_id, local_key(source, session_id))
     }
 
     /// Record the model, effort and (safe, missing) permission a message just
@@ -327,10 +353,7 @@ impl ComposerPrefsStore {
     /// * a dangerous permission carried by a send is ignored (never stored);
     /// * an existing permission on the session is never overwritten;
     /// * `model` and `effort` explicitly carried on the send update the session's
-    ///   remembered values because the CLI actually ran under them — unless,
-    ///   with `over`, the stored one is no longer the one `over` read: a pick
-    ///   made while the message was on its way, which can take minutes, is
-    ///   kept as it was made;
+    ///   remembered values because the CLI actually ran under them;
     /// * the source `defaults` row is never touched, and an existing row's
     ///   `updatedAt` pick timestamp is preserved.
     pub async fn pin_sent_choice(
@@ -341,9 +364,31 @@ impl ComposerPrefsStore {
         model: Option<&str>,
         effort: Option<&str>,
         permission: Option<&str>,
-        over: Option<&SentOver>,
     ) -> Result<(), ComposerPrefsError> {
-        self.merge_session_choice(source, rule, session_id, model, effort, permission, true, false, over)
+        let how = Merge {
+            over: true,
+            allow_dangerous: false,
+            sending: None,
+        };
+        self.merge_session_choice(source, rule, session_id, sent_patch(model, effort, permission), how)
+    }
+
+    /// [`Self::pin_sent_choice`] for the message `sending`, once it is taken:
+    /// its model and effort go over the stored ones only where it keeps them
+    /// ([`Sending`]). A pick made while it was on its way, which can take
+    /// minutes, stays as it was made, and so does what a message handed over
+    /// after it ran under, whichever is taken first.
+    pub(crate) async fn settle_sent_choice(&self, sending: &Sending, rule: ModelRule, sent: &ComposerChoice) -> Result<(), ComposerPrefsError> {
+        let how = Merge {
+            over: true,
+            allow_dangerous: false,
+            sending: Some(sending),
+        };
+        let patch = ComposerChoice {
+            updated_at: Optional(None),
+            ..sent.clone()
+        };
+        self.merge_session_choice(sending.source, rule, &sending.session_id, patch, how)
     }
 
     /// Record the permission a new session was explicitly started with.
@@ -368,33 +413,20 @@ impl ComposerPrefsStore {
         effort: Option<&str>,
         permission: Option<&str>,
     ) -> Result<(), ComposerPrefsError> {
-        self.merge_session_choice(source, rule, session_id, model, effort, permission, false, true, None)
+        let how = Merge {
+            over: false,
+            allow_dangerous: true,
+            sending: None,
+        };
+        self.merge_session_choice(source, rule, session_id, sent_patch(model, effort, permission), how)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn merge_session_choice(
-        &self,
-        source: Source,
-        rule: ModelRule,
-        session_id: &str,
-        model: Option<&str>,
-        effort: Option<&str>,
-        permission: Option<&str>,
-        overwrite_model_effort: bool,
-        allow_dangerous: bool,
-        over: Option<&SentOver>,
-    ) -> Result<(), ComposerPrefsError> {
-        let patch = ComposerChoice {
-            model: Optional(model.map(str::to_owned)),
-            effort: Optional(effort.map(str::to_owned)),
-            permission: Optional(permission.map(str::to_owned)),
-            ..Default::default()
-        };
+    fn merge_session_choice(&self, source: Source, rule: ModelRule, session_id: &str, patch: ComposerChoice, how: Merge<'_>) -> Result<(), ComposerPrefsError> {
         if patch.model.0.is_none() && patch.effort.0.is_none() && patch.permission.0.is_none() {
             return Ok(());
         }
         validate(rule, &patch)?;
-        let safe_permission = if allow_dangerous {
+        let safe_permission = if how.allow_dangerous {
             patch.permission.0
         } else {
             // A dangerous mode this session did not pick may be the very escalation
@@ -403,23 +435,17 @@ impl ComposerPrefsStore {
         };
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing = self.session(source, session_id);
-        // A field stored otherwise than `over` read it was picked since: it
-        // stays as picked, even cleared.
-        let merge_field = |cur: Option<String>, incoming: Option<String>, read: Option<&Option<String>>| match read {
-            Some(read) if *read != cur => cur,
-            _ if overwrite_model_effort => incoming.or(cur),
-            _ => cur.or(incoming),
+        let merge_field = |field: Field, cur: Option<String>, incoming: Option<String>| match how.sending {
+            // A message on its way: its own goes in only where it keeps it.
+            Some(sending) => match incoming {
+                Some(incoming) if sending.keeps(field) => Some(incoming),
+                _ => cur,
+            },
+            None if how.over => incoming.or(cur),
+            None => cur.or(incoming),
         };
-        let next_model = merge_field(
-            existing.as_ref().and_then(|c| c.model.0.clone()),
-            patch.model.0,
-            over.map(|over| &over.model),
-        );
-        let next_effort = merge_field(
-            existing.as_ref().and_then(|c| c.effort.0.clone()),
-            patch.effort.0,
-            over.map(|over| &over.effort),
-        );
+        let next_model = merge_field(Field::Model, existing.as_ref().and_then(|c| c.model.0.clone()), patch.model.0);
+        let next_effort = merge_field(Field::Effort, existing.as_ref().and_then(|c| c.effort.0.clone()), patch.effort.0);
         let next_permission = existing
             .as_ref()
             .and_then(|c| c.permission.0.clone())
@@ -518,6 +544,12 @@ impl ComposerPrefsStore {
         };
         validate(ModelRule::NAMED, &patch)?;
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // The CLI switched after any message on its way was handed over: the
+        // switch is kept over the model that message carried.
+        self.on_their_way
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .picked(&local_key(source, session_id), Field::Model);
         let existing = self.session(source, session_id);
         let stamp = existing
             .as_ref()
