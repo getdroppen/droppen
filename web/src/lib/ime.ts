@@ -90,10 +90,19 @@ export function isImeKeydown(e: KeyboardEvent | React.KeyboardEvent<Element>): b
   return graceFor(native);
 }
 
-/** The send chord: Enter, no IME, and the modifier the prefs ask for (otherwise Shift+Enter is a newline). */
-export function isSendKeydown(e: React.KeyboardEvent<Element>, enterSendsModifier: boolean): boolean {
+/** The send chord, held down or not: Enter, no IME, and the modifier the prefs ask for (otherwise Shift+Enter is a newline). */
+export function isSendChord(e: React.KeyboardEvent<Element>, enterSendsModifier: boolean): boolean {
   if (e.key !== "Enter" || isImeKeydown(e)) return false;
   return enterSendsModifier ? e.metaKey || e.ctrlKey : !e.shiftKey;
+}
+
+/**
+ * The send chord, pressed. A key held down repeats its keydown, and one press
+ * is one message: a field swallows the repeats ([`isSendChord`]) rather than
+ * typing them as newlines into the box the press emptied.
+ */
+export function isSendKeydown(e: React.KeyboardEvent<Element>, enterSendsModifier: boolean): boolean {
+  return !e.repeat && isSendChord(e, enterSendsModifier);
 }
 
 /**

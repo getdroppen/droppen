@@ -1,0 +1,366 @@
+// When the composer's own queue may go, and when a message typed into it goes
+// now — mounted for real against a fake device:
+//
+// - asked a question, the agent takes the next message as its answer, so what
+//   this tab queued before stays queued — whether the question has a card or
+//   not (no `tool_use` id, or a resident that only says it is `asking`). One
+//   with no card is answered from here: a typed answer goes now, past the
+//   queue, which then drains in its order. A pending permission is no question;
+//   the queue drains past it.
+// - a state not known as it is now (`live` false: a copy read back from the
+//   device, a page just shown again) is acted on by nobody: the queue waits, a
+//   typed message joins it as `saved`, a permission prompt is not offered.
+// - neither is an ACP agent its device's list has not said is there yet.
+// - the one-send-at-a-time lock is never left taken: not by a slow send across
+//   a scope change and back, nor under StrictMode's replayed effects.
+//
+// `import * as React` because the test directory is outside the tsconfig's
+// `include`, so tsx compiles JSX here with the classic runtime.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
+
+const harness = await bootLiveTest({ act: true, resizeObserver: true });
+const { act } = await import("react");
+const { Composer } = await import("../src/features/sessions/composer.js");
+const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
+const { flushSessionDraft } = await import("../src/features/sessions/session-draft.js");
+const { machineStorageKey } = await import("../src/lib/machines/storage.js");
+const { acpAgentsKey } = await import("../src/features/sessions/acp-agent.js");
+type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
+type Transport = import("../src/lib/transport/index.js").Transport;
+type Source = "claude" | "codex" | "acp";
+
+const { LOCAL } = harness;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = (ms = 40) => act(async () => void (await sleep(ms)));
+
+interface Posted {
+  path: string;
+  body: Record<string, unknown>;
+}
+
+const AGENTS = { agents: [{ id: "helper", name: "Helper" }], presets: [] };
+const READS: Record<string, unknown> = {
+  "/api/prefs": { composerSend: "enter", transcriptStyle: "flat" },
+  "/api/composer-prefs": { defaults: {}, sessions: {} },
+  "/api/models": { source: "cache", models: [{ id: "sonnet", label: "Sonnet", efforts: ["low", "high"], defaultEffort: "high" }] },
+  "/api/accounts": { accounts: [], local: null },
+  "/api/quota": { accounts: [], claude: null, codex: null },
+};
+
+/** A message's answer the test lets go of (`release`), so a send can still be out when the test moves on. */
+function held() {
+  const waiting: (() => void)[] = [];
+  return {
+    wait: () => new Promise<void>((resolve) => waiting.push(resolve)),
+    release: () => waiting.splice(0).forEach((go) => go()),
+  };
+}
+
+/**
+ * The device: messages and decisions recorded and answered (after `gate`, if
+ * one is given); the ACP agent list as `agents` answers it.
+ */
+function device(posted: Posted[], opts: { gate?: () => Promise<void>; agents?: () => Promise<unknown> } = {}): Transport {
+  return {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "GET" && url.pathname === "/api/acp/agents") return Response.json(await (opts.agents?.() ?? AGENTS));
+      if (request.method === "GET" && url.pathname in READS) return Response.json(READS[url.pathname]);
+      if (url.pathname.endsWith("/checklist")) return Response.json({ done: 0, total: 0, items: [] });
+      if (request.method === "POST") {
+        const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
+        posted.push({ path: url.pathname, body });
+        if (url.pathname.endsWith("/message")) {
+          await opts.gate?.();
+          return Response.json({ ok: true, qid: `q-${posted.length}` });
+        }
+        return Response.json({});
+      }
+      return Response.json({});
+    },
+    socketUrl: async (path) => path,
+    openSocket: harness.noopSocket,
+  };
+}
+
+function feed(source: Source, id: string, over: Partial<FeedState> & { summary?: Record<string, unknown> } = {}): FeedState {
+  const { summary, ...rest } = over;
+  return {
+    items: [],
+    startIndex: 0,
+    endIndex: 0,
+    totalItems: 0,
+    hasMoreBefore: false,
+    summary: {
+      source, id, title: "a demo session", cwd: "/home/demo/app", updatedAt: "2026-12-01T10:00:00Z", startedAt: "2026-12-01T09:00:00Z",
+      scope: "owned", status: "idle", activity: "idle", unread: false, unreadCount: 0, resident: null,
+      ...summary,
+    },
+    canSend: true, sendBlockReason: null, injection: null, permissions: [], questions: [], receipts: [],
+    cliChoice: { model: "sonnet", effort: "high", permission: "acceptEdits", at: "2026-12-01T09:30:00Z" },
+    account: null, rotation: null, contextTokens: 1200, contextWindow: 200000, claudeRoot: "local", isLive: true,
+    ...rest,
+  } as unknown as FeedState;
+}
+
+/** A question the agent asked with no card to answer it in: no `tool_use` id. */
+const UNCARDED = {
+  requestId: "ask-1", toolUseId: null, state: "pending",
+  questions: [{ question: "Which branch?", header: "branch", multiSelect: false, options: [{ label: "main", description: "" }] }],
+  answers: null, response: null, answeredBy: null, answeredAt: null,
+};
+const PERMISSION = {
+  requestId: "perm-1", toolCallId: "call-1", title: "rm -rf build", toolName: "shell", reason: "Deletes a directory", input: "{}",
+  options: [{ id: "once", name: "Allow once", kind: "allow_once" }, { id: "deny", name: "Deny", kind: "reject_once" }],
+  state: "pending", selectedOptionId: null, answeredBy: null, answeredAt: null, createdAt: "2026-12-01T10:00:00Z",
+};
+const resident = (over: Record<string, unknown>) => ({ phase: "working", queued: 0, queuedMessages: [], background: 0, ...over });
+
+function seedOutbox(source: Source, id: string, texts: string[]) {
+  const outbox = texts.map((text, i) => ({ clientMessageId: `seed-${id}-${i}`, text, state: "saved" }));
+  localStorage.setItem(machineStorageKey(LOCAL, `queue.${source}.${id}`), JSON.stringify(outbox));
+}
+
+/** A composer whose feed state and liveness the test moves on. */
+async function mountComposer(
+  transport: Transport,
+  source: Source,
+  id: string,
+  initial: FeedState,
+  opts: { live?: boolean; strict?: boolean; agentsKnown?: boolean } = {},
+) {
+  harness.openLocalMachine(transport);
+  let move!: (next: { detail: FeedState; live: boolean }) => void;
+  let current = { detail: initial, live: opts.live ?? true };
+  const drafts = createDraftStore();
+  function Pane() {
+    const [state, setState] = React.useState(current);
+    move = setState;
+    return <Composer source={source} id={id} detail={state.detail} live={state.live} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+  }
+  const tree = opts.strict ? (
+    <React.StrictMode>
+      <Pane />
+    </React.StrictMode>
+  ) : (
+    <Pane />
+  );
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(tree, {
+      flushMs: 60,
+      seed: (client) => {
+        if (opts.agentsKnown !== false) client.setQueryData(acpAgentsKey(LOCAL), AGENTS);
+      },
+    });
+  });
+  const to = (next: Partial<typeof current>) =>
+    act(async () => {
+      current = { ...current, ...next };
+      move(current);
+    });
+  return {
+    ...page,
+    move: (detail: FeedState) => to({ detail }),
+    live: (live: boolean) => to({ live }),
+    unmount: () => {
+      flushSessionDraft();
+      page.unmount();
+      localStorage.clear();
+    },
+  };
+}
+
+const messages = (posted: Posted[]) => posted.filter((p) => p.path.endsWith("/message")).map((p) => p.body.text);
+const play = () => document.querySelector<HTMLButtonElement>('button[title="send this queued message now"]');
+const click = (el: Element) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+const nativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+async function typeAndSend(text: string) {
+  const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    nativeValue.call(box, text);
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => void box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+}
+async function pressPlay() {
+  const button = play();
+  if (!button) return;
+  await act(async () => void click(button));
+  await settle();
+}
+
+/* ── a question with no card ────────────────────────────────────────────── */
+
+test("a question with no card holds the queue, its typed answer goes now past it, and the queue drains after", async (t) => {
+  const posted: Posted[] = [];
+  const id = "no-card";
+  seedOutbox("claude", id, ["queued before the question"]);
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id, { canSend: false }));
+  t.after(() => page.unmount());
+  await page.move(feed("claude", id, { questions: [UNCARDED] as never }));
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "the drain does not send a message written before the question as its answer");
+  await pressPlay();
+  assert.deepEqual(messages(posted), [], "nor does ▶");
+
+  assert.ok(document.querySelector('button[aria-label="send as your answer"]'), "the box says what typing does now");
+  await typeAndSend("use main");
+  await until("the typed answer", () => messages(posted).length === 1);
+  assert.deepEqual(messages(posted), ["use main"], "the answer goes now, past the held queue");
+  await settle(80);
+  assert.deepEqual(messages(posted), ["use main"], "and the queue still waits while the question is open");
+
+  await page.move(feed("claude", id, { questions: [{ ...UNCARDED, state: "answered" }] as never }));
+  await until("the queue to drain", () => messages(posted).length === 2);
+  assert.deepEqual(messages(posted), ["use main", "queued before the question"], "answered: the queue goes on, in its order");
+});
+
+test("a resident that only says it is asking holds the queue the same way", async (t) => {
+  const posted: Posted[] = [];
+  const id = "asking-only";
+  seedOutbox("claude", id, ["after the question"]);
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id, { summary: { resident: resident({ asking: true }) } }));
+  t.after(() => page.unmount());
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "asking, with no record yet: nothing queued is its answer");
+  await pressPlay();
+  assert.deepEqual(messages(posted), [], "not by ▶ either");
+  await page.move(feed("claude", id, { summary: { resident: resident({ asking: false }) } }));
+  await until("the queue to drain", () => messages(posted).length === 1);
+  assert.deepEqual(messages(posted), ["after the question"]);
+});
+
+test("a pending permission is no question: the queue drains past it", async (t) => {
+  const posted: Posted[] = [];
+  const id = "permission-only";
+  seedOutbox("claude", id, ["carry on after that"]);
+  const page = await mountComposer(
+    device(posted),
+    "claude",
+    id,
+    feed("claude", id, { permissions: [PERMISSION] as never, summary: { resident: resident({ asking: true }) } }),
+  );
+  t.after(() => page.unmount());
+  await until("the queue to drain", () => messages(posted).length === 1);
+  assert.deepEqual(messages(posted), ["carry on after that"]);
+});
+
+/* ── a state not known as it is now ─────────────────────────────────────── */
+
+test("a state not known to be current holds the queue, a typed message joins it, and it all goes once it is", async (t) => {
+  const posted: Posted[] = [];
+  const id = "stale";
+  seedOutbox("claude", id, ["first"]);
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id), { live: false });
+  t.after(() => page.unmount());
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "a copy's, or a hidden page's, state sends nothing on its own");
+  await pressPlay();
+  assert.deepEqual(messages(posted), [], "nor by ▶");
+  assert.ok(document.querySelector('button[aria-label="add to queue"]'), "what is typed now is queued, and the button says so");
+  await typeAndSend("second");
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "the typed message waits too");
+  assert.match(document.body.textContent ?? "", /second/, "listed in the queue, kept");
+  assert.equal(document.querySelector("textarea")!.value, "", "and the box is free to type the next");
+
+  await page.live(true);
+  await until("both, in order", () => messages(posted).length === 2);
+  assert.deepEqual(messages(posted), ["first", "second"]);
+});
+
+test("a permission prompt is not offered while the state is not known to be current", async (t) => {
+  const posted: Posted[] = [];
+  const id = "stale-permission";
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id, { permissions: [PERMISSION] as never }), { live: false });
+  t.after(() => page.unmount());
+  await settle();
+  const allow = () => document.querySelector<HTMLButtonElement>('[data-permission-option="once"]');
+  assert.ok(allow(), "drawn");
+  assert.equal(allow()!.closest("fieldset")?.disabled, true, "but not to be pressed yet");
+  await act(async () => void click(allow()!));
+  await settle();
+  assert.deepEqual(posted, [], "a press sends nothing");
+  await page.live(true);
+  assert.equal(allow()!.closest("fieldset")?.disabled, false, "once current, it can be decided");
+  await act(async () => void click(allow()!));
+  await until("the decision", () => posted.length === 1);
+  assert.match(posted[0]!.path, /\/permissions\/perm-1$/);
+});
+
+/* ── an ACP agent the list has not said is there ────────────────────────── */
+
+for (const answer of ["there", "gone"] as const) {
+  test(`while the device's agent list loads, an ACP session's queue and prompt wait; the agent ${answer}, ${answer === "there" ? "both go" : "nothing does"}`, async (t) => {
+    const posted: Posted[] = [];
+    const id = `agent-${answer}`;
+    let list!: (value: unknown) => void;
+    const loaded = new Promise((resolve) => (list = resolve));
+    seedOutbox("acp", id, ["one more thing"]);
+    const page = await mountComposer(
+      device(posted, { agents: () => loaded }),
+      "acp",
+      id,
+      feed("acp", id, { permissions: [PERMISSION] as never, summary: { acpAgent: "helper" } }),
+      { agentsKnown: false },
+    );
+    t.after(() => page.unmount());
+    await settle(80);
+    const allow = () => document.querySelector<HTMLButtonElement>('[data-permission-option="once"]');
+    assert.deepEqual(messages(posted), [], "nothing queued goes to an agent not known to be there");
+    assert.equal(allow()?.closest("fieldset")?.disabled ?? true, true, "and the prompt is not offered");
+    if (allow()) {
+      await act(async () => void click(allow()!));
+      await settle();
+    }
+    assert.deepEqual(posted, [], "a press sends nothing");
+
+    await act(async () => list(answer === "there" ? AGENTS : { agents: [], presets: [] }));
+    await settle(120);
+    if (answer === "there") {
+      await until("the queue to drain", () => messages(posted).length === 1);
+      assert.equal(allow()?.closest("fieldset")?.disabled, false, "the prompt is offered");
+    } else {
+      assert.deepEqual(messages(posted), [], "the agent is gone: nothing goes");
+      assert.equal(allow(), null, "and the prompt is a record");
+      assert.equal(document.querySelector("textarea")?.disabled, true, "the composer is shut");
+    }
+  });
+}
+
+/* ── the one-send lock ──────────────────────────────────────────────────── */
+
+test("a slow send across the session going another instance's and back does not leave the composer locked", async (t) => {
+  const posted: Posted[] = [];
+  const id = "slow-scope";
+  const gate = held();
+  const page = await mountComposer(device(posted, { gate: gate.wait }), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  await typeAndSend("first");
+  await until("the first send", () => messages(posted).length === 1);
+  await page.move(feed("claude", id, { summary: { scope: "external" } }));
+  await settle();
+  await page.move(feed("claude", id));
+  await settle();
+  await act(async () => gate.release());
+  await settle(80);
+  await typeAndSend("second");
+  await until("the second send", () => messages(posted).length === 2, 3000);
+  assert.deepEqual(messages(posted), ["first", "second"]);
+});
+
+test("under StrictMode two queued messages go, each once, in order", async (t) => {
+  const posted: Posted[] = [];
+  const id = "strict";
+  seedOutbox("claude", id, ["one", "two"]);
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id), { strict: true });
+  t.after(() => page.unmount());
+  await until("both", () => messages(posted).length >= 2, 3000);
+  await settle(80);
+  assert.deepEqual(messages(posted), ["one", "two"]);
+});

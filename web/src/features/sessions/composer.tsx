@@ -32,6 +32,8 @@ import {
   writeSessionDraft,
 } from "@/features/sessions/session-draft";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
+import { draftAttachments } from "@/features/sessions/draft-attachments";
+import { usePressedSend } from "@/features/sessions/use-pressed-send";
 import {
   activityBanner,
   backgroundPanel,
@@ -41,7 +43,7 @@ import {
   workingProgress,
   type LiveSubtask,
 } from "@/features/sessions/session-activity";
-import { injectionFailurePausesQueue, localQueueHeadAction, shouldDrainQueue } from "@/features/sessions/queue-drain";
+import { composerSendGates, injectionFailurePausesQueue, localQueueHeadAction, shouldDrainQueue } from "@/features/sessions/queue-drain";
 import { ServerQueue } from "@/features/sessions/server-queue";
 import { RotationNotice } from "@/features/sessions/rotation-notice";
 import { AnswerNotice } from "@/features/sessions/question-card";
@@ -62,6 +64,7 @@ import {
   thrownFailure,
   timeoutSignal,
   withoutMessage,
+  withState,
   type OutgoingMessage,
 } from "@/features/sessions/send-receipts";
 import { useOutboxResolution } from "@/features/sessions/use-outbox-resolution";
@@ -185,7 +188,7 @@ function ComposerDraftBox({
   draftKey: string;
   initialText: string;
   textRef: React.MutableRefObject<string>;
-  readyAttachmentsRef: React.MutableRefObject<StoredAttachment[]>;
+  readyAttachmentsRef: { readonly current: readonly StoredAttachment[] };
   draftSenderRef: React.MutableRefObject<object>;
   draftApiRef: React.MutableRefObject<DraftTextApi | null>;
   attachments: ComposerAttachments;
@@ -221,6 +224,8 @@ function ComposerDraftBox({
     const unsubscribe = subscribeSessionDraft(
       draftKey,
       (snapshot) => {
+        // The text alone: the attachments are one set for every pane of the
+        // draft (`draft-attachments.ts`), never copied over from another's.
         textRef.current = snapshot.text;
         setTextState(snapshot.text);
       },
@@ -285,6 +290,7 @@ export const Composer = memo(function Composer({
   drafts,
   subtasks,
   chat = false,
+  live = true,
   onQueueChanged,
   onOpenSession,
 }: {
@@ -297,6 +303,8 @@ export const Composer = memo(function Composer({
   subtasks: LiveSubtask[];
   /** Instant chat: the server runs it under the chat persona with one tool and a fixed sandbox, so hide the permission pick. */
   chat?: boolean;
+  /** The state is the session's as it is now (`FeedView.stateLive`): until it is, nothing goes for the reader. */
+  live?: boolean;
   /** Re-read session state after a queue route changed it. */
   onQueueChanged: () => void;
   /** Show another session in this one's place (a continuation onto an account). */
@@ -316,13 +324,13 @@ export const Composer = memo(function Composer({
   const draftSenderRef = useRef<object>({});
   const draftApiRef = useRef<DraftTextApi | null>(null);
   // Both CLIs' instant chats can read what a message attaches. Restore any
-  // ready attachments that survived a reload alongside the draft text.
-  const attachmentState = useComposerAttachments(() => restoredAttachments(initialDraft.attachments ?? []));
+  // ready attachments that survived a reload alongside the draft text: one set
+  // for every pane of the draft, which the draft is written from.
+  const shared = useMemo(() => draftAttachments(draftKey, () => initialDraft.attachments ?? []), [draftKey, initialDraft]);
+  const attachmentState = useComposerAttachments(() => restoredAttachments(shared.ready()), shared);
   const attachments = attachmentState.attachments;
-  const readyAttachments = useMemo(() => storedAttachments(attachments), [attachments]);
-  const readyAttachmentsKey = useMemo(() => JSON.stringify(readyAttachments), [readyAttachments]);
-  const readyAttachmentsRef = useRef(readyAttachments);
-  readyAttachmentsRef.current = readyAttachments;
+  const readyAttachmentsKey = useMemo(() => JSON.stringify(storedAttachments(attachments)), [attachments]);
+  const readyAttachmentsRef = useMemo(() => ({ get current() { return shared.ready(); } }), [shared]);
   // The machine's offline copy is read-only: nothing is queued for later
   // (architecture doc §4: no offline queue), so the composer is shut, not deferred.
   const readOnlyCopy = useShowingCopy();
@@ -396,8 +404,11 @@ export const Composer = memo(function Composer({
   );
 
   const [queue, setQueue, queueRef] = usePersistedQueue(session);
-  // Enter pressed while an upload is still in flight: send as soon as it lands.
-  const [sendQueued, setSendQueued] = useState(false);
+  // Enter pressed while an upload is still in flight: that message goes as soon as it lands.
+  // Asked each render while pressed: if `submit()` returns early while `send.isPending`,
+  // `questionPending`, `shut`, or `!stateIn` holds, the next render once those clear retries automatically.
+  const pressedSend = usePressedSend(attachmentState, () => textRef.current, (pressed, held) => submit({ text: pressed.text, attachments: held }));
+  const sendQueued = pressedSend.waiting;
 
   const deliveryQueue = useMemo(() => detail.summary.resident?.queuedMessages ?? [], [detail.summary.resident]);
   const delivery = useDeliveryPreviews(sessionKey(session), {
@@ -406,6 +417,13 @@ export const Composer = memo(function Composer({
     // runs; claude folds a steered one into its turn without an echo.
     receipts: detail.receipts, adoptQueue: source !== "claude",
   }, true);
+  // Guards the window between `mutate` being called and `isPending` becoming
+  // observable. The drain below is level-triggered, so that window is a render
+  // it could fire in twice — and because `dispatchNext` marks the head as
+  // sending synchronously, the second shot would not be a duplicate but
+  // something worse: message #2 overtaking #1 on the wire. A second press of
+  // send in that window is the same race (`submit`).
+  const dispatching = useRef(false);
   // Every message carries the id it was created with (`clientMessageId`), so a
   // retry of one the server already has is answered, not run again — see
   // `send-receipts.ts`. It stays in the outbox until the server has said yes.
@@ -493,7 +511,22 @@ export const Composer = memo(function Composer({
       }
       setQueue(afterSend(queueRef.current, request.message.clientMessageId, outcome, restored));
     },
+    // The mutation's own, not the call's: it runs whatever became of the
+    // observer (a `reset`, a remount), so the lock is never left taken.
+    onSettled: () => {
+      dispatching.current = false;
+    },
   });
+  // A send that never started lets the lock go, and its message waits for ▶ (`unsent`).
+  const startSend = (request: SendRequest) => {
+    dispatching.current = true;
+    try {
+      send.mutate(request);
+    } catch {
+      dispatching.current = false;
+      setQueue(withState(queueRef.current, request.message.clientMessageId, "unsent"));
+    }
+  };
 
   // A refused typed message (including any attachments), back into a composer
   // nobody has typed or attached into since.
@@ -508,7 +541,6 @@ export const Composer = memo(function Composer({
     const toRestore = request.attachments ?? [];
     if (toRestore.length > 0) {
       attachmentState.putBack(toRestore);
-      readyAttachmentsRef.current = storedAttachments(toRestore);
     }
     setTextImmediate(request.typedText ?? request.message.text);
     return true;
@@ -540,10 +572,14 @@ export const Composer = memo(function Composer({
   // session, and a spent one would keep the read-only block over a composer that
   // can send again. Dropping it when the frame stops saying external covers the
   // session released by whoever owned it.
+  // Never while a send is out: there is no refusal to drop then, and a reset
+  // would let go of the send under way.
   const scope = detail.summary.scope;
   const resetSend = send.reset;
+  const sendPending = useRef(false);
+  sendPending.current = send.isPending;
   useEffect(() => {
-    if (scope !== "external") resetSend();
+    if (scope !== "external" && !sendPending.current) resetSend();
   }, [scope, resetSend]);
 
   const interrupt = useMutation({
@@ -611,19 +647,12 @@ export const Composer = memo(function Composer({
   const sendUnknown = send.error instanceof SendUnknown;
   const sendRefused = send.isError && !sendUnknown;
   const queuePaused = (failed || sendRefused) && queue.length > 0;
-  const queueHeadAction = localQueueHeadAction({
-    source,
-    canSend,
-    injectionRunning,
-    sending: send.isPending,
-    steering: codexSteering,
-  });
   // The agent is blocked on a question, so what goes in next is its answer:
   // the server takes a message sent now as the question's free-text answer
   // rather than queueing it behind the turn that is waiting for it. The notice
-  // says so whenever that is true; the button and the placeholder only when
-  // *this* message is the one that will go — one typed behind messages this tab
-  // is still holding goes after them, and the first of those is the answer.
+  // says so whenever that is true; the button and the placeholder when *this*
+  // message will go as it — typed, it goes past what this tab still holds,
+  // none of which was written as the answer (`composerSendGates`).
   //
   // A `pending` question holds sending altogether: the field stays typable
   // (its draft is kept), but the answer belongs in the card, and a message
@@ -648,16 +677,28 @@ export const Composer = memo(function Composer({
     row: detail.summary,
   });
   const questionPending = questionHoldsSend(detail.questions);
-  const sendsAnswer = answering && canSend && queue.length === 0;
+  // What this tab has queued is held, as being shut holds it, while any
+  // question waits or the state is not known as it is (`composerSendGates`).
+  const gates = composerSendGates({ answering, questionPending, shut, live, agentUnknown: agent?.state === "unknown", canSend });
+  const { held, sendsAnswer } = gates;
+  const queueHeadAction = localQueueHeadAction({
+    source,
+    canSend,
+    injectionRunning,
+    sending: send.isPending,
+    steering: codexSteering,
+    held,
+  });
   const willQueue =
     !sendsAnswer &&
     stateIn &&
-    willQueueSend({
-      canSend,
-      localQueue: queue.length,
-      row: detail.summary,
-      injectionRunning,
-    });
+    (gates.unsure ||
+      willQueueSend({
+        canSend,
+        localQueue: queue.length,
+        row: detail.summary,
+        injectionRunning,
+      }));
   // The floating panel over the transcript names every live child, so the
   // strip's own one-liner would be the same sentence twice on one screen. It
   // keeps the line only for the case the panel stays away from: a turn in
@@ -675,31 +716,17 @@ export const Composer = memo(function Composer({
     [detail.items, injection, resident],
   );
 
-  // Guards the window between `mutate` being called and `isPending` becoming
-  // observable. The drain below is level-triggered, so that window is a render
-  // it could fire in twice — and because `dispatchNext` marks the head as
-  // sending synchronously, the second shot would not be a duplicate but
-  // something worse: message #2 overtaking #1 on the wire.
-  const dispatching = useRef(false);
   // The entry stays in the outbox, marked `sending`, until the server answers:
   // a page closed mid-send then knows to ask about it, rather than forgetting it.
   const dispatchEntry = (entry: OutgoingMessage | undefined) => {
-    if (dispatching.current || entry === undefined || !canSend || send.isPending) {
+    if (dispatching.current || entry === undefined || !canSend || held || send.isPending) {
       return;
     }
     // `unsent` keeps its id, `failed` gets a new one; see `prepareResend`.
     const message = prepareResend(entry);
-    dispatching.current = true;
     setQueue(queueRef.current.map((queued) =>
       queued.clientMessageId === entry.clientMessageId ? { ...message, state: "sending" as const } : queued));
-    send.mutate(
-      { message },
-      {
-        onSettled: () => {
-          dispatching.current = false;
-        },
-      },
-    );
+    startSend({ message });
   };
   const dispatchNext = () => dispatchEntry(queueRef.current[0]);
 
@@ -718,46 +745,47 @@ export const Composer = memo(function Composer({
         sending: send.isPending,
         // Never past a message whose fate is unknown, or one waiting on a decision.
         headBlocked: !headSendable(queue),
+        held,
       })
     ) {
       dispatchNext();
     }
   });
 
-  const { anyUploading, anyFailed } = attachmentState;
+  const { anyFailed } = attachmentState;
   useUnsavedState("session-draft", attachments.length > 0 || sendQueued || send.isPending || queue.length > 0);
 
-  const submit = () => {
-    const submittedText = textRef.current;
+  // A press (no `batch`), or a pressed one whose uploads have landed: whether it went.
+  const submit = (batch?: { text: string; attachments: ComposerAttachment[] }): boolean => {
+    const submittedText = batch?.text ?? textRef.current;
     const message = submittedText.trim();
+    // As of the last change, not the last render: a second press before the
+    // next render finds the attachments the first one took already gone.
+    const attached = batch?.attachments ?? attachmentState.latest();
     if (
-      (!message && attachments.length === 0) ||
+      (!message && attached.length === 0) ||
+      dispatching.current ||
       send.isPending ||
       shut ||
       !stateIn ||
       questionPending ||
       anyFailed
     ) {
-      return;
+      return false;
     }
-    if (anyUploading) {
-      // Uploads are already racing; fire the message the moment they land.
-      setSendQueued(true);
-      return;
+    if (attached.some((a) => a.status === "uploading")) {
+      // Uploads are already racing; this message goes the moment they land.
+      pressedSend.press({ text: submittedText, keys: attached.map((a) => a.key) });
+      return false;
     }
-    setSendQueued(false);
 
-    const submittedAttachments = [...attachments];
+    const submittedAttachments = [...attached];
     const { images, files } = attachmentPaths(submittedAttachments);
-    const immediate = canSend && queue.length === 0;
-    if (immediate) {
-      // Keep preview object URLs alive while the request is in flight so a
-      // refusal can put the attachments straight back into the composer.
-      attachmentState.take(submittedAttachments.map((a) => a.key));
-    } else {
-      attachmentState.clear();
-    }
-    readyAttachmentsRef.current = [];
+    const immediate = gates.typedGoesNow(queueRef.current.length);
+    // Keep preview object URLs alive while the request is in flight so a
+    // refusal can put the attachments straight back into the composer; a
+    // queued message carries paths, not previews.
+    attachmentState.take(submittedAttachments.map((a) => a.key), immediate);
     // Named here, once: every retry of this message is the same message.
     const out: OutgoingMessage = {
       clientMessageId: newClientMessageId(),
@@ -766,28 +794,18 @@ export const Composer = memo(function Composer({
       files: files.length > 0 ? files : undefined,
     };
     // The outbox holds it from here on, so the draft goes: a reload mid-send
-    // must find it in one place, not in the outbox *and* the composer.
-    setTextImmediate("");
+    // must find it in one place, not in the outbox *and* the composer. Not
+    // what was typed after a press, though: that is the next message.
+    if (!batch || textRef.current === submittedText) setTextImmediate("");
     // Busy, or already queued messages waiting: preserve order by appending.
     if (!immediate) {
       setQueue([...queueRef.current, out]);
-      return;
+      return true;
     }
     setQueue([...queueRef.current, { ...out, state: "sending" }]);
-    send.mutate({ message: out, typed: true, typedText: submittedText, attachments: submittedAttachments });
+    startSend({ message: out, typed: true, typedText: submittedText, attachments: submittedAttachments });
+    return true;
   };
-
-  // Runs each render (guarded by `sendQueued`): if `submit()` returns early
-  // while `send.isPending`, `questionPending`, `shut`, or `!stateIn` holds,
-  // the next render once those clear retries automatically.
-  useEffect(() => {
-    if (!sendQueued) return;
-    if (anyFailed) {
-      setSendQueued(false);
-      return;
-    }
-    if (!anyUploading) submit();
-  });
 
   if (otherDevice) {
     return (
@@ -822,7 +840,12 @@ export const Composer = memo(function Composer({
         onStop={bannerCanStop(banner) ? () => interrupt.mutate() : undefined}
       />
       {/* Decided only where the session can be reached: on a copy, or with its agent gone, shown and not offered. */}
-      <PendingPermissions permissions={pendingPermissions} session={shut || !stateIn ? undefined : { source, id }} hold={permissionHold} />
+      <PendingPermissions
+        permissions={pendingPermissions}
+        session={shut || !stateIn ? undefined : { source, id }}
+        // Not on a state that is not the session's as it is now, either.
+        hold={permissionHold ?? (live ? null : { note: t("waiting for the session's state as it is now…") })}
+      />
       <AnswerNotice show={answering} blocked={questionPending} />
       <AwaitingBackgroundNotice resident={residentOf(detail.summary)} />
       <RotationNotice source={source} id={id} rotation={detail.rotation} />
@@ -893,6 +916,7 @@ export const Composer = memo(function Composer({
         paused={queuePaused}
         steering={codexSteering}
         headAction={queueHeadAction}
+        held={held}
         checking={checkingReceipts}
         onSendHead={dispatchNext}
         onSteerHead={() => {
@@ -928,7 +952,7 @@ export const Composer = memo(function Composer({
           draftApiRef={draftApiRef}
           attachments={attachmentState}
           disabled={shut}
-          onSubmit={submit}
+          onSubmit={() => void submit()}
           placeholder={
             shut
               ? (detail.sendBlockReason ?? t("the device is offline — this is a read-only copy"))

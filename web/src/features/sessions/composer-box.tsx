@@ -17,7 +17,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { HostImage } from "@/components/host-file";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
-import { isSendKeydown, useImeComposition } from "@/lib/ime";
+import { isSendChord, isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 import { editableHere, insertAt } from "@/features/voice-input/insert";
@@ -26,6 +26,7 @@ import { VoiceControls, VoiceNotice } from "@/features/voice-input/voice-button"
 import { VoiceCancelled } from "@/features/voice-input/cancel-notice";
 import { VoiceModal } from "@/features/voice-input/voice-modal";
 import { autoGrowTextarea, cancelAutoGrowTextarea, useEnterSendsModifier } from "./composer-controls";
+import type { DraftAttachments } from "./draft-attachments";
 
 /** How many attachments one message carries at most. */
 export const MAX_ATTACHMENTS = 20;
@@ -91,10 +92,17 @@ let attachmentSequence = 0;
 /**
  * A composer's attachments, on the view's device: each file is uploaded
  * (`POST /api/uploads`, which needs no session) the moment it is added.
+ *
+ * With `shared` — a session's draft, which another pane may be composing too
+ * (`draft-attachments.ts`) — the uploaded ones are that set's: each one is
+ * added to it as it lands and taken out of it as it goes, and the list draws
+ * the set, with this composer's own uploads still going, and failed, after it.
  */
-export function useComposerAttachments(initial: () => ComposerAttachment[] = () => []) {
+export function useComposerAttachments(initial: () => ComposerAttachment[] = () => [], shared?: DraftAttachments) {
   const runtime = useMachineRuntime();
   const [attachments, setState] = useState<ComposerAttachment[]>(initial);
+  // The files the last add had no room for, named (never dropped unsaid).
+  const [refused, setRefused] = useState<string[]>([]);
   // The list as of the last change — what the next change starts from, and
   // `addFiles` counts its room in. Set here, not in a state updater: React
   // runs one of those at once only when nothing else on this component is
@@ -108,7 +116,7 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     setState(next);
   };
 
-  const uploadOne = async (entry: ComposerAttachment & { file: File }) => {
+  const uploadOne = async (entry: ComposerAttachment & { file: File }, giveBack?: () => void) => {
     const release = registerUnsavedState("upload");
     try {
       const form = new FormData();
@@ -124,26 +132,54 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
       if (res.status === 401) noteUnauthorized("/api/uploads");
       const body = (await res.json()) as { path?: string; name?: string; isImage?: boolean; error?: string };
       if (!res.ok || !body.path) throw new Error(body.error ?? "upload failed");
+      const path = body.path;
       update((prev) =>
         prev.map((a) =>
-          a.key === entry.key
-            ? { ...a, status: "ready", path: body.path, isImage: body.isImage ?? a.isImage, name: body.name ?? a.name }
-            : a,
+          a.key === entry.key ? { ...a, status: "ready", path, isImage: body.isImage ?? a.isImage, name: body.name ?? a.name } : a,
         ),
       );
+      // Unless it was removed while it went up.
+      const landed = current.current.find((a) => a.key === entry.key);
+      if (landed) shared?.add({ path, name: landed.name, isImage: landed.isImage });
     } catch (err) {
       const error = err instanceof Error ? err.message : "upload failed";
       update((prev) => prev.map((a) => (a.key === entry.key ? { ...a, status: "error", error } : a)));
     } finally {
+      giveBack?.();
       release();
     }
   };
 
-  // Uploads start the moment a file is added, so send is instant later.
+  // The shared set changed (here or in another pane): draw it, keeping this
+  // composer's entries for what it already has (their previews), then its own
+  // uploads still going and failed.
+  useEffect(() => {
+    if (!shared) return;
+    const sync = () => {
+      const prev = current.current;
+      const here = new Map(prev.flatMap((a) => (a.status === "ready" && a.path ? [[a.path, a] as const] : [])));
+      const kept = shared.ready().map((s): ComposerAttachment => here.get(s.path) ?? { key: `draft-${s.path}`, file: null, name: s.name, isImage: s.isImage, preview: "", status: "ready", path: s.path });
+      const next = [...kept, ...prev.filter((a) => a.status !== "ready")];
+      if (next.length === prev.length && next.every((a, i) => a === prev[i])) return;
+      prev.forEach((a) => a.status === "ready" && a.preview && !kept.includes(a) && URL.revokeObjectURL(a.preview));
+      update(() => next);
+    };
+    sync();
+    return shared.subscribe(sync);
+  }, [shared]);
+
+  /** The ready ones among `list`, by path: what the shared set knows them by. */
+  const pathsOf = (list: readonly ComposerAttachment[]) => storedAttachments(list).map((a) => a.path);
+
+  // Uploads start the moment a file is added, so send is instant later. The
+  // room is counted across every composer of a shared draft, uploads under way
+  // included; what does not fit is named, not dropped unsaid.
   const addFiles = (incoming: Iterable<File>) => {
     const list = [...incoming];
     if (!list.length) return;
-    const room = Math.max(0, MAX_ATTACHMENTS - current.current.length);
+    const taken = shared ? shared.count() + current.current.filter((a) => a.status === "error").length : current.current.length;
+    const room = Math.max(0, MAX_ATTACHMENTS - taken);
+    setRefused(list.slice(room).map((file) => file.name));
     const entries = list.slice(0, room).map((file) => {
       const isImage = file.type.startsWith("image/");
       return {
@@ -156,30 +192,41 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
       };
     });
     if (!entries.length) return;
+    const giveBack = shared?.reserve(entries.length);
     update((prev) => [...prev, ...entries]);
-    entries.forEach((entry) => void uploadOne(entry));
+    entries.forEach((entry) => void uploadOne(entry, giveBack));
   };
 
   const remove = (key: string) => {
-    update((prev) => {
-      const gone = prev.find((a) => a.key === key);
-      if (gone?.preview) URL.revokeObjectURL(gone.preview);
-      return prev.filter((a) => a.key !== key);
-    });
+    const gone = current.current.filter((a) => a.key === key);
+    gone.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
+    update((prev) => prev.filter((a) => a.key !== key));
+    shared?.remove(pathsOf(gone));
+    setRefused([]);
   };
 
   /** Empty the composer's list, previews and all: a message takes the paths, not the pictures. */
   const clear = () => {
-    current.current.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
+    const gone = current.current;
+    gone.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
     update(() => []);
+    shared?.remove(pathsOf(gone));
+    setRefused([]);
   };
 
   /**
    * Take these out of the list for a message that carries them. Their
-   * previews stay alive: the message shows them until it is accepted (which
-   * revokes them), or puts them back if it is refused ([`putBack`]).
+   * previews stay alive (unless `keepPreviews` is false): the message shows
+   * them until it is accepted (which revokes them), or puts them back if it is
+   * refused ([`putBack`]).
    */
-  const take = (keys: readonly string[]) => update((prev) => prev.filter((a) => !keys.includes(a.key)));
+  const take = (keys: readonly string[], keepPreviews = true) => {
+    const gone = current.current.filter((a) => keys.includes(a.key));
+    if (!keepPreviews) gone.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
+    update((prev) => prev.filter((a) => !keys.includes(a.key)));
+    shared?.remove(pathsOf(gone));
+    setRefused([]);
+  };
 
   /**
    * Put back what a refused message carried, in front of whatever was added
@@ -190,6 +237,8 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     const { kept, dropped } = mergeBack(list, current.current);
     dropped.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
     update(() => kept);
+    shared?.remove(pathsOf(dropped));
+    shared?.restore(storedAttachments(list));
     return dropped;
   };
 
@@ -198,11 +247,15 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
 
   return {
     attachments,
+    /** The list as of the last change, which a render may not have drawn yet. */
+    latest: () => current.current,
     addFiles,
     remove,
     clear,
     take,
     putBack,
+    /** The files the last add had no room for (at most [`MAX_ATTACHMENTS`]). */
+    refused,
     anyUploading,
     anyFailed: attachments.some((a) => a.status === "error"),
   };
@@ -434,6 +487,14 @@ export function ComposerBox({
           ))}
         </div>
       )}
+      {attachments.refused.length > 0 && (
+        <p data-attachments-refused="" data-signal="warn" className="px-2.5 pt-1.5 font-mono text-2xs break-words text-warn-fg">
+          {t("at most {{max}} attachments to a message, so these were not added: {{names}}", {
+            max: MAX_ATTACHMENTS,
+            names: attachments.refused.join(", "),
+          })}
+        </p>
+      )}
       <textarea
         ref={textareaRef}
         value={text}
@@ -461,7 +522,14 @@ export function ComposerBox({
           }
         }}
         onKeyDown={(e) => {
-          if (!isSendKeydown(e, enterSends ? false : enterSendsModifier)) return;
+          const modifier = enterSends ? false : enterSendsModifier;
+          // Held down, the chord repeats: one press is one message, and the
+          // repeats are not newlines in the field the press emptied either.
+          if (e.repeat && isSendChord(e, modifier)) {
+            e.preventDefault();
+            return;
+          }
+          if (!isSendKeydown(e, modifier)) return;
           // Nothing to send: the instant-chat form leaves the key to the field
           // (a newline); a session's composer swallows it, as it always has.
           if (enterSends && send.disabled) return;

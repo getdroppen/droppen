@@ -84,6 +84,7 @@ export function QuestionCard({
   record,
   session,
   answerable = session !== undefined,
+  held = false,
 }: {
   item: TranscriptItem;
   /** The server's record of this question, when it keeps one. */
@@ -92,6 +93,8 @@ export function QuestionCard({
   session?: QuestionSession;
   /** Whether this page answers it there (not another instance's session, or a copy). */
   answerable?: boolean;
+  /** Answers wait, though the draft can be filled in: the state on screen is not known to be current. */
+  held?: boolean;
 }) {
   const machine = useMachine();
   const toolUseId = item.toolUseId;
@@ -114,6 +117,7 @@ export function QuestionCard({
       session={session}
       draftKey={draftKey}
       answerable={answerable}
+      held={held}
     />
   );
 }
@@ -125,6 +129,7 @@ function RequestCard({
   session,
   draftKey,
   answerable,
+  held = false,
 }: {
   item: TranscriptItem;
   record: SessionQuestion | undefined;
@@ -132,6 +137,7 @@ function RequestCard({
   session: QuestionSession | undefined;
   draftKey: string | null;
   answerable: boolean;
+  held?: boolean;
 }) {
   const { t } = useTranslation();
   const api = useApi();
@@ -204,7 +210,7 @@ function RequestCard({
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (action: Settle) => {
-    if (!target || !takeDecision(target, action.kind === "look")) return;
+    if ((held && action.kind !== "look") || !target || !takeDecision(target, action.kind === "look")) return;
     try {
       settle.mutate({ target, action });
     } catch {
@@ -245,6 +251,7 @@ function RequestCard({
       question={question}
       draft={draft}
       busy={busy}
+      held={held}
       unconfirmed={unconfirmed}
       error={refusal}
       onDraft={setStoredDraft}
@@ -276,6 +283,7 @@ export function QuestionCardView({
   question,
   draft = EMPTY_DRAFT,
   busy = false,
+  held = false,
   unconfirmed = false,
   error = null,
   onDraft = () => {},
@@ -289,6 +297,8 @@ export function QuestionCardView({
   draft?: QuestionDraft;
   /** An answer or a dismissal is in flight: everything is disabled. */
   busy?: boolean;
+  /** Nothing is sent yet, though ticks and the Other text still go into the draft. */
+  held?: boolean;
   /** An answer went unanswered and the device could not say what became of it: nothing is sent until it can. */
   unconfirmed?: boolean;
   /** Why the last attempt failed, when it did not fail by losing a race. */
@@ -329,6 +339,7 @@ export function QuestionCardView({
             state={question.state}
             draft={draft}
             busy={busy}
+            held={held}
             shut={unconfirmed}
             error={error}
             onDraft={onDraft}
@@ -377,6 +388,7 @@ function OpenQuestion({
   state,
   draft,
   busy,
+  held,
   shut,
   error,
   onDraft,
@@ -387,6 +399,8 @@ function OpenQuestion({
   state: QuestionState;
   draft: QuestionDraft;
   busy: boolean;
+  /** Ticks and text go into the draft, and nothing is sent. */
+  held: boolean;
   /** Nothing can be pressed, with nothing on its way either (`unconfirmed`). */
   shut: boolean;
   error: string | null;
@@ -399,7 +413,7 @@ function OpenQuestion({
   const body = answerBody(entries, draft);
   const send = (from: QuestionDraft) => {
     const answer = answerBody(entries, from);
-    if (answer) onSubmit(answer);
+    if (answer && !held) onSubmit(answer);
   };
   return (
     // A disabled fieldset disables every control inside it, which is the whole
@@ -474,7 +488,7 @@ function OpenQuestion({
                 {tap && (
                   <button
                     type="button"
-                    disabled={other.trim() === ""}
+                    disabled={held || other.trim() === ""}
                     title={t("send answer")}
                     aria-label={t("send answer")}
                     onClick={() => send(draft)}
@@ -492,7 +506,7 @@ function OpenQuestion({
         {!tap && (
           <button
             type="button"
-            disabled={body === null}
+            disabled={held || body === null}
             onClick={() => send(draft)}
             data-variant="primary" className="h-7 bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40"
           >
@@ -502,6 +516,7 @@ function OpenQuestion({
         {onDismiss && (
           <button
             type="button"
+            disabled={held}
             onClick={onDismiss}
             title={t("the agent is told you chose not to answer, and carries on with its own judgement")}
             className="h-7 px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"

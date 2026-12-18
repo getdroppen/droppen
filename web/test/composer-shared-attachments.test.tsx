@@ -1,0 +1,326 @@
+// One session open in two panes is one draft, attachments and all
+// (`draft-attachments.ts`), mounted for real against a fake device whose
+// uploads land when the test says:
+//
+// - uploads landing in the same moment, one in each pane, both stay; so does
+//   one landing while the other pane's keystroke is on its way; and one
+//   removed stays removed.
+// - a send pressed while its upload is going up sends that message as it was
+//   pressed: the attachment added since, here or in the other pane, stays for
+//   the next one. Removing the held attachment lets the press go.
+// - the cap on a message holds across the panes and the uploads under way,
+//   and a file that does not fit is named, not dropped unsaid.
+// - a pressed send whose uploads land while the state is not known to be
+//   current joins the queue rather than going.
+//
+// `import * as React` because the test directory is outside the tsconfig's
+// `include`, so tsx compiles JSX here with the classic runtime.
+import * as React from "react";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { until } from "./live-dom.js";
+import { bootLiveTest } from "./live-harness.js";
+
+const harness = await bootLiveTest({ act: true, resizeObserver: true });
+const { act } = await import("react");
+const { Composer } = await import("../src/features/sessions/composer.js");
+const { MAX_ATTACHMENTS } = await import("../src/features/sessions/composer-box.js");
+const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
+const { flushSessionDraft, readSessionDraftSnapshot, sessionDraftKey, writeSessionDraft } = await import("../src/features/sessions/session-draft.js");
+const { acpAgentsKey } = await import("../src/features/sessions/acp-agent.js");
+type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
+type Transport = import("../src/lib/transport/index.js").Transport;
+
+const { LOCAL } = harness;
+URL.createObjectURL = () => "blob:preview";
+URL.revokeObjectURL = () => undefined;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = (ms = 40) => act(async () => void (await sleep(ms)));
+const click = (el: Element) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+
+interface Posted {
+  path: string;
+  body: Record<string, unknown>;
+}
+
+const READS: Record<string, unknown> = {
+  "/api/prefs": { composerSend: "enter", transcriptStyle: "flat" },
+  "/api/composer-prefs": { defaults: {}, sessions: {} },
+  "/api/models": { source: "cache", models: [{ id: "sonnet", label: "Sonnet", efforts: ["low", "high"], defaultEffort: "high" }] },
+  "/api/accounts": { accounts: [], local: null },
+  "/api/quota": { accounts: [], claude: null, codex: null },
+  "/api/acp/agents": { agents: [], presets: [] },
+};
+
+/**
+ * The device's uploads, named in the order the test adds the files (`order`):
+ * the multipart body a jsdom form makes is not one Node can read back. One in
+ * `slow` waits for `land(name)`, any other lands at once, as `/uploads/<name>`.
+ */
+function uploads(order: string[] = [], slow: string[] = []) {
+  const waiting = new Map<string, () => void>();
+  const gates = new Map(slow.map((name) => [name, new Promise<void>((resolve) => waiting.set(name, resolve))]));
+  let n = 0;
+  return {
+    answer: async (_request: Request) => {
+      const name = order[n++] ?? `file-${n}.txt`;
+      await gates.get(name);
+      return Response.json({ path: `/uploads/${name}`, name, isImage: false });
+    },
+    land: (...names: string[]) => names.forEach((name) => waiting.get(name)?.()),
+  };
+}
+
+function device(posted: Posted[], upload: (request: Request) => Promise<Response>): Transport {
+  return {
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "GET" && url.pathname in READS) return Response.json(READS[url.pathname]);
+      if (url.pathname.endsWith("/checklist")) return Response.json({ done: 0, total: 0, items: [] });
+      if (url.pathname === "/api/uploads" && request.method === "POST") return upload(request);
+      if (request.method === "POST") {
+        const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
+        posted.push({ path: url.pathname, body });
+        return Response.json({ ok: true, qid: `q-${posted.length}` });
+      }
+      return Response.json({});
+    },
+    socketUrl: async (path) => path,
+    openSocket: harness.noopSocket,
+  };
+}
+
+function feed(id: string): FeedState {
+  return {
+    items: [], startIndex: 0, endIndex: 0, totalItems: 0, hasMoreBefore: false,
+    summary: {
+      source: "claude", id, title: "a demo session", cwd: "/home/demo/app", updatedAt: "2026-12-01T10:00:00Z", startedAt: "2026-12-01T09:00:00Z",
+      scope: "owned", status: "idle", activity: "idle", unread: false, unreadCount: 0, resident: null,
+    },
+    canSend: true, sendBlockReason: null, injection: null, permissions: [], questions: [], receipts: [],
+    cliChoice: { model: "sonnet", effort: "high", permission: "acceptEdits", at: "2026-12-01T09:30:00Z" },
+    account: null, rotation: null, contextTokens: 1200, contextWindow: 200000, claudeRoot: "local", isLive: true,
+  } as unknown as FeedState;
+}
+
+/** Panes `names` on one session, side by side, their state as `live` says (moved with `setLive`). */
+async function mountPanes(transport: Transport, id: string, names: string[], live = true) {
+  harness.openLocalMachine(transport);
+  const drafts = createDraftStore();
+  let setLive!: (live: boolean) => void;
+  function Panes() {
+    const [isLive, set] = React.useState(live);
+    setLive = set;
+    return (
+      <>
+        {names.map((name) => (
+          <div key={name} data-pane={name}>
+            <Composer source="claude" id={id} detail={feed(id)} live={isLive} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+          </div>
+        ))}
+      </>
+    );
+  }
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<Panes />, { flushMs: 60, seed: (client) => client.setQueryData(acpAgentsKey(LOCAL), READS["/api/acp/agents"]) });
+  });
+  return {
+    live: (next: boolean) => act(async () => setLive(next)),
+    unmount: () => {
+      flushSessionDraft();
+      page.unmount();
+      localStorage.clear();
+    },
+  };
+}
+
+const field = (pane: string) => document.querySelector<HTMLTextAreaElement>(`[data-pane="${pane}"] textarea`)!;
+const names = (pane: string) =>
+  [...document.querySelectorAll(`[data-pane="${pane}"] [data-attachment] button`)].map((b) => (b.getAttribute("aria-label") ?? "").replace(/^remove /, ""));
+const stored = (id: string) => readSessionDraftSnapshot(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }));
+const messages = (posted: Posted[]) => posted.filter((p) => p.path.endsWith("/message"));
+const nativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+function typeInto(box: HTMLTextAreaElement, value: string) {
+  nativeValue.call(box, value);
+  box.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
+function paste(box: HTMLTextAreaElement, ...files: string[]) {
+  const event = new window.Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { files: files.map((name) => new window.File([name], name, { type: "text/plain" })) } });
+  box.dispatchEvent(event);
+}
+const enter = (box: HTMLTextAreaElement) => box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+/* ── one set for both panes ─────────────────────────────────────────────── */
+
+test("two uploads landing in the same moment, one in each pane, both stay, in both panes and in the draft", async (t) => {
+  const posted: Posted[] = [];
+  const id = "same-moment";
+  const up = uploads(["a.txt", "b.txt"], ["a.txt", "b.txt"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "a.txt"));
+  await act(async () => void paste(field("b"), "b.txt"));
+  await settle();
+  await act(async () => {
+    up.land("a.txt", "b.txt");
+    await sleep(60);
+  });
+  await settle(60);
+  assert.deepEqual(names("a").sort(), ["a.txt", "b.txt"], "pane A has both");
+  assert.deepEqual(names("b").sort(), ["a.txt", "b.txt"], "pane B has both");
+  flushSessionDraft();
+  assert.deepEqual(stored(id).attachments?.map((a) => a.name).sort(), ["a.txt", "b.txt"], "and so does the draft");
+});
+
+test("an upload landing while the other pane's keystroke is on its way stays", async (t) => {
+  const posted: Posted[] = [];
+  const id = "keystroke";
+  const up = uploads(["a.txt"], ["a.txt"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "a.txt"));
+  await settle();
+  // In one turn, before anything is drawn: pane A's upload lands, then pane B is typed into.
+  await act(async () => {
+    up.land("a.txt");
+    await sleep(30);
+    typeInto(field("b"), "see the file");
+  });
+  await settle(60);
+  assert.deepEqual(names("a"), ["a.txt"], "pane A keeps its upload");
+  assert.deepEqual(names("b"), ["a.txt"], "pane B has it");
+  flushSessionDraft();
+  assert.deepEqual(stored(id).attachments?.map((a) => a.name), ["a.txt"]);
+  assert.equal(stored(id).text, "see the file");
+});
+
+test("an attachment removed in one pane is gone from both, and typing does not bring it back", async (t) => {
+  const posted: Posted[] = [];
+  const id = "removed";
+  writeSessionDraft(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }), "", [{ path: "/uploads/old.txt", name: "old.txt", isImage: false }]);
+  const page = await mountPanes(device(posted, uploads().answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  assert.deepEqual(names("a"), ["old.txt"]);
+  assert.deepEqual(names("b"), ["old.txt"]);
+  await act(async () => void click(document.querySelector('[data-pane="a"] [data-attachment] button')!));
+  await settle();
+  assert.deepEqual(names("b"), [], "removed in pane A, gone from pane B");
+  await act(async () => void typeInto(field("b"), "without it"));
+  await act(async () => void typeInto(field("a"), "without it, really"));
+  await settle(60);
+  flushSessionDraft();
+  assert.deepEqual([names("a"), names("b")], [[], []], "typing in either does not bring it back");
+  assert.equal(stored(id).attachments, undefined, "nor does the draft");
+});
+
+/* ── a pressed send is the message as it was pressed ────────────────────── */
+
+test("a send pressed while its upload goes up sends that message alone: what the other pane added since stays", async (t) => {
+  const posted: Posted[] = [];
+  const id = "pressed-batch";
+  const up = uploads(["report.pdf", "later.txt"], ["report.pdf"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "report.pdf"));
+  await act(async () => void typeInto(field("a"), "the report"));
+  await act(async () => void enter(field("a")));
+  await settle();
+  assert.deepEqual(messages(posted), [], "waiting for the upload");
+  // Meanwhile pane B attaches something of its own, which lands at once.
+  await act(async () => void paste(field("b"), "later.txt"));
+  await settle(60);
+  assert.ok(names("a").includes("later.txt"), "pane A shows it too");
+
+  await act(async () => {
+    up.land("report.pdf");
+    await sleep(60);
+  });
+  await until("the message", () => messages(posted).length === 1);
+  assert.equal(messages(posted)[0]!.body.text, "the report");
+  assert.deepEqual(messages(posted)[0]!.body.files, ["/uploads/report.pdf"], "only the attachment held by the press");
+  await settle(60);
+  assert.deepEqual(names("a"), ["later.txt"], "the later one stays, for the next message");
+  assert.deepEqual(names("b"), ["later.txt"]);
+  flushSessionDraft();
+  assert.deepEqual(stored(id).attachments?.map((a) => a.name), ["later.txt"]);
+});
+
+test("removing the attachment a press is waiting on lets the press go: nothing is sent, the text stays", async (t) => {
+  const posted: Posted[] = [];
+  const id = "pressed-removed";
+  const up = uploads(["big.zip"], ["big.zip"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "big.zip"));
+  await act(async () => void typeInto(field("a"), "the archive"));
+  await act(async () => void enter(field("a")));
+  await settle();
+  await act(async () => void click(document.querySelector('[data-pane="a"] [data-attachment] button')!));
+  await act(async () => {
+    up.land("big.zip");
+    await sleep(60);
+  });
+  await settle(60);
+  assert.deepEqual(messages(posted), [], "the message it was is not the message left");
+  assert.equal(field("a").value, "the archive", "and what was typed is still there to send");
+});
+
+test("a pressed send whose upload lands while the state is not known to be current joins the queue, and goes once it is", async (t) => {
+  const posted: Posted[] = [];
+  const id = "pressed-stale";
+  const up = uploads(["notes.txt"], ["notes.txt"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a"], false);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "notes.txt"));
+  await act(async () => void typeInto(field("a"), "with notes"));
+  await act(async () => void enter(field("a")));
+  await act(async () => {
+    up.land("notes.txt");
+    await sleep(60);
+  });
+  await settle(60);
+  assert.deepEqual(messages(posted), [], "not sent on a state that may be gone");
+  assert.match(document.body.textContent ?? "", /with notes/, "kept in the queue");
+  await page.live(true);
+  await until("the queued message", () => messages(posted).length === 1);
+  assert.deepEqual(messages(posted)[0]!.body.files, ["/uploads/notes.txt"]);
+});
+
+/* ── the cap, across panes ──────────────────────────────────────────────── */
+
+test(`two panes at ${MAX_ATTACHMENTS - 1} cannot make ${MAX_ATTACHMENTS + 1}: the file that does not fit is named`, async (t) => {
+  const posted: Posted[] = [];
+  const id = "cap";
+  const kept = Array.from({ length: MAX_ATTACHMENTS - 1 }, (_, i) => ({ path: `/uploads/kept-${i}.txt`, name: `kept-${i}.txt`, isImage: false }));
+  writeSessionDraft(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }), "", kept);
+  const up = uploads(["one-more.txt", "first.txt", "second.txt"], ["one-more.txt"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a", "b"]);
+  t.after(() => page.unmount());
+  assert.equal(names("a").length, MAX_ATTACHMENTS - 1);
+  // Pane A's upload is on its way and holds the last place; pane B's finds none.
+  await act(async () => void paste(field("a"), "one-more.txt"));
+  await act(async () => void paste(field("b"), "and-another.txt"));
+  await settle();
+  const refused = document.querySelector('[data-pane="b"] [data-attachments-refused]');
+  assert.ok(refused, "pane B says what it could not add");
+  assert.match(refused!.textContent ?? "", /and-another\.txt/);
+  assert.match(refused!.textContent ?? "", new RegExp(`at most ${MAX_ATTACHMENTS}`));
+  await act(async () => {
+    up.land("one-more.txt", "and-another.txt");
+    await sleep(60);
+  });
+  await settle(60);
+  assert.equal(names("a").length, MAX_ATTACHMENTS, "the cap, and no more");
+  assert.equal(names("b").length, MAX_ATTACHMENTS);
+  assert.ok(!names("a").includes("and-another.txt"));
+
+  // One pane alone: of two files with one place left, the one that fits goes and the other is named.
+  await act(async () => void click(document.querySelector('[data-pane="a"] [data-attachment] button')!));
+  await settle();
+  await act(async () => void paste(field("a"), "first.txt", "second.txt"));
+  await settle(60);
+  assert.ok(names("a").includes("first.txt"));
+  assert.match(document.querySelector('[data-pane="a"] [data-attachments-refused]')?.textContent ?? "", /second\.txt/);
+});
