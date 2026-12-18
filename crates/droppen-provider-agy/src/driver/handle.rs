@@ -232,7 +232,10 @@ impl Handle {
         if !state.active && !state.preparing {
             return false;
         }
-        self.tx.send(Cmd::Interrupt(state.turns)).is_ok()
+        // A session still reopening has run no turn here yet: the message
+        // that reopens it runs as the first, which this stops once it starts.
+        // Every other turn is counted as soon as it is prepared.
+        self.tx.send(Cmd::Interrupt(state.turns.max(1))).is_ok()
     }
 
     pub(crate) fn permission_picked(&self, permission: &str) {

@@ -3,7 +3,8 @@
 //! reload that takes minutes holds up no other start — another CLI's, or an
 //! ACP agent's. The message that reopens the session runs first, one sent
 //! meanwhile runs after it, an archive finds the session starting or that
-//! message on its way, and a reopen given up on leaves nothing behind.
+//! message on its way, a stop stops that message's turn, and a reopen given
+//! up on leaves nothing behind.
 
 use droppen_provider::{InjectError, Sent};
 
@@ -205,6 +206,42 @@ async fn a_cold_resume_holds_the_spawn_gate_only_to_take_the_sessions_place() {
     );
     let loads = cold.loads();
     assert_eq!(loads.len(), 1, "one reload for both: {loads:?}");
+}
+
+/// A stop asked for while the session reloads stops the turn of the message
+/// that reopens it, once that turn starts; here Antigravity, which does not
+/// stop on `session/cancel`, is ended for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_a_session_reopens_stops_the_turn_of_the_message_that_reopens_it() {
+    let cold = Cold::new().await;
+    cold.hold_load();
+    let first = cold.send("HOLD_TURN stop me");
+    until("session/load", || cold.loads().len() == 1).await;
+    assert!(cold.agy().run().interrupt(&cold.id), "a stop for a session starting is taken");
+
+    cold.release_load();
+    tokio::time::timeout(Duration::from_secs(20), first)
+        .await
+        .expect("in time")
+        .expect("joined")
+        .expect("taken");
+    let transcript = crate::sessions::store(&cold.runs().host.paths)
+        .locate_flat(&cold.id)
+        .await
+        .expect("its transcript");
+    // Well before the fake agy's held turn ends by itself, 15 s on.
+    let stopped = tokio::time::timeout(Duration::from_secs(8), async {
+        while !std::fs::read_to_string(&transcript)
+            .unwrap_or_default()
+            .contains("did not stop after cancel; terminated")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    cold.release_turn();
+    assert!(stopped.is_ok(), "the stop ended the first turn");
+    assert_eq!(cold.prompts(), ["first turn", "HOLD_TURN stop me"]);
 }
 
 /// A cold resume whose sender is given up on before the reload is done takes
