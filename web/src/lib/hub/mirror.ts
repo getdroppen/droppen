@@ -687,6 +687,8 @@ export class MachineMirror {
   private followingSessions: boolean;
   /** What the page shows of the machine ({@link setView}): in use on its copy or not, and the sessions views show there (`source/id`). */
   private view: { onCopy: boolean; sessions: ReadonlySet<string> } = { onCopy: false, sessions: new Set() };
+  /** The sessions the last {@link reconcile} wants followed: a slot read back once it wants it no more is not followed for it. */
+  private wanted: ReadonlySet<string> = new Set();
 
   constructor(private readonly opts: MirrorOptions) {
     this.transact = opts.transact ?? deviceTransact;
@@ -970,9 +972,10 @@ export class MachineMirror {
     return refs.filter((r): r is OpenedRef => r !== null);
   }
 
-  /** This page's opened list as it is stored. */
+  /** This page's opened list as it is stored (and only its entries kept as sealed: no more of them than the list holds). */
   private async sealOpened(list: readonly OpenedRef[]): Promise<StoredOpened[]> {
     const { account, machine } = this.opts;
+    for (const key of [...this.sealedOpened.keys()]) if (!list.some((ref) => ref.hex === key)) this.sealedOpened.delete(key);
     return Promise.all(
       list.map(async (ref) => {
         const known = this.sealedOpened.get(ref.hex);
@@ -1077,8 +1080,10 @@ export class MachineMirror {
     return slot;
   }
 
+  /** Follow a session's copy (not one with no name to follow: no key for its epoch); what an earlier follow heard — nothing there yet — this one says again. */
   private startFollowing(slot: SessionSlot): void {
-    if (slot.sub || slot.missing || this.closed) return;
+    if (slot.sub || !slot.place || this.closed) return;
+    slot.missing = false;
     const sub = this.follow(slot, (change) => {
       this.wake(slot);
       // A heartbeat moves no item.
@@ -1302,7 +1307,7 @@ export class MachineMirror {
   private reconcile(): void {
     if (this.closed || !this.opts.source?.keyed) return;
     const rows = this.rows() ?? [];
-    const want = new Set<string>();
+    const want = (this.wanted = new Set<string>());
     if (this.followingSessions) {
       for (const row of warmRows(rows)) want.add(`${row.source}/${row.id}`);
       for (const o of this.opened.slice(0, FOLLOWED_OPENED)) want.add(`${o.source}/${o.id}`);
@@ -1310,7 +1315,7 @@ export class MachineMirror {
     for (const key of want) {
       const [source, ...rest] = key.split("/");
       const slot = this.sessionSlot(source!, rest.join("/"));
-      if (slot) void slot.loaded.then(() => this.startFollowing(slot));
+      if (slot) void slot.loaded.then(() => this.wanted.has(key) && this.sessions.get(key) === slot && this.startFollowing(slot));
     }
     const opened = new Set(this.opened.map((o) => `${o.source}/${o.id}`));
     for (const [key, slot] of this.sessions) {
