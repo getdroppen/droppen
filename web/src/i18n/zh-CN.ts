@@ -96,6 +96,7 @@ export const zhCN: Record<string, string> = {
   "Please look at the attached file(s).": "请查看附带的文件。",
   "attach files (or paste into the message box)": "附加文件（或直接粘贴到输入框）",
   "remove attachment": "移除附件",
+  "remove {{name}}": "移除 {{name}}",
   "remove the failed attachment to send": "移除失败的附件后才能发送",
   "drag to resize": "拖拽调整宽度",
   "view image": "查看图片",

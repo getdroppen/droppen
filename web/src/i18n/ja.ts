@@ -96,6 +96,7 @@ export const ja: Record<string, string> = {
   "Please look at the attached file(s).": "添付したファイルを見てください。",
   "attach files (or paste into the message box)": "ファイルを添付（または入力欄に貼り付け）",
   "remove attachment": "添付を削除",
+  "remove {{name}}": "{{name}} を削除",
   "remove the failed attachment to send": "送信するには失敗した添付を削除してください",
   "drag to resize": "ドラッグで幅を調整",
   "view image": "画像を表示",

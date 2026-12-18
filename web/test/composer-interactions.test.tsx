@@ -265,8 +265,8 @@ test("a failed upload's remove button is always there to press, and removing it 
   });
   await settle(60);
   assert.ok(document.body.textContent?.includes("remove the failed attachment to send"), "sending is held by the failure");
-  const remove = document.querySelector<HTMLButtonElement>('[data-attachment] button[aria-label="remove attachment"]');
-  assert.ok(remove, "the failed attachment has a remove button with a name");
+  const remove = document.querySelector<HTMLButtonElement>('[data-attachment] button[aria-label="remove report.pdf"]');
+  assert.ok(remove, "the failed attachment has a remove button, named by its file");
   const classes = remove.className.split(/\s+/);
   assert.ok(!classes.includes("hidden"), `not display:none until a hover no phone or keyboard can give (${remove.className})`);
   assert.ok(!classes.includes("opacity-0"), "and not invisible: a failed one shows its × outright");
@@ -281,19 +281,26 @@ test("a failed upload's remove button is always there to press, and removing it 
   assert.deepEqual(messages(posted), ["the report"]);
 });
 
-test("a ready attachment's remove button is reachable without a hover: by Tab, and outright on a touch screen", async (t) => {
+test("a ready attachment's remove button is reachable without a hover: by Tab, and outright on a touch screen, a mouse beside it or not", async (t) => {
   const posted: Posted[] = [];
   const id = "ready-upload";
   const page = await mountComposer(device(posted), "claude", id, feed("claude", id));
   t.after(() => page.unmount());
   const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
   await act(async () => void paste(box, new window.File(["x"], "notes.txt", { type: "text/plain" })));
+  await act(async () => void paste(box, new window.File(["y"], "plan.txt", { type: "text/plain" })));
   await settle(60);
-  const remove = document.querySelector<HTMLButtonElement>('[data-attachment] button[aria-label="remove attachment"]');
+  // A pasted file is named as the chip shows it; the button says that name.
+  const chips = [...document.querySelectorAll("[data-attachment]")];
+  const names = chips.map((chip) => chip.querySelector("button")?.getAttribute("aria-label"));
+  assert.deepEqual(names, chips.map((chip) => `remove ${chip.querySelector(".truncate")?.textContent}`), "each remove button says which file it removes");
+  assert.equal(new Set(names).size, 2, `not the same name twice (${JSON.stringify(names)})`);
+  const remove = chips[0]!.querySelector<HTMLButtonElement>("button");
   assert.ok(remove, "the remove button");
   const classes = remove.className.split(/\s+/);
   assert.ok(!classes.includes("hidden"), "in the tab order, not display:none");
-  for (const shown of ["group-hover:opacity-100", "group-focus-within:opacity-100", "focus-visible:opacity-100", "pointer-coarse:opacity-100"]) {
+  // `any-pointer`: a touch screen beside a mouse (a laptop's, a tablet's keyboard cover) has no hover to give either.
+  for (const shown of ["group-hover:opacity-100", "group-focus-within:opacity-100", "focus-visible:opacity-100", "any-pointer-coarse:opacity-100"]) {
     assert.ok(classes.includes(shown), `${shown} (${remove.className})`);
   }
   assert.ok(classes.some((c) => /^after:-inset-/.test(c)), "and a press target larger than the 14px mark");
