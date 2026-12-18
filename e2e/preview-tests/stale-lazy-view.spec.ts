@@ -363,17 +363,20 @@ async function triggerSwUpdate(page: Page): Promise<void> {
     if (!("serviceWorker" in navigator)) return;
     const reg = await navigator.serviceWorker.getRegistration();
     if (!reg) return;
-    let sawUpdate = Boolean(reg.installing || reg.waiting);
+    // Wait for the worker this update brings to control the page, not for any
+    // controllerchange: the worker the page loaded with may still claim it.
+    let fresh = reg.installing ?? reg.waiting;
     const onUpdateFound = () => {
-      sawUpdate = true;
+      fresh = reg.installing;
     };
     reg.addEventListener("updatefound", onUpdateFound, { once: true });
-    const changed = new Promise<void>((resolveChange) => {
-      navigator.serviceWorker.addEventListener("controllerchange", () => resolveChange(), { once: true });
-    });
     await reg.update();
-    if (!sawUpdate && !reg.installing && !reg.waiting) return;
-    await Promise.race([changed, new Promise((r) => setTimeout(r, 8000))]);
+    fresh ??= reg.installing ?? reg.waiting;
+    if (!fresh) return;
+    const deadline = Date.now() + 8000;
+    while (navigator.serviceWorker.controller !== fresh && fresh.state !== "redundant" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
   });
 }
 
