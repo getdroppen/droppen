@@ -538,3 +538,129 @@ test("the opened list's entries are kept sealed only for the sessions still on i
   assert.ok(sealed.size <= KEPT_OPENED, `${sealed.size} sealed entries kept for an opened list of at most ${KEPT_OPENED}`);
   mirror.close();
 });
+
+/**
+ * A {@link HandSource} that names a session under its index entry's epoch
+ * (`se`; absent: 0), and only under an epoch whose key it holds — keys come
+ * later with {@link addKey}. A naming `hold` says is held until {@link release}
+ * (a read of the device that takes a while).
+ */
+class EpochSource extends HandSource {
+  readonly held = new Set<number>([0]);
+  hold: (name: Extract<CopyName, { kind: "session" }>) => boolean = () => false;
+  private readonly waiting: (() => void)[] = [];
+  private readonly keyFns = new Set<() => void>();
+  override onKeys(fn: () => void) {
+    this.keyFns.add(fn);
+    return () => void this.keyFns.delete(fn);
+  }
+  override async places(name: CopyName) {
+    if (name.kind !== "session") return [name.kind];
+    if (this.hold(name)) await new Promise<void>((resolve) => this.waiting.push(resolve));
+    const se = typeof name.se === "number" ? name.se : 0;
+    return this.held.has(se) ? [`session/${name.source}/${name.id}@${se}`] : [];
+  }
+  release() {
+    for (const go of this.waiting.splice(0)) go();
+  }
+  waits() {
+    return this.waiting.length;
+  }
+  addKey(se: number) {
+    this.held.add(se);
+    for (const fn of [...this.keyFns]) fn();
+  }
+  /** The epochs session `id` was followed under, every follow so far. */
+  followedUnder(id: string) {
+    return this.follows.filter((f) => f.name.kind === "session" && f.name.id === id).map((f) => (f.name as { se?: unknown }).se ?? 0);
+  }
+}
+
+async function epochWorld() {
+  const source = new EpochSource();
+  const mirror = new MachineMirror({ account: "a-1", machine: "m-1", source, persist: false, sweep: false, followSessions: false });
+  await mirror.start();
+  const index = source.follows.find((f) => f.name.kind === "index")!;
+  let asOf = 0;
+  /** The index, with session `a` named under epoch `se`. */
+  const indexSays = (se: number) => {
+    asOf++;
+    index.events.onState({ state: { rows: { "claude/a": { ...row("a", "2026-10-02T00:00:00.000Z"), se } }, asOf }, at: markAt(asOf), reset: true, bodies: [], freshestMs: asOf });
+  };
+  return { source, mirror, indexSays };
+}
+
+test("a warm session renamed while followed, its new copy still being read when the page switches away, is not followed once that read lands", async () => {
+  const { source, mirror, indexSays } = await epochWorld();
+  source.held.add(1);
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  await until(() => followedSessions(source).join() === "a");
+  // The machine moves it to epoch 1: the rename names it (the first naming), and the new slot's read is held up.
+  let namings = 0;
+  source.hold = (name) => name.se === 1 && ++namings === 2;
+  indexSays(1);
+  await until(() => source.waits() === 1, "the new slot's read is under way");
+  assert.deepEqual(followedSessions(source), [], "the old follow is let go of");
+  mirror.setFollowSessions(false);
+  source.release();
+  await settle();
+  await flush(10);
+  assert.deepEqual(followedSessions(source), [], "the switch away holds once the read lands");
+  // Wanted again: followed under its new epoch.
+  mirror.setFollowSessions(true);
+  await until(() => followedSessions(source).join() === "a");
+  assert.equal(source.followedUnder("a").at(-1), 1);
+  mirror.close();
+});
+
+test("a session whose epoch changes while its copy is read is followed under the new epoch, never the old", async () => {
+  const { source, mirror, indexSays } = await epochWorld();
+  source.held.add(1);
+  source.hold = (name) => name.se === 0;
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  await until(() => source.waits() === 1, "its copy is being read");
+  source.hold = () => false;
+  indexSays(1);
+  source.release();
+  await until(() => followedSessions(source).join() === "a", "followed");
+  await settle();
+  assert.deepEqual(source.followedUnder("a"), [1], "under the new epoch only");
+  mirror.close();
+});
+
+test("a session renamed twice, the first rename's copy read last, is followed under the newest epoch", async () => {
+  const { source, mirror, indexSays } = await epochWorld();
+  source.held.add(1);
+  source.held.add(2);
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  await until(() => followedSessions(source).join() === "a");
+  // Moved to 1: the new slot's read is held; moved to 2 meanwhile, and that read goes first.
+  let namings = 0;
+  source.hold = (name) => name.se === 1 && ++namings === 2;
+  indexSays(1);
+  await until(() => source.waits() === 1);
+  source.hold = () => false;
+  indexSays(2);
+  await settle();
+  source.release();
+  await until(() => source.followedUnder("a").at(-1) === 2, "followed under the newest");
+  await settle();
+  assert.deepEqual(followedSessions(source), ["a"]);
+  assert.ok(!source.followedUnder("a").includes(1), "never under the one in between");
+  mirror.close();
+});
+
+test("a session named under an epoch this device held no key for is followed once that key comes, the same epoch", async () => {
+  const { source, mirror, indexSays } = await epochWorld();
+  indexSays(1);
+  mirror.setFollowSessions(true);
+  await settle();
+  assert.deepEqual(followedSessions(source), [], "no key for its epoch: no name to follow");
+  source.addKey(1);
+  await until(() => followedSessions(source).join() === "a", "followed once the key is in");
+  assert.deepEqual(source.followedUnder("a"), [1]);
+  mirror.close();
+});

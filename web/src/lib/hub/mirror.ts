@@ -758,6 +758,8 @@ export class MachineMirror {
   private async begin(source: CopySource): Promise<void> {
     if (this.started) return;
     this.started = true;
+    // Keys that come later (an epoch a session is named under that this device held no key for): named again then.
+    this.offKeys ??= source.onKeys(() => void this.renameSessions());
     const [indexPlaces, statusPlaces] = await Promise.all([source.places({ kind: "index" }), source.places({ kind: "status" })]);
     if (!indexPlaces.length || this.closed) return;
     const { account, machine } = this.opts;
@@ -868,10 +870,11 @@ export class MachineMirror {
   private async renameSessions(): Promise<void> {
     for (const [key, slot] of [...this.sessions]) {
       const se = (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se;
-      if (se === slot.se || !slot.settled || this.closed) continue;
+      // Named under another epoch now — or under one this device held no key for, which may have come since.
+      if ((se === slot.se && slot.place) || !slot.settled || this.closed) continue;
       const place = await this.placeOf(slot.source, slot.id, se);
       if (this.closed || this.sessions.get(key) !== slot) continue;
-      if (place && place === slot.place) {
+      if (place ? place === slot.place : !slot.place) {
         slot.se = se;
         continue;
       }
@@ -894,7 +897,8 @@ export class MachineMirror {
           );
         });
       }
-      if (followed) void next.loaded.then(() => this.startFollowing(next));
+      // Followed again only if it is still wanted once its copy is read (the page may have moved on meanwhile).
+      void next.loaded.then(() => this.followIfWanted(next));
       this.emit({ kind: "session", key, fromIndex: null });
     }
   }
@@ -1046,9 +1050,28 @@ export class MachineMirror {
       }
     })().finally(() => {
       slot.settled = true;
+      // Named under another epoch while it was read (`renameSessions` waits for the read): replaced now, its read followed by nobody.
+      if (this.sessions.get(key) === slot && !this.current(slot)) void this.renameSessions();
     });
     this.sessions.set(key, slot);
     return slot;
+  }
+
+  /** Whether `slot` is its session's, named under the epoch its index entry gives it now (else `renameSessions` replaces it). */
+  private current(slot: SessionSlot): boolean {
+    return !this.closed && this.sessions.get(slot.key) === slot && (this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se === slot.se;
+  }
+
+  /**
+   * Follow `slot` if the page still wants it as things stand now — the slot
+   * {@link current}, and the session among those the latest reconcile wants,
+   * waited on, or shown on the copy — not as they stood when its read of the
+   * device was asked for (a reconcile's, a rename's). A reader that asks for
+   * the session follows it itself ({@link session}).
+   */
+  private followIfWanted(slot: SessionSlot): void {
+    if (!this.current(slot)) return;
+    if (this.wanted.has(slot.key) || slot.waiters.size > 0 || (this.view.onCopy && this.view.sessions.has(slot.key))) this.startFollowing(slot);
   }
 
   /** Follow a session's copy (not one with no name to follow: no key for its epoch); what an earlier follow heard — nothing there yet — this one says again. */
@@ -1229,8 +1252,9 @@ export class MachineMirror {
     let slot = this.sessionSlot(source, id);
     if (!slot) return null;
     await slot.loaded;
-    // Let go of meanwhile (it was neither followed nor kept): ask again.
-    if (this.sessions.get(slot.key) !== slot) {
+    // Let go of meanwhile (it was neither followed nor kept): ask again. Named under another epoch now: renamed first.
+    if (!this.current(slot)) {
+      if (this.sessions.get(slot.key) === slot) await this.renameSessions();
       slot = this.sessionSlot(source, id);
       if (!slot) return null;
       await slot.loaded;
@@ -1286,7 +1310,7 @@ export class MachineMirror {
     for (const key of want) {
       const [source, ...rest] = key.split("/");
       const slot = this.sessionSlot(source!, rest.join("/"));
-      if (slot) void slot.loaded.then(() => this.wanted.has(key) && this.sessions.get(key) === slot && this.startFollowing(slot));
+      if (slot) void slot.loaded.then(() => this.followIfWanted(slot));
     }
     const opened = new Set(this.opened.map((o) => `${o.source}/${o.id}`));
     for (const [key, slot] of this.sessions) {
