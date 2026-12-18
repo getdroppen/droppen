@@ -32,6 +32,8 @@ import type { HubLink } from "./link";
 export const ATTEST_EVERY_MS = 3 * 60 * 60 * 1000;
 /** The hub's close for a removed device's connection. */
 export const REMOVED_CLOSE = 4403;
+/** How soon mail that could not all be taken (an acknowledgement the hub refused) is looked at again, with no word from the hub. */
+export const MAIL_RETRY_MS = 30_000;
 
 export type FollowLink = Pick<HubLink, "onState" | "onControl" | "onChain" | "sendControl" | "attest" | "state" | "lastClose">;
 
@@ -50,11 +52,15 @@ export interface FollowerOptions {
   /** The hub served a chain that forks from this device's: an alarm, never merged. */
   onAlarm?: (message: string) => void;
   attestEveryMs?: number;
+  /** {@link MAIL_RETRY_MS} unless a test says otherwise. */
+  mailRetryMs?: number;
 }
 
 export class ChainFollower {
   private readonly offs: (() => void)[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** The mail looked at again ({@link onMail}). */
+  private mailRetry: ReturnType<typeof setTimeout> | null = null;
   private readonly serial = new Serial();
   private removed = false;
   private stopped = false;
@@ -101,6 +107,8 @@ export class ChainFollower {
     for (const off of this.offs.splice(0)) off();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.mailRetry) clearTimeout(this.mailRetry);
+    this.mailRetry = null;
   }
 
   /** One thing at a time: entries merge in order, and a removal is acted on once. */
@@ -143,7 +151,19 @@ export class ChainFollower {
 
   private async onMail(): Promise<void> {
     if (this.opts.account.standing !== "active") return;
-    await this.opts.account.receiveMail();
+    try {
+      await this.opts.account.receiveMail();
+    } catch (error) {
+      // What was stored is told already; the mail still at the hub (an acknowledgement it refused, say) is looked at again
+      // in a while, not only at the next notice or connection.
+      this.mailRetry ??= setTimeout(() => {
+        this.mailRetry = null;
+        // Down meanwhile: the next connection looks at the mail anyway.
+        if (this.opts.link.state === "open") void this.run(() => this.onMail());
+      }, this.opts.mailRetryMs ?? MAIL_RETRY_MS);
+      (this.mailRetry as { unref?: () => void }).unref?.();
+      throw error;
+    }
   }
 
   /**

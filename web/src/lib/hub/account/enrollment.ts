@@ -356,91 +356,100 @@ export class HostEnrollment {
     const asking = new Map<string, Set<number>>();
     /** Devices that are not admins asking for the hosts' machine keys (chain v3): answered with those, never a user key. */
     const askingHostKeys = new Set<string>();
-    for (const m of mail) {
-      if (m.purpose === MAIL_KEY_REQUEST) {
-        const peer = state.device(m.sender);
-        if (m.sender !== this.basics.deviceId && peer?.admin) {
-          // Another current full device lacks a user key epoch this one holds:
-          // it gets every epoch held (to its chain key), once per batch.
-          if (await this.deps.vault.has(m.epoch)) asking.set(m.sender, (asking.get(m.sender) ?? new Set<number>()).add(m.epoch));
-        } else if (m.sender !== this.basics.deviceId && peer && this.deps.isAdmin()) {
-          // A device that does not manage the account (§3.3) — a host's
-          // device role too (S1-4: the local install): only the hosts'
-          // machine keys, once per batch.
-          askingHostKeys.add(m.sender);
-        }
-        await this.deps.api.ackMail(this.deps.token(), m.id);
-      } else if (m.purpose === MAIL_HOST_KEY) {
-        // A host's machine key epoch an admin sealed for this device: from a
-        // current admin, for this device, exactly the key the chain committed
-        // for that host and epoch (`openHostKey`) — else dropped.
-        try {
-          const { host, sealed } = decodeHostKeyMail(m.sealed);
-          const raw = await openHostKey(this.deps.noiseKeys(), this.basics.deviceId, state, { account: this.basics.account, sender: m.sender, recipient: this.basics.deviceId, host, epoch: m.epoch }, sealed);
-          try {
-            if (await this.deps.hostKeys.put(host, m.epoch, raw)) fresh++;
-          } finally {
-            raw.fill(0);
+    // An acknowledgement the hub does not take holds up neither the rest of the mail nor the word of what it stored:
+    // that mail comes again (held already then, it is only acknowledged), and the failure is thrown once all is done.
+    const unacked: unknown[] = [];
+    const ack = (id: string) => this.deps.api.ackMail(this.deps.token(), id).catch((error: unknown) => void unacked.push(error));
+    try {
+      for (const m of mail) {
+        if (m.purpose === MAIL_KEY_REQUEST) {
+          const peer = state.device(m.sender);
+          if (m.sender !== this.basics.deviceId && peer?.admin) {
+            // Another current full device lacks a user key epoch this one holds:
+            // it gets every epoch held (to its chain key), once per batch.
+            if (await this.deps.vault.has(m.epoch)) asking.set(m.sender, (asking.get(m.sender) ?? new Set<number>()).add(m.epoch));
+          } else if (m.sender !== this.basics.deviceId && peer && this.deps.isAdmin()) {
+            // A device that does not manage the account (§3.3) — a host's
+            // device role too (S1-4: the local install): only the hosts'
+            // machine keys, once per batch.
+            askingHostKeys.add(m.sender);
           }
-        } catch (error) {
-          if (!(error instanceof WrapError) && !(error instanceof DecodeError)) throw error;
-          console.warn(`cloud account: dropped a host key mailed by ${m.sender}: ${error.message}`);
-        }
-        await this.deps.api.ackMail(this.deps.token(), m.id);
-      } else if (m.purpose === MAIL_USER_KEY) {
-        const ctx = { purpose: "userKey" as const, account: this.basics.account, sender: m.sender, recipient: this.basics.deviceId, epoch: m.epoch };
-        try {
-          const raw = await openUserKey(this.deps.noiseKeys(), this.basics.deviceId, state, ctx, m.sealed);
+          await ack(m.id);
+        } else if (m.purpose === MAIL_HOST_KEY) {
+          // A host's machine key epoch an admin sealed for this device: from a
+          // current admin, for this device, exactly the key the chain committed
+          // for that host and epoch (`openHostKey`) — else dropped.
           try {
-            if (await this.deps.vault.put(m.epoch, raw)) fresh++;
-          } finally {
-            raw.fill(0);
+            const { host, sealed } = decodeHostKeyMail(m.sealed);
+            const raw = await openHostKey(this.deps.noiseKeys(), this.basics.deviceId, state, { account: this.basics.account, sender: m.sender, recipient: this.basics.deviceId, host, epoch: m.epoch }, sealed);
+            try {
+              if (await this.deps.hostKeys.put(host, m.epoch, raw)) fresh++;
+            } finally {
+              raw.fill(0);
+            }
+          } catch (error) {
+            if (!(error instanceof WrapError) && !(error instanceof DecodeError)) throw error;
+            console.warn(`cloud account: dropped a host key mailed by ${m.sender}: ${error.message}`);
           }
-        } catch (error) {
-          if (!(error instanceof WrapError)) throw error;
-          console.warn(`cloud account: dropped a key mailed by ${m.sender}: ${error.message}`);
+          await ack(m.id);
+        } else if (m.purpose === MAIL_USER_KEY) {
+          const ctx = { purpose: "userKey" as const, account: this.basics.account, sender: m.sender, recipient: this.basics.deviceId, epoch: m.epoch };
+          try {
+            const raw = await openUserKey(this.deps.noiseKeys(), this.basics.deviceId, state, ctx, m.sealed);
+            try {
+              if (await this.deps.vault.put(m.epoch, raw)) fresh++;
+            } finally {
+              raw.fill(0);
+            }
+          } catch (error) {
+            if (!(error instanceof WrapError)) throw error;
+            console.warn(`cloud account: dropped a key mailed by ${m.sender}: ${error.message}`);
+          }
+          await ack(m.id);
+        } else if (m.purpose === MAIL_PAIRING) {
+          // A pairing delivery is for a device pairing (again): stale here.
+          if (!this.deps.pairing()) await ack(m.id);
+        } else {
+          // A purpose this device does not handle (a machine key, or a newer
+          // kind — `knownMailPurpose` is false): it would sit in the mailbox
+          // for good, filling it, so it is acknowledged unread (M2 re-review;
+          // relay-and-plans §6).
+          await ack(m.id);
         }
-        await this.deps.api.ackMail(this.deps.token(), m.id);
-      } else if (m.purpose === MAIL_PAIRING) {
-        // A pairing delivery is for a device pairing (again): stale here.
-        if (!this.deps.pairing()) await this.deps.api.ackMail(this.deps.token(), m.id);
-      } else {
-        // A purpose this device does not handle (a machine key, or a newer
-        // kind — `knownMailPurpose` is false): it would sit in the mailbox
-        // for good, filling it, so it is acknowledged unread (M2 re-review;
-        // relay-and-plans §6).
-        await this.deps.api.ackMail(this.deps.token(), m.id);
+      }
+      for (const [id, wanted] of asking) {
+        // A user key goes to a current admin only (chain v3 §3.3: never to a host or a plain device).
+        const peer = this.basics.state!.admin(id);
+        if (!peer) continue;
+        try {
+          // The epochs it asked for first, then the rest newest first: past the
+          // hub's mail rate, what it needs still arrives (the review of the M2
+          // re-review fixes, N5: oldest first, the asked-for epoch could be the
+          // one the rate cut off).
+          await this.deps.vault.withAllRaw((keys) => this.mailUserKeys(id, peer.info.dhKey, requestedFirst(keys, wanted)));
+        } catch (error) {
+          console.warn(`cloud account: could not send ${id} the user keys it asked for:`, error);
+        }
+      }
+      for (const id of askingHostKeys) {
+        try {
+          await this.deps.answerHostKeyRequest(id);
+        } catch (error) {
+          console.warn(`cloud account: could not send ${id} the machine keys it asked for:`, error);
+        }
+      }
+    } finally {
+      // What was stored is told, whatever failed after it.
+      if (fresh) {
+        try {
+          await this.deps.keyring.refresh();
+        } catch {
+          // later
+        }
+        this.basics.emit();
       }
     }
-    for (const [id, wanted] of asking) {
-      // A user key goes to a current admin only (chain v3 §3.3: never to a host or a plain device).
-      const peer = this.basics.state!.admin(id);
-      if (!peer) continue;
-      try {
-        // The epochs it asked for first, then the rest newest first: past the
-        // hub's mail rate, what it needs still arrives (the review of the M2
-        // re-review fixes, N5: oldest first, the asked-for epoch could be the
-        // one the rate cut off).
-        await this.deps.vault.withAllRaw((keys) => this.mailUserKeys(id, peer.info.dhKey, requestedFirst(keys, wanted)));
-      } catch (error) {
-        console.warn(`cloud account: could not send ${id} the user keys it asked for:`, error);
-      }
-    }
-    for (const id of askingHostKeys) {
-      try {
-        await this.deps.answerHostKeyRequest(id);
-      } catch (error) {
-        console.warn(`cloud account: could not send ${id} the machine keys it asked for:`, error);
-      }
-    }
-    if (fresh) {
-      try {
-        await this.deps.keyring.refresh();
-      } catch {
-        // later
-      }
-      this.basics.emit();
-    }
+    if (unacked.length) throw unacked[0];
     return fresh;
   }
 }
