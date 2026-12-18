@@ -1417,3 +1417,115 @@ test("snapshot and non-catchup reset synchronously refresh unpinned viewer ancho
   ws.frame({ ...detachedSnapshot(130, 230, 230, "v3"), type: "reset" });
   assert.equal(anchorCalls, 2, "non-catchup reset refreshes unpinned viewer anchor synchronously");
 });
+
+// A queue change asks for the state again over REST, and that answer can be
+// slow. The socket is the state's live writer: whatever it said after the
+// request went out is at least as new as the answer, and two re-reads in
+// flight land in the order they were asked, never older over newer.
+function stateReads(deps: FeedPoolDeps) {
+  const answers: ((fresh: { canSend: boolean; sendBlockReason: string | null }) => void)[] = [];
+  deps.fetchState = () => new Promise((resolve) => answers.push(resolve));
+  return answers;
+}
+
+for (const newer of ["state", "snapshot"] as const) {
+  test(`a state re-read that answers after a ${newer} off the socket is dropped, not folded over it`, async (t) => {
+    const { sockets, deps } = harness();
+    const answers = stateReads(deps);
+    const pool = poolFor(t, deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
+    const a = pool.feed("claude", "a");
+    pool.acquire(a, pin());
+    await flush();
+    sockets[0]!.open();
+    sockets[0]!.frame({ ...snapshot("a", 40), canSend: false, sendBlockReason: "a question is waiting" });
+    // The queue changed: the state is asked for again, and the answer is slow.
+    a.refreshState();
+    // Meanwhile the socket says the question was answered.
+    if (newer === "state") sockets[0]!.frame({ type: "state", canSend: true, sendBlockReason: null });
+    else sockets[0]!.frame({ ...snapshot("a", 41), canSend: true, sendBlockReason: null });
+    answers[0]!({ canSend: false, sendBlockReason: "a question is waiting" });
+    await flush();
+    const data = a.getView().data!;
+    assert.equal(data.canSend, true, "the send button keeps the newer state");
+    assert.equal(data.sendBlockReason, null, "the block it lifted does not come back");
+  });
+}
+
+test("of two state re-reads in flight, the older answer never lands over the newer", async (t) => {
+  const { sockets, deps } = harness();
+  const answers = stateReads(deps);
+  const pool = poolFor(t, deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
+  const a = pool.feed("claude", "a");
+  pool.acquire(a, pin());
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame({ ...snapshot("a", 40), canSend: false, sendBlockReason: "busy" });
+
+  // In order: each answer lands.
+  a.refreshState();
+  a.refreshState();
+  answers[0]!({ canSend: false, sendBlockReason: "still busy" });
+  await flush();
+  assert.equal(a.getView().data!.sendBlockReason, "still busy", "an answer with nothing newer meanwhile is folded in");
+  answers[1]!({ canSend: true, sendBlockReason: null });
+  await flush();
+  assert.equal(a.getView().data!.canSend, true);
+
+  // Out of order: the newer answers first, and the older one is spent.
+  a.refreshState();
+  a.refreshState();
+  answers[3]!({ canSend: true, sendBlockReason: null });
+  await flush();
+  answers[2]!({ canSend: false, sendBlockReason: "busy" });
+  await flush();
+  const data = a.getView().data!;
+  assert.equal(data.canSend, true, "the late, older answer does not take the send button back");
+  assert.equal(data.sendBlockReason, null);
+});
+
+// A `reset` or a `delta` is the transcript alone: the catch-up of a client
+// that fell behind is one of those, without the state frames it missed, so
+// neither spends a re-read that is out — its answer is what brings the state.
+for (const between of ["reset", "delta"] as const) {
+  test(`a state re-read still lands after a ${between} off the socket, which carries no state`, async (t) => {
+    const { sockets, deps } = harness();
+    const answers = stateReads(deps);
+    const pool = poolFor(t, deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
+    const a = pool.feed("claude", "a");
+    pool.acquire(a, pin());
+    await flush();
+    sockets[0]!.open();
+    sockets[0]!.frame({ ...snapshot("a", 40), canSend: false, sendBlockReason: "a question is waiting" });
+    a.refreshState();
+    if (between === "reset") {
+      const { summary: _summary, ...window } = snapshot("a", 41);
+      sockets[0]!.frame({ ...window, type: "reset", sig: "a:sig2", prefixFp: "a-fp2" });
+    } else {
+      sockets[0]!.frame({ type: "delta", sig: "a:sig2", fromIndex: 40, items: [{ kind: "message", role: "assistant", text: "more" }], endIndex: 41, totalItems: 41, prefixFp: "a-fp2" });
+    }
+    assert.equal(a.getView().data!.endIndex, 41, `the ${between} landed`);
+    answers[0]!({ canSend: true, sendBlockReason: null });
+    await flush();
+    const data = a.getView().data!;
+    assert.equal(data.canSend, true, "the answer is folded in");
+    assert.equal(data.sendBlockReason, null);
+  });
+}
+
+test("a state re-read whose feed was stopped meanwhile is dropped: the window it was asked for is not the one held", async (t) => {
+  const { sockets, deps } = harness();
+  const answers = stateReads(deps);
+  const pool = poolFor(t, deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
+  const a = pool.feed("claude", "a");
+  pool.acquire(a, pin());
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame({ ...snapshot("a", 40), canSend: true, sendBlockReason: null });
+  a.refreshState();
+  a.stop();
+  answers[0]!({ canSend: false, sendBlockReason: "busy" });
+  await flush();
+  const data = a.getView().data!;
+  assert.equal(data.canSend, true, "an answer from before the stop changes nothing");
+  assert.equal(data.sendBlockReason, null);
+});

@@ -75,6 +75,12 @@ export interface GlobalFeedState {
   /** Whose feed this is: every row in it is a session on this machine. */
   machine: MachineKey;
   connected: boolean;
+  /**
+   * The last try to connect failed and none has worked since: what tells a
+   * list that is still on its way (a ticket, an upgrade, the server's
+   * `hello`) from one that could not be had.
+   */
+  failed: boolean;
   settings: ServerInfo | null;
   /** All sessions, newest first; null until the first snapshot arrives. */
   sessions: SessionSummary[] | null;
@@ -119,9 +125,9 @@ export interface GlobalFeedStore {
    * Merge a patch into the snapshot and wake the subscribers.
    *
    * A patch that changes nothing notifies nobody. That is not just an
-   * optimisation: `ws.onclose` publishes `connected: false` on every failed
-   * reconnect attempt, and a server that is down produces one of those every
-   * few seconds for as long as it stays down.
+   * optimisation: every failed reconnect attempt publishes `failed: true`,
+   * and a server that is down produces one of those every few seconds for as
+   * long as it stays down.
    */
   publish: (patch: Partial<GlobalFeedState>) => void;
   /**
@@ -149,7 +155,7 @@ export interface GlobalFeedStore {
 
 type FeedContent = Omit<GlobalFeedState, "machine">;
 
-const EMPTY: FeedContent = { connected: false, settings: null, sessions: null };
+const EMPTY: FeedContent = { connected: false, failed: false, settings: null, sessions: null };
 
 function indexRows(rows: SessionSummary[] | null): ReadonlyMap<string, SessionSummary> | null {
   if (rows === null) return null;
@@ -200,6 +206,7 @@ export function createGlobalFeedStore(machine: MachineKey, initial: FeedContent 
     releaseFlushPending = false;
     if (
       next.connected === snapshot.connected &&
+      next.failed === snapshot.failed &&
       next.settings === snapshot.settings &&
       next.sessions === snapshot.sessions
     ) {
@@ -305,12 +312,18 @@ export function useGlobalFeedSelector<T>(select: (state: GlobalFeedState) => T):
 }
 
 const selectConnected = (state: GlobalFeedState) => state.connected;
+const selectFailed = (state: GlobalFeedState) => state.failed;
 const selectSettings = (state: GlobalFeedState) => state.settings;
 const selectSessions = (state: GlobalFeedState) => state.sessions;
 
 /** Whether the global websocket is up; doubles as the app's health signal. */
 export function useFeedConnected(): boolean {
   return useGlobalFeedSelector(selectConnected);
+}
+
+/** Whether the last try to connect failed and none has worked since ({@link GlobalFeedState.failed}). */
+export function useFeedFailed(): boolean {
+  return useGlobalFeedSelector(selectFailed);
 }
 
 /** Server info, or null until the first `settings` frame lands. */
@@ -394,7 +407,8 @@ export class MachineFeed {
       this.stopList?.();
       this.stopList = null;
       // Nothing hears the socket close once its list is stopped: say it here.
-      this.store.publish({ connected: false });
+      // Nor a failure: the next start tries afresh.
+      this.store.publish({ connected: false, failed: false });
     };
   }
 
@@ -468,8 +482,9 @@ function startList(machine: MachineKey, store: GlobalFeedStore): () => void {
   // Every machine's feed delivers its own plugin frames (`docs/plugins/cloud.md` §6).
   const plugins = pluginEventsFor(machine);
   feedHub.start({
-    onOpen: () => store.publish({ connected: true }),
+    onOpen: () => store.publish({ connected: true, failed: false }),
     onClose: () => store.publish({ connected: false }),
+    onFailure: () => store.publish({ failed: true }),
     onFrame: (m) => {
       if (m.type === "settings") {
         const info = m as unknown as ServerInfo;
