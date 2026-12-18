@@ -364,3 +364,113 @@ test("under StrictMode two queued messages go, each once, in order", async (t) =
   await settle(80);
   assert.deepEqual(messages(posted), ["one", "two"]);
 });
+
+/* ── one queue for every pane of a session ──────────────────────────────── */
+
+/**
+ * The same session in two panes (the second drawn when `second()` is
+ * called), each a composer of its own, their state and liveness moved together.
+ */
+async function mountTwoPanes(transport: Transport, source: Source, id: string, initial: FeedState, opts: { live?: boolean } = {}) {
+  harness.openLocalMachine(transport);
+  let current = { detail: initial, live: opts.live ?? true, both: false };
+  const moves = new Set<(next: typeof current) => void>();
+  const drafts = createDraftStore();
+  function Pane({ hidden = false }: { hidden?: boolean }) {
+    const [state, setState] = React.useState(current);
+    React.useEffect(() => {
+      moves.add(setState);
+      return () => void moves.delete(setState);
+    }, []);
+    if (hidden && !state.both) return null;
+    return (
+      <div data-pane={hidden ? "b" : "a"}>
+        <Composer source={source} id={id} detail={state.detail} live={state.live} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+      </div>
+    );
+  }
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <>
+        <Pane />
+        <Pane hidden />
+      </>,
+      { flushMs: 60, seed: (client) => client.setQueryData(acpAgentsKey(LOCAL), AGENTS) },
+    );
+  });
+  const to = (next: Partial<typeof current>) =>
+    act(async () => {
+      current = { ...current, ...next };
+      for (const move of moves) move(current);
+    });
+  return {
+    ...page,
+    second: () => to({ both: true }),
+    live: (live: boolean) => to({ live }),
+    unmount: () => {
+      flushSessionDraft();
+      page.unmount();
+    },
+  };
+}
+
+const inPane = (pane: "a" | "b", selector: string) => document.querySelector<HTMLElement>(`[data-pane="${pane}"] ${selector}`);
+async function typeAndSendIn(pane: "a" | "b", text: string) {
+  const box = inPane(pane, "textarea") as HTMLTextAreaElement;
+  await act(async () => {
+    nativeValue.call(box, text);
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => void box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+}
+const storedTexts = (source: Source, id: string) =>
+  (JSON.parse(localStorage.getItem(machineStorageKey(LOCAL, `queue.${source}.${id}`)) ?? "[]") as { text: string }[]).map((m) => m.text);
+
+test("two panes on one session: a queued message removed in one is not sent by the other", async (t) => {
+  const posted: Posted[] = [];
+  const id = "two-panes-remove";
+  const page = await mountTwoPanes(device(posted), "claude", id, feed("claude", id), { live: false });
+  t.after(() => {
+    page.unmount();
+    localStorage.clear();
+  });
+  await typeAndSendIn("a", "never mind this");
+  await settle();
+  assert.deepEqual(storedTexts("claude", id), ["never mind this"], "queued, the state not current");
+  // The same session opened in a second pane: it draws the queue too.
+  await page.second();
+  await settle();
+  assert.match(inPane("b", "[data-outbox]")?.textContent ?? document.querySelector('[data-pane="b"]')?.textContent ?? "", /never mind this/);
+  // Taken back in the first pane.
+  await act(async () => void click(inPane("a", 'button[title="remove from queue"]')!));
+  await settle();
+  assert.deepEqual(storedTexts("claude", id), [], "gone from the outbox");
+  assert.doesNotMatch(document.querySelector('[data-pane="b"]')?.textContent ?? "", /never mind this/, "and from the other pane's list");
+
+  await page.live(true);
+  await settle(150);
+  assert.deepEqual(messages(posted), [], "neither pane sends what was taken back");
+});
+
+test("two panes on one session each queue a message: both are kept, in the order queued, and both go", async (t) => {
+  const posted: Posted[] = [];
+  const id = "two-panes-queue";
+  const page = await mountTwoPanes(device(posted), "claude", id, feed("claude", id), { live: false });
+  t.after(() => {
+    page.unmount();
+    localStorage.clear();
+  });
+  await page.second();
+  await settle();
+  await typeAndSendIn("a", "from the left");
+  await settle();
+  await typeAndSendIn("b", "from the right");
+  await settle();
+  assert.deepEqual(storedTexts("claude", id), ["from the left", "from the right"], "the second write did not drop the first");
+
+  await page.live(true);
+  await until("both sent", () => messages(posted).length === 2);
+  await settle(150);
+  assert.deepEqual(messages(posted), ["from the left", "from the right"], "each once, in order");
+});

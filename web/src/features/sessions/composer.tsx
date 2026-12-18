@@ -33,6 +33,7 @@ import {
 } from "@/features/sessions/session-draft";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
 import { draftAttachments } from "@/features/sessions/draft-attachments";
+import { useSessionOutbox, type SessionOutbox } from "@/features/sessions/outbox-store";
 import { usePressedSend } from "@/features/sessions/use-pressed-send";
 import {
   activityBanner,
@@ -127,7 +128,7 @@ interface SendRequest {
  */
 function usePersistedQueue(
   session: SessionRef,
-): [OutgoingMessage[], (q: OutgoingMessage[]) => void, React.RefObject<OutgoingMessage[]>] {
+): [OutgoingMessage[], (q: OutgoingMessage[]) => void, { readonly current: OutgoingMessage[] }, SessionOutbox] {
   // `rh.queue.<source>.<id>` on the local machine, as it always was.
   const name = `queue.${session.source}.${session.id}`;
   const key = machineStorageKey(session.machine, name);
@@ -141,25 +142,10 @@ function usePersistedQueue(
       return [];
     }
   };
-  const [state, setState] = useState(() => ({ key, value: read() }));
-  const ref = useRef(state.value);
-  if (state.key !== key) {
-    const value = read();
-    setState({ key, value });
-  }
-  useLayoutEffect(() => {
-    ref.current = state.value;
-  }, [state.value]);
-  const update = (q: OutgoingMessage[]) => {
-    ref.current = q;
-    setState({ key, value: q });
-    try {
-      safeLocalStorage()?.setItem(key, JSON.stringify(q));
-    } catch {
-      // storage unavailable: the queue still works for this page
-    }
-  };
-  return [state.value, update, ref];
+  // One for every composer of the session (`outbox-store.ts`), read as of its last change.
+  const [queue, outbox] = useSessionOutbox(key, read);
+  const ref = useMemo(() => ({ get current() { return outbox.current(); } }), [outbox]);
+  return [queue, outbox.set, ref, outbox];
 }
 
 interface DraftTextApi {
@@ -403,7 +389,7 @@ export const Composer = memo(function Composer({
     [detail.items],
   );
 
-  const [queue, setQueue, queueRef] = usePersistedQueue(session);
+  const [queue, setQueue, queueRef, outbox] = usePersistedQueue(session);
   // Enter pressed while an upload is still in flight: that message goes as soon as it lands.
   // Asked each render while pressed: if `submit()` returns early while `send.isPending`,
   // `questionPending`, `shut`, or `!stateIn` holds, the next render once those clear retries automatically.
@@ -422,8 +408,8 @@ export const Composer = memo(function Composer({
   // it could fire in twice — and because `dispatchNext` marks the head as
   // sending synchronously, the second shot would not be a duplicate but
   // something worse: message #2 overtaking #1 on the wire. A second press of
-  // send in that window is the same race (`submit`).
-  const dispatching = useRef(false);
+  // send in that window is the same race (`submit`). The lock is the
+  // session's outbox's (`outbox.take`): every pane of the session holds the one.
   // Every message carries the id it was created with (`clientMessageId`), so a
   // retry of one the server already has is answered, not run again — see
   // `send-receipts.ts`. It stays in the outbox until the server has said yes.
@@ -513,17 +499,14 @@ export const Composer = memo(function Composer({
     },
     // The mutation's own, not the call's: it runs whatever became of the
     // observer (a `reset`, a remount), so the lock is never left taken.
-    onSettled: () => {
-      dispatching.current = false;
-    },
+    onSettled: () => outbox.release(),
   });
-  // A send that never started lets the lock go, and its message waits for ▶ (`unsent`).
+  // With the lock taken: a send that never started lets it go, and its message waits for ▶ (`unsent`).
   const startSend = (request: SendRequest) => {
-    dispatching.current = true;
     try {
       send.mutate(request);
     } catch {
-      dispatching.current = false;
+      outbox.release();
       setQueue(withState(queueRef.current, request.message.clientMessageId, "unsent"));
     }
   };
@@ -719,7 +702,9 @@ export const Composer = memo(function Composer({
   // The entry stays in the outbox, marked `sending`, until the server answers:
   // a page closed mid-send then knows to ask about it, rather than forgetting it.
   const dispatchEntry = (entry: OutgoingMessage | undefined) => {
-    if (dispatching.current || entry === undefined || !canSend || held || send.isPending) {
+    // The head as it is now, in whichever pane it was drawn: one taken back since is not sent.
+    const head = queueRef.current[0];
+    if (entry === undefined || head?.clientMessageId !== entry.clientMessageId || !canSend || held || send.isPending || !outbox.take()) {
       return;
     }
     // `unsent` keeps its id, `failed` gets a new one; see `prepareResend`.
@@ -764,7 +749,6 @@ export const Composer = memo(function Composer({
     const attached = batch?.attachments ?? attachmentState.latest();
     if (
       (!message && attached.length === 0) ||
-      dispatching.current ||
       send.isPending ||
       shut ||
       !stateIn ||
@@ -781,7 +765,8 @@ export const Composer = memo(function Composer({
 
     const submittedAttachments = [...attached];
     const { images, files } = attachmentPaths(submittedAttachments);
-    const immediate = gates.typedGoesNow(queueRef.current.length);
+    // Not while another pane of the session has a send out: then it joins the queue.
+    const immediate = gates.typedGoesNow(queueRef.current.length) && outbox.take();
     // Keep preview object URLs alive while the request is in flight so a
     // refusal can put the attachments straight back into the composer; a
     // queued message carries paths, not previews.
