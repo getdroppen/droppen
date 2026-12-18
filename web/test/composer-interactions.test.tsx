@@ -4,7 +4,9 @@
 // - a failed attachment can be removed with no pointer to hover with (a phone,
 //   a keyboard), or the composer could never send again;
 // - a permission prompt is decided only where the session can be reached, and
-//   for an ACP session only once the device's list says its agent is there.
+//   for an ACP session only once the device's list says its agent is there;
+// - an ACP session its device's list last said was without its agent takes
+//   nothing, while that list is read again or fails to be.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -20,6 +22,7 @@ const { Composer } = await import("../src/features/sessions/composer.js");
 const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
 const { flushSessionDraft } = await import("../src/features/sessions/session-draft.js");
 const { acpAgentsKey } = await import("../src/features/sessions/acp-agent.js");
+const { machineStorageKey } = await import("../src/lib/machines/storage.js");
 type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
 type Transport = import("../src/lib/transport/index.js").Transport;
 type Source = "claude" | "codex" | "acp";
@@ -155,6 +158,7 @@ async function mountComposer(
   agents: { list: unknown; updatedAt: number } | null = { list: READS["/api/acp/agents"], updatedAt: Date.now() },
 ) {
   harness.openLocalMachine(transport);
+  let queries!: import("@tanstack/react-query").QueryClient;
   let move!: (next: FeedState) => void;
   const drafts = createDraftStore();
   function Pane() {
@@ -164,10 +168,14 @@ async function mountComposer(
   }
   const page = await harness.mountTree(<Pane />, {
     flushMs: 60,
-    seed: (client) => agents && client.setQueryData(acpAgentsKey(LOCAL), agents.list, { updatedAt: agents.updatedAt }),
+    seed: (client) => {
+      queries = client;
+      if (agents) client.setQueryData(acpAgentsKey(LOCAL), agents.list, { updatedAt: agents.updatedAt });
+    },
   });
   return {
     ...page,
+    queries,
     move: (next: FeedState) => act(async () => move(next)),
     unmount: () => {
       flushSessionDraft();
@@ -388,6 +396,56 @@ test("an old list without the agent, whose reading again fails: the permission s
   await until("read again, the agent there", offered);
   await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
   await until("decided", () => decisions(posted).length === 1);
+});
+
+test("an ACP session whose agent was removed stays shut while the list is read again, while that fails, and once it is read: nothing typed, attached or queued goes", async (t) => {
+  const posted: Posted[] = [];
+  const id = "acp-removed-reread";
+  const gone = { agents: [], presets: [] };
+  let reads = 0;
+  const waiting: (() => void)[] = [];
+  // Read again in the background: that fails; the retry says what the device says, still gone.
+  const agents = () =>
+    new Promise<Response>((resolve) => waiting.push(() => resolve(++reads === 1 ? Response.json({ error: "internal" }, { status: 500 }) : Response.json(gone))));
+  const removed = feed("acp", id, {
+    canSend: false,
+    sendBlockReason: "this session's agent was removed",
+    summary: { acpAgent: "gone-agent" },
+    permissions: [PERMISSION],
+  } as never);
+  const page = await mountComposer(device(posted, undefined, agents), "acp", id, removed, { list: gone, updatedAt: Date.now() });
+  t.after(() => page.unmount());
+  await settle(60);
+  const field = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
+  const queued = () => JSON.parse(localStorage.getItem(machineStorageKey(LOCAL, `queue.acp.${id}`)) ?? "[]") as unknown[];
+  const takesNothing = async (when: string) => {
+    assert.equal(field().disabled, true, `${when}: the message box is shut`);
+    assert.equal(button("attach files (or paste into the message box)")?.disabled, true, `${when}: nothing to attach with`);
+    const pickers = [...document.querySelectorAll<HTMLInputElement>('input[type="file"]')];
+    assert.ok(pickers.length > 0 && pickers.every((input) => input.disabled), `${when}: no file to be picked`);
+    // Text that got in all the same, and Enter on it.
+    await act(async () => void typeInto(field(), `typed ${when}`));
+    await act(async () => void field().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await settle();
+    assert.deepEqual(queued(), [], `${when}: nothing queued`);
+    assert.deepEqual(posted, [], `${when}: nothing sent, nothing decided`);
+  };
+  await takesNothing("with the list saying it is gone");
+
+  void page.queries.refetchQueries({ queryKey: acpAgentsKey(LOCAL) });
+  await until("read again", () => waiting.length === 1);
+  await takesNothing("while the list is read again");
+  await act(async () => waiting.splice(0).forEach((go) => go()));
+  await until("the failure said, with a retry", () => document.querySelector("[data-permission-retry]") !== null);
+  assert.match(document.querySelector("[data-permission-hold]")?.textContent ?? "", /could not check/, "its permission says why it waits");
+  assert.ok(options().length > 0 && !offered(), "and is not to be pressed");
+  await takesNothing("once reading it failed");
+
+  await act(async () => void click(document.querySelector<HTMLButtonElement>("[data-permission-retry]")!));
+  await until("read again", () => waiting.length === 1);
+  await act(async () => waiting.splice(0).forEach((go) => go()));
+  await until("read, the agent still gone: its permission shown, not offered", () => options().length === 0);
+  await takesNothing("once it is read");
 });
 
 test("an ACP session that does not name its agent: its permission waits, and says why", async (t) => {
