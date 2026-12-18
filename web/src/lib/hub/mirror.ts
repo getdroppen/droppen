@@ -522,6 +522,8 @@ interface SessionSlot extends StreamSlot<FeedCopy> {
   /** `loaded` has settled, and nobody asked for it since that is still waiting on it. */
   settled: boolean;
   waiters: Set<() => void>;
+  /** What its follow brought while it was not {@link MachineMirror.current} (a rename under way): told once a rename finds its name the same. */
+  unpublished?: boolean;
 }
 
 export interface MirrorOptions {
@@ -816,13 +818,23 @@ export class MachineMirror {
       // Named under another epoch now — or under keys since changed (an entry without `se` is named by the lowest held), or one this device held no key for, which may have come since.
       if ((se === slot.se && slot.place && slot.named === this.keysSeen) || !slot.settled || this.closed) continue;
       const named = this.keysSeen;
-      const place = await this.placeOf(slot.source, slot.id, se);
+      let place: string | null;
+      try {
+        place = await this.placeOf(slot.source, slot.id, se);
+      } catch {
+        // A name the stream layer refuses, as at the first naming: no copy under it — named so, not tried again until the entry or the keys change, and the other sessions go on.
+        place = null;
+      }
       if (this.closed || this.sessions.get(key) !== slot) continue;
       if (place ? place === slot.place : !slot.place) {
         slot.se = se;
         slot.named = named;
-        // Current again: followed if it is wanted (it was not while it was not current).
+        // Current again: followed if it is wanted (it was not while it was not current), and what its follow brought meanwhile told now.
         this.followIfWanted(slot);
+        if (slot.unpublished && this.current(slot)) {
+          slot.unpublished = false;
+          this.emit({ kind: "session", key, fromIndex: null });
+        }
         continue;
       }
       const followed = slot.sub !== null;
@@ -1031,6 +1043,11 @@ export class MachineMirror {
       this.wake(slot);
       // A heartbeat moves no item.
       if (!change.reset && change.bodies.length === 0) return;
+      // Named anew meanwhile, the rename under way: not told (nor read, `sessionNow`) unless that rename finds its name the same.
+      if (!this.current(slot)) {
+        slot.unpublished = true;
+        return;
+      }
       const fromIndex = change.reset ? null : change.bodies.reduce<number | null>((min, body) => {
         const from = (body as { fromIndex?: unknown }).fromIndex;
         return typeof from === "number" && (min === null || from < min) ? from : min;
@@ -1136,13 +1153,13 @@ export class MachineMirror {
    * itself when `stallMs` runs out, as a background tab hears nothing (it
    * has no frames): there, a stall is noticed `stallMs` late at most.
    */
-  private waitFor(slot: SessionSlot, stallMs: number, capMs: number): Promise<void> {
+  private waitFor(slot: SessionSlot, stallMs: number, capMs: number): Promise<boolean> {
     const relane = () => this.relane(slot);
-    return new Promise<void>((resolve) => {
+    return new Promise<boolean>((resolve) => {
       const taken = () => slot.sub?.progress?.taken ?? 0;
       let seen = taken();
       let stall = setTimeout(stalled, stallMs);
-      const cap = setTimeout(finish, capMs);
+      const cap = setTimeout(() => finish(true), capMs);
       const off = this.onSessionProgress(slot.source, slot.id, moved);
       function moved(): boolean {
         const now = taken();
@@ -1155,23 +1172,23 @@ export class MachineMirror {
       function stalled() {
         if (!moved()) finish();
       }
-      function finish() {
+      function finish(capped = false) {
         clearTimeout(stall);
         clearTimeout(cap);
         off();
         slot.waiters.delete(finish);
         relane();
-        resolve();
+        resolve(capped);
       }
       slot.waiters.add(finish);
       relane();
     });
   }
 
-  /** The copy of a session if one is in memory now. */
+  /** The copy of a session if one is in memory now — and named as the session is now: not one a rename under way may replace. */
   sessionNow(source: string, id: string): SessionCopy | null {
     const slot = this.sessions.get(`${source}/${id}`);
-    return slot?.state ? { source, id, state: slot.state, seq: slot.at?.seq ?? 0, freshestMs: slot.freshestMs } : null;
+    return slot?.state && this.current(slot) ? { source, id, state: slot.state, seq: slot.at?.seq ?? 0, freshestMs: slot.freshestMs } : null;
   }
 
   /**
@@ -1198,26 +1215,34 @@ export class MachineMirror {
    * there is none to be had (yet).
    */
   async session(source: string, id: string, waitMs = this.opts.sessionWaitMs ?? SESSION_WAIT_MS): Promise<SessionCopy | null> {
-    // One cap for the whole wait — the reads of the device and the renames in it too — however often the session is named anew meanwhile.
+    // One cap for the whole wait — the reads of the device and the renames in it too — however often the session is named anew meanwhile;
+    // once it has come it stays come, whatever this page's clock says after (set back).
     const until = this.now() + (this.opts.sessionWaitCapMs ?? SESSION_WAIT_CAP_MS);
+    let over = false;
+    const left = () => !over && !(over = this.now() >= until);
     for (;;) {
       const slot = this.sessionSlot(source, id);
       if (!slot) return null;
-      await this.upTo(slot.loaded, until);
+      if ((await this.upTo(slot.loaded, until)) === "expired") over = true;
       // Let go of meanwhile (it was neither followed nor kept): ask again. Named anew: renamed first — every time, the reader with it.
       if (slot.settled && !this.current(slot)) {
-        if (this.sessions.get(slot.key) === slot) await this.upTo(this.renameSessions(), until);
-        if (this.now() < until) continue;
+        if (this.sessions.get(slot.key) === slot) {
+          const naming = this.naming(slot);
+          const how = await this.upTo(this.renameSessions(), until);
+          // Failed, or done and the slot still there as it was, named on the same entry and keys: no progress another try could make.
+          if (how !== "done" || (this.sessions.get(slot.key) === slot && !this.current(slot) && this.naming(slot) === naming)) over = true;
+        }
+        if (left()) continue;
       }
       if (slot.settled && this.current(slot)) {
         this.startFollowing(slot);
         // Nothing on the device: worth a wait for the hub, if the hub is there —
         // and if the session is being followed (there may be no room for it).
         const linkUp = this.opts.source?.reachable === true;
-        if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp && this.now() < until) {
-          await this.waitFor(slot, waitMs, until - this.now());
+        if (!slot.state && !slot.missing && slot.sub && !slot.synced && linkUp && left()) {
+          if (await this.waitFor(slot, waitMs, until - this.now())) over = true;
           // Named anew while it waited: the reader goes on with the new slot, in what is left of the wait.
-          if (!this.current(slot) && this.now() < until) continue;
+          if (!this.current(slot) && left()) continue;
         }
       }
       // Only a copy named as the session is now: not one a rename is still to replace (the cap came first, a read or a rename under way).
@@ -1226,13 +1251,21 @@ export class MachineMirror {
     }
   }
 
-  /** `work`, waited for until `until` at most (this page's clock). */
-  private upTo(work: Promise<unknown>, until: number): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, Math.max(0, until - this.now()));
-      const done = () => (clearTimeout(timer), resolve());
-      work.then(done, done);
+  /** `work`, waited for until `until` at most (this page's clock): whether it was `done`, `failed`, or the time `expired` first. */
+  private upTo(work: Promise<unknown>, until: number): Promise<"done" | "failed" | "expired"> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve("expired"), Math.max(0, until - this.now()));
+      const end = (how: "done" | "failed") => (clearTimeout(timer), resolve(how));
+      work.then(
+        () => end("done"),
+        () => end("failed"),
+      );
     });
+  }
+
+  /** What `slot`'s session is named on now: its index entry's epoch and the keys held. */
+  private naming(slot: SessionSlot): string {
+    return `${String((this.row(slot.source, slot.id) as { se?: unknown } | undefined)?.se)}/${this.keysSeen}`;
   }
 
   /** A session was opened on this device: keep its copy, and follow it while it is among the last few. */

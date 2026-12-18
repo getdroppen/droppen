@@ -12,7 +12,10 @@ import { type CopyEvents, type CopyFollow, type CopyName, type CopySource, HubCo
 import { decodeSignedHead, FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1, fromHex, generateDeviceKeys, hex, indexStream, MemoryKeyStore, statusStream, streamId } from "../src/lib/e2e/index.js";
 import { isStoredCopy, KEPT_OPENED, MachineMirror, metaKey, MIRROR_SCHEMA, mirrorSeal, SESSION_WAIT_CAP_MS, SESSION_WAIT_MS, streamRecordKey } from "../src/lib/hub/mirror.js";
 import { copyWindow, type FeedCopy, type IndexState, StreamClient, type SubscriptionProgress } from "../src/lib/hub/streams.js";
+import { offlineTransport, type OfflineOptions } from "../src/lib/transport/offline.js";
 import { catchUp, FakeKv, FakeStreamLink, flush, makeMachine, type Machine, putCopy, readCopy, readOpened, StreamWriter, until } from "./stream-fixtures.js";
+
+const offlineOpts: OfflineOptions = { user: "cloud:d-1", messages: { readOnly: "read-only copy", noCopy: "no copy", unavailable: "offline" }, machineOnline: () => false };
 
 const row = (id: string, updatedAt: string) => ({ source: "claude", id, title: `t ${id}`, updatedAt, cwd: "/w" });
 
@@ -753,12 +756,18 @@ test("a reader whose session's new copy is still being read when its cap comes a
   // Renamed (the rename's naming goes), the new copy's read held up.
   let namings = 0;
   source.hold = (name) => name.se === 1 && ++namings === 2;
-  ahead = SESSION_WAIT_CAP_MS - 300;
+  ahead = SESSION_WAIT_CAP_MS - 1_500;
   indexSays(1);
   await until(() => source.waits() === 1, "the new copy is being read");
-  await until(() => asked.answer !== "waiting", "answered once its cap comes, the read still under way", 2_000);
+  await flush(200);
+  assert.equal(asked.answer, "waiting", "before its cap: still waiting");
+  // The page's clock is set back meanwhile: the cap comes when it was to all the same.
+  ahead -= 10_000;
+  await until(() => asked.answer !== "waiting", "answered once its cap comes, the read still under way", 3_000);
   assert.equal(asked.answer, null);
   source.release();
+  await settle();
+  assert.equal(asked.answer, null, "and the read landing after it changes nothing");
 });
 
 test("a reader woken by the copy of an epoch its session is being renamed from answers at its cap with nothing, not that copy", async (t) => {
@@ -772,14 +781,101 @@ test("a reader woken by the copy of an epoch its session is being renamed from a
   await until(() => source.session("a") !== undefined, "followed for its reader");
   // Renamed, the rename held up: the old copy is still the one followed, and its first state comes now.
   source.hold = (name) => name.se === 1;
-  ahead = SESSION_WAIT_CAP_MS - 300;
+  ahead = SESSION_WAIT_CAP_MS - 1_500;
   indexSays(1);
   await until(() => source.waits() === 1, "the rename is under way");
   source.session("a")!.events.onState({ state: feedCopy("under 0"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
-  await until(() => asked.answer !== "waiting", "answered once its cap comes, the rename still under way", 2_000);
+  await flush(200);
+  assert.equal(asked.answer, "waiting", "before its cap: still waiting, not answered with that copy");
+  // The page's clock is set back meanwhile: the cap comes when it was to all the same.
+  ahead -= 10_000;
+  await until(() => asked.answer !== "waiting", "answered once its cap comes, the rename still under way", 3_000);
   assert.equal(asked.answer, null, "not the copy of the epoch it is renamed from");
   source.hold = () => false;
   source.release();
+  await settle();
+  assert.equal(asked.answer, null, "and the rename landing after it changes nothing");
+});
+
+test("a session being renamed tells nothing of the epoch it is renamed from — not read, not held, not sent on an open offline channel — and its new epoch's copy goes through once it comes", async (t) => {
+  const { source, mirror, indexSays } = await epochWorld();
+  t.after(() => mirror.close());
+  source.held.add(1);
+  indexSays(0);
+  mirror.setFollowSessions(true);
+  // A page reading the session from the copy, on the offline feed socket.
+  const socket = offlineTransport(mirror, offlineOpts).openSocket("/api/events?v=2&z=1");
+  t.after(() => socket.close());
+  const frames: Record<string, any>[] = [];
+  socket.onmessage = (e) => frames.push(JSON.parse(e.data as string));
+  const said = (from = 0) => frames.slice(from).filter((f) => f.sub === 1).flatMap((f) => ((f.items ?? []) as { text?: string }[]).map((i) => i.text));
+  await until(() => frames.some((f) => f.type === "hello"), "the socket is open");
+  socket.send(JSON.stringify({ type: "sub", feeds: [{ sub: 1, source: "claude", id: "a", limit: 100 }] }));
+  await until(() => source.session("a") !== undefined, "followed");
+  source.session("a")!.events.onState({ state: feedCopy("under 0"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => said().includes("under 0"), "the channel shows epoch 0's copy");
+  // Moved to epoch 1, the rename held up: the old follow's next state comes now.
+  source.hold = (name) => name.se === 1;
+  indexSays(1);
+  await until(() => source.waits() === 1, "the rename is under way");
+  const before = frames.length;
+  source.session("a")!.events.onState({ state: feedCopy("under 0, later"), at: markAt(2), reset: true, bodies: [], freshestMs: 2 });
+  await settle();
+  assert.equal(mirror.sessionNow("claude", "a"), null, "not read");
+  assert.equal(await mirror.sessionHeld("claude", "a"), null, "nor held");
+  assert.deepEqual(said(before), [], "nor sent on the channel");
+  // The rename lands: the new epoch's copy goes through.
+  source.hold = () => false;
+  source.release();
+  await until(() => source.followedUnder("a").at(-1) === 1 && source.session("a") !== undefined, "followed under epoch 1");
+  source.session("a")!.events.onState({ state: feedCopy("under 1"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  await until(() => said(before).includes("under 1"), "the channel shows epoch 1's copy");
+  assert.ok(!said(before).includes("under 0, later"));
+  assert.deepEqual(mirror.sessionNow("claude", "a")?.state.items, [{ kind: "user", text: "under 1" }]);
+});
+
+test("a session whose name the stream layer keeps refusing is named so once per entry and keys: its reader answers at once, nothing is left unhandled, and the sessions after it are renamed all the same", async (t) => {
+  const { source, mirror } = await epochWorld();
+  t.after(() => mirror.close());
+  const rejections: unknown[] = [];
+  const unhandled = (reason: unknown) => void rejections.push(reason);
+  process.on("unhandledRejection", unhandled);
+  t.after(() => void process.off("unhandledRejection", unhandled));
+  source.held.add(1);
+  // Session `bad`'s name is refused every time (as a stream id past its limit is) — bounded here, should it be asked on and on.
+  let refused = 0;
+  const places = source.places.bind(source);
+  source.places = async (name) => {
+    if (name.kind === "session" && name.id === "bad") {
+      if (++refused > 50) return [];
+      throw new RangeError("the stream name is too long");
+    }
+    return places(name);
+  };
+  const index = source.follows.find((f) => f.name.kind === "index")!;
+  let asOf = 0;
+  /** The index: `bad` under epoch 0 (listed first), and `a` under `se`. */
+  const indexSays = (se: number) => {
+    asOf++;
+    const rows = { "claude/bad": { ...row("bad", "2026-10-03T00:00:00.000Z"), se: 0 }, "claude/a": { ...row("a", "2026-10-02T00:00:00.000Z"), se } };
+    index.events.onState({ state: { rows, asOf }, at: markAt(asOf), reset: true, bodies: [], freshestMs: asOf });
+  };
+  indexSays(0);
+  assert.equal(await mirror.session("claude", "bad", 30_000), null, "its first naming refused: no copy");
+  mirror.setFollowSessions(true);
+  await until(() => source.session("a") !== undefined, "the other session followed");
+  // Keys come: every session is named again, `bad` first — and a reader asks for it meanwhile.
+  const before = refused;
+  source.addKey(2);
+  const asked = Date.now();
+  assert.equal(await mirror.session("claude", "bad", 30_000), null, "nothing, at once");
+  assert.ok(Date.now() - asked < 1_000, `answered in ${Date.now() - asked} ms`);
+  // The other session moves to epoch 1: renamed past `bad`.
+  indexSays(1);
+  await until(() => source.followedUnder("a").at(-1) === 1, "the other session followed under its new epoch");
+  await settle();
+  assert.ok(refused - before <= 4, `bad's name asked for once a naming, not on and on: ${refused - before} times`);
+  assert.deepEqual(rejections, [], "no rename left a rejection unhandled");
 });
 
 test("a session whose entry names no epoch, named while an older key came, is followed under the name that key gives it", async () => {
