@@ -588,25 +588,30 @@ async function precache() {
   }
   // This install's own cache when it makes it, or finds it marked or empty
   // (an earlier try of this very build stopped part way): the one cache it
-  // may delete again. Made, marked and noted within the rollback.
+  // may delete again. Made and marked within the rollback.
   let made = false;
   try {
     made = !(await caches.has(BUILD_CACHE)) || (await installing(BUILD_CACHE)) || (await (await caches.open(BUILD_CACHE)).keys()).length === 0;
     const cache = await caches.open(BUILD_CACHE);
     await cache.put(INSTALLING, record({ build: BUILD }));
-    await cache.put(BEFORE, record({ install: crypto.randomUUID(), before }));
     const shell = await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
     if (!shell) throw new Error(`${ENTRY}: not this build's shell`);
     const earlier = await earlierCaches();
     const boot = await bootSet(shell.marked, [cache, ...earlier]);
     for (const url of boot) await fill(cache, earlier, url);
+    // Noted last, while still marked: one that fails before this leaves no
+    // note of its own, and an activate that noted this cache sees either the
+    // mark or another install's id from here on.
+    await cache.put(BEFORE, record({ install: crypto.randomUUID(), before }));
     // Unmarked, then read back: a cache deleted under it is, by name, an
     // empty one by now, with neither the mark to take off nor what it put in.
     if (!(await (await caches.open(BUILD_CACHE)).delete(INSTALLING))) throw new Error(`${BUILD_CACHE}: lost its mark`);
     const lost = await missing(boot, shell);
     if (lost.length > 0) throw new Error(`${BUILD_CACHE} lost ${lost.join(", ")}`);
   } catch (err) {
-    // A cache of this build there before keeps what it had, unmarked.
+    // A cache of this build there before is kept, unmarked: what it had, and
+    // what this install wrote there since (a shell, assets), never put back
+    // as it was.
     if (made) await caches.delete(BUILD_CACHE).catch(() => undefined);
     else await caches.open(BUILD_CACHE).then((cache) => cache.delete(INSTALLING)).catch(() => undefined);
     throw err;

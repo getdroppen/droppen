@@ -1321,6 +1321,31 @@ test("a cache its build's install fills again while the next build's activate is
   assert.deepEqual([...stores.keys()], [RELEASE_A_CACHE], "and B's cache goes at A's activate");
 });
 
+test("an install that fails in a cache of its build there before keeps that cache: its mark goes, no note of it is left, and what it wrote stays", async () => {
+  // A hub's B shell: what the install keeps before it fails for want of the entry chunk.
+  const hubB = SHELL_B.replace("<head>", '<head><meta name="droppen-hub" content="wss://droppen.test" />');
+  const cases: [string, Record<string, Answer>, string][] = [
+    ["its very first request failing", {}, SHELL_B],
+    ["a hub's shell kept, the entry chunk not to be had", { "/sessions": [hubB, HTML] }, hubB],
+  ];
+  for (const [what, network, shell] of cases) {
+    const stores = new Map<string, FakeCache>();
+    const a = await releaseA(stores);
+    // B's cache as an earlier install of B left it: a local server's shell and the vendor chunk, unmarked.
+    const kept = new FakeCache();
+    await kept.put("/", new Response(SHELL_B, { headers: HTML }));
+    await kept.put("/assets/vendor-1.js", new Response(VENDOR, { headers: JS }));
+    stores.set(`${CACHE}-${RELEASE_B.build}`, kept);
+    const before = await kept.paths();
+    const b = worker({ ...RELEASE_B, stores, network });
+    assert.equal(await update(a, b), a, what);
+    assert.equal(stores.get(b.cacheName), kept, `${what}: kept`);
+    assert.deepEqual(await kept.paths(), before, `${what}: the same entries, with no mark or note`);
+    assert.equal(await kept.text("/"), shell, `${what}: the shell as the install left it, not put back`);
+    assert.equal(await kept.text("/assets/vendor-1.js"), VENDOR, what);
+  }
+});
+
 test("an install that cannot so much as mark its cache leaves no cache behind, nor does a retry, nor one that finds its cache empty", async () => {
   const stores = new Storage();
   const a = await releaseA(stores);
