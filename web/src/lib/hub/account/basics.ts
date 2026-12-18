@@ -8,6 +8,9 @@
  */
 import type { Bytes, ChainClock, ChainState } from "@/lib/e2e";
 
+/** What `CloudAccount.onChange` is handed. */
+export type Listener = () => void;
+
 /** 32 cryptographically random bytes. */
 export const random32 = (): Bytes => crypto.getRandomValues(new Uint8Array(32));
 

@@ -1,0 +1,211 @@
+// Keys that come in the mail (`lib/hub/account/enrollment.ts`), as far as
+// what a page does after storing one:
+//
+// - a key the key store does not commit is not acknowledged: the mail comes
+//   again;
+// - the keyring is read again for every key stored, and the page told, even
+//   when that read fails at first: it is made again on its own a while later
+//   (doubling), and at the next look at the mail, an empty mailbox too;
+// - another page of the browser that stored the key tells this one, which
+//   reads its keyring again (its own copy of the mail is a key held already);
+// - a key request answered while the hub did not take its acknowledgement is
+//   only acknowledged when it comes again: every key goes out once.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { type KeyStoreChange, MemoryKeyStore } from "../src/lib/e2e/index.js";
+import { CloudAccount, type CrossTab } from "../src/lib/hub/account.js";
+import { KEYRING_RETRY_MS } from "../src/lib/hub/account/limits.js";
+import { MAIL_KEY_REQUEST, MAIL_USER_KEY } from "../src/lib/hub/api.js";
+import { browserOf, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
+
+/** A memory key store whose transactions (`update`) fail while `refuse` is set: as a disk that is full at the commit. */
+class RefusingCommits extends MemoryKeyStore {
+  refuse = false;
+  async update<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
+    if (this.refuse) throw new DOMException("the disk is full", "QuotaExceededError");
+    const values: unknown[] = [];
+    for (const name of names) values.push(await this.get(name));
+    const { put = [], delete: drop = [], result } = change(values);
+    for (const [name, value] of put) await this.put(name, value);
+    for (const name of drop) await this.delete(name);
+    return result;
+  }
+}
+
+/** Accounts `a` and `b` (admins) with a new user key epoch in `a`'s mail: `b` removed a third device. */
+async function keyInTheMail(store = new MemoryKeyStore()) {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok", store);
+  await createV2Genesis(a, true);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  await b.sync();
+  await b.removeDevice(c.deviceId, new FakeCourier());
+  await a.sync();
+  assert.ok(hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY));
+  return { hub, a, b };
+}
+
+/** The keyring reads `account` makes: `failing` of them fail first. */
+function countReads(account: CloudAccount, failing = 0) {
+  const reads = { tried: 0, ok: 0 };
+  const refresh = account.keyring.refresh.bind(account.keyring);
+  account.keyring.refresh = async () => {
+    reads.tried++;
+    if (failing > 0) {
+      failing--;
+      throw new TypeError("Failed to fetch");
+    }
+    await refresh();
+    reads.ok++;
+  };
+  return reads;
+}
+
+const turns = async (n = 20) => {
+  for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+test("a user key the key store did not commit is not acknowledged: the mail comes again, and is taken then", async () => {
+  const store = new RefusingCommits();
+  const { hub, a } = await keyInTheMail(store);
+  store.refuse = true;
+  await assert.rejects(a.receiveMail(), (e: unknown) => e instanceof DOMException && e.name === "QuotaExceededError");
+  assert.deepEqual(await a.vault.epochs(), [0]);
+  assert.ok(
+    hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY),
+    "the hub keeps the mail of a key not stored",
+  );
+  store.refuse = false;
+  assert.equal(await a.receiveMail(), 1);
+  assert.deepEqual(await a.vault.epochs(), [0, 1]);
+  assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY));
+});
+
+test("a keyring read that failed after a user key was stored, its acknowledgement refused too, is made again when the mail comes again", async () => {
+  const { hub, a } = await keyInTheMail();
+  const reads = countReads(a, 1);
+  let changes = 0;
+  const off = a.onChange(() => changes++);
+  hub.failAcks = 1;
+  await assert.rejects(a.receiveMail());
+  assert.deepEqual(reads, { tried: 1, ok: 0 });
+  const before = changes;
+  // Acknowledged now, the key held already: nothing new in the mail, but the read still owed is made — and the page told.
+  assert.equal(await a.receiveMail(), 0);
+  assert.deepEqual(reads, { tried: 2, ok: 1 });
+  assert.ok(changes > before, "the page is told once the keyring is read");
+  // Read and told: nothing owed any more.
+  assert.equal(await a.receiveMail(), 0);
+  assert.deepEqual(reads, { tried: 2, ok: 1 });
+  off();
+});
+
+test("a keyring read that failed after a user key was stored is made again with the next look at an empty mailbox, and on its own a while later, doubling", async (t) => {
+  const { a } = await keyInTheMail();
+  const reads = countReads(a, 3);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal(await a.receiveMail(), 1);
+  assert.deepEqual(reads, { tried: 1, ok: 0 });
+  // The mailbox is empty now: the read owed is made all the same.
+  assert.equal(await a.receiveMail(), 0);
+  assert.deepEqual(reads, { tried: 2, ok: 0 });
+  // And on its own, each wait twice the one before: two reads failed, so the next is two waits away, then four.
+  t.mock.timers.tick(2 * KEYRING_RETRY_MS - 1);
+  await turns();
+  assert.equal(reads.tried, 2);
+  t.mock.timers.tick(1);
+  await turns();
+  assert.deepEqual(reads, { tried: 3, ok: 0 });
+  t.mock.timers.tick(4 * KEYRING_RETRY_MS - 1);
+  await turns();
+  assert.equal(reads.tried, 3);
+  t.mock.timers.tick(1);
+  await turns();
+  assert.deepEqual(reads, { tried: 4, ok: 1 });
+  // Read: nothing more is tried.
+  t.mock.timers.tick(10 * KEYRING_RETRY_MS);
+  await turns();
+  assert.equal(reads.tried, 4);
+  a.stopSession();
+});
+
+test("an account that stops tries no keyring read on a timer", async (t) => {
+  const { a } = await keyInTheMail();
+  const reads = countReads(a, 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal(await a.receiveMail(), 1);
+  a.stopSession();
+  t.mock.timers.tick(KEYRING_RETRY_MS);
+  await turns();
+  assert.equal(reads.tried, 1);
+});
+
+/** One browser's tabs: what one posts every other hears (never itself), as a `BroadcastChannel` does. */
+function browserTabs(): () => CrossTab {
+  const heard = new Set<{ tab: number; fn: (message: unknown) => void }>();
+  let tabs = 0;
+  return () => {
+    const tab = ++tabs;
+    return {
+      post: (message) => {
+        for (const h of heard) if (h.tab !== tab) h.fn(structuredClone(message));
+      },
+      subscribe: (fn) => {
+        const h = { tab, fn };
+        heard.add(h);
+        return () => void heard.delete(h);
+      },
+    };
+  };
+}
+
+test("two pages of a browser with the same key in their mail: the one that stores it tells the other, which reads its keyring again", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  const tab = browserTabs();
+  const open = () => CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: tab() });
+  const one = await open();
+  const two = await open();
+  await two.sync();
+  const reads = countReads(two);
+  let changes = 0;
+  const off = two.onChange(() => changes++);
+  // A new user key epoch, in the mail of this browser's device.
+  await b.sync();
+  await b.removeDevice(c.deviceId, new FakeCourier());
+  await one.sync();
+  await one.receiveMail();
+  assert.deepEqual(await one.vault.epochs(), [0, 1]);
+  await turns();
+  assert.ok(reads.ok >= 1, "the other page reads its keyring again");
+  assert.ok(changes > 0, "and tells of it");
+  // Its own look at the mail finds nothing new (taken and acknowledged by the first page).
+  assert.equal(await two.receiveMail(), 0);
+  assert.deepEqual(await two.vault.epochs(), [0, 1]);
+  off();
+  one.stopSession();
+  two.stopSession();
+});
+
+test("a key request answered while the hub refused its acknowledgement is only acknowledged when it comes again: each key goes out once", async () => {
+  const { hub, a, b } = await keyInTheMail();
+  // a takes its new key first; then b asks a for epoch 0.
+  assert.equal(await a.receiveMail(), 1);
+  await b.api.mail(b.session.token, { recipient: a.deviceId, sender: b.deviceId, purpose: MAIL_KEY_REQUEST, epoch: 0, sealed: new Uint8Array(0) });
+  const sent = () => hub.mailLog.filter((m) => m.sender === a.deviceId && m.recipient === b.deviceId && m.purpose === MAIL_USER_KEY).map((m) => m.epoch);
+  const before = sent();
+  hub.failAcks = 1;
+  await assert.rejects(a.receiveMail());
+  const answered = sent().slice(before.length);
+  assert.deepEqual([...answered].sort(), [0, 1], "every epoch held goes once");
+  hub.failAcks = 1;
+  await assert.rejects(a.receiveMail());
+  assert.deepEqual(sent().slice(before.length), answered, "the request comes again: nothing is sent again");
+  assert.equal(await a.receiveMail(), 0);
+  assert.deepEqual(sent().slice(before.length), answered);
+  assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_KEY_REQUEST), "acknowledged at last");
+});

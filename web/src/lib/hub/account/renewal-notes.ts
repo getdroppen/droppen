@@ -203,7 +203,8 @@ export class RenewalNotes {
    */
   heardDisputes(message: unknown): void {
     const m = (message && typeof message === "object" ? message : {}) as { account?: unknown; disputes?: unknown; storage?: unknown };
-    if (m.account === this.basics.account) {
+    // Only disputes: the same tabs hear of key epochs stored (`HostEnrollment.heardKeys`).
+    if (m.account === this.basics.account && "disputes" in m) {
       const heard = parseDisputes(m.disputes);
       const fresh = disputesNotIn(this.keptAll(), heard);
       if (fresh.length) this.keptMemory = capDisputes(this.basics.state, mergeDisputes(this.keptAll(), fresh));
