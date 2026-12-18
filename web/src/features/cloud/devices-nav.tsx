@@ -43,7 +43,7 @@ export function AccountButton() {
       type="button"
       data-testid="account-settings"
       onClick={() => openAccount()}
-      className="flex h-5 items-center gap-1 px-1.5 text-muted hover:bg-hover hover:text-fg"
+      className="flex h-5 items-center gap-1 rounded-sm px-1.5 text-muted hover:bg-hover hover:text-fg"
       title={t("account settings")}
     >
       <UserCircleIcon className="size-3" />
@@ -60,7 +60,7 @@ export function DevicesButton() {
       type="button"
       data-testid="my-devices"
       onClick={() => openMyDevices()}
-      className="flex h-5 items-center gap-1 px-1.5 text-muted hover:bg-hover hover:text-fg"
+      className="flex h-5 items-center gap-1 rounded-sm px-1.5 text-muted hover:bg-hover hover:text-fg"
       title={t("my devices")}
     >
       <SquaresFourIcon className="size-3" />

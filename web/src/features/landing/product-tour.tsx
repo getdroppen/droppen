@@ -66,7 +66,7 @@ export function ProductShot({
 
 export function AppWindow({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn("overflow-hidden border border-border-strong bg-bg", className)}>
+    <div className={cn("overflow-hidden rounded-lg border border-border-strong bg-bg", className)}>
       <div className="relative flex h-8 items-center gap-2 bg-raised px-3">
         {[0, 1, 2].map((i) => (
           <span key={i} className="size-3 rounded-full border border-border-strong bg-bg" />

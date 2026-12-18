@@ -205,7 +205,7 @@ function AccountAdvancedBody({ account, onClose }: { account: Account; onClose: 
   return (
     <div data-account-advanced={account.id} className="flex flex-col gap-3">
       {/* Account context bar */}
-      <div className="flex items-center justify-between gap-2 border border-border bg-raised px-2.5 py-2">
+      <div className="flex items-center justify-between gap-2 rounded-sm border border-border bg-raised px-2.5 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <SourceIcon source={provider} className="size-3.5 shrink-0 text-fg" />
           <span className="truncate text-xs font-medium text-fg">{account.label}</span>
@@ -284,7 +284,7 @@ function AccountAdvancedBody({ account, onClose }: { account: Account; onClose: 
                   disabled={isPending}
                   onClick={() => editor.onDraftChange(preset.value)}
                   className={cn(
-                    "h-6 border px-2 font-mono text-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-8 pointer-coarse:px-2.5",
+                    "h-6 rounded-sm border px-2 font-mono text-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-8 pointer-coarse:px-2.5",
                     active
                       ? "border-border-strong bg-hover font-medium text-fg"
                       : "border-border bg-bg text-muted hover:border-border-strong hover:text-fg",
@@ -303,7 +303,7 @@ function AccountAdvancedBody({ account, onClose }: { account: Account; onClose: 
           tabIndex={-1}
           className={cn(
             "outline-none",
-            estimateText && !error ? "border border-border bg-raised px-2.5 py-2 text-xs leading-5 tabular-nums text-muted" : "sr-only",
+            estimateText && !error ? "rounded-sm border border-border bg-raised px-2.5 py-2 text-xs leading-5 tabular-nums text-muted" : "sr-only",
           )}
         >
           {!error ? estimateText : null}

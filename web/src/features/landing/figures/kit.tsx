@@ -8,7 +8,7 @@ import { usePrefersReducedMotion } from "@/lib/reduced-motion";
  */
 export function Figure({ children }: { children: ReactNode }) {
   return (
-    <figure className="relative mx-6 border border-border bg-bg max-md:mx-4">
+    <figure className="relative mx-6 rounded-md border border-border bg-bg max-md:mx-4">
       <div className="relative px-4 pt-4 pb-6 max-md:px-2 max-md:pt-3 max-md:pb-5">{children}</div>
     </figure>
   );

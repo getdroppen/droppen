@@ -179,7 +179,7 @@ export function KeyStateAndTimeline({
         <CapsLabel>{t("key state")}</CapsLabel>
         <div
           data-testid="key-state-summary"
-          className="grid grid-cols-1 gap-px border border-border bg-border @min-[28rem]/keys:grid-cols-2 @min-[52rem]/keys:grid-cols-4"
+          className="grid grid-cols-1 gap-px overflow-hidden rounded-md border border-border bg-border @min-[28rem]/keys:grid-cols-2 @min-[52rem]/keys:grid-cols-4"
         >
           <SummaryCell testId="key-state-chain" label={t("device chain")}>
             <span className="font-mono text-xs font-medium text-fg tabular-nums">
@@ -317,7 +317,7 @@ export function KeyStateAndTimeline({
           </p>
         ) : (
           <>
-            <ol data-testid="chain-timeline-list" className="divide-y divide-border border border-border">
+            <ol data-testid="chain-timeline-list" className="divide-y divide-border overflow-hidden rounded-md border border-border">
               {visible.map((entry) => {
                 const seq = entry.draft.seq;
                 const iso = entryTimestampIso(entry.draft.createdMs);
@@ -368,7 +368,7 @@ export function KeyStateAndTimeline({
                   type="button"
                   data-testid="chain-timeline-toggle"
                   onClick={() => setShowAll((prev) => !prev)}
-                  className="inline-flex h-7 items-center border border-border-strong bg-bg px-3 text-xs font-medium text-fg hover:bg-hover"
+                  className="inline-flex h-7 items-center rounded-sm border border-border-strong bg-bg px-3 text-xs font-medium text-fg hover:bg-hover"
                 >
                   {showAll ? t("show less") : t("show all ({{n}} entries)", { n: entries.length })}
                 </button>

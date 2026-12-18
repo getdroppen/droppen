@@ -231,7 +231,7 @@ export function CheckEmailScreen({
     <Centered aside={<PrefsControls />}>
       <Panel title={t("check your e-mail")}>
         <p className="text-xs leading-5 text-muted">{t("Open the link we sent to this address; this page continues by itself.")}</p>
-        <div data-testid="verify-address" className="border border-border bg-raised px-2.5 py-2 font-mono text-xs break-all text-fg">
+        <div data-testid="verify-address" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-xs break-all text-fg">
           {shown}
         </div>
         {email?.delivery === "failed" ? (

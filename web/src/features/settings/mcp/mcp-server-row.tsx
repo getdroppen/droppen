@@ -232,7 +232,7 @@ export function McpServerRow({
             <pre
               data-signal="failed"
               data-mcp-check-error=""
-              className="max-h-36 overflow-y-auto bg-raised px-2 py-1 font-mono text-2xs whitespace-pre-wrap text-danger"
+              className="max-h-36 overflow-y-auto rounded-sm bg-raised px-2 py-1 font-mono text-2xs whitespace-pre-wrap text-danger"
             >
               {effectiveCheck.error}
             </pre>

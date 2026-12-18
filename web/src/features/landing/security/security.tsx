@@ -251,7 +251,7 @@ function Line({ children }: { children: ReactNode }) {
 }
 
 function Chip({ children }: { children: ReactNode }) {
-  return <span className={cn("inline-flex shrink-0 items-center bg-fg px-1.5 py-0.5 text-xs leading-4 font-semibold tracking-wider text-bg uppercase", cjkTracking)}>{children}</span>;
+  return <span className={cn("inline-flex shrink-0 items-center rounded-sm bg-fg px-1.5 py-0.5 text-xs leading-4 font-semibold tracking-wider text-bg uppercase", cjkTracking)}>{children}</span>;
 }
 
 function Topic({ id, n, title, children, wide = false }: { id?: string; n: string; title: string; children: ReactNode; wide?: boolean }) {
@@ -632,7 +632,7 @@ function TocSheet({ active, open, onClose }: { active: (typeof SECURITY_SECTIONS
       >
         <div className="sticky top-0 z-10 flex h-9 items-center justify-between gap-2 border-b border-border bg-bg px-4">
           <Dialog.Title className="min-w-0 py-1.5 text-sm leading-5 font-semibold text-fg">{t("On this page")}</Dialog.Title>
-          <Dialog.Close aria-label={t("close")} className="flex size-5 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
+          <Dialog.Close aria-label={t("close")} className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
             <XIcon className="size-3.5" />
           </Dialog.Close>
         </div>
@@ -760,7 +760,7 @@ function Overview() {
           { c: hub, next: copy },
         ].map(({ c, next }, i) => (
           <li key={c.title} className="flex flex-col">
-            <div className="flex flex-col gap-1 border border-border-strong px-3 py-2.5">
+            <div className="flex flex-col gap-1 rounded-md border border-border-strong px-3 py-2.5">
               <span className="text-sm leading-5 font-semibold text-fg">{c.title}</span>
               {c.lines.map((line) => (
                 <span key={line} className="text-sm leading-5 text-muted">

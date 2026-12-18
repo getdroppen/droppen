@@ -1283,10 +1283,11 @@ test("the hierarchy of 「我的设备」: a summary line, 16px section titles, 
   for (const row of [...html.matchAll(/<li data-testid="device-[\s\S]*?<\/li>/g)].map((m) => m[0])) {
     assert.ok(!/\bborder-b\b/.test(row), `no row rules: the gap separates them: ${row.slice(0, 300)}`);
   }
-  // The current device is visible without colour: an ink edge and aria-current.
+  // The current device is visible without colour: an ink edge (on a card, in
+  // front of the card's elevation) and aria-current.
   const self = html.slice(html.indexOf(`data-testid="device-${a.deviceId}"`), html.indexOf(`data-testid="device-${a.deviceId}"`) + 600);
   assert.match(self, /data-current=""[^>]*aria-current="true"/);
-  assert.match(self, /shadow-\[inset_1px_0_0_var\(--color-fg\)\]/);
+  assert.match(self, /shadow-\[inset_1px_0_0_var\(--color-fg\)[\],]/);
   // Container queries reflow the rows rather than filling 2400px (the usage's own are in cloud-plan).
   assert.match(html, /@container\/devices/);
   assert.match(html, /@min-\[44rem\]\/devices:grid-cols/);

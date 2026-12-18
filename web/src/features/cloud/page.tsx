@@ -73,7 +73,7 @@ export function Note({ tone, children, className }: { tone?: "ok" | "danger" | "
     <div
       data-signal={tone}
       className={cn(
-        "flex flex-col gap-2 border border-border p-3",
+        "flex flex-col gap-2 rounded-md border border-border p-3",
         tone === "ok" && "shadow-[inset_2px_0_0_var(--color-ok)]",
         tone === "danger" && "bg-danger/4 shadow-[inset_2px_0_0_var(--color-danger)]",
         tone === "warn" && "bg-warn/7 shadow-[inset_2px_0_0_var(--color-warn)]",

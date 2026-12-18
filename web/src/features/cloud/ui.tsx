@@ -27,15 +27,15 @@ export { Centered, CloudPage, Note, Panel } from "./page";
  */
 
 export const field =
-  "h-9 w-full border border-border bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none max-md:text-base";
+  "h-9 w-full rounded-sm border border-border bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none max-md:text-base";
 export const primary =
-  "flex h-9 items-center justify-center gap-1.5 border border-fg bg-fg px-4 text-[13px] font-medium text-bg hover:bg-fg/85 disabled:pointer-events-none disabled:opacity-40";
+  "flex h-9 items-center justify-center gap-1.5 rounded-sm border border-fg bg-fg px-4 text-[13px] font-medium text-bg hover:bg-fg/85 disabled:pointer-events-none disabled:opacity-40";
 export const secondary =
-  "flex h-9 items-center justify-center gap-1.5 border border-border-strong bg-bg px-4 text-[13px] font-medium text-fg hover:bg-hover disabled:pointer-events-none disabled:opacity-40";
+  "flex h-9 items-center justify-center gap-1.5 rounded-sm border border-border-strong bg-bg px-4 text-[13px] font-medium text-fg hover:bg-hover disabled:pointer-events-none disabled:opacity-40";
 export const quiet =
-  "flex h-9 items-center justify-center gap-1.5 border border-transparent px-3 text-xs text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40";
+  "flex h-9 items-center justify-center gap-1.5 rounded-sm border border-transparent px-3 text-xs text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40";
 export const danger =
-  "flex h-9 items-center justify-center gap-1.5 border border-danger/55 bg-bg px-4 text-[13px] font-medium text-danger hover:bg-danger/8 disabled:pointer-events-none disabled:opacity-40";
+  "flex h-9 items-center justify-center gap-1.5 rounded-sm border border-danger/55 bg-bg px-4 text-[13px] font-medium text-danger hover:bg-danger/8 disabled:pointer-events-none disabled:opacity-40";
 
 /** The limits the page has words for (another key: the hub's own message). */
 const PLAN_LIMITS = new Set([DEVICES_KEY, HOSTS_KEY, MACHINES_KEY, STORAGE_KEY]);
@@ -338,7 +338,7 @@ export function Fingerprint({ value }: { value: string }) {
 /** Tabs as the auth screen draws them: joined boxes, the chosen one inked in. */
 export function Tabs<T extends string>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (id: T) => void }) {
   return (
-    <div role="tablist" className="flex h-9 w-full border border-border-strong">
+    <div role="tablist" className="flex h-9 w-full rounded-sm border border-border-strong">
       {options.map((o) => (
         <button
           key={o.id}
@@ -347,7 +347,8 @@ export function Tabs<T extends string>({ value, options, onChange }: { value: T;
           aria-selected={value === o.id}
           onClick={() => onChange(o.id)}
           className={cn(
-            "flex flex-1 items-center justify-center border-r border-border px-3 font-mono text-2xs font-medium last:border-r-0",
+            // The end tabs' outer corners: the frame's less its 1px line (concentric).
+            "flex flex-1 items-center justify-center border-r border-border px-3 font-mono text-2xs font-medium first:rounded-l-[calc(var(--radius-sm)-1px)] last:rounded-r-[calc(var(--radius-sm)-1px)] last:border-r-0",
             value === o.id ? "border-fg bg-fg text-bg" : "text-muted hover:text-fg",
           )}
         >
@@ -477,7 +478,7 @@ export function ConfirmAlert({
       tabIndex={tabIndex}
       data-testid={testId}
       data-signal={signal}
-      className={cn("flex flex-col gap-2 border border-border p-3", bg, accent, className)}
+      className={cn("flex flex-col gap-2 rounded-md border border-border p-3", bg, accent, className)}
     >
       {body}
     </div>

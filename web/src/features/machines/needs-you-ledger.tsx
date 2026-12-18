@@ -117,14 +117,16 @@ function LedgerRow({
       data-session-key={entry.key}
       onClick={onOpen}
       className={cn(
-        "relative grid w-full min-w-0 items-center gap-x-4 text-left hover:bg-hover",
-        "min-h-13 px-6 py-2 max-md:min-h-0 max-md:gap-y-0.5 max-md:px-4",
+        // A 4px row inset 12px (8px on a phone) so its text still starts on
+        // the page's 24px (16px) edge; the state edge stops short of the corners.
+        "relative grid w-[calc(100%-1.5rem)] min-w-0 items-center gap-x-4 rounded-sm text-left hover:bg-hover max-md:w-[calc(100%-1rem)]",
+        "mx-3 min-h-13 px-3 py-2 max-md:mx-2 max-md:min-h-0 max-md:gap-y-0.5 max-md:px-2",
         device
           ? "grid-cols-[minmax(0,10rem)_minmax(0,1fr)_minmax(0,9rem)_3.5rem_auto] max-md:grid-cols-[minmax(0,1fr)_auto]"
           : "grid-cols-[minmax(0,1fr)_minmax(0,9rem)_3.5rem_auto] max-md:grid-cols-[minmax(0,1fr)_auto]",
       )}
     >
-      <EdgeBar state={EDGE[kind]} />
+      <EdgeBar state={EDGE[kind]} className="inset-y-1" />
       {device && <span className="truncate font-mono text-xs text-fg max-md:order-3 max-md:text-faint">{device}</span>}
       <span className="flex min-w-0 flex-col">
         <span className={cn("min-w-0 truncate text-[13px] leading-4.5 text-fg", entry.unread > 0 && "font-semibold")}>{row.title}</span>
@@ -141,7 +143,7 @@ function LedgerRow({
       <span className="font-mono text-xs text-faint tabular-nums max-md:order-4 max-md:text-right">{age}</span>
       <span
         className={cn(
-          "flex h-7 items-center justify-center gap-1 justify-self-end px-2.5 text-xs whitespace-nowrap max-md:hidden",
+          "flex h-7 items-center justify-center gap-1 justify-self-end rounded-sm px-2.5 text-xs whitespace-nowrap max-md:hidden",
           kind === "asking" ? "border border-border-strong font-medium text-fg" : "text-muted",
         )}
       >

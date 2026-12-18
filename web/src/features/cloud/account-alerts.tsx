@@ -271,7 +271,7 @@ export function MissingUserKey({ account, link, epoch }: { account: CloudAccount
       className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-warn/7 px-6 py-3 shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-4"
     >
       <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
-        <span className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("missing key")}</span>
+        <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("missing key")}</span>
         <span className="min-w-0 flex-1 text-xs leading-5 text-muted">
           <span className="text-fg">{t("This device does not hold the account's newest user key (epoch {{n}}).", { n: epoch })}</span>{" "}
           {t("It wraps no new content key until it does, and has asked the account's other devices to send it. If none of them has it, rotate the keys again.")}
@@ -315,7 +315,7 @@ export function RotateKeys({ account, link, due }: { account: CloudAccount; link
   };
   if (report) {
     return (
-      <div data-testid="rotated" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:mx-4">
+      <div data-testid="rotated" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:mx-4">
         <span className="font-mono text-xs text-ok">{t("keys rotated")}</span>
         <ReportLines report={report} t={t} />
         <Button variant="ghost" className="self-start" onClick={() => setReport(null)}>
@@ -333,7 +333,7 @@ export function RotateKeys({ account, link, due }: { account: CloudAccount; link
         className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-warn/7 px-6 py-3 shadow-[inset_2px_0_0_var(--color-warn)] max-md:px-4"
       >
         <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
-          <span className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("needs you")}</span>
+          <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("needs you")}</span>
           <span className="min-w-0 flex-1 text-xs leading-5 text-muted">
             <span className="text-fg">{t("A device that held the user key was removed or made a limited device, but its keys were not retired.")}</span>{" "}
             {t("Until they are, it can still read what is new. Rotate them now: every device gets a new user key and every device that runs AI a new content key.")}
@@ -493,15 +493,15 @@ export function ChainAlerts({ account, link, names: given }: { account: CloudAcc
             {/* The words keep a readable width; on a narrow page the actions go under them. */}
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
               {alertLevel(a) === "high" ? (
-                <span data-signal="alarm" data-level="high" className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-danger px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">
+                <span data-signal="alarm" data-level="high" className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-danger px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">
                   {t("important")}
                 </span>
               ) : alertLevel(a) === "info" ? (
-                <span data-level="info" className="mt-0.5 inline-flex h-4 shrink-0 items-center px-1 font-mono text-[10px] leading-none font-semibold text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]">
+                <span data-level="info" className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm px-1 font-mono text-[10px] leading-none font-semibold text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]">
                   {t("note")}
                 </span>
               ) : (
-                <span data-level="confirm" className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
+                <span data-level="confirm" className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               )}
               <span className="min-w-0 flex-1 text-xs leading-5 text-muted">
                 <span className="text-fg">{alertText(a, t, prints.get(a.seq), names)}</span>
@@ -642,7 +642,7 @@ export function VetoChoice({
   const { t } = useTranslation();
   const trustedHosts = plan.trusted.some((d) => d.host);
   return (
-    <div data-testid="veto-confirm" className="flex w-full flex-col gap-1.5 border border-border bg-bg p-2.5 text-xs">
+    <div data-testid="veto-confirm" className="flex w-full flex-col gap-1.5 rounded-md border border-border bg-bg p-2.5 text-xs">
       <span className="font-mono text-danger">{t("remove {{id}}?", { id: plan.device })}</span>
       <span className="text-muted">{t("This removes:")}</span>
       <ul data-testid="veto-scope" className="flex flex-col gap-0.5 pl-3">

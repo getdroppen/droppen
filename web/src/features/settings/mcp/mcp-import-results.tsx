@@ -69,7 +69,7 @@ export function McpImportResults({ results, onImportMore, onClose }: McpImportRe
               key={`${item.source}:${item.rawName}:${item.id}`}
               data-mcp-import-result={item.id}
               data-mcp-import-result-status={item.status}
-              className="flex min-w-0 flex-col gap-1.5 border border-border p-2.5"
+              className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border p-2.5"
             >
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -102,7 +102,7 @@ export function McpImportResults({ results, onImportMore, onClose }: McpImportRe
                     </div>
                   )}
                   {checkFailed && check.error && (
-                    <pre className="max-h-28 overflow-y-auto bg-raised px-2 py-1 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-danger select-text">
+                    <pre className="max-h-28 overflow-y-auto rounded-sm bg-raised px-2 py-1 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-danger select-text">
                       {check.error}
                     </pre>
                   )}
