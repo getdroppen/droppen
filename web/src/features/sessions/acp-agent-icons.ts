@@ -132,6 +132,12 @@ export interface AcpAgentLook {
   glyph: Glyph;
   /** The agent is not configured (any more): its sessions are shown, not continued. */
   removed: boolean;
+  /**
+   * The device's list is still on its way, so whether the agent is there is
+   * not known: nothing is called removed yet, and nothing is done for the
+   * reader on the strength of it either (a queued message, a decision).
+   */
+  loading: boolean;
 }
 
 /**
@@ -140,11 +146,11 @@ export interface AcpAgentLook {
  */
 export function acpAgentLook(id: string | null | undefined, list: AcpAgentList | undefined, glyphs?: ReadonlyMap<string, Glyph>): AcpAgentLook {
   const glyph = acpAgentGlyph(id, glyphs);
-  if (!id) return { name: null, glyph, removed: false };
+  if (!id) return { name: null, glyph, removed: false, loading: false };
   const configured = list?.agents.find((agent) => agent.id === id);
-  if (configured) return { name: configured.name, glyph, removed: false };
+  if (configured) return { name: configured.name, glyph, removed: false, loading: false };
   const preset = list?.presets.find((candidate) => candidate.id === id);
-  return { name: preset?.name ?? id, glyph, removed: list !== undefined };
+  return { name: preset?.name ?? id, glyph, removed: list !== undefined, loading: false };
 }
 
 /**
@@ -155,7 +161,9 @@ export function acpAgentLook(id: string | null | undefined, list: AcpAgentList |
 export function useAcpAgentLook(id: string | null | undefined, machine?: MachineKey): AcpAgentLook {
   const here = useMachine();
   const ours = machine === undefined || machine === here;
-  const { data } = useAcpAgents(ours && !!id);
+  const asked = ours && !!id;
+  const { data, isPending } = useAcpAgents(asked);
   const glyphs = useAcpAgentGlyphs(id ? [id] : undefined);
-  return acpAgentLook(id, ours ? data : undefined, glyphs);
+  // A list that failed to come is no list, and blocks nothing: as before it was asked.
+  return { ...acpAgentLook(id, ours ? data : undefined, glyphs), loading: asked && isPending };
 }

@@ -38,6 +38,11 @@ interface SessionFeedResult {
   /** True while `data` is an unconfirmed cached copy awaiting its first live frame. */
   awaitingLive: boolean;
   /**
+   * Whether `data`'s state is the session's as it is now ([`FeedView.stateLive`]),
+   * and this view is drawing it: never while the view is hidden, its frames held.
+   */
+  stateLive: boolean;
+  /**
    * What the feed waits for while there is nothing to show (`data` is
    * `null`): connecting, the server's answer, the offline copy's download
    * from the hub, or another try at a session the server said `closed` to.
@@ -179,6 +184,7 @@ export function useSessionFeed(
     data,
     connection,
     awaitingLive,
+    stateLive,
     isLoadingEarlier,
     isLoadingLater,
     isResyncing,
@@ -235,6 +241,8 @@ export function useSessionFeed(
     isError: connection === "gone" && data === null,
     connection,
     awaitingLive,
+    // A hidden view's frames are held: what it last drew is no current state.
+    stateLive: visible && stateLive,
     opening,
     loadEarlier,
     loadLater,

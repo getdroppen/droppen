@@ -10,6 +10,7 @@
 import * as React from "react";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
 
 const harness = await bootLiveTest({ act: true });
@@ -328,4 +329,33 @@ test("a question whose answer failed can be answered again", async (t) => {
   await act(async () => void click(red()));
   await settle();
   assert.equal(posted.length, 2, "and a second press sends again");
+});
+
+test("held (the state not known to be current): a question's draft can be filled in, nothing is sent; once current, the answer goes", async (t) => {
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, async () => answered("held", "Blue")()));
+  localStorage.clear();
+  const card = (held: boolean) => <QuestionCard item={call("held")} record={record("held")} session={{ source: "claude", id: "s-held" }} held={held} />;
+  const page = await harness.mountTree(card(true), { withRouter: false });
+  t.after(() => page.unmount());
+  const option = (label: string) => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes(label))!;
+  const field = () => document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')!;
+  await act(async () => void click(option("Red")));
+  await settle();
+  assert.deepEqual(posted, [], "a tap sends nothing yet");
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setValue.call(field(), "Green");
+    field().dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(field().value, "Green", "the Other field still takes what is typed");
+  assert.equal(document.querySelector<HTMLButtonElement>('button[aria-label="send answer"]')?.disabled, true, "its send waits");
+  assert.equal([...document.querySelectorAll("button")].find((b) => b.textContent === "let the agent decide")?.disabled, true, "and so does declining");
+
+  await act(async () => page.rerender(card(false)));
+  await settle();
+  assert.equal(field().value, "Green", "the draft is still there once current");
+  await act(async () => void click(option("Blue")));
+  await until("the answer", () => posted.length === 1);
+  assert.match(posted[0]!.path, /\/questions\/held\/answer$/);
 });

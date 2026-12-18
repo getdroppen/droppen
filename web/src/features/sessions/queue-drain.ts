@@ -126,3 +126,57 @@ export function shouldDrainQueue(state: QueueDrainState): boolean {
     !state.held
   );
 }
+
+/** What the composer is up against, for [`composerSendGates`]. */
+export interface ComposerSendInput {
+  /** The agent is blocked on a question, so a message sent now is its answer (`composerAnswersQuestion`). */
+  answering: boolean;
+  /** That question has a card, and its answer belongs there (`questionHoldsSend`). */
+  questionPending: boolean;
+  /** The composer is shut: a copy, an agent that is gone. */
+  shut: boolean;
+  /** The state on screen is the session's as it is now (`FeedView.stateLive`). */
+  live: boolean;
+  /** Whether the session's ACP agent is still there is not known yet: its list is loading. */
+  agentLoading: boolean;
+  /** The session takes a message (`canSend`, the machine's own state in). */
+  canSend: boolean;
+}
+
+export interface ComposerSendGates {
+  /** The state, or the agent, is not known as it is now: nothing acts on it for the reader. */
+  unsure: boolean;
+  /** Nothing this tab has queued may go, by the drain or ▶ ([`QueueDrainState.held`]). */
+  held: boolean;
+  /** A message typed now is the answer to the question the agent is blocked on. */
+  sendsAnswer: boolean;
+  /** Whether a message typed now goes straight out, with `queued` held ahead of it; else it joins them, `saved`. */
+  typedGoesNow: (queued: number) => boolean;
+}
+
+/**
+ * When the composer's messages go, and as what.
+ *
+ * Asked a question, the agent takes the next message as its answer — so what
+ * this tab queued before it was asked stays queued, whether the question has a
+ * card or not (one with no `tool_use` id has none, nor has a resident that
+ * only says it is `asking`). A question with no card is answered from here:
+ * what is typed then goes now, as the answer, past the queue held behind it,
+ * which drains in its order once the question is settled. One with a card is
+ * answered there, and nothing typed here goes.
+ *
+ * A state not known as it is now (a copy read back from the device, a page
+ * just shown again, a socket that dropped) or an ACP agent its list has not
+ * said is there yet is acted on by nobody: the queue waits, and a message
+ * typed then joins it, `saved`, for the drain to send once it is.
+ */
+export function composerSendGates(input: ComposerSendInput): ComposerSendGates {
+  const unsure = !input.live || input.agentLoading;
+  const sendsAnswer = input.answering && !input.questionPending && input.canSend && !input.shut && !unsure;
+  return {
+    unsure,
+    held: input.answering || input.shut || unsure,
+    sendsAnswer,
+    typedGoesNow: (queued) => (queued === 0 ? input.canSend && !input.questionPending && !input.shut && !unsure : sendsAnswer),
+  };
+}

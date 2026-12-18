@@ -34,16 +34,19 @@ type PermissionTarget = DecisionTarget & { source: Source };
 export function PendingPermissions({
   permissions,
   session,
+  held = false,
 }: {
   permissions: readonly SessionPermission[];
   /** Where to send a decision; absent where the session cannot be reached, and the prompts are only shown. */
   session?: PermissionSession;
+  /** Decisions wait: what is on screen is not known to be the session's as it is now. */
+  held?: boolean;
 }) {
   if (permissions.length === 0) return null;
   return (
     <div data-permissions-dock="" className="flex flex-col">
       {permissions.map((permission) => (
-        <PermissionCard key={permission.requestId} record={permission} session={session} />
+        <PermissionCard key={permission.requestId} record={permission} session={session} held={held} />
       ))}
     </div>
   );
@@ -55,9 +58,11 @@ export function PendingPermissions({
 export function PermissionCard({
   record,
   session,
+  held = false,
 }: {
   record: SessionPermission;
   session?: PermissionSession;
+  held?: boolean;
 }) {
   const api = useApi();
   const machine = useMachine();
@@ -90,7 +95,7 @@ export function PermissionCard({
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (decision: Decision) => {
-    if (!target || !takeDecision(target)) return;
+    if (held || !target || !takeDecision(target)) return;
     decide.mutate({ target, decision });
   };
   const permission = effectivePermission(record, local) ?? record;
@@ -99,6 +104,7 @@ export function PermissionCard({
     <PermissionCardView
       permission={permission}
       busy={busy}
+      held={held}
       error={refusal}
       onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
       onCancel={session ? () => send({ kind: "cancel" }) : undefined}
@@ -126,12 +132,15 @@ function optionClass(kind: PermissionOptionKind): string {
 export function PermissionCardView({
   permission,
   busy = false,
+  held = false,
   error = null,
   onSelect,
   onCancel,
 }: {
   permission: SessionPermission;
   busy?: boolean;
+  /** Offered, not yet to be pressed: the state it was read from is not known to be current. */
+  held?: boolean;
   error?: string | null;
   onSelect?: (optionId: string) => void;
   onCancel?: () => void;
@@ -174,7 +183,7 @@ export function PermissionCardView({
         )}
 
         {open ? (
-          <fieldset disabled={busy} className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <fieldset disabled={busy || held} data-held={held || undefined} className="mt-0.5 flex flex-wrap items-center gap-1.5">
             {permission.options.map((option) => (
               <button
                 key={option.id}

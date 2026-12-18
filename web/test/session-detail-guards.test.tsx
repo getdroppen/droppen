@@ -182,12 +182,17 @@ test("a session of another instance: its open question is drawn as a record, wit
 });
 
 test("this instance's own session: the same question can be answered", async (t) => {
-  const { page, errors, feed } = await open("s-owned");
+  const { page, errors, sent, feed } = await open("s-owned");
   t.after(() => page.unmount());
   await feed([said, ask], { summary: row("s-owned"), questions: [QUESTION] });
   await until("the question card", () => card() !== null);
   await settle();
   assert.ok(cardButtons().some((text) => text.includes("Red")), "its options are offered");
+  // Its state just came off the socket, so it is current: the tap is the answer.
+  const red = [...card()!.querySelectorAll("button")].find((b) => b.textContent?.includes("Red"))!;
+  await React.act(async () => void click(red));
+  await until("the answer", () => sent.length > 0);
+  assert.deepEqual(sent, [{ method: "POST", path: "/api/sessions/claude/s-owned/questions/req-ask/answer" }]);
   assert.deepEqual(errors, []);
 });
 

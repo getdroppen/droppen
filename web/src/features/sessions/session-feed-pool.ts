@@ -139,6 +139,18 @@ export interface FeedView {
   connection: FeedConnection;
   /** True while `data` is an unconfirmed cached copy waiting for its first live frame. */
   awaitingLive: boolean;
+  /**
+   * Whether `data`'s state (its questions, permissions, queue, whether it can
+   * send) is the session's as it is now: told by a frame of this socket, or a
+   * re-read while it is up, to a page that is shown. Not for a copy read back
+   * from the device, after a drop until the state is told again, nor from the
+   * moment the page is hidden: a page put away may be suspended, and comes
+   * back with the state it had then. Not `awaitingLive`'s opposite — a
+   * transcript frame (`delta`, `reset`) ends that wait and says nothing of
+   * the state, so it asks for the state instead. What acts on the state for
+   * the reader (a queued message sent, a decision) waits for this.
+   */
+  stateLive: boolean;
   isLoadingEarlier: boolean;
   /** Whether a newer history page is currently being fetched while scrolled above the tail. */
   isLoadingLater: boolean;
@@ -211,6 +223,9 @@ export interface FeedSocket {
 
 /** `WebSocket.OPEN`, spelled out so this module runs where there is no `WebSocket`. */
 const SOCKET_OPEN = 1;
+
+/** Whether the page is on screen: a hidden one may be suspended, its state as it was. */
+const pageShown = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /** What a feed asks the page's shared socket for; see `app/feed-hub.ts`. */
 export interface FeedOpen {
@@ -436,6 +451,7 @@ export class SessionFeed {
     data: null,
     connection: "live",
     awaitingLive: false,
+    stateLive: false,
     isLoadingEarlier: false,
     isLoadingLater: false,
     isResyncing: false,
@@ -462,6 +478,8 @@ export class SessionFeed {
   /** The last {@link refreshState} sent, and the newest one whose answer was folded in. */
   private refreshSeq = 0;
   private refreshLanded = 0;
+  /** A re-read sent because the state was not live ([`askStateIfStale`]), not yet back. */
+  private stateAsked = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private resyncTimer: ReturnType<typeof setTimeout> | undefined;
   /** Leftover older items from a 200-item server history page, committed in 100-item client steps. */
@@ -539,6 +557,7 @@ export class SessionFeed {
       merged.data === this.view.data &&
       merged.connection === this.view.connection &&
       merged.awaitingLive === this.view.awaitingLive &&
+      merged.stateLive === this.view.stateLive &&
       merged.isLoadingEarlier === this.view.isLoadingEarlier &&
       merged.isLoadingLater === this.view.isLoadingLater &&
       merged.isResyncing === this.view.isResyncing &&
@@ -599,6 +618,28 @@ export class SessionFeed {
   private setData(update: (prev: FeedState | null) => FeedState | null): void {
     this.patch({ data: update(this.view.data) });
   }
+
+  /** The state was just told, on a socket that is up, to a page that is shown. */
+  private markStateLive(): void {
+    if (this.run === null || this.view.data === null || this.view.stateLive || !pageShown()) return;
+    this.patch({ stateLive: true });
+  }
+
+  /** The window moved on or the page came back, over a state not told since: ask for it. */
+  private askStateIfStale(): void {
+    if (this.view.stateLive || this.view.data === null || this.stateAsked || !pageShown()) return;
+    this.stateAsked = true;
+    this.refreshState();
+  }
+
+  /** Hidden, the state stops being live; shown again, it is asked for. */
+  private readonly onPageShown = () => {
+    if (!pageShown()) {
+      if (this.view.stateLive) this.patch({ stateLive: false });
+    } else {
+      this.askStateIfStale();
+    }
+  };
 
   /** Whether anybody is showing this feed. */
   get watched(): boolean {
@@ -715,8 +756,10 @@ export class SessionFeed {
     this.historyGeneration++;
     this.loadingEarlier = false;
     this.loadingLater = false;
-    // Nothing is being waited for with no socket; the next attach says what it waits on.
-    this.patch({ isLoadingEarlier: false, isLoadingLater: false, isResyncing: false, opening: null });
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.onPageShown);
+    // Nothing is being waited for with no socket; the next attach says what it
+    // waits on. Nor is the state told: whatever the socket said is history now.
+    this.patch({ isLoadingEarlier: false, isLoadingLater: false, isResyncing: false, opening: null, stateLive: false });
   }
 
   /**
@@ -732,7 +775,7 @@ export class SessionFeed {
     this.savedScroll = null;
     this.drafts.clear();
     this.patch({
-      data: null, connection: "live", awaitingLive: false,
+      data: null, connection: "live", awaitingLive: false, stateLive: false,
       historyError: null,
       laterHistoryError: null,
       isLoadingEarlier: false,
@@ -758,6 +801,7 @@ export class SessionFeed {
     };
     this.run = run;
     this.drafts.clear();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.onPageShown);
     // A window read back from the device stays marked as such until a frame
     // has confirmed or replaced it.
     this.patch({ connection: this.view.awaitingLive ? "cached" : "live", historyError: null });
@@ -911,6 +955,8 @@ export class SessionFeed {
     ws.onclose = () => {
       if (run.stopped || run.ws !== ws) return;
       this.clearResync(run);
+      // Whatever the state was, nothing tells this page of it now.
+      this.patch({ stateLive: false });
       // A think may have ended while nobody was listening; the next attach
       // opens with the count as it is then, if there is one.
       this.drafts.clear();
@@ -974,6 +1020,7 @@ export class SessionFeed {
       run.retrying = false;
       // A window, so nothing is waited for any more (`patch` clears `opening`).
       this.patch({ data: snapshot, historyError: null, laterHistoryError: null, connection: "live", awaitingLive: false, isResyncing: false });
+      this.markStateLive();
     } else if (m.type === "reset") {
       clearTimeout(this.resyncTimer);
       this.resyncTimer = undefined;
@@ -1018,12 +1065,14 @@ export class SessionFeed {
         }
       }
       this.patch({ data: nextData, historyError: null, laterHistoryError: null, connection: "live", awaitingLive: false, isResyncing: false });
+      this.askStateIfStale();
     } else if (m.type === "delta") {
       const delta = transcriptDeltaOf(m);
       // A resumed attach opens with a delta rather than a snapshot, and is
-      // just as much proof that the session is there.
+      // just as much proof that the session is there — and none of its state.
       run.closedFrames = 0;
       run.retrying = false;
+      this.askStateIfStale();
       const prev = this.view.data;
       if (!prev) {
         this.patch({ connection: "live", awaitingLive: false, opening: null });
@@ -1108,6 +1157,7 @@ export class SessionFeed {
       // whose state it is, the machine's or its offline copy's
       // ([`foldState`]).
       this.setData((prev) => (prev ? foldState(prev, m) : prev));
+      this.markStateLive();
     } else if (m.type === "draft") {
       // Its own store, never the window's state, and only the count of a
       // think in flight out of it (`stream-draft.ts`): nothing in a draft
@@ -1149,6 +1199,7 @@ export class SessionFeed {
       this.patch({
         connection: gone ? "gone" : "reconnecting",
         opening: gone ? null : { stage: run.retrying ? "retrying" : "connecting" },
+        stateLive: false,
       });
       run.ws?.close();
     }
@@ -1311,6 +1362,7 @@ export class SessionFeed {
     const held = { after: this.view.data?.totalItems ?? 0, sig: this.view.data?.sig ?? "" };
     void this.deps.fetchState(this.source, this.id, held).then(
       (fresh) => {
+        if (seq === this.refreshSeq) this.stateAsked = false;
         if (this.epoch !== epoch || !fresh) return;
         if (this.stateVersion !== version || seq <= this.refreshLanded) return;
         this.refreshLanded = seq;
@@ -1321,8 +1373,12 @@ export class SessionFeed {
         // state fields off `fresh` and is blind to the rest of it, which is
         // what makes it the right merge for both writers.
         this.setData((prev) => (prev ? foldState(prev, fresh) : prev));
+        // Told by the device itself, while the socket that keeps it current is up.
+        if (this.run?.ws?.readyState === SOCKET_OPEN) this.markStateLive();
       },
-      () => undefined,
+      () => {
+        if (seq === this.refreshSeq) this.stateAsked = false;
+      },
     );
   }
 }

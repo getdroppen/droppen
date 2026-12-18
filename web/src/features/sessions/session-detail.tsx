@@ -488,6 +488,7 @@ export function SessionDetailInner({
     isError,
     connection,
     awaitingLive,
+    stateLive,
     opening,
     loadEarlier,
     loadLater,
@@ -663,8 +664,8 @@ export function SessionDetailInner({
   // identity until a question opens or closes — so a state frame twice a second
   // hands the context the same object, and no card hears about it.
   const questionIndex = useMemo<QuestionIndex>(
-    () => ({ session: subagentSession, answers: answersHere, byToolUse: questionsByToolUse(data?.questions) }),
-    [answersHere, subagentSession, data?.questions],
+    () => ({ session: subagentSession, answers: answersHere, held: !stateLive, byToolUse: questionsByToolUse(data?.questions) }),
+    [answersHere, stateLive, subagentSession, data?.questions],
   );
   // Chunking is pure and depends only on the window, so a state frame — which
   // arrives twice a second and leaves `items` untouched — reuses these objects
@@ -1885,6 +1886,7 @@ export function SessionDetailInner({
         drafts={drafts}
         subtasks={subtasks}
         chat={chat}
+        live={stateLive}
         onQueueChanged={refreshState}
         // Another device shown read-only here takes no action, this one included.
         onOpenSession={readOnly ? undefined : onOpenSession}

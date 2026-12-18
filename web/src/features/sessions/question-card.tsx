@@ -70,14 +70,17 @@ export function QuestionCard({
   record,
   session,
   answerable = session !== undefined,
+  held = false,
 }: {
   item: TranscriptItem;
   /** The server's record of this question, when it keeps one. */
   record?: SessionQuestion;
   /** The session it was asked in: where its draft is kept, and where it is answered. */
   session?: QuestionSession;
-  /** Whether this page answers it there (not another instance's session, a copy, a stale view). */
+  /** Whether this page answers it there (not another instance's session, or a copy). */
   answerable?: boolean;
+  /** Answers wait, though the draft can be filled in: the state on screen is not known to be current. */
+  held?: boolean;
 }) {
   const machine = useMachine();
   const toolUseId = item.toolUseId;
@@ -98,6 +101,7 @@ export function QuestionCard({
       session={session}
       draftKey={draftKey}
       answerable={answerable}
+      held={held}
     />
   );
 }
@@ -109,6 +113,7 @@ function RequestCard({
   session,
   draftKey,
   answerable,
+  held = false,
 }: {
   item: TranscriptItem;
   record: SessionQuestion | undefined;
@@ -116,6 +121,7 @@ function RequestCard({
   session: QuestionSession | undefined;
   draftKey: string | null;
   answerable: boolean;
+  held?: boolean;
 }) {
   const api = useApi();
   const machine = useMachine();
@@ -171,7 +177,7 @@ function RequestCard({
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (action: Settle) => {
-    if (!target || !takeDecision(target)) return;
+    if (held || !target || !takeDecision(target)) return;
     settle.mutate({ target, action });
   };
   // A lost race is not an error to show: the card simply turns into what the
@@ -201,6 +207,7 @@ function RequestCard({
       question={question}
       draft={draft}
       busy={busy}
+      held={held}
       error={refusal}
       onDraft={setStoredDraft}
       onSubmit={answers ? (body) => send({ kind: "answer", body }) : undefined}
@@ -230,6 +237,7 @@ export function QuestionCardView({
   question,
   draft = EMPTY_DRAFT,
   busy = false,
+  held = false,
   error = null,
   onDraft = () => {},
   onSubmit,
@@ -241,6 +249,8 @@ export function QuestionCardView({
   draft?: QuestionDraft;
   /** An answer or a dismissal is in flight: everything is disabled. */
   busy?: boolean;
+  /** Nothing is sent yet, though ticks and the Other text still go into the draft. */
+  held?: boolean;
   /** Why the last attempt failed, when it did not fail by losing a race. */
   error?: string | null;
   onDraft?: (next: QuestionDraft) => void;
@@ -277,6 +287,7 @@ export function QuestionCardView({
           state={question.state}
           draft={draft}
           busy={busy}
+          held={held}
           error={error}
           onDraft={onDraft}
           onSubmit={onSubmit!}
@@ -313,6 +324,7 @@ function OpenQuestion({
   state,
   draft,
   busy,
+  held,
   error,
   onDraft,
   onSubmit,
@@ -322,6 +334,7 @@ function OpenQuestion({
   state: QuestionState;
   draft: QuestionDraft;
   busy: boolean;
+  held: boolean;
   error: string | null;
   onDraft: (next: QuestionDraft) => void;
   onSubmit: (body: AnswerQuestion) => void;
@@ -332,7 +345,7 @@ function OpenQuestion({
   const body = answerBody(entries, draft);
   const send = (from: QuestionDraft) => {
     const answer = answerBody(entries, from);
-    if (answer) onSubmit(answer);
+    if (answer && !held) onSubmit(answer);
   };
   return (
     // A disabled fieldset disables every control inside it, which is the whole
@@ -407,7 +420,7 @@ function OpenQuestion({
                 {tap && (
                   <button
                     type="button"
-                    disabled={other.trim() === ""}
+                    disabled={held || other.trim() === ""}
                     title={t("send answer")}
                     aria-label={t("send answer")}
                     onClick={() => send(draft)}
@@ -425,7 +438,7 @@ function OpenQuestion({
         {!tap && (
           <button
             type="button"
-            disabled={body === null}
+            disabled={held || body === null}
             onClick={() => send(draft)}
             data-variant="primary" className="h-7 bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40"
           >
@@ -435,6 +448,7 @@ function OpenQuestion({
         {onDismiss && (
           <button
             type="button"
+            disabled={held}
             onClick={onDismiss}
             title={t("the agent is told you chose not to answer, and carries on with its own judgement")}
             className="h-7 px-2.5 text-xs text-muted hover:bg-hover hover:text-fg disabled:opacity-40"
