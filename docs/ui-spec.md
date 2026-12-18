@@ -27,7 +27,7 @@
 | 常规单行表单 | 高 32px / `h-8`（手机 40px / `h-10`），`rounded-sm`，1px `border-field`，水平 padding 12px，sans 13px；模型 ID、路径、时间等值可用 mono | `Input`、`Combobox`、`Select` 表单款、设置表单 |
 | 分段选项 | 外框高 32px，`rounded-sm`，`border-strong` 1px，无内 padding；项间 1px `border` 分隔，选中项墨底反白，首尾两项的外侧角为外框圆角 − 1px（同心），文字 sans 13px | `TabsList`；手机分类条 36px |
 | 选择框触发器 | 高 32px（手机 40px），水平 padding 12px，值 sans 13px，chevron 14px；`rounded-sm`；`border-field` → hover `border-strong` → open `fg`；150ms 旋转 180°；disabled 用固定灰阶（`bg-raised` + `text-faint`），不用整体 opacity | `SelectTrigger` 表单款 |
-| 选择框浮层 | 宽 `max(触发器, 10rem)`、上限 20rem；距触发器 4px；`pop` 底、1px `border-pop`、`rounded-md`、`shadow-popover`；上下 padding 6px；最大高 `min(20rem, 可用高度)`；行桌面 32px、触屏 44px，左右 12px；hover 与键盘高亮同一 `bg-hover`；选中行 `bg-selected` + 右侧 14px ✓ + 500 字重；分组标题 10–11px mono uppercase muted；分隔线 1px；空列表一句 13px muted；开合 120–150ms ease-out（opacity + 2px 位移，`prefers-reduced-motion` 只留 opacity）；滚动箭头占位、不覆盖行 | `SelectContent`、`DevicePicker` |
+| 选择框浮层 | 宽 `max(触发器, 10rem)`、上限 20rem；距触发器 4px；`pop` 底、1px `border-pop`、`rounded-md`、`shadow-popover`；四边 padding 1px（行距外缘两轴均 2px）；最大高 `min(20rem, 可用高度)`；行桌面 32px、触屏 44px，`rounded-sm`，左右 11px（文字距外缘 13px，与触发器文字对齐）；hover 与键盘高亮同一 `bg-hover`；选中行 `bg-selected` + 右侧 14px ✓ + 500 字重；分组标题 10–11px mono uppercase muted；分隔线 1px；空列表一句 13px muted；开合 120–150ms ease-out（opacity + 2px 位移，`prefers-reduced-motion` 只留 opacity）；滚动箭头占位、不覆盖行 | `SelectContent`、`DevicePicker` |
 | 设置与弹窗操作 | 高 28px / `h-7`，sans 12px / 500 | 保存、取消、测试、设置页的增删改 |
 | 录音弹窗操作 | 高 44px / `h-11`（桌面与手机相同），sans 14px / 500 | 语音输入录音弹窗的「取消」「停止并转成文字」「重新录音」「关闭」：录音时要一下按准 |
 | 32px 页头内的文字按钮 | 高 24px，sans 11px | 停止 |
@@ -37,15 +37,15 @@
 | transcript composer 工具 | 有边框 select 高 22px；ghost 高 24px | `ComposerSelect`；新建会话用同一个 composer（`ComposerBox`），智能体、工作目录、设备、账号也是 24px ghost chip |
 | 云端页面 | 主操作与输入 36px，顶栏 56px；「我的设备」的行操作 28px（触屏 36px） | 只用于 cloud 登录 / 「我的设备」 |
 
-选择框的弹出列表与按钮下拉菜单（会话操作、语言、新建…）同一张浮层：`pop` 底 + 1px `border-pop`、`rounded-md`、`shadow-popover`、上下 6px 内边距（行贴着左右两边、离上下圆角至少 6px，所以行本身是直角；行若要内缩并带圆角，按下面的同心规则：浮层 6 = 行 4 + 内缩 2）；行桌面 32px、触屏 44px，文字距框 12px（与表单字段的文字对齐），字体随触发器（表单字段 sans 13px，composer chip 为 mono 11px，路径建议为 mono 12px）；高亮行（指针与键盘同一种）`hover` 底；选中行 `selected` 底、右侧 14px 墨色 ✓、字重 500，没有蓝色；分组标题 10–11px mono uppercase muted，分隔线 1px；空列表显示一句 13px muted。宽度不小于触发器与 10rem 中的较大者，不超过 20rem 和视口；列表贴着触发器：间隔 4px、与触发器左边对齐（右侧放不下时改为右边对齐），默认在下方，下方放不下时翻到上方，不盖住触发器，以该侧可用高度为限（最高 20rem）在列表内滚动、不出视口；滚动箭头占据列表内的一行，不覆盖首尾行。开合 120–150ms ease-out（opacity + 2px 位移），`prefers-reduced-motion` 下只保留 opacity。composer 里的 ghost chip 也一样：composer 在窗格底部时列表在 chip 正上方打开、盖在输入框上，不跳到整个 composer 卡片之外。
+选择框的弹出列表与按钮下拉菜单（会话操作、语言、新建…）同一张浮层：`pop` 底 + 1px `border-pop`、`rounded-md`、`shadow-popover`、四边 1px 内边距，所以每一行（含首尾行）离浮层外缘在两轴上都是 2px，行本身 `rounded-sm`，按下面的同心规则：浮层 6 = 行 4 + 内缩 2；高亮行与选中行的底色就是这张 4px 圆角小卡片。行桌面 32px、触屏 44px，行内左右 11px，文字距浮层外缘 13px（1 + 1 + 11，与表单字段的 1 + 12 对齐），字体随触发器（表单字段 sans 13px，composer chip 为 mono 11px，路径建议为 mono 12px）；高亮行（指针与键盘同一种）`hover` 底；选中行 `selected` 底、右侧 14px 墨色 ✓、字重 500，没有蓝色；分组标题 10–11px mono uppercase muted，分隔线 1px；空列表显示一句 13px muted。宽度不小于触发器与 10rem 中的较大者，不超过 20rem 和视口；列表贴着触发器：间隔 4px、与触发器左边对齐（右侧放不下时改为右边对齐），默认在下方，下方放不下时翻到上方，不盖住触发器，以该侧可用高度为限（最高 20rem）在列表内滚动、不出视口；滚动箭头占据列表内的一行，不覆盖首尾行。开合 120–150ms ease-out（opacity + 2px 位移），`prefers-reduced-motion` 下只保留 opacity。composer 里的 ghost chip 也一样：composer 在窗格底部时列表在 chip 正上方打开、盖在输入框上，不跳到整个 composer 卡片之外。
 
 composer 的附加文件/拍照与 ghost 选项为 24px，主发送按钮为 26px 墨色实心，是主操作层级的合理差异。消息图片查看器使用 28px 工具按钮，区别于共享表单弹窗的 20px 关闭按钮。
 
 同一上下文控件共用高度和对齐方式。文本链接、breadcrumb、checkbox、badge 和清单行属于不同角色，不因与按钮同排就拉成同尺寸。图标为 Phosphor（`@phosphor-icons/react`，按规范的 `*Icon` 命名，如 `CheckIcon`、`CaretDownIcon`），默认 `weight="regular"`，视觉上等同原先 lucide 的 1.5px 描边；Phosphor 不描边，所以**不再有 `strokeWidth`**，粗细只由 `weight` 决定（默认值只在 `lib/icon.ts` 里写一处，调用点不写）。尺寸档位不变：通常 12/14/16px（手机 18px），选择用途已有档位。
 
-圆角按 §1 的档位：按钮、输入框、选择框、chip、徽章与分段外框 `rounded-sm`，勾选框 `rounded-xs`，菜单、选择框列表、弹窗与其他浮层 `rounded-md`；只有状态点和 radio 指示是圆形。嵌套处内外角同心：内元素离外框的两条边都比外圆角近时，外圆角 = 内圆角 + 间距（`outer = inner + padding`），且横竖两个方向的间距相等；离任一条边不小于外圆角时，两者不共用一段弧，各取自己的档位（例如发送键离内卡边 8px，不小于内卡的 5px 圆角）。外框裁切内容（`overflow` 不是 visible）时，贴在角里的直角内元素随外框的弧裁掉，也算同心。按钮四种：primary（`bg-fg text-bg`）、secondary（`border-strong` 描边）、ghost（无框，muted → fg）、danger（`danger` 文字 + 描边）；不再使用 accent 15% / 25% 着色按钮。输入背景 `bg`，边框 `border-field`，悬停 `border-strong`，焦点时边框变 `fg`；键盘焦点另加 2px `fg` 的 `focus-visible` 外框。
+圆角按 §1 的档位：按钮、输入框、选择框、chip、徽章与分段外框 `rounded-sm`，勾选框 `rounded-xs`，菜单、选择框列表、弹窗与其他浮层 `rounded-md`；只有状态点和 radio 指示是圆形。嵌套处内外角同心：内元素离外框的两条边都比外圆角近时，外圆角 = 内圆角 + 间距（`outer = inner + padding`），且横竖两个方向的间距相等；离任一条边不小于外圆角时，两者不共用一段弧，各取自己的档位（例如发送键离内卡边 8px，不小于内卡的 5px 圆角）。外框裁切内容（`overflow` 不是 visible）时，紧贴外框内缘（两个方向上离外缘的距离都正好是外框的描边宽度）的直角内元素由外框的弧裁出同心的角，也算同心；离内缘还有间距的直角块会露出直角，不算。按钮四种：primary（`bg-fg text-bg`）、secondary（`border-strong` 描边）、ghost（无框，muted → fg）、danger（`danger` 文字 + 描边）；不再使用 accent 15% / 25% 着色按钮。输入背景 `bg`，边框 `border-field`，悬停 `border-strong`，焦点时边框变 `fg`；键盘焦点另加 2px `fg` 的 `focus-visible` 外框。
 
-开关与勾选框各只有一种实现：`components/ui/switch` 的 `Switch` 与 `components/ui/checkbox` 的 `Checkbox`（Base UI 的 checkbox）配 `components/ui/checkbox-field` 的 `CheckboxField`（标签行），调用点不再手拼 `label + input + 方框`，不允许把原生 checkbox 的默认外观留在页面上。开关是 24×14px、`rounded-sm` 的轨道（选中墨底、未选 `border-strong`）加 10px 的滑块，滑块离轨道外缘 2px，所以是 2px 圆角（`rounded-thumb`，= 4 − 2），整行 28px、触屏 36px；勾选框是 14px、`rounded-xs` 的方框（触屏 16px），选中墨底 + 10px 勾，键盘焦点在方框外画 2px 墨环。开关用于立刻生效的 on/off；勾选框用于表单里的选择与多选。radio 仍按各自的组语义使用，形状统一为墨色圆点 + 1px 方框。
+开关与勾选框各只有一种实现：`components/ui/switch` 的 `Switch` 与 `components/ui/checkbox` 的 `Checkbox`（Base UI 的 checkbox）配 `components/ui/checkbox-field` 的 `CheckboxField`（标签行），调用点不再手拼 `label + input + 方框`，不允许把原生 checkbox 的默认外观留在页面上。开关是 `rounded-sm` 的轨道（选中墨底、未选 `border-strong`），默认字号下 24×14px，随字号缩放（small 21×12.25px，xlarge 30×17.5px）；滑块是正方形，上、下和所在的一端（开在右、关在左）离轨道外缘都是 2px（1px 描边 + 1px），各档字号都一样，所以是 2px 圆角（`rounded-thumb`，= 4 − 2），默认字号下 10px；整行 28px、触屏 36px。勾选框是 14px、`rounded-xs` 的方框（触屏 16px），选中墨底 + 勾：勾是 14px 的 SVG 盒（Phosphor `CheckIcon`，在方框里居中），实际画出的墨迹约 11×8px；键盘焦点在方框外画 2px 墨环。开关用于立刻生效的 on/off；勾选框用于表单里的选择与多选。radio 仍按各自的组语义使用，形状统一为墨色圆点 + 1px 方框。
 
 ## 3. 间距与容器
 
@@ -107,16 +107,16 @@ composer 的附加文件/拍照与 ghost 选项为 24px，主发送按钮为 26p
 
 ## 7. 视觉语言（可机检）
 
-以下规则以 computed style 为准，由仓库内的 `scripts/ui-audit`（`pnpm ui-audit --check`，配合 `.claude/skills/ui-consistency`）逐项检查；`[data-signal]`、`[data-edge]`、`[data-activity]`、`[data-unread]`、`[data-pane-state]` 标出合法使用状态色的元素。每次修改 `web/src` 里的 UI，合并前都要跑一次 before/after。需要交互调试或整页多状态对比截图时，也可使用独立纯前端预览环境（`pnpm dev:preview` + `?chrome=0`，详见 [`web/preview/README.md`](../web/preview/README.md)）。
+以下规则以 computed style 为准，由仓库内的 `scripts/ui-audit`（`pnpm ui-audit --check`，配合 `.claude/skills/ui-consistency`）逐项检查（标明「人工检查」的条目除外）；`[data-signal]`、`[data-edge]`、`[data-activity]`、`[data-unread]`、`[data-pane-state]` 标出合法使用状态色的元素。每次修改 `web/src` 里的 UI，合并前都要跑一次 before/after。需要交互调试或整页多状态对比截图时，也可使用独立纯前端预览环境（`pnpm dev:preview` + `?chrome=0`，详见 [`web/preview/README.md`](../web/preview/README.md)）。
 
 | # | 规则 | 检查方法 | 允许的例外 |
 | --- | --- | --- | --- |
-| V1 | 圆角只取 §1 的档位（0 / 2 / 3 / 4 / 5 / 6 / 8px），没有 8px 以上的圆角与胶囊；嵌套处同心 | 所有可见元素的四个角；一个元素画在离它最近、自己也有画面（底色、描边或投影）的祖先的角里，且离两条边都比外圆角近时，外圆角 = 内圆角 + 间距、横竖间距相等（误差 ≤0.6px）；外框裁切时角里的直角元素不算 | 状态点与 radio 等圆形指示（`[data-shape]`）、轮播指示条的 4px 高轨道与填充（`[data-shape]`，见 §5）、原生 radio / checkbox、xterm 内部 |
+| V1 | 圆角只取 §1 的档位（0 / 2 / 3 / 4 / 5 / 6 / 8px），没有 8px 以上的圆角与胶囊；嵌套处同心 | 所有可见元素的四个角；一个元素画在离它最近、自己也有画面（底色、描边或投影）的祖先的角里，且离两条边都比外圆角近时，外圆角 = 内圆角 + 间距、横竖间距相等（误差 ≤0.6px）；两个方向分别计算（百分比圆角横向按宽、纵向按高，椭圆角两个半径都要在档位上并分别同心），按浏览器的重叠缩放取实际画出的半径；computed 值不是 px 或百分比（例如保留下来的 `calc()`）时直接报出，不当作 0；外框裁切时，紧贴外框内缘的直角元素不算 | 标了 `[data-shape]` 的元素本身，且它确实是圆或两端半圆（四个角在两个方向上都是短边的一半）、短边不超过 16px：状态点、radio 圆点与外圈、轮播指示条的 4px 高轨道与填充（见 §5）——只免档位检查，嵌套与 V2 照常；它的子孙不在此列。原生 radio / checkbox。xterm 内部只免 V1（第三方渲染），V2 照常 |
 | V2 | 投影只用 `shadow-card` 与 `shadow-popover` 两个 token（卡片与浮层） | 解析 computed `box-shadow`，去掉透明层与描边层（inset、只有 spread 的环）后，剩下的层必须与某个 token 的层完全相同 | 内框 `inset 0 0 0 Npx` 与 2px 状态边条是描边 |
 | V3 | 线宽：边框 1px；2px 只用于状态边条、窗格状态框、tab/锚点下划线、键盘焦点；4px 只用于聚焦角标 | `border-*-width`、inset 宽度 | — |
 | V4 | 非灰色（RGB 极差 ≥ 3）的 `color` / `background-color` / `border-color` / `box-shadow` 颜色必须位于带信号标记的元素内 | 祖先或自身含 `data-signal`、`data-edge`、`data-activity`、`data-unread`、`data-pane-state`、`data-diff` 或 `data-allow-color` | diff 行、插件里有业务含义的颜色（`data-allow-color`）、终端、用户图片 |
-| V5 | 中性色来自 token：表面、描边与文字的灰略偏冷，只认与 token 值相同的颜色；旧的灰蓝色板或手写的偏色会被 V4 当作非灰色报出 | 同 V4 | 同 V4 |
-| V6 | 标签句首大写：sans、500、字号 10–12px、颜色 `muted`/`fg`，不 uppercase、不加字距；`label-caps` 只留在既有标签上，不新增 | 带 `data-label` 或 `.label` 的元素 | CJK 文本没有大小写；既有的 `label-caps` 标签（mono、uppercase、字距 0.12em ±0.01、10 或 11px） |
+| V5 | 中性色来自 token：表面、描边与文字的灰略偏冷，只认与 token 值相同的颜色；旧的灰蓝色板或手写的偏色会被 V4 当作非灰色报出 | 同 V4，并核对 alpha：与半透明 token（`hover`、`selected`、各层细线）同 RGB 的颜色，alpha 也必须相同，不透明色或换了透明度的不能冒充；不透明 token 可带透明度使用（如墨色 10% 底） | 同 V4 |
+| V6 | 标签句首大写：sans、500、字号 10–12px、颜色 `muted`/`fg`，不 uppercase、不加字距；`label-caps` 只留在既有标签上，不新增 | 人工检查（`ui-audit` 不机检这一条）：审查时看带 `data-label` 或 `.label` 的元素，新标签按句首大写，不新增 `label-caps` | CJK 文本没有大小写；既有的 `label-caps` 标签（mono、uppercase、字距 0.12em ±0.01、10 或 11px） |
 | V7 | 尺寸表（§2）中的控件高度；设置行 44px（带说明 56px），≥36rem 时控件列 14rem、同分区左缘一致 | 现有 rows / kinds 分析 | 窄于 36rem 的单列布局、§5 例外 |
 | V8 | 套准标记 `[data-regmark]` 为 9×9px，只出现在 shell / 分屏 / 文档内容框容器内；视口 < 768px 时数量为 0 | DOM 计数与位置 | — |
 | V9 | 状态矩阵：工作中行有 `data-edge=working` 与 `LiveDot`；在问你 chip 为 `bg-warn` + 墨字；未读数为 `bg-unread`（= fg）方块；后台无边条；空闲什么都不画 | fixture 中每种状态各一行 | — |
