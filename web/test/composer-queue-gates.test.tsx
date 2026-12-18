@@ -161,7 +161,7 @@ async function mountComposer(
   source: Source,
   id: string,
   initial: FeedState,
-  opts: { live?: boolean; strict?: boolean; agentsKnown?: boolean } = {},
+  opts: { live?: boolean; strict?: boolean; agentsKnown?: boolean; onQueueChanged?: (asked?: { doubt?: boolean }) => void } = {},
 ) {
   harness.openLocalMachine(transport);
   let move!: (next: { detail: FeedState; live: boolean }) => void;
@@ -170,7 +170,7 @@ async function mountComposer(
   function Pane() {
     const [state, setState] = React.useState(current);
     move = setState;
-    return <Composer source={source} id={id} detail={state.detail} live={state.live} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />;
+    return <Composer source={source} id={id} detail={state.detail} live={state.live} drafts={drafts} subtasks={[]} onQueueChanged={opts.onQueueChanged ?? (() => undefined)} />;
   }
   const tree = opts.strict ? (
     <React.StrictMode>
@@ -408,6 +408,66 @@ test("a slow send refused as another instance's, the session ours again before t
   await typeAndSend("second");
   await until("the second send", () => messages(posted).length === 2, 3000);
   assert.deepEqual(messages(posted), ["first", "second"]);
+});
+
+test("a refusal as another instance's landing after the frames gave the session back reads the session's state once: not again as the refusal is dropped, nor with the next frame while that read is out", async (t) => {
+  const { createSessionFeedPool } = await import("../src/features/sessions/session-feed-pool.js");
+  const { FakeSocket } = await import("./fake-socket.js");
+  const posted: Posted[] = [];
+  const id = "late-external-one-read";
+  const gate = held();
+  // The session's feed, for real, on a socket of the test's: what the composer asks of it goes to the device as state reads, counted.
+  const sockets: InstanceType<typeof FakeSocket>[] = [];
+  let reads = 0;
+  const pool = createSessionFeedPool(
+    {
+      socketUrl: async (path) => path,
+      openSocket: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      noteFailure: () => undefined,
+      fetchHistory: async () => ({ status: 500, error: "unused" }),
+      fetchState: (_source, _id, _held, signal) => {
+        reads++;
+        return new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(new Error("called off"))));
+      },
+    },
+    { cached: 8, idleSockets: 0, idleMs: 60_000 },
+  );
+  const sessionFeed = pool.feed("claude", id);
+  const letGo = pool.acquire(sessionFeed, { current: true });
+  t.after(() => {
+    letGo();
+    sessionFeed.stop();
+  });
+  await settle();
+  sockets[0]!.open();
+  sockets[0]!.frame({
+    type: "snapshot", sig: "s:1", summary: { id, source: "claude", title: "a demo session", status: "idle" },
+    items: [], startIndex: 0, endIndex: 0, totalItems: 0, hasMoreBefore: false, prefixFp: "fp", startFp: null, canSend: true, questions: [], permissions: [],
+  });
+  assert.equal(sessionFeed.getView().stateLive, true);
+  const page = await mountComposer(device(posted, { gate: gate.wait, refuse: (n) => (n === 1 ? EXTERNAL : null) }), "claude", id, feed("claude", id), {
+    // As the session's view does (`useSessionFeed`).
+    onQueueChanged: (asked) => (asked?.doubt ? sessionFeed.doubtState() : sessionFeed.refreshState()),
+  });
+  t.after(() => page.unmount());
+  await typeAndSend("first");
+  await until("the first send", () => messages(posted).length === 1);
+  await page.move(feed("claude", id, { summary: { scope: "external" } }));
+  await settle();
+  await page.move(feed("claude", id));
+  await settle();
+  const before = reads;
+  await act(async () => gate.release());
+  await settle(80);
+  assert.equal(readOnly(), false, "the refusal, older than the frame that gave the session back, is dropped");
+  assert.equal(sessionFeed.getView().stateLive, false, "and the state it contradicts is in doubt");
+  sockets[0]!.frame({ type: "delta", sig: "s:2", fromIndex: 0, items: [], endIndex: 0, totalItems: 0, prefixFp: "fp" });
+  await settle();
+  assert.equal(reads - before, 1, "read again once: not again as the refusal is dropped, nor by the frame after it");
 });
 
 test("a send refused as another instance's before any frame says so blocks the composer: the refusal is the news", async (t) => {

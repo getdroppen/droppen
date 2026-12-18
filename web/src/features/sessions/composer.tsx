@@ -573,7 +573,7 @@ export const Composer = memo(function Composer({
   // An `external_session` refusal describes the moment it was made, not the
   // session, and a spent one would keep the read-only block over a composer that
   // can send again (`useSpentRefusalReset`).
-  useSpentRefusalReset(detail.summary.scope, send, onQueueChanged);
+  useSpentRefusalReset(detail.summary.scope, send);
   useTakenRefusalReset(send, queue);
 
   const interrupt = useMutation({

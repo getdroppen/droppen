@@ -489,7 +489,11 @@ export class SessionFeed {
   /** The last {@link refreshState} sent, and the newest one whose answer was folded in. */
   private refreshSeq = 0;
   private refreshLanded = 0;
-  /** A re-read sent because the state was not live ([`askStateIfStale`]), not yet back. */
+  /**
+   * The last re-read sent ({@link refreshState}), not yet back: asked
+   * outright or because the state was not live, a frame does not ask for
+   * another while it is out ([`askStateIfStale`]).
+   */
   private stateAsked = false;
   /**
    * Bumped whenever what told the state stops telling it ([`endLive`]), and
@@ -713,7 +717,6 @@ export class SessionFeed {
    */
   private askStateIfStale(): void {
     if (!this.watched || this.view.stateLive || this.view.data === null || this.stateAsked || this.stateRetry !== undefined || !this.stateReadable()) return;
-    this.stateAsked = true;
     this.refreshState();
   }
 
@@ -1477,6 +1480,7 @@ export class SessionFeed {
     // Given up on in time, it is called off too, not left to answer nobody.
     const read = new AbortController();
     this.stateReads.add(read);
+    this.stateAsked = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<null>((resolve) => {
       timer = setTimeout(() => {

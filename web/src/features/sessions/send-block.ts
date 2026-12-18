@@ -49,15 +49,13 @@ export function externalRefusal(error: unknown): ApiError | null {
  * would let go of the send under way. A frame that gave the session back
  * meanwhile is not forgotten, though: a refusal that lands after it describes
  * a moment before it, and used to keep the composer read-only until the scope
- * changed again. That one is dropped as the send settles, and the state read
- * again (`recheck`), so a session still not ours says so in its own frame.
- * Any other refusal stays, and the queue it paused with it.
+ * changed again. That one is dropped as the send settles. The state is not
+ * asked for again here: the refusal itself put it in doubt as it landed, and
+ * that read is out (the composer's `onError`), so a session still not ours
+ * says so in its own frame. Any other refusal stays, and the queue it paused
+ * with it.
  */
-export function useSpentRefusalReset(
-  scope: SessionScope,
-  send: { isPending: boolean; error: unknown; reset: () => void },
-  recheck: () => void,
-) {
+export function useSpentRefusalReset(scope: SessionScope, send: { isPending: boolean; error: unknown; reset: () => void }) {
   const { isPending, reset } = send;
   const pending = useRef(isPending);
   pending.current = isPending;
@@ -68,16 +66,11 @@ export function useSpentRefusalReset(
     else reset();
   }, [scope, reset]);
   const refused = externalRefusal(send.error) !== null;
-  const recheckRef = useRef(recheck);
-  recheckRef.current = recheck;
   useEffect(() => {
     if (isPending) return;
     const spent = givenBack.current && refused;
     givenBack.current = false;
-    if (spent) {
-      reset();
-      recheckRef.current();
-    }
+    if (spent) reset();
   }, [isPending, refused, reset]);
 }
 

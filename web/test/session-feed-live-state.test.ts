@@ -446,6 +446,31 @@ test("a re-read given up on for want of an answer is called off, and so is one s
   assert.equal(left.answers.length, 1, "and nothing waits to ask again");
 });
 
+test("a state read asked for outright (a doubt, a queue that settled) is the one out: a frame meanwhile asks for no other", async (t) => {
+  for (const asked of ["in doubt", "asked for"] as const) {
+    const { feed, sockets, answers, live } = setup(t, asked === "asked for" ? COPY() : undefined);
+    await flush();
+    sockets[0]!.open();
+    if (asked === "in doubt") {
+      sockets[0]!.frame(snapshot("a", 3));
+      feed.doubtState();
+    } else {
+      sockets[0]!.frame(DELTA("a:2"));
+      answers[0]!(null);
+      await flush();
+      feed.refreshState();
+    }
+    const out = answers.length;
+    sockets[0]!.frame(DELTA("a:3"));
+    sockets[0]!.frame(DELTA("a:4"));
+    assert.equal(answers.length, out, `${asked}: no delta asks again while that read is out`);
+    answers.at(-1)!({ canSend: true, questions: [] });
+    await flush();
+    assert.equal(live(), true, asked);
+    feed.stop();
+  }
+});
+
 test("a state in doubt (a refusal it did not foresee) is not live until it is read again; a read that fails keeps it so", async (t) => {
   quickReads(t);
   const { feed, sockets, answers, refusals, live } = setup(t);
