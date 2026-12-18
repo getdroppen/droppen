@@ -508,7 +508,8 @@ export class HubCopySource implements CopySource {
     const keys = this.keys;
     if (!keys) return [];
     if (name.kind === "session") {
-      const mk = name.se === undefined ? keys.mk : sessionNamingKey(keys.client.epochKeys, name.se);
+      // Named by the keys held now: an entry without `se` by the lowest epoch's, which an older key coming later changes.
+      const mk = sessionNamingKey(keys.client.epochKeys, name.se);
       return mk ? [hex(await streamId(mk, name.source, name.id))] : [];
     }
     const named = (await namesOf(keys.client.epochKeys))[name.kind];
@@ -578,14 +579,21 @@ export class HubCopySource implements CopySource {
       { at: start.at, saved },
     );
     held?.resize(newest.followed);
-    // A rotation's key arriving: the machine moves its index and status to the new epoch's names.
-    const offEpochs = keys.client.onEpochs((epochs) => {
+    // A rotation's key arriving: the machine moves its index and status to the new epoch's names. One that arrived
+    // before this listened — while `places` were worked out and the copy read back from the device — is taken now;
+    // and the names of the latest look stand, whichever look's names are worked out first.
+    let looks = 0;
+    const look = (epochs: ReadonlyMap<number, MachineKey>) => {
+      const at = ++looks;
       void namesOf(epochs).then((n) => {
+        if (at !== looks) return;
         for (const x of n[name.kind]) this.named.set(hex(x.stream), x);
         newest.setCandidates(n[name.kind]);
         held?.resize(newest.followed);
       });
-    });
+    };
+    const offEpochs = keys.client.onEpochs(look);
+    look(keys.client.epochKeys);
     return {
       close: () => {
         held?.release();

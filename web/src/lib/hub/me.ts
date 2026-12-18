@@ -74,7 +74,11 @@ export class MeStore {
   private changesSeen: ChangesSeen | null;
   private readonly listeners = new Set<() => void>();
   private inflight: Promise<void> | null = null;
+  /** `plan` messages heard: a read that left before the latest one carries an older plan than the page has. */
+  private planPushes = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by {@link stop}: a read from before it asks for no other. */
+  private life = 0;
   private lastReadMs = 0;
   private attached: MeLink | null = null;
   private readonly offs: (() => void)[] = [];
@@ -107,15 +111,24 @@ export class MeStore {
     }
   }
 
-  /** Read `/v1/me` now (one read at a time: a second ask joins the one running). */
+  /**
+   * Read `/v1/me` now (one read at a time: a second ask joins the one
+   * running). A `plan` message while it is out is newer than the plan it
+   * brings, which is not taken; and since a read that message asks for could
+   * only join this one, another follows it.
+   */
   refresh(): Promise<void> {
     if (this.inflight) return this.inflight;
     this.lastReadMs = this.now();
+    const pushes = this.planPushes;
+    const life = this.life;
     this.inflight = (async () => {
       try {
         const view = await this.read();
+        // A read from before a stop: a newer one (after it) may have said already what holds; this one says nothing.
+        if (life !== this.life) return;
         this.view = view;
-        if (view.plan) this.plan = view.plan;
+        if (view.plan && pushes === this.planPushes) this.plan = view.plan;
         const now = this.now();
         for (const d of view.devices) {
           if (!d.inChain && d.createdMs !== null && now - d.createdMs <= REGISTRATION_TTL_MS) this.noteRegistered(d.id, d.createdMs);
@@ -127,7 +140,10 @@ export class MeStore {
         if (!this.changesSeen) this.saveChangesSeen({ baseline: Math.max(0, ...changes.map((c) => c.id)), dismissed: [] });
         this.emit();
       } finally {
-        this.inflight = null;
+        if (life === this.life) {
+          this.inflight = null;
+          if (pushes !== this.planPushes) this.soon();
+        }
       }
     })();
     return this.inflight;
@@ -155,6 +171,7 @@ export class MeStore {
       const plan = planView(message.detail);
       if (plan) {
         this.plan = plan;
+        this.planPushes++;
         this.emit();
       }
       // The per-machine copies are not in the message: read them too.
@@ -271,6 +288,8 @@ export class MeStore {
   }
 
   stop(): void {
+    this.life++;
+    this.inflight = null;
     for (const off of this.offs.splice(0)) off();
     this.attached = null;
     if (this.timer) clearTimeout(this.timer);

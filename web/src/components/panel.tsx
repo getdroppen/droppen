@@ -3,7 +3,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/cn";
 import { safeLocalStorage } from "@/lib/storage";
-import { RegMark } from "@/components/reg-mark";
 
 const PanelCollapseContext = createContext<{ toggle: () => void } | null>(null);
 
@@ -106,13 +105,16 @@ export function Panel({
   // the collapsed state entirely.
   return (
     <PanelCollapseContext.Provider value={collapseValue}>
+      {/* The rail and a list panel are the app's own layer (`app`): no line
+          between them or along the panel's edge, the canvas beside them is a
+          surface of its own (docs/ui-spec.md §1). */}
       {isCollapsed && (
-        <aside className="hidden w-7 shrink-0 flex-col items-center border-r border-border bg-panel py-1.5 md:flex">
+        <aside className="hidden w-7 shrink-0 flex-col items-center bg-app py-1.5 md:flex">
           <button
             type="button"
             title={t("expand panel")}
             onClick={toggle}
-            className="flex size-5 items-center justify-center text-muted hover:bg-hover hover:text-fg"
+            className="flex size-5 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg"
           >
             <CaretDoubleRightIcon className="size-3.5" />
           </button>
@@ -126,7 +128,7 @@ export function Panel({
       )}
       <aside
         className={cn(
-          "relative flex shrink-0 flex-col border-border bg-panel max-md:w-full md:border-r",
+          "relative flex shrink-0 flex-col bg-app max-md:w-full",
           resizable ? "md:w-[var(--panel-w)]" : "md:w-76",
           isCollapsed && "md:hidden",
           className,
@@ -134,8 +136,6 @@ export function Panel({
         style={resizable ? { ["--panel-w" as string]: `${width}px` } : undefined}
       >
         {children}
-        {/* Where the shared 32px header line meets this panel's edge (desktop). */}
-        <RegMark className="top-[27px] right-[-5px]" />
         {resizable && (
           <div
             onPointerDown={startResize}
@@ -152,14 +152,14 @@ export function PanelHeader({ title, extra }: { title: string; extra?: React.Rea
   const { t } = useTranslation();
   const collapse = useContext(PanelCollapseContext);
   return (
-    <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border px-2.5">
+    <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-2.5">
       <span className="flex min-w-0 items-center gap-1">
         {collapse && (
           <button
             type="button"
             title={t("collapse panel")}
             onClick={collapse.toggle}
-            className="flex size-5 shrink-0 items-center justify-center text-faint hover:bg-hover hover:text-fg max-md:hidden"
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm text-faint hover:bg-hover hover:text-fg max-md:hidden"
           >
             <CaretDoubleLeftIcon className="size-3.5" />
           </button>
