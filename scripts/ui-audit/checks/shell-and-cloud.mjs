@@ -1,5 +1,5 @@
 // Live URL, cloud bar, catch-up, connection log, welcome/onboarding, desktop-app, and updates UI audit checks.
-import { AUDIT_LANGS as CLOUD_BAR_LANGS, inspectVisualInvariants, RULES } from "../lib/invariants.mjs";
+import { AUDIT_LANGS as CLOUD_BAR_LANGS, cornerProblems, inspectVisualInvariants } from "../lib/invariants.mjs";
 
 export function createShellAndCloudChecks(ctx) {
   const { base, out, results, failures, snap, liveUrl, browser } = ctx;
@@ -416,8 +416,10 @@ const CONNECTION_LOG_FILTERS = {
  * The log and a webfont that lands late (`connection-log.tsx`): the first
  * paint is in the fallback face; when the font arrives the lines wrap anew and
  * the list still ends at its newest line. A reader who scrolled up is left
- * where they are when the fonts change again, and once the log closes it no
- * longer listens for them.
+ * where they are when the fonts change again; one who then comes back down in
+ * a single step, to the very spot the list last moved itself to, has it
+ * follow the newest again when the lines grow. Once the log closes it no
+ * longer listens for the fonts.
  */
 async function auditConnectionLogFont(context, fail) {
   const LIST = "[data-testid='connection-log-list']";
@@ -448,11 +450,13 @@ async function auditConnectionLogFont(context, fail) {
       if (!list) return null;
       return { top: list.scrollTop, height: list.scrollHeight, gap: +(list.scrollHeight - list.clientHeight - list.scrollTop).toFixed(1), fonts: document.fonts.status, listeners: window.__fontListeners.count };
     }, LIST);
+  // Two frames: a scroll is handled before the next frame's callbacks.
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   await page.goto(`${base}ui-audit/index.html?fixture=connection-log&lang=en&theme=light`);
   await page.waitForSelector(`${LIST} li[data-event]`);
   const early = await state();
   await page.evaluate(() => document.fonts.ready);
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await frames();
   const landed = await state();
   // A reader scrolls up, then the fonts change once more.
   await page.locator(LIST).hover();
@@ -462,18 +466,31 @@ async function auditConnectionLogFont(context, fail) {
   await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
   await page.waitForTimeout(100);
   const stayed = await state();
+  // Back down in one step, no frame on the way through the last 24px, then the lines grow.
+  await page.evaluate((sel) => {
+    const list = document.querySelector(sel);
+    list.scrollTop = list.scrollHeight;
+  }, LIST);
+  await frames();
+  const back = await state();
+  await page.addStyleTag({ content: `${LIST} li { padding-bottom: 4px; }` });
+  await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
+  await frames();
+  const followed = await state();
   // Closed, the log is gone and so is its listener.
   await page.keyboard.press("Escape");
   await page.waitForSelector(LIST, { state: "detached", timeout: 3_000 }).catch(() => undefined);
   const closed = await page.evaluate((sel) => ({ list: !!document.querySelector(sel), listeners: window.__fontListeners.count }), LIST);
   await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
   await page.close();
-  const record = { early, landed, up, stayed, closed, errors };
+  const record = { early, landed, up, stayed, back, followed, closed, errors };
   results.push({ mode: "connection-log-font", ...record });
   if (!early || early.fonts !== "loading") fail("connection-log.font-late", record, "the first paint before the webfont lands");
   if (!landed || landed.gap > 1) fail("connection-log.font-newest", record, "the newest line in view (within 1px of the end) after the webfont lands");
   if (!up || up.gap < 24) fail("connection-log.font-scroll-up", record, "the reader's scroll away from the end");
   else if (!stayed || Math.abs(stayed.top - up.top) > 1) fail("connection-log.font-reader-kept", record, "a reader who scrolled up left where they are when the fonts change");
+  if (!back || !landed || back.gap > 1 || Math.abs(back.top - landed.top) > 1) fail("connection-log.font-back", record, "the reader back at the end, where the list last put itself");
+  else if (!followed || followed.height <= back.height || followed.gap > 1) fail("connection-log.font-follows-again", record, "the list taller and still at its newest line (within 1px of the end) once the reader is back");
   if (closed.list || closed.listeners !== 0) fail("connection-log.font-unmount", record, "the closed log gone, listening for the fonts no more");
   if (errors.length) fail("connection-log.font-errors", record, "no page error");
 }
@@ -574,7 +591,8 @@ async function auditConnectionLog(theme, view, context) {
   const want = view.name === "mobile" ? 36 : 28;
   if (Math.round(row.button?.h ?? 0) !== want) fail("connection-log.setting-button", row, `a ${want}px action (§2: 28px, 36px on touch)`);
   if (!row.row || !row.direct || row.row.x !== row.direct.x || row.row.w !== row.direct.w) fail("connection-log.setting-row", row, "the same edges as the direct-connection row above it");
-  if (RULES.radiusProblem(row.radius ?? "0", row.button ?? { w: 0, h: 0 })) fail("connection-log.setting-radius", row, "an action's corner on the ladder (V1)");
+  const corners = await cornerProblems(page, "[data-testid='connection-log-setting-open']");
+  if (corners.length) fail("connection-log.setting-radius", { ...row, corners }, "an action's corners on the ladder (V1)");
   await page.close();
 }
 

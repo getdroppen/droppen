@@ -1,5 +1,5 @@
 // Settings, devices, agents, quota, and unified accounts UI audit checks.
-import { AUDIT_LANGS, inspectVisualInvariants, measure, RULES } from "../lib/invariants.mjs";
+import { AUDIT_LANGS, cornerProblems, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
 
 export function createSettingsAndAccountsChecks(ctx) {
   const { base, out, results, failures, snap } = ctx;
@@ -337,7 +337,8 @@ async function auditDevices(theme, view, context) {
     if (columns < 2) fail("devices.columns", before.list.columns, ">= 2 card columns");
     if (before.card?.borderW !== "1px") fail("devices.card-frame", before.card?.borderW, "a 1px card frame");
     if (before.card?.padding !== "16px") fail("devices.card-padding", before.card?.padding, "16px");
-    if (!before.card || RULES.radiusProblem(before.card.radius, before.card.rect)) fail("devices.card-radius", before.card?.radius, "a card corner on the ladder (V1)");
+    const cardCorners = await cornerProblems(page, 'li[data-testid^="device-"]');
+    if (!before.card || cardCorners.length) fail("devices.card-radius", { radius: before.card?.radius, corners: cardCorners }, "every card's corners on the ladder (V1)");
     if ((before.card?.rect.h ?? 0) < 88) fail("devices.card-height", before.card?.rect.h, ">= 88px");
     if (!(before.cards[0]?.h > before.cards[1]?.h)) {
       fail("devices.card-self-start", before.cards.slice(0, 3), "a taller card does not stretch its row");
@@ -484,7 +485,8 @@ async function auditAgents(theme, view, context) {
       if (desktop && columns < 3) fail("agents.columns", before.grid?.columns, ">= 3 card columns on a desktop sheet");
       if (!desktop && columns !== 1) fail("agents.mobile-columns", before.grid?.columns, "one column on a phone");
       if (before.card?.borderW !== "1px") fail("agents.card-frame", before.card?.borderW, "a 1px card frame");
-      if (!before.card || RULES.radiusProblem(before.card.radius, { w: 0, h: 0 })) fail("agents.card-radius", before.card?.radius, "a card corner on the ladder (V1)");
+      const cardCorners = await cornerProblems(page, "[data-acp-card], [data-acp-preset] > button");
+      if (!before.card || cardCorners.length) fail("agents.card-radius", { radius: before.card?.radius, corners: cardCorners }, "every card's corners on the ladder (V1)");
       const firstRow = before.cards.filter((c) => c && Math.abs(c.y - before.cards[0].y) < 1);
       if (new Set(firstRow.map((c) => Math.round(c.h))).size > 1) fail("agents.card-height", firstRow, "one height per row");
       if (!before.hint || before.hint.w > 768.5) fail("agents.text-column", before.hint?.w ?? null, "the ACP lead, within 48rem");

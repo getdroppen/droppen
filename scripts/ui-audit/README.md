@@ -70,10 +70,12 @@ can see:
   square box flush in a corner that clips it is fine, one inset from it is
   not); no drop shadow except one of the two elevation tokens
   (`--shadow-card`, `--shadow-popover`), inset strokes aside. A terminal's
-  own DOM (`.xterm`) is held to V2 only;
+  own DOM (`.xterm`) is held to V2 only. A check that holds one control to
+  the ladder (`cornerProblems(page, selector)`) reads its four corner
+  longhands at its drawn size, never the `border-radius` shorthand;
 - V5 by value and alpha: a colour on a see-through token's RGB (hover,
-  selection, the layer lines) counts only at that token's alpha; an opaque
-  token may be worn at any opacity.
+  selection, the layer lines) counts only at that token's alpha, gray or not
+  (the dark theme's are white); an opaque token may be worn at any opacity.
 
 The `devices` fixture adds: two or more card columns at desktop, one 1px card
 frame, 16px card padding, a card at least 88px tall, a hover that changes the
@@ -117,8 +119,9 @@ toolbar wraps on a phone); every line mono at 11px, wrapping inside the list
 with no sideways scroll, at the newest line (within 1px of the end, or the
 last line's foot in view); with the font files held back, the newest line
 still in view once the webfont lands and rewraps the lines, a reader who
-scrolled up left where they are when the fonts change again, and no font
-listener left once the log closes; each page of the log
+scrolled up left where they are when the fonts change again, the list
+following the newest again once that reader comes back down in one step and
+the lines grow, and no font listener left once the log closes; each page of the log
 under a line of its own; V1/V2 corners and shadows; colour only on a
 level marked as a signal (the neutral tokens, the ink included, are not
 colour); and, closed (`&view=setting`), the row under 「这台设备」 on the

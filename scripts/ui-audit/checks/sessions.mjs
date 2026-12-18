@@ -1,5 +1,5 @@
 // New chat, session opening/copy, session list, search fold, ACP permissions, tool use, and cross-session UI audit checks.
-import { AUDIT_LANGS as CLOUD_BAR_LANGS, elevationTokens, inspectVisualInvariants, RULES } from "../lib/invariants.mjs";
+import { AUDIT_LANGS as CLOUD_BAR_LANGS, cornerProblems, elevationTokens, inspectVisualInvariants, RULES } from "../lib/invariants.mjs";
 
 export function createSessionChecks(ctx) {
   const { base, out, results, failures, snap } = ctx;
@@ -356,8 +356,9 @@ async function auditNoCopy(theme, view, context) {
       const where = { lang, state: name };
       if (row?.placeholder !== text) fail("no-copy.words", { ...where, text: row?.placeholder ?? null }, text);
       if (row?.disabled !== true) fail("no-copy.read-only", where, "a disabled composer");
-      if (!row?.box || row.box.borderW !== "1px" || RULES.radiusProblem(row.box.radius, { w: 0, h: 0 }) || RULES.shadowProblem(row.box.shadow, tokens)) {
-        fail("no-copy.box", { ...where, box: row?.box ?? null }, "a 1px frame, its corner on the ladder, no shadow but a token's");
+      const corners = await cornerProblems(page, `[data-audit-row=${JSON.stringify(name)}] [data-composer]`);
+      if (!row?.box || row.box.borderW !== "1px" || corners.length || RULES.shadowProblem(row.box.shadow, tokens)) {
+        fail("no-copy.box", { ...where, box: row?.box ?? null, corners }, "a 1px frame, its corners on the ladder, no shadow but a token's");
       }
       if (!row?.text || row.text.height > row.text.room + 0.5) fail("no-copy.whole", { ...where, text: row?.text ?? null }, "the reason whole in the box, no line cut off");
     }
@@ -551,6 +552,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
     };
   });
+  if (state.agentName) state.agentName.corners = await cornerProblems(page, "[data-session-view] header [data-agent-name]");
   const tag = `${variant === "copy" ? "" : `-${variant}`}${lang === "en" ? "" : `-${lang}`}`;
   await snap(page, { path: `${out}/session-from-copy${tag}-${theme}-${view.name}.png`, animations: "disabled" });
   const { text, ...measured } = state;
@@ -574,7 +576,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       name.size !== "11px" ||
       !/mono/i.test(name.font) ||
       Math.abs(name.rect.h - 20) > 0.5 ||
-      RULES.radiusProblem(name.radius, name.rect) ||
+      name.corners.length ||
       name.cut
     ) {
       fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a 20px chip in the metadata row, its corner on the ladder, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);

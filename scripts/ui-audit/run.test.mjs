@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { inspectVisualInvariants, RADIUS_LADDER, RULES } from "./lib/invariants.mjs";
+import { cornerProblems, inspectVisualInvariants, RADIUS_LADDER, RULES } from "./lib/invariants.mjs";
 
 const execFileAsync = promisify(execFile);
 const script = fileURLToPath(new URL("./run.mjs", import.meta.url));
@@ -239,6 +239,41 @@ test("in a page, V1/V2 report off-ladder corners, corners that are not concentri
   }
 });
 
+test("V1 on one control: each corner from its longhand at the control's size, never the shorthand", { timeout: 60_000 }, async () => {
+  const { chromium } = createRequire(fileURLToPath(new URL("../../e2e/package.json", import.meta.url)))("@playwright/test");
+  const channel = process.env.UI_AUDIT_CHANNEL;
+  const browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) });
+  try {
+    const page = await browser.newPage();
+    // The no-copy box's markup, as `checks/sessions.mjs` finds it.
+    await page.setContent(`<style>[data-composer] { box-sizing: border-box; width: 200px; height: 40px; border: 1px solid #333; }</style>
+      <main data-fixture-root>
+        <div data-audit-row="percent"><div data-composer style="border-radius: 50%"></div></div>
+        <div data-audit-row="top-only"><div data-composer style="border-radius: 6px 6px 0 0"></div></div>
+        <div data-audit-row="percent-on-ladder"><div data-composer style="height: 100px; border-radius: 2%"></div></div>
+        <div data-audit-row="one-off"><div data-composer style="border-radius: 6px 6px 7px 0"></div></div>
+        <span data-shape="" data-testid="dot" style="display: inline-block; width: 8px; height: 8px; border-radius: 50%"></span>
+      </main>`);
+    const row = (name) => cornerProblems(page, `[data-audit-row=${JSON.stringify(name)}] [data-composer]`);
+    const percent = await row("percent");
+    assert.deepEqual(
+      percent.map((p) => [p.problem, p.box]),
+      [["radius-over-ladder", { w: 200, h: 40 }]],
+      "50% of the box it is drawn on, not of nothing",
+    );
+    assert.deepEqual(await row("top-only"), [], "square below, 6px above: each corner on the ladder");
+    const shorthand = await page.evaluate(() => getComputedStyle(document.querySelector('[data-audit-row="top-only"] [data-composer]')).borderRadius);
+    assert.equal(shorthand, "6px 6px 0px 0px");
+    assert.equal(RULES.radiusProblem(shorthand, { w: 200, h: 40 }), "radius-unparsed", "the shorthand is four corners, not one");
+    assert.deepEqual(await row("percent-on-ladder"), [], "2% of 200 by 100: 4px across, 2px down");
+    assert.deepEqual((await row("one-off")).map((p) => p.problem), ["radius-off-ladder"]);
+    assert.deepEqual(await cornerProblems(page, "[data-testid='dot']"), [], "a small round-ended [data-shape]");
+    assert.deepEqual((await row("gone")).map((p) => p.problem), ["missing"]);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("V5: a see-through token counts only at its own alpha; an opaque token at any", { timeout: 60_000 }, async () => {
   const { chromium } = createRequire(fileURLToPath(new URL("../../e2e/package.json", import.meta.url)))("@playwright/test");
   const channel = process.env.UI_AUDIT_CHANNEL;
@@ -259,6 +294,22 @@ test("V5: a see-through token counts only at its own alpha; an opaque token at a
       </main>`);
     const { invalidColor } = await inspectVisualInvariants(page);
     assert.deepEqual(invalidColor.map((e) => e.text), ["opaque hover", "hover darker"], JSON.stringify(invalidColor));
+    // Dark: the see-through tokens are white, as gray as can be, and still only at their own alpha.
+    await page.setContent(`<style>
+        :root { --color-bg: #111114; --color-fg: #f5f5f6; --color-hover: rgb(255 255 255 / 0.045); --color-border: rgb(255 255 255 / 0.08); --color-dim: #5e6169; }
+        body { margin: 0; background: var(--color-bg); color: var(--color-fg); }
+        div { height: 10px; }
+      </style>
+      <main data-fixture-root>
+        <div style="background: rgb(255 255 255 / 0.045)">hover</div>
+        <div style="border-top: 1px solid rgb(255 255 255 / 0.08)">line</div>
+        <div style="background: rgb(245 245 246 / 0.1)">ink at 10%</div>
+        <div style="background: rgb(120 120 120)">a plain gray</div>
+        <div style="background: rgb(255 255 255 / 0.6)">white at 60%</div>
+        <div style="background: rgb(255 255 255)">white</div>
+      </main>`);
+    const dark = await inspectVisualInvariants(page);
+    assert.deepEqual(dark.invalidColor.map((e) => e.text), ["white at 60%", "white"], JSON.stringify(dark.invalidColor));
   } finally {
     await browser.close();
   }

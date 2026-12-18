@@ -271,17 +271,49 @@ function shapeProblemsInPage(opts, rules) {
   return problems;
 }
 
-/** The same rules in Node, for a single measured value (one control's corner). */
+/**
+ * V1's ladder on each element matching `selector`, in a page: its four
+ * corners read from their longhands at its drawn size, so a percentage counts
+ * and corners that differ are each judged (the `border-radius` shorthand,
+ * up to eight values, is never parsed). A small round-ended `[data-shape]`
+ * may be round. One `missing` entry when nothing matches.
+ */
+function cornerProblemsInPage(selector, rules) {
+  const found = [...document.querySelectorAll(selector)];
+  if (!found.length) return [{ selector, problem: "missing" }];
+  return found.flatMap((e) => {
+    const st = getComputedStyle(e);
+    const r = e.getBoundingClientRect();
+    const box = { w: +r.width.toFixed(2), h: +r.height.toFixed(2) };
+    const corners = { tl: st.borderTopLeftRadius, tr: st.borderTopRightRadius, br: st.borderBottomRightRadius, bl: st.borderBottomLeftRadius };
+    const drawn = rules.drawnCorners(corners, box);
+    if (e.hasAttribute("data-shape") && drawn && rules.roundEnded(drawn, box)) return [];
+    const problem = Object.values(corners)
+      .map((v) => rules.radiusProblem(v, box))
+      .find(Boolean);
+    return problem ? [{ selector, problem, id: e.getAttribute("data-testid"), corners, box }] : [];
+  });
+}
+
+/** The same rules in Node, for a single measured corner. */
 export const RULES = shapeRules(RADIUS_LADDER, TOLERANCE, ROUND_MAX);
+
+/** The rules' source, to run in a page. */
+const RULES_IN_PAGE = `(${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}, ${ROUND_MAX})`;
 
 /** The page's shadow tokens, for `RULES.shadowProblem` on a value measured there. */
 export function elevationTokens(page) {
-  return page.evaluate(`(${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}, ${ROUND_MAX}).tokensInPage()`);
+  return page.evaluate(`${RULES_IN_PAGE}.tokensInPage()`);
+}
+
+/** `cornerProblemsInPage` in `page`: `[]` when every corner of every match is on the ladder. */
+export function cornerProblems(page, selector) {
+  return page.evaluate(`(${cornerProblemsInPage})(${JSON.stringify(selector)}, ${RULES_IN_PAGE})`);
 }
 
 /** Run `shapeProblemsInPage` in `page` with the rules' source alongside it. */
 function shapeProblems(page, opts) {
-  return page.evaluate(`(${shapeProblemsInPage})(${JSON.stringify(opts)}, (${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}, ${ROUND_MAX}))`);
+  return page.evaluate(`(${shapeProblemsInPage})(${JSON.stringify(opts)}, ${RULES_IN_PAGE})`);
 }
 
 /**
@@ -324,11 +356,13 @@ export async function inspectVisualInvariants(
       const gray = (c) => {
         const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
         if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return true;
-        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
-        if (Math.max(r, g, b) - Math.min(r, g, b) < 3) return true;
         const alphas = tokens.get(`${m[1]},${m[2]},${m[3]}`);
         const a = m[4] === undefined ? 1 : Number(m[4]);
-        return !!alphas && (alphas.includes(1) || alphas.some((t) => Math.abs(t - a) < 0.005));
+        // A see-through token's colour (and no opaque one's) is that token only at its own alpha,
+        // however gray: the dark theme's hover, selection and lines are all white.
+        if (alphas && !alphas.includes(1)) return alphas.some((t) => Math.abs(t - a) < 0.005);
+        const [r, g, b] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        return Math.max(r, g, b) - Math.min(r, g, b) < 3 || !!alphas;
       };
       const isFormControl = (e) => e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox");
       const all = roots
