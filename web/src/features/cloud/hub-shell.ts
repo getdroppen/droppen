@@ -329,8 +329,8 @@ export class HubMachine implements MachineDriver {
         this.flushReencrypts();
         refresh();
       }),
-      // Every channel installed (opened, moved) has its agent's key checked on it (`AgentKeyCheck.installed`).
-      this.channel.onOpen(() => this.keyCheck.installed()),
+      // Every channel installed (opened, moved) has its agent's key checked on it (`AgentKeyCheck.installed`), and what is noted to re-encrypt asked on it.
+      this.channel.onOpen(() => (this.keyCheck.installed(), this.flushReencrypts())),
       this.channel.onPaths(() => {
         const next = this.pathNow();
         const held = this.path;

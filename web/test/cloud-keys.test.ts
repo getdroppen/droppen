@@ -41,10 +41,13 @@ import {
   mailMachineKey,
   notePendingReencrypt,
   pendingReencrypts,
+  ReencryptFlush,
 } from "../src/lib/hub/deliver.js";
+import type { PipeKind, PipeMeta } from "../src/lib/transport/tunnel.js";
 import { keyName, parseKeyName, UserKeyVault, validKeyName } from "../src/lib/hub/keyring.js";
 import { CloudAccount } from "../src/lib/hub/account.js";
 import { browserStorage, containsBytes, createV2Genesis, FakeCourier, FakeKeysHub, RecordingKeyStore } from "./fake-keys-hub.js";
+import { fakeMachine, json } from "./fake-machine.js";
 
 async function ukFromRecovery(hub: FakeKeysHub, words: string[], epoch: number, sender: string) {
   const a = await hub.device();
@@ -555,6 +558,54 @@ test("two pages of a browser: a page writes the noted list holding the browser's
   await settle();
   assert.deepEqual(machines(two), ["m-1@1", "m-2@1", "m-3@1"], "neither page's write lost");
   assert.deepEqual(machines(one), ["m-1@1", "m-2@1", "m-3@1"]);
+});
+
+test("a re-encryption asked for again on another channel while a run is under way on one let go of since is asked on it once that run ends — once", async (t) => {
+  fullableStorage(t);
+  const account = "a-flush-switch";
+  const machine = "m-flush";
+  const key = new Uint8Array(32).fill(5);
+  notePendingReencrypt(account, { machine, mkEpoch: 1, ukEpoch: 0, mkHash: hex(await machineKeyCommit(account, machine, 1, key)) });
+  // The first run's key read is held: the channel switches meanwhile.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  const page = {
+    account,
+    assertNotForked: () => {},
+    pinnedMachineKey: async () => {
+      if (reads++ === 0) await held;
+      return key.slice();
+    },
+  };
+  // Channel A, let go of (as a bound opener is) once B goes in; then B.
+  const a = fakeMachine(() => json(200, {}));
+  const b = fakeMachine(() => json(200, {}));
+  let up: "a" | "b" = "a";
+  const channel = (name: "a" | "b", far: ReturnType<typeof fakeMachine>) => ({
+    current: () => up === name,
+    open: (kind: PipeKind, meta: PipeMeta) => {
+      if (up !== name) throw new Error("the device is no longer open on this page");
+      return far.opener.open(kind, meta);
+    },
+  });
+  const flush = new ReencryptFlush(page, machine, () => (up === "a" ? channel("a", a) : channel("b", b)));
+  flush.run();
+  up = "b";
+  // B up (opened, moved): asked for on it, twice, while A's run waits.
+  flush.run();
+  flush.run();
+  release();
+  for (let i = 0; i < 100 && pendingReencrypts(account).length; i++) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.equal(a.exchanges.length, 0, "nothing went on A, let go of");
+  assert.deepEqual(
+    b.exchanges.map((e) => e.meta.path),
+    ["/rh/machine-key"],
+    "asked on B once A's run ended, once",
+  );
+  assert.deepEqual(pendingReencrypts(account), [], "and settled");
 });
 
 test("an agent key check asked for again while one runs: that one's answer is not told, and the check runs again on what is newest once it ends", async () => {

@@ -367,10 +367,15 @@ export async function flushPendingReencrypts(
 /**
  * A re-encryption asked for while the channel could not open (the key went by
  * mailbox) is asked again once it does ({@link flushPendingReencrypts}): for
- * machine `machine`, on the channel `bound` says is up, one run at a time.
+ * machine `machine`, on the channel `bound` says is up, one run at a time. One
+ * asked for while a run is under way on a channel let go of since (another
+ * up: moved, opened again) is made once that run ends, on the channel up then
+ * — what that run asked on the old one failed.
  */
 export class ReencryptFlush {
-  private flushing = false;
+  /** The channel the run under way asks on. */
+  private flushing: (PipeOpener & { current(): boolean }) | null = null;
+  private again = false;
 
   constructor(
     private readonly account: Pick<CloudAccount, "account" | "pinnedMachineKey" | "assertNotForked">,
@@ -381,15 +386,21 @@ export class ReencryptFlush {
   run(): void {
     const { account } = this;
     const on = this.bound();
-    if (!on || this.flushing || !pendingReencrypts(account.account).some((p) => p.machine === this.machine)) return;
-    this.flushing = true;
+    if (!on || !pendingReencrypts(account.account).some((p) => p.machine === this.machine)) return;
+    if (this.flushing) {
+      if (!this.flushing.current()) this.again = true;
+      return;
+    }
+    this.flushing = on;
+    this.again = false;
     void flushPendingReencrypts(account.account, this.machine, (item) => account.pinnedMachineKey(item), (body) => {
       account.assertNotForked();
       return postMachineKey(on, body);
     })
       .catch((error: unknown) => console.warn("cloud: re-encryption:", error))
       .finally(() => {
-        this.flushing = false;
+        this.flushing = null;
+        if (this.again) this.run();
       });
   }
 }
