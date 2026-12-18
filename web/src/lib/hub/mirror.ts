@@ -57,12 +57,14 @@ import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
 import { foreignMirrorKey, metaKey, seg, streamPrefix, streamRecordKey } from "./mirror-keys";
 import { mergeOpened, nextOpened, type OpenedRef, warmRows } from "./mirror-opened";
+import { isStoredCopy, isStoredMeta, MIRROR_SCHEMA, type StoredCopy, type StoredMeta, type StoredOpened } from "./mirror-records";
 import { kvOf, type Transact } from "./mirror-store";
 import type { FeedCopy, IndexState, StatusState, SubscriptionProgress } from "./streams";
 
 export { namesOf } from "./copy-source";
 export { foreignMirrorKey, metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
 export { KEPT_OPENED, mergeOpened, nextOpened, WARM_SESSIONS, warmRows } from "./mirror-opened";
+export { isStoredCopy, MIRROR_SCHEMA, type StoredCopy } from "./mirror-records";
 export { type KvRequest, type KvStore, type Transact } from "./mirror-store";
 
 /** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
@@ -70,8 +72,6 @@ export const deviceTransact: Transact = (mode, act, ms) => cacheTransact(mode, (
 
 type SessionSummary = components["schemas"]["SessionSummary"];
 
-/** Bumped whenever a record changes shape; a record of another version is deleted. 2: sealed at rest. */
-export const MIRROR_SCHEMA = 2;
 /** Of the sessions opened in this page, how many stay followed at once. */
 export const FOLLOWED_OPENED = 8;
 /**
@@ -104,29 +104,6 @@ export interface MirrorRecord<S> {
   state: S;
   freshestMs: number | null;
   savedAt: number;
-}
-
-/** A stream's copy at rest: whose it is (as its store key says anyway), and the {@link MirrorRecord} sealed. */
-export interface StoredCopy {
-  v: number;
-  owner: string;
-  machine: string;
-  iv: Uint8Array;
-  ct: Uint8Array;
-}
-
-/** An opened-list entry at rest: the stream id in the clear (it is the store key's), which session it is sealed. */
-interface StoredOpened {
-  hex: string;
-  iv: Uint8Array;
-  ct: Uint8Array;
-}
-
-interface StoredMeta {
-  v: number;
-  owner: string;
-  machine: string;
-  opened: StoredOpened[];
 }
 
 const validState: Record<StreamKind, (state: unknown) => boolean> = {
@@ -266,25 +243,6 @@ export function forgetMirrorKey(store: KeyStore = deviceMirrorStore()): Promise<
   keyGeneration++;
   mirrorKeys.delete(store);
   return keySerial.run(() => forgetDeviceKey(store, MIRROR_KEY_NAME));
-}
-
-const isIv = (v: unknown): v is Uint8Array => v instanceof Uint8Array && v.length === 12;
-const isCt = (v: unknown): v is Uint8Array => v instanceof Uint8Array && v.length >= 16;
-
-/** Whether `value` is a stream copy in this schema's shape (whether it opens is another matter). */
-export function isStoredCopy(value: unknown): value is StoredCopy {
-  const v = value as Partial<StoredCopy> | undefined;
-  return !!v && typeof v === "object" && v.v === MIRROR_SCHEMA && typeof v.owner === "string" && typeof v.machine === "string" && isIv(v.iv) && isCt(v.ct);
-}
-
-function isStoredOpened(value: unknown): value is StoredOpened {
-  const v = value as Partial<StoredOpened> | undefined;
-  return !!v && typeof v === "object" && typeof v.hex === "string" && isIv(v.iv) && isCt(v.ct);
-}
-
-function isStoredMeta(value: unknown): value is StoredMeta {
-  const v = value as Partial<StoredMeta> | undefined;
-  return !!v && typeof v === "object" && v.v === MIRROR_SCHEMA && typeof v.owner === "string" && typeof v.machine === "string" && Array.isArray(v.opened) && v.opened.every(isStoredOpened);
 }
 
 /** Where a copy of `account`'s `machine` is bound: its stream's record. */
