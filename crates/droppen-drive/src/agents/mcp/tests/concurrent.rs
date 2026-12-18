@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use futures_util::FutureExt;
+
 use super::*;
 
 /// The answers written to it, a line each, to read as they come.
@@ -25,6 +27,15 @@ impl Write for Answers {
     }
 }
 
+/// What a tool's answer carries: its text, read as the JSON it is.
+fn payload(answer: &Value) -> Value {
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("a JSON payload: {answer}"))
+}
+
+/// The server is polled here, not on a task of its own, so that what it has
+/// read when the send's answer is let go is known: the end of its input, the
+/// send still under way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_waiting_for_its_target_holds_up_no_call_behind_it() {
     let opened = Arc::new(tokio::sync::Notify::new());
@@ -51,14 +62,12 @@ async fn a_send_waiting_for_its_target_holds_up_no_call_behind_it() {
 
     let (lines, rx) = mpsc::channel(32);
     let (written, mut answers) = mpsc::unbounded_channel();
-    let serving = tokio::spawn(async move {
-        let client = http_client().expect("the client");
-        let creds = Credentials::Inline {
-            base_url,
-            token: "rha1.test-token".to_string(),
-        };
-        serve_lines(rx, Answers(written, Vec::new()), &client, &creds).await
-    });
+    let client = http_client().expect("the client");
+    let creds = Credentials::Inline {
+        base_url,
+        token: "rha1.test-token".to_string(),
+    };
+    let mut serving = std::pin::pin!(serve_lines(rx, Answers(written, Vec::new()), &client, &creds));
     let calls = [
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"target":"worker-a","message":"go on"}}}),
         json!({"jsonrpc":"2.0","id":2,"method":"ping","params":{}}),
@@ -70,41 +79,42 @@ async fn a_send_waiting_for_its_target_holds_up_no_call_behind_it() {
         lines.send(Ok(StdinLine::Line(call.to_string()))).await.expect("a line");
     }
 
-    let mut first = Vec::new();
-    for _ in 0..4 {
-        let answer = tokio::time::timeout(Duration::from_secs(10), answers.recv())
-            .await
-            .expect("answered while the send waits")
-            .expect("an answer");
+    let mut first = HashMap::new();
+    while first.len() < 4 {
+        let answer = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                served = &mut serving => panic!("served everything with the send still waiting: {served:?}"),
+                answer = answers.recv() => answer.expect("an answer"),
+            }
+        })
+        .await
+        .expect("answered while the send waits");
         assert!(answer.get("error").is_none(), "{answer}");
         assert_ne!(answer["result"]["isError"], true, "{answer}");
-        first.push(answer["id"].as_i64().expect("an id"));
+        first.insert(answer["id"].as_i64().expect("an id"), answer);
     }
-    first.sort_unstable();
-    assert_eq!(first, [2, 3, 4, 5], "everything behind the send, and not the send");
+    assert_eq!(first[&2]["result"], json!({}), "ping");
+    assert_eq!(payload(&first[&3]), json!({ "messages": [] }), "read_session");
+    assert_eq!(payload(&first[&4]), json!({ "permissions": [] }), "list_pending");
+    assert_eq!(payload(&first[&5]), json!({ "delivered": true }), "answer_permission");
     assert!(answers.try_recv().is_err(), "the send is still waiting");
 
-    // The input ends while the send still waits: the server answers it, and
-    // ends once it has.
+    // The input ends while the send still waits. Polled once more, the
+    // server reads that end, the send's answer not yet let go: what it does
+    // from there is answer what still runs, and nothing else.
     drop(lines);
-    assert!(!serving.is_finished(), "it still has the send to answer");
+    assert!(serving.as_mut().now_or_never().is_none(), "it still has the send to answer");
+    assert!(answers.try_recv().is_err(), "nothing is answered at the end of the input");
     opened.notify_one();
-    let sent = tokio::time::timeout(Duration::from_secs(10), answers.recv())
+    tokio::time::timeout(Duration::from_secs(10), serving)
         .await
-        .expect("the send is answered once its target opens")
-        .expect("an answer");
+        .expect("ends once the send is answered")
+        .expect("served");
+    let sent = answers.try_recv().expect("the send is answered once its target opens");
     assert!(sent.get("error").is_none(), "{sent}");
     assert_eq!(sent["id"], 1);
     assert_eq!(sent["result"]["isError"], false, "{sent}");
-    assert!(
-        sent["result"]["content"][0]["text"].as_str().unwrap_or_default().contains("q-1"),
-        "{sent}"
-    );
-
-    tokio::time::timeout(Duration::from_secs(10), serving)
-        .await
-        .expect("ends with its input")
-        .expect("joined")
-        .expect("served");
+    assert_eq!(payload(&sent), json!({ "accepted": true, "qid": "q-1" }), "send_message");
+    assert!(answers.try_recv().is_err(), "one answer a call");
     server.abort();
 }
