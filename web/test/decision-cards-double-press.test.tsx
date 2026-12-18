@@ -17,6 +17,8 @@ const harness = await bootLiveTest({ act: true });
 const { act } = await import("react");
 const { PendingPermissions } = await import("../src/features/sessions/permission-card.js");
 const { QuestionCard } = await import("../src/features/sessions/question-card.js");
+const { questionDraftKey } = await import("../src/features/sessions/question-draft.js");
+const { LOCAL } = harness;
 type Transport = import("../src/lib/transport/index.js").Transport;
 type SessionPermission = import("../src/features/sessions/session-permissions.js").SessionPermission;
 type SessionQuestion = import("../src/features/sessions/session-questions.js").SessionQuestion;
@@ -272,6 +274,16 @@ test("a card unmounted while its decision is out and drawn again is busy, sends 
   assert.ok(document.querySelector('[data-settled="resolved"]'), "settled as the device answered the first card");
 });
 
+const SIDES: QuestionEntry = {
+  question: "Which sides with it?",
+  header: "Sides",
+  multiSelect: true,
+  options: [
+    { label: "Red", description: "Warm" },
+    { label: "Blue", description: "Cool" },
+  ],
+};
+
 test("the same call asked again (a new request id): the card starts over, and answers the new request", async (t) => {
   const posted: Posted[] = [];
   const gate = held();
@@ -280,41 +292,53 @@ test("the same call asked again (a new request id): the card starts over, and an
     device(posted, (path) =>
       path.includes("/questions/again-1/")
         ? gate.answer(() => Response.json({ error: "unreachable" }, { status: 502 }))()
-        : Promise.resolve(answered("again-2", "Blue")()),
+        : Promise.resolve(Response.json({ question: { ...second, state: "answered", answers: { [SIDES.question]: ["Blue"] }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } })),
     ),
   );
   localStorage.clear();
-  const first = record("again-1");
-  const second = { ...first, requestId: "again-2" };
-  const card = (question: SessionQuestion) => <QuestionCard item={call("again-1")} record={question} session={{ source: "claude", id: "s-again" }} />;
+  // Several to gather (not a tap): a tick and the Other text, then send.
+  const first: SessionQuestion = { ...record("again-1"), questions: [SIDES] };
+  const second: SessionQuestion = { ...first, requestId: "again-2" };
+  const item: TranscriptItem = { ...call("again-1"), text: SIDES.question, question: [SIDES] };
+  const card = (question: SessionQuestion) => <QuestionCard item={item} record={question} session={{ source: "claude", id: "s-again" }} />;
+  const key = questionDraftKey(LOCAL, { source: "claude", id: "s-again" }, "toolu-again-1");
   const page = await harness.mountTree(card(first), { withRouter: false });
   t.after(() => page.unmount());
   const field = () => document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')!;
+  const option = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[data-question="pending"] button')].find((b) => b.textContent?.includes(label))!;
   const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => void click(option("Red")));
   await act(async () => {
     setValue.call(field(), "Green");
     field().dispatchEvent(new window.Event("input", { bubbles: true }));
   });
-  const option = (label: string) => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes(label));
-  await act(async () => void click(option("Red")!));
+  await act(async () => void click([...document.querySelectorAll("button")].find((b) => b.textContent === "send answers")!));
   await settle();
   assert.equal(document.querySelector<HTMLFieldSetElement>('[data-question="pending"] fieldset')?.disabled, true, "busy on the first request");
+  assert.deepEqual(posted.map((p) => p.body), [{ answers: { [SIDES.question]: ["Red", "Green"] } }], "the tick and the Other text went");
+  // What this is about: all of it is still there while the first is out.
+  assert.equal(field().value, "Green", "the Other text is still in the field");
+  assert.equal(option("Red").getAttribute("aria-checked"), "true", "and Red still ticked");
+  assert.deepEqual(JSON.parse(localStorage.getItem(key) ?? "null"), { version: 1, requestId: "again-1", picked: { 0: [0] }, other: { 0: "Green" } }, "and kept, named for its request");
 
   // The question asked again under a new request, the first still out.
   await act(async () => page.rerender(card(second)));
   await settle();
   assert.equal(field().value, "", "nothing typed for the last request is carried into this one");
-  assert.ok(option("Blue") && !(option("Blue") as HTMLButtonElement).closest("fieldset")?.disabled, "not busy: nothing is out for this request");
+  assert.equal(option("Red").getAttribute("aria-checked"), "false", "nor anything ticked for it");
+  assert.ok(!option("Blue").closest("fieldset")?.disabled, "not busy: nothing is out for this request");
   await act(async () => gate.release());
   await settle();
   assert.equal(document.querySelector('[data-signal="failed"]'), null, "the first request's failure is not drawn under the new one");
-  await act(async () => void click(option("Blue")!));
+  await act(async () => void click(option("Blue")));
+  await act(async () => void click([...document.querySelectorAll("button")].find((b) => b.textContent === "send answers")!));
   await settle();
   assert.deepEqual(
     posted.map((p) => p.path.replace(/^.*\/questions\//, "")),
     ["again-1/answer", "again-2/answer"],
     "the new press answers the new request",
   );
+  assert.deepEqual(posted[1]!.body, { answers: { [SIDES.question]: ["Blue"] } }, "with only what was picked for it");
   assert.ok(document.querySelector('[data-settled="answered"]'));
 });
 
