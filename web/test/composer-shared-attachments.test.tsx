@@ -664,6 +664,50 @@ test("an answer pressed while another pane's send is out waits for it, and then 
   assert.deepEqual(outboxTexts(id), []);
 });
 
+test("an answer left unsent for a question asked since, sent again by hand: it goes once, and the notice goes with it", async (t) => {
+  const posted: Posted[] = [];
+  const id = "dropped-then-sent";
+  const up = uploads(["shot.txt"], ["shot.txt"]);
+  const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+  t.after(() => page.unmount());
+  await pressAnswer();
+  await page.move(asking(id, "ask-b"));
+  await act(async () => {
+    up.land("shot.txt");
+    await sleep(60);
+  });
+  await settle(80);
+  assert.ok(dropped(), "left to be read again, and said so");
+  // Read again, it is the answer to the question asked now: sent by hand.
+  await act(async () => void enter(field("a")));
+  await until("sent", () => messages(posted).length === 1);
+  await settle(80);
+  assert.equal(dropped(), false, "the notice goes with the draft it was about");
+  assert.equal(messages(posted).length, 1);
+});
+
+test("an answer left unsent: emptied, or written over, its notice goes", async (t) => {
+  for (const change of ["emptied", "written over"] as const) {
+    const posted: Posted[] = [];
+    const id = `dropped-then-${change === "emptied" ? "emptied" : "replaced"}`;
+    const up = uploads(["shot.txt"], ["shot.txt"]);
+    const page = await mountMoving(device(posted, up.answer), id, asking(id, "ask-a"));
+    await pressAnswer();
+    await page.move(asking(id, "ask-b"));
+    await act(async () => {
+      up.land("shot.txt");
+      await sleep(60);
+    });
+    await settle(80);
+    assert.ok(dropped());
+    await act(async () => void typeInto(field("a"), change === "emptied" ? "" : "something else entirely"));
+    await settle(80);
+    assert.equal(dropped(), false, `${change}, the draft is not the one the notice was about`);
+    assert.deepEqual(messages(posted), []);
+    page.unmount();
+  }
+});
+
 test("a pressed send whose text is emptied and typed anew while its upload goes up is not sent: the new text stays", async (t) => {
   const posted: Posted[] = [];
   const id = "pressed-retyped";

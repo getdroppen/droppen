@@ -18,33 +18,43 @@
  * and never queued as a message either. Until it can go as that answer (the
  * state current, the session's send lock free) it waits, in the composer.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ComposerAttachment, ComposerAttachments } from "./composer-box";
 import type { SessionQuestion } from "./session-questions";
 
 /**
  * A composer's text as of its last change, counting its emptyings (`cleared`):
  * wherever it was emptied — this field, another pane's, a send — a press made
- * before is taken back, even with something typed since.
+ * before is taken back, even with something typed since. A change is told to
+ * whoever listens (`subscribe`): a notice about the draft as it was goes once
+ * it is not.
  */
 export interface DraftText {
   current: string;
   readonly cleared: number;
+  subscribe(listener: () => void): () => void;
 }
 
 export function draftText(initial: string): DraftText {
   let value = initial;
   let cleared = 0;
+  const listeners = new Set<() => void>();
   return {
     get current() {
       return value;
     },
     set current(next: string) {
+      if (next === value) return;
       if (next.trim() === "" && value.trim() !== "") cleared++;
       value = next;
+      for (const listener of [...listeners]) listener();
     },
     get cleared() {
       return cleared;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
     },
   };
 }
@@ -91,7 +101,10 @@ export function usePressedSend(
   go: (pressed: PressedSend, held: ComposerAttachment[], queue: boolean) => boolean,
 ) {
   const [pressed, setPressed] = useState<PressedSend | null>(null);
-  const [dropped, setDropped] = useState(false);
+  // The draft an answer was left in, unsent: the notice is about it alone, and
+  // goes once it is sent, emptied or written over.
+  const [left, setLeft] = useState<{ text: string; cleared: number } | null>(null);
+  const dropped = useSyncExternalStore(text.subscribe, () => left !== null && text.cleared === left.cleared && text.current === left.text);
   useEffect(() => {
     if (pressed === null) return;
     const held = attachments.latest().filter((a) => pressed.keys.includes(a.key));
@@ -103,7 +116,7 @@ export function usePressedSend(
     if (held.some((a) => a.status === "uploading")) return;
     if (pressed.as.kind === "answer" && (pressed.as.to === null || asking !== pressed.as.to)) {
       setPressed(null);
-      setDropped(true);
+      setLeft({ text: text.current, cleared: text.cleared });
       return;
     }
     if (go(pressed, held, pressed.as.kind === "message" && (pressed.as.queue || asking !== undefined))) setPressed(null);
@@ -111,7 +124,7 @@ export function usePressedSend(
   return {
     waiting: pressed !== null,
     press: (next: Omit<PressedSend, "cleared">) => {
-      setDropped(false);
+      setLeft(null);
       setPressed({ ...next, cleared: text.cleared });
     },
     /** An answer pressed for a question no longer the one open: left in the composer, unsent. */
