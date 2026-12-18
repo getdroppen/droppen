@@ -128,6 +128,7 @@ test("an agent is there for a decision only once the device's list says so for c
   assert.deepEqual(acpAgentPresence("two", { data: undefined, isFetching: false, isError: true }), { state: "unknown", why: "failed" });
   assert.deepEqual(acpAgentPresence("two", { data: LIST, isFetching: false, isError: true }), { state: "unknown", why: "failed" }, "an old list whose reading again failed");
   assert.deepEqual(acpAgentPresence("two", { data: undefined, isFetching: false, isError: false }), { state: "unknown", why: "checking" }, "not asked yet");
+  assert.deepEqual(acpAgentPresence("two", { data: LIST, isFetching: false, isError: false, isPaused: true }), { state: "unknown", why: "checking" }, "an old list whose reading again waits for the network");
   assert.deepEqual(acpAgentPresence(null, read), { state: "unknown", why: "unnamed" });
   assert.deepEqual(acpAgentPresence("", read), { state: "unknown", why: "unnamed" });
 });

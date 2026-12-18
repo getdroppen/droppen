@@ -20,7 +20,7 @@ const { act } = await import("react");
 const { PendingPermissions } = await import("../src/features/sessions/permission-card.js");
 const { QuestionCard } = await import("../src/features/sessions/question-card.js");
 const flight = await import("../src/features/sessions/decision-flight.js");
-const { questionDraftKey } = await import("../src/features/sessions/question-draft.js");
+const { questionDraftKey, readQuestionDraft } = await import("../src/features/sessions/question-draft.js");
 const { LOCAL } = harness;
 type Transport = import("../src/lib/transport/index.js").Transport;
 type SessionPermission = import("../src/features/sessions/session-permissions.js").SessionPermission;
@@ -334,7 +334,7 @@ test("the same call asked again (a new request id): the card starts over, and an
   // What this is about: all of it is still there while the first is out.
   assert.equal(field().value, "Green", "the Other text is still in the field");
   assert.equal(option("Red").getAttribute("aria-checked"), "true", "and Red still ticked");
-  assert.deepEqual(JSON.parse(localStorage.getItem(key) ?? "null"), { version: 1, requestId: "again-1", picked: { 0: [0] }, other: { 0: "Green" } }, "and kept, named for its request");
+  assert.deepEqual(JSON.parse(localStorage.getItem(`${key}#again-1`) ?? "null"), { version: 1, requestId: "again-1", picked: { 0: [0] }, other: { 0: "Green" } }, "and kept, in its request's place");
 
   // The question asked again under a new request, the first still out.
   await act(async () => page.rerender(card(second)));
@@ -464,7 +464,7 @@ test("a decision that never answers, the card drawn again meanwhile: busy, then 
   assert.deepEqual(posted[1]!.body, { optionId: "deny" });
 });
 
-test("a decision that never answers, which the device took (it landed late): the card settles on that, nothing sent again", async (t) => {
+test("a decision that never answers, which the device lists decided: the card waits for the session to say so, then settles; nothing sent again", async (t) => {
   quickTimeout(t);
   const posted: Posted[] = [];
   const taken = { ...PERMISSION, state: "resolved", selectedOptionId: "once", answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionPermission;
@@ -472,8 +472,13 @@ test("a decision that never answers, which the device took (it landed late): the
   const page = await harness.mountTree(pane(PERMISSION, "s-landed"), { withRouter: false });
   t.after(() => page.unmount());
   await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
-  await until("settled on the device's record", () => document.querySelector('[data-settled="resolved"]') !== null, 2000);
-  assert.equal(document.querySelector('[data-signal="failed"]'), null, "not drawn as a failure");
+  await until("the device's word noted", () => /lists this as decided/.test(document.querySelector("[data-permission-unconfirmed]")?.textContent ?? ""), 2000);
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset')?.disabled, true, "nothing to press meanwhile");
+  assert.equal(document.querySelector('[data-signal="failed"]') === null, true, "not drawn as a failure");
+  // The session's own state says it is decided.
+  await act(async () => page.rerender(pane(taken, "s-landed")));
+  await until("settled", () => document.querySelector('[data-settled="resolved"]') !== null);
+  assert.equal(document.querySelector("[data-permission-unconfirmed]") === null, true);
   assert.equal(posted.length, 1);
 });
 
@@ -499,16 +504,19 @@ test("a decision that never answers, and the device cannot say what became of it
   assert.equal(posted.length, 1, "a look sends no decision");
 });
 
-test("an answer that never answers, which the device took: the question card settles on that", async (t) => {
+test("an answer that never answers, which the device lists answered: the question card waits for the session to say so, then settles", async (t) => {
   quickTimeout(t);
   const posted: Posted[] = [];
   const taken = { ...record("hung-q"), state: "answered", answers: { [COLOUR.question]: "Red" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
   harness.openLocalMachine(device(posted, never, async () => Response.json({ questions: [taken] })));
   localStorage.clear();
-  const page = await harness.mountTree(<QuestionCard item={call("hung-q")} record={record("hung-q")} session={{ source: "claude", id: "s-hung-q" }} />, { withRouter: false });
+  const card = (current: SessionQuestion) => <QuestionCard item={call("hung-q")} record={current} session={{ source: "claude", id: "s-hung-q" }} />;
+  const page = await harness.mountTree(card(record("hung-q")), { withRouter: false });
   t.after(() => page.unmount());
   await act(async () => void click([...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!));
-  await until("settled on the device's record", () => document.querySelector('[data-settled="answered"]') !== null, 2000);
+  await until("the device's word noted", () => /lists this as decided/.test(document.querySelector("[data-question-unconfirmed]")?.textContent ?? ""), 2000);
+  await act(async () => page.rerender(card(taken)));
+  await until("settled", () => document.querySelector('[data-settled="answered"]') !== null);
   assert.equal(posted.length, 1);
 });
 
@@ -532,6 +540,43 @@ test("an old request's settled card does not take the new request's draft under 
   await act(async () => page.rerender(<QuestionCard item={call("old")} record={{ ...record("old"), requestId: "new" }} session={session} />));
   await settle();
   assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')?.value, "Green", "and the new request's card finds it");
+});
+
+test("the call asked again: a pane still on the old request typing on, and answering it, leaves the new request's draft as the other pane wrote it", async (t) => {
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, async () => answered("old", "Green")()));
+  localStorage.clear();
+  const session = { source: "claude" as const, id: "s-two-requests" };
+  const fresh = { ...record("old"), requestId: "new" };
+  const typeOtherInto = (field: HTMLInputElement, value: string) =>
+    act(async () => {
+      setInput.call(field, value);
+      field.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  const panes = (oldShown: boolean) => (
+    <>
+      <div data-pane="new">
+        <QuestionCard item={call("old")} record={fresh} session={session} />
+      </div>
+      {oldShown && (
+        <div data-pane="old">
+          <QuestionCard item={call("old")} record={record("old")} session={session} />
+        </div>
+      )}
+    </>
+  );
+  const page = await harness.mountTree(panes(true), { withRouter: false });
+  t.after(() => page.unmount());
+  const field = (pane: string) => document.querySelector<HTMLInputElement>(`[data-pane="${pane}"] input[aria-label="other answer…"]`)!;
+  await typeOtherInto(field("new"), "Blue, for the new one");
+  await typeOtherInto(field("old"), "Green");
+  await act(async () => void click(document.querySelector('[data-pane="old"] button[aria-label="send answer"]')!));
+  await until("the old request answered", () => document.querySelector('[data-pane="old"] [data-settled="answered"]') !== null);
+  // The pane on the new request is drawn again.
+  await act(async () => page.rerender(<span />));
+  await act(async () => page.rerender(panes(false)));
+  await settle();
+  assert.equal(field("new").value, "Blue, for the new one", "its draft is as it was written");
 });
 
 test("a row drawn for another call, its record not in yet, is not the last call's: none of its answer drawn, the other call's draft kept", async (t) => {
@@ -609,4 +654,164 @@ test("held (the state not known to be current): a question's draft can be filled
   await act(async () => void click(option("Blue")));
   await until("the answer", () => posted.length === 1);
   assert.match(posted[0]!.path, /\/questions\/held\/answer$/);
+});
+
+/* ── what a look finds is not the last word ─────────────────────────────── */
+
+const other = () => document.querySelectorAll<HTMLInputElement>('input[aria-label="other answer…"]');
+/** Press "check again" once it can be pressed: the note is drawn a moment before the look that set it has settled. */
+async function pressLook(selector: string) {
+  await until("check again pressable", () => document.querySelector<HTMLButtonElement>(selector)?.disabled === false, 2000);
+  await act(async () => void click(document.querySelector(selector)!));
+}
+const setInput = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+
+test("an expired question's answer that never answers, listed answered for a moment and then taken back: the draft is kept in both panes and across a remount, and the answer goes again only by a press", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const session = { source: "claude" as const, id: "s-rewound" };
+  const expired = { ...record("rewound"), state: "expired" } as SessionQuestion;
+  // The device marks an expired question's answer taken before it sends the message, and takes it back when the send fails.
+  let onDevice: SessionQuestion = { ...expired, state: "answered", answers: { [COLOUR.question]: "Green" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" };
+  // The first answer never answers; the one pressed again does, so nothing is left out after the test.
+  const answer = () => (posted.length === 1 ? never() : Promise.resolve(answered("rewound", "Green")()));
+  harness.openLocalMachine(device(posted, answer, async () => Response.json({ questions: [onDevice] }), looked));
+  localStorage.clear();
+  const panes = (current: SessionQuestion) => (
+    <>
+      <QuestionCard item={call("rewound")} record={current} session={session} />
+      <QuestionCard item={call("rewound")} record={current} session={session} />
+    </>
+  );
+  const page = await harness.mountTree(panes(expired), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => {
+    setInput.call(other()[0]!, "Green");
+    other()[0]!.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("looked up", () => looked.length === 1, 2000);
+  await settle(60);
+  assert.equal(document.querySelector('[data-settled="answered"]') === null, true, "not settled on a look alone");
+  assert.equal(other()[0]?.value, "Green", "the typed answer is still in the field");
+  const key = questionDraftKey(LOCAL, session, "toolu-rewound");
+  assert.deepEqual(readQuestionDraft(localStorage, key, "rewound").other, { 0: "Green" }, "and in the stored draft");
+  // The send failed on the device: the question is expired again, and the session's state says so.
+  onDevice = expired;
+  await act(async () => page.rerender(panes({ ...expired })));
+  await act(async () => page.rerender(<span />));
+  await act(async () => page.rerender(panes({ ...expired })));
+  await settle();
+  assert.deepEqual([...other()].map((field) => field.value), ["Green", "Green"], "both panes find the draft, drawn again");
+  await settle(150);
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  await pressLook("[data-question-look]");
+  await until("looked again: open, so it can be answered", () => document.querySelector("[data-question-unconfirmed]") === null, 2000);
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("answered again, by a press", () => posted.length === 2);
+  assert.deepEqual(posted[1]!.body, posted[0]!.body);
+  await until("settled on its answer", () => document.querySelector('[data-settled="answered"]') !== null);
+});
+
+for (const [name, look] of [
+  ["an empty list", async () => Response.json({ permissions: [], questions: [] })],
+  ["a list of other requests only", async () => Response.json({ permissions: [{ ...PERMISSION, requestId: "perm-other" }], questions: [record("q-other")] })],
+] as const) {
+  test(`a decision that never answers, the device's list ${name}: nothing can be decided, and a look that finds the same stays so`, async (t) => {
+    quickTimeout(t);
+    const posted: Posted[] = [];
+    const looked: string[] = [];
+    harness.openLocalMachine(device(posted, never, look, looked));
+    const page = await harness.mountTree(pane(PERMISSION, `s-unlisted-${name.length}`), { withRouter: false });
+    t.after(() => page.unmount());
+    await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+    await until("said not to be known", () => document.querySelector("[data-permission-unconfirmed]") !== null, 2000);
+    const fieldset = () => document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset');
+    assert.equal(fieldset()?.disabled, true, "nothing to press");
+    await pressLook("[data-permission-look]");
+    await until("looked again", () => looked.length === 2, 2000);
+    await settle(60);
+    assert.equal(fieldset()?.disabled, true, "still nothing to press");
+    await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+    await settle(60);
+    assert.equal(posted.length, 1, "no second decision");
+  });
+
+  test(`an answer that never answers, the device's list ${name}: the question card stays shut`, async (t) => {
+    quickTimeout(t);
+    const posted: Posted[] = [];
+    harness.openLocalMachine(device(posted, never, look));
+    localStorage.clear();
+    const id = `unlisted-q-${name.length}`;
+    const page = await harness.mountTree(<QuestionCard item={call(id)} record={record(id)} session={{ source: "claude", id: `s-${id}` }} />, { withRouter: false });
+    t.after(() => page.unmount());
+    const red = () => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!;
+    await act(async () => void click(red()));
+    await until("said not to be known", () => document.querySelector("[data-question-unconfirmed]") !== null, 2000);
+    await act(async () => void click(red()));
+    await settle(60);
+    assert.equal(posted.length, 1, "no second answer");
+  });
+}
+
+test("a decision that never answers, the device unreadable and then listing nothing: nothing can be decided", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  let reads = 0;
+  harness.openLocalMachine(device(posted, never, async () => (++reads === 1 ? Response.json({ error: "unreachable" }, { status: 502 }) : Response.json({ permissions: [] }))));
+  const page = await harness.mountTree(pane(PERMISSION, "s-502-empty"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await until("said not to be known", () => document.querySelector("[data-permission-unconfirmed]") !== null, 2000);
+  await pressLook("[data-permission-look]");
+  await until("looked again", () => reads === 2, 2000);
+  await settle(60);
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset')?.disabled, true, "still nothing to press");
+  await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+  await settle(60);
+  assert.equal(posted.length, 1, "no second decision");
+});
+
+test("a decision left unknown stays so across a remount, and is let go once the session says the request is decided", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, never, async () => Response.json({ error: "unreachable" }, { status: 502 })));
+  const page = await harness.mountTree(pane(PERMISSION, "s-let-go"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await until("said not to be known", () => document.querySelector("[data-permission-unconfirmed]") !== null, 2000);
+  const fieldset = () => document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset');
+  await act(async () => page.rerender(<span />));
+  await act(async () => page.rerender(pane(PERMISSION, "s-let-go")));
+  await settle();
+  assert.equal(fieldset()?.disabled, true, "drawn again, still shut");
+  // Decided on another screen: the session's state says so.
+  await act(async () => page.rerender(pane({ ...PERMISSION, state: "resolved", selectedOptionId: "deny" } as SessionPermission, "s-let-go")));
+  await settle();
+  // The same request drawn open again (a replay): nothing is left of the unknown.
+  await act(async () => page.rerender(pane(PERMISSION, "s-let-go")));
+  await settle();
+  assert.equal(document.querySelector("[data-permission-unconfirmed]") === null, true, "the unknown is let go");
+  assert.equal(fieldset()?.disabled, false);
+});
+
+test("an answer made while the browser says it is offline goes, or fails, at once: it is not held to be sent later on its own", async (t) => {
+  const { onlineManager } = await import("@tanstack/react-query");
+  const posted: Posted[] = [];
+  let fail = true;
+  onlineManager.setOnline(false);
+  t.after(() => onlineManager.setOnline(true));
+  const page = await mountQuestion(posted, "offline-q", async () => (fail ? Response.json({ error: "unreachable" }, { status: 502 }) : answered("offline-q", "Red")()));
+  t.after(() => page.unmount());
+  const red = () => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!;
+  await act(async () => void click(red()));
+  await settle();
+  assert.equal(posted.length, 1, "tried at once, not paused until the browser is back");
+  assert.equal(document.querySelector('[data-signal="failed"]') !== null, true, "its failure shown");
+  await act(async () => page.rerender(<span />));
+  fail = false;
+  await act(async () => void onlineManager.setOnline(true));
+  await settle(100);
+  assert.equal(posted.length, 1, "nothing resumed on its own");
 });

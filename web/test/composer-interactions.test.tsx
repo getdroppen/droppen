@@ -512,6 +512,51 @@ test("a list read a while ago is read again first: the permission waits while it
   assert.deepEqual(decisions(posted), []);
 });
 
+test("an old list that has the agent, read again while the browser says it is offline: the permission waits for the read, and goes once it is done", async (t) => {
+  const { onlineManager } = await import("@tanstack/react-query");
+  const posted: Posted[] = [];
+  const id = "perm-list-paused";
+  onlineManager.setOnline(false);
+  t.after(() => onlineManager.setOnline(true));
+  const page = await mountComposer(device(posted), "acp", id, ACP_PROMPT(id, "demo-agent"), {
+    list: READS["/api/acp/agents"],
+    updatedAt: Date.now() - 10 * 60_000,
+  });
+  t.after(() => page.unmount());
+  await settle();
+  assert.ok(options().length > 0 && !offered(), "the old list's word is not taken while its reading again waits for the network");
+  assert.match(document.querySelector("[data-permission-hold]")?.textContent ?? "", /checking/);
+  await act(async () => void click(options()[0]!));
+  await settle();
+  assert.deepEqual(decisions(posted), [], "nothing decided meanwhile");
+  await act(async () => void onlineManager.setOnline(true));
+  await until("read again, the agent there", offered);
+  await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
+  await until("decided", () => decisions(posted).length === 1);
+});
+
+test("an old list without the agent, whose reading again fails: the permission says it could not check, and a retry that finds the agent lets it go", async (t) => {
+  const posted: Posted[] = [];
+  const id = "perm-list-stale-failed";
+  let reads = 0;
+  const agents = () => (++reads === 1 ? Response.json({ error: "internal" }, { status: 500 }) : Response.json(READS["/api/acp/agents"]));
+  const page = await mountComposer(device(posted, undefined, agents), "acp", id, ACP_PROMPT(id, "demo-agent"), {
+    list: { agents: [], presets: [] },
+    updatedAt: Date.now() - 10 * 60_000,
+  });
+  t.after(() => page.unmount());
+  await until("the failure said, with a retry", () => document.querySelector("[data-permission-retry]") !== null);
+  assert.match(document.querySelector("[data-permission-hold]")?.textContent ?? "", /could not check/);
+  assert.ok(options().length > 0 && !offered(), "drawn, not to be pressed");
+  await act(async () => void click(options()[0]!));
+  await settle();
+  assert.deepEqual(decisions(posted), []);
+  await act(async () => void click(document.querySelector<HTMLButtonElement>("[data-permission-retry]")!));
+  await until("read again, the agent there", offered);
+  await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
+  await until("decided", () => decisions(posted).length === 1);
+});
+
 test("an ACP session that does not name its agent: its permission waits, and says why", async (t) => {
   const posted: Posted[] = [];
   const id = "perm-no-agent";

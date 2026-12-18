@@ -18,7 +18,7 @@ const CONFIRMING_KEYS = ["Enter", "Escape"];
 const MODIFIER_KEYS = ["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "Fn"];
 
 /** The last composition's end, and the one key that has taken its grace (`claimed`). */
-let lastEnd: { target: EventTarget | null; at: number; claimed: Event | null } | null = null;
+let lastEnd: { target: EventTarget | null; at: number; claimed: KeyboardEvent | null } | null = null;
 
 /** A composition ended on `event.target`: a key on the same field just after it is still the input method's. */
 export function noteCompositionEnd(event: { target: EventTarget | null }): void {
@@ -29,10 +29,12 @@ export function noteCompositionEnd(event: { target: EventTarget | null }): void 
  * Whether `event` is the one key the last composition's end gives its grace
  * to: an Enter or Esc on the same field, inside the window, and the first such
  * key — asked about as often as anything likes, it stays the same answer.
+ * Held down, that key repeats: its repeats are the input method's as well,
+ * until it is let go (which ends the grace).
  */
 function graceFor(event: KeyboardEvent): boolean {
   if (lastEnd === null || !CONFIRMING_KEYS.includes(event.key) || lastEnd.target !== event.target) return false;
-  if (lastEnd.claimed !== null) return lastEnd.claimed === event;
+  if (lastEnd.claimed !== null) return lastEnd.claimed === event || (event.repeat && event.key === lastEnd.claimed.key);
   if (imeClock.now() - lastEnd.at >= COMPOSITION_END_GRACE_MS) return false;
   lastEnd.claimed = event;
   return true;
@@ -42,9 +44,10 @@ function graceFor(event: KeyboardEvent): boolean {
 // (`useImeComposition`): listeners on the document, in the capture phase, so
 // that nothing below them can keep the end from being heard. The grace ends
 // with the first thing that is the reader's own rather than the input
-// method's: another key pressed, a key let go, a character typed. And it is
-// spent on one key: an Enter or Esc that nobody asked about still takes it, on
-// its way back up.
+// method's: another key pressed, the confirming key pressed anew (not its
+// repeat: it was let go, whether or not that was heard), a key let go, a
+// character typed. And it is spent on one key: an Enter or Esc that nobody
+// asked about still takes it, on its way back up.
 if (typeof document !== "undefined") {
   const endGrace = () => {
     lastEnd = null;
@@ -55,6 +58,7 @@ if (typeof document !== "undefined") {
     (event) => {
       if (lastEnd === null || event.isComposing || event.keyCode === 229) return;
       if (!CONFIRMING_KEYS.includes(event.key) && !MODIFIER_KEYS.includes(event.key)) endGrace();
+      else if (lastEnd.claimed !== null && lastEnd.claimed !== event && !event.repeat) endGrace();
     },
     true,
   );

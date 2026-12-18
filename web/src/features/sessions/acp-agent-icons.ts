@@ -164,8 +164,10 @@ export function useAcpAgentLook(id: string | null | undefined, machine?: Machine
  * What the device's list says of an ACP session's agent, for doing anything on
  * its behalf (a permission decided): there, or removed, or not known for
  * certain — the list is on its way or being read again (one read a while ago
- * may predate the agent's removal), it failed to come, or the session does
- * not name its agent at all. Only `configured` lets a decision go.
+ * may predate the agent's removal), its reading waits for the browser to be
+ * online again, it failed to come, or the session does not name its agent at
+ * all. Only `configured` lets a decision go, and only `removed` shuts the
+ * session: an old list's word is taken for neither.
  */
 export type AcpAgentPresence =
   | { state: "configured" | "removed" }
@@ -174,10 +176,10 @@ export type AcpAgentPresence =
 /** {@link AcpAgentPresence} from the state of the device's list. */
 export function acpAgentPresence(
   id: string | null | undefined,
-  list: { data: AcpAgentList | undefined; isFetching: boolean; isError: boolean },
+  list: { data: AcpAgentList | undefined; isFetching: boolean; isError: boolean; isPaused?: boolean },
 ): AcpAgentPresence {
   if (!id) return { state: "unknown", why: "unnamed" };
-  if (list.isFetching || (!list.data && !list.isError)) return { state: "unknown", why: "checking" };
+  if (list.isFetching || list.isPaused || (!list.data && !list.isError)) return { state: "unknown", why: "checking" };
   if (list.isError || !list.data) return { state: "unknown", why: "failed" };
   return { state: list.data.agents.some((agent) => agent.id === id) ? "configured" : "removed" };
 }
@@ -188,8 +190,8 @@ export function acpAgentPresence(
  * session, which has no agent to wait for.
  */
 export function useAcpAgentPresence(acp: boolean, id: string | null | undefined): (AcpAgentPresence & { retry?: () => void }) | null {
-  const { data, isFetching, isError, refetch } = useAcpAgents(acp && !!id);
+  const { data, isFetching, isError, isPaused, refetch } = useAcpAgents(acp && !!id);
   if (!acp) return null;
-  const presence = acpAgentPresence(id, { data, isFetching, isError });
+  const presence = acpAgentPresence(id, { data, isFetching, isError, isPaused });
   return presence.state === "unknown" && presence.why === "failed" ? { ...presence, retry: () => void refetch() } : presence;
 }

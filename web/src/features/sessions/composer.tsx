@@ -3,7 +3,7 @@
  * and sending them.
  */
 import { useMutation } from "@tanstack/react-query";
-import { useAcpAgentLook, useAcpAgentPresence } from "@/features/sessions/acp-agent-icons";
+import { useAcpAgentPresence } from "@/features/sessions/acp-agent-icons";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
@@ -322,13 +322,14 @@ export const Composer = memo(function Composer({
   // The machine's offline copy is read-only: nothing is queued for later
   // (architecture doc §4: no offline queue), so the composer is shut, not deferred.
   const readOnlyCopy = useShowingCopy();
-  // So is an ACP session whose agent was removed: it is read, not continued,
-  // until an agent with its id is added again — nothing waits for that.
-  const agentRemoved = useAcpAgentLook(source === "acp" ? detail.summary.acpAgent : null).removed;
-  const shut = readOnlyCopy || agentRemoved;
   // A decision is made for the agent: not before the device's list says it is
   // still there (loading, failed, or being read again, it may be gone).
   const agent = useAcpAgentPresence(source === "acp", detail.summary.acpAgent);
+  // So is an ACP session whose agent was removed: it is read, not continued,
+  // until an agent with its id is added again — nothing waits for that. As the
+  // list says for certain: an old one that leaves the agent out, being read
+  // again or failing to be, shuts nothing, and its permission says why it waits.
+  const shut = readOnlyCopy || agent?.state === "removed";
   const permissionHold: PermissionHold | null =
     agent?.state !== "unknown"
       ? null
