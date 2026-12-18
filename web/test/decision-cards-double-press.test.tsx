@@ -354,3 +354,47 @@ test("a question whose answer failed can be answered again", async (t) => {
   await settle();
   assert.equal(posted.length, 2, "and a second press sends again");
 });
+
+/* ── a draft is its request's ───────────────────────────────────────────── */
+
+test("an old request's settled card does not take the new request's draft under the same call with it", async (t) => {
+  harness.openLocalMachine(device([], async () => Response.json({})));
+  localStorage.clear();
+  const session = { source: "claude" as const, id: "s-redrawn" };
+  const key = questionDraftKey(LOCAL, session, "toolu-old");
+  // The call was asked again (request "new"), and something was typed for it.
+  const stored = { version: 1, requestId: "new", picked: {}, other: { 0: "Green" } };
+  localStorage.setItem(key, JSON.stringify(stored));
+  const old: SessionQuestion = { ...record("old"), state: "answered", answers: { [COLOUR.question]: "Red" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" };
+  // A pane still drawing the old, settled request first.
+  const page = await harness.mountTree(<QuestionCard item={call("old")} record={old} session={session} />, { withRouter: false });
+  t.after(() => page.unmount());
+  await settle();
+  assert.ok(document.querySelector('[data-settled="answered"]'), "the old request drawn settled");
+  assert.deepEqual(JSON.parse(localStorage.getItem(key) ?? "null"), stored, "the new request's draft is still there");
+  await act(async () => page.rerender(<QuestionCard item={call("old")} record={{ ...record("old"), requestId: "new" }} session={session} />));
+  await settle();
+  assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')?.value, "Green", "and the new request's card finds it");
+});
+
+test("a row drawn for another call, its record not in yet, is not the last call's: none of its answer drawn, the other call's draft kept", async (t) => {
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, async () => answered("row-a", "Red")()));
+  localStorage.clear();
+  const session = { source: "claude" as const, id: "s-row" };
+  const page = await harness.mountTree(<QuestionCard item={call("row-a")} record={record("row-a")} session={session} />, { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click([...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!));
+  await until("answered", () => document.querySelector('[data-settled="answered"]') !== null);
+  // The same row now draws another call, typed into earlier, whose record has not arrived.
+  const otherKey = questionDraftKey(LOCAL, session, "toolu-row-b");
+  const stored = { version: 1, requestId: "row-b", picked: {}, other: { 0: "Green" } };
+  localStorage.setItem(otherKey, JSON.stringify(stored));
+  await act(async () => page.rerender(<QuestionCard item={call("row-b")} record={undefined} session={session} />));
+  await settle();
+  assert.equal(document.querySelector('[data-settled="answered"]'), null, "the last call's answer is not drawn on this one");
+  assert.deepEqual(JSON.parse(localStorage.getItem(otherKey) ?? "null"), stored, "and its draft is not cleared");
+  await act(async () => page.rerender(<QuestionCard item={call("row-b")} record={record("row-b")} session={session} />));
+  await settle();
+  assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')?.value, "Green", "its record in, the card finds its draft");
+});

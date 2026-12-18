@@ -90,10 +90,26 @@ function isEmpty(draft: QuestionDraft): boolean {
   );
 }
 
+/**
+ * Whether the draft at `key` is `requestId`'s to remove: it names that request,
+ * or none (stored before drafts named one, and read as any request's). With
+ * no `requestId`, whatever is there.
+ */
+function ownDraft(storage: DraftStorage, key: string, requestId: string | undefined): boolean {
+  if (requestId === undefined) return true;
+  try {
+    const named = (JSON.parse(storage.getItem(key) ?? "null") as Partial<StoredQuestionDraft> | null)?.requestId;
+    return typeof named !== "string" || named === requestId;
+  } catch {
+    return true;
+  }
+}
+
+/** Keep `draft` for `requestId`; emptied, it is removed, if it is that request's (`ownDraft`). */
 export function writeQuestionDraft(storage: DraftStorage, key: string, draft: QuestionDraft, requestId?: string): void {
   try {
     if (isEmpty(draft)) {
-      storage.removeItem(key);
+      if (ownDraft(storage, key, requestId)) storage.removeItem(key);
       return;
     }
     const stored: StoredQuestionDraft = {
@@ -108,9 +124,14 @@ export function writeQuestionDraft(storage: DraftStorage, key: string, draft: Qu
   }
 }
 
-export function clearQuestionDraft(storage: DraftStorage, key: string): void {
+/**
+ * `requestId` is settled: its draft goes. Another request's draft under the
+ * same call (the call asked again) stays: a settled card drawn for the old
+ * request must not take the new one's with it.
+ */
+export function clearQuestionDraft(storage: DraftStorage, key: string, requestId?: string): void {
   try {
-    storage.removeItem(key);
+    if (ownDraft(storage, key, requestId)) storage.removeItem(key);
   } catch {
     // storage unavailable: nothing to clear
   }

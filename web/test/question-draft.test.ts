@@ -76,3 +76,22 @@ test("clearing removes the key, and unavailable storage never throws", () => {
   assert.doesNotThrow(() => writeQuestionDraft(blocked, "k", typeOther(EMPTY_DRAFT, 0, "x", false)));
   assert.doesNotThrow(() => clearQuestionDraft(blocked, "k"));
 });
+
+test("a draft is removed only by its own request: the same call asked again keeps the new request's", () => {
+  const storage = new MemoryStorage();
+  writeQuestionDraft(storage, key, typeOther(EMPTY_DRAFT, 0, "for the new one", false), "req-new");
+  // The old request settled, or its card emptied: neither takes the new one's draft.
+  clearQuestionDraft(storage, key, "req-old");
+  writeQuestionDraft(storage, key, EMPTY_DRAFT, "req-old");
+  assert.equal(storage.values.has(key), true);
+  assert.deepEqual(readQuestionDraft(storage, key, "req-new").other, { 0: "for the new one" });
+  assert.deepEqual(readQuestionDraft(storage, key, "req-old"), EMPTY_DRAFT, "nor is it read as the old one's");
+
+  clearQuestionDraft(storage, key, "req-new");
+  assert.equal(storage.values.has(key), false, "its own request's settling removes it");
+
+  // One stored before drafts named their request is read as any request's, and so cleared by any.
+  storage.setItem(key, JSON.stringify({ version: 1, picked: {}, other: { 0: "older" } }));
+  clearQuestionDraft(storage, key, "req-old");
+  assert.equal(storage.values.has(key), false);
+});

@@ -83,9 +83,11 @@ export function QuestionCard({
   const toolUseId = item.toolUseId;
   const draftKey = session && toolUseId ? questionDraftKey(machine, session, toolUseId) : null;
   // The last request the record named: kept once the list has aged it out,
-  // so the card still draws what the server told it.
-  const [requestId, setRequestId] = useState(record?.requestId);
-  if (record && record.requestId !== requestId) setRequestId(record.requestId);
+  // so the card still draws what the server told it. Kept for this call only:
+  // a row drawn for another call, its record not in yet, is not the last one's.
+  const [kept, setKept] = useState({ toolUseId, requestId: record?.requestId });
+  const requestId = record ? record.requestId : kept.toolUseId === toolUseId ? kept.requestId : undefined;
+  if (kept.toolUseId !== toolUseId || kept.requestId !== requestId) setKept({ toolUseId, requestId });
   // A request of its own — the call asked again, or a record or a session
   // that has only now arrived — is a card of its own: its draft read afresh,
   // nothing left of the last one's busy, error or answer.
@@ -193,8 +195,8 @@ function RequestCard({
   useEffect(() => {
     const storage = browserStorage();
     if (!settled || !storage || !draftKey) return;
-    clearQuestionDraft(storage, draftKey);
-  }, [settled, draftKey]);
+    clearQuestionDraft(storage, draftKey, requestId);
+  }, [settled, draftKey, requestId]);
   return (
     <QuestionCardView
       item={item}
