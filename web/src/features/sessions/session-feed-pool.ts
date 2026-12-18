@@ -452,9 +452,11 @@ export class SessionFeed {
   /** Bumped whenever the window is thrown away, so a late page cannot land on its successor. */
   private epoch = 0;
   /**
-   * Bumped by every state the socket brings (a `state` frame, a snapshot, a
-   * reset): a {@link refreshState} sent before one of them may answer with
-   * what it replaced.
+   * Bumped by every state the socket brings (a `state` frame, a snapshot): a
+   * {@link refreshState} sent before one of them may answer with what it
+   * replaced. A `reset` or a `delta` is the transcript alone and says nothing
+   * of the state: the catch-up of a client that fell behind is one of those,
+   * without the state frames it missed, and the re-read is what brings it.
    */
   private stateVersion = 0;
   /** The last {@link refreshState} sent, and the newest one whose answer was folded in. */
@@ -944,7 +946,7 @@ export class SessionFeed {
   /** One frame off the socket. */
   private frame(run: Run, m: Record<string, unknown> & Partial<FeedState>): void {
     // Whatever the socket says of the state is at least as new as a re-read sent before it.
-    if (m.type === "state" || m.type === "snapshot" || m.type === "reset") this.stateVersion++;
+    if (m.type === "state" || m.type === "snapshot") this.stateVersion++;
     if (m.type === "snapshot") {
       const rawSnapshot = snapshotOf(m);
       if (!rawSnapshot) return;
@@ -1284,10 +1286,10 @@ export class SessionFeed {
    * costs a state read and nothing else.
    *
    * The socket is the state's live writer, and the answer can be slow: one
-   * that comes back after the socket said anything of the state, or after the
-   * answer to a later re-read, may be older than what is held, and is dropped
-   * rather than bring back a question already answered or a block already
-   * lifted.
+   * that comes back after the socket sent a state (a `state` frame, a
+   * snapshot), or after the answer to a later re-read, may be older than what
+   * is held, and is dropped rather than bring back a question already
+   * answered or a block already lifted.
    */
   refreshState(): void {
     if (!isSessionSource(this.source)) return;

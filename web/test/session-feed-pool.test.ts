@@ -1458,3 +1458,50 @@ test("of two state re-reads in flight, the older answer never lands over the new
   assert.equal(data.canSend, true, "the late, older answer does not take the send button back");
   assert.equal(data.sendBlockReason, null);
 });
+
+// A `reset` or a `delta` is the transcript alone: the catch-up of a client
+// that fell behind is one of those, without the state frames it missed, so
+// neither spends a re-read that is out — its answer is what brings the state.
+for (const between of ["reset", "delta"] as const) {
+  test(`a state re-read still lands after a ${between} off the socket, which carries no state`, async (t) => {
+    const { sockets, deps } = harness();
+    const answers = stateReads(deps);
+    const pool = poolFor(t, deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
+    const a = pool.feed("claude", "a");
+    pool.acquire(a, pin());
+    await flush();
+    sockets[0]!.open();
+    sockets[0]!.frame({ ...snapshot("a", 40), canSend: false, sendBlockReason: "a question is waiting" });
+    a.refreshState();
+    if (between === "reset") {
+      const { summary: _summary, ...window } = snapshot("a", 41);
+      sockets[0]!.frame({ ...window, type: "reset", sig: "a:sig2", prefixFp: "a-fp2" });
+    } else {
+      sockets[0]!.frame({ type: "delta", sig: "a:sig2", fromIndex: 40, items: [{ kind: "message", role: "assistant", text: "more" }], endIndex: 41, totalItems: 41, prefixFp: "a-fp2" });
+    }
+    assert.equal(a.getView().data!.endIndex, 41, `the ${between} landed`);
+    answers[0]!({ canSend: true, sendBlockReason: null });
+    await flush();
+    const data = a.getView().data!;
+    assert.equal(data.canSend, true, "the answer is folded in");
+    assert.equal(data.sendBlockReason, null);
+  });
+}
+
+test("a state re-read whose feed was stopped meanwhile is dropped: the window it was asked for is not the one held", async (t) => {
+  const { sockets, deps } = harness();
+  const answers = stateReads(deps);
+  const pool = poolFor(t, deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
+  const a = pool.feed("claude", "a");
+  pool.acquire(a, pin());
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame({ ...snapshot("a", 40), canSend: true, sendBlockReason: null });
+  a.refreshState();
+  a.stop();
+  answers[0]!({ canSend: false, sendBlockReason: "busy" });
+  await flush();
+  const data = a.getView().data!;
+  assert.equal(data.canSend, true, "an answer from before the stop changes nothing");
+  assert.equal(data.sendBlockReason, null);
+});
