@@ -20,7 +20,7 @@ const { act } = await import("react");
 const { PendingPermissions } = await import("../src/features/sessions/permission-card.js");
 const { QuestionCard } = await import("../src/features/sessions/question-card.js");
 const flight = await import("../src/features/sessions/decision-flight.js");
-const { questionDraftKey, readQuestionDraft } = await import("../src/features/sessions/question-draft.js");
+const { questionDraftKey, readQuestionDraft, writeQuestionDraft } = await import("../src/features/sessions/question-draft.js");
 const { LOCAL } = harness;
 type Transport = import("../src/lib/transport/index.js").Transport;
 type SessionPermission = import("../src/features/sessions/session-permissions.js").SessionPermission;
@@ -601,6 +601,106 @@ test("a row drawn for another call, its record not in yet, is not the last call'
   assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')?.value, "Green", "its record in, the card finds its draft");
 });
 
+/* ── a settled question's draft ──────────────────────────────────────── */
+
+/** `requestId`'s question as the session's state lists it once `answer` was given, by `by`. */
+const listedAnswered = (requestId: string, answer: string, by = "demo"): SessionQuestion => ({
+  ...record(requestId),
+  state: "answered",
+  answers: { [COLOUR.question]: answer },
+  answeredBy: by,
+  answeredAt: "2026-12-01T10:00:05Z",
+});
+const typed = (key: string, requestId: string) => readQuestionDraft(localStorage, key, requestId).other;
+
+test("an answer sent from the draft, the session listing it answered (in two panes at once): the draft it went with goes, its note too; not before the session lists it", async (t) => {
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, async () => answered("sent", "Green")()));
+  localStorage.clear();
+  const session = { source: "claude" as const, id: "s-sent" };
+  const key = questionDraftKey(LOCAL, session, "toolu-sent");
+  const card = (current: SessionQuestion) => <QuestionCard item={call("sent")} record={current} session={session} />;
+  const page = await harness.mountTree(card(record("sent")), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("its reply drawn", () => document.querySelector('[data-settled="answered"]') !== null);
+  await settle();
+  assert.deepEqual(typed(key, "sent"), { 0: "Green" }, "the reply alone: the session has not listed it yet");
+  await act(async () =>
+    page.rerender(
+      <>
+        {card(listedAnswered("sent", "Green"))}
+        {card(listedAnswered("sent", "Green"))}
+      </>,
+    ),
+  );
+  await settle();
+  assert.deepEqual(typed(key, "sent"), {}, "listed answered: the draft goes");
+  assert.equal(Object.keys(localStorage).filter((k) => k.startsWith(key)).length, 0, "and the note of what was sent");
+  assert.equal(posted.length, 1);
+});
+
+test("let the agent decide, the session listing it dismissed: the draft it went with goes", async (t) => {
+  const posted: Posted[] = [];
+  const session = { source: "claude" as const, id: "s-dismiss-draft" };
+  harness.openLocalMachine(device(posted, async () => Response.json({ question: { ...record("dismiss-draft"), state: "dismissed" } })));
+  localStorage.clear();
+  const key = questionDraftKey(LOCAL, session, "toolu-dismiss-draft");
+  const card = (current: SessionQuestion) => <QuestionCard item={call("dismiss-draft")} record={current} session={session} />;
+  const page = await harness.mountTree(card(record("dismiss-draft")), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click([...document.querySelectorAll("button")].find((b) => b.textContent === "let the agent decide")!));
+  await until("dismissed", () => posted.length === 1 && document.querySelector('[data-settled="dismissed"]') !== null);
+  await act(async () => page.rerender(card({ ...record("dismiss-draft"), state: "dismissed" })));
+  await settle();
+  assert.deepEqual(typed(key, "dismiss-draft"), {}, "listed dismissed: the draft goes");
+});
+
+test("an answer sent, the draft written again since (another page saw the question given back), and then the question listed answered in two panes at once: what was written again stays", async (t) => {
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, async () => answered("written", "Green")()));
+  localStorage.clear();
+  const session = { source: "claude" as const, id: "s-written" };
+  const key = questionDraftKey(LOCAL, session, "toolu-written");
+  const card = (current: SessionQuestion) => <QuestionCard item={call("written")} record={current} session={session} />;
+  const page = await harness.mountTree(card(record("written")), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("its reply drawn", () => document.querySelector('[data-settled="answered"]') !== null);
+  // Another page of the browser, sharing the storage, typed on after it went.
+  writeQuestionDraft(localStorage, key, { picked: {}, other: { 0: "Blue" } }, "written");
+  await act(async () =>
+    page.rerender(
+      <>
+        {card(listedAnswered("written", "Green"))}
+        {card(listedAnswered("written", "Green"))}
+      </>,
+    ),
+  );
+  await settle();
+  assert.deepEqual(typed(key, "written"), { 0: "Blue" }, "not what was sent: it stays");
+});
+
+test("a question settled with nothing sent from this browser (answered on another screen): its draft stays", async (t) => {
+  const posted: Posted[] = [];
+  harness.openLocalMachine(device(posted, async () => Response.json({})));
+  localStorage.clear();
+  const session = { source: "claude" as const, id: "s-elsewhere" };
+  const key = questionDraftKey(LOCAL, session, "toolu-elsewhere");
+  const card = (current: SessionQuestion) => <QuestionCard item={call("elsewhere")} record={current} session={session} />;
+  const page = await harness.mountTree(card(record("elsewhere")), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => page.rerender(card(listedAnswered("elsewhere", "Red", "bob"))));
+  await settle();
+  assert.ok(document.querySelector('[data-settled="answered"]'), "drawn settled");
+  assert.deepEqual(typed(key, "elsewhere"), { 0: "Green" }, "nothing went with it: it stays");
+  assert.equal(posted.length, 0);
+});
+
 test("a decision made while the browser says it is offline goes, or fails, at once: it is not held to be sent later on its own", async (t) => {
   const { onlineManager } = await import("@tanstack/react-query");
   const posted: Posted[] = [];
@@ -798,7 +898,7 @@ test("a press after an unanswered one, refused with the first one's taken answer
   await act(async () => page.rerender(<span />));
   await act(async () => page.rerender(card(expired)));
   await settle(150);
-  // Listed answered for that moment, with nothing of this page's on its way: the stored draft went with it (a known limit).
+  // Listed answered for that moment, nothing of this page's on its way, the draft as the press sent it: it went then (a known limit).
   assert.equal(other()[0]?.value, "", "drawn again, nothing of the typed answer");
   assert.equal(document.querySelector("[data-question-unconfirmed]") === null, true, "taken back: it can be answered again");
   assert.equal(posted.length, 2, "nothing sent again on its own");

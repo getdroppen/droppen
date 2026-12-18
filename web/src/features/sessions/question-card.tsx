@@ -44,7 +44,8 @@ import {
   type Unconfirmed,
 } from "./decision-flight";
 import {
-  clearQuestionDraft,
+  clearSentDraft,
+  noteDraftSent,
   questionDraftKey,
   readQuestionDraft,
   writeQuestionDraft,
@@ -223,6 +224,9 @@ function RequestCard({
   });
   const send = (action: Settle) => {
     if (!target || !takeDecision(target, action.kind === "look")) return;
+    // What the decision goes with is what a settled card may clear: see `clearSentDraft`.
+    const storage = browserStorage();
+    if (action.kind !== "look" && storage && draftKey) noteDraftSent(storage, draftKey, target.requestId);
     try {
       settle.mutate({ target, action });
     } catch {
@@ -252,14 +256,15 @@ function RequestCard({
       Object.values(draft.other).some((text) => text.trim().length > 0));
   useUnsavedState("question-draft", hasQuestionDraft);
   // A settled question is never answered again, so its draft has nothing left
-  // to restore. `expired` stays answerable and keeps its own. Not while an
-  // answer is on its way, though: settled may then be that answer taken, which
-  // the device gives back if it cannot deliver it.
-  const settled = question !== null && !questionIsOpen(question.state) && !busy;
+  // to restore. `expired` stays answerable and keeps its own. Cleared once the
+  // session's state lists the question settled, with nothing of this page's on
+  // its way, and then only as a decision from this browser went with it
+  // (`clearSentDraft`): written again since, or never sent, it stays.
+  const settled = listedOpen === false && !busy;
   useEffect(() => {
     const storage = browserStorage();
-    if (!settled || !storage || !draftKey) return;
-    clearQuestionDraft(storage, draftKey, requestId);
+    if (!settled || !storage || !draftKey || requestId === undefined) return;
+    clearSentDraft(storage, draftKey, requestId);
   }, [settled, draftKey, requestId]);
   return (
     <QuestionCardView

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   clearQuestionDraft,
+  clearSentDraft,
+  noteDraftSent,
   questionDraftKey,
   readQuestionDraft,
   writeQuestionDraft,
@@ -149,4 +151,34 @@ test("a draft on the call's key whose owner cannot be read is not removed for an
   writeQuestionDraft(flaky, key, typeOther(EMPTY_DRAFT, 0, "for the new request", false), "req-2");
   assert.equal(storage.values.get(key), stored, "the call's key is kept");
   assert.deepEqual(readQuestionDraft(storage, key, "req-1").other, { 0: "kept" });
+});
+
+test("a settled request's draft is cleared only as a decision went with it, per request, with its note", () => {
+  const storage = new MemoryStorage();
+  writeQuestionDraft(storage, key, typeOther(EMPTY_DRAFT, 0, "Green", false), "req-1");
+  clearSentDraft(storage, key, "req-1");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-1").other, { 0: "Green" }, "nothing went with it: kept");
+  noteDraftSent(storage, key, "req-1");
+  writeQuestionDraft(storage, key, typeOther(EMPTY_DRAFT, 0, "Blue", false), "req-1");
+  clearSentDraft(storage, key, "req-1");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-1").other, { 0: "Blue" }, "written since it went: kept");
+  noteDraftSent(storage, key, "req-1");
+  clearSentDraft(storage, key, "req-2");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-1").other, { 0: "Blue" }, "another request settled: not this one's");
+  clearSentDraft(storage, key, "req-1");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-1"), EMPTY_DRAFT, "as it went: cleared");
+  assert.equal([...storage.values.keys()].some((name) => name.startsWith(key)), false, "and its note with it");
+  const blocked: DraftStorage = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+    setItem: () => {
+      throw new Error("blocked");
+    },
+    removeItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  assert.doesNotThrow(() => noteDraftSent(blocked, key, "req-1"));
+  assert.doesNotThrow(() => clearSentDraft(blocked, key, "req-1"));
 });

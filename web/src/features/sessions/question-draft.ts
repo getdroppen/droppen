@@ -11,8 +11,8 @@
  * So it is stored here, by the machine, the session and the call's `tool_use`
  * id — the same id the question's record is joined on. An answer through the
  * card, a dismissal, another screen winning the race or the turn stopping all
- * settle the record; the card clears the key the moment it draws a settled
- * question. An `expired` one stays answerable, so its draft stays too. A draft
+ * settle the record. An `expired` one stays answerable, so its draft stays
+ * too. A draft
  * names the request it was made for: the same call asked again (a new request)
  * starts empty, not with what was ticked for the last one.
  *
@@ -26,6 +26,13 @@
  * Plain text and tick indexes, and nothing a question's text says: a settled
  * question is never answered again, so a stale key only has to be readable
  * until it is cleared.
+ *
+ * Cleared by hand (nothing ticked or typed removes the key), or once the
+ * session's state lists its question settled, and then only the draft a
+ * decision from this browser went with, as it went (`noteDraftSent`,
+ * `clearSentDraft`). Settled may be an answer the device took for a moment
+ * and gives back if it cannot deliver it, and another page may have seen it
+ * given back and typed on: what it wrote is never cleared on its own.
  */
 import type { MachineKey } from "@/lib/machines/key";
 import { machineStorageKey } from "@/lib/machines/storage";
@@ -55,6 +62,34 @@ export function questionDraftKey(
 
 /** Where `requestId`'s draft is kept under the call's key `key`. */
 const slotOf = (key: string, requestId: string) => `${key}#${requestId}`;
+
+/** Where the draft that a decision on `requestId` went with is noted, under the call's key `key`. */
+const sentOf = (key: string, requestId: string) => `${slotOf(key, requestId)}!sent`;
+
+/** A decision on `requestId` (an answer or a dismissal) went with the draft under `key`: noted as it is now. */
+export function noteDraftSent(storage: DraftStorage, key: string, requestId: string): void {
+  try {
+    storage.setItem(sentOf(key, requestId), JSON.stringify(readQuestionDraft(storage, key, requestId)));
+  } catch {
+    // storage unavailable or full: nothing is noted, so the draft is not cleared on its own
+  }
+}
+
+/**
+ * `requestId` is listed settled: its draft goes if a decision went with it
+ * ([`noteDraftSent`]) and it is still as it went. One written since, or that
+ * nothing went with, stays. Checked and removed in one go, with nothing
+ * awaited between: not a lock across pages.
+ */
+export function clearSentDraft(storage: DraftStorage, key: string, requestId: string): void {
+  try {
+    const sent = storage.getItem(sentOf(key, requestId));
+    if (sent === null || sent !== JSON.stringify(readQuestionDraft(storage, key, requestId))) return;
+  } catch {
+    return;
+  }
+  clearQuestionDraft(storage, key, requestId);
+}
 
 /** Indexes are question positions: a model may repeat a label, and a tick has to name the button. */
 function isIndex(key: string): boolean {
@@ -150,7 +185,10 @@ export function writeQuestionDraft(storage: DraftStorage, key: string, draft: Qu
  */
 export function clearQuestionDraft(storage: DraftStorage, key: string, requestId?: string): void {
   try {
-    if (requestId !== undefined) storage.removeItem(slotOf(key, requestId));
+    if (requestId !== undefined) {
+      storage.removeItem(slotOf(key, requestId));
+      storage.removeItem(sentOf(key, requestId));
+    }
     if (ownDraft(storage, key, requestId)) storage.removeItem(key);
   } catch {
     // storage unavailable: nothing to clear
