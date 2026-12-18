@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { inflateRawSync } from "node:zlib";
-import { compressionAllowed, FeedHub, HEARTBEAT_MS, hubBackoff, LINGER_MS, SILENCE_MS, type FeedHubDeps } from "../src/app/feed-hub.js";
+import { compressionAllowed, FeedHub, HEARTBEAT_MS, hubBackoff, LINGER_MS, SILENCE_MS, type FeedHubDeps, WAKE_PROBE_MS } from "../src/app/feed-hub.js";
 import { homeMachine, openMachine, transportFor } from "../src/lib/machines/registry.js";
 import { createSessionFeedPool } from "../src/features/sessions/session-feed-pool.js";
 import { JsonFakeSocket as FakeSocket } from "./fake-socket.js";
@@ -842,4 +842,90 @@ test("the list started: its socket stays when the last feed channel goes", async
   await flush();
   channel.close();
   assert.equal(sockets[0]!.readyState, 1, "the list still wants it");
+});
+
+/**
+ * After the socket a prefetch alone started lost its channel with the
+ * connection: nothing of it is left once {@link LINGER_MS} is past — no
+ * socket open, no heartbeat, no ticket asked for, nothing dialled again.
+ */
+async function nothingLeft(t: TestContext, hub: ReturnType<typeof prefetchHub>) {
+  const { sockets, ticket, tickets } = hub;
+  // Tickets asked for before it went come back now: nothing is opened on them.
+  const opened = sockets.length;
+  while (tickets() > 0) await ticket();
+  assert.equal(sockets.length, opened, "no socket opened on a ticket asked for before");
+  assert.ok(sockets.every((socket) => socket.readyState === 3), "every socket let go of");
+  const sent = sockets.map((socket) => socket.sent.length);
+  await advance(t, 60_000);
+  assert.equal(tickets(), 0, "no ticket asked for since");
+  assert.equal(sockets.length, opened, "nothing dialled since");
+  assert.deepEqual(sockets.map((socket) => socket.sent.length), sent, "no heartbeat on any");
+}
+
+test("a prefetch's channel that went with its connection after hello: the socket nothing wants goes a while later, its retries too", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const prefetch = prefetchHub();
+  const { hub, sockets, ticket } = prefetch;
+  t.after(() => hub.stop());
+  const channel = hub.open({ source: "claude", id: "a" })!;
+  await ticket();
+  sockets[0]!.open();
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  await flush();
+  assert.equal(channel.readyState, 1);
+  // The connection goes under it, its channel with it: the feed (no reader) has nothing left to close.
+  sockets[0]!.drop();
+  await flush();
+  assert.equal(channel.readyState, 3);
+  channel.close();
+  // The retry dials again meanwhile: a socket nothing asks anything of.
+  await advance(t, 1_000);
+  await ticket();
+  assert.equal(sockets.length, 2);
+  sockets[1]!.open();
+  sockets[1]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  await flush();
+  await advance(t, LINGER_MS - 1_000 - 1);
+  assert.equal(sockets[1]!.readyState, 1, "kept a moment, for the next prefetch");
+  await advance(t, 1);
+  await nothingLeft(t, prefetch);
+});
+
+test("a prefetch's channel dropped when a wake-up probe went unanswered: the socket nothing wants goes a while later, its retries too", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const prefetch = prefetchHub();
+  const { hub, sockets, ticket } = prefetch;
+  t.after(() => hub.stop());
+  const channel = hub.open({ source: "claude", id: "a" })!;
+  await ticket();
+  sockets[0]!.open();
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  await flush();
+  // Back in view: the probe goes unanswered, and the socket is replaced at once — the channel dropped with it.
+  hub.kick();
+  await advance(t, WAKE_PROBE_MS);
+  assert.equal(channel.readyState, 3);
+  channel.close();
+  await advance(t, LINGER_MS);
+  await nothingLeft(t, prefetch);
+});
+
+test("a deadline for a socket nothing wants is not moved by what happens to it meanwhile", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const prefetch = prefetchHub();
+  const { hub, sockets, ticket } = prefetch;
+  t.after(() => hub.stop());
+  const channel = hub.open({ source: "claude", id: "a" })!;
+  await ticket();
+  sockets[0]!.open();
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  await flush();
+  channel.close();
+  // Halfway, the socket is replaced (a probe that went unanswered): the deadline stays where it was.
+  await advance(t, LINGER_MS / 2);
+  hub.kick();
+  await advance(t, WAKE_PROBE_MS);
+  await advance(t, LINGER_MS / 2 - WAKE_PROBE_MS);
+  await nothingLeft(t, prefetch);
 });

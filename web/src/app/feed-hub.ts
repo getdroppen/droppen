@@ -315,6 +315,7 @@ export class FeedHub {
     this.running = false;
     this.connectGen += 1;
     clearTimeout(this.lingerTimer);
+    this.lingerTimer = undefined;
     this.early = [];
     this.earlyLost = false;
     clearTimeout(this.timer);
@@ -369,6 +370,8 @@ export class FeedHub {
     }
     this.retry = 0;
     this.connect();
+    // The channels it dropped were a prefetch's alone, say: nothing may want the next socket either.
+    this.lingerIfIdle();
   }
 
   /**
@@ -434,6 +437,7 @@ export class FeedHub {
   /** A channel for one session's feed on the multiplexed socket. */
   open(target: FeedTarget): FeedChannel | null {
     clearTimeout(this.lingerTimer);
+    this.lingerTimer = undefined;
     this.ensure();
     const channel = new Channel(this.nextSub++, target, this);
     this.channels.set(channel.sub, channel);
@@ -462,9 +466,21 @@ export class FeedHub {
     if (subscribed) this.sendRaw({ type: "unsub", subs: [channel.sub] });
     // The last feed of a socket the list never asked for (a prefetch nobody followed): unless another feed takes it
     // over within LINGER_MS, nothing wants it, and it is let go of — the next feed, or the list, starts it again.
-    if (this.list !== "idle" || !this.running || this.channels.size > 0) return;
-    clearTimeout(this.lingerTimer);
+    this.lingerIfIdle();
+  }
+
+  /**
+   * Whether the socket is the list's or a feed's, judged as things stand now —
+   * after whatever removed a channel (a feed closing it, the connection going,
+   * a socket replaced) and after their feeds heard: one the list never asked
+   * for that carries no channel goes {@link LINGER_MS} from the first time it
+   * is found so, unless a feed opens a channel meanwhile. A deadline already
+   * set is not moved.
+   */
+  private lingerIfIdle(): void {
+    if (this.list !== "idle" || !this.running || this.channels.size > 0 || this.lingerTimer !== undefined) return;
     this.lingerTimer = setTimeout(() => {
+      this.lingerTimer = undefined;
       if (this.list === "idle" && this.channels.size === 0) this.halt();
     }, LINGER_MS);
   }
@@ -615,6 +631,8 @@ export class FeedHub {
     }
     this.tellClosed();
     if (this.running) this.retryLater();
+    // A prefetch's channel that went with it is not closed again by its feed (it is closed): judged here.
+    this.lingerIfIdle();
   }
 
   private beat(ws: HubSocket): void {
