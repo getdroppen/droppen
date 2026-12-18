@@ -182,9 +182,9 @@ async fn a_send_whose_answer_is_cut_short_names_its_key() {
     assert!(text.ends_with(&send_again_under("job-9")), "{text}");
 }
 
-/// A key that is no string is refused as it is, the send not made, rather
-/// than replaced by one minted here, under which the caller would not make
-/// it again.
+/// A key that is no string, `null` included, is refused as it is, the send
+/// not made, rather than replaced by one minted here, under which the
+/// caller would not make it again.
 #[tokio::test]
 async fn a_send_under_a_key_that_is_no_string_is_refused_unsent() {
     let bodies: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -204,7 +204,7 @@ async fn a_send_under_a_key_that_is_no_string_is_refused_unsent() {
         let _ = gotcha::axum::serve(listener, app).await;
     });
     let client = http_client().expect("the client");
-    for key in [json!(42), json!(["job-1"]), json!({"key": "job-1"}), json!(true)] {
+    for key in [json!(42), json!(["job-1"]), json!({"key": "job-1"}), json!(true), Value::Null] {
         let args = json!({"target": "worker-a", "message": "go on", "idempotencyKey": key});
         let result = call_tool(&client, &base_url, "rha1.test-token", "send_message", args).await;
         assert!(result.is_error, "{key}");

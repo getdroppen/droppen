@@ -854,10 +854,11 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
 async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut args: Value) -> ToolCallResult {
     if let Value::Object(fields) = &mut args {
         let named = match fields.get("idempotencyKey") {
-            None | Some(Value::Null) => false,
+            None => false,
             Some(Value::String(key)) => !key.trim().is_empty(),
-            // Not a key a send can be made again under: said rather than
-            // replaced, as the caller would make it again under its own.
+            // Not a key a send can be made again under, `null` included, as
+            // the tool declares a string: said rather than replaced, as the
+            // caller would make it again under its own.
             Some(_) => return ToolCallResult::text("invalid arguments: idempotencyKey must be a string".to_string(), true),
         };
         if !named {
