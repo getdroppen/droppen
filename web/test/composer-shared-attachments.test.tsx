@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
-import { messageRoute, type MessageRoute } from "./message-route.js";
+import { messageRoute, UUID, type MessageRoute } from "./message-route.js";
 
 const harness = await bootLiveTest({ act: true, resizeObserver: true });
 const { act } = await import("react");
@@ -73,7 +73,12 @@ function uploads(order: string[] = [], slow: string[] = []) {
   };
 }
 
-/** The device: uploads as `upload` answers them; messages recorded, and answered by `message`, or as the route answers them (`route`). */
+/**
+ * The device: uploads as `upload` answers them; messages recorded, and
+ * answered by `message`, or as the route answers them (`route`). A message
+ * whose `clientMessageId` the device would not take (not a UUID) is refused
+ * by the route either way.
+ */
 function device(posted: Posted[], upload: (request: Request) => Promise<Response>, message?: (body: Record<string, unknown>) => Promise<Response>, route: MessageRoute = messageRoute()): Transport {
   return {
     fetch: async (request: Request) => {
@@ -84,7 +89,8 @@ function device(posted: Posted[], upload: (request: Request) => Promise<Response
       if (request.method === "POST") {
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
         posted.push({ path: url.pathname, body });
-        if (message && url.pathname.endsWith("/message")) return message(body);
+        const taken = typeof body.clientMessageId === "string" && UUID.test(body.clientMessageId);
+        if (message && taken && url.pathname.endsWith("/message")) return message(body);
         return url.pathname.endsWith("/message") ? route.answer(body) : Response.json({});
       }
       return Response.json({});
@@ -522,6 +528,27 @@ const outboxTexts = (id: string) =>
   // A message only queued is stored with no `state`: it is `saved` (`outboxState`).
   (JSON.parse(localStorage.getItem(`rh.queue.claude.${id}`) ?? "[]") as { text: string; state?: string }[]).map((m) => `${m.text}:${m.state ?? "saved"}`);
 
+/**
+ * Messages answered as `route` answers them when they come, the first one's
+ * answer held back until `release`: another pane's send out, holding the
+ * session's send lock.
+ */
+function firstHeld(route: MessageRoute) {
+  let release!: () => void;
+  const first = new Promise<void>((resolve) => (release = resolve));
+  let n = 0;
+  return {
+    release: () => release(),
+    message: async (body: Record<string, unknown>) => {
+      const answer = route.answer(body);
+      if (++n === 1) await first;
+      return answer;
+    },
+  };
+}
+/** What the delivery previews over every pane's composer read: the messages sent that nothing else shows yet. */
+const previewTexts = () => [...document.querySelectorAll('[aria-live="polite"] > div')].map((preview) => preview.textContent ?? "");
+
 test("a message pressed with no question open, its upload landing once one is (with no card), is not sent as the answer: it joins the queue", async (t) => {
   const posted: Posted[] = [];
   const id = "pressed-then-asked";
@@ -585,6 +612,7 @@ test("an answer pressed for a question still open when its upload lands goes, as
   assert.equal(route.answers[0]?.answered, true, "taken by the device as the question's answer");
   await settle(80);
   assert.deepEqual(outboxTexts(id), [], "and nothing is left queued");
+  assert.equal(previewTexts().some((text) => text.includes("the main branch")), false, "nor a preview waiting for an echo of it: the card shows it");
 });
 
 /** An answer to the question with no card `ask-a`, pressed with `shot.txt` still going up. */
@@ -644,6 +672,7 @@ test("an answer pressed, its upload landing while the state is not known to be c
   assert.equal(route.answers[0]?.answered, true, "taken by the device as the question's answer");
   await settle(80);
   assert.deepEqual(outboxTexts(id), [], "it went as itself, never by the queue");
+  assert.equal(previewTexts().some((text) => text.includes("the main branch")), false, "and no preview waits for an echo of it");
 });
 
 test("an answer the device could not take as one (answered elsewhere a moment before) goes as an ordinary message: the state is asked for at once, and nothing is left queued", async (t) => {
@@ -666,6 +695,7 @@ test("an answer the device could not take as one (answered elsewhere a moment be
   assert.ok(asked > before, "and the state read again at once, so the card and the queue say where it went");
   assert.deepEqual(outboxTexts(id), []);
   assert.equal(messages(posted).length, 1);
+  assert.equal(previewTexts().some((text) => text.includes("the main branch")), true, "shown as a message sent, till the transcript has it");
 });
 
 test("a message pressed as one for the queue (the state not known to be current, a question listed) is not sent as the answer when its upload lands once the state is current", async (t) => {
@@ -693,18 +723,16 @@ test("an answer pressed while another pane's send is out waits for it, and then 
   const posted: Posted[] = [];
   const id = "answer-behind-lock";
   const up = uploads(["shot.txt"], ["shot.txt"]);
-  let release!: () => void;
-  const first = new Promise<void>((resolve) => (release = resolve));
-  const message = async () => {
-    if (messages(posted).length === 1) await first;
-    return Response.json({ accepted: true, queued: false, qid: `q-${posted.length}` });
-  };
-  const page = await mountPanes(device(posted, up.answer, message), id, ["a", "b"]);
+  let open = false;
+  const route = messageRoute({ asking: () => open });
+  const lock = firstHeld(route);
+  const page = await mountPanes(device(posted, up.answer, lock.message, route), id, ["a", "b"]);
   t.after(() => page.unmount());
   // The right pane's message is out, holding the session's send lock, when the agent asks.
   await act(async () => void typeInto(field("b"), "an earlier note"));
   await act(async () => void enter(field("b")));
   await until("the note out", () => messages(posted).length === 1);
+  open = true;
   await page.move(asking(id, "ask-a"));
   await settle();
   await pressAnswer();
@@ -716,33 +744,16 @@ test("an answer pressed while another pane's send is out waits for it, and then 
   assert.equal(messages(posted).length, 1, "the answer waits for the send that is out");
   assert.deepEqual(outboxTexts(id), ["an earlier note:sending"], "and is not queued as a message");
   assert.equal(field("a").value, "the main branch");
-  await act(async () => release());
+  await act(async () => lock.release());
   await until("the answer", () => messages(posted).length === 2);
   assert.equal(messages(posted)[1]!.body.text, "the main branch");
+  assert.deepEqual(messages(posted)[1]!.body.files, ["/uploads/shot.txt"]);
+  assert.equal(route.answers[0]?.answered, undefined, "the note, sent with no question open, an ordinary message");
+  assert.equal(route.answers[1]?.answered, true, "the answer taken by the device as the question's answer");
   await settle(80);
   assert.deepEqual(outboxTexts(id), []);
+  assert.equal(previewTexts().some((text) => text.includes("the main branch")), false, "and no preview waits for an echo of it");
 });
-
-/**
- * Messages answered as `route` answers them when they come, the first one's
- * answer held back until `release`: another pane's send out, holding the
- * session's send lock.
- */
-function firstHeld(route: MessageRoute) {
-  let release!: () => void;
-  const first = new Promise<void>((resolve) => (release = resolve));
-  let n = 0;
-  return {
-    release: () => release(),
-    message: async (body: Record<string, unknown>) => {
-      const answer = route.answer(body);
-      if (++n === 1) await first;
-      return answer;
-    },
-  };
-}
-/** What the delivery previews over every pane's composer read: the messages sent that nothing else shows yet. */
-const previewTexts = () => [...document.querySelectorAll('[aria-live="polite"] > div')].map((preview) => preview.textContent ?? "");
 
 for (const presses of [1, 2]) {
   test(`an answer pressed with nothing going up${presses > 1 ? ", and pressed again while it waits," : ""} while another pane's send is out, waits in the box for it, then goes once as that answer: it is not queued as a message`, async (t) => {
