@@ -9,9 +9,10 @@
  * them, mounted once per page (by the plugin registry, whose plugins ask
  * through it too: `host.ui.confirm`). With no host on the page — a test
  * drawing one view alone — the browser's own is asked instead. A question
- * belongs to the page that asked it: when the host drawing it goes for good
- * (another device's page put in its place), it is answered no, never asked
- * again there.
+ * belongs to the page that asked it, as its hosts were then: when all of
+ * those have gone for good (another device's page put in its place), it is
+ * answered no, never asked again there. One asked of a host still there —
+ * a second host's, or a new page's in the commit that put it in place — stays.
  */
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,13 +34,16 @@ export interface PromptOptions extends ConfirmOptions {
   value?: string;
 }
 
-type Question = { id: number; message: string } & (
+/** `hosts`: the hosts on the page when it was asked. */
+type Question = { id: number; message: string; hosts: ReadonlySet<object> } & (
   | (ConfirmOptions & { kind: "confirm"; answer: (yes: boolean) => void })
   | (PromptOptions & { kind: "prompt"; answer: (value: string | null) => void })
 );
 
 let asked = 0;
 let queue: Question[] = [];
+/** The hosts on the page, each by its own token: one remounted in place (StrictMode) keeps it. */
+const hosts = new Set<object>();
 const listeners = new Set<() => void>();
 const changed = () => {
   for (const listener of [...listeners]) listener();
@@ -49,7 +53,7 @@ const changed = () => {
 export function requestConfirm(message: string, options: ConfirmOptions = {}): Promise<boolean> {
   if (listeners.size === 0) return Promise.resolve(window.confirm(message));
   return new Promise((answer) => {
-    queue = [...queue, { ...options, id: ++asked, kind: "confirm", message, answer }];
+    queue = [...queue, { ...options, id: ++asked, hosts: new Set(hosts), kind: "confirm", message, answer }];
     changed();
   });
 }
@@ -58,7 +62,7 @@ export function requestConfirm(message: string, options: ConfirmOptions = {}): P
 export function requestPrompt(message: string, options: PromptOptions = {}): Promise<string | null> {
   if (listeners.size === 0) return Promise.resolve(window.prompt(message, options.value)?.trim() || null);
   return new Promise((answer) => {
-    queue = [...queue, { ...options, id: ++asked, kind: "prompt", message, answer }];
+    queue = [...queue, { ...options, id: ++asked, hosts: new Set(hosts), kind: "prompt", message, answer }];
     changed();
   });
 }
@@ -81,13 +85,13 @@ const subscribe = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
-/** The hosts on the page, each by its own token: one remounted in place (StrictMode) keeps it. */
-const hosts = new Set<object>();
 
-/** Every question still asked, answered no: the page that asked them is gone. */
-function dropAll() {
-  const dropped = queue;
-  queue = [];
+/** Every question none of whose hosts is still on the page, answered no: the page that asked it is gone. */
+function dropOrphans() {
+  const orphaned = (question: Question) => ![...question.hosts].some((host) => hosts.has(host));
+  const dropped = queue.filter(orphaned);
+  if (dropped.length === 0) return;
+  queue = queue.filter((question) => !orphaned(question));
   changed();
   for (const question of dropped) {
     if (question.kind === "confirm") question.answer(false);
@@ -114,7 +118,7 @@ export function ConfirmHost() {
       hosts.delete(self);
       // A microtask later: StrictMode's replay has put this host back by then.
       queueMicrotask(() => {
-        if (!hosts.has(self)) dropAll();
+        if (!hosts.has(self)) dropOrphans();
       });
     };
   }, []);
