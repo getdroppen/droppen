@@ -39,6 +39,31 @@ export interface KeyStore {
   createdAfresh?(): boolean;
   /** The names of the records whose name starts with `prefix`. */
   list?(prefix: string): Promise<string[]>;
+  /**
+   * Read `names`, then write what `change` makes of them, as one transaction:
+   * settled once it is committed (IndexedDB: `complete`), refused if it
+   * aborts. `change` runs inside it, so it waits on nothing. A store without
+   * one reads and writes one by one ({@link updateKeyStore}).
+   */
+  update?<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T>;
+}
+
+/** What {@link KeyStore.update} writes — records put, records deleted — and what it settles with. */
+export interface KeyStoreChange<T> {
+  put?: readonly (readonly [name: string, value: unknown])[];
+  delete?: readonly string[];
+  result: T;
+}
+
+/** {@link KeyStore.update} where the store has it; else the reads and writes one by one. */
+export async function updateKeyStore<T>(store: KeyStore, names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
+  if (store.update) return store.update(names, change);
+  const values: unknown[] = [];
+  for (const name of names) values.push(await store.get(name));
+  const { put = [], delete: drop = [], result } = change(values);
+  for (const [name, value] of put) await store.put(name, value);
+  for (const name of drop) await store.delete(name);
+  return result;
 }
 
 export class MemoryKeyStore implements KeyStore {
@@ -110,6 +135,38 @@ export function indexedDbKeyStore(factory: IDBFactory = indexedDB, dbName = KEY_
     async list(prefix) {
       const keys = await request((await tx("readonly")).getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`)));
       return keys.filter((k): k is string => typeof k === "string" && k.startsWith(prefix));
+    },
+    async update(names, change) {
+      const transaction = (await idb.open()).transaction(STORE, "readwrite");
+      return new Promise((resolve, reject) => {
+        const store = transaction.objectStore(STORE);
+        const values: unknown[] = [];
+        let left = names.length;
+        let settled: { result: unknown } | null = null;
+        let failed: unknown = null;
+        const write = () => {
+          try {
+            const { put = [], delete: drop = [], result } = change(values);
+            for (const [name, value] of put) store.put(value, name);
+            for (const name of drop) store.delete(name);
+            settled = { result };
+          } catch (error) {
+            failed = error;
+            transaction.abort();
+          }
+        };
+        names.forEach((name, i) => {
+          const req = store.get(name);
+          req.onsuccess = () => {
+            values[i] = req.result;
+            if (--left === 0) write();
+          };
+        });
+        if (!names.length) write();
+        // Only a committed transaction is a write that happened: a request's success is not, as it may yet abort.
+        transaction.oncomplete = () => (settled ? resolve(settled.result as never) : reject(new Error("the browser's key store ended the change unwritten")));
+        transaction.onabort = () => reject(failed ?? transaction.error ?? new Error("the browser's key store did not keep the change"));
+      });
     },
   };
 }
