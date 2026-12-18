@@ -48,7 +48,7 @@ fn every_tool() -> Vec<(&'static str, Value)> {
 /// A server slower than the client's own wait — here scaled down from the
 /// 30 s every other call keeps, as a session reloaded for longer than that
 /// is: a send and a start still get their answer, and every other tool gives
-/// up at the client's wait.
+/// up at the client's wait, saying so.
 #[tokio::test]
 async fn a_send_and_a_start_outwait_the_wait_every_other_tool_keeps() {
     let (base_url, server) = answering_after(Duration::from_millis(800)).await;
@@ -61,7 +61,10 @@ async fn a_send_and_a_start_outwait_the_wait_every_other_tool_keeps() {
         if matches!(tool, "send_message" | "start_session") {
             assert!(!result.is_error, "{tool}: {text}");
         } else {
-            assert!(result.is_error && text.starts_with("cannot reach Droppen server"), "{tool}: {text}");
+            assert!(
+                result.is_error && text.starts_with("Droppen server did not answer in time: "),
+                "{tool}: {text}"
+            );
         }
     }
     server.abort();

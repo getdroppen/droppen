@@ -825,27 +825,39 @@ fn longer_wait(path: &str) -> Option<Duration> {
 }
 
 async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
-    match req.send().await {
-        Ok(resp) => {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if status.is_success() {
-                ToolCallResult::text(text, false)
-            } else {
-                let message = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("hint")
-                            .or_else(|| v.get("error"))
-                            .or_else(|| v.get("message"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| format!("HTTP {}: {text}", status.as_u16()));
-                ToolCallResult::text(message, true)
-            }
-        }
-        Err(error) => ToolCallResult::text(format!("cannot reach Droppen server: {error}"), true),
+    answered(req).await.unwrap_or_else(|error| ToolCallResult::text(unanswered(&error), true))
+}
+
+/// The server's answer to `req`, or why there was none: an answer cut short
+/// is none.
+async fn answered(req: reqwest::RequestBuilder) -> Result<ToolCallResult, reqwest::Error> {
+    let resp = req.send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if status.is_success() {
+        return Ok(ToolCallResult::text(text, false));
+    }
+    let message = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get("hint")
+                .or_else(|| v.get("error"))
+                .or_else(|| v.get("message"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| format!("HTTP {}: {text}", status.as_u16()));
+    Ok(ToolCallResult::text(message, true))
+}
+
+/// What a call the server never answered, or answered cut short, says.
+fn unanswered(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        format!("Droppen server did not answer in time: {error}")
+    } else if error.is_body() || error.is_decode() {
+        format!("Droppen server's answer was cut short: {error}")
+    } else {
+        format!("cannot reach Droppen server: {error}")
     }
 }
 
