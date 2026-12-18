@@ -104,6 +104,9 @@ pub(crate) struct DriverInit {
     pub(crate) started: StartedAcp,
     pub(crate) account_id: Option<String>,
     pub(crate) turbo: bool,
+    /// Whether the session's place was taken while it opened, with the
+    /// message that opened it first in [`Self::cmds`].
+    pub(crate) opening: bool,
     pub(crate) mcp_lease: Option<Arc<dyn McpLease>>,
     pub(crate) mcp_refresh: Arc<AtomicBool>,
     pub(crate) on_exit: Box<dyn FnOnce() + Send + Sync>,
@@ -124,6 +127,9 @@ pub(crate) struct Driver {
     translator: Translator,
     account_id: Option<String>,
     turbo: bool,
+    /// Until the message that opened the session is taken, the session reads
+    /// as starting ([`DriverInit::opening`]).
+    opening: bool,
     on_exit: Box<dyn FnOnce() + Send + Sync>,
     pending_permissions: PermissionQueue,
     turn: TurnState,
@@ -148,6 +154,7 @@ impl Driver {
             translator: Translator::default(),
             account_id: init.account_id,
             turbo: init.turbo,
+            opening: init.opening,
             on_exit: init.on_exit,
             pending_permissions: PermissionQueue::default(),
             turn: TurnState::default(),
@@ -159,13 +166,17 @@ impl Driver {
     }
 
     pub(crate) async fn run(mut self) {
-        // A session reopened for a message reads as starting until here; the
-        // message is the first command in line, taken next.
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
+        // A session reopened for a message reads as starting until that
+        // message, first in line, is taken ([`Self::handle_cmd`]): there is
+        // no moment between when it reads as idle.
         let mut policy_rx = droppen_provider::idle_exit::subscribe();
         let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
         hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut shutdown_reply: Option<oneshot::Sender<bool>> = None;
+        #[cfg(test)]
+        if let Some(runs) = self.runs.upgrade() {
+            runs.at_driver_start().await;
+        }
 
         loop {
             if let Some(reason) = self.fatal.take() {
@@ -329,7 +340,11 @@ impl Driver {
                 }
                 let (queued, position) = {
                     let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    let busy = guard.active || guard.preparing || self.rotation.hold.is_some();
+                    // The message that opened the session is what it was
+                    // starting for, not behind it.
+                    let opened_for = std::mem::take(&mut self.opening);
+                    let starting = guard.preparing && !opened_for;
+                    let busy = guard.active || starting || self.rotation.hold.is_some();
                     let idx = placement.index(0, guard.queue.len());
                     guard.queue.insert(idx, message);
                     (busy, busy.then_some(idx + 1))

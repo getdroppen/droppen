@@ -24,16 +24,34 @@ struct Cold {
 
 impl Cold {
     async fn new() -> Self {
+        Self::on_accounts(&[]).await.0
+    }
+
+    /// As [`Cold::new`], with an Antigravity account made for each of
+    /// `names`, and their ids; the session's first turn runs on the first.
+    async fn on_accounts(names: &[&str]) -> (Self, Vec<String>) {
         let home = tempfile::tempdir().expect("tempdir");
         let bin = home.path().join("bin");
         let work = home.path().join("work");
         std::fs::create_dir_all(&bin).expect("bin");
         std::fs::create_dir_all(&work).expect("work");
         let log = home.path().join("agy-log.jsonl");
-        let (_paths, _accounts, providers) = setup_agy_providers(home.path());
+        let (_paths, accounts, providers) = setup_agy_providers(home.path());
+        let mut ids = Vec::new();
+        for name in names {
+            let account = accounts
+                .create(name, AccountProvider::Agy, Credential::NativeLogin)
+                .await
+                .expect("an account");
+            ids.push(account.id);
+        }
         let agy_bin = install_fake_agy(&bin, &log, None);
         let agy = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
         let work_str = work.to_string_lossy().into_owned();
+        let mut first = SendOptions::default();
+        if let Some(account) = ids.first() {
+            first.account = AccountChoice::Account(account.clone());
+        }
         let id = providers
             .provider::<Agy>()
             .expect("agy provider")
@@ -43,7 +61,7 @@ impl Cold {
                 StartAt {
                     cwd: &work_str,
                     text: "first turn",
-                    options: &SendOptions::default(),
+                    options: &first,
                 },
             )
             .await
@@ -59,7 +77,7 @@ impl Cold {
         };
         cold.runs().handle_for_test(&cold.id).expect("its process").shutdown().await;
         until("the process to go", || cold.agy().run().resident(&cold.id).is_none()).await;
-        cold
+        (cold, ids)
     }
 
     fn agy(&self) -> &Agy {
@@ -72,13 +90,26 @@ impl Cold {
 
     /// Send `text` to the session on a task of its own.
     fn send(&self, text: &str) -> tokio::task::JoinHandle<Result<Sent, InjectError>> {
+        self.send_with(text, SendOptions::default())
+    }
+
+    /// As [`Cold::send`], on `account`.
+    fn send_on(&self, account: &str, text: &str) -> tokio::task::JoinHandle<Result<Sent, InjectError>> {
+        let options = SendOptions {
+            account: AccountChoice::Account(account.to_string()),
+            ..SendOptions::default()
+        };
+        self.send_with(text, options)
+    }
+
+    fn send_with(&self, text: &str, options: SendOptions) -> tokio::task::JoinHandle<Result<Sent, InjectError>> {
         let (providers, id, text) = (self.providers.clone(), self.id.clone(), text.to_string());
         tokio::spawn(async move {
             let to = SendTo {
                 id: &id,
                 text: &text,
                 cwd: None,
-                options: &SendOptions::default(),
+                options: &options,
             };
             providers.provider::<Agy>().expect("agy provider").run().send(providers.gate(), to).await
         })
@@ -113,12 +144,20 @@ impl Cold {
 
     /// The prompts the fake agy ran, in order.
     fn prompts(&self) -> Vec<String> {
+        self.prompted()
+            .iter()
+            .map(|entry| entry["text"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// The fake agy's log entries of the prompts it ran, in order: each
+    /// with its text, native session and Gemini directory.
+    fn prompted(&self) -> Vec<serde_json::Value> {
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter(|entry| entry["cmd"] == "prompt")
-            .map(|entry| entry["text"].as_str().unwrap_or_default().to_string())
             .collect()
     }
 }
@@ -242,6 +281,114 @@ async fn a_stop_while_a_session_reopens_stops_the_turn_of_the_message_that_reope
     cold.release_turn();
     assert!(stopped.is_ok(), "the stop ended the first turn");
     assert_eq!(cold.prompts(), ["first turn", "HOLD_TURN stop me"]);
+}
+
+/// Once the session has reloaded, its driver takes the message that reopened
+/// it from the line it waited in. Until it has, the session still reads as
+/// starting: an archive is refused, and a stop is taken, for that message's
+/// turn. The message itself is taken as the one the session started for, not
+/// as one queued behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_reopened_reads_as_starting_until_its_driver_takes_the_first_message() {
+    let cold = Cold::new().await;
+    let hold = cold.runs().hold_driver_starts();
+    cold.hold_load();
+    let first = cold.send("HOLD_TURN taken over");
+    until("session/load", || cold.loads().len() == 1).await;
+    cold.release_load();
+    until("the driver to start", || hold.waiting() == 1).await;
+
+    assert_eq!(
+        cold.agy().run().resident(&cold.id).map(|state| state.phase),
+        Some(droppen_provider::Phase::Starting),
+        "not idle while the first message waits for its driver"
+    );
+    let refused = cold
+        .agy()
+        .run()
+        .archive(cold.providers.gate(), &cold.id)
+        .await
+        .expect_err("starting, so not archived");
+    assert!(refused.contains("in progress"), "{refused}");
+    assert!(cold.agy().run().interrupt(&cold.id), "a stop is taken");
+
+    hold.release();
+    let sent = tokio::time::timeout(Duration::from_secs(20), first)
+        .await
+        .expect("in time")
+        .expect("joined")
+        .expect("taken");
+    assert!(!sent.queued, "the message the session started for runs at once: {sent:?}");
+    let transcript = crate::sessions::store(&cold.runs().host.paths)
+        .locate_flat(&cold.id)
+        .await
+        .expect("its transcript");
+    // Well before the fake agy's held turn ends by itself, 15 s on.
+    let stopped = tokio::time::timeout(Duration::from_secs(8), async {
+        while !std::fs::read_to_string(&transcript)
+            .unwrap_or_default()
+            .contains("did not stop after cancel; terminated")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    cold.release_turn();
+    assert!(stopped.is_ok(), "the stop ended the first turn");
+    assert_eq!(cold.prompts(), ["first turn", "HOLD_TURN taken over"]);
+}
+
+/// A message sent on another account while the session reloads binds the
+/// session to it, but takes nothing from the message that reopens it: that
+/// one runs on the account the session reopened on, in the session reloaded.
+/// The switch to the other account comes after it, for the other message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_on_another_account_sent_while_a_session_reopens_runs_after_the_first_on_its_own() {
+    let (cold, accounts) = Cold::on_accounts(&["Account X", "Account Y"]).await;
+    let (x, y) = (&accounts[0], &accounts[1]);
+    cold.hold_load();
+    let first = cold.send("HOLD_TURN on the account it reopened on");
+    until("session/load", || cold.loads().len() == 1).await;
+    let loaded = cold.loads()[0].clone();
+    assert!(loaded["gemini_dir"].as_str().unwrap_or_default().contains(x.as_str()), "{loaded}");
+    let second = cold.send_on(y, "on another account");
+    until("the second message to be in line", || cold.handed_over()).await;
+
+    cold.release_load();
+    cold.release_turn();
+    for send in [first, second] {
+        tokio::time::timeout(Duration::from_secs(20), send)
+            .await
+            .expect("in time")
+            .expect("joined")
+            .expect("taken");
+    }
+    until("both turns", || cold.prompts().len() == 3).await;
+    let prompted = cold.prompted();
+    let (reopening, other) = (&prompted[1], &prompted[2]);
+    assert_eq!(reopening["text"], "HOLD_TURN on the account it reopened on", "{prompted:?}");
+    assert!(reopening["gemini_dir"].as_str().unwrap_or_default().contains(x.as_str()), "{reopening}");
+    assert_eq!(reopening["sid"], loaded["sid"], "in the session reloaded: {reopening}");
+    assert_eq!(other["text"], "on another account", "{prompted:?}");
+    assert!(other["gemini_dir"].as_str().unwrap_or_default().contains(y.as_str()), "{other}");
+    assert_ne!(other["sid"], loaded["sid"], "in a session of the other account's: {other}");
+    assert_eq!(cold.loads().len(), 1, "one reload");
+
+    let transcript = crate::sessions::store(&cold.runs().host.paths)
+        .locate_flat(&cold.id)
+        .await
+        .expect("its transcript");
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&transcript)
+        .expect("readable")
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let at = |what: &dyn Fn(&serde_json::Value) -> bool| lines.iter().position(|line| what(line));
+    let switch = at(&|line| line["type"] == "session_switch").expect("a switch");
+    let first_text = at(&|line| line["type"] == "user" && line["text"] == "HOLD_TURN on the account it reopened on").expect("its message");
+    let other_text = at(&|line| line["type"] == "user" && line["text"] == "on another account").expect("the other's");
+    assert!(first_text < switch && switch < other_text, "the switch comes between them: {lines:?}");
+    assert_eq!(lines[switch]["accountId"], y.as_str(), "{}", lines[switch]);
 }
 
 /// A cold resume whose sender is given up on before the reload is done takes

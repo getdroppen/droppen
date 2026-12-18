@@ -126,6 +126,8 @@ pub struct AgyRuns {
     options_cache: OptionCache,
     idle_exit_override: IdlePolicyOverride,
     pub(crate) process_cache: ProcessTableCache,
+    #[cfg(test)]
+    driver_starts: Mutex<Option<Arc<testing::StartHold>>>,
 }
 
 impl AgyRuns {
@@ -139,6 +141,8 @@ impl AgyRuns {
             options_cache: OptionCache::new(),
             idle_exit_override: IdlePolicyOverride::from_env(),
             process_cache: ProcessTableCache::default(),
+            #[cfg(test)]
+            driver_starts: Mutex::new(None),
         })
     }
 
@@ -206,6 +210,23 @@ impl AgyRuns {
     #[cfg(test)]
     pub(crate) fn set_idle_override(&self, value: Option<Option<Duration>>) {
         self.idle_exit_override.set(value);
+    }
+
+    /// Hold every session driver started from now on before it takes its
+    /// first command, until the hold returned lets it go.
+    #[cfg(test)]
+    pub(crate) fn hold_driver_starts(&self) -> Arc<testing::StartHold> {
+        let hold = Arc::new(testing::StartHold::new());
+        *self.driver_starts.lock().unwrap_or_else(|e| e.into_inner()) = Some(hold.clone());
+        hold
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn at_driver_start(&self) {
+        let hold = self.driver_starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hold) = hold {
+            hold.hold().await;
+        }
     }
 
     /// Start a brand-new Antigravity session, resolving its account via the
@@ -336,13 +357,20 @@ impl AgyRuns {
             // replays the whole history, and may be made again in a new
             // process, which no other start waits for. A message sent
             // meanwhile goes behind this one; an archive finds the session
-            // starting, or this message on its way.
-            let msg = build_message(text, options, explicit_account.clone());
+            // starting, or this message on its way. The account it opens on
+            // is settled first, and this message runs on it: one sent
+            // meanwhile may bind the session to another, which it then
+            // switches to for that one.
+            let account_id = match explicit_account.clone() {
+                Some(account) => Some(account),
+                None => self.resolve_resume_account(id).await?,
+            };
+            let msg = build_message(text, options, account_id.clone());
             let (placeholder, answer) = self.placeholder(id, msg, options.placement());
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Agy, Some(id));
             drop(permit);
-            self.cold_open_session(id, options, placeholder).await?;
+            self.cold_open_session(id, options, account_id, placeholder).await?;
             if let Ok(result) = answer.await {
                 return result;
             }
@@ -399,14 +427,16 @@ impl AgyRuns {
         (placeholder, answer)
     }
 
-    /// Start Antigravity for session `id` and reopen it, or open it anew when
-    /// its agent will not, in `placeholder`'s place. Not under the spawn gate.
+    /// Start Antigravity for session `id` on `account_id` and reopen it, or
+    /// open it anew when its agent will not, in `placeholder`'s place. Not
+    /// under the spawn gate.
     async fn cold_open_session(
         self: &Arc<Self>,
         id: &str,
         options: &SendOptions,
+        account_id: Option<String>,
         placeholder: Placeholder,
-    ) -> Result<(Handle, Option<String>), InjectError> {
+    ) -> Result<Handle, InjectError> {
         let transcript_path = crate::sessions::store(&self.host.paths)
             .locate_flat(id)
             .await
@@ -415,7 +445,6 @@ impl AgyRuns {
             .await
             .ok_or_else(|| InjectError::message("unreadable Antigravity session header"))?;
         let workdir = session_workdir(&self.host.paths, header.cwd.as_deref());
-        let account_id = self.resolve_resume_account(id).await?;
         let turbo = options.permission.as_deref().or(options.picks.permission.as_deref()) == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
@@ -464,17 +493,16 @@ impl AgyRuns {
             transcript.append(&[Record::McpNotice(&notice).stamped()]).await;
         }
 
-        let handle = self.spawn_driver(SpawnDriverArgs {
+        Ok(self.spawn_driver(SpawnDriverArgs {
             session_id: id.to_owned(),
             workdir,
             transcript,
             started,
             opened,
-            account_id: account_id.clone(),
+            account_id,
             turbo,
             placeholder: Some(placeholder),
-        });
-        Ok((handle, account_id))
+        }))
     }
 
     fn spawn_driver(self: &Arc<Self>, args: SpawnDriverArgs) -> Handle {
@@ -490,11 +518,12 @@ impl AgyRuns {
         } = args;
 
         let opened_state = State::opened(opened.options, opened.modes, opened.available_models, turbo, account_id.clone());
+        let opening = placeholder.is_some();
         let (handle, state, cmds) = match placeholder {
             // The message that reopened the session, and those sent while it
             // did, are in its channel already, in the order they came: the
-            // driver takes them first. Starting still, until it does
-            // ([`Driver::run`]).
+            // driver takes them first. Starting still, until it takes the
+            // first ([`Driver::run`]).
             Some(mut placeholder) => {
                 let cmds = placeholder.cmds.take().expect("a placeholder is taken over once");
                 *placeholder.state.lock().unwrap_or_else(|e| e.into_inner()) = State {
@@ -540,6 +569,7 @@ impl AgyRuns {
             started,
             account_id,
             turbo,
+            opening,
             mcp_lease: opened.lease,
             mcp_refresh,
             on_exit,
