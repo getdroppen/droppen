@@ -17,9 +17,11 @@
 //! module runs: the server is a single-machine server.
 //!
 //! The state in memory and what changes it are here, with deleting an
-//! enrollment's files. `storage` finds, locks, reads and writes the two
-//! files; `models` has the plain shapes, `state.json`'s and those the link
-//! and the status stream read.
+//! enrollment's files. `storage` finds both files, has the lock guarding
+//! `state.json` updates and deletion, reads and writes `state.json`, and
+//! reads and writes the machine keys in `machine-keys.json`; `models` has
+//! the plain shapes, `state.json`'s and those the link and the status
+//! stream read.
 
 mod models;
 mod storage;

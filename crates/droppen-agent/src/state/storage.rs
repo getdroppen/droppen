@@ -1,6 +1,7 @@
-//! The agent's two files: where they are, the lock that serialises their
-//! writers, `state.json` read back (and re-verified) and written with its
-//! stale-writer checks, and the machine keys in `machine-keys.json`.
+//! The agent's two files: where they are; the lock guarding `state.json`
+//! updates and deletion; `state.json` read back (and re-verified) and
+//! written with its stale-writer checks; and the machine keys in
+//! `machine-keys.json`, read and written directly.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
