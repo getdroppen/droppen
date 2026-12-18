@@ -858,6 +858,7 @@ export const zhCN: Record<string, string> = {
   "send as your answer": "作为回答发送",
   "answer the question above first": "先回答上面的问题",
   "permission required": "需要授权",
+  "waiting for a decision": "等待决定",
   "PERMISSION": "权限请求",
   "decided": "已处理",
   "cancelled": "已取消",

@@ -859,6 +859,7 @@ export const ja: Record<string, string> = {
   "send as your answer": "回答として送信",
   "answer the question above first": "先に上の質問に回答してください",
   "permission required": "許可が必要",
+  "waiting for a decision": "決定待ち",
   "PERMISSION": "権限リクエスト",
   "decided": "処理済み",
   "cancelled": "キャンセル済み",
