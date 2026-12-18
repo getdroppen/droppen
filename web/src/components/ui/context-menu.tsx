@@ -8,7 +8,7 @@ export function ContextMenuContent({ children }: { children: React.ReactNode }) 
   return (
     <BaseContextMenu.Portal>
       <BaseContextMenu.Positioner className="z-50 outline-none">
-        <BaseContextMenu.Popup className="min-w-44 rounded-md border border-border-pop bg-pop py-1.5 shadow-popover outline-none">
+        <BaseContextMenu.Popup className="min-w-44 rounded-md border border-border-pop bg-pop p-px shadow-popover outline-none">
           {children}
         </BaseContextMenu.Popup>
       </BaseContextMenu.Positioner>
@@ -24,7 +24,7 @@ export function ContextMenuItem({
   return (
     <BaseContextMenu.Item
       className={cn(
-        "flex h-7 w-full cursor-pointer items-center gap-2 px-2.5 text-left text-xs outline-none",
+        "flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-[9px] text-left text-xs outline-none",
         "data-[highlighted]:bg-hover",
         danger ? "text-danger" : "text-fg",
         className,

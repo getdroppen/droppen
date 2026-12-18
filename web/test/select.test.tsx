@@ -9,6 +9,7 @@
 // `include`, so tsx compiles JSX here with the classic runtime.
 import * as React from "react";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { after, afterEach } from "node:test";
 import { installJsdom } from "./jsdom.js";
 import { makeI18n } from "./render.js";
@@ -151,7 +152,10 @@ test("a press opens the list on the floating card: every option, the chosen one 
   assert.match(sheet.className, /\brounded-md\b/);
   assert.match(sheet.className, /\bshadow-popover\b/);
   for (const el of [sheet, ...options()]) assert.doesNotMatch(el.className, /blue|accent/, "no system blue");
-  for (const el of options()) assert.doesNotMatch(el.className, /rounded|shadow/, "rows run square to the card's sides");
+  for (const el of options()) {
+    assert.match(el.className, /\brounded-sm\b/, "each row a 4px card of its own");
+    assert.doesNotMatch(el.className, /shadow/, "the list floats, its rows do not");
+  }
   assert.match(option("low").className, /data-\[highlighted\]:bg-hover/, "the highlight is an ink-tinted row");
 });
 
@@ -264,13 +268,13 @@ test("the menu is 32px rows (44 touch), one hover fill, and a raised, 500-weight
   assert.match(list.className, /max-h-\[min\(var\(--available-height\),20rem\)\]/);
   assert.match(list.className, /min-w-\[max\(var\(--anchor-width\),10rem\)\]/);
   assert.match(list.className, /max-w-\[min\(var\(--available-width\),20rem\)\]/);
-  assert.match(list.className, /\bpy-1\.5\b/, "6px above the first row");
+  assert.match(list.className, /\bp-px\b/, "1px inside the frame on every side");
   assert.match(list.className, /popup-motion/, "the 120ms fade and 2px rise");
   assert.match(list.className, /text-\[13px\]/);
   const row = option("xhigh");
   assert.match(row.className, /\bmin-h-8\b/, "32px rows");
   assert.match(row.className, /pointer-coarse:min-h-11/, "44px under a finger");
-  assert.match(row.className, /\bpx-3\b/, "12px in");
+  assert.match(row.className, /\bpx-\[11px\]/, "text 13px in from the list's edge: 1px frame, 1px padding, 11px");
   assert.match(row.className, /data-\[highlighted\]:bg-hover/, "one fill for pointer and keyboard");
   assert.match(row.className, /data-\[selected\]:bg-selected/, "the chosen row has the selection fill");
   assert.match(row.className, /data-\[selected\]:font-medium/, "and 500 weight");
@@ -278,6 +282,41 @@ test("the menu is 32px rows (44 touch), one hover fill, and a raised, 500-weight
   assert.ok(check, "the ink check");
   assert.match(check.getAttribute("class") ?? "", /size-3\.5/, "14px");
   assert.equal(options().filter((o) => o.hasAttribute("data-selected")).length, 1, "one chosen row");
+});
+
+// jsdom has no layout, so the geometry is read from what sets it: the theme's
+// radii in index.css and the 1px steps the classes name. The Chromium run of
+// ui-audit measures the same rows on the page.
+const THEME = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+const radius = (name: string) => {
+  const found = new RegExp(`--radius-${name}:\\s*([\\d.]+)px;`).exec(THEME);
+  assert.ok(found, `--radius-${name} is a px length`);
+  return Number(found[1]);
+};
+
+test("the first and last rows, highlighted or chosen, sit 2px inside the list's edge on both axes, their corner its own less 2px", async () => {
+  await render(<Field initial="max" />);
+  await act(async () => trigger().focus());
+  await key("ArrowDown");
+  const list = listbox();
+  assert.ok(list);
+  assert.match(list.className, /\bborder\b/, "a 1px frame");
+  assert.match(list.className, /\bp-px\b/, "and 1px of padding");
+  assert.doesNotMatch(list.className, /\bp[xytblr]-/, "on every side alike");
+  const inset = 1 + 1;
+  assert.match(list.className, /\brounded-md\b/);
+  await key("Home");
+  assert.equal(highlighted(), "low", "the first row is highlighted");
+  const first = option("low");
+  const last = option("max");
+  assert.ok(last.hasAttribute("data-selected"), "the last row is the chosen one");
+  for (const row of [first, last]) {
+    assert.match(row.className, /\brounded-sm\b/);
+    assert.doesNotMatch(row.className, /\b-?m[xytblr]?-/, "no margin moves a row off the padding");
+  }
+  assert.match(first.className, /data-\[highlighted\]:bg-hover/);
+  assert.match(last.className, /data-\[selected\]:bg-selected/);
+  assert.equal(radius("md"), radius("sm") + inset, "outer = inner + inset: 6 = 4 + 2");
 });
 
 test("an empty list says so once, in muted 13px", async () => {

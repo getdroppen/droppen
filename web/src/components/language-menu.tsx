@@ -16,7 +16,7 @@ const LOOK = {
     item: "gap-2 text-sm",
   },
   guide: {
-    popup: "min-w-36 py-1",
+    popup: "min-w-36",
     item: "gap-2",
   },
 } as const;

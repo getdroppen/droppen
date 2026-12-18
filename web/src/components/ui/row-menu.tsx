@@ -34,7 +34,7 @@ export function RowMenu({ id, items }: { id: string; items: RowMenuItem[] }) {
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={8} className="z-50 outline-none">
-          <Menu.Popup data-testid={`actions-menu-${id}`} className="max-h-[min(var(--available-height),20rem)] min-w-44 max-w-[min(var(--available-width),20rem)] overflow-y-auto rounded-md border border-border-pop bg-pop py-1.5 shadow-popover outline-none">
+          <Menu.Popup data-testid={`actions-menu-${id}`} className="max-h-[min(var(--available-height),20rem)] min-w-44 max-w-[min(var(--available-width),20rem)] overflow-y-auto rounded-md border border-border-pop bg-pop p-px shadow-popover outline-none">
             {items.map((item, i) => (
               <div key={item.id}>
                 {item.danger && i > 0 && <Menu.Separator className="my-1 h-px bg-border" />}
@@ -44,7 +44,7 @@ export function RowMenu({ id, items }: { id: string; items: RowMenuItem[] }) {
                   disabled={item.busy || item.blocked !== null}
                   onClick={item.onSelect}
                   className={cn(
-                    "flex min-h-6 w-full cursor-pointer flex-col items-start justify-center gap-0.5 px-2 py-1 text-left font-mono text-2xs outline-none select-none data-[highlighted]:bg-hover",
+                    "flex min-h-6 w-full cursor-pointer flex-col items-start justify-center gap-0.5 rounded-sm px-[7px] py-1 text-left font-mono text-2xs outline-none select-none data-[highlighted]:bg-hover",
                     "pointer-coarse:min-h-9 pointer-coarse:text-sm data-[disabled]:cursor-default",
                     item.danger ? "text-danger" : "text-fg",
                   )}

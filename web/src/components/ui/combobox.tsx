@@ -26,8 +26,8 @@ export function Combobox({
       />
       <Autocomplete.Portal>
         <Autocomplete.Positioner sideOffset={4} className="z-50 outline-none">
-          <Autocomplete.Popup className="popup-motion max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)] overflow-y-auto rounded-md border border-border-pop bg-pop py-1.5 shadow-popover outline-none">
-            <Autocomplete.Empty className="px-3 py-2 text-[13px] text-muted">
+          <Autocomplete.Popup className="popup-motion max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)] overflow-y-auto rounded-md border border-border-pop bg-pop p-px shadow-popover outline-none">
+            <Autocomplete.Empty className="px-[11px] py-2 text-[13px] text-muted">
               {t("no known directory matches — the typed path is used as-is")}
             </Autocomplete.Empty>
             <Autocomplete.List>
@@ -35,7 +35,7 @@ export function Combobox({
                 <Autocomplete.Item
                   key={item}
                   value={item}
-                  className="flex min-h-8 cursor-pointer items-center truncate px-3 py-1 font-mono text-xs text-fg outline-none pointer-coarse:min-h-11 data-[highlighted]:bg-hover"
+                  className="flex min-h-8 cursor-pointer items-center truncate rounded-sm px-[11px] py-1 font-mono text-xs text-fg outline-none pointer-coarse:min-h-11 data-[highlighted]:bg-hover"
                 >
                   {item}
                 </Autocomplete.Item>

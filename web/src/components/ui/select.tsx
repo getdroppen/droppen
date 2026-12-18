@@ -80,7 +80,7 @@ export function SelectContent({
         <BaseSelect.Popup
           className={cn(
             "max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)]",
-            "popup-motion overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop py-1.5 text-fg shadow-popover outline-none",
+            "popup-motion overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none",
             variant === "chip" ? "font-mono text-2xs" : "text-[13px]",
             className,
           )}
@@ -89,7 +89,7 @@ export function SelectContent({
             <CaretUpIcon />
           </BaseSelect.ScrollUpArrow>
           {empty ? (
-            <div className="px-3 py-2 text-[13px] text-muted">{emptyLabel ?? t("no options")}</div>
+            <div className="px-[11px] py-2 text-[13px] text-muted">{emptyLabel ?? t("no options")}</div>
           ) : (
             children
           )}
@@ -106,7 +106,7 @@ export function SelectItem({ className, children, ...props }: React.ComponentPro
   return (
     <BaseSelect.Item
       className={cn(
-        "flex min-h-8 cursor-pointer items-center gap-3 px-3 py-1 outline-none select-none",
+        "flex min-h-8 cursor-pointer items-center gap-3 rounded-sm px-[11px] py-1 outline-none select-none",
         "pointer-coarse:min-h-11",
         "data-[highlighted]:bg-hover data-[selected]:bg-selected data-[selected]:font-medium data-[selected]:text-fg",
         "data-[disabled]:cursor-default data-[disabled]:opacity-40",

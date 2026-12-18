@@ -33,7 +33,7 @@ function DropdownMenuContent({
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
           className={cn(
-            "popup-motion max-h-[min(var(--available-height),20rem)] min-w-[10rem] max-w-[20rem] overflow-x-hidden overflow-y-auto rounded-md border border-border-pop bg-pop py-1.5 shadow-popover outline-none",
+            "popup-motion max-h-[min(var(--available-height),20rem)] min-w-[10rem] max-w-[20rem] overflow-x-hidden overflow-y-auto rounded-md border border-border-pop bg-pop p-px shadow-popover outline-none",
             className,
           )}
           {...props}
@@ -44,7 +44,7 @@ function DropdownMenuContent({
 }
 
 const ITEM =
-  "flex min-h-8 w-full cursor-pointer items-center gap-1.5 px-3 py-1 text-left text-xs text-fg outline-none select-none pointer-coarse:min-h-11 data-[highlighted]:bg-hover data-[disabled]:cursor-not-allowed data-[disabled]:text-faint [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5";
+  "flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-sm px-[11px] py-1 text-left text-xs text-fg outline-none select-none pointer-coarse:min-h-11 data-[highlighted]:bg-hover data-[disabled]:cursor-not-allowed data-[disabled]:text-faint [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5";
 
 function DropdownMenuItem({ className, ...props }: MenuPrimitive.Item.Props) {
   return <MenuPrimitive.Item data-slot="dropdown-menu-item" className={cn(ITEM, className)} {...props} />;
@@ -56,11 +56,11 @@ function DropdownMenuRadioGroup({ ...props }: MenuPrimitive.RadioGroup.Props) {
 
 function DropdownMenuRadioItem({ className, children, ...props }: MenuPrimitive.RadioItem.Props) {
   return (
-    <MenuPrimitive.RadioItem data-slot="dropdown-menu-radio-item" className={cn(ITEM, "relative pr-8", className)} {...props}>
+    <MenuPrimitive.RadioItem data-slot="dropdown-menu-radio-item" className={cn(ITEM, "relative pr-[31px]", className)} {...props}>
       {children}
       <span
         data-slot="dropdown-menu-radio-item-indicator"
-        className="pointer-events-none absolute right-2 flex items-center justify-center text-fg [&_svg]:size-3.5"
+        className="pointer-events-none absolute right-[7px] flex items-center justify-center text-fg [&_svg]:size-3.5"
       >
         <MenuPrimitive.RadioItemIndicator>
           <CheckIcon />

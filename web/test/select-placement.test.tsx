@@ -206,12 +206,13 @@ test("the list is the menus' sheet: a floating card with a hairline frame and th
   assert.match(popup.className, /\bbg-pop\b/);
   assert.match(popup.className, /\brounded-md\b/, "the floating layers' corner");
   assert.match(popup.className, /\bshadow-popover\b/, "the floating layers' shadow");
-  assert.match(popup.className, /\bpy-1\.5\b/, "6px above the first row");
+  assert.match(popup.className, /\bp-px\b/, "1px inside the frame, so a row sits 2px in on both axes");
   assert.match(popup.className, /font-mono/, "the chip's mono");
   assert.match(popup.className, /min-w-\[max\(var\(--anchor-width\),10rem\)\]/, "never a sliver under a short chip");
   assert.match(popup.className, /max-w-\[min\(var\(--available-width\),20rem\)\]/, "never wider than 20rem");
   const row = popup.querySelector<HTMLElement>('[role="option"]')!;
   assert.match(row.className, /\bmin-h-8\b/, "32px rows");
-  assert.match(row.className, /\bpx-3\b/, "text 12px in, under a field's own text");
+  assert.match(row.className, /\brounded-sm\b/, "a 4px corner, the list's 6px less that 2px");
+  assert.match(row.className, /\bpx-\[11px\]/, "text 13px in (1 + 1 + 11), under a field's own (1 + 12)");
   assert.match(row.className, /pointer-coarse:min-h-11/, "44px under a finger");
 });
