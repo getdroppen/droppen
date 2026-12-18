@@ -97,6 +97,7 @@ export const ja: Record<string, string> = {
   "attach files (or paste into the message box)": "ファイルを添付（または入力欄に貼り付け）",
   "remove attachment": "添付を削除",
   "remove {{name}}": "{{name}} を削除",
+  "at most {{max}} attachments to a message, so these were not added: {{names}}": "1 件のメッセージに添付できるのは {{max}} 個までのため、次は追加されませんでした：{{names}}",
   "remove the failed attachment to send": "送信するには失敗した添付を削除してください",
   "drag to resize": "ドラッグで幅を調整",
   "view image": "画像を表示",

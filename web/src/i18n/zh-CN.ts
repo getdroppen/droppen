@@ -97,6 +97,7 @@ export const zhCN: Record<string, string> = {
   "attach files (or paste into the message box)": "附加文件（或直接粘贴到输入框）",
   "remove attachment": "移除附件",
   "remove {{name}}": "移除 {{name}}",
+  "at most {{max}} attachments to a message, so these were not added: {{names}}": "一条消息最多 {{max}} 个附件，以下未添加：{{names}}",
   "remove the failed attachment to send": "移除失败的附件后才能发送",
   "drag to resize": "拖拽调整宽度",
   "view image": "查看图片",

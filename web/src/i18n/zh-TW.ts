@@ -97,6 +97,7 @@ export const zhTW: Record<string, string> = {
   "attach files (or paste into the message box)": "附加檔案（或直接貼到輸入框）",
   "remove attachment": "移除附件",
   "remove {{name}}": "移除 {{name}}",
+  "at most {{max}} attachments to a message, so these were not added: {{names}}": "一則訊息最多 {{max}} 個附件，以下未加入：{{names}}",
   "remove the failed attachment to send": "移除失敗的附件後才能傳送",
   "drag to resize": "拖曳調整寬度",
   "view image": "檢視圖片",
