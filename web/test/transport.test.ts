@@ -159,5 +159,6 @@ test("the page's feed hub opens its socket through the current transport", async
   assert.match(addresses[0]!, /^minted:\/api\/events\?v=2/, "the address the transport minted, handed back to it");
   sockets[0]!.readyState = 1;
   sockets[0]!.onopen?.({});
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
   assert.deepEqual(events, ["open"]);
 });
