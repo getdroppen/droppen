@@ -89,8 +89,9 @@ function entries(bundle: OutputBundle): string[] {
  * `hub-pages.ts`'s chunk, then what it loads before it runs that the entry
  * has not loaded already (`/assets/…`, sorted): what a page a hub serves
  * fetches besides the local app's boot. Its own chunk first: no local page
- * loads it, so the worker tells a hub's page by it (`public/sw.js`
- * `servedByHub`).
+ * loads it. The worker precaches the set on a page a hub serves, as the
+ * shell it fetched says by its marker (`public/sw.js` `PRECACHE_CLOUD`,
+ * `bootSet`), and the shell's preload script fetches its scripts there.
  */
 export function hubPagesSet(bundle: OutputBundle): string[] {
   const boot = staticSet(bundle, entries(bundle));

@@ -27,7 +27,6 @@ import { WELCOME_PATH } from "@/features/setup/model";
 import { SetupToasts } from "@/features/setup/toast";
 import { cn } from "@/lib/cn";
 import { BrandMark } from "@/components/brand-mark";
-import { RegMark } from "@/components/reg-mark";
 import { RailHint } from "@/components/ui/rail-hint";
 import { applyFontSize } from "@/lib/font-size";
 import { applyThemeMode, MODE_ICONS, NEXT_MODE, storedThemeMode, type ThemeMode } from "@/lib/theme";
@@ -87,7 +86,7 @@ function ThemeToggle() {
       type="button"
       onClick={() => setMode(NEXT_MODE[mode])}
       title={t("theme: {{mode}} (click for {{next}})", { mode: t(mode), next: t(NEXT_MODE[mode]) })}
-      className="flex items-center gap-0.5 p-1 text-muted hover:bg-hover hover:text-fg max-[480px]:size-[28px] max-[480px]:justify-center max-[480px]:p-0 max-md:flex-row md:mb-2 md:flex-col"
+      className="flex items-center gap-0.5 rounded-sm p-1 text-muted hover:bg-hover hover:text-fg max-[480px]:size-[28px] max-[480px]:justify-center max-[480px]:p-0 max-md:flex-row md:mb-2 md:flex-col"
     >
       <Icon className="size-3.5" />
       <span className="font-mono text-[9px] text-faint max-[480px]:sr-only">{t(mode)}</span>
@@ -135,8 +134,8 @@ function AppsRail() {
               to="/apps/$id"
               params={{ id: a.id }}
               title={a.title}
-              className="flex size-8 items-center justify-center text-muted hover:bg-hover hover:text-fg"
-              activeProps={{ className: "!bg-fg !text-bg" }}
+              className="flex size-8 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg"
+              activeProps={{ className: "!bg-selected !text-fg" }}
             >
               <CodeIcon className="size-4" />
             </Link>
@@ -147,7 +146,7 @@ function AppsRail() {
                 e.preventDefault();
                 close.mutate(a.id);
               }}
-              data-signal="danger" className="absolute -top-0.5 -right-0.5 hidden size-3.5 items-center justify-center bg-danger text-white group-hover:flex"
+              data-signal="danger" className="absolute -top-0.5 -right-0.5 hidden size-3.5 items-center justify-center rounded-sm bg-danger text-white group-hover:flex"
             >
               <XIcon className="size-2.5" />
             </button>
@@ -207,7 +206,7 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
         <Menu.Trigger
           title={create.isError ? appLaunchErrorText(create.error, t) : t("new…")}
           className={cn(
-            "flex size-8 items-center justify-center hover:bg-hover hover:text-fg",
+            "flex size-8 items-center justify-center rounded-sm hover:bg-hover hover:text-fg",
             create.isError ? "text-danger" : "text-muted",
           )}
         >
@@ -491,7 +490,7 @@ function RootLayoutInner() {
           className={cn(
             // min-h (not h) on phones: `pb-safe` adds the home-indicator inset
             // on top of the 3rem bar rather than eating into it.
-            "pb-safe flex shrink-0 items-center border-border bg-panel max-[480px]:px-[8px] max-md:order-last max-md:min-h-12 max-md:w-full max-md:flex-row max-md:border-t min-[480px]:max-md:px-3 md:relative md:w-11 md:flex-col md:border-r",
+            "pb-safe flex shrink-0 items-center border-border bg-app max-[480px]:px-[8px] max-md:order-last max-md:min-h-12 max-md:w-full max-md:flex-row max-md:border-t min-[480px]:max-md:px-3 md:relative md:w-11 md:flex-col",
             deepView && "max-md:hidden",
           )}
         >
@@ -502,14 +501,12 @@ function RootLayoutInner() {
                 machine={routeMachine}
                 to="/sessions"
                 aria-label="Droppen"
-                className="flex items-center justify-center hover:opacity-80 max-[480px]:mr-[4px] max-[480px]:size-[28px] min-[480px]:max-md:mr-3 min-[480px]:max-md:size-8 max-md:shrink-0 md:mb-2 md:h-8 md:w-full md:border-b md:border-border"
+                className="flex items-center justify-center hover:opacity-80 max-[480px]:mr-[4px] max-[480px]:size-[28px] min-[480px]:max-md:mr-3 min-[480px]:max-md:size-8 max-md:shrink-0 md:mb-2 md:h-8 md:w-full"
               />
             }
           >
             <BrandMark size={20} title="Droppen" />
           </RailHint>
-          {/* The header seam: rail edge × the 32px header line every panel shares. */}
-          <RegMark className="top-[27px] right-[-5px]" />
           {/* On a short window the screens and apps scroll under the fixed
               brand and status ends instead of pushing them off; no scrollbar
               on a 44px rail. Entries keep their size rather than squeeze. */}
@@ -524,7 +521,7 @@ function RootLayoutInner() {
                     to={to}
                     aria-label={t(label)}
                     className={NAV_ITEM_CLASS}
-                    activeProps={{ className: "!bg-fg !text-bg" }}
+                    activeProps={{ className: "!bg-selected !text-fg" }}
                   />
                 }
               >
@@ -540,7 +537,7 @@ function RootLayoutInner() {
                   to="/settings"
                   aria-label={t("Settings")}
                   className={NAV_ITEM_CLASS}
-                  activeProps={{ className: "!bg-fg !text-bg" }}
+                  activeProps={{ className: "!bg-selected !text-fg" }}
                 />
               }
             >

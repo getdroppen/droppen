@@ -44,7 +44,7 @@ export function UnreadPill({ count, className }: { count: number; className?: st
       aria-label={label}
       data-unread={count}
       className={cn(
-        "inline-flex h-4 min-w-4 shrink-0 items-center justify-center bg-unread px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-bg",
+        "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-sm bg-unread px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-bg",
         className,
       )}
     >
@@ -81,7 +81,7 @@ export function BackgroundCount({ count, unit }: { count: number; unit: "session
       title={title}
       aria-label={title}
       data-activity="background"
-      className={cn("inline-flex h-4 shrink-0 items-center gap-1 px-1 font-mono text-[10px] leading-none tabular-nums", CHIP_CLASS.background)}
+      className={cn("inline-flex h-4 shrink-0 items-center gap-1 rounded-sm px-1 font-mono text-[10px] leading-none tabular-nums", CHIP_CLASS.background)}
     >
       <BackgroundDot />
       {count > 0 && count}
@@ -125,7 +125,7 @@ export function ActivityChipView({ row, alongsideBackground = false, className }
       title={title}
       data-activity={chip.kind}
       className={cn(
-        "inline-flex h-4 items-center gap-1 px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap",
+        "inline-flex h-4 items-center gap-1 rounded-sm px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap",
         alongsideBackground ? "min-w-0 @max-[9rem]/session-title:gap-0.5 @max-[9rem]/session-title:px-0.5" : "shrink-0",
         CHIP_CLASS[chip.kind],
         className,
@@ -167,7 +167,7 @@ export function StateCountChip({ kind, count, className }: { kind: "asking" | "w
       aria-label={title}
       data-activity={kind}
       className={cn(
-        "inline-flex h-4 shrink-0 items-center gap-1 px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap",
+        "inline-flex h-4 shrink-0 items-center gap-1 rounded-sm px-1 font-mono text-[10px] leading-none font-medium whitespace-nowrap",
         CHIP_CLASS[kind],
         className,
       )}
