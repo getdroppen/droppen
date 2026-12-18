@@ -6,39 +6,6 @@
 
 use super::*;
 
-/// The paths of instance `name`'s server on `home`, a temporary directory of
-/// the test's own, returned only once both databases they name, the
-/// instance's and the machine's state one, are under `home` and neither
-/// `DROPPEN_CONFIG_DIR` nor `DROPPEN_DATA_DIR` is set in this process.
-/// [`Paths`] follows either, and a server booting here would then make an
-/// identity and forget messages on their way in another install's files;
-/// this fails before anything is opened or written instead.
-fn paths_on(home: &tempfile::TempDir, name: &str) -> Arc<Paths> {
-    let paths = Paths::for_instance(home.path().to_path_buf(), name);
-    for db in [paths.instance_db(), paths.config_db()] {
-        assert!(
-            db.starts_with(home.path()),
-            "{} is outside the test's home {}: unset DROPPEN_CONFIG_DIR and DROPPEN_DATA_DIR to run these tests",
-            db.display(),
-            home.path().display()
-        );
-    }
-    for variable in ["DROPPEN_CONFIG_DIR", "DROPPEN_DATA_DIR"] {
-        assert!(
-            std::env::var_os(variable).is_none(),
-            "{variable} is set in this test process, so these tests would use another install's files: unset it to run them"
-        );
-    }
-    Arc::new(paths)
-}
-
-/// This server, on a home of its own ([`paths_on`]).
-fn this_server() -> (tempfile::TempDir, ComposerPrefsStore) {
-    let home = tempfile::tempdir().expect("tempdir");
-    let store = ComposerPrefsStore::new(paths_on(&home, droppen_instance::instance::DEFAULT_INSTANCE));
-    (home, store)
-}
-
 /// What a message carried, as the route settles it.
 fn sent(model: Option<&str>, effort: Option<&str>) -> ComposerChoice {
     choice(model, effort)
@@ -60,7 +27,7 @@ async fn settle(store: &ComposerPrefsStore, sending: &Sending, carried: Composer
 #[tokio::test]
 async fn of_two_messages_on_their_way_the_later_ones_settings_stay() {
     for later_first in [false, true] {
-        let (_dir, store) = this_server();
+        let (_dir, store) = store();
         store
             .update(Source::Acp, ModelRule::NAMED, Some("s1"), &choice(Some("model-0"), Some("low")))
             .await
@@ -86,7 +53,7 @@ async fn of_two_messages_on_their_way_the_later_ones_settings_stay() {
 /// it was made in: the message's other settings go in.
 #[tokio::test]
 async fn a_pick_made_while_a_message_is_on_its_way_stays_in_its_own_field() {
-    let (_dir, store) = this_server();
+    let (_dir, store) = store();
     store
         .update(Source::Acp, ModelRule::NAMED, Some("s1"), &choice(Some("model-0"), Some("low")))
         .await
@@ -105,7 +72,7 @@ async fn a_pick_made_while_a_message_is_on_its_way_stays_in_its_own_field() {
 /// and one handed over after it does.
 #[tokio::test]
 async fn what_one_message_settled_holds_off_only_messages_handed_over_before_it() {
-    let (_dir, store) = this_server();
+    let (_dir, store) = store();
     let first = store.sending(Source::Acp, "s1");
     let second = store.sending(Source::Acp, "s1");
     settle(&store, &second, sent(Some("model-2"), None)).await;
@@ -131,7 +98,7 @@ fn the_other_server(dir: &tempfile::TempDir) -> ComposerPrefsStore {
 /// stays, in its own field, once the message is taken.
 #[tokio::test]
 async fn a_pick_made_on_the_other_server_while_a_message_is_on_its_way_stays() {
-    let (dir, here) = this_server();
+    let (dir, here) = store();
     let there = the_other_server(&dir);
     here.update(Source::Acp, ModelRule::NAMED, Some("s1"), &choice(Some("model-0"), Some("low")))
         .await
@@ -150,7 +117,7 @@ async fn a_pick_made_on_the_other_server_while_a_message_is_on_its_way_stays() {
 #[tokio::test]
 async fn of_two_messages_on_their_way_on_two_servers_the_later_ones_settings_stay() {
     for later_first in [false, true] {
-        let (dir, here) = this_server();
+        let (dir, here) = store();
         let there = the_other_server(&dir);
         let x = here.sending(Source::Acp, "s1");
         let y = there.sending(Source::Acp, "s1");
@@ -172,7 +139,7 @@ async fn of_two_messages_on_their_way_on_two_servers_the_later_ones_settings_sta
 /// The marks of messages on their way go once none is: none is left behind.
 #[tokio::test]
 async fn no_mark_is_left_once_no_message_is_on_its_way() {
-    let (dir, here) = this_server();
+    let (dir, here) = store();
     let there = the_other_server(&dir);
     let x = here.sending(Source::Acp, "s1");
     let y = there.sending(Source::Acp, "s1");
@@ -185,7 +152,7 @@ async fn no_mark_is_left_once_no_message_is_on_its_way() {
 }
 
 /// The server of instance `name` on the machine, over its state database;
-/// a restart of [`this_server`], when `name` is its.
+/// a restart of the one [`store`] is, when `name` is that one's.
 fn server_of(dir: &tempfile::TempDir, name: &str) -> ComposerPrefsStore {
     ComposerPrefsStore::new(paths_on(dir, name))
 }
@@ -209,7 +176,7 @@ fn marks_of_s1(store: &ComposerPrefsStore) -> Option<String> {
 /// under, as it would have, and once it is taken no mark is left.
 #[tokio::test]
 async fn a_restarted_server_forgets_what_it_left_on_its_way_and_not_what_another_instance_has() {
-    let (dir, before) = this_server();
+    let (dir, before) = store();
     let other = server_of(&dir, "other");
     assert_eq!((boot(&before), boot(&other)), (0, 0));
     // Its server stopped with it on its way: it is never dropped.
@@ -250,7 +217,7 @@ fn of_the_same_name_elsewhere(dir: &tempfile::TempDir) -> (tempfile::TempDir, Co
 #[cfg(unix)]
 #[tokio::test]
 async fn a_server_of_the_same_name_booting_with_its_own_data_leaves_a_message_on_its_way_here() {
-    let (dir, here) = this_server();
+    let (dir, here) = store();
     assert_eq!(boot(&here), 0);
     let on_its_way = here.sending(Source::Acp, "s1");
 
@@ -271,7 +238,7 @@ async fn a_server_of_the_same_name_booting_with_its_own_data_leaves_a_message_on
 /// with the rows, so they go with the sweep of the sessions that are gone.
 #[tokio::test]
 async fn marks_left_of_a_session_with_no_row_are_swept_with_the_rows() {
-    let (_dir, store) = this_server();
+    let (_dir, store) = store();
     std::mem::forget(store.sending(Source::Acp, "gone"));
     assert_eq!(store.session_keys(), ["acp/gone"]);
     store.prune_orphans(&HashSet::new(), &HashSet::from([Source::Acp]));
