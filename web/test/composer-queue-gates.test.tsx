@@ -456,7 +456,7 @@ test("a queued message refused once goes again with ▶ under the id it was queu
  */
 async function mountTwoPanes(transport: Transport, source: Source, id: string, initial: FeedState, opts: { live?: boolean } = {}) {
   harness.openLocalMachine(transport);
-  let current = { detail: initial, live: opts.live ?? true, both: false };
+  let current = { detail: initial, live: opts.live ?? true, both: false, first: true };
   const moves = new Set<(next: typeof current) => void>();
   const drafts = createDraftStore();
   function Pane({ hidden = false }: { hidden?: boolean }) {
@@ -465,7 +465,7 @@ async function mountTwoPanes(transport: Transport, source: Source, id: string, i
       moves.add(setState);
       return () => void moves.delete(setState);
     }, []);
-    if (hidden && !state.both) return null;
+    if (hidden ? !state.both : !state.first) return null;
     return (
       <div data-pane={hidden ? "b" : "a"}>
         <Composer source={source} id={id} detail={state.detail} live={state.live} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
@@ -490,6 +490,8 @@ async function mountTwoPanes(transport: Transport, source: Source, id: string, i
   return {
     ...page,
     second: () => to({ both: true }),
+    /** The first pane closed, the second left open. */
+    closeFirst: () => to({ first: false }),
     live: (live: boolean) => to({ live }),
     unmount: () => {
       flushSessionDraft();
@@ -556,6 +558,30 @@ test("two panes on one session each queue a message: both are kept, in the order
   await until("both sent", () => messages(posted).length === 2);
   await settle(150);
   assert.deepEqual(messages(posted), ["from the left", "from the right"], "each once, in order");
+});
+
+test("a send out in one pane, that pane closed, and the send answered: the other pane's queued message goes on its own", async (t) => {
+  const posted: Posted[] = [];
+  const id = "two-panes-handover";
+  const first = held();
+  const page = await mountTwoPanes(device(posted, { gate: () => (messages(posted).length === 1 ? first.wait() : Promise.resolve()) }), "claude", id, feed("claude", id));
+  t.after(() => {
+    page.unmount();
+    localStorage.clear();
+  });
+  await page.second();
+  await settle();
+  await typeAndSendIn("a", "first, from the left");
+  await until("the left one out", () => messages(posted).length === 1);
+  // The right pane's message waits behind the one out: the session's send lock is the left pane's.
+  await typeAndSendIn("b", "then, from the right");
+  await settle();
+  assert.deepEqual(storedTexts("claude", id), ["first, from the left", "then, from the right"]);
+  await page.closeFirst();
+  await settle();
+  await act(async () => first.release());
+  await until("the right one goes, with nothing pressed", () => messages(posted).length === 2);
+  assert.deepEqual(messages(posted), ["first, from the left", "then, from the right"]);
 });
 
 /* ── offline is the composer's to wait out, not the query client's ──────── */
