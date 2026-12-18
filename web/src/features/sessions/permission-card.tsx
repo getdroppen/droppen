@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleNotchIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -59,6 +59,10 @@ export function PermissionCard({
 }) {
   const api = useApi();
   const [local, setLocal] = useState<SessionPermission | null>(null);
+  // Taken as a decision is sent, given back once it settles. The card greys
+  // out (`busy`) only at the next render, and a press before that — a double
+  // tap, Allow then Deny — would be a second, contradicting POST.
+  const inFlight = useRef(false);
   const decide = useMutation({
     mutationFn: async (decision: Decision) => {
       if (!session) throw new Error("no session to respond to");
@@ -74,7 +78,15 @@ export function PermissionCard({
       const settled = settledPermissionOf(error);
       if (settled) setLocal(settled);
     },
+    onSettled: () => {
+      inFlight.current = false;
+    },
   });
+  const send = (decision: Decision) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    decide.mutate(decision);
+  };
   const permission = effectivePermission(record, local) ?? record;
   const refusal = decide.error && !settledPermissionOf(decide.error) ? errorText(decide.error) : null;
   return (
@@ -82,8 +94,8 @@ export function PermissionCard({
       permission={permission}
       busy={decide.isPending}
       error={refusal}
-      onSelect={session ? (optionId) => decide.mutate({ kind: "select", optionId }) : undefined}
-      onCancel={session ? () => decide.mutate({ kind: "cancel" }) : undefined}
+      onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
+      onCancel={session ? () => send({ kind: "cancel" }) : undefined}
     />
   );
 }

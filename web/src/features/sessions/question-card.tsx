@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -86,6 +86,10 @@ export function QuestionCard({
     if (storage && draftKey) writeQuestionDraft(storage, draftKey, next);
   };
   const [local, setLocal] = useState<SessionQuestion | null>(null);
+  // Taken as an answer (or a dismissal) is sent, given back once it settles:
+  // the fieldset disables the card only at the next render, and a tap before
+  // that — the same option twice, or another one — would be a second POST.
+  const inFlight = useRef(false);
   const settle = useMutation({
     mutationFn: async (action: Settle) => {
       if (!session || !record) throw new Error("no question to answer");
@@ -116,7 +120,15 @@ export function QuestionCard({
       const settled = settledQuestionOf(error);
       if (settled) setLocal(settled);
     },
+    onSettled: () => {
+      inFlight.current = false;
+    },
   });
+  const send = (action: Settle) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    settle.mutate(action);
+  };
   // A lost race is not an error to show: the card simply turns into what the
   // winner left, who and when included.
   const refusal = settle.error && !settledQuestionOf(settle.error) ? errorText(settle.error) : null;
@@ -146,8 +158,8 @@ export function QuestionCard({
       busy={settle.isPending}
       error={refusal}
       onDraft={setStoredDraft}
-      onSubmit={answerable ? (body) => settle.mutate({ kind: "answer", body }) : undefined}
-      onDismiss={answerable ? () => settle.mutate({ kind: "dismiss" }) : undefined}
+      onSubmit={answerable ? (body) => send({ kind: "answer", body }) : undefined}
+      onDismiss={answerable ? () => send({ kind: "dismiss" }) : undefined}
     />
   );
 }
@@ -340,7 +352,8 @@ function OpenQuestion({
                   onKeyDown={(e) => {
                     // Only where the field is the whole answer: on a card with
                     // more to fill in, Enter in one field must not send the lot.
-                    if (!tap || e.key !== "Enter" || isImeKeydown(e)) return;
+                    // Held down, it is still one press.
+                    if (!tap || e.key !== "Enter" || e.repeat || isImeKeydown(e)) return;
                     e.preventDefault();
                     send(draft);
                   }}
