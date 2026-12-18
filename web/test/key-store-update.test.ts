@@ -33,6 +33,8 @@ interface FakeRequest {
  * of writes abort instead, their writes dropped (as a full disk does).
  */
 function serialIndexedDb() {
+  // A key range as `getAllKeys` takes one (Node has none): what the key store lists its records by.
+  (globalThis as { IDBKeyRange?: unknown }).IDBKeyRange ??= { bound: (lower: string, upper: string) => ({ lower, upper }) };
   const data = new Map<string, unknown>();
   const state = { abortCommits: 0, commits: 0, aborts: 0 };
   const waiting: (() => void)[] = [];
@@ -65,6 +67,8 @@ function serialIndexedDb() {
         get: (k: string) => request(() => (staged.has(k) ? staged.get(k)?.value : data.get(k))),
         put: (v: unknown, k: string) => request(() => void staged.set(k, { value: v })),
         delete: (k: string) => request(() => void staged.set(k, null)),
+        getAllKeys: (range: { lower: string; upper: string }) =>
+          request(() => [...new Set([...data.keys(), ...staged.keys()])].filter((k) => (staged.has(k) ? staged.get(k) !== null : true) && k >= range.lower && k <= range.upper).sort()),
       }),
     };
     const settle = () => {
@@ -245,4 +249,24 @@ test("a wrap key kept but handed back as nothing, in a store that keeps new keys
   assert.equal(await store.get("uk/a-2/0"), undefined, "what the old key sealed is forgotten");
   assert.deepEqual(await vault.epochs(), [1]);
   assert.equal(await vault.withRaw(1, async (key) => Buffer.from(key).toString("hex")), Buffer.from(k1).toString("hex"));
+});
+
+test("a wrap key lost alone, what it sealed and the list naming it left behind, is replaced with those forgotten: an epoch held before is taken again, and every epoch opens", async () => {
+  const store = new MemoryKeyStore();
+  const vault = new UserKeyVault(store, "a-3");
+  const k0 = raw();
+  assert.ok(await vault.put(0, k0));
+  // The wrap key gone (a browser that dropped it), its record of epoch 0 and the list still there.
+  await forgetLocalWrapKey(store);
+  assert.deepEqual(await vault.epochs(), [0]);
+  const k1 = raw();
+  assert.ok(await vault.put(1, k1));
+  assert.deepEqual(await vault.epochs(), [1], "what the lost key sealed is forgotten, its place in the list too");
+  assert.equal(await store.get("uk/a-3/0"), undefined);
+  // Another device sends epoch 0 again: taken, and both open.
+  assert.ok(await vault.put(0, k0), "epoch 0, sent again, is kept");
+  const back = await vault.withAllRaw(async (keys) => new Map(keys.map((k) => [k.epoch, Buffer.from(k.key).toString("hex")])));
+  assert.deepEqual([...back.keys()], [0, 1]);
+  assert.equal(back.get(0), Buffer.from(k0).toString("hex"));
+  assert.equal(back.get(1), Buffer.from(k1).toString("hex"));
 });

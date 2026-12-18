@@ -57,9 +57,13 @@ export function localWrapKey(store: KeyStore): Promise<CryptoKey> {
             if (isAesKey(last)) return last;
             console.warn("keyring: the device-local key will never open again: what it sealed is forgotten, and other devices send it again");
           }
+          // None kept at all, yet records sealed under one (a browser that lost the key alone): that key is gone as surely —
+          // what it sealed, and the lists naming it, would be taken for held. A store that cannot list them has nothing to say.
+          const lost = again !== undefined || store.list ? await sealedLocally(store) : [];
+          if (again === undefined && lost.length) console.warn("keyring: the device-local key is gone: what it sealed is forgotten, and other devices send it again");
           // The new key and the forgetting of what the old one sealed in one commit: a store that will not take it changes
           // nothing (the old key and what it sealed stay), and none of it goes if another page's new key is taken instead.
-          return fresh(again !== undefined ? await sealedLocally(store) : []);
+          return fresh(lost);
         }),
     });
     key.catch(() => localKeys.delete(store));
