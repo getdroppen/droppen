@@ -654,14 +654,14 @@ export function SessionDetailInner({
     () => (source === "claude" ? ({ source, id } as SubagentCtx) : undefined),
     [source, id],
   );
+  // Questions are answered only where this page drives the session — not on
+  // another device's, a copy, or another instance's: there a card is a record.
+  const showingCopy = useShowingCopy();
+  const answersHere = !readOnly && !showingCopy && data?.summary.scope !== "external";
   // What became of each question the agent asked, for the cards in the
   // transcript. Keyed on the list itself, which `applyStateFrame` holds by
   // identity until a question opens or closes — so a state frame twice a second
   // hands the context the same object, and no card hears about it.
-  // Answered only where this page drives the session: not another device's,
-  // not from a copy, not another instance's — there a card is a record.
-  const showingCopy = useShowingCopy();
-  const answersHere = !readOnly && !showingCopy && data?.summary.scope !== "external";
   const questionIndex = useMemo<QuestionIndex>(
     () => ({ session: answersHere ? subagentSession : undefined, byToolUse: questionsByToolUse(data?.questions) }),
     [answersHere, subagentSession, data?.questions],
