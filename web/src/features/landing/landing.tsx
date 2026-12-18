@@ -192,7 +192,7 @@ function Hero({
       <div
         aria-hidden="true"
         data-shape=""
-        className="pointer-events-none absolute top-1/2 left-1/2 h-[44rem] w-[76rem] -translate-x-1/2 -translate-y-1/2 [mask-image:radial-gradient(closest-side,black_0%,black_38%,rgb(0_0_0/0.94)_54%,rgb(0_0_0/0.55)_72%,rgb(0_0_0/0.16)_87%,transparent_100%)] bg-bg/88 max-md:h-[32rem] max-md:w-[150vw] max-md:bg-bg"
+        className="pointer-events-none absolute top-1/2 left-1/2 h-[44rem] w-[76rem] -translate-x-1/2 -translate-y-1/2 [mask-image:radial-gradient(closest-side,black_0%,black_38%,rgb(0_0_0/0.94)_54%,rgb(0_0_0/0.55)_72%,rgb(0_0_0/0.16)_87%,transparent_100%)] bg-bg/88 max-md:h-[44rem] max-md:w-[190vw] max-md:bg-bg max-md:[mask-image:radial-gradient(closest-side,black_0%,black_80%,rgb(0_0_0/0.6)_90%,transparent_100%)]"
         style={{
           backgroundImage: `url("data:image/svg+xml,%3Csvg width='180' height='180' viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' opacity='.22' filter='url(%23n)'/%3E%3C/svg%3E")`,
         }}
@@ -200,7 +200,7 @@ function Hero({
       <div
         aria-hidden="true"
         data-shape=""
-        className="pointer-events-none absolute top-1/2 left-1/2 h-[46rem] w-[86rem] -translate-x-1/2 -translate-y-1/2 backdrop-blur-xl [mask-image:radial-gradient(closest-side,black_0%,rgb(0_0_0/0.85)_30%,rgb(0_0_0/0.4)_58%,rgb(0_0_0/0.1)_80%,transparent_100%)] max-md:h-[34rem] max-md:w-[145vw]"
+        className="pointer-events-none absolute top-1/2 left-1/2 h-[46rem] w-[86rem] -translate-x-1/2 -translate-y-1/2 backdrop-blur-xl [mask-image:radial-gradient(closest-side,black_0%,rgb(0_0_0/0.85)_30%,rgb(0_0_0/0.4)_58%,rgb(0_0_0/0.1)_80%,transparent_100%)] max-md:h-[46rem] max-md:w-[190vw]"
       />
       <div className="relative z-10 mx-auto flex w-full max-w-[46rem] flex-col items-center text-center">
         <h1 className="relative mb-6 max-w-[14em] text-6xl leading-display font-semibold tracking-tighter text-balance text-fg cjk-wrap cjk-keep max-md:mb-4 max-md:max-w-[11em] max-md:text-3xl max-md:leading-display">

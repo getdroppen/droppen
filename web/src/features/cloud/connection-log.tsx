@@ -194,10 +194,23 @@ export function ConnectionLogView({ log = connLog, connection = connectionNow }:
   const list = useRef<HTMLOListElement>(null);
   // At the newest line (scrolled to the end): stays there as lines come.
   const atEnd = useRef(true);
-  useLayoutEffect(() => {
+  // Where the list last moved itself to (its end then).
+  const stuckAt = useRef<number | null>(null);
+  const stick = () => {
     const el = list.current;
-    if (el && atEnd.current) el.scrollTop = el.scrollHeight;
-  }, [drawn]);
+    if (!el || !atEnd.current) return;
+    el.scrollTop = el.scrollHeight;
+    stuckAt.current = el.scrollTop;
+  };
+  useLayoutEffect(stick, [drawn]);
+  // A webfont that arrives after the first paint wraps the lines anew; the newest one stays in view.
+  useEffect(() => {
+    const fonts = document.fonts as FontFaceSet | undefined;
+    fonts?.addEventListener("loadingdone", stick);
+    // One that landed between the first paint and this effect has fired its event already.
+    stick();
+    return () => fonts?.removeEventListener("loadingdone", stick);
+  }, []);
   const filterName: Record<ConnFilter, string> = { all: t("all"), events: t("events"), problems: t("problems") };
   return (
     <div data-testid="connection-log" className="flex min-h-0 flex-1 flex-col gap-2">
@@ -230,14 +243,21 @@ export function ConnectionLogView({ log = connLog, connection = connectionNow }:
           "What this browser's connections to your devices did, kept in this tab for the last 30 minutes. Device ids are hashed, and text that is not Droppen's own is withheld: no tokens, keys, messages, names, paths or addresses are kept. Copy the newest (up to 60,000 characters) or download all of it to send for analysis.",
         )}
       </p>
+      {/* No scroll anchoring: when the lines rewrap, the browser's own nudge to keep a line in place
+          would read here as the reader scrolling away, and the list would stop following the newest. */}
       <ol
         ref={list}
         data-testid="connection-log-list"
         onScroll={(e) => {
           const el = e.currentTarget;
-          atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          const near = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          // The list's own move, read after the lines grew under it, says nothing of the reader:
+          // still following, still where it moved itself to. Anywhere else is the reader's.
+          if (!near && atEnd.current && stuckAt.current !== null && Math.abs(el.scrollTop - stuckAt.current) < 1) return;
+          stuckAt.current = null;
+          atEnd.current = near;
         }}
-        className="min-h-0 flex-1 overflow-y-auto border-t border-border pt-1 font-mono text-2xs leading-4"
+        className="min-h-0 flex-1 overflow-y-auto border-t border-border pt-1 font-mono text-2xs leading-4 [overflow-anchor:none]"
       >
         {shown.length > drawn.length && (
           <li>

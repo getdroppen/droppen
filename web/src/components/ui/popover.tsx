@@ -17,7 +17,7 @@ export function PopoverContent({
     <BasePopover.Portal>
       <BasePopover.Positioner side={side} sideOffset={4} className="z-50 outline-none">
         <BasePopover.Popup
-          className={cn("popup-motion border border-border-strong bg-bg p-3 outline-none", className)}
+          className={cn("popup-motion rounded-md border border-border-pop bg-pop p-3 shadow-popover outline-none", className)}
         >
           {children}
         </BasePopover.Popup>

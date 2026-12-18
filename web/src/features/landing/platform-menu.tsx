@@ -67,7 +67,7 @@ export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | n
       >
         <CaretDownIcon aria-hidden="true" className="size-4 transition-transform duration-150 group-data-[popup-open]:rotate-180" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="bottom" align="start" sideOffset={4} anchor={anchor} data-testid="platform-menu" className="w-60 py-1">
+      <DropdownMenuContent side="bottom" align="start" sideOffset={4} anchor={anchor} data-testid="platform-menu" className="w-60">
         {PLATFORMS.map((id) => {
           const current = APP_BUILD[id] === "current";
           const note = MENU_NOTES[id];
