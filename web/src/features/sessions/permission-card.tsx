@@ -95,7 +95,7 @@ export function PermissionCard({
   // settles. The card greys out only at the next render, and a press before
   // that — a double tap, Allow then Deny — would be a second, contradicting POST.
   const target = useMemo<PermissionTarget | null>(
-    () => (session ? { machine, source: session.source, id: session.id, requestId: record.requestId } : null),
+    () => (session ? { machine, kind: "permission" as const, source: session.source, id: session.id, requestId: record.requestId } : null),
     [machine, session?.source, session?.id, record.requestId],
   );
   const busy = useDecisionInFlight(target);

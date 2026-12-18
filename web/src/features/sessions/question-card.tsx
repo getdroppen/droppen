@@ -161,7 +161,7 @@ function RequestCard({
   // the fieldset disables the card only at the next render, and a tap before
   // that — the same option twice, or another one — would be a second POST.
   const target = useMemo<QuestionTarget | null>(
-    () => (session && requestId ? { machine, source: session.source, id: session.id, requestId } : null),
+    () => (session && requestId ? { machine, kind: "question" as const, source: session.source, id: session.id, requestId } : null),
     [machine, session?.source, session?.id, requestId],
   );
   const busy = useDecisionInFlight(target);

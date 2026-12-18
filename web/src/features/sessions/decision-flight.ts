@@ -33,15 +33,22 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { MachineKey } from "@/lib/machines/key";
 import { questionIsOpen, type QuestionState } from "./session-questions";
 
-/** What a decision decides: the request, on its session, on its machine. */
+/** What a decision decides: the request (a permission prompt or a question), on its session, on its machine. */
 export interface DecisionTarget {
   machine: MachineKey;
+  kind: DecisionKind;
   source: string;
   id: string;
   requestId: string;
 }
 
-/** How many of the device's answers are kept: enough for every card on screen. */
+export type DecisionKind = "permission" | "question";
+
+/**
+ * How many of the device's answers, and of the requests a decision of this
+ * page's is in doubt on, are kept of each kind: enough for every card on
+ * screen. A kind's own make room for it, never the other's.
+ */
 const KEPT = 64;
 
 const flying = new Set<string>();
@@ -65,17 +72,40 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener);
 };
 
-const keyOf = (target: DecisionTarget) => `${target.machine}\n${target.source}/${target.id}\n${target.requestId}`;
+const keyOf = (target: DecisionTarget) => `${target.kind}\n${target.machine}\n${target.source}/${target.id}\n${target.requestId}`;
+const kindOf = (key: string) => key.slice(0, key.indexOf("\n"));
 
-/** `map` with `key` set last, its oldest let go past [`KEPT`]: the order things were set in. */
-function keep<T>(map: Map<string, T>, key: string, value: T): void {
+/**
+ * `map` with `key` set last, the oldest of its kind let go past [`KEPT`] in
+ * the order things were set in; only those `spare` says can go.
+ */
+function keep<T>(map: Map<string, T>, key: string, value: T, spare: (key: string, value: T) => boolean = () => true): void {
   map.delete(key);
   map.set(key, value);
-  for (const old of map.keys()) {
-    if (map.size <= KEPT) break;
+  const kind = kindOf(key);
+  let count = 0;
+  for (const other of map.keys()) if (kindOf(other) === kind) count++;
+  for (const [old, held] of map) {
+    if (count <= KEPT) break;
+    if (old === key || kindOf(old) !== kind || !spare(old, held)) continue;
     map.delete(old);
+    count--;
   }
 }
+
+/**
+ * A request in doubt that can be let go to make room. Not one a decision is
+ * on its way for, nor one shut until known that the session's state has not
+ * listed decided: those are what keep a second decision from going with
+ * nothing reconciled, and they go only as they settle. The rest needs no
+ * look before a decision: it may be decided again already, or the session's
+ * state lists it decided and its record stands for it (listed open again
+ * after that, it was taken back).
+ */
+const spareDoubt = (key: string, doubt: Doubt) => !flying.has(key) && (doubt.shut === null || doubt.listed);
+
+/** `doubts` with `key`'s doubt set last: see [`spareDoubt`]. */
+const keepDoubt = (key: string, doubt: Doubt) => keep(doubts, key, doubt, spareDoubt);
 
 /**
  * Take `target` for a decision: false when one is already on its way, from
@@ -87,7 +117,7 @@ export function takeDecision(target: DecisionTarget, look = false): boolean {
   const key = keyOf(target);
   if (flying.has(key) || ((doubts.get(key)?.shut ?? null) !== null) !== look) return false;
   flying.add(key);
-  if (!look && !doubts.has(key)) keep(doubts, key, { shut: null, listed: false, moved: 0 });
+  if (!look && !doubts.has(key)) keepDoubt(key, { shut: null, listed: false, moved: 0 });
   changed();
   return true;
 }
@@ -124,7 +154,7 @@ export function confirmDecision(target: DecisionTarget, record: unknown): void {
 export function noteRefused(target: DecisionTarget): void {
   const key = keyOf(target);
   const doubt = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
-  if (!doubts.has(key)) keep(doubts, key, doubt);
+  if (!doubts.has(key)) keepDoubt(key, doubt);
   if (doubt.shut !== "seen") {
     doubt.shut = "seen";
     changed();
@@ -167,8 +197,8 @@ export function useListedDecisions(
 ): void {
   const { machine, source, id } = session;
   useEffect(() => {
-    for (const permission of permissions ?? []) noteRecord({ machine, source, id, requestId: permission.requestId }, permission.state === "pending");
-    for (const question of questions ?? []) noteRecord({ machine, source, id, requestId: question.requestId }, questionIsOpen(question.state));
+    for (const permission of permissions ?? []) noteRecord({ machine, kind: "permission", source, id, requestId: permission.requestId }, permission.state === "pending");
+    for (const question of questions ?? []) noteRecord({ machine, kind: "question", source, id, requestId: question.requestId }, questionIsOpen(question.state));
   }, [machine, source, id, permissions, questions]);
 }
 
@@ -289,7 +319,7 @@ export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<
     record = TIMED_OUT;
   }
   const doubt = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
-  if (!doubts.has(key)) keep(doubts, key, doubt);
+  if (!doubts.has(key)) keepDoubt(key, doubt);
   // The session's state has said more of it since the look was sent: what the look read is older.
   if (doubt.moved !== sent) throw new DecisionUnconfirmed();
   if (record !== TIMED_OUT && record !== null && route.open(record)) {
