@@ -56,11 +56,13 @@ import { cacheSealed, cacheTransact } from "@/lib/local-cache";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
 import { foreignMirrorKey, metaKey, seg, streamPrefix, streamRecordKey } from "./mirror-keys";
+import { mergeOpened, nextOpened, type OpenedRef, warmRows } from "./mirror-opened";
 import { kvOf, type Transact } from "./mirror-store";
 import type { FeedCopy, IndexState, StatusState, SubscriptionProgress } from "./streams";
 
 export { namesOf } from "./copy-source";
 export { foreignMirrorKey, metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
+export { KEPT_OPENED, mergeOpened, nextOpened, WARM_SESSIONS, warmRows } from "./mirror-opened";
 export { type KvRequest, type KvStore, type Transact } from "./mirror-store";
 
 /** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
@@ -70,10 +72,6 @@ type SessionSummary = components["schemas"]["SessionSummary"];
 
 /** Bumped whenever a record changes shape; a record of another version is deleted. 2: sealed at rest. */
 export const MIRROR_SCHEMA = 2;
-/** Sessions opened on this device whose copies are kept. */
-export const KEPT_OPENED = 20;
-/** The most recently updated sessions kept warm (followed, and kept). */
-export const WARM_SESSIONS = 5;
 /** Of the sessions opened in this page, how many stay followed at once. */
 export const FOLLOWED_OPENED = 8;
 /**
@@ -117,12 +115,6 @@ export interface StoredCopy {
   ct: Uint8Array;
 }
 
-interface OpenedRef {
-  source: string;
-  id: string;
-  hex: string;
-}
-
 /** An opened-list entry at rest: the stream id in the clear (it is the store key's), which session it is sealed. */
 interface StoredOpened {
   hex: string;
@@ -135,23 +127,6 @@ interface StoredMeta {
   owner: string;
   machine: string;
   opened: StoredOpened[];
-}
-
-/** The opened list after `ref` was opened again: most recent first, at most `keep`. */
-export function nextOpened(list: readonly OpenedRef[], ref: OpenedRef, keep = KEPT_OPENED): OpenedRef[] {
-  return [ref, ...list.filter((o) => o.hex !== ref.hex)].slice(0, keep);
-}
-
-/** Merge this page's opened list over the stored one, by stream: this page's first, at most `keep`. */
-export function mergeOpened<T extends { hex: string }>(mine: readonly T[], theirs: readonly T[], keep = KEPT_OPENED): T[] {
-  const out: T[] = [];
-  for (const o of [...mine, ...theirs]) if (!out.some((x) => x.hex === o.hex)) out.push(o);
-  return out.slice(0, keep);
-}
-
-/** The `n` most recently updated rows. */
-export function warmRows(rows: readonly SessionSummary[], n = WARM_SESSIONS): SessionSummary[] {
-  return [...rows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, n);
 }
 
 const validState: Record<StreamKind, (state: unknown) => boolean> = {
