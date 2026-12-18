@@ -81,6 +81,7 @@ fn a_send_and_a_start_outwait_the_longest_opening_of_a_session() {
     assert_eq!(HTTP_TIMEOUT, Duration::from_secs(30));
     assert!(SPAWN_HTTP_TIMEOUT > droppen_provider::AGENT_OPEN_BUDGET, "{SPAWN_HTTP_TIMEOUT:?}");
     assert_eq!(SPAWN_HTTP_TIMEOUT - droppen_provider::AGENT_OPEN_BUDGET, HTTP_TIMEOUT);
+    assert_eq!(longer_wait(AGENTS_SEND_PATH), Some(SPAWN_HTTP_TIMEOUT));
     assert_eq!(longer_wait(AGENTS_SESSIONS_PATH), Some(SPAWN_HTTP_TIMEOUT));
     for path in [
         AGENTS_LIST_PATH,
