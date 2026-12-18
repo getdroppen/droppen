@@ -2970,3 +2970,296 @@ test("pins: this device's guard is kept as \"1\" under rh.hub.renewal.localAssur
   assert.equal(storage.getItem(key), null);
   assert.equal((await tabOf(a, null)).localAssured(), false);
 });
+
+test("the runner: a retry that falls due while its host is offline waits for the host to come back, without waking itself over and over", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [40, 60_000, 60_000] });
+  runner.start();
+  await until(() => runner.status("m-1").kind === "retrying");
+  assert.equal(agents.rotateCalls.length, 1);
+  // Offline before its retry is due: once it is, nothing can go until presence says the host is back.
+  link.set("m-1", "offline");
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  let looks = 0;
+  const off = runner.onChange(() => looks++);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  off();
+  assert.ok(looks <= 2, `the runner looked again ${looks} times in 150 ms with nothing it could do`);
+  assert.equal(agents.rotateCalls.length, 1, "and tried nothing");
+  assert.deepEqual(runner.status("m-1"), { kind: "offline" });
+  // Back: the retry goes at once, and it renews.
+  agents.rotateError = null;
+  link.set("m-1", "online");
+  await until(() => rotated(a).length === 1);
+  runner.stop();
+});
+
+test("the runner: a retry that fails is tried again at its next delay, with nothing else to wake the runner", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [20, 20, 20] });
+  runner.start();
+  await until(() => runner.status("m-1").kind === "stuck");
+  assert.equal(agents.rotateCalls.length, 4, "the first try and one for each delay");
+  runner.stop();
+});
+
+test("the runner: a look just before a retry is due wakes for it, though the clock moves on before the look ends", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  let t = 1_000_000;
+  // Armed: the next read of the clock gives `t`, and every read after it a moment later (the retry time).
+  let moveOn: number | null = null;
+  const now = () => {
+    if (moveOn === null) return t;
+    const read = t;
+    t = moveOn;
+    moveOn = null;
+    return read;
+  };
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [60_000, 60_000, 60_000], now });
+  runner.start();
+  await until(() => runner.status("m-1").kind === "retrying");
+  const at = (runner.status("m-1") as { atMs: number }).atMs;
+  agents.rotateError = null;
+  // Something else makes the runner look a moment before the retry is due — and the clock reaches it during that look.
+  t = at - 1;
+  let armed = true;
+  const off = runner.onChange(() => {
+    // The last word before what is due is read: the clock moves on right after that read.
+    if (armed) {
+      armed = false;
+      moveOn = at;
+    }
+  });
+  link.set("m-9", "online");
+  await until(() => rotated(a).length === 1, "the retry still goes, woken for");
+  off();
+  assert.equal(agents.rotateCalls.length, 2);
+  runner.stop();
+});
+
+test("the runner: a retry whose time went by while the hub's renewals were read again after the failure goes then, once — and not while its host is offline", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  let t = 1_000_000;
+  // Nothing the account says wakes the runner here (it says plenty during an attempt): only its own looks, presence and its timer.
+  const onChange = a.onChange.bind(a);
+  a.onChange = () => onChange(() => undefined);
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [40, 60_000, 60_000], now: () => t });
+  // The read after the failure is held while the clock passes the retry's time (a slow hub, a page asleep).
+  let release: (() => void) | null = null;
+  const rotations = a.api.rotations.bind(a.api);
+  a.api.rotations = async (token) => {
+    if (release === null && runner.status("m-1").kind === "retrying") {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return rotations(token);
+  };
+  runner.start();
+  await until(() => release !== null);
+  t += 100;
+  release!();
+  await until(() => agents.rotateCalls.length === 2, "tried again once its time went by");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(agents.rotateCalls.length, 2, "once");
+  // That one failed too. Offline when its next time goes by: nothing is tried, and the runner does not look again and again.
+  assert.equal(runner.status("m-1").kind, "retrying");
+  link.set("m-1", "offline");
+  t += 60_001;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  let looks = 0;
+  const off = runner.onChange(() => looks++);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  off();
+  assert.ok(looks <= 2, `the runner looked again ${looks} times in 150 ms with nothing it could do`);
+  assert.equal(agents.rotateCalls.length, 2);
+  // Back: it goes, and renews.
+  agents.rotateError = null;
+  link.set("m-1", "online");
+  await until(() => rotated(a).length === 1);
+  assert.equal(agents.rotateCalls.length, 3);
+  runner.stop();
+});
+
+test("the runner: a failed retry whose next time falls between two reads of the clock after it is still woken for", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  agents.rotateError = new Error("the device did not answer");
+  let t = 1_000_000;
+  // From `step` on, every read of the clock is a moment after the one before.
+  let step = 0;
+  const now = () => {
+    const read = t;
+    t += step;
+    return read;
+  };
+  const onChange = a.onChange.bind(a);
+  a.onChange = () => onChange(() => undefined);
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true }), renewOptions: quick, retryMs: [40, 60_000, 60_000], now });
+  // The hub's renewals read after the failure: then the clock stands just short of the retry's time, and reaches it as it is read.
+  const rotations = a.api.rotations.bind(a.api);
+  a.api.rotations = async (token) => {
+    const status = runner.status("m-1");
+    if (step === 0 && status.kind === "retrying") {
+      t = (status as { atMs: number }).atMs - 2;
+      step = 1;
+      agents.rotateError = null;
+    }
+    return rotations(token);
+  };
+  runner.start();
+  await until(() => rotated(a).length === 1, "the retry goes, woken for", 2_000);
+  assert.equal(agents.rotateCalls.length, 2);
+  runner.stop();
+});
+
+test("the runner: another host whose retry is due when one fails is looked at then, without its own wake (cleared before it ran)", async () => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.setAccept("m-3", { type: "devices", ids: [x.deviceId] });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  link.set("m-3", "online");
+  agents.rotateError = new Error("the device did not answer");
+  let t = 1_000_000;
+  const onChange = a.onChange.bind(a);
+  a.onChange = () => onChange(() => undefined);
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true, "m-3": true }), renewOptions: quick, retryMs: [60_000, 60_000, 60_000], now: () => t });
+  runner.start();
+  // Both tried once and failed (a look of their own each, as presence comes and goes).
+  for (let i = 0; i < 20 && !(runner.status("m-1").kind === "retrying" && runner.status("m-3").kind === "retrying"); i++) {
+    link.set("m-9", i % 2 ? "online" : "offline");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(runner.status("m-1").kind, "retrying");
+  assert.equal(runner.status("m-3").kind, "retrying");
+  const tried = agents.rotateCalls.length;
+  // Both due now; one look goes for the first in turn, which fails again: the other goes after it, not left for a wake of its own.
+  t += 60_001;
+  link.set("m-9", "online");
+  await until(() => agents.rotateCalls.length >= tried + 2, "both tried again", 2_000);
+  assert.deepEqual([...agents.rotateCalls.slice(tried)].sort(), ["m-1", "m-3"]);
+  runner.stop();
+});
+
+test("the runner: a hub that keeps refusing one host's renewal for want of a policy, with nothing else happening, is asked again only after a while, and the hosts after it still go", async (t) => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.setAccept("m-3", { type: "devices", ids: [x.deviceId] });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  link.set("m-3", "online");
+  const tm = 1_000_000;
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true, "m-3": true }), renewOptions: quick, retryMs: [60_000, 60_000, 60_000], now: () => tm });
+  t.after(() => runner.stop());
+  // The hub says m-1's renewal waits for a policy, every time (this page's chain has one); m-3 it takes.
+  let refused = 0;
+  const put = a.api.putRotation.bind(a.api);
+  a.api.putRotation = async (token, host, opts) => {
+    if (host === "m-1" && opts.nonceHash) {
+      // Bounded here, should the runner ask on and on.
+      if (++refused > 50) runner.stop();
+      throw new HubApiError(409, "rotation_not_ready", "no", { reason: "policy_unset" });
+    }
+    return put(token, host, opts);
+  };
+  runner.start();
+  await until(() => rotated(a).includes("m-3") || refused > 50, "the host after it renewed", 5_000);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(refused, 1, "m-1 asked once, not again and again");
+  assert.deepEqual(rotated(a), ["m-3"]);
+  const status = runner.status("m-1");
+  assert.ok(status.kind === "retrying" && status.cause instanceof RenewalError && status.cause.kind === "policyUnset", JSON.stringify(status));
+});
+
+test("the runner: one host refused for want of a policy while the read of the hub's renewals after each try takes past the first retry still lets the host after it go first; the refusals never count, each waits the first retry, and an ordinary failure after starts at the first", async (t) => {
+  const { a, agents, x } = await account({ chain: false });
+  await a.setAccept("m-3", { type: "devices", ids: [x.deviceId] });
+  await a.removeDevice(x.deviceId, new FakeCourier());
+  const link = new FakeLink();
+  link.set("m-1", "online");
+  link.set("m-3", "online");
+  let tm = 1_000_000;
+  const runner = new RenewalRunner({ account: a, link: link as never, courier: () => agents, me: meOf({ "m-1": true, "m-3": true }), renewOptions: quick, retryMs: [10_000, 20_000, 30_000], now: () => tm });
+  t.after(() => runner.stop());
+  // The hub refuses m-1 for want of a policy while `refusing` (this page's chain has one); m-3 it takes. Each try is
+  // asked with a nonce, and until m-3 has renewed the read of the hub's renewals after it takes 15 s by this page's
+  // clock: past the first retry, so m-1 is due again each time it is read.
+  let refusing = true;
+  const asked: string[] = [];
+  let slow = false;
+  const put = a.api.putRotation.bind(a.api);
+  a.api.putRotation = async (token, host, opts) => {
+    if (opts.nonceHash) {
+      asked.push(host);
+      slow = true;
+      // Bounded here, should the runner ask on and on.
+      if (asked.length > 12) runner.stop();
+      if (host === "m-1" && refusing) throw new HubApiError(409, "rotation_not_ready", "no", { reason: "policy_unset" });
+    }
+    return put(token, host, opts);
+  };
+  const rotations = a.api.rotations.bind(a.api);
+  a.api.rotations = async (token) => {
+    if (slow && !rotated(a).includes("m-3")) tm += 15_000;
+    slow = false;
+    return rotations(token);
+  };
+  let flip = false;
+  /** A look of the runner's (presence moves), and a moment for it. */
+  const look = async () => {
+    link.set("m-9", (flip = !flip) ? "online" : "offline");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+  const retryAt = () => {
+    const status = runner.status("m-1");
+    assert.equal(status.kind, "retrying", JSON.stringify(status));
+    return (status as { atMs: number }).atMs;
+  };
+  runner.start();
+  await until(() => asked.length >= 3, "m-1, the host after it, and m-1 again", 5_000);
+  assert.deepEqual(asked.slice(0, 3), ["m-1", "m-3", "m-1"], "m-3 went before m-1 was asked again");
+  assert.deepEqual(rotated(a), ["m-3"]);
+  // Refused again and again, more often than there are retries: each time the first retry.
+  for (let refusals = 2; refusals <= 4; refusals++) {
+    assert.equal(retryAt(), tm + 10_000, `refusal ${refusals}: the first retry`);
+    tm = retryAt() - 1;
+    await look();
+    assert.equal(asked.length, refusals + 1, "not before it is due");
+    tm += 1;
+    await look();
+    await until(() => asked.length === refusals + 2, `asked again once due (${refusals + 1})`, 2_000);
+  }
+  assert.equal(retryAt(), tm + 10_000, "never stuck: the refusals count for nothing");
+  // An ordinary failure after them is the first counted one: the first retry, then the second.
+  refusing = false;
+  agents.rotateError = new Error("the device did not answer");
+  for (const [wait, n] of [
+    [10_000, 1],
+    [20_000, 2],
+  ] as const) {
+    tm = retryAt();
+    const before = asked.length;
+    await look();
+    await until(() => asked.length === before + 1 && runner.status("m-1").kind === "retrying" && retryAt() !== tm, `failure ${n} counted`, 2_000);
+    assert.equal(retryAt(), tm + wait, `failure ${n}: retry ${n}`);
+  }
+});

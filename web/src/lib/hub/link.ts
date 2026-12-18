@@ -445,6 +445,10 @@ export class HubLink extends SocketLink<LinkState> {
 
   private connect(): void {
     if (this.stopped) return;
+    // One connection at a time: one still here is let go of as any other (its heartbeat stopped, its channels told), and a retry still waiting is moot.
+    if (this.socket) this.giveUp(this.socket, "replaced by a newer connection");
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.clearSignIn();
     this.stopJumpWatch();
     this.socketClockSkew = null;
@@ -500,13 +504,15 @@ export class HubLink extends SocketLink<LinkState> {
       this.clockSkewBackoff.reset();
       this.setClockSkew(null);
       if (ev.code === SIGN_IN_REFUSED && this.opts.renew && now - this.lastRenewMs > RENEW_EVERY_MS) {
-        // The session may have expired or been replaced: a fresh one for the next sign-in.
+        // The session may have expired or been replaced: a fresh one for the next sign-in, and then the next dial — unless
+        // the page dialled again while it was asked for (it came back): that connection is the next one, and is left alone.
         this.lastRenewMs = now;
         connLog.emit("hub.renew");
-        void this.opts.renew().then(
-          () => this.scheduleReconnect(),
-          () => this.scheduleReconnect(),
-        );
+        const attempt = this.attempt;
+        const next = () => {
+          if (this.attempt === attempt && !this.socket) this.scheduleReconnect();
+        };
+        void this.opts.renew().then(next, next);
         return;
       }
       this.scheduleReconnect();
