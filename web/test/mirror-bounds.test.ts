@@ -11,7 +11,7 @@
 // - A copy closed while a save is on its way does not write it.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FMT_INDEX_V1, FMT_STATUS_V1, hex, indexStream, statusStream, streamId } from "../src/lib/e2e/index.js";
+import { FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1, hex, indexStream, statusStream, streamId } from "../src/lib/e2e/index.js";
 import { HubCopySource, StreamBudget } from "../src/lib/hub/copy-source.js";
 import { MachineMirror, type MirrorSeal, mirrorSeal, streamPrefix, streamRecordKey, sweepCopies, type Transact } from "../src/lib/hub/mirror.js";
 import { StreamClient } from "../src/lib/hub/streams.js";
@@ -299,6 +299,32 @@ test("an index and a status with nothing under the only epoch held are looked fo
   await serve(link, status);
   await until(() => mirror.rows()?.map((r) => r.id).join() === "a", "the index under the older name", 2_000);
   await until(() => (mirror as unknown as { status: { state: unknown } | null }).status?.state != null, "and the status", 2_000);
+  mirror.close();
+  client.close();
+});
+
+test("a session whose index entry names no epoch, opened once the index was found under an older epoch, is read under that epoch's name", async () => {
+  // An agent that still writes under its first epoch, its entries naming none; the page was handed only the newer one at first.
+  const { machine, index, status } = await machineWith(["a"]);
+  const session = await StreamWriter.open(machine, await streamId(machine.mk, "claude", "a"), FMT_FEED_V1);
+  await session.append({ fromIndex: 0, items: [{ kind: "user", text: "under the first" }], endIndex: 1, fp: "f1", prefixFp: "p0" });
+  const mk1 = await rotate(machine, 1);
+  const link = new FakeStreamLink();
+  const client = new StreamClient({ link, machineSignKey: machine.signPublic, epochs: new Map([[1, mk1]]), fetchPage: async () => new Uint8Array(), retryDelay: () => 0 });
+  const mirror = new MachineMirror({ account: "a-1", machine: "m-1", source: HubCopySource.over({ mk: mk1, client }), transact: new FakeKv().transact, followSessions: false });
+  await mirror.start();
+  await absent(link, await indexStream(mk1));
+  await absent(link, await statusStream(mk1));
+  assert.equal(await client.addEpochs(new Map([[0, machine.mk]])), 1);
+  await serve(link, index);
+  await serve(link, status);
+  await until(() => mirror.rows()?.map((r) => r.id).join() === "a", "the index under the older name", 2_000);
+  const first = await sessionHex(machine, "a");
+  const asked = mirror.session("claude", "a", 2_000);
+  await until(() => following(link).has(first), "followed under the first epoch's name", 2_000);
+  assert.ok(!following(link).has(hex(await streamId(mk1, "claude", "a"))), "not under the newer one's");
+  await serve(link, session);
+  assert.deepEqual((await asked)?.state.items, [{ kind: "user", text: "under the first" }]);
   mirror.close();
   client.close();
 });
