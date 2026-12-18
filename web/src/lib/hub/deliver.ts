@@ -398,36 +398,83 @@ export async function checkAgentKey(opts: {
   }
 }
 
+/** What one agent key check asks with ({@link checkAgentKey}'s), and whether what it began on still holds. */
+export interface AgentKeyCheckOptions {
+  agentEpoch: () => Promise<number | null | undefined>;
+  keyBytes: (mkEpoch: number) => Promise<Bytes | null>;
+  post: (body: { epoch: number; key: string; reencrypt: boolean }) => Promise<{ status: number; body: unknown }>;
+  /** Whether it may still hand a key over and be told: the page still manages the account and has the machine open, and its epoch is still the newest. */
+  live: () => boolean;
+}
+
 /**
  * One machine's agent key checks ({@link checkAgentKey}), as its page asks
- * for them: after every channel open (`force`), and whenever the chain's
- * newest key epoch for it moves. One at a time — and one asked for while
- * another runs (a newer epoch, the channel open again) means the running
- * one's answer is about what no longer holds: it is not told, and once it
- * ends `again` asks on what is newest then.
+ * for them: after every channel install (`force`: opened, moved), and
+ * whenever the chain's newest key epoch for it moves. One at a time — and one
+ * asked for while another runs (a newer epoch, the channel open again) means
+ * the running one's answer is about what no longer holds: it is not told,
+ * and once it ends `again` asks on what is newest then.
+ *
+ * A check hands a key over, and is told, only on the channel it began on
+ * ({@link newChannel}) and while it is `live`: one finishing after its
+ * machine was let go of would otherwise dial it again to post. An epoch it
+ * could not hand over for want of the key here is not taken for checked: once
+ * the key is held, the next ask checks again, once.
  */
 export class AgentKeyCheck {
   private running = false;
   private stale = false;
   private checked: number | null | undefined;
+  /** The epoch the last check found no key here to hand over for (`keyBytes` gave none). */
+  private keyless: number | null = null;
+  private probing = false;
+  /** Bumped by {@link newChannel}. */
+  private channel = 0;
 
   constructor(
     private readonly machine: string,
     private readonly again: () => void,
   ) {}
 
-  /** Check the agent against `latest` (`check` asks it), unless that was checked last and nothing forces it. */
-  run(latest: number | null, force: boolean, check: () => Promise<AgentKeyState>): void {
-    if (!force && latest === this.checked) return;
+  /** The machine's channel was installed anew (opened, moved) or stopped being open: checks under way post nothing more, and are not told. */
+  newChannel(): void {
+    this.channel++;
+  }
+
+  /** A channel was installed (opened, moved): what was under way on the one before is not told, and the agent is checked on this one. */
+  installed(): void {
+    this.newChannel();
+    this.again();
+  }
+
+  /** Check the agent against `latest`, unless that was checked last and nothing forces it (or the key it lacked is here now). */
+  run(latest: number | null, force: boolean, opts: AgentKeyCheckOptions): void {
+    if (!force && latest === this.checked) {
+      if (latest !== null && latest === this.keyless) this.probe(latest, opts);
+      return;
+    }
     if (this.running) {
       this.stale = true;
       return;
     }
     this.running = true;
     this.checked = latest;
-    void check()
+    this.keyless = null;
+    const channel = this.channel;
+    const live = () => channel === this.channel && opts.live();
+    void checkAgentKey({
+      latest,
+      agentEpoch: opts.agentEpoch,
+      keyBytes: async (epoch) => {
+        const key = await opts.keyBytes(epoch);
+        if (!key) this.keyless = epoch;
+        return key;
+      },
+      // Never on a channel since let go of: opening a pipe for it would dial the machine again.
+      post: (body) => (live() ? opts.post(body) : Promise.reject(new Error("the channel this check began on is gone"))),
+    })
       .then((state) => {
-        if (!this.stale) noteAgentKeyState(this.machine, state);
+        if (!this.stale && live()) noteAgentKeyState(this.machine, state);
       })
       .catch((error: unknown) => console.warn("cloud: agent key check:", error))
       .finally(() => {
@@ -435,6 +482,20 @@ export class AgentKeyCheck {
         if (!this.stale) return;
         this.stale = false;
         this.again();
+      });
+  }
+
+  /** Whether the key the last check lacked is here now (from the mail, or another device): if so, check again — once. */
+  private probe(latest: number, opts: AgentKeyCheckOptions): void {
+    if (this.probing || this.running) return;
+    this.probing = true;
+    void opts
+      .keyBytes(latest)
+      .catch(() => null)
+      .then((key) => {
+        this.probing = false;
+        key?.fill(0);
+        if (key && this.keyless === latest && this.checked === latest && opts.live()) this.run(latest, true, opts);
       });
   }
 }

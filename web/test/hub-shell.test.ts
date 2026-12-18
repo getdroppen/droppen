@@ -20,6 +20,7 @@ import { type MachineStatus, PIPE_REFUSED } from "../src/lib/hub/machine.js";
 import { mq } from "../src/lib/machines/query.js";
 import { hubShell, setHubShell } from "../src/features/machines/shells.js";
 import { renewalRunner, setRenewalRunner } from "../src/lib/hub/renewal.js";
+import { agentKeyState } from "../src/lib/hub/deliver.js";
 import { homeMachine, homeMachineStore, isOpen, openMachines, perMachine, runtimeFor, shellKind, transportFor } from "../src/lib/machines/registry.js";
 import {
   bridgeMessage,
@@ -1540,4 +1541,133 @@ test("CountedPipe forwards optional ack and drain only when inner defines them, 
   flowInner.onclose?.(0);
   assert.equal(flowDone, 1);
   assert.equal(closeCode, 0);
+});
+
+/**
+ * `key`'s agent as the page's key check meets it over the machine's channel:
+ * `/rh/info` answered by hand (`infos`, each with the agent's epoch), every
+ * `/rh/machine-key` post recorded; the key read back from the keyring by hand
+ * too (`keys`). The chain names `latest` as the newest epoch.
+ */
+function agentEnd(shell: HubShell, account: ReturnType<typeof fakeAccount>, key: string, latest = 1) {
+  const channel = shell.machine(key)!.channel;
+  const end = { infos: [] as ((mkEpoch: number) => void)[], posts: [] as string[], keys: [] as ((bytes: Uint8Array | null) => void)[], pipes: 0 };
+  Object.assign(account, {
+    machineKeyBytes: () => new Promise<Uint8Array | null>((resolve) => end.keys.push(resolve)),
+    assertNotForked: () => undefined,
+  });
+  account.chain.latestMachineEpoch = () => latest as never;
+  channel.open = (_kind, meta) => {
+    end.pipes++;
+    let sent = "";
+    const answer = (status: number, body: unknown) =>
+      queueMicrotask(() => {
+        pipe.onmessage?.({ kind: "head", status, headers: [["content-type", "application/json"]] });
+        pipe.onmessage?.({ kind: "binary", data: utf8(JSON.stringify(body)) });
+        pipe.onclose?.(0);
+      });
+    const pipe: Pipe = {
+      send: (m) => {
+        if (m.kind === "binary") sent += new TextDecoder().decode(m.data);
+        if (m.kind !== "end") return;
+        // The request is all in: `/rh/info` is answered by hand, a key post at once.
+        if (meta.path === "/rh/info") end.infos.push((mkEpoch) => answer(200, { mkEpoch }));
+        else {
+          end.posts.push(sent);
+          answer(200, {});
+        }
+      },
+      close: () => undefined,
+      onmessage: null,
+      onclose: null,
+    };
+    return pipe;
+  };
+  /** A channel installed (opened, moved), as `MachineChannel` tells it. */
+  const installed = () => {
+    for (const fn of [...(channel as unknown as { openListeners: Set<() => void> }).openListeners]) fn();
+  };
+  return { end, installed };
+}
+
+test("the agent key check: a key read slowly is not posted once its device was let go of, and its channel is not opened again for it", async (t) => {
+  const { link, account, shell } = world([{ id: "m-key-a" }]);
+  link.set("m-key-a", "online");
+  shell.start();
+  t.after(() => shell.stop());
+  const dials = dialer(shell, "m-key-a");
+  const { end, installed } = agentEnd(shell, account, "m-key-a");
+  shell.select("m-key-a");
+  await until(() => shell.machine("m-key-a")!.transport.current === "live");
+  installed();
+  await until(() => end.infos.length === 1, "the agent is asked its epoch");
+  end.infos[0]!(0);
+  await until(() => end.keys.length === 1, "behind: the key is read back to hand over");
+  // The device leaves the account while the key is still being read.
+  account.hosts.splice(0, 1);
+  account.changed();
+  assert.equal(shell.machine("m-key-a"), null);
+  const pipes = end.pipes;
+  const ensures = dials.ensures;
+  end.keys[0]!(new Uint8Array(32));
+  await flush(20);
+  assert.deepEqual(end.posts, [], "no key posted to a device let go of");
+  assert.equal(end.pipes, pipes, "no pipe opened on its channel");
+  assert.equal(dials.ensures, ensures, "nor the channel dialled again");
+  assert.equal(agentKeyState("m-key-a"), undefined, "and nothing told of it");
+});
+
+test("the agent key check: one under way when the channel moves is not told, and the agent is checked again on the channel it moved to", async (t) => {
+  const { link, account, shell } = world([{ id: "m-key-b" }]);
+  link.set("m-key-b", "online");
+  shell.start();
+  t.after(() => shell.stop());
+  dialer(shell, "m-key-b");
+  const { end, installed } = agentEnd(shell, account, "m-key-b");
+  shell.select("m-key-b");
+  await until(() => shell.machine("m-key-b")!.transport.current === "live");
+  installed();
+  await until(() => end.infos.length === 1);
+  // Moved to another relay without the channel ever leaving `open`: its answer, from the channel before, is not told.
+  installed();
+  end.infos[0]!(1);
+  await until(() => end.infos.length === 2, "asked again on the channel it moved to", 2_000);
+  assert.equal(agentKeyState("m-key-b"), undefined);
+  end.infos[1]!(0);
+  await until(() => end.keys.length === 1);
+  end.keys[0]!(new Uint8Array(32));
+  await until(() => agentKeyState("m-key-b") === "updated", "handed over on the new channel, and told");
+  assert.equal(end.posts.length, 1);
+});
+
+test("the agent key check: the chain naming a new epoch before its key is here checks the agent again once the key is", async (t) => {
+  const { link, account, shell } = world([{ id: "m-key-c" }]);
+  link.set("m-key-c", "online");
+  shell.start();
+  t.after(() => shell.stop());
+  dialer(shell, "m-key-c");
+  const { end, installed } = agentEnd(shell, account, "m-key-c");
+  shell.select("m-key-c");
+  await until(() => shell.machine("m-key-c")!.transport.current === "live");
+  installed();
+  await until(() => end.infos.length === 1);
+  end.infos[0]!(0);
+  await until(() => end.keys.length === 1);
+  // Not here yet: nothing to hand over.
+  end.keys[0]!(null);
+  await until(() => agentKeyState("m-key-c") === "behind");
+  // The key comes (the account tells of it): the agent is checked again, and handed it.
+  account.changed();
+  await until(() => end.keys.length === 2, "the key looked for again");
+  end.keys[1]!(new Uint8Array(32));
+  await until(() => end.infos.length === 2, "the agent asked again");
+  end.infos[1]!(0);
+  await until(() => end.keys.length === 3);
+  end.keys[2]!(new Uint8Array(32));
+  await until(() => agentKeyState("m-key-c") === "updated");
+  assert.equal(end.posts.length, 1);
+  // Asked again after that, on the same epoch: nothing more.
+  account.changed();
+  await flush(10);
+  assert.equal(end.infos.length, 2);
 });

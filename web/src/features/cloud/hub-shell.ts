@@ -52,7 +52,7 @@ import type { KeyStore } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
 import { type AccountMain, accountMain, type HubApi, HubApiError } from "@/lib/hub/api";
 import { HubCopySource, StreamBudget } from "@/lib/hub/copy-source";
-import { AgentKeyCheck, agentKeyEpoch, checkAgentKey, flushPendingReencrypts, linkCourier, pendingReencrypts, postMachineKey, type RenewalCourier } from "@/lib/hub/deliver";
+import { AgentKeyCheck, agentKeyEpoch, flushPendingReencrypts, linkCourier, pendingReencrypts, postMachineKey, type RenewalCourier } from "@/lib/hub/deliver";
 import type { HubLink, PresenceState } from "@/lib/hub/link";
 import { MachineChannel } from "@/lib/hub/machine";
 import { deviceTransact, MachineMirror, mirrorSeal, sweepCopies, type Transact } from "@/lib/hub/mirror";
@@ -322,12 +322,14 @@ export class HubMachine implements MachineDriver {
       this.channel.onStatus((status) => {
         // Its first requests come now: background page downloads wait a while (`OPENED_MS`).
         if (status === "open") this.pages?.pauseFor("opened");
-        if (status === "open") this.recheckKey(true);
+        if (status !== "open") this.keyCheck.newChannel();
         // Open while nobody wants it (something late dialled it): let it go again in a while.
         if (status === "open" && !this.wanted && !this.inUse && this.idleTimer === undefined) this.idleAfter(this.opts.idleMs ?? IDLE_MS);
         this.flushReencrypts();
         refresh();
       }),
+      // Every channel installed (opened, moved) has its agent's key checked on it (`AgentKeyCheck.installed`).
+      this.channel.onOpen(() => this.keyCheck.installed()),
       this.channel.onPaths(() => {
         const next = this.pathNow();
         const held = this.path;
@@ -539,18 +541,17 @@ export class HubMachine implements MachineDriver {
     if (!account.isAdmin || this.disposed || this.channel.status !== "open") return;
     const latest = account.chain?.latestMachineEpoch(this.key) ?? null;
     // Asked again while one runs (a newer epoch, the channel open again): that one's answer is dropped, and this asked once it ends.
-    this.keyCheck.run(latest, force, () =>
-      checkAgentKey({
-        latest,
-        agentEpoch: () => agentKeyEpoch(this.channel),
-        keyBytes: (epoch) => account.machineKeyBytes(this.key, epoch),
-        // No key leaves a page whose view forked, however long the check took to get here.
-        post: (body) => {
-          account.assertNotForked();
-          return postMachineKey(this.channel, body);
-        },
-      }),
-    );
+    this.keyCheck.run(latest, force, {
+      agentEpoch: () => agentKeyEpoch(this.channel),
+      keyBytes: (epoch) => account.machineKeyBytes(this.key, epoch),
+      // No key leaves a page whose view forked, however long the check took to get here.
+      post: (body) => {
+        account.assertNotForked();
+        return postMachineKey(this.channel, body);
+      },
+      // Nor one that no longer manages the account or has the machine open, nor for an epoch no longer the newest.
+      live: () => account.isAdmin && !this.disposed && this.channel.status === "open" && (account.chain?.latestMachineEpoch(this.key) ?? null) === latest,
+    });
   }
 
   /** A re-encryption asked for while the channel could not open (the key went by mailbox) is asked again once it does. */
