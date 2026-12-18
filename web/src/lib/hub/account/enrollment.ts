@@ -91,11 +91,15 @@ export class HostEnrollment {
   private telling: Promise<void> | null = null;
   private stopped = false;
   /**
-   * Key requests (mail ids) this page answered while the hub did not take
-   * their acknowledgement: such mail comes again, and is then acknowledged
-   * only, not answered again with every key ({@link MAX_ANSWERED_REQUESTS}).
+   * Key requests (mail ids) this page answered, in full or in part, while the
+   * hub did not take their acknowledgement, with the user key epochs that went
+   * out for them: such mail comes again, and is then acknowledged only — or,
+   * answered in part, sent what did not go yet ({@link MAX_ANSWERED_REQUESTS}).
    */
-  private readonly answered = new Set<string>();
+  private readonly answered = new Map<string, { sent: Set<number>; done: boolean }>();
+  /** The look at the mail under way ({@link receiveMail}), and the one asked for while it runs. */
+  private looking: Promise<number> | null = null;
+  private nextLook: Promise<number> | null = null;
 
   constructor(
     private readonly basics: AccountBasics,
@@ -161,12 +165,31 @@ export class HostEnrollment {
     }
   }
 
-  /** Remember the key requests `asked` (answered just now) whose acknowledgement failed ({@link answered}). */
-  private answeredAll(asked: readonly { id: string; acked: boolean }[] | undefined): void {
-    for (const { id, acked } of asked ?? []) if (!acked) this.answered.add(id);
-    for (const id of this.answered) {
-      if (this.answered.size <= MAX_ANSWERED_REQUESTS) break;
-      this.answered.delete(id);
+  /**
+   * Answer one device's key requests of this batch (`asked`) with `send`,
+   * which is told what went out for them before ({@link answered}: not sent
+   * again) and tells of each epoch as it goes; remembered for those whose
+   * acknowledgement failed, forgotten for the rest.
+   */
+  private async answer(
+    asked: readonly { id: string; acked: boolean }[],
+    send: (skip: ReadonlySet<number>, sent: (epoch: number) => void) => Promise<unknown>,
+    what: string,
+  ): Promise<void> {
+    const notes = asked.map(({ id }) => this.answered.get(id) ?? { sent: new Set<number>(), done: false });
+    try {
+      await send(new Set(notes.flatMap((n) => [...n.sent])), (epoch) => {
+        for (const n of notes) n.sent.add(epoch);
+      });
+      for (const n of notes) n.done = true;
+    } catch (error) {
+      console.warn(`cloud account: could not send ${what}:`, error);
+    } finally {
+      asked.forEach(({ id, acked }, i) => (acked ? this.answered.delete(id) : this.answered.set(id, notes[i]!)));
+      for (const id of this.answered.keys()) {
+        if (this.answered.size <= MAX_ANSWERED_REQUESTS) break;
+        this.answered.delete(id);
+      }
     }
   }
 
@@ -332,14 +355,15 @@ export class HostEnrollment {
     return { sealedTo, failedTo, failedWhy };
   }
 
-  /** Seal `UK` epochs from this device to device `id` and mail them (purpose 1). */
-  async mailUserKeys(id: string, dhKey: Uint8Array, keys: { epoch: number; key: Uint8Array }[]): Promise<void> {
+  /** Seal `UK` epochs from this device to device `id` and mail them (purpose 1), telling `sent` of each that went. */
+  async mailUserKeys(id: string, dhKey: Uint8Array, keys: { epoch: number; key: Uint8Array }[], sent?: (epoch: number) => void): Promise<void> {
     this.deps.assertNotForked();
     for (const { epoch, key } of keys) {
       this.deps.assertNotForked();
       const sealed = await sealTo(this.deps.noiseKeys(), dhKey, { purpose: "userKey", account: this.basics.account, sender: this.basics.deviceId, recipient: id, epoch }, key);
       this.deps.assertNotForked();
       await this.deps.api.mail(this.deps.token(), { recipient: id, sender: this.basics.deviceId, purpose: MAIL_USER_KEY, epoch, sealed });
+      sent?.(epoch);
     }
   }
 
@@ -420,7 +444,29 @@ export class HostEnrollment {
     return result;
   }
 
-  async receiveMail(): Promise<number> {
+  /**
+   * Look at the mail: one look at a time, the page over (a push and a key
+   * refresh at once would answer one key request twice); one asked for while
+   * another runs is made once that one ends (once, however many ask: mail may
+   * have come since it looked).
+   */
+  receiveMail(): Promise<number> {
+    if (!this.looking) {
+      this.looking = this.lookAtMail().finally(() => {
+        this.looking = null;
+      });
+      return this.looking;
+    }
+    this.nextLook ??= this.looking
+      .catch(() => 0)
+      .then(() => {
+        this.nextLook = null;
+        return this.receiveMail();
+      });
+    return this.nextLook;
+  }
+
+  private async lookAtMail(): Promise<number> {
     if (this.deps.standing() !== "active" || !this.basics.state || !this.deps.pinned()) return 0;
     const mail = await this.deps.api.mailbox(this.deps.token());
     if (!mail.length) {
@@ -456,10 +502,7 @@ export class HostEnrollment {
     const unacked: unknown[] = [];
     const ack = (id: string) =>
       this.deps.api.ackMail(this.deps.token(), id).then(
-        () => {
-          this.answered.delete(id);
-          return true;
-        },
+        () => true,
         (error: unknown) => {
           unacked.push(error);
           return false;
@@ -471,8 +514,8 @@ export class HostEnrollment {
       for (const m of mail) {
         if (m.purpose === MAIL_KEY_REQUEST) {
           // Answered already, when the hub did not take its acknowledgement: only acknowledged now.
-          if (this.answered.has(m.id)) {
-            await ack(m.id);
+          if (this.answered.get(m.id)?.done) {
+            if (await ack(m.id)) this.answered.delete(m.id);
             continue;
           }
           const peer = state.device(m.sender);
@@ -539,25 +582,17 @@ export class HostEnrollment {
         // A user key goes to a current admin only (chain v3 §3.3: never to a host or a plain device).
         const peer = this.basics.state!.admin(id);
         if (!peer) continue;
-        try {
-          // The epochs it asked for first, then the rest newest first: past the
-          // hub's mail rate, what it needs still arrives (the review of the M2
-          // re-review fixes, N5: oldest first, the asked-for epoch could be the
-          // one the rate cut off).
-          await this.deps.vault.withAllRaw((keys) => this.mailUserKeys(id, peer.info.dhKey, requestedFirst(keys, wanted)));
-          this.answeredAll(requests.get(id));
-        } catch (error) {
-          console.warn(`cloud account: could not send ${id} the user keys it asked for:`, error);
-        }
+        // The epochs it asked for first, then the rest newest first: past the
+        // hub's mail rate, what it needs still arrives (the review of the M2
+        // re-review fixes, N5: oldest first, the asked-for epoch could be the
+        // one the rate cut off). Those sent for these requests already, not again.
+        await this.answer(
+          requests.get(id) ?? [],
+          (skip, sent) => this.deps.vault.withAllRaw((keys) => this.mailUserKeys(id, peer.info.dhKey, requestedFirst(keys.filter((k) => !skip.has(k.epoch)), wanted), sent)),
+          `${id} the user keys it asked for`,
+        );
       }
-      for (const id of askingHostKeys) {
-        try {
-          await this.deps.answerHostKeyRequest(id);
-          this.answeredAll(requests.get(id));
-        } catch (error) {
-          console.warn(`cloud account: could not send ${id} the machine keys it asked for:`, error);
-        }
-      }
+      for (const id of askingHostKeys) await this.answer(requests.get(id) ?? [], () => this.deps.answerHostKeyRequest(id), `${id} the machine keys it asked for`);
     } finally {
       // What was stored is told, whatever failed after it.
       this.owed += fresh;
