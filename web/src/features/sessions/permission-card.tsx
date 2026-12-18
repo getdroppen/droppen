@@ -20,6 +20,7 @@ import {
   takeDecision,
   useDecided,
   useDecisionInFlight,
+  useDecisionTurnedDown,
   useDecisionUnconfirmed,
   type DecisionRoute,
   type DecisionTarget,
@@ -101,6 +102,8 @@ export function PermissionCard({
   );
   const busy = useDecisionInFlight(target);
   const unconfirmed = useDecisionUnconfirmed(target);
+  // Said by whichever card of the request is drawn, not only the one that sent it.
+  const turnedDown = useDecisionTurnedDown(target);
   const local = useDecided<SessionPermission>(target);
   // What the session's own state lists: decided may be a decision the device takes back, pending again is it taken back.
   const listedOpen = record.state === "pending";
@@ -161,14 +164,13 @@ export function PermissionCard({
   };
   const permission = effectivePermission(record, local) ?? record;
   const failure = decide.error;
-  const refusal =
-    !failure || settledPermissionOf(failure) || failure instanceof DecisionUnconfirmed
+  const refusal = turnedDown
+    ? t("the device turned this down, and shows it open again")
+    : !failure || settledPermissionOf(failure) || failure instanceof DecisionUnconfirmed || failure instanceof DecisionRefusedOpen
       ? null
       : failure instanceof DecisionTimedOut
         ? t("the device did not answer in time, and still shows this open")
-        : failure instanceof DecisionRefusedOpen
-          ? t("the device turned this down, and shows it open again")
-          : errorText(failure);
+        : errorText(failure);
   return (
     <PermissionCardView
       permission={permission}

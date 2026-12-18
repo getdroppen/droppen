@@ -37,6 +37,7 @@ import {
   takeDecision,
   useDecided,
   useDecisionInFlight,
+  useDecisionTurnedDown,
   useDecisionUnconfirmed,
   type DecisionRoute,
   type DecisionTarget,
@@ -167,6 +168,8 @@ function RequestCard({
   );
   const busy = useDecisionInFlight(target);
   const unconfirmed = useDecisionUnconfirmed(target);
+  // Said by whichever card of the request is drawn, not only the one that sent it.
+  const turnedDown = useDecisionTurnedDown(target);
   const local = useDecided<SessionQuestion>(target);
   // What the session's own state lists: settled may be an answer the device takes back, open again is it taken back.
   const listedOpen = record === undefined ? null : questionIsOpen(record.state);
@@ -243,14 +246,13 @@ function RequestCard({
   // is shut as listed decided, and draws the winner (who and when included)
   // once the session's state lists it (see `noteRefused`).
   const failure = settle.error;
-  const refusal =
-    !failure || settledQuestionOf(failure) || failure instanceof DecisionUnconfirmed
+  const refusal = turnedDown
+    ? t("the device turned this down, and shows it open again")
+    : !failure || settledQuestionOf(failure) || failure instanceof DecisionUnconfirmed || failure instanceof DecisionRefusedOpen
       ? null
       : failure instanceof DecisionTimedOut
         ? t("the device did not answer in time, and still shows this open")
-        : failure instanceof DecisionRefusedOpen
-          ? t("the device turned this down, and shows it open again")
-          : errorText(failure);
+        : errorText(failure);
   const answers = answerable && record !== undefined && target !== null;
   const question = effectiveQuestion(record, local);
   const hasQuestionDraft =
