@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ApiError, EXTERNAL_SESSION } from "@/api/errors";
 import type { components } from "@/api/schema";
+import { SendUnknown, type OutgoingMessage } from "./send-receipts";
 
 type SessionScope = components["schemas"]["SessionScope"];
 
@@ -78,4 +79,31 @@ export function useSpentRefusalReset(
       recheckRef.current();
     }
   }, [isPending, refused, reset]);
+}
+
+/**
+ * Drops a send's refusal once its message has left the outbox as refused:
+ * sent again with ▶, or removed, in whichever pane of the session. The pane
+ * it was refused in would otherwise go on saying that message failed, and
+ * hold the queue behind it, after another pane had sent it and been closed.
+ * A refused message put back into the composer never stood in the outbox as
+ * refused: its refusal stays until the next send, as it did.
+ */
+export function useTakenRefusalReset(
+  send: { isError: boolean; error: unknown; variables?: { message: OutgoingMessage }; reset: () => void },
+  outbox: readonly OutgoingMessage[],
+) {
+  const { reset } = send;
+  const id = send.isError && !(send.error instanceof SendUnknown) ? send.variables?.message.clientMessageId : undefined;
+  const standing = id !== undefined && outbox.some((m) => m.clientMessageId === id && m.state === "refused");
+  // The refusal whose message this pane has seen stand in the outbox as refused.
+  const seen = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (standing) seen.current = id;
+    else if (id === undefined || seen.current !== id) seen.current = undefined;
+    else {
+      seen.current = undefined;
+      reset();
+    }
+  }, [id, standing, reset]);
 }

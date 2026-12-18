@@ -538,6 +538,8 @@ async function mountTwoPanes(transport: Transport, source: Source, id: string, i
   return {
     ...page,
     second: () => to({ both: true }),
+    /** The second pane closed again. */
+    closeSecond: () => to({ both: false }),
     /** The first pane closed, the second left open; and drawn again. */
     closeFirst: () => to({ first: false }),
     openFirst: () => to({ first: true }),
@@ -665,6 +667,51 @@ test("a queued message refused in one pane waits for ▶ in every pane: another 
   assert.deepEqual(ids(posted), [queued, queued], "under the id it was queued with");
   await until("the device's answer", () => outboxOf("claude", id).length === 0);
 });
+
+const saysFailed = (pane: "a" | "b") => (document.querySelector(`[data-pane="${pane}"]`)?.textContent ?? "").includes("send failed:");
+
+for (const taken of ["sent again with ▶", "removed"] as const) {
+  test(`a queued message refused in one pane, ${taken} in another that is then closed: the first no longer says it failed, and the queue behind it goes on`, async (t) => {
+    const posted: Posted[] = [];
+    const id = `two-panes-refusal-${taken === "removed" ? "removed" : "sent-again"}`;
+    seedOutbox("claude", id, ["refused at first", "queued behind it"]);
+    const again = held();
+    const page = await mountTwoPanes(
+      device(posted, {
+        refuse: (n) => (n === 1 ? { error: "session_busy" } : null),
+        gate: () => (taken !== "removed" && messages(posted).length === 2 ? again.wait() : Promise.resolve()),
+      }),
+      "claude",
+      id,
+      feed("claude", id),
+    );
+    t.after(() => {
+      page.unmount();
+      localStorage.clear();
+    });
+    await until("the first try", () => messages(posted).length === 1);
+    await settle(80);
+    assert.equal(saysFailed("a"), true, "the pane it was refused in says so");
+    await page.second();
+    await settle();
+    if (taken === "removed") {
+      await act(async () => void click(inPane("b", 'button[title="remove from queue"]')!));
+      await settle();
+    } else {
+      await act(async () => void click(inPane("b", 'button[title="resend under the same message id — it cannot run twice"]')!));
+      await until("sent again from the other pane", () => messages(posted).length === 2);
+    }
+    await page.closeSecond();
+    await settle();
+    await act(async () => again.release());
+    await until("the one behind it goes, with nothing pressed", () => messages(posted).at(-1) === "queued behind it");
+    await settle(80);
+    assert.equal(saysFailed("a"), false, "and the first pane no longer says the message failed");
+    const sent = taken === "removed" ? ["refused at first", "queued behind it"] : ["refused at first", "refused at first", "queued behind it"];
+    assert.deepEqual(messages(posted), sent);
+    assert.deepEqual(outboxOf("claude", id), []);
+  });
+}
 
 test("a send refused as another instance's after the frames gave the session back: the box shows the draft put back, and nothing queued goes until the state is read again", async (t) => {
   const posted: Posted[] = [];

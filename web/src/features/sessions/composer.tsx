@@ -70,7 +70,7 @@ import {
   type OutgoingMessage,
 } from "@/features/sessions/send-receipts";
 import { useOutboxResolution } from "@/features/sessions/use-outbox-resolution";
-import { externalRefusal, externalSendBlock, useSpentRefusalReset } from "@/features/sessions/send-block";
+import { externalRefusal, externalSendBlock, useSpentRefusalReset, useTakenRefusalReset } from "@/features/sessions/send-block";
 import { ContinueOnAccountButton, looksLikeLoginFailure, type OpenSession } from "@/features/sessions/continue-on-account";
 import { agentsSearch } from "@/features/settings/agents/agents-tabs";
 import { MachineLink } from "@/app/machine-route";
@@ -574,6 +574,7 @@ export const Composer = memo(function Composer({
   // session, and a spent one would keep the read-only block over a composer that
   // can send again (`useSpentRefusalReset`).
   useSpentRefusalReset(detail.summary.scope, send, onQueueChanged);
+  useTakenRefusalReset(send, queue);
 
   const interrupt = useMutation({
     networkMode: "always",
