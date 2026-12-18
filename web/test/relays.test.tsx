@@ -669,6 +669,41 @@ test("ping() per-probe timeout prevents deadlock and 4 probes tolerate 1 failure
     assert.equal(pool.rtt("d-1"), null, "2 failures (probes 1+4) returns null");
     assert.equal(pool.rtt("e-1"), null, "2 failures (probes 2+3) returns null");
     assert.ok(pool.rtt("f-1") !== null, "single failure on probe 1 still produces valid median");
+
+    // Deterministic single-relay pools: verify exact medians and that warmup drops the first *successful* sample.
+    const measureSingle = async (id: string, deltas: (number | "fail")[]) => {
+      let step = 0;
+      let clock = 100;
+      performance.now = () => clock;
+      const single = new RelayPool({
+        api: {
+          relays: async () => synthDir({ relays: [{ id, city: id, region: "x", origin: `wss://${id}.example`, state: "up", load: 0.1 }] }),
+          relayTickets: async () => ({ tickets: [], errors: [] }),
+        } as never,
+        account: { account: "acct-1", deviceId: "dev-1", session: { token: "t" }, keys: { sign: { privateKey: {} as CryptoKey } } },
+        storage: null,
+        now: () => NOW,
+        fetchImpl: async () => {
+          const item = deltas[step++];
+          if (item === "fail") return new Response(null, { status: 502 });
+          clock += item ?? 0;
+          return new Response(null, { status: 204 });
+        },
+      });
+      await single.refresh();
+      await single.measure();
+      return single.rtt(id);
+    };
+    assert.equal(
+      await measureSingle("b-1", [90, "fail", 20, 30]),
+      25,
+      "b-1: probe 1 (90ms) dropped as warmup, probe 2 fails -> exact median of [20, 30] = 25",
+    );
+    assert.equal(
+      await measureSingle("f-1", ["fail", 80, 16, 24]),
+      20,
+      "f-1: probe 1 fails, probe 2 (80ms) dropped as first successful warmup sample -> exact median of [16, 24] = 20",
+    );
   } finally {
     performance.now = origPerfNow;
   }

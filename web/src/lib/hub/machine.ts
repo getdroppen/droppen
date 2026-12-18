@@ -571,6 +571,7 @@ export class MachineChannel implements PipeOpener {
   private readonly ending = new WeakSet<ChannelDriver>();
   private carrierOff: (() => void) | null = null;
   private moving: Promise<boolean> | null = null;
+  private movingEpoch = -1;
   private direct: DirectPaths | null = null;
   /**
    * How direct paths to this machine have fared, across its channels: a
@@ -610,7 +611,7 @@ export class MachineChannel implements PipeOpener {
       pool: () => this.options.relays,
       status: () => this.status,
       live: () => this.live() !== null,
-      moving: () => this.moving !== null,
+      moving: () => this.moving !== null && this.movingEpoch === this.epoch,
       connecting: () => this.connecting !== null,
       route: () => this.route,
       paths: () => this.paths,
@@ -963,17 +964,20 @@ export class MachineChannel implements PipeOpener {
    * Whether it moved.
    */
   async move(exclude: ReadonlySet<string> = new Set(), onlyRelay?: string): Promise<boolean> {
-    if (!onlyRelay && this.moving && this.failback.movingOnlyRelay) {
+    if (!onlyRelay && this.moving && this.movingEpoch === this.epoch && this.failback.movingOnlyRelay) {
       const epoch = this.epoch;
-      await this.moving;
+      const moved = await this.moving;
       if (this.epoch !== epoch) return false;
+      if (moved && exclude.size > 0 && (this.route?.kind !== "relay" || !exclude.has(this.route.relay.id))) return true;
       return this.move(exclude);
     }
     if (!this.live()) return onlyRelay ? false : this.ensure().then(() => true);
-    if (!this.moving) {
+    if (!this.moving || this.movingEpoch !== this.epoch) {
+      const epoch = this.epoch;
+      this.movingEpoch = epoch;
       this.failback.movingOnlyRelay = onlyRelay !== undefined;
-      this.moving = (async () => {
-        const epoch = this.epoch;
+      let run: Promise<boolean> | null = null;
+      this.moving = run = (async () => {
         let installed: OpenedChannel | null = null;
         try {
           const old = this.driver;
@@ -1014,8 +1018,11 @@ export class MachineChannel implements PipeOpener {
           this.log("path.switch", { why: "move failed", ...errorFields(error) }, "warn");
           return false;
         } finally {
-          this.moving = null;
-          this.failback.movingOnlyRelay = false;
+          if (this.moving === run) {
+            this.moving = null;
+            this.movingEpoch = -1;
+            this.failback.movingOnlyRelay = false;
+          }
           if (installed && this.driver === installed.driver) this.failback.scheduleCatchup(installed.driver, installed.measureSeq);
         }
       })();

@@ -2101,3 +2101,121 @@ test("L1/L2/L3/L4: single waitMeasured per connect, failback errors do not pollu
   await until(() => channel.status === "open" && channel.route?.kind === "relay" && channel.route.relay.id === "b-1");
   assert.deepEqual(await echo(channel, "rescued-by-b1"), { method: "POST", path: "/api/sessions", body: "rescued-by-b1" });
 });
+
+test("N1/N2: goaway during in-flight failback reuses the completed move without migrating twice, and close+reopen is not blocked by an old-epoch failback", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const rC: RelayEntry = { id: "c-1", city: "gamma", region: "c", origin: "wss://c-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  const relayC = new FakeRelay("c-1", rC.origin, "relayC");
+  for (const r of [relayA, relayB, relayC]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  let holdB = false;
+  const heldBFrames: Frame[] = [];
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => {
+    if (holdB) heldBFrames.push(f);
+    else queueMicrotask(() => relayB.live.frame(f));
+  });
+  hub.agent.route("relayC", (f) => queueMicrotask(() => relayC.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }, { relay: "c-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  let now = 1_760_000_000_000;
+  let rttMap: Record<string, number | null> = { "a-1": 65, "b-1": null, "c-1": 100 };
+  const directory: RelayDirectory = {
+    relays: [rA, rB, rC],
+    limit: 3,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }, { id: "c-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  const played = (id: string) => (id === "c-1" ? relayC : id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage: null,
+    now: () => now,
+    fetchImpl: async (url) => {
+      const id = url.includes("c-1") ? "c-1" : url.includes("b-1") ? "b-1" : "a-1";
+      const ms = rttMap[id];
+      if (ms == null) return new Response(null, { status: 503 });
+      await delay(ms);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  await pool.refresh();
+  await pool.measure();
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "init-a1"), { method: "POST", path: "/api/sessions", body: "init-a1" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+
+  // N1: goaway on a-1 arrives while auto-failback to b-1 is in flight -> reuses the completed failback with only one b-1 handshake.
+  holdB = true;
+  rttMap = { "a-1": 65, "b-1": 2, "c-1": 65 };
+  await pool.measure();
+  await until(() => heldBFrames.length > 0);
+  const bHandshakesBefore = hub.agent.carriers.filter((c) => c === "relayB").length;
+  const goawayMove = channel.move(new Set(["a-1"]));
+  holdB = false;
+  for (const f of heldBFrames.splice(0)) relayB.live.frame(f);
+  assert.equal(await goawayMove, true);
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "b-1");
+  assert.equal(
+    hub.agent.carriers.filter((c) => c === "relayB").length,
+    bHandshakesBefore,
+    "goaway did not perform a duplicate migration after failback already moved off a-1",
+  );
+
+  // N2: close() + reopen while an old-epoch failback is stuck -> new epoch move() runs immediately without waiting for old epoch.
+  now += 95_000;
+  await channel.move(new Set(["b-1", "c-1"]));
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+  holdB = true;
+  rttMap = { "a-1": 65, "b-1": 2, "c-1": 65 };
+  await pool.measure();
+  await until(() => heldBFrames.length > 0);
+  // Old-epoch failback to b-1 is now stuck waiting for its handshake reply.
+  channel.close();
+  // Reopen immediately in a new epoch (exclude b-1 by making c-1 faster, or connect on a-1 and move to c-1).
+  rttMap = { "a-1": 65, "b-1": null, "c-1": 65 };
+  await pool.measure();
+  assert.deepEqual(await echo(channel, "reopened"), { method: "POST", path: "/api/sessions", body: "reopened" });
+  const movedInNewEpoch = await channel.move(new Set(["a-1", "b-1"]));
+  assert.equal(movedInNewEpoch, true, "new epoch move succeeds immediately even while old-epoch failback is still pending");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "c-1");
+  // Now release the stale old-epoch b-1 reply: it must be disposed without disturbing the live c-1 channel.
+  holdB = false;
+  for (const f of heldBFrames.splice(0)) relayB.live.frame(f);
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "c-1", "stale old-epoch failback does not clobber new epoch");
+  assert.deepEqual(await echo(channel, "still-c1"), { method: "POST", path: "/api/sessions", body: "still-c1" });
+});
