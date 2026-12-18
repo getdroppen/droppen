@@ -192,15 +192,15 @@ const pendingKey = (account: string) => `rh.hub.reencrypt.v2.${account}`;
  * What this page changed in an account's noted list that storage has not
  * taken: where there is no storage, and where storage would not take a write
  * (full). Kept as the changes themselves — entries noted, each by machine;
- * entries cleared, each by machine and exact epoch; everything forgotten —
- * and laid over what storage holds whenever the list is read or written:
- * another page's entries, written there meanwhile, are kept, and only what
- * this page settled goes. A write that goes through takes them all.
+ * entries cleared (a forget clears every one noted then), each by machine and
+ * exact epoch — and laid over what storage holds whenever the list is read or
+ * written: another page's entries, written there meanwhile, are kept (an
+ * older epoch noted here never takes the place of its newer one), and only
+ * what this page settled goes. A write that goes through takes them all.
  */
 interface Unwritten {
   noted: Map<string, PendingReencrypt>;
   cleared: Set<string>;
-  forgotten: boolean;
 }
 const unwritten = new Map<string, Unwritten>();
 const clearedKey = (item: Pick<PendingReencrypt, "machine" | "mkEpoch">) => `${item.machine}@${item.mkEpoch}`;
@@ -234,9 +234,12 @@ function storedPending(account: string): PendingReencrypt[] {
 /** `list` with this page's unwritten changes laid over it. */
 function withUnwritten(list: PendingReencrypt[], changes: Unwritten | undefined): PendingReencrypt[] {
   if (!changes) return list;
-  let out = changes.forgotten ? [] : list.filter((p) => !changes.cleared.has(clearedKey(p)));
-  // Only the newest epoch per machine matters.
-  for (const item of changes.noted.values()) out = [...out.filter((p) => p.machine !== item.machine), item];
+  let out = list.filter((p) => !changes.cleared.has(clearedKey(p)));
+  // Only the newest epoch per machine matters, whichever page noted it.
+  for (const item of changes.noted.values()) {
+    if (out.some((p) => p.machine === item.machine && p.mkEpoch > item.mkEpoch)) continue;
+    out = [...out.filter((p) => p.machine !== item.machine), item];
+  }
   return out;
 }
 
@@ -246,7 +249,7 @@ export function pendingReencrypts(account: string): PendingReencrypt[] {
 
 /** Make `change` to this page's changes, then write them over what storage holds now; those it will not take are kept. */
 function changePending(account: string, change: (changes: Unwritten) => void): void {
-  const changes = unwritten.get(account) ?? { noted: new Map(), cleared: new Set(), forgotten: false };
+  const changes = unwritten.get(account) ?? { noted: new Map(), cleared: new Set() };
   change(changes);
   const s = storage();
   if (!s) {
@@ -267,6 +270,7 @@ function changePending(account: string, change: (changes: Unwritten) => void): v
 /** Note a re-encryption to ask for again; only the newest epoch per machine matters. */
 export function notePendingReencrypt(account: string, item: PendingReencrypt): void {
   changePending(account, (changes) => {
+    if ((changes.noted.get(item.machine)?.mkEpoch ?? -1) > item.mkEpoch) return;
     changes.noted.set(item.machine, item);
     changes.cleared.delete(clearedKey(item));
   });
@@ -279,12 +283,11 @@ export function clearPendingReencrypt(account: string, item: Pick<PendingReencry
   });
 }
 
-/** Forget every noted re-encryption of `account` (a removed device's wipe). */
+/** Forget every noted re-encryption of `account` (a removed device's wipe): those noted now, by their exact epochs — not one another page notes after. */
 export function forgetPendingReencrypts(account: string): void {
   changePending(account, (changes) => {
     changes.noted.clear();
-    changes.cleared.clear();
-    changes.forgotten = true;
+    for (const p of storedPending(account)) changes.cleared.add(clearedKey(p));
   });
 }
 
