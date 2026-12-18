@@ -23,6 +23,7 @@ import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { ApiError, errorText } from "@/api/errors";
 import { LiveDot } from "@/components/live-dot";
+import { requestConfirm } from "@/components/confirm-dialog";
 import { DiagramRendering, drawsDiagrams, MathRendering } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { SessionHeader } from "@/features/sessions/session-header";
@@ -1620,11 +1621,12 @@ export function SessionDetailInner({
         onStop={(subtask) => {
           const taskId = subtask.taskId;
           if (taskId === undefined) return;
-          if (!window.confirm(t("Stop the background task \"{{name}}\"? It cannot be resumed.", { name: subtask.text }))) {
-            return;
-          }
-          setStoppingTasks((prev) => new Set(prev).add(taskId));
-          stopTask.mutate({ source: summary.source, taskId });
+          // The app's own dialog: the macOS app's webview answers `window.confirm` with no, unseen.
+          void requestConfirm(t("Stop the background task \"{{name}}\"? It cannot be resumed.", { name: subtask.text }), { title: t("stop this background task"), confirmLabel: t("stop"), danger: true }).then((yes) => {
+            if (!yes) return;
+            setStoppingTasks((prev) => new Set(prev).add(taskId));
+            stopTask.mutate({ source: summary.source, taskId });
+          });
         }}
       />
       <div

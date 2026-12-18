@@ -13,6 +13,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { requestPrompt } from "@/components/confirm-dialog";
 import { Content, Panel, PanelHeader } from "@/components/panel";
 import { XtermPane } from "@/features/terminals/lazy-xterm-pane";
 import { basename, formatRelative } from "@/lib/format";
@@ -79,9 +80,10 @@ export function TerminalsView() {
     },
   });
 
-  const doRename = (t: TerminalInfo) => {
-    const title = window.prompt(tr("terminal name:"), t.title);
-    if (title?.trim()) rename.mutate({ id: t.id, title: title.trim() });
+  // The app's own prompt: the macOS app's webview answers `window.prompt` with nothing, unseen.
+  const doRename = async (t: TerminalInfo) => {
+    const title = await requestPrompt(tr("terminal name:"), { value: t.title, title: tr("rename terminal"), confirmLabel: tr("rename") });
+    if (title) rename.mutate({ id: t.id, title });
   };
 
   const active = terminals.find((t) => t.id === activeId);
@@ -147,7 +149,7 @@ export function TerminalsView() {
                 }
               />
               <ContextMenuContent>
-                <ContextMenuItem onClick={() => doRename(t)}>{tr("rename")}</ContextMenuItem>
+                <ContextMenuItem onClick={() => void doRename(t)}>{tr("rename")}</ContextMenuItem>
                 <ContextMenuItem onClick={() => void navigator.clipboard.writeText(t.id)}>
                   {tr("copy terminal id")}
                 </ContextMenuItem>
