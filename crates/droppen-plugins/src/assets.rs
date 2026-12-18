@@ -141,15 +141,11 @@ impl Plugins {
             if !canon.starts_with(&root) || same_file(&canon, &record_path) {
                 continue;
             }
-            let bytes = std::fs::read(&canon).map_err(|error| {
-                PluginError::Install(InstallError::Failed(format!("cannot read package file {rel}: {error}")))
-            })?;
+            let bytes = std::fs::read(&canon)
+                .map_err(|error| PluginError::Install(InstallError::Failed(format!("cannot read package file {rel}: {error}"))))?;
             let ct = content_type(&rel);
-            let is_text = matches!(
-                ct,
-                "text/javascript" | "text/css" | "application/json" | "image/svg+xml"
-            ) || rel.ends_with(".map")
-                || rel.ends_with(".txt");
+            let is_text =
+                matches!(ct, "text/javascript" | "text/css" | "application/json" | "image/svg+xml") || rel.ends_with(".map") || rel.ends_with(".txt");
             let (encoding, data) = if is_text {
                 match String::from_utf8(bytes) {
                     Ok(text) => (PackageEncoding::Utf8, text),
@@ -159,10 +155,7 @@ impl Plugins {
                     ),
                 }
             } else {
-                (
-                    PackageEncoding::Base64,
-                    base64::engine::general_purpose::STANDARD.encode(&bytes),
-                )
+                (PackageEncoding::Base64, base64::engine::general_purpose::STANDARD.encode(&bytes))
             };
             total_bytes = total_bytes.saturating_add(data.len() + rel.len());
             if total_bytes > MAX_PACKAGE_BUNDLE_BYTES {
@@ -236,7 +229,9 @@ impl Plugins {
             // No database, so no key was ever made; do not make one now.
             return None;
         }
-        let key = droppen_instance::db::at(&self.instance_db).kv_get(scope::PLUGINS, ASSET_KEY_ROW).filter(|key| valid_key(key))?;
+        let key = droppen_instance::db::at(&self.instance_db)
+            .kv_get(scope::PLUGINS, ASSET_KEY_ROW)
+            .filter(|key| valid_key(key))?;
         *self.asset_key.lock_or_recover() = Some(key.clone());
         Some(key)
     }

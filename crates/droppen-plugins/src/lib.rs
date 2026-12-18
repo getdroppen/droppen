@@ -151,7 +151,10 @@ impl std::fmt::Debug for Plugins {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Plugins")
             .field("instance_dir", &self.instance_dir)
-            .field("installed", &self.installed().iter().map(|package| package.manifest.id.as_str()).collect::<Vec<_>>())
+            .field(
+                "installed",
+                &self.installed().iter().map(|package| package.manifest.id.as_str()).collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }

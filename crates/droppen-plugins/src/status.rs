@@ -149,9 +149,7 @@ impl Plugins {
     /// [`Self::is_cloud_enabled`], off the async runtime.
     pub async fn is_cloud_enabled_async(self: &Arc<Self>, id: String) -> bool {
         let plugins = self.clone();
-        tokio::task::spawn_blocking(move || plugins.is_cloud_enabled(&id))
-            .await
-            .unwrap_or(false)
+        tokio::task::spawn_blocking(move || plugins.is_cloud_enabled(&id)).await.unwrap_or(false)
     }
 
     /// Require that `id` is installed, enabled, and switched on for
@@ -179,7 +177,12 @@ impl Plugins {
     pub(super) fn evaluate(&self, package: &Installed, key: Option<&str>) -> PluginStatus {
         let manifest = &package.manifest;
         let id = manifest.id.as_str();
-        let mut status = manifest.effective( self.force_on.contains(id), self.force_off.contains(id), self.decision(id).as_ref(), &package.build);
+        let mut status = manifest.effective(
+            self.force_on.contains(id),
+            self.force_off.contains(id),
+            self.decision(id).as_ref(),
+            &package.build,
+        );
         if status.enabled {
             if let Some(key) = key {
                 status.entry = Some(entry_url(key, id, &package.build, &package.entry));
@@ -286,47 +289,47 @@ pub trait PluginManifestExt {
 
 impl PluginManifestExt for Manifest {
     fn effective(&self, force_on: bool, force_off: bool, decision: Option<&Decision>, build: &str) -> PluginStatus {
-    let manifest = self;
-    let host = sdk_version();
-    let compatible = manifest.compatible_with(&host);
-    let (wanted, why_off, pinned) = if force_off {
-        (false, Some("disabled by the server configuration".to_string()), true)
-    } else if force_on {
-        (true, None, true)
-    } else if let Some(decision) = decision {
-        let by = decision.by.as_deref().map(|by| format!(" by {by}")).unwrap_or_default();
-        (decision.enabled, Some(format!("turned off on this instance{by}")), false)
-    } else {
-        (false, Some("installed, and off until switched on for this instance".to_string()), false)
-    };
-    let reason = if !compatible {
-        Some(format!(
-            "needs Droppen plugin SDK {}; this host implements {host}",
-            manifest.engines.droppen
-        ))
-    } else if !wanted {
-        why_off
-    } else if pinned {
-        Some("enabled by the server configuration".to_string())
-    } else {
-        None
-    };
-    PluginStatus {
-        id: manifest.id.clone(),
-        version: manifest.version.clone(),
-        name: manifest.name.clone(),
-        enabled: wanted && compatible,
-        switched_on: wanted,
-        compatible,
-        forced: pinned,
-        reason,
-        notice: None,
-        notices: Vec::new(),
-        build: build.to_string(),
-        entry: None,
-        aliases: manifest.aliases.clone(),
-        permissions: manifest.permissions.clone(),
-        cloud: false,
-    }
+        let manifest = self;
+        let host = sdk_version();
+        let compatible = manifest.compatible_with(&host);
+        let (wanted, why_off, pinned) = if force_off {
+            (false, Some("disabled by the server configuration".to_string()), true)
+        } else if force_on {
+            (true, None, true)
+        } else if let Some(decision) = decision {
+            let by = decision.by.as_deref().map(|by| format!(" by {by}")).unwrap_or_default();
+            (decision.enabled, Some(format!("turned off on this instance{by}")), false)
+        } else {
+            (false, Some("installed, and off until switched on for this instance".to_string()), false)
+        };
+        let reason = if !compatible {
+            Some(format!(
+                "needs Droppen plugin SDK {}; this host implements {host}",
+                manifest.engines.droppen
+            ))
+        } else if !wanted {
+            why_off
+        } else if pinned {
+            Some("enabled by the server configuration".to_string())
+        } else {
+            None
+        };
+        PluginStatus {
+            id: manifest.id.clone(),
+            version: manifest.version.clone(),
+            name: manifest.name.clone(),
+            enabled: wanted && compatible,
+            switched_on: wanted,
+            compatible,
+            forced: pinned,
+            reason,
+            notice: None,
+            notices: Vec::new(),
+            build: build.to_string(),
+            entry: None,
+            aliases: manifest.aliases.clone(),
+            permissions: manifest.permissions.clone(),
+            cloud: false,
+        }
     }
 }
