@@ -173,6 +173,24 @@ export function chunkItems(items: TranscriptItem[], liveTail = false): Chunk[] {
   return out;
 }
 
+/**
+ * The active step group a live turn is still extending, if any.
+ *
+ * Scans backwards from the tail, skipping only ungrouped trailing step or
+ * transparent items kept outside the fold by `liveTailCut`. Any boundary item
+ * (user message, assistant prose, subagent card, question) ends the search so
+ * a new turn never reopens a previous turn's collapsed group.
+ */
+export function runningStepGroup(chunks: readonly Chunk[], live: boolean): Chunk | undefined {
+  if (!live) return undefined;
+  for (let i = chunks.length - 1; i >= 0; i--) {
+    const chunk = chunks[i]!;
+    if (chunk.kind === "group") return chunk;
+    if (foldClassOf(chunk.item) === "break") return undefined;
+  }
+  return undefined;
+}
+
 export interface ToolPairing {
   /** The result item answering each `tool_use` id present in this window. */
   resultFor: Map<string, TranscriptItem>;
@@ -300,6 +318,24 @@ export function sameExternalResults(
   if (a === b) return true;
   if (!a || !b || a.size !== b.size) return false;
   for (const [id, result] of a) if (b.get(id) !== result) return false;
+  return true;
+}
+
+/** Structural identity equality for {@link ToolPairing}. */
+export function samePairing(a: ToolPairing, b: ToolPairing): boolean {
+  if (a === b) return true;
+  if (
+    a.resultFor.size !== b.resultFor.size ||
+    a.consumed.size !== b.consumed.size ||
+    a.taskStatusFor.size !== b.taskStatusFor.size ||
+    a.noticeJoined.size !== b.noticeJoined.size
+  ) {
+    return false;
+  }
+  for (const [k, v] of a.resultFor) if (b.resultFor.get(k) !== v) return false;
+  for (const item of a.consumed) if (!b.consumed.has(item)) return false;
+  for (const [k, v] of a.taskStatusFor) if (b.taskStatusFor.get(k) !== v) return false;
+  for (const item of a.noticeJoined) if (!b.noticeJoined.has(item)) return false;
   return true;
 }
 

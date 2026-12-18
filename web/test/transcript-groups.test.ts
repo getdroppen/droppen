@@ -11,6 +11,7 @@ import {
   modelRunBreaks,
   pairToolResults,
   runModelOf,
+  runningStepGroup,
 } from "../src/features/sessions/transcript-groups.js";
 import { transcriptItem as item } from "./session-fixtures.js";
 
@@ -499,4 +500,43 @@ test("a named model after an unnamed run starts its own bubble", () => {
 test("a user turn is untouched by any of this", () => {
   const runs = bubbleRuns(chunkItems([text("user", "fix CI"), said("claude-opus-5", { text: "on it" })]));
   assert.deepEqual(runs.map((r) => [r.role, r.model]), [["user", null], ["assistant", "claude-opus-5"]]);
+});
+
+test("runningStepGroup only matches the active tail step sequence and never crosses turn or prose boundaries", () => {
+  const stepRun = [
+    toolUse("Read"),
+    toolResult(),
+    toolUse("Edit"),
+    toolResult(),
+    toolUse("Bash"),
+    toolResult(),
+    toolUse("Grep"),
+  ];
+  const liveChunks = chunkItems([text("user", "go"), ...stepRun], true);
+  assert.equal(runningStepGroup(liveChunks, false), undefined, "idle session has no running group");
+  const active = runningStepGroup(liveChunks, true);
+  assert.ok(active && active.kind === "group", "matches trailing active group before liveTailCut step");
+
+  // Once assistant prose or a new user turn starts after a finished group,
+  // runningStepGroup must stop at the boundary instead of reopening the old group.
+  const afterProse = chunkItems([text("user", "turn 1"), ...stepRun, text("assistant", "done")], true);
+  assert.equal(runningStepGroup(afterProse, true), undefined, "stops at assistant prose");
+
+  const newTurnStarted = chunkItems(
+    [text("user", "turn 1"), ...stepRun, text("assistant", "done"), text("user", "turn 2"), toolUse("Read")],
+    true,
+  );
+  assert.equal(
+    runningStepGroup(newTurnStarted, true),
+    undefined,
+    "new turn with 1 tool must never reopen the previous turn's collapsed StepGroup",
+  );
+
+  // Transparent trailing items (tool_result / background notice) after the active group do not block matching.
+  const withTrailingResultAndNotice = chunkItems(
+    [text("user", "go"), ...stepRun, toolResult(), notice()],
+    true,
+  );
+  const activeWithTrailing = runningStepGroup(withTrailingResultAndNotice, true);
+  assert.ok(activeWithTrailing && activeWithTrailing.kind === "group");
 });
