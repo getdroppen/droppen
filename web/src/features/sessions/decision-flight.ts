@@ -20,14 +20,14 @@
  * decision taken before it delivers it (an expired question's answer before
  * its message is sent, a permission before it is written to the CLI), and
  * takes it back if delivering fails; and a list can leave a request out. So
- * while a decision of this page's has had no answer of its own
- * ([`useDecisionInDoubt`]: still out, or given up on, refused, or beaten by a
- * `409`), a request listed decided may be that moment: nothing is let go for
- * it. A look lets a decision be made again only when it lists the request
- * still open; anything else, and a `409`, keeps the request shut
- * ([`useDecisionUnconfirmed`]) until a look finds it open, or the session's
- * state, having listed it decided, lists it open again: taken back
- * ([`noteRecord`]).
+ * while a decision of this page's has had no answer of its own (still out, or
+ * given up on, refused, or beaten by a `409`), a request listed decided may be
+ * that moment: it stays in doubt here (and a question's draft is kept by a
+ * note beside it, `question-draft.ts`). A look lets a decision be made again
+ * only when it lists the request still open; anything else, and a `409`,
+ * keeps the request shut ([`useDecisionUnconfirmed`]) until a look finds it
+ * open, or the session's state, having listed it decided, lists it open
+ * again: taken back ([`noteRecord`]).
  */
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { MachineKey } from "@/lib/machines/key";
@@ -52,7 +52,7 @@ export type DecisionKind = "permission" | "question";
 const KEPT = 64;
 
 const flying = new Set<string>();
-/** A request a decision of this page's is in doubt on ([`useDecisionInDoubt`]). */
+/** A request a decision of this page's has had no answer of its own on: still out, given up on, or refused. */
 interface Doubt {
   /** Shut until known ([`Unconfirmed`]), or `null`: it may be decided again. */
   shut: Unconfirmed | null;
@@ -230,18 +230,6 @@ export function useDecisionUnconfirmed(target: DecisionTarget | null): Unconfirm
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/**
- * Whether a decision of this page's on `target` has had no answer of its own
- * yet: still out, given up on, refused or beaten. The request listed decided
- * may then be that decision's moment the device takes back, so nothing is let
- * go for it (a question's draft).
- */
-export function useDecisionInDoubt(target: DecisionTarget | null): boolean {
-  const key = target ? keyOf(target) : null;
-  const read = useCallback(() => key !== null && doubts.has(key), [key]);
-  return useSyncExternalStore(subscribe, read, read);
-}
-
 /** Nothing of this page's decisions is known any more, as in another page or this one loaded again; for tests. */
 export function forgetDecisionsForTests(): void {
   flying.clear();
@@ -266,6 +254,14 @@ export class DecisionUnconfirmed extends Error {
   constructor() {
     super("the device did not answer, and could not say whether it took the decision");
     this.name = "DecisionUnconfirmed";
+  }
+}
+
+/** The device refused a decision as decided while the session's state took the request back, and a look finds it open: it can be made again. */
+export class DecisionRefusedOpen extends Error {
+  constructor() {
+    super("the device turned this down, and shows it open again");
+    this.name = "DecisionRefusedOpen";
   }
 }
 
@@ -302,14 +298,38 @@ export interface DecisionRoute<T> {
  * shut ([`DecisionUnconfirmed`], [`useDecisionUnconfirmed`]) until a look
  * finds it open ([`lookAgain`]) or the session's state takes it back
  * ([`noteRecord`]). Sending it again unasked could decide twice.
+ *
+ * A refusal naming the request decided (`refused`, a `409`) is left to the
+ * card ([`noteRefused`]), but not one that comes after the session's state
+ * said more of the request while the POST was out: listed decided, say, and
+ * then open again, taken back. The refusal may be older than that, so the
+ * device is asked what it lists now, as for a decision that went unanswered;
+ * listed open, it is [`DecisionRefusedOpen`]. Nothing is sent again.
  */
-export async function sendDecision<T>(target: DecisionTarget, post: (signal: AbortSignal) => Promise<T>, route: DecisionRoute<T>): Promise<T> {
-  const answer = await within(decisionTiming.timeoutMs, post);
+export async function sendDecision<T>(
+  target: DecisionTarget,
+  post: (signal: AbortSignal) => Promise<T>,
+  route: DecisionRoute<T>,
+  refused: (error: unknown) => boolean = () => false,
+): Promise<T> {
+  const key = keyOf(target);
+  const sent = doubts.get(key)?.moved ?? 0;
+  let answer: T | typeof TIMED_OUT;
+  try {
+    answer = await within(decisionTiming.timeoutMs, post);
+  } catch (error) {
+    if (refused(error) && (doubts.get(key)?.moved ?? 0) !== sent) return lookAgain(target, route, true);
+    throw error;
+  }
   return answer === TIMED_OUT ? lookAgain(target, route) : answer;
 }
 
-/** Ask the device what became of a decision on `target` that went unanswered; as [`sendDecision`], it never settles one. */
-export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<T>): Promise<never> {
+/**
+ * Ask the device what became of a decision on `target` that went unanswered
+ * (or was `refused` as decided, see [`sendDecision`]); as [`sendDecision`],
+ * it never settles one.
+ */
+export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<T>, refused = false): Promise<never> {
   const key = keyOf(target);
   const sent = doubts.get(key)?.moved ?? 0;
   let record: T | null | typeof TIMED_OUT;
@@ -326,7 +346,7 @@ export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<
     doubt.shut = null;
     doubt.listed = false;
     changed();
-    throw new DecisionTimedOut();
+    throw refused ? new DecisionRefusedOpen() : new DecisionTimedOut();
   }
   doubt.shut = record !== TIMED_OUT && record !== null ? "seen" : "unknown";
   changed();

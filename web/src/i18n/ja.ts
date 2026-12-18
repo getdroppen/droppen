@@ -870,6 +870,7 @@ export const ja: Record<string, string> = {
   "this session does not say which agent it ran on": "このセッションには実行したエージェントの記録がありません",
   "checking that this session's agent is still set up…": "このセッションのエージェントがまだ設定されているか確認中…",
   "the device did not answer in time, and still shows this open": "デバイスが時間内に応答せず、まだ未処理と表示しています",
+  "the device turned this down, and shows it open again": "デバイスはこの決定を受け付けず、まだ未処理と表示しています",
   "the device did not answer, and could not say whether it took the decision": "デバイスが応答せず、この決定を受け取ったか確認できませんでした",
   "the device lists this as decided, but the session has not said so yet": "デバイスではこの項目は決定済みと表示されていますが、セッションはまだそれを確認していません",
   "PERMISSION": "権限リクエスト",

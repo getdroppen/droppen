@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  answerUnreplied,
+  answerKeptFor,
   clearQuestionDraft,
   noteAnswerReplied,
   noteAnswerSent,
@@ -158,12 +158,14 @@ test("a draft on the call's key whose owner cannot be read is not removed for an
 test("an answer sent from a draft is noted beside it until its reply, for ten minutes at most, and per request", () => {
   const storage = new MemoryStorage();
   noteAnswerSent(storage, key, "req-1", 1_000);
-  assert.equal(answerUnreplied(storage, key, "req-1", 1_000 + SENT_KEPT_MS - 1), true);
-  assert.equal(answerUnreplied(storage, key, "req-1", 1_000 + SENT_KEPT_MS), false, "past that, nothing of it is taken back any more");
-  assert.equal(answerUnreplied(storage, key, "req-2", 1_000), false, "the call asked again: another request's answer is its own");
+  assert.equal(answerKeptFor(storage, key, "req-1", 1_000), SENT_KEPT_MS, "sent just now: all of it left");
+  assert.equal(answerKeptFor(storage, key, "req-1", 1_000 + SENT_KEPT_MS - 1), 1, "what is left of it, to be read again then");
+  assert.equal(answerKeptFor(storage, key, "req-1", 1_000 + SENT_KEPT_MS), 0, "past that, nothing of it is taken back any more");
+  assert.equal(answerKeptFor(storage, key, "req-1", 0), SENT_KEPT_MS, "a clock set back keeps it no longer than that");
+  assert.equal(answerKeptFor(storage, key, "req-2", 1_000), 0, "the call asked again: another request's answer is its own");
   noteAnswerReplied(storage, key, "req-1");
-  assert.equal(answerUnreplied(storage, key, "req-1", 1_000), false, "its reply came");
+  assert.equal(answerKeptFor(storage, key, "req-1", 1_000), 0, "its reply came");
   noteAnswerSent(storage, key, "req-1", 1_000);
   clearQuestionDraft(storage, key, "req-1");
-  assert.equal(answerUnreplied(storage, key, "req-1", 1_000), false, "a draft cleared takes its note with it");
+  assert.equal(answerKeptFor(storage, key, "req-1", 1_000), 0, "a draft cleared takes its note with it");
 });

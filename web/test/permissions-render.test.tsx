@@ -196,7 +196,8 @@ test("409 permission_settled is no error, and not yet the winner's decision: the
   // The device may only have taken bob's decision, and take it back.
   assert.equal(document.querySelector('[data-settled="resolved"]') === null, true, "nothing is drawn decided on the refusal alone");
   assert.equal(document.querySelector("[data-permission-unconfirmed]") !== null, true, "it says the device lists it decided");
-  // The session's state lists it decided, as bob left it.
+  // The session's state lists it decided, as bob left it: a card handed that record draws it. (The
+  // composer docks pending prompts only, so there the card goes instead: see composer-interactions.)
   const resolved = { ...perm, state: "resolved" as const, selectedOptionId: "once", answeredBy: "bob", answeredAt: "2026-11-28T03:00:03.000Z" };
   await act(async () =>
     root!.render(

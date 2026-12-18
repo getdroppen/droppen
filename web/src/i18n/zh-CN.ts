@@ -869,6 +869,7 @@ export const zhCN: Record<string, string> = {
   "this session does not say which agent it ran on": "此会话未记录它运行在哪个 agent 上",
   "checking that this session's agent is still set up…": "正在确认此会话的 agent 是否仍已配置…",
   "the device did not answer in time, and still shows this open": "设备未及时回应，且仍显示此项待处理",
+  "the device turned this down, and shows it open again": "设备拒绝了这次决定，且显示此项仍待处理",
   "the device did not answer, and could not say whether it took the decision": "设备未回应，也无法确认它是否已收到这个决定",
   "the device lists this as decided, but the session has not said so yet": "设备显示这一项已决定，但会话还没有确认",
   "PERMISSION": "权限请求",
