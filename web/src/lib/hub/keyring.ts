@@ -133,10 +133,10 @@ export class UserKeyVault {
   }
 
   /**
-   * Take no more keys (a removed device's wipe, before it forgets the local
-   * key): a put asked for before stores nothing, a read fails, and neither
-   * makes the local key again. Resolves once this page's writes under way
-   * have ended.
+   * Take no more keys (the account stopping; a removed device's wipe, before
+   * it forgets the local key): a put asked for before stores nothing and
+   * tells no other page, a read fails, and neither makes the local key again.
+   * Resolves once this page's writes under way have ended.
    */
   retire(): Promise<void> {
     this.retired = true;
@@ -148,9 +148,9 @@ export class UserKeyVault {
     return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store);
   }
 
-  /** Tell this browser's other pages that keys of the account were stored here ({@link keysStoredMessage}): they read their keyring again. */
+  /** Tell this browser's other pages that keys of the account were stored here ({@link keysStoredMessage}): they read their keyring again. Retired: nothing. */
   tellOtherPages(): void {
-    this.crossTab?.post(keysStoredMessage(this.account));
+    if (!this.retired) this.crossTab?.post(keysStoredMessage(this.account));
   }
 
   async has(epoch: number): Promise<boolean> {
@@ -185,7 +185,8 @@ export class UserKeyVault {
         // another page list an epoch meanwhile, and a write is kept (and the mail it came in acknowledged) only once committed.
         const stored = await updateKeyStore(this.store, [ukIndex(this.account)], ([list]) => {
           const epochs = epochsOf(list);
-          if (epochs.includes(epoch)) return { result: false };
+          // Retired meanwhile, its key encrypted already: decided here, in the commit.
+          if (this.retired || epochs.includes(epoch)) return { result: false };
           return { put: [[ukRecord(this.account, epoch), record], [ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b)]], result: true };
         });
         if (stored) this.tellOtherPages();
@@ -344,10 +345,10 @@ export class HostKeyVault {
         const stored = await updateKeyStore(this.store, [hkIndex(this.account)], ([raw]) => {
           const index = indexOf(raw);
           const held = index[host] ?? [];
-          if (held.includes(epoch)) return { result: false };
+          if (this.retired || held.includes(epoch)) return { result: false };
           return { put: [[hkRecord(this.account, host, epoch), record], [hkIndex(this.account), { ...index, [host]: [...held, epoch].sort((a, b) => a - b) }]], result: true };
         });
-        if (stored) this.crossTab?.post(keysStoredMessage(this.account));
+        if (stored && !this.retired) this.crossTab?.post(keysStoredMessage(this.account));
         return stored;
       }),
     );
