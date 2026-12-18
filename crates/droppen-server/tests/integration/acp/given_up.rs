@@ -146,9 +146,12 @@ fn said_in(prompts: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// A session idle, with nothing queued.
+/// A session idle, with nothing queued: no message waiting, and none taken
+/// off the queue and being got ready, which reads as starting while the
+/// session's last turn still reads as ended.
 fn drained(detail: &Value) -> bool {
-    finished(detail) && detail["summary"]["resident"]["queuedMessages"].as_array().is_none_or(Vec::is_empty)
+    let resident = &detail["summary"]["resident"];
+    finished(detail) && resident["phase"] == "idle" && resident["queued"] == 0 && resident["queuedMessages"].as_array().is_some_and(Vec::is_empty)
 }
 
 /// Wait for `what` to hold, polling.
@@ -192,6 +195,27 @@ async fn give_up(mut stream: TcpStream) {
         Ok(_) => assert!(answer.is_empty(), "no answer: {}", String::from_utf8_lossy(&answer)),
         Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset, "{error}"),
     }
+}
+
+/// What the tests below wait for before they count a target's prompts: a
+/// message taken off the queue is not in them yet, and its session reads as
+/// starting, with nothing queued, while its last turn still reads as ended.
+#[test]
+fn a_session_getting_a_message_ready_is_not_drained() {
+    let detail = |phase: &str, queued: u32, queued_messages: Value| {
+        json!({
+            "injection": { "state": "ok" },
+            "summary": { "resident": { "phase": phase, "queued": queued, "queuedMessages": queued_messages } },
+        })
+    };
+    assert!(drained(&detail("idle", 0, json!([]))), "idle with nothing queued");
+    assert!(
+        !drained(&detail("starting", 0, json!([]))),
+        "a message taken off the queue and being got ready"
+    );
+    assert!(!drained(&detail("working", 0, json!([]))), "a turn running");
+    assert!(!drained(&detail("idle", 1, json!([{ "id": "next" }]))), "a message waiting");
+    assert!(!drained(&detail("idle", 0, Value::Null)), "a queue that is not said");
 }
 
 /// A person's message, with no `clientMessageId`.
