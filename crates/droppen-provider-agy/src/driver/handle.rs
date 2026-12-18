@@ -196,12 +196,6 @@ impl Handle {
         (guard.current_model(), guard.current_effort())
     }
 
-    #[cfg(test)]
-    pub(crate) async fn try_send(&self, message: Message, placement: Placement) -> Result<Result<Sent, InjectError>, SendStopped> {
-        let answer = self.hand_over(message, placement)?;
-        answer.await.map_err(|_| SendStopped)
-    }
-
     /// Put `message` in line for the driver, behind every command sent
     /// before it, and return where the driver's answer to it comes, without
     /// waiting for that answer.
@@ -209,13 +203,6 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         self.tx.send(Cmd::Send { message, placement, reply }).map_err(|_| SendStopped)?;
         Ok(answer)
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn send(&self, message: Message, placement: Placement) -> Result<Sent, InjectError> {
-        self.try_send(message, placement)
-            .await
-            .map_err(|_| InjectError::message("session driver stopped"))?
     }
 
     pub(crate) async fn drop_queued(&self, qid: &str) -> QueueOutcome {
