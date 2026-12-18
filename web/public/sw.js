@@ -30,19 +30,25 @@
  * - versioning: the browser installs a new worker only when sw.js's bytes
  *   change, which the table above makes every release (sw-register.ts also
  *   calls update() on every foreground, and when the server reports a new
- *   build). Activate deletes every cache but CACHE, then every entry of CACHE
- *   this build does not list or whose bytes are not the listed ones: a release
- *   drops what it no longer has (a tab still running the build before loads
- *   its lazy chunks from the network). Bumping CACHE by hand is the kill
- *   switch — the next worker starts from an empty cache (docs/web-integrity.md);
+ *   build). Each build keeps its own cache (BUILD_CACHE), so installing one
+ *   never touches what the worker in charge opens offline from. Activate
+ *   carries what this build lists from the caches before it, deletes every
+ *   cache but its own, then every entry of its own this build does not list
+ *   or whose bytes are not the listed ones: a release drops what it no longer
+ *   has (a tab still running the build before loads its lazy chunks from the
+ *   network). Bumping CACHE by hand is the kill switch — the next worker
+ *   starts from an empty cache (docs/web-integrity.md);
  * - precache: the build writes the assets it boots from into PRECACHE.
- *   Installing it fetches whatever of the boot set is not cached (and good)
- *   yet — the release's new app chunk, in the background, before the reload
- *   that needs it. A page boots from its language's translations too (a
- *   chunk per language but English, LANGUAGES): those of the languages this
- *   browser shows are precached with it, and no other. A page a hub serves
- *   boots from the cloud app's chunks as well (PRECACHE_CLOUD): precached
- *   there, and only there;
+ *   Installing it fetches the shell and whatever of the boot set no cache
+ *   has (good) yet — the release's new app chunk, in the background, before
+ *   the reload that needs it. A page boots from its language's translations
+ *   too (a chunk per language but English, LANGUAGES): those of the languages
+ *   this browser shows are precached with it, and no other. A page a hub
+ *   serves boots from the cloud app's chunks as well (PRECACHE_CLOUD):
+ *   precached there, and only there. All or nothing: an install that cannot
+ *   get every one of them with the listed bytes fails, and the worker before
+ *   stays in charge with its cache as it was — a release that arrives just
+ *   before the network goes never costs the app it replaces its offline start;
  * - only real assets are kept under /assets/: never the HTML a server answers
  *   for a path it does not have, which cached under a script's name would be
  *   handed to the module loader for good.
@@ -52,6 +58,18 @@ const CACHE = "droppen-sw-v1";
 /* The cache before that name: activate carries this build's assets from it,
  * then deletes it, so an update does not cost the chunks a page already had. */
 const OLD_CACHE = "rh-sw-v1";
+/* Filled in by the build, after everything else in this file: the build's id
+ * (web/build/service-worker.ts), which names its own cache. */
+const BUILD = "";
+const BUILD_CACHE = `${CACHE}-${BUILD}`;
+
+/* Whether the cache `name` is this worker's line's: another build's, the one
+ * cache every build shared before each had its own (CACHE), or the one before
+ * that name. Install and activate take what this build lists from them, each
+ * entry checked against INTEGRITY first; a bumped CACHE leaves them all out. */
+function earlierCache(name) {
+  return name !== BUILD_CACHE && (name === CACHE || name === OLD_CACHE || name.startsWith(`${CACHE}-`));
+}
 
 /* Filled in by the build; empty under `vite dev`, which never registers this. */
 const PRECACHE = [];
@@ -81,6 +99,9 @@ const LANGUAGES = {};
 
 /* Where the offline shell is kept: every SPA route is served the same index.html. */
 const SHELL = "/";
+/* Where the install fetches it from: an SPA route a server answers with the
+ * shell whether or not the browser is signed in. */
+const ENTRY = "/sessions";
 
 /* What may be cached under /assets/: what vite emits, and never a page. */
 const ASSET_TYPE = /^(?:text\/javascript|application\/javascript|text\/css|font\/|image\/|application\/(?:wasm|json|font))/i;
@@ -168,10 +189,12 @@ async function shellOf(res) {
 }
 
 /* Keep `res` as the offline shell if it is this build's (its bytes only: the
- * headers it is served with are this worker's, {@link shellResponse}). */
+ * headers it is served with are this worker's, {@link shellResponse}): the
+ * shell, or null when it is not. */
 async function keepShell(res) {
   const shell = await shellOf(res);
-  if (shell) await (await caches.open(CACHE)).put(SHELL, new Response(shell.bytes, { headers: { "content-type": "text/html; charset=utf-8" } }));
+  if (shell) await (await caches.open(BUILD_CACHE)).put(SHELL, new Response(shell.bytes, { headers: { "content-type": "text/html; charset=utf-8" } }));
+  return shell;
 }
 
 /* The offline shell as the page gets it: its checked bytes, and the headers
@@ -231,13 +254,13 @@ async function fetchListed(req, path) {
  * told otherwise), one whose chunk is in the cache from an earlier build (a
  * page showed it), and one whose chunk of this build the browser's HTTP
  * cache has (a page fetched it before any worker saw its requests: the first
- * install), which `only-if-cached` asks without going to the network. On a
+ * install), which `only-if-cached` asks without going to the network
+ * (`kept`: the paths this worker's caches hold). On a
  * hub-served page (`hub`), each shown language's `cloud` translation chunk is
  * precached alongside its boot chunk so offline cloud upgrades never fall back
  * to mixed English. A language this browser has not shown is fetched when a
  * page first shows it, and kept then, as a lazy chunk is. */
-async function shownLanguages(cache, hub) {
-  const kept = (await cache.keys()).map((req) => new URL(req.url).pathname);
+async function shownLanguages(kept, hub) {
   const own = browserLanguage();
   const out = [];
   for (const [lang, { prefix, files, cloud }] of Object.entries(LANGUAGES)) {
@@ -290,26 +313,6 @@ function refused(path) {
   });
 }
 
-/* Whether a hub serves this origin's shell (cloud mode), whose page boots from
- * PRECACHE_CLOUD too: the shell kept for offline says. A first install has
- * none yet: there a page a hub serves has just loaded those chunks, before
- * any worker saw its requests, and the browser's HTTP cache has the first of
- * them (what a hub serves), which `only-if-cached` asks without going to the
- * network; a local page never loads it. Only which listed assets the install
- * fetches ahead hangs on it; each is still checked against INTEGRITY. */
-async function servedByHub(cache) {
-  if (PRECACHE_CLOUD.length === 0) return false;
-  try {
-    const res = await cache.match(SHELL);
-    if (res === undefined) return httpCached(PRECACHE_CLOUD[0]);
-    const text = await res.text();
-    const head = text.indexOf("<head>");
-    return head >= 0 && (text.startsWith('<meta name="droppen-hub"', head + "<head>".length) || text.startsWith('<meta name="rh-hub"', head + "<head>".length));
-  } catch {
-    return false;
-  }
-}
-
 /* The SPA's full route set (app/router.tsx), plus cloud mode's sign-in,
  * sign-up and e-mail verification pages (features/landing/route.ts) and its
  * 「我的设备」 (features/cloud/devices-route.ts), and every other device's pages
@@ -320,54 +323,91 @@ const SPA_ROUTE =
   /^\/(?:$|sessions(?:\/|$)|chat(?:\/|$)|terminals(?:\/|$)|files(?:\/|$)|settings(?:\/|$)|stats(?:\/|$)|apps\/|screens\/|signin$|signup$|verify$|devices\/?$|m\/[^/]+(?:\/|$))/;
 
 self.addEventListener("install", (e) => {
-  self.skipWaiting();
-  // Best effort, and never a reason to fail the install: offline, the assets
-  // are fetched on first use as before.
+  // Only a worker that has everything it boots from takes over. One that
+  // cannot get it fails here, before asking to: the browser keeps the worker
+  // in charge, whose cache this one never wrote to, and tries again with the
+  // next update check.
   e.waitUntil(
     (async () => {
-      try {
-        const cache = await caches.open(CACHE);
-        const hub = await servedByHub(cache);
-        for (const url of [...PRECACHE, ...(hub ? PRECACHE_CLOUD : []), ...(await shownLanguages(cache, hub))]) {
-          const hit = await cache.match(url);
-          if (hit !== undefined && (await assetMatches(url, hit))) continue;
-          const res = await fetchListed(url, url);
-          if (res !== null && (await assetMatches(url, res))) await cache.put(url, res);
-          else if (hit !== undefined) await cache.delete(url);
-        }
-      } catch {
-        /* offline, or the build moved on again */
-      }
+      await precache();
+      await self.skipWaiting();
     })(),
   );
 });
 
+/* Fill this build's cache with its shell and the boot set (PRECACHE, the
+ * shown languages', the cloud app's where a hub marked the shell): from a
+ * cache before it where that has the listed bytes (an asset a release did not
+ * change), else from the network. Throws unless every one of them is there
+ * with this build's bytes at the end, read back by name — offline part way,
+ * the server on another build already, or the shell rewritten on its way. */
+async function precache() {
+  const shell = await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
+  if (!shell) throw new Error(`${ENTRY}: not this build's shell`);
+  const cache = await caches.open(BUILD_CACHE);
+  const earlier = [];
+  for (const name of await caches.keys()) if (earlierCache(name)) earlier.push(await caches.open(name));
+  const kept = [];
+  for (const c of [cache, ...earlier]) for (const req of await c.keys()) kept.push(new URL(req.url).pathname);
+  const boot = [...PRECACHE, ...(shell.marked ? PRECACHE_CLOUD : []), ...(await shownLanguages(kept, shell.marked))];
+  for (const url of boot) {
+    const hit = await cache.match(url);
+    if (hit !== undefined) {
+      if (await assetMatches(url, hit)) continue;
+      await cache.delete(url);
+    }
+    const res = (await carried(earlier, url)) ?? (await fetchListed(url, url));
+    if (res === null || !(await assetMatches(url, res))) throw new Error(`${url}: not the bytes this build lists`);
+    await cache.put(url, res);
+  }
+  const done = await caches.open(BUILD_CACHE);
+  const back = await done.match(SHELL);
+  if (back === undefined || (await shellOf(back)) === null) throw new Error(`${BUILD_CACHE} lost the shell`);
+  for (const url of boot) {
+    const res = await done.match(url);
+    if (res === undefined || !(await assetMatches(url, res))) throw new Error(`${BUILD_CACHE} lost ${url}`);
+  }
+}
+
+/* `url` from one of the `earlier` caches, if one has it with the bytes this build lists; else null. */
+async function carried(earlier, url) {
+  for (const cache of earlier) {
+    const res = await cache.match(url);
+    if (res !== undefined && (await assetMatches(url, res))) return res;
+  }
+  return null;
+}
+
 /* Copy the assets this build lists — and whose bytes still match — from the
- * cache before this one, so a worker activated by a foreground update keeps
- * what the page already had (a language it showed, the cloud chunks) even if
- * it goes offline before its next online load. The old shell is not copied:
- * it is another build's. Never throws. */
-async function carryOldCache(cache) {
+ * cache `from` into `cache`, so a worker taking over keeps what the page
+ * already had beyond its boot set (a lazy chunk a release did not change)
+ * even if it goes offline before its next online load. Another build's shell
+ * is not copied. Never throws. */
+async function carryFrom(from, cache) {
   try {
-    const old = await caches.open(OLD_CACHE);
-    for (const req of await old.keys()) {
+    for (const req of await from.keys()) {
       const path = new URL(req.url).pathname;
       if (path === SHELL || !(path in INTEGRITY)) continue;
       if ((await cache.match(path)) !== undefined) continue;
-      const res = await old.match(req);
+      const res = await from.match(req);
       if (res !== undefined && (await assetMatches(path, res))) await cache.put(path, res);
     }
   } catch {
-    /* no old cache, or not readable */
+    /* not readable */
   }
 }
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     (async () => {
-      const cache = await caches.open(CACHE);
-      await carryOldCache(cache);
-      for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
+      // In charge now, with everything it boots from: no cache before it is
+      // what anything opens from any more.
+      const cache = await caches.open(BUILD_CACHE);
+      for (const name of await caches.keys()) {
+        if (name === BUILD_CACHE) continue;
+        if (earlierCache(name)) await carryFrom(await caches.open(name), cache);
+        await caches.delete(name);
+      }
       // Only what this build lists, with the bytes it lists: an asset it no
       // longer has, a copy that is not the asset, an older shell, and
       // anything else (an older worker's records) go.
@@ -383,12 +423,14 @@ self.addEventListener("activate", (e) => {
       } catch {
         /* nothing to prune */
       }
-      // Seed the offline shell. Failure is fine — the first successful
-      // navigation fills it in.
-      try {
-        await keepShell(await fetch("/sessions"));
-      } catch {
-        /* offline */
+      // The install kept the shell; a page's script may have written over it
+      // since. Failure is fine — the first successful navigation fills it in.
+      if ((await cache.match(SHELL)) === undefined) {
+        try {
+          await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
+        } catch {
+          /* offline */
+        }
       }
       await self.clients.claim();
     })(),
@@ -419,7 +461,7 @@ self.addEventListener("fetch", (e) => {
           if (res.ok) e.waitUntil(keepShell(res.clone()).catch(() => undefined));
           return res;
         } catch (err) {
-          const cache = await caches.open(CACHE);
+          const cache = await caches.open(BUILD_CACHE);
           const hit = await cache.match(SHELL);
           if (hit !== undefined) {
             const shell = await shellOf(hit);
@@ -437,7 +479,7 @@ self.addEventListener("fetch", (e) => {
     const path = url.pathname;
     e.respondWith(
       (async () => {
-        const cache = await caches.open(CACHE);
+        const cache = await caches.open(BUILD_CACHE);
         const listed = listedHash(path) !== undefined;
         const hit = await cache.match(req);
         if (hit !== undefined) {
