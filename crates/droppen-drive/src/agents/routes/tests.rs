@@ -29,6 +29,8 @@ use crate::composer_prefs::ComposerChoice;
 use crate::routes::{answer_question, send_message, AnswerQuestion, AnswerValue, QuestionPath, SendMessage};
 use crate::Drive;
 
+/// A send's delivery, settled whatever becomes of its caller.
+mod delivery;
 /// Status receipts, on this harness.
 mod status;
 
@@ -118,6 +120,11 @@ struct HarnessConfig {
     /// mirroring a real detached provider completion that outlives a cancelled
     /// HTTP/MCP handler. Tuple is `(entered_tx, release_rx)`.
     archive_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    /// A gate per session for `MockProvider::send`, `(entered_tx, release_rx)`:
+    /// the send says it began, and hands the message over once released, as a
+    /// target whose agent has to start first does. Its future dropped before
+    /// then, nothing is handed over.
+    send_gates: HashMap<(Source, String), (tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 struct MockReader {
@@ -358,6 +365,16 @@ impl Run for MockProvider {
     }
     fn send<'a>(&'a self, _: &'a SpawnGate, to: SendTo<'a>) -> BoxFuture<'a, Result<Sent, InjectError>> {
         let mut cfg = self.cfg.lock().unwrap();
+        let gate = cfg.send_gates.remove(&(self.source, to.id.to_string()));
+        if let Some((entered_tx, release_rx)) = gate {
+            drop(cfg);
+            return Box::pin(async move {
+                let _ = entered_tx.send(());
+                let _ = release_rx.await;
+                self.cfg.lock().unwrap().delivered_texts.push((to.id.to_string(), to.text.to_string()));
+                Ok(Sent::default())
+            });
+        }
         if cfg.fail_send {
             return Box::pin(std::future::ready(Err(InjectError::message("simulated send failure"))));
         }
