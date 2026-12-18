@@ -20,7 +20,7 @@ pub(super) fn knob(file_path: &Path, name: &'static str) -> Option<u64> {
     KNOBS.lock().expect("knobs").get(&(file_path.to_path_buf(), name)).copied()
 }
 
-pub(super) fn set_knob(file_path: &Path, name: &'static str, value: u64) {
+fn set_knob(file_path: &Path, name: &'static str, value: u64) {
     KNOBS.lock().expect("knobs").insert((file_path.to_path_buf(), name), value);
 }
 
@@ -28,7 +28,7 @@ pub(super) fn checked(file_path: &Path) -> bool {
     CHECKED.lock().expect("checked").contains(file_path)
 }
 
-pub(super) fn check(file_path: &Path) {
+fn check(file_path: &Path) {
     CHECKED.lock().expect("checked").insert(file_path.to_path_buf());
 }
 
@@ -36,11 +36,11 @@ pub(super) fn count(file_path: &Path, add: impl FnOnce(&mut Reads)) {
     add(READS.lock().expect("reads").entry(file_path.to_path_buf()).or_default());
 }
 
-pub(super) fn reads(file_path: &Path) -> Reads {
+fn reads(file_path: &Path) -> Reads {
     READS.lock().expect("reads").get(file_path).copied().unwrap_or_default()
 }
 
-pub(super) fn gate(file_path: &Path, at: &'static str) -> Arc<Gate> {
+fn gate(file_path: &Path, at: &'static str) -> Arc<Gate> {
     let gate = Arc::new(Gate {
         reached: tokio::sync::Semaphore::new(0),
         open: tokio::sync::Semaphore::new(0),
