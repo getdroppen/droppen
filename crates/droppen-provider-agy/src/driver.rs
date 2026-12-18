@@ -12,6 +12,7 @@ mod handle;
 mod idle;
 mod mcp;
 mod rotation;
+mod soft_limit;
 
 use droppen_accounts::rest::{self, Observation};
 use droppen_accounts::store::AccountProvider;
@@ -36,19 +37,22 @@ pub(crate) use handle::{Cmd, Handle, Message, State};
 use idle::IdleState;
 use mcp::{AgyRuntime, McpRenewal};
 use rotation::{RotationAction, RotationState};
+use soft_limit::LastWords;
 
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
 const TURBO_FLAG: &str = "--dangerously-skip-permissions";
 const TURBO_MODE: &str = "auto";
 const MAX_RESPAWNS_PER_TURN: usize = 4;
 
-/// Per-turn in-flight message, monotonic turn id, and cancel-escalation clock.
+/// Per-turn in-flight message, monotonic turn id, cancel-escalation clock,
+/// and what the turn said last (kept past its end, until the next starts).
 #[derive(Default)]
 struct TurnState {
     in_flight: Option<Message>,
     turn_id: u64,
     interrupted: bool,
     interrupt_since: Option<Instant>,
+    said: LastWords,
 }
 
 impl TurnState {
@@ -57,6 +61,7 @@ impl TurnState {
         self.turn_id = turn_id;
         self.interrupted = false;
         self.interrupt_since = None;
+        self.said.clear();
     }
 
     fn mark_cancelled(&mut self) {
@@ -202,6 +207,7 @@ impl Driver {
                 event = self.runtime.conn.events.recv() => {
                     match event {
                         Some(Event::Update(note)) => {
+                            self.turn.said.note(&note.update);
                             let records = self.translator.update(&note.update);
                             let wrote = !records.is_empty();
                             if wrote {
@@ -596,6 +602,25 @@ impl Driver {
         let finished_at = iso8601(SystemTime::now());
         self.idle.since = Instant::now();
 
+        // A turn that ended on Antigravity's quota banner did not answer: it
+        // is the limit a failed prompt would have been, said as the reply.
+        let mut said = false;
+        let result = match result {
+            Ok(resp) => match self.quota_refusal(resp.stop_reason.as_str(), current_model.as_deref()) {
+                Some(banner) => {
+                    self.append_records(&[Record::TurnEnd {
+                        stop_reason: resp.stop_reason.as_str(),
+                    }
+                    .stamped()])
+                        .await;
+                    said = true;
+                    Err(banner)
+                }
+                None => Ok(resp),
+            },
+            failed => failed,
+        };
+
         match result {
             Ok(resp) => {
                 let stop = resp.stop_reason.as_str();
@@ -632,7 +657,7 @@ impl Driver {
                     self.host.record_limit(Observation {
                         account_id: key,
                         session_id: Some(self.session_id.clone()),
-                        source: "agy:prompt",
+                        source: if said { "agy:reply" } else { "agy:prompt" },
                         model: current_model.clone(),
                         verdict: verdict.clone(),
                         raw: error.clone(),
@@ -658,7 +683,10 @@ impl Driver {
                 // remaining queued messages before `notify_turn` so status
                 // tracking observes `queued == 0`.
                 let dropped = if allow_pump { Vec::new() } else { self.drain_queued_messages() };
-                self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+                // A banner is in the transcript already, as what the turn said.
+                if !said {
+                    self.append_records(&[Record::Error { message: &error }.stamped()]).await;
+                }
                 if !allow_pump {
                     let _ = self.append_dropped_queue_error(&dropped, &error).await;
                 }
