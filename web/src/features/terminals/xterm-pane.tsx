@@ -49,28 +49,56 @@ export interface TerminalScreen {
 export const AWAY_MS = 30_000;
 
 /**
- * A dial started this recently is the fresh one: the next signal of a burst
- * (online, then the network change) leaves it to finish.
+ * How long a direct dial has, from asking for its ticket to the attach's
+ * first frame, before it is given up: a handshake that went through on a
+ * network the phone has since left can sit open with neither a byte nor a
+ * close, and a ticket's request can hang the same way. Doubled for each dial
+ * given up in a row, up to {@link ATTACH_MAX_MS}, so a slow link's whole
+ * replay still gets through; back to this once one attaches.
  */
-const FRESH_MS = 1_000;
+export const ATTACH_MS = 20_000;
+const ATTACH_MAX_MS = 120_000;
 
-type Listening = { addEventListener?: (type: string, fn: () => void) => void; removeEventListener?: (type: string, fn: () => void) => void };
+/**
+ * The signals of one return (online, then the network change; back in view,
+ * and shown from the back-forward cache) come within this of the first: the
+ * dial the first set off is left to finish, or to stay attached.
+ */
+export const BURST_MS = 1_000;
+
+type Listening = {
+  addEventListener?: (type: string, fn: (event?: unknown) => void) => void;
+  removeEventListener?: (type: string, fn: (event?: unknown) => void) => void;
+};
+
+/** A clock no setting moves, for short spans: `performance.now`. */
+const monotonic = () => performance.now();
 
 /** Where {@link watchStale} hears the page; the page's own unless a test says otherwise. */
 export interface StaleSources {
   document?: Listening & { visibilityState?: string };
   window?: Listening;
   connection?: Listening;
+  /** The wall clock (default `Date.now`). */
   now?: () => number;
+  /** A clock no setting moves (default `performance.now`). */
+  monotonic?: () => number;
 }
 
 /**
  * Call `onStale` when the page comes back from long enough away to doubt a
  * socket it had: in view again after {@link AWAY_MS} out of sight at least,
- * or online again or on another network (`navigator.connection`'s change) —
- * a socket that slept through either can still be called open, with nothing
- * it sends arriving. A focus, or a look at another tab, is not. Told once the
- * page is in view; returns the stop.
+ * shown again from the back-forward cache (`pageshow`, `persisted`), or online
+ * again or on another network (`navigator.connection`'s change) — a socket
+ * that slept through any of these can still be called open, with nothing it
+ * sends arriving. A focus, or a look at another tab, is not. Told once the
+ * page is in view; back in view and shown from the cache in one return, once.
+ * Returns the stop.
+ *
+ * How long the page was away is read on both clocks, and either saying long
+ * enough is enough: the monotonic one may stand still while the device
+ * sleeps, and the wall clock may be set while it does — set back, it says
+ * nothing of how long, and is doubted all the same.
  *
  * The events `lib/page-resume.ts` hears for the same reason, heard here: that
  * module is cloud mode's, which the local app's boot, the pane among it, may
@@ -82,30 +110,55 @@ export function watchStale(onStale: () => void, sources: StaleSources = {}): () 
   const doc = sources.document ?? g.document;
   const win = sources.window ?? (globalThis as Listening);
   const connection = sources.connection ?? g.navigator?.connection;
-  const now = sources.now ?? Date.now;
-  let hiddenAt: number | null = doc?.visibilityState === "hidden" ? now() : null;
+  const wall = sources.now ?? Date.now;
+  const mono = sources.monotonic ?? monotonic;
+  type Instant = { wall: number; mono: number };
+  const instant = (): Instant => ({ wall: wall(), mono: mono() });
+  /** How long since `then`, as the clocks say: at least `ms` on either, or the wall clock set back. */
+  const since = (then: Instant, ms: number) => wall() < then.wall || wall() - then.wall >= ms || mono() - then.mono >= ms;
+  /** When the page went out of sight. */
+  let hiddenAt: Instant | null = null;
+  /** When it was last told, in view since. */
+  let toldAt: Instant | null = null;
+  const hide = () => {
+    hiddenAt ??= instant();
+    toldAt = null;
+  };
+  if (doc?.visibilityState === "hidden") hide();
   let moved = false;
+  let restored = false;
   const check = () => {
     if (doc?.visibilityState === "hidden") return;
-    const away = hiddenAt !== null && now() - hiddenAt >= AWAY_MS;
+    const away = hiddenAt !== null && since(hiddenAt, AWAY_MS);
     hiddenAt = null;
-    if (!away && !moved) return;
+    const back = away || restored;
+    restored = false;
+    // Back in view and shown from the cache, one after the other: one return.
+    if (!moved && (!back || (toldAt !== null && !since(toldAt, BURST_MS)))) return;
     moved = false;
+    toldAt = instant();
     onStale();
   };
   const visibility = () => {
-    if (doc?.visibilityState === "hidden") hiddenAt ??= now();
+    if (doc?.visibilityState === "hidden") hide();
     else check();
+  };
+  const pageshow = (event?: unknown) => {
+    if (!(event as { persisted?: boolean } | undefined)?.persisted) return;
+    restored = true;
+    check();
   };
   const network = () => {
     moved = true;
     check();
   };
   doc?.addEventListener?.("visibilitychange", visibility);
+  win.addEventListener?.("pageshow", pageshow);
   win.addEventListener?.("online", network);
   connection?.addEventListener?.("change", network);
   return () => {
     doc?.removeEventListener?.("visibilitychange", visibility);
+    win.removeEventListener?.("pageshow", pageshow);
     win.removeEventListener?.("online", network);
     connection?.removeEventListener?.("change", network);
   };
@@ -117,12 +170,14 @@ export interface TerminalLinkOptions {
   transport: () => Pick<Transport, "socketUrl" | "openSocket" | "tunneled">;
   screen: TerminalScreen;
   setLink: (state: LinkState) => void;
-  /** A socket closed, the `streak`-th attempt in a row to (`noteWsFailure`). */
+  /** A dial failed, the `streak`-th attempt in a row to (`noteWsFailure`). */
   failed: (streak: number) => void;
   /** Whether the pane is on screen. */
   visible: () => boolean;
   /** Where the page coming back from far enough away is heard (default {@link watchStale}). */
   stale?: (fn: () => void) => () => void;
+  /** The clock for short spans (default `performance.now`): one a wall clock set back cannot fool. */
+  now?: () => number;
 }
 
 export interface TerminalLink {
@@ -143,14 +198,30 @@ export interface TerminalLink {
  * not just that the handshake went through: a socket the browser still calls
  * open may be one a phone slept through. Keys go out only on an attached
  * socket; the ones typed before are dropped, never kept for later, since the
- * shell they would land in may no longer be the one they were typed at.
+ * shell they would land in may no longer be the one they were typed at. A
+ * direct dial with no first frame within {@link ATTACH_MS} is given up.
  *
- * And when the page comes back from long enough away ({@link watchStale}),
- * a direct socket is re-attached at once rather than trusted: on screen now,
- * off screen once it is shown. One reached through the machine's channel
- * (`tunneled`) is left to that channel, which has its own way back.
+ * Every dial has its number, and only the current one's ticket and socket
+ * are heard: one let go of, or given up, says nothing more to the pane.
+ *
+ * And when the page comes back from far enough away ({@link watchStale}),
+ * a direct socket is re-attached at once rather than trusted, whatever dial
+ * was under way: on screen now; off screen, let go of at once and dialed
+ * once the pane is shown, unless a dial after the return attached meanwhile.
+ * The rest of the same return ({@link BURST_MS}) leaves the dial the first
+ * signal set off alone, attached or not. One reached through the machine's
+ * channel (`tunneled`) is left to that channel, which has its own way back.
  */
-export function linkTerminal({ id, transport, screen, setLink, failed, visible, stale = watchStale }: TerminalLinkOptions): TerminalLink {
+export function linkTerminal({
+  id,
+  transport,
+  screen,
+  setLink,
+  failed,
+  visible,
+  stale = watchStale,
+  now = monotonic,
+}: TerminalLinkOptions): TerminalLink {
   let socket: SocketLike | null = null;
   /** Whether {@link socket} has painted the attach: keys go out on it. */
   let attached = false;
@@ -158,12 +229,19 @@ export function linkTerminal({ id, transport, screen, setLink, failed, visible, 
   /** The server said the terminal is gone: nothing more to dial. */
   let ended = false;
   let attempt = 0;
+  /** The backoff's next dial. */
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** Which dial is the current one, and when it started: a later one supersedes it. */
+  /** The current dial's end, if it has no first frame by then ({@link ATTACH_MS}). */
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let patience = ATTACH_MS;
+  /** Which dial is the current one: an earlier one's ticket and socket are not heard. */
   let dial = 0;
-  let dialedAt = 0;
-  /** The page came back while the pane was off screen: re-attach once it is shown. */
+  /** The dial the page's last return set off, and when. */
+  let burstDial = 0;
+  let burstAt = Number.NEGATIVE_INFINITY;
+  /** The page came back while the pane was off screen, as of dial `doubtedAt`: re-attach once it is shown. */
   let doubted = false;
+  let doubtedAt = 0;
   /** Set by the first successful attach: a later one is re-attaching. */
   let attachedBefore = false;
 
@@ -179,15 +257,44 @@ export function linkTerminal({ id, transport, screen, setLink, failed, visible, 
     ws.close();
   };
 
-  const retry = () => {
-    timer = setTimeout(connect, reconnectDelay(attempt++));
+  const unwait = () => {
+    clearTimeout(deadline);
+    deadline = undefined;
   };
 
-  const connect = () => {
+  /** Let go of the current dial, wherever it is: its ticket and its socket are heard no more. */
+  const drop = () => {
+    dial += 1;
+    unwait();
+    if (socket) retire(socket);
+    socket = null;
+    attached = false;
+  };
+
+  const retry = () => {
+    timer = setTimeout(() => connect(), reconnectDelay(attempt++));
+  };
+
+  /** Dial `mine` had no first frame in time: let it go, and try again after the backoff. */
+  const giveUp = (mine: number) => {
+    if (disposed || mine !== dial) return;
+    drop();
+    patience = Math.min(patience * 2, ATTACH_MAX_MS);
+    setLink("reconnecting");
+    failed(attempt + 1);
+    retry();
+  };
+
+  const connect = (resumed = false) => {
     clearTimeout(timer);
     timer = undefined;
+    unwait();
     const mine = ++dial;
-    dialedAt = Date.now();
+    if (resumed) {
+      burstDial = mine;
+      burstAt = now();
+    }
+    if (!transport().tunneled) deadline = setTimeout(() => giveUp(mine), patience);
     // A login-protected server wants a one-shot ticket in the URL, which is a
     // round-trip; the pane may be gone by the time it lands, or have dialed
     // again. Through the machine's transport as it is at each attempt
@@ -196,33 +303,36 @@ export function linkTerminal({ id, transport, screen, setLink, failed, visible, 
       .socketUrl(`/api/terminals/${id}/ws`)
       .then(
         (url) => {
-          if (!disposed && mine === dial) attach(url);
+          if (!disposed && mine === dial) attach(url, mine);
         },
         () => {
           // No ticket, no attach: keep the same escalating backoff.
           if (disposed || mine !== dial) return;
+          unwait();
           setLink("reconnecting");
           retry();
         },
       );
   };
 
-  const attach = (url: string) => {
+  const attach = (url: string, mine: number) => {
     let ws: SocketLike;
     try {
       ws = transport().openSocket(url);
     } catch {
       // No socket to be had (the machine closed on the page as this
       // landed): a failed attempt, not an error left unhandled.
+      unwait();
       setLink("reconnecting");
       retry();
       return;
     }
     socket = ws;
     attached = false;
+    const current = () => !disposed && mine === dial && socket === ws;
     let firstFrame = true;
     let gone = false;
-    let openedAt = 0;
+    let openedAt: number | null = null;
     // A re-attach opens with a full-screen repaint, so the rows left over from
     // the dropped connection have to go — but not before the repaint arrives,
     // or the pane blinks empty for the whole outage. The first attach paints
@@ -236,19 +346,20 @@ export function linkTerminal({ id, transport, screen, setLink, failed, visible, 
     const pendingReset = attachedBefore;
 
     ws.onopen = () => {
-      if (socket !== ws) return;
-      openedAt = Date.now();
+      if (!current()) return;
+      openedAt = now();
       // Re-assert the grid: the pane may have been resized while the socket
       // was down, and the server sizes the screen it repaints from this.
       ws.send(JSON.stringify({ type: "resize", cols: screen.cols, rows: screen.rows }));
     };
     ws.onmessage = (e) => {
-      if (socket !== ws || typeof e.data !== "string") return;
+      if (!current() || typeof e.data !== "string") return;
       if (!firstFrame) {
         screen.write(e.data);
         return;
       }
       firstFrame = false;
+      unwait();
       if (isTerminalGoneFrame(e.data)) {
         // End of the line for this terminal. Leave the last output on
         // screen — unreset — and let the note land under it.
@@ -260,20 +371,22 @@ export function linkTerminal({ id, transport, screen, setLink, failed, visible, 
       }
       attachedBefore = true;
       attached = true;
-      // Attached since the page came back: as fresh as a re-attach would be.
-      doubted = false;
+      patience = ATTACH_MS;
+      // Dialed since the page came back: as fresh as a re-attach would be.
+      if (mine > doubtedAt) doubted = false;
       setLink("attached");
       if (pendingReset) screen.reset();
       screen.writeReplay(e.data);
     };
     ws.onclose = () => {
-      if (disposed || socket !== ws) return;
+      if (!current()) return;
       socket = null;
       attached = false;
+      unwait();
       if (gone) return;
       // An attach that held for a while earns a fresh backoff; one that was
       // dropped straight away keeps escalating.
-      if (openedAt > 0 && Date.now() - openedAt >= RECONNECT_STABLE_MS) attempt = 0;
+      if (openedAt !== null && now() - openedAt >= RECONNECT_STABLE_MS) attempt = 0;
       setLink("reconnecting");
       // A handshake refused for want of a ticket looks exactly like this, so
       // a run of them asks whether this browser is still logged in.
@@ -282,22 +395,25 @@ export function linkTerminal({ id, transport, screen, setLink, failed, visible, 
     };
   };
 
-  /** The page is back from far enough away: dial again now, rather than trust what it had. */
+  /** The page is back from far enough away: dial again, rather than trust what it had. */
   const redial = () => {
     if (disposed || ended || transport().tunneled) return;
     if (!visible()) {
+      // Nothing goes out on what it had from now on; dialed once shown. A
+      // backoff already counting down is left to: its dial comes after this.
+      drop();
       doubted = true;
+      doubtedAt = dial;
+      setLink("reconnecting");
       return;
     }
+    // Another signal of the return that dialed: that dial is the fresh one.
+    if (!doubted && timer === undefined && dial === burstDial && now() - burstAt < BURST_MS) return;
     doubted = false;
-    // A dial still under way that started a moment ago is already the fresh one.
-    if (!attached && timer === undefined && Date.now() - dialedAt < FRESH_MS) return;
-    if (socket) retire(socket);
-    socket = null;
-    attached = false;
+    drop();
     attempt = 0;
     setLink("reconnecting");
-    connect();
+    connect(true);
   };
 
   connect();
@@ -315,8 +431,7 @@ export function linkTerminal({ id, transport, screen, setLink, failed, visible, 
       disposed = true;
       unwatch();
       clearTimeout(timer);
-      if (socket) retire(socket);
-      socket = null;
+      drop();
     },
   };
 }

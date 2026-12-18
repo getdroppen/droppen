@@ -4,8 +4,8 @@
 // socket reach the screen, and sends keys only once the server has painted
 // the new attach — never the ones typed meanwhile.
 import assert from "node:assert/strict";
-import test from "node:test";
-import { AWAY_MS, linkTerminal, watchStale, type LinkState } from "../src/features/terminals/xterm-pane.js";
+import test, { type TestContext } from "node:test";
+import { ATTACH_MS, AWAY_MS, BURST_MS, linkTerminal, watchStale, type LinkState } from "../src/features/terminals/xterm-pane.js";
 import type { SocketLike } from "../src/lib/transport/types.js";
 
 class FakeSocket implements SocketLike {
@@ -45,10 +45,23 @@ class FakeSocket implements SocketLike {
 /** A ticket's round trip, and whatever it set off. */
 const settle = () => new Promise<void>((done) => setImmediate(done));
 
-function pane(opts: { visible?: boolean; tunneled?: boolean } = {}) {
+type Ticket = { path: string; grant: () => void; refuse: () => void };
+
+/**
+ * A pane on a direct transport (or the channel's, `tunneled`), with timers
+ * and both clocks in the test's hands: `wait` moves them all. Tickets come
+ * at once, or (`tickets: "held"`) only when the test grants or refuses them.
+ */
+function pane(t: TestContext, opts: { visible?: boolean; tunneled?: boolean; tickets?: "held"; stale?: (fn: () => void) => () => void; clock?: { now: number } } = {}) {
+  // A second pane in one test starts the clocks over.
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const sockets: FakeSocket[] = [];
   const states: LinkState[] = [];
   const painted: string[] = [];
+  const failures: number[] = [];
+  const tickets: Ticket[] = [];
+  const clock = opts.clock ?? { now: 0 };
   let visible = opts.visible ?? true;
   let stale: (() => void) | undefined;
   let subscribed = 0;
@@ -57,7 +70,10 @@ function pane(opts: { visible?: boolean; tunneled?: boolean } = {}) {
     id: "t1",
     transport: () => ({
       tunneled: opts.tunneled,
-      socketUrl: async (path: string) => `ws://machine.test${path}`,
+      socketUrl: (path: string) =>
+        opts.tickets === "held"
+          ? new Promise<string>((grant, refuse) => tickets.push({ path, grant: () => grant(`ws://machine.test${path}`), refuse: () => refuse(new Error("no ticket")) }))
+          : Promise.resolve(`ws://machine.test${path}`),
       openSocket: () => {
         const ws = new FakeSocket();
         sockets.push(ws);
@@ -72,20 +88,24 @@ function pane(opts: { visible?: boolean; tunneled?: boolean } = {}) {
       writeReplay: (data: string) => void painted.push(`replay ${data}`),
     },
     setLink: (state: LinkState) => void states.push(state),
-    failed: () => undefined,
+    failed: (streak: number) => void failures.push(streak),
     visible: () => visible,
-    stale: (fn: () => void) => {
-      subscribed += 1;
-      stale = fn;
-      return () => void (unsubscribed += 1);
-    },
+    stale:
+      opts.stale ??
+      ((fn: () => void) => {
+        subscribed += 1;
+        stale = fn;
+        return () => void (unsubscribed += 1);
+      }),
+    now: () => clock.now,
   } as Parameters<typeof linkTerminal>[0]);
-  const shown = (link as { shown?: () => void }).shown?.bind(link);
   return {
     link,
     sockets,
     states,
     painted,
+    failures,
+    tickets,
     get subscribed() {
       return subscribed;
     },
@@ -96,10 +116,15 @@ function pane(opts: { visible?: boolean; tunneled?: boolean } = {}) {
     resume: () => stale?.(),
     show() {
       visible = true;
-      shown?.();
+      link.shown();
     },
     hide() {
       visible = false;
+    },
+    /** `ms` gone by, on every clock and timer. */
+    wait(ms: number) {
+      clock.now += ms;
+      t.mock.timers.tick(ms);
     },
     /** The newest socket, opened and painted with `replay`. */
     async attach(replay = "$ ") {
@@ -112,8 +137,8 @@ function pane(opts: { visible?: boolean; tunneled?: boolean } = {}) {
   };
 }
 
-test("a terminal on screen that comes back from a long sleep re-attaches once, and only the new socket paints", async () => {
-  const p = pane();
+test("a terminal on screen that comes back from a long sleep re-attaches once, and only the new socket paints", async (t) => {
+  const p = pane(t);
   const old = await p.attach("$ ls");
   p.resume();
   p.resume();
@@ -134,8 +159,30 @@ test("a terminal on screen that comes back from a long sleep re-attaches once, a
   assert.equal(p.sockets.length, 2, "the old socket's close sets off no reconnect");
 });
 
-test("keys go out only once the server has painted the attach, and the ones typed before are never sent", async () => {
-  const p = pane();
+test("a socket let go of is deaf for good: its handlers, kept and called again, reach nothing", async (t) => {
+  const p = pane(t);
+  const old = await p.attach("$ ls");
+  const { onopen, onmessage, onclose } = old;
+  p.resume();
+  await settle();
+  const fresh = await p.attach("$ ls");
+  const before = { painted: [...p.painted], states: [...p.states], sent: [...old.sent] };
+  onopen?.({});
+  onmessage?.({ data: "late output" });
+  onclose?.({});
+  p.wait(60_000);
+  await settle();
+  assert.deepEqual(p.painted, before.painted);
+  assert.deepEqual(p.states, before.states);
+  assert.deepEqual(old.sent, before.sent, "not even the resize on open");
+  assert.deepEqual(p.failures, []);
+  assert.equal(p.sockets.length, 2, "and no reconnect");
+  p.link.input("z");
+  assert.deepEqual(fresh.keys(), ["z"]);
+});
+
+test("keys go out only once the server has painted the attach, and the ones typed before are never sent", async (t) => {
+  const p = pane(t);
   await settle();
   const first = p.sockets[0]!;
   first.open();
@@ -160,13 +207,192 @@ test("keys go out only once the server has painted the attach, and the ones type
   assert.deepEqual(first.keys(), ["y"]);
 });
 
-test("a terminal off screen does not reconnect when the page comes back: once when it is shown, and only once", async () => {
-  const p = pane({ visible: false });
+test("a re-attach with nothing buffered is attached by its empty replay, which clears the rows of the one before", async (t) => {
+  const p = pane(t);
+  await p.attach("$ old screen");
+  p.resume();
+  await settle();
+  const fresh = await p.attach("");
+  assert.equal(p.states.at(-1), "attached");
+  assert.deepEqual(p.painted, ["replay $ old screen", "reset", "replay "]);
+  p.link.input("z");
+  assert.deepEqual(fresh.keys(), ["z"]);
+});
+
+test("through the machine's channel too, keys wait for the first frame, and its dial has no deadline", async (t) => {
+  const p = pane(t, { tunneled: true });
+  await settle();
+  const ws = p.sockets[0]!;
+  ws.open();
+  p.link.input("x");
+  p.wait(10 * ATTACH_MS);
+  await settle();
+  assert.equal(p.sockets.length, 1, "left to the channel, however long");
+  assert.equal(ws.closed, false);
+  ws.frame("$ ");
+  p.link.input("y");
+  assert.deepEqual(ws.keys(), ["y"]);
+});
+
+test("a dial with no first frame in time is given up and tried again, however far it got", async (t) => {
+  // Opened, and then neither a byte nor a close: the network the handshake went through is gone.
+  const open = pane(t);
+  await settle();
+  const silent = open.sockets[0]!;
+  silent.open();
+  open.wait(ATTACH_MS - 1);
+  assert.equal(silent.closed, false);
+  open.wait(1);
+  assert.equal(silent.closed, true, "given up");
+  assert.equal(silent.onmessage, null, "and deaf");
+  assert.equal(open.states.at(-1), "reconnecting");
+  assert.deepEqual(open.failures, [1], "a failed attempt");
+  open.wait(20_000);
+  const next = await open.attach();
+  assert.equal(open.sockets.length, 2);
+  // Its first frame, late: nothing.
+  silent.readyState = 1;
+  silent.frame("late");
+  assert.deepEqual(open.painted, ["replay $ "]);
+  open.link.input("z");
+  assert.deepEqual(next.keys(), ["z"]);
+});
+
+test("a ticket that never comes is given up as well, and the one that comes late is not used", async (t) => {
+  const p = pane(t, { tickets: "held" });
+  assert.equal(p.tickets.length, 1);
+  p.wait(ATTACH_MS);
+  assert.equal(p.states.at(-1), "reconnecting");
+  p.wait(20_000);
+  assert.equal(p.tickets.length, 2, "asked again after the backoff");
+  p.tickets[0]!.grant();
+  await settle();
+  assert.equal(p.sockets.length, 0, "the late ticket opens nothing");
+  // Each dial given up in a row has longer: a slow link's replay still gets through.
+  p.wait(ATTACH_MS);
+  await settle();
+  assert.equal(p.tickets.length, 2, "not given up at the first deadline");
+  p.tickets[1]!.grant();
+  const ws = await p.attach("$ ");
+  assert.equal(p.states.at(-1), "attached");
+  p.wait(10 * ATTACH_MS);
+  assert.equal(ws.closed, false, "attached: no deadline");
+});
+
+test("a ticket of a dial let go of, landing after the next one's ticket was granted or refused, is not used", async (t) => {
+  for (const next of ["granted", "refused"] as const) {
+    const p = pane(t, { tickets: "held" });
+    p.resume();
+    assert.equal(p.tickets.length, 2, `${next}: the return dials again at once`);
+    if (next === "granted") {
+      p.tickets[1]!.grant();
+      await p.attach();
+    } else {
+      p.tickets[1]!.refuse();
+      await settle();
+    }
+    p.tickets[0]!.grant();
+    await settle();
+    assert.equal(p.sockets.length, next === "granted" ? 1 : 0, `${next}: the old ticket opens nothing`);
+    p.wait(5_000);
+    await settle();
+    assert.equal(p.tickets.length, next === "granted" ? 2 : 3, `${next}: only the backoff's own dial follows`);
+    p.link.dispose();
+  }
+});
+
+test("the first signal of a return replaces a dial under way that it did not start, however fresh", async (t) => {
+  const p = pane(t);
+  await settle();
+  const first = p.sockets[0]!;
+  first.open();
+  p.wait(200);
+  p.resume();
+  await settle();
+  assert.equal(p.sockets.length, 2, "the network moved after the first dial: dialed again");
+  assert.equal(first.closed, true);
+});
+
+test("the rest of a return leaves the dial its first signal set off alone, attached or not; a later one does not", async (t) => {
+  const p = pane(t);
   await p.attach();
+  p.resume();
+  await settle();
+  assert.equal(p.sockets.length, 2);
+  p.wait(200);
+  p.resume();
+  await settle();
+  assert.equal(p.sockets.length, 2, "connecting since a moment ago: left to finish");
+  const fresh = await p.attach();
+  p.wait(BURST_MS - 300);
+  p.resume();
+  await settle();
+  assert.equal(p.sockets.length, 2, "attached by the burst's own dial: left as it is");
+  assert.equal(fresh.closed, false);
+  p.wait(BURST_MS);
+  p.resume();
+  await settle();
+  assert.equal(p.sockets.length, 3, "a later return");
+  assert.equal(fresh.closed, true);
+});
+
+test("the burst is timed on the pane's own clock: the wall clock set back does not make an old dial fresh", async (t) => {
+  const p = pane(t);
+  await p.attach();
+  p.resume();
+  await settle();
+  t.mock.timers.setTime(0);
+  p.wait(5_000);
+  p.resume();
+  await settle();
+  assert.equal(p.sockets.length, 3, "five seconds on, whatever Date says");
+});
+
+test("a page back while its terminal waits out a backoff dials now, not at the end of it", async (t) => {
+  const p = pane(t);
+  const old = await p.attach();
+  old.drop();
+  assert.equal(p.sockets.length, 1, "waiting out the backoff");
+  p.resume();
+  await settle();
+  assert.equal(p.sockets.length, 2, "dialed at once");
+  p.wait(15_000);
+  await settle();
+  assert.equal(p.sockets.length, 2, "and the backoff's own try is gone");
+
+  // The return's own dial dropped at once: the rest of the return dials again now, too.
+  const q = pane(t);
+  await q.attach();
+  q.resume();
+  await settle();
+  q.sockets[1]!.drop();
+  q.wait(100);
+  q.resume();
+  await settle();
+  assert.equal(q.sockets.length, 3);
+});
+
+test("the server's gone, and the close after it: no reconnect, no failure", async (t) => {
+  const p = pane(t);
+  const ws = await p.attach("\r\n[terminal not found]\r\n");
+  ws.drop();
+  p.wait(60_000);
+  await settle();
+  assert.equal(p.sockets.length, 1);
+  assert.equal(p.states.at(-1), "gone");
+  assert.deepEqual(p.failures, []);
+});
+
+test("a terminal off screen does not reconnect when the page comes back: once when it is shown, and only once", async (t) => {
+  const p = pane(t, { visible: false });
+  const old = await p.attach();
   p.resume();
   p.resume();
   await settle();
   assert.equal(p.sockets.length, 1, "hidden: no new socket");
+  assert.equal(old.closed, true, "but what it had is let go of at once");
+  p.link.input("x");
+  assert.deepEqual(old.keys(), []);
 
   p.show();
   await settle();
@@ -178,55 +404,44 @@ test("a terminal off screen does not reconnect when the page comes back: once wh
   assert.equal(p.sockets.length, 2, "shown again with nothing new: none");
 });
 
-test("a socket that re-attached on its own after the page came back is not replaced when the pane is shown", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const p = pane({ visible: false });
-  const old = await p.attach();
+test("off screen, the late first frame of a dial from before the return does not stand for a fresh attach", async (t) => {
+  const p = pane(t, { visible: false });
+  await settle();
+  const old = p.sockets[0]!;
+  old.open();
+  const { onmessage } = old;
   p.resume();
-  old.drop();
-  t.mock.timers.tick(20_000);
-  await p.attach();
-  assert.equal(p.sockets.length, 2);
+  onmessage?.({ data: "$ queued before the sleep" });
+  assert.notEqual(p.states.at(-1), "attached");
+  assert.deepEqual(p.painted, []);
   p.show();
   await settle();
-  assert.equal(p.sockets.length, 2, "the attach after the resume is already a fresh one");
-});
-
-test("a page back while its terminal waits out a backoff dials now, not at the end of it", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const p = pane();
-  const old = await p.attach();
-  old.drop();
-  assert.equal(p.sockets.length, 1, "waiting out the backoff");
-  p.resume();
-  await settle();
-  assert.equal(p.sockets.length, 2, "dialed at once");
-  t.mock.timers.tick(20_000);
-  await settle();
-  assert.equal(p.sockets.length, 2, "and the backoff's own try is gone");
-});
-
-test("an attempt that just started is the fresh one: a second signal right after does not start another", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-  const p = pane();
+  assert.equal(p.sockets.length, 2, "shown: re-attached");
   await p.attach();
-  p.resume();
-  await settle();
-  assert.equal(p.sockets.length, 2);
-  t.mock.timers.tick(200);
-  p.resume();
-  await settle();
-  assert.equal(p.sockets.length, 2, "connecting since a moment ago: left to finish");
-  // Still not through long after: another signal replaces it.
-  t.mock.timers.tick(5_000);
-  p.resume();
-  await settle();
-  assert.equal(p.sockets.length, 3);
-  assert.equal(p.sockets[1]!.closed, true);
+  assert.equal(p.states.at(-1), "attached");
 });
 
-test("a terminal the server said is gone, or one reached through the machine's channel, is left as it is", async () => {
-  const gone = pane();
+test("off screen, a dial after the return that attached on its own is not replaced when the pane is shown", async (t) => {
+  const p = pane(t, { visible: false });
+  const old = await p.attach();
+  const { onmessage } = old;
+  old.drop();
+  p.resume();
+  p.wait(20_000);
+  await settle();
+  assert.equal(p.sockets.length, 2, "the backoff's dial, after the return");
+  // The old socket's late frame before the new one's first, then the new one's.
+  onmessage?.({ data: "late" });
+  assert.notEqual(p.states.at(-1), "attached");
+  await p.attach();
+  onmessage?.({ data: "later" });
+  p.show();
+  await settle();
+  assert.equal(p.sockets.length, 2, "the attach after the return is already a fresh one");
+});
+
+test("a terminal the server said is gone, or one reached through the machine's channel, is left as it is", async (t) => {
+  const gone = pane(t);
   await gone.attach("\r\n[terminal not found]\r\n");
   gone.resume();
   await settle();
@@ -234,15 +449,15 @@ test("a terminal the server said is gone, or one reached through the machine's c
   assert.equal(gone.states.at(-1), "gone");
 
   // The channel to a machine through the hub has its own way back (`lib/transport/switching.ts`).
-  const tunneled = pane({ tunneled: true });
+  const tunneled = pane(t, { tunneled: true });
   await tunneled.attach();
   tunneled.resume();
   await settle();
   assert.equal(tunneled.sockets.length, 1);
 });
 
-test("unmounting lets go of the page's resume signal and the socket, and nothing dials after", async () => {
-  const p = pane();
+test("unmounting lets go of the page's resume signal, the socket and the deadline, and nothing dials after", async (t) => {
+  const p = pane(t);
   await p.attach();
   assert.equal(p.subscribed, 1, "the pane listens for the page coming back");
   p.link.dispose();
@@ -253,48 +468,59 @@ test("unmounting lets go of the page's resume signal and the socket, and nothing
   await settle();
   assert.equal(p.sockets.length, 1);
 
-  // Unmounted while its ticket was on its way: no socket at all.
-  const early = pane();
+  // Unmounted while its ticket was on its way: no socket at all, and no deadline left.
+  const early = pane(t, { tickets: "held" });
   early.link.dispose();
+  early.wait(10 * ATTACH_MS);
+  early.tickets[0]!.grant();
   await settle();
   assert.equal(early.sockets.length, 0);
+  assert.deepEqual(early.states, []);
+  assert.deepEqual(early.failures, []);
 });
 
 /** An event target with the listeners it has, for {@link watchStale}. */
 class Target {
   visibilityState = "visible";
-  listeners = new Map<string, Set<() => void>>();
-  addEventListener(type: string, fn: () => void) {
+  listeners = new Map<string, Set<(event?: unknown) => void>>();
+  addEventListener(type: string, fn: (event?: unknown) => void) {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
     this.listeners.get(type)!.add(fn);
   }
-  removeEventListener(type: string, fn: () => void) {
+  removeEventListener(type: string, fn: (event?: unknown) => void) {
     this.listeners.get(type)?.delete(fn);
   }
-  fire(type: string) {
-    for (const fn of [...(this.listeners.get(type) ?? [])]) fn();
+  fire(type: string, event?: unknown) {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
   }
   count() {
     return [...this.listeners.values()].reduce((n, set) => n + set.size, 0);
   }
 }
 
+/** The page as {@link watchStale} hears it, with a wall clock and a monotonic one the test moves. */
 function watcher() {
   const doc = new Target();
   const win = new Target();
   const connection = new Target();
-  let clock = 0;
+  const clock = { wall: 0, mono: 0 };
   let stale = 0;
-  const stop = watchStale(() => void (stale += 1), { document: doc, window: win, connection, now: () => clock });
+  const sources = { document: doc, window: win, connection, now: () => clock.wall, monotonic: () => clock.mono };
+  const stop = watchStale(() => void (stale += 1), sources);
   return {
     doc,
     win,
     connection,
+    clock,
+    sources,
     stop,
     get stale() {
       return stale;
     },
-    wait: (ms: number) => void (clock += ms),
+    wait: (ms: number) => {
+      clock.wall += ms;
+      clock.mono += ms;
+    },
     hide() {
       doc.visibilityState = "hidden";
       doc.fire("visibilitychange");
@@ -309,7 +535,7 @@ function watcher() {
 test("the page back in view after long enough out of sight is stale; a glance away or a focus is not", () => {
   const w = watcher();
   w.win.fire("focus");
-  w.win.fire("pageshow");
+  w.win.fire("pageshow", { persisted: false });
   assert.equal(w.stale, 0, "a focus");
   w.hide();
   w.wait(AWAY_MS - 1);
@@ -337,11 +563,95 @@ test("online again or on another network is stale at once in view, and once back
   assert.equal(w.stale, 3, "but once in view again, however short the time away");
 });
 
+test("shown again from the back-forward cache is stale on its own, and told once with the return to view it comes with", () => {
+  const w = watcher();
+  w.win.fire("pageshow", { persisted: true });
+  assert.equal(w.stale, 1, "no visibilitychange, no network: still a return");
+  w.wait(BURST_MS);
+  w.hide();
+  w.wait(AWAY_MS);
+  w.show();
+  w.win.fire("pageshow", { persisted: true });
+  assert.equal(w.stale, 2, "in view and shown from the cache: one return");
+  w.wait(BURST_MS);
+  w.hide();
+  w.wait(AWAY_MS);
+  w.win.fire("pageshow", { persisted: true });
+  assert.equal(w.stale, 2, "not while out of sight");
+  w.show();
+  assert.equal(w.stale, 3, "the other way round, once too");
+  w.win.fire("pageshow");
+  assert.equal(w.stale, 3, "a first load is not");
+});
+
+test("time away is read on both clocks: a monotonic one stood still in a sleep, or a wall clock set back, still doubts", () => {
+  const w = watcher();
+  // A device asleep: its monotonic clock stood still, the wall clock did not.
+  w.hide();
+  w.clock.wall += AWAY_MS;
+  w.show();
+  assert.equal(w.stale, 1, "the wall clock says long enough");
+  // The wall clock set back while away: how long, it cannot say.
+  w.wait(BURST_MS);
+  w.hide();
+  w.clock.wall -= 60 * 60_000;
+  w.show();
+  assert.equal(w.stale, 2, "set back: doubted all the same");
+  // Set back by less than the time away: the monotonic clock still says long enough.
+  w.wait(BURST_MS);
+  w.hide();
+  w.clock.mono += AWAY_MS;
+  w.clock.wall += AWAY_MS - 10_000;
+  w.show();
+  assert.equal(w.stale, 3);
+  // A glance away on both: not.
+  w.hide();
+  w.wait(AWAY_MS - 1);
+  w.show();
+  assert.equal(w.stale, 3);
+  // Told of a network change, then asleep at once, the monotonic clock standing still: the wake is a return of its own.
+  w.connection.fire("change");
+  assert.equal(w.stale, 4);
+  w.hide();
+  w.clock.wall += AWAY_MS;
+  w.show();
+  assert.equal(w.stale, 5);
+});
+
 test("the watcher lets go of every listener when stopped", () => {
   const w = watcher();
-  assert.equal(w.doc.count() + w.win.count() + w.connection.count(), 3);
+  assert.equal(w.doc.count() + w.win.count() + w.connection.count(), 4);
   w.stop();
   assert.equal(w.doc.count() + w.win.count() + w.connection.count(), 0);
+});
+
+test("the page's own watcher and the pane: online, a first frame at 80 ms, the network change at 200 ms, one re-attach", async (t) => {
+  const w = watcher();
+  w.stop();
+  const clock = { now: 0 };
+  const p = pane(t, { clock, stale: (fn) => watchStale(fn, { ...w.sources, monotonic: () => clock.now }) });
+  const old = await p.attach();
+  w.win.fire("online");
+  await settle();
+  assert.equal(p.sockets.length, 2);
+  assert.equal(old.closed, true);
+  p.wait(80);
+  const fresh = await p.attach();
+  assert.equal(p.states.at(-1), "attached");
+  p.wait(120);
+  w.connection.fire("change");
+  await settle();
+  assert.equal(p.sockets.length, 2, "the same return: the attach it made is kept");
+  assert.equal(fresh.closed, false);
+  assert.deepEqual(p.painted, ["replay $ ", "reset", "replay $ "], "and painted once");
+  p.link.input("z");
+  assert.deepEqual(fresh.keys(), ["z"]);
+  // A network change seconds later is another return.
+  p.wait(5_000);
+  w.connection.fire("change");
+  await settle();
+  assert.equal(p.sockets.length, 3);
+  p.link.dispose();
 });
 
 test("by default the watcher hears the page itself: its document, window and navigator.connection", (t) => {
