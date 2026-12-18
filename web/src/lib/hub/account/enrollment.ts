@@ -84,9 +84,15 @@ export class HostEnrollment {
    */
   private owed = 0;
   private told = 0;
-  /** The next {@link tell} after a keyring read that failed, and how long it waits (doubling). */
-  private tellRetry: ReturnType<typeof setTimeout> | null = null;
+  /** When the next {@link tell} after a keyring read that failed is due, and how long it waits (doubling). */
+  private retryAt: number | null = null;
   private tellWait = KEYRING_RETRY_MS;
+  /**
+   * The one timer the page wakes on to read its keyring again, at the first
+   * read due: {@link retryAt}, or a gap's ({@link gaps}). A page whose mail
+   * is not looked at again reads for them all the same.
+   */
+  private wake: { timer: ReturnType<typeof setTimeout>; at: number } | null = null;
   /** The keyring read {@link tell} has under way (one per page). */
   private telling: Promise<void> | null = null;
   /**
@@ -129,7 +135,8 @@ export class HostEnrollment {
    * tell each other ({@link heardKeys}), found so at a look at the mail where
    * they cannot. Read for once, then — still missing after that read (the
    * other page had not put it there yet) — again after a wait, doubling from
-   * {@link KEYRING_RETRY_MS} up to {@link KEYRING_RETRY_MAX_MS}.
+   * {@link KEYRING_RETRY_MS} up to {@link KEYRING_RETRY_MAX_MS}: at the next
+   * look at the mail, or when the page wakes for it ({@link wake}).
    */
   private keyringGap(): boolean {
     const chain = this.basics.state;
@@ -150,7 +157,29 @@ export class HostEnrollment {
     }
     // There now, or the host moved on (a newer epoch, removed): nothing more to read for.
     for (const gap of [...this.gaps.keys()]) if (!open.has(gap)) this.gaps.delete(gap);
+    this.rewake(now);
     return found;
+  }
+
+  /** Set the one wake-up ({@link wake}) at the first read due (`now` the clock it is set by): none once none is, or the account stopped. */
+  private rewake(now = Date.now()): void {
+    const at = this.stopped ? Infinity : Math.min(this.retryAt ?? Infinity, ...[...this.gaps.values()].map((gap) => gap.at));
+    if (this.wake?.at === at) return;
+    if (this.wake) clearTimeout(this.wake.timer);
+    this.wake = null;
+    if (at === Infinity) return;
+    const timer = setTimeout(
+      () => {
+        this.wake = null;
+        // The read due is made now: what is owed, and the gaps due.
+        this.retryAt = null;
+        if (this.keyringGap()) this.owed++;
+        void this.tell();
+      },
+      Math.max(0, at - now),
+    );
+    (timer as { unref?: () => void }).unref?.();
+    this.wake = { timer, at };
   }
 
   /**
@@ -160,8 +189,9 @@ export class HostEnrollment {
    */
   stop(): void {
     this.stopped = true;
-    if (this.tellRetry) clearTimeout(this.tellRetry);
-    this.tellRetry = null;
+    this.retryAt = null;
+    this.gaps.clear();
+    this.rewake();
     this.deps.keyring.stop();
   }
 
@@ -182,8 +212,8 @@ export class HostEnrollment {
     try {
       while (!this.stopped && this.told < this.owed) {
         const at = this.owed;
-        if (this.tellRetry) clearTimeout(this.tellRetry);
-        this.tellRetry = null;
+        // Read now: the wait for one that failed is over.
+        this.retryAt = null;
         try {
           await this.deps.keyring.refresh();
           if (this.stopped) return;
@@ -193,11 +223,9 @@ export class HostEnrollment {
           if (this.stopped) return;
           // later: on a timer, and with the next look at the mail
           console.warn("cloud account: could not read the keyring again after keys were stored:", error);
-          this.tellRetry = setTimeout(() => {
-            this.tellRetry = null;
-            void this.tell();
-          }, this.tellWait);
-          (this.tellRetry as { unref?: () => void }).unref?.();
+          const now = Date.now();
+          this.retryAt = now + this.tellWait;
+          this.rewake(now);
           this.tellWait = Math.min(this.tellWait * 2, KEYRING_RETRY_MAX_MS);
           return;
         } finally {
@@ -206,6 +234,7 @@ export class HostEnrollment {
       }
     } finally {
       this.telling = null;
+      this.rewake();
     }
   }
 

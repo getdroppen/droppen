@@ -19,7 +19,7 @@
 // - a page reads its keyring once at a time, however many keys it hears of
 //   meanwhile, and nothing more (nor tells of it) once its account stopped.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { type KeyStoreChange, MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { CloudAccount, type CrossTab } from "../src/lib/hub/account.js";
 import { KEYRING_RETRY_MS } from "../src/lib/hub/account/limits.js";
@@ -327,6 +327,111 @@ test("pages that cannot tell each other: a look at the mail that reads before th
   assert.equal(reads.tried, 3, "and nothing more to read for");
   one.stopSession();
   two.stopSession();
+});
+
+/**
+ * Two pages of one browser that cannot tell each other, page `one` removing
+ * a device, its machine's new key held on its way to the keyring until
+ * `release`: page `two` has the new epoch on its chain and not in its keyring
+ * copy (`found`).
+ */
+async function machineKeyOnItsWay() {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  await hub.enroll(a, "m-1");
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  const open = () => CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: null });
+  const one = await open();
+  const two = await open();
+  await one.sync();
+  await two.sync();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let holding = false;
+  const putKey = one.api.putKey.bind(one.api);
+  one.api.putKey = async (token, name, blob) => {
+    if (name.startsWith("mk/")) {
+      holding = true;
+      await held;
+    }
+    return putKey(token, name, blob);
+  };
+  const removing = one.removeDevice(c.deviceId, new FakeCourier());
+  await eventually(() => holding, "the machine's new key is on its way to the keyring");
+  await two.sync();
+  const epoch = two.chain!.latestMachineEpoch("m-1")!;
+  const found = () => two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch);
+  assert.ok(!found(), "nothing told it of the new key");
+  return { one, two, found, release, removing };
+}
+
+/** The timers set from now on of a second or more (the page's wake-ups), not yet run or cleared: how many. */
+function pendingWakes(t: TestContext): () => number {
+  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  const pending = new Set<unknown>();
+  globalThis.setTimeout = ((run: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    const id = real.set(() => {
+      pending.delete(id);
+      run(...args);
+    }, ms);
+    if ((ms ?? 0) >= 1000) pending.add(id);
+    return id;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: Parameters<typeof clearTimeout>[0]) => {
+    pending.delete(id);
+    real.clear(id);
+  }) as typeof clearTimeout;
+  t.after(() => {
+    globalThis.setTimeout = real.set;
+    globalThis.clearTimeout = real.clear;
+  });
+  return () => pending.size;
+}
+
+test("pages that cannot tell each other: a page that looked at its mail once, before the other page put the machine's key in, reads for it again on its own after the wait, and finds it", async (t) => {
+  const { one, two, found, release, removing } = await machineKeyOnItsWay();
+  let ahead = 0;
+  const now = Date.now.bind(Date);
+  t.mock.method(Date, "now", () => now() + ahead);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reads = countReads(two);
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 1, "read for at its look at the mail");
+  assert.ok(!found(), "and not there yet");
+  release();
+  await removing;
+  // From here only the clock moves: the mail is not looked at again.
+  ahead += KEYRING_RETRY_MS;
+  t.mock.timers.tick(KEYRING_RETRY_MS);
+  await turns();
+  assert.equal(reads.tried, 2, "read for again on its own, after the wait");
+  assert.ok(found(), "and found");
+  ahead += 10 * KEYRING_RETRY_MS;
+  t.mock.timers.tick(10 * KEYRING_RETRY_MS);
+  await turns();
+  assert.equal(reads.tried, 2, "and nothing more to read for");
+  one.stopSession();
+  two.stopSession();
+});
+
+test("a page with a machine key to read for and keyring reads that failed waits on one timer for both, and on none once it stops", async (t) => {
+  const { one, two, release, removing } = await machineKeyOnItsWay();
+  const wakes = pendingWakes(t);
+  const reads = countReads(two, 2);
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 1, "the read for the key failed");
+  assert.equal(wakes(), 1, "one timer: for the read that failed and the key read for");
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 2, "the read owed failed again");
+  assert.equal(wakes(), 1, "still one");
+  two.stopSession();
+  assert.equal(wakes(), 0, "none once it stopped");
+  release();
+  await removing;
+  one.stopSession();
 });
 
 test("a key request answered while the hub refused its acknowledgement is only acknowledged when it comes again: each key goes out once", async () => {
