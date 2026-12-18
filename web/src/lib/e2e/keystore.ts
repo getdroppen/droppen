@@ -650,5 +650,6 @@ export async function keepStorage(
  */
 export async function forgetDeviceKeys(store: KeyStore): Promise<void> {
   const names = new Set([DEVICE_KEYS, DEVICE_KEYS_V2, DEVICE_WRAP, ...((await store.list?.(DEVICE_KEYS_PREFIX)) ?? [])]);
-  for (const name of names) await store.delete(name);
+  // In one commit, which a wipe hears of if the store does not keep it (a request's success may yet abort).
+  await updateKeyStore(store, [], () => ({ delete: [...names], result: undefined }));
 }

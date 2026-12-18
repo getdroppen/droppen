@@ -531,7 +531,9 @@ export class RenewalStash {
 
   /** Forget every renewal kept for this account (a removed device's wipe). */
   async wipe(): Promise<void> {
-    for (const name of (await this.store.list?.(`rn/${this.account}/`)) ?? []) await this.store.delete(name);
+    // In one commit, which a wipe hears of if the store does not keep it.
+    const names = (await this.store.list?.(`rn/${this.account}/`)) ?? [];
+    await updateKeyStore(this.store, [], () => ({ delete: names, result: undefined }));
   }
 
   /** The hosts something is kept for (none where the store cannot list its records). */
@@ -725,7 +727,8 @@ export class Keyring {
     return this.writes.run(async () => {
       if (life !== this.life || this.stopped) return;
       const value: CachedKeyring = { v: 1, entries: [...this.entries.values()].map((e) => ({ name: e.name, blob: hex(e.blob), updatedMs: e.updatedMs })) };
-      await this.store.put(keyringCache(this.account), value);
+      // Saved once committed (a request's success may yet abort): a copy the store did not keep is a refresh that failed.
+      await updateKeyStore(this.store, [], () => ({ put: [[keyringCache(this.account), value]], result: undefined }));
     });
   }
 
@@ -828,7 +831,7 @@ export class Keyring {
   async wipe(): Promise<void> {
     this.life++;
     this.entries.clear();
-    await this.writes.run(() => this.store.delete(keyringCache(this.account)));
+    await this.writes.run(() => updateKeyStore(this.store, [], () => ({ delete: [keyringCache(this.account)], result: undefined })));
   }
 }
 

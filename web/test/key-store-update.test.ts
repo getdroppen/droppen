@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { indexedDbKeyStore, MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { MAIL_USER_KEY } from "../src/lib/hub/api.js";
-import { forgetLocalWrapKey, HostKeyVault, UserKeyVault } from "../src/lib/hub/keyring.js";
+import { forgetLocalWrapKey, HostKeyVault, Keyring, UserKeyVault } from "../src/lib/hub/keyring.js";
 import { createV2Genesis, FakeCourier, FakeKeysHub, pairBrowser } from "./fake-keys-hub.js";
 
 /** No Web Locks until the test ends (a browser without them; Node 22 has none, newer Node does). */
@@ -269,4 +269,26 @@ test("a wrap key lost alone, what it sealed and the list naming it left behind, 
   assert.deepEqual([...back.keys()], [0, 1]);
   assert.equal(back.get(0), Buffer.from(k0).toString("hex"));
   assert.equal(back.get(1), Buffer.from(k1).toString("hex"));
+});
+
+test("the keyring's copy, and the forgetting of it and of the device-local key, are done only once the key store commits: an abort is a failure the caller hears of", async () => {
+  const idb = serialIndexedDb();
+  const store = indexedDbKeyStore(idb.factory, "rh-e2e-test");
+  const entry = { name: "mk/m-1/0/0/d-1", blob: new Uint8Array([1, 2, 3]), updatedMs: 1 };
+  const keyring = new Keyring({ list: async () => [entry], put: async () => ({ stored: true }) }, store, "a-1", "d-me");
+  // A copy the store did not keep: the refresh fails (it is made again), and nothing is on the device.
+  idb.state.abortCommits = 1;
+  await assert.rejects(keyring.refresh());
+  assert.equal(await store.get("keyring/a-1"), undefined);
+  await keyring.refresh();
+  assert.ok(await store.get("keyring/a-1"), "kept once the store commits");
+  // A wipe whose delete the store did not keep says so (a removed device's wipe lists it among what failed).
+  idb.state.abortCommits = 1;
+  await assert.rejects(keyring.wipe());
+  assert.ok(await store.get("keyring/a-1"), "the copy is still there, and the wipe said it failed");
+  // So does forgetting the device-local key.
+  await new UserKeyVault(store, "a-1").put(0, raw());
+  idb.state.abortCommits = 1;
+  await assert.rejects(forgetLocalWrapKey(store));
+  assert.ok(await store.get("local-wrap/v1"));
 });

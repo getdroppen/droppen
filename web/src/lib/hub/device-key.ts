@@ -54,7 +54,7 @@ export async function deviceKey(store: KeyStore, name: string, opts: DeviceKeyOp
   return opts.make(existing, fresh);
 }
 
-/** Forget a device-local key's record (a removed device's wipe). The caller drops its cache first. */
+/** Forget a device-local key's record (a removed device's wipe), once committed: an abort is the wipe's to hear of. The caller drops its cache first. */
 export function forgetDeviceKey(store: KeyStore, name: string): Promise<void> {
-  return store.delete(name);
+  return updateKeyStore(store, [], () => ({ delete: [name], result: undefined }));
 }
