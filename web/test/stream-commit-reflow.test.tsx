@@ -2369,3 +2369,118 @@ test("jump-to-bottom triggers on pointerdown, protects detached resync during 20
   assert.equal(scrollTop, 6200, "pendingJumpToTail survives trailing inertia wheel inside 200ms grace and lands at bottom");
   assert.equal(jumpBtn(), null, "jump button hides after detached tail resync lands at bottom");
 });
+
+test("detached tail resync delayed 400ms still lands at bottom after trailing wheel(0, +10) at 250ms, while upward wheel cancels it", async (t) => {
+  const initial = Array.from({ length: 120 }, (_, i) =>
+    item({ role: i % 2 === 0 ? "user" : "assistant", kind: "text", text: `Delayed row ${i}`, timestamp: "2026-12-01T00:00:00Z" }),
+  );
+  const sessionId = "90000000-0000-0000-0000-000000000013";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 6000;
+  let scrollTop = 500;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Put session into detached window (`hasMoreAfter === true`).
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-detached-m1",
+      items: initial.slice(0, 100),
+      startIndex: 0,
+      endIndex: 100,
+      totalItems: 400,
+      hasMoreBefore: false,
+      hasMoreAfter: true,
+      prefixFp: "fp-m1",
+    });
+  });
+  const jumpBtn = () => view.host.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]');
+  assert.ok(jumpBtn(), "jump button is shown on detached window");
+
+  // Trigger jump-to-bottom.
+  await React.act(async () => {
+    propsOf(jumpBtn()!).onPointerDown?.({ pointerType: "mouse", button: 0, preventDefault() {} });
+  });
+
+  // Wait 250ms (past the 200ms grace window) and emit trailing downward inertia wheel(0, +10).
+  await new Promise((r) => setTimeout(r, 250));
+  await React.act(async () => {
+    const trailingDown = new window.Event("wheel");
+    Object.defineProperty(trailingDown, "deltaY", { value: 10 });
+    Object.defineProperty(trailingDown, "deltaX", { value: 0 });
+    scroller.dispatchEvent(trailingDown);
+  });
+
+  // Resync returns at ~400ms -> must still land at bottom (bottomGap === 0) and be pinned!
+  await new Promise((r) => setTimeout(r, 150));
+  scrollHeight = 7200;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-tail-m1",
+      items: initial.slice(0, 100),
+      startIndex: 300,
+      endIndex: 400,
+      totalItems: 400,
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      prefixFp: "fp-m1-tail",
+    });
+  });
+  assert.equal(scrollTop, 6400, "delayed 400ms resync lands cleanly at maxScrollTop (7200 - 800)");
+  assert.equal(jumpBtn(), null, "view is pinned after delayed resync lands");
+
+  // Conversely, an explicit upward wheel(0, -10) past 200ms DOES cancel pendingJumpToTail.
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-detached-m1-2",
+      items: initial.slice(0, 100),
+      startIndex: 0,
+      endIndex: 100,
+      totalItems: 400,
+      hasMoreBefore: false,
+      hasMoreAfter: true,
+      prefixFp: "fp-m1-2",
+    });
+  });
+  scrollTop = 600;
+  await React.act(async () => {
+    propsOf(jumpBtn()!).onPointerDown?.({ pointerType: "mouse", button: 0, preventDefault() {} });
+  });
+  await new Promise((r) => setTimeout(r, 250));
+  await React.act(async () => {
+    const explicitUp = new window.Event("wheel");
+    Object.defineProperty(explicitUp, "deltaY", { value: -10 });
+    Object.defineProperty(explicitUp, "deltaX", { value: 0 });
+    scroller.dispatchEvent(explicitUp);
+  });
+  scrollHeight = 7200;
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-tail-m1-2",
+      items: initial.slice(0, 100),
+      startIndex: 300,
+      endIndex: 400,
+      totalItems: 400,
+      hasMoreBefore: true,
+      hasMoreAfter: false,
+      prefixFp: "fp-m1-tail-2",
+    });
+  });
+  assert.notEqual(scrollTop, 6400, "explicit upward wheel cancels pendingJumpToTail");
+});

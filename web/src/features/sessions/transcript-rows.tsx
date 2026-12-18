@@ -58,7 +58,7 @@ export function stepRowKey(item: TranscriptItem, absoluteIndex: number): string 
  * turn is running. Kept as a single switch so the live expansion policy can be
  * toggled in one place.
  */
-export const EXPAND_LIVE_STEP_GROUP = false;
+export const EXPAND_LIVE_STEP_GROUP: boolean = false;
 
 /**
  * A folded run of steps. `base` is the absolute index of its first item: every
@@ -74,25 +74,25 @@ export const StepGroup = memo(function StepGroup({
   items,
   base,
   live = false,
-  defaultOpen,
   externalResults,
 }: {
   items: TranscriptItem[];
   base: number;
   live?: boolean;
-  defaultOpen?: boolean;
   /** Tool results that landed outside `items`, keyed by `toolUseId`. */
   externalResults?: ReadonlyMap<string, TranscriptItem>;
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
-  const initialOpen = defaultOpen ?? (live && EXPAND_LIVE_STEP_GROUP);
-  const [open, setOpen] = useState(initialOpen);
-  const expectedOpenRef = useRef(initialOpen);
+  const initialOpen = live && EXPAND_LIVE_STEP_GROUP;
+  const [open, setOpen] = useState<boolean>(initialOpen);
+  const expectedOpenRef = useRef<boolean>(initialOpen);
   const userPrefRef = useRef<"open" | "closed" | null>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     if (live) {
+      // Kept behind the single-point EXPAND_LIVE_STEP_GROUP policy switch
+      // (currently false -> live groups stay collapsed unless user opened them).
       if (EXPAND_LIVE_STEP_GROUP && userPrefRef.current !== "closed") {
         expectedOpenRef.current = true;
         setOpen(true);

@@ -50,7 +50,6 @@ import {
   handleJumpClick,
   handleJumpPointerDown,
   isDeliberateHistoryBrowse,
-  jumpToBottomInstant,
   lastContentBottom,
   pinAfterScroll,
   pinOnSettle,
@@ -692,10 +691,10 @@ export function SessionDetailInner({
    */
   const rows = useMemo(() => {
     const startIndex = data?.startIndex ?? 0;
-    // The run a live turn is still writing into: its newest fold, and only
-    // while the turn is in flight. It stays open so the steps can be watched
-    // land. The newest call is not in it — `chunkItems` keeps that one out of
-    // any fold — which is why this is the last fold rather than the last chunk.
+    // The active fold a live turn is still extending, if any. It defaults to
+    // collapsed while `chunkItems` keeps the newest executing call outside the
+    // fold, and `runningStepGroup` stops at turn/prose boundaries so older
+    // turns' groups are never tagged live.
     const running = runningStepGroup(chunks, live);
     // Every row carries its absolute index (`data-ti`): the one thing the
     // in-session search needs to find the row a match is drawn in. A wrapper
@@ -840,7 +839,7 @@ export function SessionDetailInner({
       void jumpToTail();
       return;
     }
-    jumpToBottomInstant(el);
+    scrollToBottom(el, { smooth: false });
     const box = boxOf(el);
     lastScrollTop.current = box.scrollTop;
     publishPin(bottomGap(box) <= REPIN_GAP_PX, box);
@@ -1132,15 +1131,16 @@ export function SessionDetailInner({
     // post-shrink clamp; programmatic scrolls do not.
     const unbindInput = bindTranscriptScrollInput(el, {
       inJumpGrace: () => performance.now() < jumpGraceUntil.current,
+      isWaitingTailResync: () => pendingJumpToTail.current && windowHasMoreAfterRef.current,
       onGraceInput: () => {
         if (stickToBottom.current && !windowHasMoreAfterRef.current) scheduleBottomClamp();
       },
       onExplicitPointerDown: () => {
         jumpGraceUntil.current = 0;
       },
-      onClearLanding: () => {
+      onClearLanding: (cancelPendingJump) => {
         landingUntil.current = 0;
-        pendingJumpToTail.current = false;
+        if (cancelPendingJump) pendingJumpToTail.current = false;
         cancelBottomClamp();
       },
       onUpwardWheel: () => {

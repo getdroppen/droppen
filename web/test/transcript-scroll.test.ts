@@ -18,7 +18,6 @@ import {
   isAtBottom,
   isDeliberateHistoryBrowse,
   isUpwardWheel,
-  jumpToBottomInstant,
   lastContentBottom,
   maxScrollTop,
   NO_UNREAD,
@@ -730,11 +729,32 @@ test("captureViewportAnchor skips zero-height rows inside open StepGroups and an
     fallBackToBottom: false,
   });
   assert.equal(outcome, "preserved");
-  assert.equal(top, 700, "preserves reading offset by height delta instead of jumping to bottom (3400)");
+  assert.equal(top, 700, "preserves reading offset by height delta when anchor is null");
+
+  // L1: when the captured anchor was evicted ahead of windowStart, land at window top (0)
+  // rather than applying a distorted net height difference.
+  top = 1200;
+  const evictedOutcome = compensateUnpinnedHeadShift(scroller, rows, {
+    anchor: { ...anchor, index: 120 },
+    windowStart: 202,
+    windowEnd: 802,
+    prevHeight: 4500,
+    fallBackToBottom: false,
+  });
+  assert.equal(evictedOutcome, "preserved");
+  assert.equal(top, 0, "evicted anchor (< windowStart) lands cleanly at surviving window top");
   dom.window.close();
 });
 
-test("jump button helpers trigger on pointerdown without double-firing on click, support keyboard, and stop inertia", () => {
+test("jump button helpers trigger on pointerdown, suppress follow-up click-through, and filter wheel gestures", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<!doctype html><div id='scroller'><pre id='code'></pre></div><button id='jump'></button><details id='row'><summary id='sum'>tool</summary></details>");
+  const doc = dom.window.document;
+  const jumpBtn = doc.getElementById("jump")!;
+  const summary = doc.getElementById("sum")!;
+  const scroller = doc.getElementById("scroller") as HTMLElement;
+  const code = doc.getElementById("code") as HTMLElement;
+
   let jumps = 0;
   const pending = { current: false };
   let prevented = false;
@@ -748,46 +768,66 @@ test("jump button helpers trigger on pointerdown without double-firing on click,
   assert.equal(jumps, 0);
   assert.equal(prevented, false);
 
-  // Left-click pointerdown fires immediately; following mouse click (detail=1) is deduplicated.
+  // Left-click / touch pointerdown fires immediately; capture suppressor swallows click-through on exposed <summary>.
+  let summaryClicks = 0;
+  summary.addEventListener("click", () => { summaryClicks++; });
   handleJumpPointerDown(
-    { pointerType: "mouse", button: 0, preventDefault: () => { prevented = true; } },
+    { pointerType: "touch", button: 0, preventDefault: () => { prevented = true; }, currentTarget: jumpBtn },
     pending,
     () => { jumps++; },
   );
   assert.equal(jumps, 1);
   assert.equal(prevented, true);
-  handleJumpClick({ detail: 1 }, pending, () => { jumps++; });
-  assert.equal(jumps, 1, "click following handled pointerdown must not double-fire");
+
+  // Synthesized follow-up click landing on exposed <summary> is swallowed and resets pending.
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 0, "follow-up touch click-through onto exposed summary must be suppressed");
+  assert.equal(pending.current, false, "pending flag resets after follow-up click");
+
+  // Subsequent deliberate click on <summary> works normally.
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 1, "subsequent deliberate click on summary reaches handler");
 
   // Keyboard activation (detail=0) always triggers jump.
   handleJumpClick({ detail: 0 }, pending, () => { jumps++; });
   assert.equal(jumps, 2, "keyboard Enter/Space triggers jump");
 
-  // jumpToBottomInstant toggles overflowY to break inertia and writes clamped maxTop.
-  const overflowWrites: string[] = [];
-  let overflowVal = "";
-  let scrollTop = 500;
-  const fakeEl = {
-    scrollHeight: 3000,
-    clientHeight: 600,
-    offsetHeight: 600,
-    get scrollTop() { return scrollTop; },
-    set scrollTop(v: number) { scrollTop = v; },
-    style: {
-      get overflowY() { return overflowVal; },
-      set overflowY(v: string) {
-        overflowVal = v;
-        overflowWrites.push(v);
-      },
-    },
-  } as unknown as HTMLElement;
-  assert.equal(jumpToBottomInstant(fakeEl), 2400);
-  assert.equal(scrollTop, 2400);
-  assert.deepEqual(overflowWrites, ["hidden", ""]);
-
-  // isUpwardWheel distinguishes explicit upward vertical wheel events.
+  // L3: isUpwardWheel ignores ctrlKey pinch-zoom and scrollable inner containers with scrollTop > 0.
   assert.equal(isUpwardWheel({ deltaY: -1, deltaX: 0 } as unknown as Event), true);
-  assert.equal(isUpwardWheel({ deltaY: 10, deltaX: 0 } as unknown as Event), false);
-  assert.equal(isUpwardWheel({ deltaY: -1, deltaX: 20 } as unknown as Event), false);
-  assert.equal(isUpwardWheel({} as Event), false);
+  assert.equal(isUpwardWheel({ deltaY: -10, deltaX: 0, ctrlKey: true } as unknown as Event, scroller), false, "ignores pinch-zoom ctrlKey");
+  assert.equal(isUpwardWheel({ deltaY: 10, deltaX: 0 } as unknown as Event, scroller), false);
+  assert.equal(isUpwardWheel({ deltaY: -1, deltaX: 20 } as unknown as Event, scroller), false);
+  assert.equal(isUpwardWheel({} as Event, scroller), false);
+
+  code.style.overflowY = "auto";
+  let codeTop = 40;
+  Object.defineProperty(code, "scrollHeight", { value: 600, configurable: true });
+  Object.defineProperty(code, "clientHeight", { value: 200, configurable: true });
+  Object.defineProperty(code, "scrollTop", {
+    get: () => codeTop,
+    set: (v: number) => { codeTop = v; },
+    configurable: true,
+  });
+  // Preserve global Element/HTMLElement compatibility in jsdom test by passing real dom nodes.
+  const origElement = globalThis.Element;
+  const origHTMLElement = globalThis.HTMLElement;
+  globalThis.Element = dom.window.Element;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  try {
+    assert.equal(
+      isUpwardWheel({ deltaY: -10, deltaX: 0, target: code } as unknown as Event, scroller),
+      false,
+      "wheel inside nested scrollable <pre> with scrollTop > 0 must not unpin transcript",
+    );
+    codeTop = 0;
+    assert.equal(
+      isUpwardWheel({ deltaY: -10, deltaX: 0, target: code } as unknown as Event, scroller),
+      true,
+      "wheel inside nested <pre> already at scrollTop === 0 chains up and unpins transcript",
+    );
+  } finally {
+    globalThis.Element = origElement;
+    globalThis.HTMLElement = origHTMLElement;
+    dom.window.close();
+  }
 });

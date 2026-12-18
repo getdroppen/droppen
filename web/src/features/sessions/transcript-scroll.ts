@@ -88,60 +88,99 @@ export function scrollToBottom(
 }
 
 /**
- * Terminate any active compositor deceleration curve on `el` and jump
- * synchronously to its clamped bottom (`maxScrollTop`).
+ * Whether `event` is an explicit upward vertical wheel gesture intended for
+ * `scroller` (ignoring trackpad pinch-zoom `ctrlKey` and wheel events targeting
+ * an inner scrollable region that can still scroll up on its own).
  */
-export function jumpToBottomInstant(el: HTMLElement): number {
-  const prevOverflowY = el.style.overflowY;
-  el.style.overflowY = "hidden";
-  void el.offsetHeight;
-  el.style.overflowY = prevOverflowY;
-  return scrollToBottom(el, { smooth: false });
-}
-
-/** Whether `event` is an explicit upward vertical wheel gesture. */
-export function isUpwardWheel(event: Event): boolean {
-  const w = event as { deltaY?: unknown; deltaX?: unknown };
+export function isUpwardWheel(event: Event, scroller?: HTMLElement | null): boolean {
+  const w = event as { deltaY?: unknown; deltaX?: unknown; ctrlKey?: unknown; target?: unknown };
+  if (w.ctrlKey === true) return false;
   if (typeof w.deltaY !== "number" || w.deltaY >= 0) return false;
   const dx = typeof w.deltaX === "number" ? Math.abs(w.deltaX) : 0;
-  return Math.abs(w.deltaY) >= dx;
+  if (Math.abs(w.deltaY) < dx) return false;
+  if (scroller && typeof Element !== "undefined") {
+    let cur: Element | null =
+      w.target instanceof Element
+        ? w.target
+        : w.target && typeof w.target === "object" && "parentElement" in w.target
+          ? ((w.target as { parentElement?: Element | null }).parentElement ?? null)
+          : null;
+    const win = scroller.ownerDocument?.defaultView;
+    while (cur && cur !== scroller) {
+      if (cur instanceof HTMLElement && cur.scrollTop > 0 && cur.scrollHeight > cur.clientHeight) {
+        const overflowY = win?.getComputedStyle(cur).overflowY ?? cur.style.overflowY;
+        if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+          return false;
+        }
+      }
+      cur = cur.parentElement;
+    }
+  }
+  return true;
 }
 
+const CANCEL_TAIL_JUMP_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const CLICK_SUPPRESS_MS = 450;
+
 /**
- * Attach `wheel`, `touchmove`, and `pointerdown` listeners to a transcript
- * scroller with momentum-grace protection after clicking jump-to-bottom.
+ * Attach `wheel`, `touchmove`, `pointerdown`, and scroll-key listeners to a
+ * transcript scroller with momentum-grace protection after clicking jump-to-bottom.
  */
 export function bindTranscriptScrollInput(
   el: HTMLElement,
   opts: {
     inJumpGrace: () => boolean;
+    isWaitingTailResync: () => boolean;
     onGraceInput: () => void;
-    onClearLanding: () => void;
+    onClearLanding: (cancelPendingJump: boolean) => void;
     onExplicitPointerDown: () => void;
     onUpwardWheel: () => void;
   },
 ): () => void {
+  const win = el.ownerDocument?.defaultView;
   const onPointerDown = () => {
     opts.onExplicitPointerDown();
-    opts.onClearLanding();
+    opts.onClearLanding(true);
   };
   const onScrollInput = (e: Event) => {
     if (opts.inJumpGrace()) {
       opts.onGraceInput();
       return;
     }
-    opts.onClearLanding();
-    if (isUpwardWheel(e) && maxScrollTop(el) > 0 && el.scrollTop > 0) {
+    const upward = isUpwardWheel(e, el);
+    // While waiting on a detached-window tail resync (which may exceed 200ms on
+    // remote links), trailing non-upward momentum wheel/touchmove must not wipe
+    // `pendingJumpToTail`; only explicit upward wheel, pointerdown, or scroll
+    // keys cancel it.
+    const cancelPending = upward || !opts.isWaitingTailResync();
+    opts.onClearLanding(cancelPending);
+    if (upward && maxScrollTop(el) > 0 && el.scrollTop > 0) {
       opts.onUpwardWheel();
     }
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!opts.isWaitingTailResync() || !CANCEL_TAIL_JUMP_KEYS.has(e.key)) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.isContentEditable ||
+        target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT")
+    ) {
+      return;
+    }
+    opts.onClearLanding(true);
   };
   el.addEventListener("wheel", onScrollInput, { passive: true });
   el.addEventListener("touchmove", onScrollInput, { passive: true });
   el.addEventListener("pointerdown", onPointerDown);
+  win?.addEventListener("keydown", onKeyDown);
   return () => {
     el.removeEventListener("wheel", onScrollInput);
     el.removeEventListener("touchmove", onScrollInput);
     el.removeEventListener("pointerdown", onPointerDown);
+    win?.removeEventListener("keydown", onKeyDown);
   };
 }
 
@@ -175,21 +214,73 @@ export function compensateUnpinnedHeadShift(
     scrollToBottom(el);
     return "pinned";
   }
+  if (anchor && anchor.index < windowStart) {
+    // Anchored row was evicted ahead of the new window; land at the surviving
+    // window top instead of applying a distorted net height difference.
+    el.scrollTop = 0;
+    return "preserved";
+  }
   if (prevHeight > 0) {
     el.scrollTop = Math.min(maxScrollTop(el), scrollTopAfterPrepend(el.scrollTop, prevHeight, el.scrollHeight));
   }
   return "preserved";
 }
 
+/**
+ * Suppress the synthesized follow-up `click` after a pointerdown jump-to-bottom
+ * so touch taps cannot click through onto a newly exposed bottom `<summary>` row
+ * when the control bar unmounts.
+ */
+export function suppressFollowUpPointerClick(
+  doc: Document | null | undefined,
+  pendingRef: { current: boolean },
+): void {
+  const win = doc?.defaultView;
+  if (!win) return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let armedNextPointer = false;
+  const cleanup = () => {
+    win.removeEventListener("click", onClick, true);
+    win.removeEventListener("keydown", onKeyDown, true);
+    if (armedNextPointer) win.removeEventListener("pointerdown", onNextPointerDown, true);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pendingRef.current = false;
+  };
+  const onClick = (ev: MouseEvent) => {
+    cleanup();
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  const onKeyDown = () => cleanup();
+  const onNextPointerDown = () => cleanup();
+  win.addEventListener("click", onClick, true);
+  win.addEventListener("keydown", onKeyDown, true);
+  queueMicrotask(() => {
+    if (timer === null) return;
+    armedNextPointer = true;
+    win.addEventListener("pointerdown", onNextPointerDown, true);
+  });
+  timer = setTimeout(cleanup, CLICK_SUPPRESS_MS);
+}
+
 /** Handle `pointerdown` on the jump-to-bottom button so inertia cannot swallow the click. */
 export function handleJumpPointerDown(
-  e: { pointerType: string; button: number; preventDefault(): void },
+  e: {
+    pointerType: string;
+    button: number;
+    preventDefault(): void;
+    currentTarget?: { ownerDocument?: Document | null } | null;
+  },
   pendingRef: { current: boolean },
   jump: () => void,
 ): void {
   if (e.pointerType === "mouse" && e.button !== 0) return;
   e.preventDefault();
   pendingRef.current = true;
+  suppressFollowUpPointerClick(e.currentTarget?.ownerDocument, pendingRef);
   jump();
 }
 
