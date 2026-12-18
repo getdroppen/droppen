@@ -490,6 +490,8 @@ export class AccountMembership {
           console.warn("cloud account: rewrapping older machine keys:", error);
         }
       }
+      // The machines' keys are in the keyring now: this browser's other pages, told of the user key before them, read it again.
+      if (prepared.length || ukEpoch !== null) this.deps.vault.tellOtherPages();
       this.basics.emit();
       const { sealedTo, failedTo, failedWhy } = ukEpoch !== null && newUk ? await this.deps.mailUserKey(ukEpoch, newUk) : { sealedTo: [], failedTo: [], failedWhy: {} };
       // The devices that hold no user key read the hosts with these (chain v3; none on a v2 chain).

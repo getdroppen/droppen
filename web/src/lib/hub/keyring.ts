@@ -191,6 +191,11 @@ export class UserKeyVault {
     return epochsOf(await this.store.get(ukIndex(this.account)));
   }
 
+  /** Tell this browser's other pages that keys of the account were stored here ({@link keysStoredMessage}): they read their keyring again. */
+  tellOtherPages(): void {
+    this.crossTab?.post(keysStoredMessage(this.account));
+  }
+
   async has(epoch: number): Promise<boolean> {
     return (await this.epochs()).includes(epoch);
   }
@@ -223,7 +228,7 @@ export class UserKeyVault {
           if (epochs.includes(epoch)) return { result: false };
           return { put: [[ukRecord(this.account, epoch), record], [ukIndex(this.account), [...epochs, epoch].sort((a, b) => a - b)]], result: true };
         });
-        if (stored) this.crossTab?.post(keysStoredMessage(this.account));
+        if (stored) this.tellOtherPages();
         return stored;
       }),
     );

@@ -7,7 +7,9 @@
 //   when that read fails at first: it is made again on its own a while later
 //   (doubling), and at the next look at the mail, an empty mailbox too;
 // - another page of the browser that stored the key tells this one, which
-//   reads its keyring again (its own copy of the mail is a key held already);
+//   reads its keyring again (its own copy of the mail is a key held already),
+//   and tells it again once the machines' keys that came with it are in the
+//   keyring;
 // - a key request answered while the hub did not take its acknowledgement is
 //   only acknowledged when it comes again — answered in part, sent only what
 //   did not go — and two looks at the mail at once answer it once: every key
@@ -192,6 +194,70 @@ test("two pages of a browser with the same key in their mail: the one that store
   assert.equal(await two.receiveMail(), 0);
   assert.deepEqual(await two.vault.epochs(), [0, 1]);
   off();
+  one.stopSession();
+  two.stopSession();
+});
+
+test("a page that renews the account's keys tells this browser's other pages again once the machines' keys are in the keyring: they read them with nothing else coming", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  await hub.enroll(a, "m-1");
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  const tab = browserTabs();
+  const open = () => CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: tab() });
+  const one = await open();
+  const two = await open();
+  await one.sync();
+  await two.sync();
+  // The machine's new key reaches the keyring only after the other page read it for the new user key.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const putKey = one.api.putKey.bind(one.api);
+  one.api.putKey = async (token, name, blob) => {
+    if (name.startsWith("mk/")) await held;
+    return putKey(token, name, blob);
+  };
+  const reads = countReads(two);
+  const removing = one.removeDevice(c.deviceId, new FakeCourier());
+  for (let i = 0; i < 200 && reads.ok < 1; i++) await turns(5);
+  assert.equal(reads.ok, 1, "the other page read its keyring for the new user key");
+  release();
+  await removing;
+  await turns();
+  const epoch = one.chain!.latestMachineEpoch("m-1")!;
+  assert.ok(
+    two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch),
+    "and again once the machine's key is in: it holds that one too",
+  );
+  one.stopSession();
+  two.stopSession();
+});
+
+test("pages that cannot tell each other: one finds the machines' keys another put into the keyring after it read it at its next look at the mail, once", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  await hub.enroll(a, "m-1");
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  const open = () => CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: null });
+  const one = await open();
+  const two = await open();
+  await one.sync();
+  await two.sync();
+  await one.removeDevice(c.deviceId, new FakeCourier());
+  await two.sync();
+  const epoch = two.chain!.latestMachineEpoch("m-1")!;
+  assert.ok(!two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch), "nothing told it of the new key");
+  const reads = countReads(two);
+  assert.equal(await two.receiveMail(), 0);
+  assert.ok(two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch), "found at its look at the mail");
+  assert.equal(reads.tried, 1);
+  // Read for once: the next look reads nothing more for it.
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 1);
   one.stopSession();
   two.stopSession();
 });
