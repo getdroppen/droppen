@@ -51,20 +51,20 @@
  *   ({@link forgetMirrorKey}): a copy that survived the clear opens for nobody.
  */
 import type { components } from "@/api/schema";
-import { type Bytes, bytes, copy, equal, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
+import { type Bytes, bytes, copy, fromUtf8, hex, indexedDbKeyStore, type KeyStore, MemoryKeyStore, Serial, utf8, Writer } from "@/lib/e2e";
 import { cacheSealed, cacheTransact } from "@/lib/local-cache";
 import type { CopyFollow, CopyMark, CopyName, CopySource } from "./copy-source";
 import { deviceKey, forgetDeviceKey } from "./device-key";
-import { foreignMirrorKey, metaKey, seg, streamPrefix, streamRecordKey } from "./mirror-keys";
+import { metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
 import { mergeOpened, nextOpened, type OpenedRef, warmRows } from "./mirror-opened";
-import { isStoredCopy, isStoredMeta, MIRROR_SCHEMA, type StoredCopy, type StoredMeta, type StoredOpened } from "./mirror-records";
+import { dropCopy, isStoredCopy, isStoredMeta, MIRROR_SCHEMA, type StoredCopy, type StoredMeta, type StoredOpened, sweepCopies } from "./mirror-records";
 import { kvOf, type Transact } from "./mirror-store";
 import type { FeedCopy, IndexState, StatusState, SubscriptionProgress } from "./streams";
 
 export { namesOf } from "./copy-source";
 export { foreignMirrorKey, metaKey, streamPrefix, streamRecordKey } from "./mirror-keys";
 export { KEPT_OPENED, mergeOpened, nextOpened, WARM_SESSIONS, warmRows } from "./mirror-opened";
-export { isStoredCopy, MIRROR_SCHEMA, type StoredCopy } from "./mirror-records";
+export { dropCopy, isStoredCopy, MIRROR_SCHEMA, type StoredCopy, sweepCopies } from "./mirror-records";
 export { type KvRequest, type KvStore, type Transact } from "./mirror-store";
 
 /** `cacheTransact` over the slice of `IDBObjectStore` the mirror uses; a prefix is a key range. */
@@ -275,75 +275,6 @@ export async function openCopy<S>(seal: MirrorSeal, stored: unknown, at: SealAt,
     return { drop: true };
   }
   return { record: r as MirrorRecord<S> };
-}
-
-/** Delete the copy at `key` if it is still the one that would not do (another tab may have saved a good one since). */
-export function dropCopy(transact: Transact, key: string, seen: unknown): Promise<void> {
-  const ivOf = (v: unknown) => ((v as { iv?: unknown } | null | undefined)?.iv instanceof Uint8Array ? (v as { iv: Uint8Array }).iv : null);
-  return transact<void>(
-    "readwrite",
-    (store) => {
-      const req = store.get(key);
-      req.onsuccess = () => {
-        const now = req.result;
-        if (now === undefined) return;
-        const a = ivOf(now);
-        const b = ivOf(seen);
-        if (!isStoredCopy(now) || (a && b && equal(a, b))) store.delete(key);
-      };
-    },
-    2000,
-  ).then(() => undefined);
-}
-
-const sweeping = new WeakMap<Transact, Map<string, Promise<void>>>();
-
-/**
- * Sweep the device: every copy that is not `account`'s (the device changed
- * hands without a sign-out), and every copy of `account`'s that is not in
- * this schema's sealed shape (plaintext from before it). Copies that are in
- * shape but do not open are deleted as they are read. One sweep at a time per
- * store and account.
- */
-export function sweepCopies(transact: Transact, account: string): Promise<void> {
-  let byAccount = sweeping.get(transact);
-  if (!byAccount) sweeping.set(transact, (byAccount = new Map()));
-  const running = byAccount.get(account);
-  if (running) return running;
-  const copies = `stream/${seg(account)}/`;
-  const metas = `streammeta/${seg(account)}/`;
-  const work = transact<void>(
-    "readwrite",
-    (store) => {
-      // Only the mirror's own keys: the rest of the device copy (the feed
-      // windows, the session lists) is not read at all.
-      const seen = new Set<string>();
-      for (const range of ["stream/", "streammeta/"]) {
-        const keysReq = store.getAllKeys(range);
-        keysReq.onsuccess = () => {
-          for (const key of keysReq.result) {
-            if (typeof key !== "string" || seen.has(key)) continue;
-            seen.add(key);
-            if (foreignMirrorKey(key, account)) {
-              store.delete(key);
-              continue;
-            }
-            const meta = key.startsWith(metas);
-            if (!meta && !key.startsWith(copies)) continue;
-            const req = store.get(key);
-            req.onsuccess = () => {
-              if (!(meta ? isStoredMeta(req.result) : isStoredCopy(req.result))) store.delete(key);
-            };
-          }
-        };
-      }
-    },
-    2000,
-  )
-    .then(() => undefined)
-    .finally(() => byAccount.delete(account));
-  byAccount.set(account, work);
-  return work;
 }
 
 export type MirrorChange =
