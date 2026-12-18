@@ -758,6 +758,7 @@ test("a decision refused (409) in the composer: its card stays shut until the se
   t.after(() => page.unmount());
   await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
   await until("refused, and shut as listed decided", () => unknownNote() !== null, 2000);
+  assert.equal(document.querySelector<HTMLFieldSetElement>("[data-permission-id] fieldset")?.disabled, true, "its options cannot be pressed");
   assert.equal(document.querySelector('[data-settled="resolved"]') === null, true, "not drawn as the winner's on the refusal alone");
   assert.equal(document.querySelector('[data-permission-id] [data-signal="failed"]') === null, true, "nor as an error");
   await page.move(feed("claude", id, { permissions: [bobs] }));
@@ -766,4 +767,76 @@ test("a decision refused (409) in the composer: its card stays shut until the se
   assert.equal(document.querySelector("[data-permission-id]") === null, true, "listed decided: the card goes");
   assert.equal(document.querySelector('[data-settled="resolved"]') === null, true, "and no winner is drawn in its place");
   assert.equal(decisions(posted).length, 1, "one decision, by the press");
+});
+
+const turnedDown = () => /turned this down/.test(document.querySelector('[data-permission-id] [data-signal="failed"]')?.textContent ?? "");
+
+/**
+ * A decision in the composer refused (a `409`, the request as bob left it)
+ * only after the session's state has listed its request decided (its card
+ * gone) and then pending again (its card drawn again): the device, asked,
+ * lists it pending. Decisions after the first are held until `answer`.
+ */
+async function refusedLate(t: test.TestContext, id: string) {
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const bobs = { ...PERMISSION, state: "resolved", selectedOptionId: "once", answeredBy: "bob", answeredAt: "2026-12-01T10:00:03Z" };
+  let refuse!: () => void;
+  const refused = new Promise<void>((resolve) => (refuse = resolve));
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  const base = device(posted);
+  const transport: Transport = {
+    ...base,
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname.includes("/permissions/")) {
+        posted.push({ path: url.pathname, body: ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown> });
+        if (decisions(posted).length > 1) return answered.then(() => Response.json({ permission: { ...PERMISSION, state: "resolved", selectedOptionId: "deny" } }));
+        await refused;
+        return Response.json({ error: "permission_settled", hint: "bob already decided this permission", permission: bobs }, { status: 409 });
+      }
+      if (request.method === "GET" && url.pathname.endsWith("/permissions")) {
+        looked.push(url.pathname);
+        return Response.json({ permissions: [PERMISSION] });
+      }
+      return base.fetch(request);
+    },
+  };
+  const page = await mountComposer(transport, "claude", id, feed("claude", id, { permissions: [PERMISSION] }));
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
+  await until("the decision out", () => decisions(posted).length === 1, 2000);
+  await page.move(feed("claude", id, { permissions: [bobs] }));
+  await settle();
+  assert.equal(document.querySelector("[data-permission-id]") === null, true, "listed decided: the card goes");
+  await page.move(feed("claude", id, { permissions: [PERMISSION] }));
+  await settle();
+  assert.equal(document.querySelector("[data-permission-id]") === null, false, "pending again: the card is drawn again");
+  await act(async () => refuse());
+  await until("the card drawn again says the device turned it down", turnedDown, 2000);
+  assert.equal(offered(), true, "and it can be decided again");
+  assert.equal(looked.length, 1, "the device asked once");
+  assert.equal(decisions(posted).length, 1, "nothing sent again on its own");
+  return { posted, bobs, page, answer };
+}
+
+test("a decision refused (409) in the composer after two frames of the session's state: the card drawn again says the device turned it down, and a press sends again and takes the notice away", async (t) => {
+  const { posted, answer } = await refusedLate(t, "s-refused-late");
+  await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="deny"]')!));
+  await until("sent again, by a press", () => decisions(posted).length === 2, 2000);
+  assert.equal(turnedDown(), false, "the next decision takes the notice away");
+  await act(async () => answer());
+  await settle();
+  assert.equal(decisions(posted).length, 2);
+});
+
+test("a decision refused (409) in the composer after two frames of the session's state: the notice goes once the session's state lists the request decided", async (t) => {
+  const { posted, bobs, page } = await refusedLate(t, "s-refused-late-listed");
+  await page.move(feed("claude", "s-refused-late-listed", { permissions: [bobs] }));
+  await page.move(feed("claude", "s-refused-late-listed", { permissions: [PERMISSION] }));
+  await settle();
+  assert.equal(turnedDown(), false, "listed decided since: the notice goes");
+  assert.equal(offered(), true);
+  assert.equal(decisions(posted).length, 1, "nothing sent again on its own");
 });

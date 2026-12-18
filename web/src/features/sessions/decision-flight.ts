@@ -22,12 +22,16 @@
  * takes it back if delivering fails; and a list can leave a request out. So
  * while a decision of this page's has had no answer of its own (still out, or
  * given up on, refused, or beaten by a `409`), a request listed decided may be
- * that moment: it stays in doubt here (and a question's draft is kept by a
- * note beside it, `question-draft.ts`). A look lets a decision be made again
+ * that moment: it stays in doubt here. A look lets a decision be made again
  * only when it lists the request still open; anything else, and a `409`,
  * keeps the request shut ([`useDecisionUnconfirmed`]) until a look finds it
  * open, or the session's state, having listed it decided, lists it open
  * again: taken back ([`noteRecord`]).
+ *
+ * A decision the device turned down that a look then finds open is said so
+ * by every card of its request ([`useDecisionTurnedDown`]), not only by the
+ * card that sent it: that one may be gone by then (a permission's card is
+ * drawn only while it is pending).
  */
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { MachineKey } from "@/lib/machines/key";
@@ -60,6 +64,8 @@ interface Doubt {
   listed: boolean;
   /** Counts what the session's state said of it since ([`noteRecord`]): a look sent before is older than that. */
   moved: number;
+  /** Turned down, and found open ([`DecisionRefusedOpen`]): until the next decision or look on it, or the session's state lists it decided. */
+  turnedDown?: boolean;
 }
 const doubts = new Map<string, Doubt>();
 const decided = new Map<string, unknown>();
@@ -118,6 +124,8 @@ export function takeDecision(target: DecisionTarget, look = false): boolean {
   if (flying.has(key) || ((doubts.get(key)?.shut ?? null) !== null) !== look) return false;
   flying.add(key);
   if (!look && !doubts.has(key)) keepDoubt(key, { shut: null, listed: false, moved: 0 });
+  const doubt = doubts.get(key);
+  if (doubt) doubt.turnedDown = false;
   changed();
   return true;
 }
@@ -173,6 +181,7 @@ export function noteRecord(target: DecisionTarget, open: boolean): void {
   const doubt = doubts.get(key);
   if (doubt && !open && !doubt.listed) {
     doubt.listed = true;
+    doubt.turnedDown = false;
     doubt.moved++;
     told = true;
   } else if (doubt && open && doubt.listed) {
@@ -222,6 +231,13 @@ export function useDecided<T>(target: DecisionTarget | null): T | null {
  * request decided, which the session's state has not said yet (`seen`).
  */
 export type Unconfirmed = "unknown" | "seen";
+
+/** Whether the device turned down the last decision on `target` and a look found it open (see [`Doubt`]), whichever card sent it. */
+export function useDecisionTurnedDown(target: DecisionTarget | null): boolean {
+  const key = target ? keyOf(target) : null;
+  const read = useCallback(() => key !== null && (doubts.get(key)?.turnedDown ?? false), [key]);
+  return useSyncExternalStore(subscribe, read, read);
+}
 
 /** Whether a decision on `target` went unanswered and is not known to have gone ([`Unconfirmed`]); `null` if not. Nothing is decided until it is. */
 export function useDecisionUnconfirmed(target: DecisionTarget | null): Unconfirmed | null {
@@ -345,6 +361,7 @@ export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<
   if (record !== TIMED_OUT && record !== null && route.open(record)) {
     doubt.shut = null;
     doubt.listed = false;
+    doubt.turnedDown = refused;
     changed();
     throw refused ? new DecisionRefusedOpen() : new DecisionTimedOut();
   }
