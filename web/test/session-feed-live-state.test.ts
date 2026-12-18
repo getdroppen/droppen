@@ -11,6 +11,7 @@
 // with the state it had then.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import * as feedPool from "../src/features/sessions/session-feed-pool.js";
 import { createSessionFeedPool, type FeedPoolDeps, type FeedState } from "../src/features/sessions/session-feed-pool.js";
 import { FakeSocket } from "./fake-socket.js";
 
@@ -36,10 +37,11 @@ function snapshot(id: string, endIndex: number) {
   };
 }
 
-/** A pool on fake sockets whose state re-reads the test answers (`answers`), counted (`asked`). */
+/** A pool on fake sockets whose state re-reads the test answers (`answers`, or `refusals`), counted. */
 function setup(t: TestContext, persisted?: FeedState) {
   const sockets: FakeSocket[] = [];
   const answers: ((fresh: Record<string, unknown> | null) => void)[] = [];
+  const refusals: ((error: Error) => void)[] = [];
   const deps: FeedPoolDeps = {
     socketUrl: async (path) => path,
     openSocket: (url) => {
@@ -49,7 +51,11 @@ function setup(t: TestContext, persisted?: FeedState) {
     },
     noteFailure: () => undefined,
     fetchHistory: async () => ({ status: 500, error: "unused" }),
-    fetchState: () => new Promise((resolve) => answers.push(resolve as never)),
+    fetchState: () =>
+      new Promise((resolve, reject) => {
+        answers.push(resolve as never);
+        refusals.push(reject);
+      }),
     ...(persisted ? { persist: { load: async () => persisted, save: () => undefined } } : {}),
   };
   const pool = createSessionFeedPool(deps, { cached: 8, idleSockets: 0, idleMs: 60_000 });
@@ -58,7 +64,7 @@ function setup(t: TestContext, persisted?: FeedState) {
   });
   const feed = pool.feed("claude", "a");
   pool.acquire(feed, pin());
-  return { feed, sockets, answers, live: () => feed.getView().stateLive };
+  return { feed, sockets, answers, refusals, live: () => feed.getView().stateLive };
 }
 
 test("a snapshot off the socket is the state as it is now; a drop ends that until the state is told again", async (t) => {
@@ -108,7 +114,8 @@ test("a state frame makes it live as well, and a re-read that never answers lets
   assert.equal(live(), true, "a state frame tells it too");
 });
 
-test("hidden, the state stops being live; shown again, it is read again before it is", async (t) => {
+/** A page whose visibility the test turns (`turn`). */
+function fakePage(t: TestContext) {
   const listeners: (() => void)[] = [];
   const page = {
     visibilityState: "visible" as "visible" | "hidden",
@@ -122,15 +129,19 @@ test("hidden, the state stops being live; shown again, it is read again before i
   };
   Object.defineProperty(globalThis, "document", { value: page, configurable: true, writable: true });
   t.after(() => void delete (globalThis as { document?: unknown }).document);
+  return (state: "visible" | "hidden") => {
+    page.visibilityState = state;
+    for (const listener of [...listeners]) listener();
+  };
+}
+
+test("hidden, the state stops being live; shown again, it is read again before it is", async (t) => {
+  const turn = fakePage(t);
   const { sockets, answers, live } = setup(t);
   await flush();
   sockets[0]!.open();
   sockets[0]!.frame(snapshot("a", 10));
   assert.equal(live(), true);
-  const turn = (state: "visible" | "hidden") => {
-    page.visibilityState = state;
-    for (const listener of [...listeners]) listener();
-  };
 
   turn("hidden");
   assert.equal(live(), false, "a hidden page may be suspended: its state is not known to be current");
@@ -159,4 +170,107 @@ test("a closed frame and a stopped feed are not live either", async (t) => {
   assert.equal(stopping.live(), true);
   stopping.feed.stop();
   assert.equal(stopping.live(), false, "stopped: nothing is told any more");
+});
+
+/* ── a re-read answers for the moment it was sent ─────────────────────── */
+
+const DELTA = (sig: string) => ({ type: "delta", sig, fromIndex: 3, items: [], endIndex: 3, totalItems: 3, prefixFp: "a-fp" });
+
+test("a re-read sent before a drop, landing once the new socket is open but before its first frame, does not make the state live", async (t) => {
+  const copy = { ...snapshot("a", 3), type: undefined } as unknown as FeedState;
+  const { feed, sockets, answers, live } = setup(t, copy);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(DELTA("a:2"));
+  assert.equal(answers.length, 1, "asked on the first socket");
+  sockets[0]!.close();
+  feed.retryNow();
+  await flush();
+  assert.equal(sockets.length, 2, "reconnected");
+  sockets[1]!.open();
+  answers[0]!({ canSend: true, questions: [] });
+  await flush();
+  assert.equal(live(), false, "the first socket's answer says nothing of the second's");
+  sockets[1]!.frame(DELTA("a:3"));
+  assert.equal(answers.length, 2, "the new socket's own state is asked for");
+  answers[1]!({ canSend: true, questions: [] });
+  await flush();
+  assert.equal(live(), true);
+});
+
+test("hidden and shown twice: the first showing's re-read, landing after the second hiding, does not make it live", async (t) => {
+  const turn = fakePage(t);
+  const { sockets, answers, live } = setup(t);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("a", 10));
+  turn("hidden");
+  turn("visible");
+  assert.equal(answers.length, 1, "read again on the first showing");
+  turn("hidden");
+  turn("visible");
+  assert.equal(answers.length, 2, "and again on the second: the first one's answer belongs to a page that was put away since");
+  answers[0]!({ canSend: true });
+  await flush();
+  assert.equal(live(), false, "the first showing's answer is not the state now");
+  answers[1]!({ canSend: true });
+  await flush();
+  assert.equal(live(), true, "the second's is");
+});
+
+/* ── a re-read that fails is tried again, with nothing else to ask it ──── */
+
+/** Re-reads given up on after `timeoutMs` and tried again after `retryMs` here. */
+function quickReads(t: TestContext) {
+  const timing = feedPool.stateReadTiming;
+  const was = { ...timing };
+  Object.assign(timing, { timeoutMs: 60, retryMs: 20, maxRetryMs: 80 });
+  t.after(() => void Object.assign(timing, was));
+}
+const until = async (check: () => boolean, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+for (const failure of ["no answer (null)", "refused", "never answers"] as const) {
+  test(`shown again over a healthy socket, a re-read that fails (${failure}) is tried again, with no next frame to ask it`, async (t) => {
+    quickReads(t);
+    const turn = fakePage(t);
+    const { sockets, answers, refusals, live } = setup(t);
+    await flush();
+    sockets[0]!.open();
+    sockets[0]!.frame(snapshot("a", 10));
+    turn("hidden");
+    turn("visible");
+    assert.equal(answers.length, 1);
+    if (failure === "no answer (null)") answers[0]!(null);
+    if (failure === "refused") refusals[0]!(new Error("unreachable"));
+    // An idle session: no delta comes to ask again.
+    await until(() => answers.length === 2);
+    assert.equal(live(), false);
+    answers[1]!({ canSend: true });
+    await until(() => live());
+  });
+}
+
+test("a re-read waiting to be tried again stops when nobody is looking", async (t) => {
+  quickReads(t);
+  const turn = fakePage(t);
+  const { feed, sockets, answers } = setup(t);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("a", 10));
+  turn("hidden");
+  turn("visible");
+  answers[0]!(null);
+  turn("hidden");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(answers.length, 1, "hidden: not tried again");
+  feed.stop();
+  turn("visible");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(answers.length, 1, "stopped: not tried again");
 });
