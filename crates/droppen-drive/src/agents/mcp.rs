@@ -32,7 +32,18 @@ use super::status::{
 };
 use super::token::MCP_SERVER_NAME;
 
+/// How long a call waits for the server's answer: every tool but a send and
+/// a start is answered at once.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `send_message` and `start_session` wait instead
+/// ([`longer_wait`]). Either may have to start the target's agent first, and
+/// an ACP agent may take [`droppen_provider::AGENT_START_TIMEOUT`] to open its
+/// session — a reopened one replays its whole history — and as long again
+/// when its extra MCP servers ran the first try out of time and it is opened
+/// without them. Half a minute more covers what the server does around that.
+/// A send given up on still goes on, so a shorter wait only loses the answer;
+/// it would also invite a retry, which delivers the message twice.
+const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(2 * droppen_provider::AGENT_START_TIMEOUT.as_secs() + HTTP_TIMEOUT.as_secs());
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum bytes accepted for a single JSON-RPC line on stdin (1 MiB).
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -801,7 +812,17 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
         Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
     };
     let url = format!("{base_url}{path}");
-    execute_request(client.post(&url).bearer_auth(token).json(&parsed)).await
+    let mut request = client.post(&url).bearer_auth(token).json(&parsed);
+    if let Some(wait) = longer_wait(path) {
+        request = request.timeout(wait);
+    }
+    execute_request(request).await
+}
+
+/// The wait a call to `path` gets in place of the client's [`HTTP_TIMEOUT`]:
+/// a send's or a start's, which may start the target's agent first.
+fn longer_wait(path: &str) -> Option<Duration> {
+    matches!(path, AGENTS_SEND_PATH | AGENTS_SESSIONS_PATH).then_some(SPAWN_HTTP_TIMEOUT)
 }
 
 async fn execute_request(req: reqwest::RequestBuilder) -> ToolCallResult {
