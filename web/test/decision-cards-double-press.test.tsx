@@ -686,6 +686,88 @@ test("an expired question's answer that never answers, listed answered for a mom
   await until("settled on its answer", () => document.querySelector('[data-settled="answered"]') !== null);
 });
 
+/** Type `text` into the first question's Other field. */
+const typeOther = (text: string) =>
+  act(async () => {
+    setInput.call(other()[0]!, text);
+    other()[0]!.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+
+test("an expired question's answer still out when the session lists it answered, taken back while the card is away: drawn again, its draft is there, and it goes again only by a press", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const session = { source: "claude" as const, id: "s-pushed" };
+  const expired = { ...record("pushed"), state: "expired" } as SessionQuestion;
+  // The device marks the answer taken before it sends the message, and takes it back if the send fails.
+  const taken = { ...expired, state: "answered", answers: { [COLOUR.question]: "Green" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
+  let onDevice = taken;
+  const answer = () => (posted.length === 1 ? never() : Promise.resolve(answered("pushed", "Green")()));
+  harness.openLocalMachine(device(posted, answer, async () => Response.json({ questions: [onDevice] }), looked));
+  localStorage.clear();
+  const card = (current: SessionQuestion) => <QuestionCard item={call("pushed")} record={current} session={session} />;
+  const page = await harness.mountTree(card(expired), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  // The session's own state lists it answered while the answer is still out.
+  await act(async () => page.rerender(card(taken)));
+  await settle();
+  // Away from the screen: the answer is given up on and looked up, and the send fails on the device.
+  await act(async () => page.rerender(<span />));
+  await until("looked up", () => looked.length === 1, 2000);
+  onDevice = expired;
+  await act(async () => page.rerender(card(expired)));
+  await settle(150);
+  assert.equal(other()[0]?.value, "Green", "drawn again, the typed answer is there");
+  assert.deepEqual(readQuestionDraft(localStorage, questionDraftKey(LOCAL, session, "toolu-pushed"), "pushed").other, { 0: "Green" });
+  assert.equal(document.querySelector("[data-question-unconfirmed]") === null, true, "taken back by the session's own state: it can be answered again");
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("answered again, by a press", () => posted.length === 2);
+  await until("settled on its answer", () => document.querySelector('[data-settled="answered"]') !== null);
+});
+
+test("a press after an unanswered one, refused with the first one's taken answer (409) that the device then takes back: never drawn answered, and it goes again only by a press, drawn again or not", async (t) => {
+  quickTimeout(t);
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const session = { source: "claude" as const, id: "s-late-409" };
+  const expired = { ...record("late-409"), state: "expired" } as SessionQuestion;
+  const taken = { ...expired, state: "answered", answers: { [COLOUR.question]: "Green" }, answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } as SessionQuestion;
+  // The first never answers; the second meets the first one's answer, taken but not yet sent; the third goes.
+  const answer = () =>
+    posted.length === 1
+      ? never()
+      : posted.length === 2
+        ? Promise.resolve(Response.json({ error: "question_settled", hint: "already answered", question: taken }, { status: 409 }))
+        : Promise.resolve(answered("late-409", "Green")());
+  harness.openLocalMachine(device(posted, answer, async () => Response.json({ questions: [expired] }), looked));
+  localStorage.clear();
+  const card = (current: SessionQuestion) => <QuestionCard item={call("late-409")} record={current} session={session} />;
+  const page = await harness.mountTree(card(expired), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("looked up: still open, so it can be answered again", () => looked.length === 1 && document.querySelector('button[aria-label="send answer"]:not(:disabled)') !== null, 2000);
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("refused", () => posted.length === 2);
+  await settle(60);
+  assert.equal(document.querySelector('[data-settled="answered"]') === null, true, "a refusal naming the first answer, still on its way, is not drawn as the answer");
+  // The session's state lists it answered, then the send fails on the device and it is expired again.
+  await act(async () => page.rerender(card(taken)));
+  await act(async () => page.rerender(card(expired)));
+  await act(async () => page.rerender(<span />));
+  await act(async () => page.rerender(card(expired)));
+  await settle(150);
+  assert.equal(other()[0]?.value, "Green", "the typed answer is there");
+  assert.equal(document.querySelector("[data-question-unconfirmed]") === null, true, "taken back: it can be answered again");
+  assert.equal(posted.length, 2, "nothing sent again on its own");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("answered, by a press", () => posted.length === 3);
+  await until("settled on its answer", () => document.querySelector('[data-settled="answered"]') !== null);
+});
+
 for (const [name, look] of [
   ["an empty list", async () => Response.json({ permissions: [], questions: [] })],
   ["a list of other requests only", async () => Response.json({ permissions: [{ ...PERMISSION, requestId: "perm-other" }], questions: [record("q-other")] })],

@@ -8,13 +8,15 @@ import { cn } from "@/lib/cn";
 import { formatExactTime, formatTime } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import {
+  confirmDecision,
   DecisionTimedOut,
   DecisionUnconfirmed,
+  inDoubt,
   lookAgain,
-  noteDecided,
+  noteRecord,
+  noteRefused,
   releaseDecision,
   sendDecision,
-  settleUnconfirmed,
   takeDecision,
   useDecided,
   useDecisionInFlight,
@@ -100,11 +102,11 @@ export function PermissionCard({
   const busy = useDecisionInFlight(target);
   const unconfirmed = useDecisionUnconfirmed(target);
   const local = useDecided<SessionPermission>(target);
-  // The session's own state has it decided: what a decision that went unanswered left unknown is known.
-  const decidedHere = record.state !== "pending";
+  // What the session's own state lists: decided may be a decision the device takes back, pending again is it taken back.
+  const listedOpen = record.state === "pending";
   useEffect(() => {
-    if (target && unconfirmed && decidedHere) settleUnconfirmed(target);
-  }, [target, unconfirmed, decidedHere]);
+    if (target) noteRecord(target, listedOpen);
+  }, [target, listedOpen]);
   // Where a decision that went unanswered is looked up: the device's list of the session's prompts.
   const route = (target: PermissionTarget): DecisionRoute<SessionPermission> => ({
     look: async (signal) => {
@@ -122,7 +124,7 @@ export function PermissionCard({
     // own, past every card and every change since: it goes, or fails, now.
     networkMode: "always",
     // What to decide travels with the decision: never the card's props at the time it lands.
-    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) =>
+    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision; late: boolean }) =>
       decision.kind === "look"
         ? lookAgain(target, route(target))
         : sendDecision(
@@ -138,19 +140,21 @@ export function PermissionCard({
             },
             route(target),
           ),
-    onSuccess: (settled, { target }) => noteDecided(target, settled),
-    onError: (error, { target }) => {
+    onSuccess: (settled, { target }) => confirmDecision(target, settled),
+    onError: (error, { target, late }) => {
       const settled = settledPermissionOf(error);
-      if (settled) noteDecided(target, settled);
+      if (settled) noteRefused(target, settled, late);
     },
     // The mutation's own, not the call's: it runs with the card gone too.
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (decision: Decision) => {
     const look = decision.kind === "look";
+    // After one of this page's went unanswered, a refusal may name that one: see `noteRefused`.
+    const late = target !== null && inDoubt(target);
     if ((hold && !look) || !target || !takeDecision(target, look)) return;
     try {
-      decide.mutate({ target, decision });
+      decide.mutate({ target, decision, late });
     } catch {
       // It never started: the request is given back, as a failed decision gives it.
       releaseDecision(target);
