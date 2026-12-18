@@ -16,6 +16,13 @@
  * names the request it was made for: the same call asked again (a new request)
  * starts empty, not with what was ticked for the last one.
  *
+ * And each request's draft is kept apart, under the call's key and its own
+ * request id (`slotOf`). With one key for the call, a pane still drawing the
+ * old request, typing on, wrote over what another pane had typed for the new
+ * one. The call's own key is still read: a draft stored there before requests
+ * had their own, or made before its request was known, and moved into its
+ * request's when that is written.
+ *
  * Plain text and tick indexes, and nothing a question's text says: a settled
  * question is never answered again, so a stale key only has to be readable
  * until it is cleared.
@@ -46,6 +53,9 @@ export function questionDraftKey(
   return machineStorageKey(machine, draftName(session, toolUseId));
 }
 
+/** Where `requestId`'s draft is kept under the call's key `key`. */
+const slotOf = (key: string, requestId: string) => `${key}#${requestId}`;
+
 /** Indexes are question positions: a model may repeat a label, and a tick has to name the button. */
 function isIndex(key: string): boolean {
   return /^\d+$/.test(key);
@@ -73,10 +83,11 @@ function decodeQuestionDraft(raw: string | null, requestId: string | undefined):
   }
 }
 
-/** The draft at `key`, if it was made for `requestId` (or names none). */
+/** `requestId`'s draft under the call's key `key`: its own, else the call's key's if that was made for it (or names none). */
 export function readQuestionDraft(storage: DraftStorage, key: string, requestId?: string): QuestionDraft {
   try {
-    return decodeQuestionDraft(storage.getItem(key), requestId);
+    const own = requestId === undefined ? null : storage.getItem(slotOf(key, requestId));
+    return decodeQuestionDraft(own ?? storage.getItem(key), requestId);
   } catch {
     return EMPTY_DRAFT;
   }
@@ -105,11 +116,17 @@ function ownDraft(storage: DraftStorage, key: string, requestId: string | undefi
   }
 }
 
-/** Keep `draft` for `requestId`; emptied, it is removed, if it is that request's (`ownDraft`). */
+/**
+ * Keep `draft` for `requestId`, in its own place; emptied, it is removed. What
+ * the call's key holds for it (`ownDraft`) is moved there, and no other
+ * request's draft is touched.
+ */
 export function writeQuestionDraft(storage: DraftStorage, key: string, draft: QuestionDraft, requestId?: string): void {
   try {
+    if (requestId !== undefined && ownDraft(storage, key, requestId)) storage.removeItem(key);
+    const at = requestId === undefined ? key : slotOf(key, requestId);
     if (isEmpty(draft)) {
-      if (ownDraft(storage, key, requestId)) storage.removeItem(key);
+      storage.removeItem(at);
       return;
     }
     const stored: StoredQuestionDraft = {
@@ -118,7 +135,7 @@ export function writeQuestionDraft(storage: DraftStorage, key: string, draft: Qu
       picked: Object.fromEntries(Object.entries(draft.picked).filter(([, ticks]) => ticks.length > 0)),
       other: Object.fromEntries(Object.entries(draft.other).filter(([, text]) => text !== "")),
     };
-    storage.setItem(key, JSON.stringify(stored));
+    storage.setItem(at, JSON.stringify(stored));
   } catch {
     // storage unavailable: the card's in-memory draft still works
   }
@@ -131,6 +148,7 @@ export function writeQuestionDraft(storage: DraftStorage, key: string, draft: Qu
  */
 export function clearQuestionDraft(storage: DraftStorage, key: string, requestId?: string): void {
   try {
+    if (requestId !== undefined) storage.removeItem(slotOf(key, requestId));
     if (ownDraft(storage, key, requestId)) storage.removeItem(key);
   } catch {
     // storage unavailable: nothing to clear

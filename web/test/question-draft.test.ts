@@ -83,15 +83,41 @@ test("a draft is removed only by its own request: the same call asked again keep
   // The old request settled, or its card emptied: neither takes the new one's draft.
   clearQuestionDraft(storage, key, "req-old");
   writeQuestionDraft(storage, key, EMPTY_DRAFT, "req-old");
-  assert.equal(storage.values.has(key), true);
+  assert.equal(storage.values.has(`${key}#req-new`), true);
   assert.deepEqual(readQuestionDraft(storage, key, "req-new").other, { 0: "for the new one" });
   assert.deepEqual(readQuestionDraft(storage, key, "req-old"), EMPTY_DRAFT, "nor is it read as the old one's");
 
   clearQuestionDraft(storage, key, "req-new");
-  assert.equal(storage.values.has(key), false, "its own request's settling removes it");
+  assert.equal(storage.values.has(`${key}#req-new`), false, "its own request's settling removes it");
 
   // One stored before drafts named their request is read as any request's, and so cleared by any.
   storage.setItem(key, JSON.stringify({ version: 1, picked: {}, other: { 0: "older" } }));
   clearQuestionDraft(storage, key, "req-old");
   assert.equal(storage.values.has(key), false);
 });
+
+test("the same call asked again: an old request's card writing on keeps off the new request's draft, and settling takes only its own", () => {
+  const storage = new MemoryStorage();
+  const fresh = typeOther(EMPTY_DRAFT, 0, "written for the new request", false);
+  writeQuestionDraft(storage, key, fresh, "req-new");
+  // A pane that has not had the new record yet edits the old request on.
+  writeQuestionDraft(storage, key, typeOther(EMPTY_DRAFT, 0, "still on the old one", false), "req-old");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-new").other, fresh.other, "the new request's draft is untouched");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-old").other, { 0: "still on the old one" });
+  clearQuestionDraft(storage, key, "req-old");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-new").other, fresh.other, "and survives the old request settling");
+  assert.deepEqual(readQuestionDraft(storage, key, "req-old"), EMPTY_DRAFT);
+});
+
+test("a draft stored on the call's key before requests had their own is still read, and moves to its request's when written", () => {
+  const named = new MemoryStorage({ [key]: JSON.stringify({ version: 1, requestId: "req-1", picked: {}, other: { 0: "kept" } }) });
+  assert.deepEqual(readQuestionDraft(named, key, "req-1").other, { 0: "kept" });
+  assert.deepEqual(readQuestionDraft(named, key, "req-2"), EMPTY_DRAFT, "another request's");
+  writeQuestionDraft(named, key, typeOther(EMPTY_DRAFT, 0, "kept, and more", false), "req-1");
+  assert.equal(named.values.has(key), false, "moved off the call's key");
+  assert.deepEqual(readQuestionDraft(named, key, "req-1").other, { 0: "kept, and more" });
+
+  const unnamed = new MemoryStorage({ [key]: JSON.stringify({ version: 1, picked: { 0: [1] }, other: {} }) });
+  assert.deepEqual(readQuestionDraft(unnamed, key, "req-9").picked, { 0: [1] }, "one naming no request is any request's");
+});
+
