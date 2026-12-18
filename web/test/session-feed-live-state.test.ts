@@ -132,7 +132,8 @@ test("a copy read back from the device, resumed with a delta, is not live until 
   assert.deepEqual(feed.getView().data?.questions, [], "and the copy's question is gone with it");
 });
 
-test("a state frame makes it live as well, and a re-read that never answers lets the next delta ask again", async (t) => {
+test("a state frame makes it live as well, and a re-read that never answers is asked again after its wait, not by the next delta", async (t) => {
+  quickReads(t);
   const copy = { ...snapshot("a", 3), type: undefined } as unknown as FeedState;
   const { sockets, answers, live } = setup(t, copy);
   await flush();
@@ -143,7 +144,8 @@ test("a state frame makes it live as well, and a re-read that never answers lets
   await flush();
   assert.equal(live(), false, "no answer, no state");
   sockets[0]!.frame({ type: "delta", sig: "a:3", fromIndex: 3, items: [], endIndex: 3, totalItems: 3, prefixFp: "a-fp" });
-  assert.equal(answers.length, 2, "asked again");
+  assert.equal(answers.length, 1, "not at once, by the delta");
+  await until(() => answers.length === 2);
   sockets[0]!.frame({ type: "state", canSend: true, questions: [] });
   assert.equal(live(), true, "a state frame tells it too");
 });
@@ -362,4 +364,43 @@ test("a socket kept open while nobody looked, its re-read failing meanwhile: loo
   answers[1]!({ canSend: true, questions: [] });
   await flush();
   assert.equal(live(), true);
+});
+
+test("deltas coming all along do not ask past a failed re-read's wait: it doubles, up to its ceiling", async (t) => {
+  quickReads(t);
+  const { sockets, answers, sentAt } = setup(t, COPY());
+  await flush();
+  sockets[0]!.open();
+  let n = 2;
+  const pump = setInterval(() => sockets[0]!.frame(DELTA(`a:${n++}`)), 4);
+  t.after(() => clearInterval(pump));
+  for (let failed = 0; failed < 5; failed++) {
+    await until(() => answers.length === failed + 1);
+    answers[failed]!(null);
+  }
+  clearInterval(pump);
+  const waits = sentAt.slice(1).map((at, i) => at - sentAt[i]!);
+  // 20, 40, 80, then 80: the ceiling (`quickReads`).
+  for (const [i, least] of [20, 40, 80, 80].entries()) assert.ok(waits[i]! >= least - 2, `wait ${i + 1} is ${waits[i]} ms, at least ${least}`);
+  assert.ok(waits[3]! < 400, `and no longer than the ceiling allows (${waits[3]} ms)`);
+});
+
+test("a re-read given up on for want of an answer is called off, and so is one still out when nobody looks any more", async (t) => {
+  quickReads(t);
+  const timedOut = setup(t, COPY());
+  await flush();
+  timedOut.sockets[0]!.open();
+  timedOut.sockets[0]!.frame(DELTA("a:2"));
+  assert.equal(timedOut.signals.length, 1);
+  await until(() => timedOut.signals[0]?.aborted === true, 500);
+
+  const left = setup(t, COPY(), 1);
+  await flush();
+  left.sockets[0]!.open();
+  left.sockets[0]!.frame(DELTA("a:2"));
+  left.leave();
+  assert.equal(left.signals[0]?.aborted, true, "nobody looks: the read is called off");
+  left.answers[0]!(null);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(left.answers.length, 1, "and nothing waits to ask again");
 });

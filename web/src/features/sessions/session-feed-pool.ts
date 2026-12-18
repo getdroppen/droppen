@@ -331,7 +331,7 @@ export interface FeedPoolDeps {
     signal?: AbortSignal,
   ): Promise<{ page?: TranscriptHistoryPage; status: number; error?: string }>;
   /** `GET /api/sessions/{source}/{id}` with `after`/`sig`, for its state fields. */
-  fetchState(source: string, id: string, held: { after: number; sig: string }): Promise<Partial<FeedState> | null>;
+  fetchState(source: string, id: string, held: { after: number; sig: string }, signal?: AbortSignal): Promise<Partial<FeedState> | null>;
   /**
    * Hear when where the machine is reached changes under the feeds (cloud
    * mode: the machine and its offline copy, `Transport.onChange`). The switch
@@ -501,6 +501,8 @@ export class SessionFeed {
   /** A failed re-read waiting to be tried again ([`retryStateLater`]), and how many have failed in a row. */
   private stateRetry: ReturnType<typeof setTimeout> | undefined;
   private stateRetries = 0;
+  /** The state reads out, each called off when it is given up on or answers for nothing any more ([`dropStateReads`]). */
+  private readonly stateReads = new Set<AbortController>();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private resyncTimer: ReturnType<typeof setTimeout> | undefined;
   /** Leftover older items from a 200-item server history page, committed in 100-item client steps. */
@@ -652,17 +654,25 @@ export class SessionFeed {
   /** What told the state stops telling it: a drop, a `closed` frame, the page put away, the feed let go. */
   private endLive(): void {
     this.liveGeneration++;
-    this.stateAsked = false;
+    this.dropStateReads();
     clearTimeout(this.stateRetry);
     this.stateRetry = undefined;
     if (this.view.stateLive) this.patch({ stateLive: false });
   }
 
+  /** Call off every state read out: what it would say is wanted by nobody. */
+  private dropStateReads(): void {
+    this.stateAsked = false;
+    for (const read of this.stateReads) read.abort();
+    this.stateReads.clear();
+  }
+
   /**
    * A re-read for a state not live failed (no answer, refused, or none in
-   * time): tried again, later each time, while somebody is looking at a page
-   * on screen and nothing else has told the state. An idle session sends no
-   * next frame to ask it.
+   * time): tried again, later each time (twice as late, up to
+   * `maxRetryMs`), while somebody is looking at a page on screen and nothing
+   * else has told the state. An idle session sends no next frame to ask it,
+   * and a busy one's frames do not ask past the wait ([`askStateIfStale`]).
    */
   private retryStateLater(generation: number): void {
     if (generation !== this.liveGeneration || this.view.stateLive || this.stateRetry !== undefined) return;
@@ -686,9 +696,13 @@ export class SessionFeed {
     return !!ws && this.run?.answered === ws && ws.readyState === SOCKET_OPEN && pageShown();
   }
 
-  /** The window moved on or the page came back, over a state not told since: ask for it. */
+  /**
+   * The window moved on or the page came back, over a state not told since:
+   * ask for it — unless a read is out, or one failed and its wait
+   * ([`retryStateLater`]) is not over: a frame does not ask past it.
+   */
   private askStateIfStale(): void {
-    if (this.view.stateLive || this.view.data === null || this.stateAsked || !this.stateReadable()) return;
+    if (this.view.stateLive || this.view.data === null || this.stateAsked || this.stateRetry !== undefined || !this.stateReadable()) return;
     this.stateAsked = true;
     this.refreshState();
   }
@@ -785,6 +799,7 @@ export class SessionFeed {
     clearTimeout(this.stateRetry);
     this.stateRetry = undefined;
     this.stateRetries = 0;
+    this.dropStateReads();
     // The window as the reader left it, rather than a save that would now be
     // skipped because nobody is reading.
     if (this.saveTimer !== undefined) this.persistNow();
@@ -1437,6 +1452,9 @@ export class SessionFeed {
     // socket at all, what the device says is folded in, and live it is not.
     const run = this.run;
     if (!isSessionSource(this.source) || (run !== null && !this.stateReadable())) return;
+    // Asked for outright (not by a frame): a failed read's wait is not waited out.
+    clearTimeout(this.stateRetry);
+    this.stateRetry = undefined;
     const epoch = this.epoch;
     const version = this.stateVersion;
     const seq = ++this.refreshSeq;
@@ -1444,11 +1462,20 @@ export class SessionFeed {
     const generation = this.liveGeneration;
     const ws = this.run?.ws;
     const held = { after: this.view.data?.totalItems ?? 0, sig: this.view.data?.sig ?? "" };
+    // Given up on in time, it is called off too, not left to answer nobody.
+    const read = new AbortController();
+    this.stateReads.add(read);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), stateReadTiming.timeoutMs);
+      timer = setTimeout(() => {
+        read.abort(new DOMException("timed out", "TimeoutError"));
+        resolve(null);
+      }, stateReadTiming.timeoutMs);
     });
-    void Promise.race([this.deps.fetchState(this.source, this.id, held), late]).finally(() => clearTimeout(timer)).then(
+    void Promise.race([this.deps.fetchState(this.source, this.id, held, read.signal), late]).finally(() => {
+      clearTimeout(timer);
+      this.stateReads.delete(read);
+    }).then(
       (fresh) => {
         if (seq === this.refreshSeq) this.stateAsked = false;
         // Sent for a moment since gone: whatever it says is not the state now,

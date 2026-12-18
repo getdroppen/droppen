@@ -116,9 +116,10 @@ const sessionFeedsFor = perMachine((machine: MachineKey) =>
       if (res.error) return { status: res.response.status, error: res.error.error };
       return { status: res.response.status, page: res.data as TranscriptHistoryPage | undefined };
     },
-    async fetchState(source, id, held) {
+    async fetchState(source, id, held, signal) {
       const res = await apiFor(machine).GET("/api/sessions/{source}/{id}", {
         params: { path: { source: source as Source, id }, query: held },
+        signal,
       });
       return res.error || !res.data ? null : res.data;
     },
