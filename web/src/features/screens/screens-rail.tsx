@@ -150,8 +150,8 @@ export function ScreensRail() {
                 params={{ id: screen.id }}
                 title={label}
                 aria-label={label}
-                className="relative flex size-8 items-center justify-center text-muted hover:bg-hover hover:text-fg"
-                activeProps={{ className: "shadow-[inset_0_0_0_1px_var(--color-fg)] !text-fg" }}
+                className="relative flex size-8 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg"
+                activeProps={{ className: "!bg-selected !text-fg" }}
               >
                 {screen.emoji
                   ? <span aria-hidden="true" className="text-xl leading-none">{screen.emoji}</span>
@@ -160,7 +160,7 @@ export function ScreensRail() {
                 {unsaved && (
                   <span
                     aria-hidden="true"
-                    data-signal={error ? "failed" : "unsaved"} className={cn("absolute left-0.5 top-0.5 size-1.5", error ? "bg-danger" : "bg-warn")}
+                    data-signal={error ? "failed" : "unsaved"} className={cn("absolute left-1 top-1 size-1.5", error ? "bg-danger" : "bg-warn")}
                   />
                 )}
                 {/* What the panes on this screen are doing: unread total top
@@ -170,7 +170,7 @@ export function ScreensRail() {
                   <span
                     aria-hidden="true"
                     data-unread={attention.unread}
-                    className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center bg-unread px-0.5 font-mono text-[9px] leading-none font-semibold tabular-nums text-bg ring-2 ring-panel"
+                    className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-sm bg-unread px-0.5 font-mono text-[9px] leading-none font-semibold tabular-nums text-bg ring-2 ring-app"
                   >
                     {formatUnread(attention.unread)}
                   </span>
@@ -179,13 +179,13 @@ export function ScreensRail() {
                   <span
                     aria-hidden="true"
                     data-asking={attention.asking}
-                    data-signal="asking" className="absolute -bottom-1 -left-1 flex h-3.5 min-w-3.5 items-center justify-center bg-warn px-0.5 font-mono text-[9px] leading-none font-semibold tabular-nums text-on-signal ring-2 ring-panel"
+                    data-signal="asking" className="absolute -bottom-1 -left-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-sm bg-warn px-0.5 font-mono text-[9px] leading-none font-semibold tabular-nums text-on-signal ring-2 ring-app"
                   >
                     {attention.asking}
                   </span>
                 )}
                 {attention.working && (
-                  <span aria-hidden="true" className="absolute right-0.5 bottom-0.5 flex ring-2 ring-panel">
+                  <span aria-hidden="true" className="absolute right-1 bottom-1 flex ring-2 ring-app">
                     <LiveDot className="bg-ok" />
                   </span>
                 )}
