@@ -44,9 +44,10 @@ function graceFor(event: KeyboardEvent): boolean {
 // (`useImeComposition`): listeners on the document, in the capture phase, so
 // that nothing below them can keep the end from being heard. The grace ends
 // with the first thing that is the reader's own rather than the input
-// method's: another key pressed, a key let go, a character typed. And it is
-// spent on one key: an Enter or Esc that nobody asked about still takes it, on
-// its way back up.
+// method's: another key pressed, the confirming key pressed anew (not its
+// repeat: it was let go, whether or not that was heard), a key let go, a
+// character typed. And it is spent on one key: an Enter or Esc that nobody
+// asked about still takes it, on its way back up.
 if (typeof document !== "undefined") {
   const endGrace = () => {
     lastEnd = null;
@@ -57,6 +58,7 @@ if (typeof document !== "undefined") {
     (event) => {
       if (lastEnd === null || event.isComposing || event.keyCode === 229) return;
       if (!CONFIRMING_KEYS.includes(event.key) && !MODIFIER_KEYS.includes(event.key)) endGrace();
+      else if (lastEnd.claimed !== null && lastEnd.claimed !== event && !event.repeat) endGrace();
     },
     true,
   );
