@@ -2484,3 +2484,90 @@ test("detached tail resync delayed 400ms still lands at bottom after trailing wh
   });
   assert.notEqual(scrollTop, 6400, "explicit upward wheel cancels pendingJumpToTail");
 });
+
+test("failed detached tail jump does not leave pendingJumpToTail active for a later loadLater catch-up", async (t) => {
+  const initial = Array.from({ length: 100 }, (_, i) =>
+    item({ role: i % 2 === 0 ? "user" : "assistant", kind: "text", text: `Tail fail row ${i}`, timestamp: "2026-12-01T00:00:00Z" }),
+  );
+  const sessionId = "90000000-0000-0000-0000-000000000014";
+  const view = await mountSession(sessionId, "flat", initial, 0);
+  t.after(view.unmount);
+
+  const scroller = view.host.querySelector<HTMLElement>(".transcript-scroll")!;
+  let scrollHeight = 6000;
+  let scrollTop = 500;
+  Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { get: () => 800, configurable: true });
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set: (v: number) => { scrollTop = v; },
+    configurable: true,
+  });
+
+  // Put session into detached window (`hasMoreAfter === true`, [0..100) of 200).
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-r2l1",
+      items: initial,
+      startIndex: 0,
+      endIndex: 100,
+      totalItems: 200,
+      hasMoreBefore: false,
+      hasMoreAfter: true,
+      prefixFp: "fp-r2l1",
+    });
+  });
+  const jumpBtn = () => view.host.querySelector<HTMLButtonElement>('button[aria-label="jump to the newest messages"]');
+  assert.ok(jumpBtn(), "jump button shown on detached window");
+
+  // Click jump-to-bottom -> starts resync (`isResyncing: true`), then simulate resync failing/resolving
+  // while still detached (sending a still-detached reset clears isResyncing with hasMoreAfter=true).
+  await React.act(async () => {
+    propsOf(jumpBtn()!).onPointerDown?.({ pointerType: "mouse", button: 0, preventDefault() {} });
+  });
+  await React.act(async () => {
+    view.mux.frame({
+      sub: view.subId,
+      type: "reset",
+      sig: "v-r2l1",
+      items: initial,
+      startIndex: 0,
+      endIndex: 100,
+      totalItems: 200,
+      hasMoreBefore: false,
+      hasMoreAfter: true,
+      prefixFp: "fp-r2l1",
+    });
+  });
+
+  // Later, user manually clicks "load newer history" which reaches the tail [100..200).
+  // `pendingJumpToTail` must have been cleared on resync failure (and by loadLater) so the view
+  // stays at its reading offset instead of jumping to the bottom (6200).
+  historyResponse = {
+    sig: "v-r2l1",
+    items: Array.from({ length: 100 }, (_, i) =>
+      item({ role: i % 2 === 0 ? "user" : "assistant", kind: "text", text: `Newer row ${100 + i}`, timestamp: "2026-12-01T00:01:00Z" }),
+    ),
+    startIndex: 100,
+    endIndex: 200,
+    totalItems: 200,
+    hasMoreBefore: true,
+  };
+  t.after(() => {
+    historyResponse = null;
+  });
+  scrollTop = 1200;
+  scrollHeight = 7000;
+  const loadNewerBtn = [...view.host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    /newer/i.test(b.textContent ?? ""),
+  );
+  assert.ok(loadNewerBtn, "load newer history button is rendered on detached window");
+  await React.act(async () => {
+    loadNewerBtn!.click();
+    await new Promise((r) => setTimeout(r, 40));
+  });
+  assert.notEqual(scrollTop, 6200, "manual loadLater reaching tail after failed resync must not jump to bottom");
+  assert.equal(scrollTop, 1200, "reading position stays preserved when loadLater lands");
+});

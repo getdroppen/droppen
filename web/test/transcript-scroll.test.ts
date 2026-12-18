@@ -7,6 +7,7 @@ import {
   REPIN_GAP_PX,
   ROW_SNAP_MAX_CUT_PX,
   anchorScrollDelta,
+  bindTranscriptScrollInput,
   bottomGap,
   captureViewportAnchor,
   clampScrollToBottomIfDrifted,
@@ -784,13 +785,54 @@ test("jump button helpers trigger on pointerdown, suppress follow-up click-throu
   assert.equal(summaryClicks, 0, "follow-up touch click-through onto exposed summary must be suppressed");
   assert.equal(pending.current, false, "pending flag resets after follow-up click");
 
+  // R2-L2: Slow 500ms tap (pointerdown -> 500ms hold -> pointerup -> click) still suppresses click-through.
+  handleJumpPointerDown(
+    { pointerType: "touch", button: 0, preventDefault() {}, currentTarget: jumpBtn },
+    pending,
+    () => { jumps++; },
+  );
+  await new Promise((r) => setTimeout(r, 500));
+  dom.window.dispatchEvent(new dom.window.Event("pointerup"));
+  summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  assert.equal(summaryClicks, 0, "slow 500ms press still swallows follow-up click after pointerup");
+  assert.equal(pending.current, false);
+
   // Subsequent deliberate click on <summary> works normally.
   summary.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
   assert.equal(summaryClicks, 1, "subsequent deliberate click on summary reaches handler");
 
   // Keyboard activation (detail=0) always triggers jump.
   handleJumpClick({ detail: 0 }, pending, () => { jumps++; });
-  assert.equal(jumps, 2, "keyboard Enter/Space triggers jump");
+  assert.equal(jumps, 3, "keyboard Enter/Space triggers jump");
+
+  // R2-L3: bindTranscriptScrollInput keydown cancellation only honors upward keys scoped to el/body.
+  const otherPane = doc.createElement("div");
+  const otherChild = doc.createElement("div");
+  otherPane.appendChild(otherChild);
+  doc.body.appendChild(otherPane);
+  let cancelledCount = 0;
+  const unbind = bindTranscriptScrollInput(scroller, {
+    inJumpGrace: () => false,
+    isWaitingTailResync: () => true,
+    onGraceInput: () => {},
+    onClearLanding: (cancelPending) => {
+      if (cancelPending) cancelledCount++;
+    },
+    onExplicitPointerDown: () => {},
+    onUpwardWheel: () => {},
+  });
+  for (const key of ["ArrowDown", "PageDown", "End", " "]) {
+    doc.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+  assert.equal(cancelledCount, 0, "downward keys and Space must not cancel pending tail jump");
+  for (const key of ["ArrowUp", "PageUp", "Home"]) {
+    otherChild.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  }
+  assert.equal(cancelledCount, 0, "upward keys in a sibling split pane must not cancel this pane's tail jump");
+  code.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  doc.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+  assert.equal(cancelledCount, 2, "upward keys inside scroller or on document.body cancel pending tail jump");
+  unbind();
 
   // L3: isUpwardWheel ignores ctrlKey pinch-zoom and scrollable inner containers with scrollTop > 0.
   assert.equal(isUpwardWheel({ deltaY: -1, deltaX: 0 } as unknown as Event), true);

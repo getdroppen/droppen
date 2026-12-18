@@ -119,8 +119,9 @@ export function isUpwardWheel(event: Event, scroller?: HTMLElement | null): bool
   return true;
 }
 
-const CANCEL_TAIL_JUMP_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
-const CLICK_SUPPRESS_MS = 450;
+const CANCEL_TAIL_JUMP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
+const CLICK_SUPPRESS_AFTER_UP_MS = 120;
+const CLICK_SUPPRESS_MAX_MS = 2000;
 
 /**
  * Attach `wheel`, `touchmove`, `pointerdown`, and scroll-key listeners to a
@@ -160,13 +161,21 @@ export function bindTranscriptScrollInput(
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (!opts.isWaitingTailResync() || !CANCEL_TAIL_JUMP_KEYS.has(e.key)) return;
-    const target = e.target as HTMLElement | null;
+    const doc = el.ownerDocument;
+    const target = e.target as Node | null;
+    const inScope =
+      target === null ||
+      target === doc?.body ||
+      target === doc?.documentElement ||
+      el.contains(target);
+    if (!inScope) return;
+    const targetEl = target as HTMLElement | null;
     if (
-      target &&
-      (target.isContentEditable ||
-        target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.tagName === "SELECT")
+      targetEl &&
+      (targetEl.isContentEditable ||
+        targetEl.tagName === "INPUT" ||
+        targetEl.tagName === "TEXTAREA" ||
+        targetEl.tagName === "SELECT")
     ) {
       return;
     }
@@ -228,8 +237,8 @@ export function compensateUnpinnedHeadShift(
 
 /**
  * Suppress the synthesized follow-up `click` after a pointerdown jump-to-bottom
- * so touch taps cannot click through onto a newly exposed bottom `<summary>` row
- * when the control bar unmounts.
+ * so touch taps (including slow 450–500ms presses) cannot click through onto a
+ * newly exposed bottom `<summary>` row when the control bar unmounts.
  */
 export function suppressFollowUpPointerClick(
   doc: Document | null | undefined,
@@ -239,9 +248,14 @@ export function suppressFollowUpPointerClick(
   if (!win) return;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let armedNextPointer = false;
+  let active = true;
   const cleanup = () => {
+    if (!active) return;
+    active = false;
     win.removeEventListener("click", onClick, true);
     win.removeEventListener("keydown", onKeyDown, true);
+    win.removeEventListener("pointerup", onPointerRelease, true);
+    win.removeEventListener("pointercancel", onPointerRelease, true);
     if (armedNextPointer) win.removeEventListener("pointerdown", onNextPointerDown, true);
     if (timer !== null) {
       clearTimeout(timer);
@@ -254,16 +268,23 @@ export function suppressFollowUpPointerClick(
     ev.preventDefault();
     ev.stopPropagation();
   };
+  const onPointerRelease = () => {
+    if (!active) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(cleanup, CLICK_SUPPRESS_AFTER_UP_MS);
+  };
   const onKeyDown = () => cleanup();
   const onNextPointerDown = () => cleanup();
   win.addEventListener("click", onClick, true);
   win.addEventListener("keydown", onKeyDown, true);
+  win.addEventListener("pointerup", onPointerRelease, true);
+  win.addEventListener("pointercancel", onPointerRelease, true);
   queueMicrotask(() => {
-    if (timer === null) return;
+    if (!active) return;
     armedNextPointer = true;
     win.addEventListener("pointerdown", onNextPointerDown, true);
   });
-  timer = setTimeout(cleanup, CLICK_SUPPRESS_MS);
+  timer = setTimeout(cleanup, CLICK_SUPPRESS_MAX_MS);
 }
 
 /** Handle `pointerdown` on the jump-to-bottom button so inertia cannot swallow the click. */

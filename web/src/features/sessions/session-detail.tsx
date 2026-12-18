@@ -452,6 +452,7 @@ export function SessionDetailInner({
   // pass where it stops can settle the pin.
   const loadingWas = useRef(false);
   const loadingLaterWas = useRef(false);
+  const resyncWas = useRef(false);
   // Mirrors of the two refs above for rendering the floating button. Kept as
   // refs *and* state so a socket frame that changes neither costs no render.
   const jumpShownRef = useRef(false);
@@ -505,6 +506,8 @@ export function SessionDetailInner({
   const windowHasMoreAfter = data ? windowHasMoreAfterOf(data) : false;
   const windowHasMoreAfterRef = useRef(windowHasMoreAfter);
   windowHasMoreAfterRef.current = windowHasMoreAfter;
+  const isResyncingRef = useRef(isResyncing);
+  isResyncingRef.current = isResyncing;
   const windowTotalRef = useRef(data?.totalItems ?? data?.endIndex ?? 0);
   windowTotalRef.current = data?.totalItems ?? data?.endIndex ?? 0;
   // Whether the machine's own state is in, the test the composer's row reads
@@ -882,6 +885,7 @@ export function SessionDetailInner({
       if (auto && laterHistoryError) return null;
       const request = loadLater({ auto });
       if (!request) return null;
+      pendingJumpToTail.current = false;
       prependAnchor.current = null;
       appendAnchor.current = captureViewportAnchor(el, rowsRef.current, "bottom", {
         startIndex: data.startIndex,
@@ -1131,7 +1135,7 @@ export function SessionDetailInner({
     // post-shrink clamp; programmatic scrolls do not.
     const unbindInput = bindTranscriptScrollInput(el, {
       inJumpGrace: () => performance.now() < jumpGraceUntil.current,
-      isWaitingTailResync: () => pendingJumpToTail.current && windowHasMoreAfterRef.current,
+      isWaitingTailResync: () => pendingJumpToTail.current && windowHasMoreAfterRef.current && isResyncingRef.current,
       onGraceInput: () => {
         if (stickToBottom.current && !windowHasMoreAfterRef.current) scheduleBottomClamp();
       },
@@ -1209,6 +1213,7 @@ export function SessionDetailInner({
 
     if (windowHasMoreAfter) {
       stickToBottom.current = false;
+      if (resyncWas.current && !isResyncing) pendingJumpToTail.current = false;
     } else if (pendingJumpToTail.current) {
       pendingJumpToTail.current = false;
       stickToBottom.current = true;
@@ -1351,6 +1356,7 @@ export function SessionDetailInner({
     if ((earlierSettled || laterSettled) && !search.jumping && !windowHasMoreAfter) settlePin();
     loadingWas.current = isLoadingEarlier;
     loadingLaterWas.current = isLoadingLater;
+    resyncWas.current = isResyncing;
 
     topUpIfShort(box);
     // A transcript too short to scroll never fires a scroll event, and its
