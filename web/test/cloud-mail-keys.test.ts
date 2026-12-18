@@ -75,6 +75,15 @@ const turns = async (n = 20) => {
   for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 
+/** Until `done` holds, by the clock (a loaded CI runner takes longer over its crypto than a count of turns allows): `what` if it never does. */
+async function eventually(done: () => boolean, what: string, ms = 10_000): Promise<void> {
+  const end = performance.now() + ms;
+  while (!done()) {
+    if (performance.now() > end) assert.fail(`timed out: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 test("a user key the key store did not commit is not acknowledged: the mail comes again, and is taken then", async () => {
   const store = new RefusingCommits();
   const { hub, a } = await keyInTheMail(store);
@@ -224,16 +233,12 @@ test("a page that renews the account's keys tells this browser's other pages aga
   };
   const reads = countReads(two);
   const removing = one.removeDevice(c.deviceId, new FakeCourier());
-  for (let i = 0; i < 200 && reads.ok < 1; i++) await turns(5);
-  assert.equal(reads.ok, 1, "the other page read its keyring for the new user key");
+  await eventually(() => reads.ok >= 1, "the other page read its keyring for the new user key");
+  assert.equal(reads.ok, 1);
   release();
   await removing;
-  await turns();
   const epoch = one.chain!.latestMachineEpoch("m-1")!;
-  assert.ok(
-    two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch),
-    "and again once the machine's key is in: it holds that one too",
-  );
+  await eventually(() => two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch), "and again once the machine's key is in: it holds that one too");
   one.stopSession();
   two.stopSession();
 });
@@ -290,8 +295,7 @@ test("pages that cannot tell each other: a look at the mail that reads before th
     return putKey(token, name, blob);
   };
   const removing = one.removeDevice(c.deviceId, new FakeCourier());
-  for (let i = 0; i < 200 && !holding; i++) await turns(5);
-  assert.ok(holding, "the machine's new key is on its way to the keyring");
+  await eventually(() => holding, "the machine's new key is on its way to the keyring");
   await two.sync();
   const epoch = two.chain!.latestMachineEpoch("m-1")!;
   const found = () => two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch);
