@@ -24,7 +24,7 @@ import { type KeyStoreChange, MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { CloudAccount, type CrossTab } from "../src/lib/hub/account.js";
 import { KEYRING_RETRY_MS } from "../src/lib/hub/account/limits.js";
 import { MAIL_KEY_REQUEST, MAIL_USER_KEY } from "../src/lib/hub/api.js";
-import { forgetLocalWrapKey, keysStoredMessage } from "../src/lib/hub/keyring.js";
+import { forgetLocalWrapKey, HostKeyVault, keysStoredMessage, RenewalStash, UserKeyVault } from "../src/lib/hub/keyring.js";
 import { browserOf, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
 
 /** A memory key store whose transactions (`update`) fail while `refuse` is set: as a disk that is full at the commit. */
@@ -499,6 +499,36 @@ test("a user key from the mail being stored when this device is wiped is not kep
   await looking;
   assert.deepEqual(await sealedHere(store), { wrap: undefined, userKeys: [] });
   assert.ok(hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY), "the mail is not acknowledged");
+});
+
+test("a read of a key kept here, its read of the device-local wrap key under way when this browser is wiped, makes no wrap key again", async () => {
+  // Every kind of key kept under the wrap key, on a store whose pages have not read that key yet (a cold cache).
+  const kept = new MemoryKeyStore();
+  await new UserKeyVault(kept, "a-1").put(0, crypto.getRandomValues(new Uint8Array(32)));
+  await new HostKeyVault(kept, "a-1").put("m-1", 0, crypto.getRandomValues(new Uint8Array(32)));
+  await new RenewalStash(kept, "a-1").put({ host: "m-1", device: "d-1", nonceHash: "ab".repeat(32), assurance: 0, askedMs: 1 });
+  const reads: [string, (store: HeldWrapReads) => Promise<unknown>][] = [
+    ["every user key's bytes", (store) => new UserKeyVault(store, "a-1").withAllRaw(async () => undefined)],
+    ["one user key's bytes", (store) => new UserKeyVault(store, "a-1").withRaw(0, async () => undefined)],
+    ["a user key", (store) => new UserKeyVault(store, "a-1").key(0)],
+    ["a host's key", (store) => new HostKeyVault(store, "a-1").key("m-1", 0)],
+    ["a renewal under way", (store) => new RenewalStash(store, "a-1").get("m-1")],
+  ];
+  const remade: string[] = [];
+  for (const [what, read] of reads) {
+    const store = new HeldWrapReads();
+    for (const name of await kept.list("")) await store.put(name, await kept.get(name));
+    let release!: () => void;
+    store.hold = new Promise<void>((resolve) => (release = resolve));
+    const reading = read(store).catch(() => undefined);
+    while (!store.reading) await turns(1);
+    await CloudAccount.wipeLocal(store, "a-1", browserOf(store));
+    store.hold = null;
+    release();
+    await reading;
+    if ((await store.get("local-wrap/v1")) !== undefined) remade.push(what);
+  }
+  assert.deepEqual(remade, [], "no read made the wrap key again");
 });
 
 test("a keyring read under way when the account stops keeps nothing of what it brings, in memory or on the device", async () => {

@@ -32,8 +32,19 @@ async function sealedLocally(store: KeyStore): Promise<string[]> {
   return names;
 }
 
-export function localWrapKey(store: KeyStore): Promise<CryptoKey> {
+/** What a key kept but unreadable here fails with, and what a read finding none kept fails with. */
+const UNREADABLE = "this browser could not read the key its user keys are sealed under; reload the page";
+const NONE_KEPT = "this browser holds no key its user keys are sealed under";
+
+/**
+ * The device-local wrap key. Only a write (`make`: a vault's `put`) makes
+ * one where there is none. A read never does: with none kept there is
+ * nothing it could open, and a read that lands after a wipe must not make
+ * again the key that wipe forgot. What a read finds is not kept for the next.
+ */
+export function localWrapKey(store: KeyStore, make = false): Promise<CryptoKey> {
   let key = localKeys.get(store);
+  if (!key && !make) return deviceKey(store, LOCAL_WRAP, { usages: ["encrypt", "decrypt", "unwrapKey"], unreadable: UNREADABLE, make: () => Promise.reject(new Error(NONE_KEPT)) });
   if (!key) {
     // Kept, but handed back as nothing (WebKit, for a stored `CryptoKey` it
     // cannot unseal) is read again: a new one orphans every key sealed
@@ -43,7 +54,7 @@ export function localWrapKey(store: KeyStore): Promise<CryptoKey> {
     // this time: the next use reads it again.
     key = deviceKey(store, LOCAL_WRAP, {
       usages: ["encrypt", "decrypt", "unwrapKey"],
-      unreadable: "this browser could not read the key its user keys are sealed under; reload the page",
+      unreadable: UNREADABLE,
       // Decided under the lock, on one more read: another page may have made it, or this read may work now.
       make: (_existing, fresh) =>
         underKeyStoreLock("rh-local-wrap", async () => {
@@ -51,7 +62,7 @@ export function localWrapKey(store: KeyStore): Promise<CryptoKey> {
           if (isAesKey(again)) return again;
           // Kept but handed back as nothing here (whatever the first read said): replaced only if it provably never opens again.
           if (again !== undefined) {
-            if (!(await storeKeepsCryptoKeys(store))) throw new Error("this browser could not read the key its user keys are sealed under; reload the page");
+            if (!(await storeKeepsCryptoKeys(store))) throw new Error(UNREADABLE);
             // The store keeps new keys: one more read before deciding this one never opens again — it may now.
             const last = await store.get(LOCAL_WRAP);
             if (isAesKey(last)) return last;

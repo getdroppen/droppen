@@ -143,9 +143,9 @@ export class UserKeyVault {
     return this.serial.run(async () => undefined);
   }
 
-  /** The device-local key, for a vault not retired ({@link retire}). */
-  private local(): Promise<CryptoKey> {
-    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store);
+  /** The device-local key, for a vault not retired ({@link retire}): made where there is none only for a `put` (`make`). */
+  private local(make = false): Promise<CryptoKey> {
+    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store, make);
   }
 
   /** Tell this browser's other pages that keys of the account were stored here ({@link keysStoredMessage}): they read their keyring again. Retired: nothing. */
@@ -175,7 +175,7 @@ export class UserKeyVault {
         // Retired meanwhile (a wipe): nothing kept, and no local key made for it.
         if (this.retired) return false;
         // The local key first: one that had to be replaced forgets what it sealed, and the list read after says so.
-        const local = await this.local();
+        const local = await this.local(true);
         if (await this.has(epoch)) return false;
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: ukAad(this.account, epoch) }, local, copy(raw)));
@@ -307,8 +307,8 @@ export class HostKeyVault {
     return this.serial.run(async () => undefined);
   }
 
-  private local(): Promise<CryptoKey> {
-    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store);
+  private local(make = false): Promise<CryptoKey> {
+    return this.retired ? Promise.reject(new Error(RETIRED)) : localWrapKey(this.store, make);
   }
 
   /** The hosts this device holds a key epoch of. */
@@ -335,7 +335,7 @@ export class HostKeyVault {
       underKeyStoreLock(this.lockName, async () => {
         // Retired meanwhile, and the local key first (see UserKeyVault.put).
         if (this.retired) return false;
-        const local = await this.local();
+        const local = await this.local(true);
         if (await this.has(host, epoch)) return false;
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: hkAad(this.account, host, epoch) }, local, copy(raw)));
@@ -498,7 +498,7 @@ export class RenewalStash {
   put(renewal: KeptRenewal): Promise<void> {
     return this.serial.run(async () => {
       if (this.retired) return;
-      const local = await localWrapKey(this.store);
+      const local = await localWrapKey(this.store, true);
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const plain = utf8(JSON.stringify(renewal));
       const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: rnAad(this.account, renewal.host) }, local, plain));
