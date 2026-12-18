@@ -17,10 +17,7 @@ fn stored(store: &ComposerPrefsStore) -> (Option<String>, Option<String>) {
 }
 
 async fn settle(store: &ComposerPrefsStore, sending: &Sending, carried: ComposerChoice) {
-    store
-        .settle_sent_choice(sending, ModelRule::NAMED, &carried)
-        .await
-        .expect("settled");
+    store.settle_sent_choice(sending, ModelRule::NAMED, &carried).await.expect("settled");
 }
 
 /// Two messages on their way at once, handed over as `x` then `y`: once
@@ -81,7 +78,11 @@ async fn what_one_message_settled_holds_off_only_messages_handed_over_before_it(
     drop(second);
     let third = store.sending(Source::Acp, "s1");
     settle(&store, &first, sent(Some("model-1"), None)).await;
-    assert_eq!(stored(&store).0.as_deref(), Some("model-2"), "the first was handed over before the second");
+    assert_eq!(
+        stored(&store).0.as_deref(),
+        Some("model-2"),
+        "the first was handed over before the second"
+    );
     settle(&store, &third, sent(Some("model-3"), None)).await;
     assert_eq!(stored(&store).0.as_deref(), Some("model-3"), "the third after it");
 }

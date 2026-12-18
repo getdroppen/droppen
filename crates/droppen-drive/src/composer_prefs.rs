@@ -421,7 +421,14 @@ impl ComposerPrefsStore {
         self.merge_session_choice(source, rule, session_id, sent_patch(model, effort, permission), how)
     }
 
-    fn merge_session_choice(&self, source: Source, rule: ModelRule, session_id: &str, patch: ComposerChoice, how: Merge<'_>) -> Result<(), ComposerPrefsError> {
+    fn merge_session_choice(
+        &self,
+        source: Source,
+        rule: ModelRule,
+        session_id: &str,
+        patch: ComposerChoice,
+        how: Merge<'_>,
+    ) -> Result<(), ComposerPrefsError> {
         if patch.model.0.is_none() && patch.effort.0.is_none() && patch.permission.0.is_none() {
             return Ok(());
         }
