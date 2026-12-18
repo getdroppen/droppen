@@ -67,21 +67,30 @@ fn notices(transcript: &Path) -> Vec<String> {
 
 /// A fresh reading of one window of `account_id`'s, `used` percent gone.
 fn read_window(providers: &ProviderRegistry, account_id: &str, label: &str, used: f64, resets_in: Duration) {
+    read_windows(providers, account_id, &[(label, used, resets_in)]);
+}
+
+/// A fresh reading of `account_id`'s windows: label, percent gone, and how
+/// soon each resets.
+fn read_windows(providers: &ProviderRegistry, account_id: &str, windows: &[(&str, f64, Duration)]) {
     let now = std::time::SystemTime::now();
     let iso = |at: std::time::SystemTime| droppen_base::time::iso8601(at);
-    let window = QuotaWindow {
-        label: label.to_string(),
-        used_percent: used,
-        remaining_percent: 100.0 - used,
-        window_minutes: 0,
-        resets_at: Nullable(Some(iso(now + resets_in))),
-        updated_at: Optional(Some(iso(now))),
-    };
+    let windows = windows
+        .iter()
+        .map(|&(label, used, resets_in)| QuotaWindow {
+            label: label.to_string(),
+            used_percent: used,
+            remaining_percent: 100.0 - used,
+            window_minutes: 0,
+            resets_at: Nullable(Some(iso(now + resets_in))),
+            updated_at: Optional(Some(iso(now))),
+        })
+        .collect();
     providers
         .injections()
         .host
         .quota
-        .ingest_session(UsageLogin::Account(account_id.to_string()), vec![window]);
+        .ingest_session(UsageLogin::Account(account_id.to_string()), windows);
 }
 
 async fn pool(accounts: &AccountsStore) -> (String, String) {
@@ -346,8 +355,13 @@ async fn an_answer_that_only_mentions_the_banner_is_an_answer() {
         alerts.ends()
     );
 
-    // The account's own reading says its weekly window is gone.
-    read_window(&providers, &a, "weekly", 99.0, Duration::from_secs(3600));
+    // The account's own reading says its weekly window is gone, its
+    // five-hour one not: the sentence names neither, so either can be it.
+    read_windows(
+        &providers,
+        &a,
+        &[("5h", 28.0, Duration::from_secs(3600)), ("weekly", 99.0, Duration::from_secs(3600))],
+    );
     send(agy, &providers, &session_id, "client-bare-spent", "BARE_BANNER again").await;
     wait_for("moved to B", || {
         prompts_on(&log, &b).len() == 1 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
@@ -360,6 +374,72 @@ async fn an_answer_that_only_mentions_the_banner_is_an_answer() {
     let events = accounts.limit_log().events(Some(&a), 10);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].source, "agy:reply");
+    agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
+}
+
+/// The window the banner names decides it, read fresh. Both windows with
+/// room: the CLI's banner is an answer, however it is marked. A banner whose
+/// reset is the five-hour window's names that one, with room, however full
+/// the weekly one. The weekly one spent and the five-hour one not, as when an
+/// account last ran out: the banner, whose reset is days out, can only be the
+/// weekly one, and it moves the session.
+#[tokio::test]
+async fn the_window_a_banner_names_decides_it() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let (bin, work, log) = (home.path().join("bin"), home.path().join("work"), home.path().join("agy-log.jsonl"));
+    std::fs::create_dir_all(&bin).expect("bin");
+    std::fs::create_dir_all(&work).expect("work");
+    let (_paths, accounts, providers, _alerts) = setup_providers(home.path(), Duration::from_secs(1));
+    let (a, b) = pool(&accounts).await;
+    let agy_bin = install_driver_fake_agy(&bin, &log, Some(&a));
+    let _bin_guard = crate::testing::AgyBinGuard::for_home(home.path(), &agy_bin);
+    let agy = providers.provider::<Agy>().expect("agy");
+    let work_str = work.to_string_lossy().into_owned();
+    let (hours, days) = (Duration::from_secs(2 * 3600), Duration::from_secs(4 * 24 * 3600));
+
+    std::fs::write(work.join("quota_out"), "1").expect("A answers with the banner");
+    read_windows(&providers, &a, &[("5h", 10.0, hours), ("weekly", 10.0, days)]);
+    let session_id = agy
+        .run()
+        .start(
+            providers.gate(),
+            StartAt {
+                cwd: &work_str,
+                text: "first request",
+                options: &on(&a),
+            },
+        )
+        .await
+        .expect("start on A");
+    wait_for("the banner answered on A", || {
+        prompts(&log).len() == 1 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+    assert!(accounts.limit_log().events(Some(&a), 10).is_empty(), "no limit while the reading has room");
+    assert!(prompts_on(&log, &b).is_empty());
+
+    std::fs::remove_file(work.join("quota_out")).expect("A answers as asked");
+    read_windows(&providers, &a, &[("5h", 10.0, hours), ("weekly", 99.0, days)]);
+    send(agy, &providers, &session_id, "client-soon", "BANNER_SOON what does it say").await;
+    wait_for("the five-hour banner answered on A", || {
+        prompts(&log).len() == 2 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+    assert!(accounts.limit_log().events(Some(&a), 10).is_empty(), "its window has room");
+    assert!(prompts_on(&log, &b).is_empty());
+
+    std::fs::write(work.join("quota_out"), "1").expect("A answers with the banner");
+    read_windows(&providers, &a, &[("5h", 28.0, hours), ("weekly", 100.0, days)]);
+    send(agy, &providers, &session_id, "client-second", "second request").await;
+    wait_for("moved to B", || {
+        prompts_on(&log, &b).len() == 1 && agy.run().resident(&session_id).is_some_and(|s| s.phase == Phase::Idle)
+    })
+    .await;
+    assert_eq!(prompts_on(&log, &a), ["first request", "BANNER_SOON what does it say", "second request"]);
+    assert!(prompts_on(&log, &b)[0].contains("second request"), "{:?}", prompts_on(&log, &b));
+    let events = accounts.limit_log().events(Some(&a), 10);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!((events[0].source.as_str(), events[0].class), ("agy:reply", LimitClass::Weekly));
     agy.agy_runs().handle_for_test(&session_id).expect("handle").shutdown().await;
 }
 

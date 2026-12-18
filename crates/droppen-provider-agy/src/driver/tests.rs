@@ -44,7 +44,8 @@ use crate::Agy;
 /// - `QUOTE_BANNER_LONG`, `QUOTE_BANNER_SHORT`, `BANNER_IN_TOOL`: answers that
 ///   only mention the banner; `BARE_BANNER`: the banner's sentence alone;
 ///   `BANNER_PASTED`: the banner whole after a tool call, as pasted from a log;
-///   `BANNER_EXPLAINED`: the banner, then a line about it
+///   `BANNER_EXPLAINED`: the banner, then a line about it; `BANNER_SOON`: the
+///   banner with its quota back in two hours
 fn install_driver_fake_agy(bin_dir: &Path, log_file: &Path, limit_marker: Option<&str>) -> PathBuf {
     let log_json = serde_json::to_string(&log_file.display().to_string()).expect("log path json");
     let marker_py = match limit_marker {
@@ -153,6 +154,8 @@ def banner_reply(sid, prompt_text, is_limited):
     elif "BANNER_PASTED" in prompt_text:
         tool(sid, "Read agy.log", BANNER)
         say_text(sid, BANNER)
+    elif "BANNER_SOON" in prompt_text:
+        say_text(sid, "\n\u26a0 Individual quota reached. Resets in 1h59m.\n")
     elif "BANNER_EXPLAINED" in prompt_text:
         say_text(sid, BANNER.rstrip("\n") + "\nThat is the account's weekly quota running out.")
     elif "BARE_BANNER" in prompt_text:
