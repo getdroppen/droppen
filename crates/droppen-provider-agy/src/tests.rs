@@ -51,7 +51,8 @@ impl Drop for ChildPathGuard {
 /// - `agy usage --json` (returning per-HOME quota JSON)
 /// - `agy acp ...` (minimal JSON-RPC 2.0 ACP server supporting `initialize`,
 ///   `session/new`, `session/prompt`, and simulating a rate limit on a
-///   configured `--gemini-dir` marker)
+///   configured `--gemini-dir` marker); in the working directory, a
+///   `fail_load_internal` file answers `session/load` with an internal error
 fn install_fake_agy(bin_dir: &Path, log_file: &Path, limit_marker: Option<&str>) -> PathBuf {
     let log_json = serde_json::to_string(&log_file.display().to_string()).expect("log path json");
     let marker_py = match limit_marker {
@@ -277,6 +278,11 @@ if args and args[0] == "acp":
                 time.sleep(0.4)
             if os.path.exists(os.path.join(os.getcwd(), "fail_load")):
                 err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "session not found on this account"}}}}
+                sys.stdout.write(json.dumps(err) + "\n")
+                sys.stdout.flush()
+                continue
+            if os.path.exists(os.path.join(os.getcwd(), "fail_load_internal")):
+                err = {{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32603, "message": "internal error"}}}}
                 sys.stdout.write(json.dumps(err) + "\n")
                 sys.stdout.flush()
                 continue

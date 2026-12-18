@@ -91,9 +91,9 @@ fn agy_program(_home: &Path) -> String {
     "agy".to_string()
 }
 
-/// What a session says when Antigravity would not reopen its conversation and
-/// it went on in a new one ([`droppen_acp::conn::refused_reopen`]).
-const NEW_CONVERSATION: &str = "Antigravity would not reopen this session's conversation (it may belong to another account), \
+/// What a session says when Antigravity answered it has no such conversation
+/// and it went on in a new one ([`droppen_acp::conn::refused_reopen`]).
+const NEW_CONVERSATION: &str = "Antigravity has no record of this session's conversation (it may belong to another account), \
 so the session goes on in a new one: the agent does not have the earlier context.";
 
 /// Spawn `agy` with `spec` in `workdir`.
@@ -377,15 +377,16 @@ impl AgyRuns {
             match self.open_in(started, request, launch).await {
                 Ok((started, opened)) => (started, opened, false),
                 // Not Antigravity saying it has no such conversation: it ran
-                // out of time, exited or stopped reading. A new conversation
-                // now would put this one's context out of reach for good, so
-                // the session keeps it and this send fails; the next reopens it.
+                // out of time, exited, stopped reading, or failed to load one
+                // it may well have. A new conversation now would put this
+                // one's context out of reach for good, so the session keeps it
+                // and this send fails; the next reopens it.
                 Err(error) if !droppen_acp::conn::refused_reopen(&error) => {
                     tracing::warn!(session = %id, "Antigravity did not reopen the session's conversation; keeping it for the next try");
                     return Err(error);
                 }
                 Err(_) => {
-                    tracing::info!(session = %id, "Antigravity would not reopen the session's conversation; starting a new one");
+                    tracing::info!(session = %id, "Antigravity has no record of the session's conversation; starting a new one");
                     let fresh = launch().await?;
                     let fresh_request = self.open_request(id, &workdir, None).await;
                     let (fresh, opened) = self.open_in(fresh, fresh_request, launch).await?;

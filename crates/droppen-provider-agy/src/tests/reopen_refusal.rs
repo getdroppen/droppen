@@ -1,6 +1,7 @@
 //! Reopening an idle session's conversation: the newest native id however far
 //! back it was recorded, a new conversation only when Antigravity says it has
-//! no such one, and the old one kept when it could not be reached this time.
+//! no such one, and the old one kept when it could not be reached this time
+//! or Antigravity answered with any other error.
 
 use std::io::Write;
 use std::path::Path;
@@ -148,6 +149,35 @@ async fn a_reopen_that_fails_short_of_an_answer_keeps_the_conversation_for_the_n
         .await;
 }
 
+/// Antigravity answers the reopen with an error that is not "no such
+/// conversation": the send fails, no new conversation takes the old one's
+/// place, and the next send reopens the old.
+#[tokio::test]
+async fn a_reopen_answered_with_another_error_keeps_the_conversation_for_the_next_try() {
+    let session = idle_session().await;
+    let file = session.transcript().await;
+    let native = read_latest_header(&file).await.expect("header").agent_session_id.expect("a native id");
+
+    std::fs::write(session.work.join("fail_load_internal"), "1").expect("fail_load_internal");
+    let failed = session.send("second").await.expect_err("the send fails rather than going to a new conversation");
+    assert!(failed.to_string().contains("internal error"), "the agent's answer is the reason: {failed}");
+    let opens = read_open_events(&session.log);
+    let load = opens.iter().position(|open| open["method"] == "session/load").expect("a reopen was tried");
+    assert!(
+        opens[load..].iter().all(|open| open["method"] != "session/new"),
+        "no new conversation was opened: {opens:#?}"
+    );
+    assert!(session.records(&file, "session_switch").is_empty(), "nothing switched");
+    assert!(session.records(&file, "notice").is_empty(), "no new conversation to tell of");
+
+    std::fs::remove_file(session.work.join("fail_load_internal")).expect("rm fail_load_internal");
+    session.send("third").await.expect("the next send");
+    wait_turn_done(&session.providers, &session.session_id, 2, &session.log).await;
+    let last = read_open_events(&session.log).last().cloned().expect("an open");
+    assert_eq!((last["method"].as_str(), last["sid"].as_str()), (Some("session/load"), Some(native.as_str())));
+    session.agy().agy_runs().handle_for_test(&session.session_id).expect("handle").shutdown().await;
+}
+
 /// Antigravity answers that it has no such conversation: the session goes on
 /// in a new one, and says so where its user reads it.
 #[tokio::test]
@@ -171,7 +201,7 @@ async fn a_refused_reopen_goes_on_in_a_new_conversation_and_says_so() {
     assert!(
         notices
             .iter()
-            .any(|notice| notice.contains("would not reopen") && notice.contains("earlier context")),
+            .any(|notice| notice.contains("no record of") && notice.contains("earlier context")),
         "{notices:?}"
     );
     session

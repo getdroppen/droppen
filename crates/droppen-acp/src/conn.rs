@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol_schema::v1::{
-    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, EnvVariable, Error as RpcError, FileSystemCapabilities,
+    CancelNotification, ClientCapabilities, CloseSessionRequest, ContentBlock, EnvVariable, Error as RpcError, ErrorCode, FileSystemCapabilities,
     Implementation, InitializeRequest, JsonRpcMessage, LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, Notification,
     PromptRequest, Request, RequestId, SetSessionConfigOptionRequest, SetSessionModeRequest, AGENT_METHOD_NAMES,
 };
@@ -115,7 +115,8 @@ impl Writer {
 /// answer is an [`Event`] rather than a reply.
 #[derive(Default)]
 struct Pending {
-    replies: HashMap<String, oneshot::Sender<Result<Value, String>>>,
+    /// The answer to each: its result, or the error object the agent sent.
+    replies: HashMap<String, oneshot::Sender<Result<Value, Value>>>,
     prompt: Option<String>,
 }
 
@@ -176,10 +177,10 @@ fn error_text(error: &Value) -> String {
 
 /// What the answer to a `method` request says: its result, the agent's error
 /// under the method's name, or that the agent exited before it answered.
-fn answered(method: &str, answer: Result<Result<Value, String>, oneshot::error::RecvError>) -> Result<Value, InjectError> {
+fn answered(method: &str, answer: Result<Result<Value, Value>, oneshot::error::RecvError>) -> Result<Value, InjectError> {
     match answer {
         Ok(Ok(result)) => Ok(result),
-        Ok(Err(error)) => Err(InjectError::message(format!("{method} failed: {error}"))),
+        Ok(Err(error)) => Err(InjectError::message(format!("{method} failed: {}", error_text(&error)))),
         Err(_) => Err(InjectError::message("the agent exited")),
     }
 }
@@ -213,7 +214,7 @@ impl Conn {
     }
 
     /// Send a request; what its answer arrives on ([`answered`] reads it).
-    async fn request(&self, method: &str, params: impl Serialize) -> Result<oneshot::Receiver<Result<Value, String>>, InjectError> {
+    async fn request(&self, method: &str, params: impl Serialize) -> Result<oneshot::Receiver<Result<Value, Value>>, InjectError> {
         let id = self.next_id();
         let (reply, answer) = oneshot::channel();
         self.pending
@@ -397,7 +398,12 @@ impl Conn {
                 let loaded = loop {
                     tokio::select! {
                         biased;
-                        said = &mut answer => break answered(method, said)?,
+                        said = &mut answer => break match said {
+                            Ok(Err(error)) if no_such_session(&error) => {
+                                return Err(InjectError::message(format!("{NO_SUCH_SESSION}: {}", error_text(&error))))
+                            }
+                            said => answered(method, said)?,
+                        },
                         event = self.events.recv() => match event {
                             Some(Event::Update(notification)) if notification.session_id == id => replayed.push(notification.update),
                             Some(Event::Closed) | None => return Err(InjectError::message("the agent exited")),
@@ -615,14 +621,16 @@ async fn read(stdout: ChildStdout, writer: Writer, pending: Arc<Mutex<Pending>>,
             (None, Some(id)) => {
                 let id = id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string());
                 let outcome = match (message.get("error"), message.get("result")) {
-                    (Some(error), _) => Err(error_text(error)),
+                    (Some(error), _) => Err(error.clone()),
                     (None, result) => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
                 let (prompted, reply) = {
                     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
                     if pending.prompt.as_deref() == Some(id.as_str()) {
                         pending.prompt = None;
-                        let ended = outcome.and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
+                        let ended = outcome
+                            .map_err(|error| error_text(&error))
+                            .and_then(|result| serde_json::from_value(result).map_err(|error| error.to_string()));
                         (Some(ended), None)
                     } else {
                         (None, pending.replies.remove(&id).map(|tx| (tx, outcome)))
@@ -657,13 +665,58 @@ pub fn timed_out(error: &InjectError) -> bool {
 /// What [`Conn::open`] says of an agent that does not reopen sessions at all.
 const CANNOT_REOPEN: &str = "this agent cannot reopen a session";
 
-/// Whether a failed reopen is the agent's own answer that it will not reopen
-/// the session: it answered `session/load` with an error, or cannot reopen
-/// sessions at all. Asking a new process again gets the same answer.
+/// What [`Conn::open`] says of an agent that answers it has no session of the
+/// id it was to reopen ([`no_such_session`]), before the agent's own words.
+const NO_SUCH_SESSION: &str = "the agent has no such session";
+
+/// Whether an error answer to `session/load` says the agent has no session of
+/// that id. ACP's resource-not-found code says so, and is what Antigravity
+/// answers an unknown id with; an agent that answers with another code says so
+/// in as many words: the session, conversation or trajectory, then that it is
+/// not found or does not exist (one word, the id, may come between), or that
+/// there is no such one or it is unknown.
 ///
-/// Anything else is not an answer: a try that ran out of time, an agent that
-/// exited or stopped reading its input. The session may well be there, only
-/// not reached this time.
+/// Every other error is not that answer: the agent failed to load a session
+/// it may well have (an internal error, a busy store, an expired login, a
+/// limit), and the next try may reach it.
+fn no_such_session(error: &Value) -> bool {
+    let code = error["code"].as_i64().and_then(|code| i32::try_from(code).ok()).map(ErrorCode::from);
+    if code == Some(ErrorCode::ResourceNotFound) {
+        return true;
+    }
+    let message = error_text(error).to_lowercase();
+    let words: Vec<&str> = message
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
+        .collect();
+    (0..words.len()).any(|at| match &words[at..] {
+        ["no", "such", what, ..] | ["unknown", what, ..] => names_a_session(what),
+        [what, rest @ ..] if names_a_session(what) => [rest, rest.get(1..).unwrap_or_default()].into_iter().any(not_there),
+        _ => false,
+    })
+}
+
+/// Whether `word` is what an agent calls a session it was asked to reopen.
+fn names_a_session(word: &str) -> bool {
+    matches!(word, "session" | "conversation" | "trajectory")
+}
+
+/// Whether `words` start by saying the thing before them is not there.
+fn not_there(words: &[&str]) -> bool {
+    matches!(
+        words,
+        ["not", "found", ..] | ["was", "not", "found", ..] | ["does", "not", "exist", ..] | ["doesn't", "exist", ..]
+    )
+}
+
+/// Whether a failed reopen is the agent's own answer that it will not reopen
+/// the session: it has no session of that id ([`no_such_session`]), or cannot
+/// reopen sessions at all. Asking a new process again gets the same answer.
+///
+/// Anything else is not that answer: another error the agent answered
+/// `session/load` with, a try that ran out of time, an agent that exited or
+/// stopped reading its input. The session may well be there, only not
+/// reached this time.
 ///
 /// Read off the first line, as [`Conn::open`] words the failure and
 /// [`crate::launch::StartedAcp::fail`] passes it on (`cannot start <agent>:
@@ -676,7 +729,7 @@ pub fn refused_reopen(error: &InjectError) -> bool {
         .split_once(": ")
         .filter(|(lead, _)| lead.starts_with("cannot start "))
         .map_or(first, |(_, reason)| reason);
-    reason.starts_with(&format!("{} failed: ", AGENT_METHOD_NAMES.session_load)) || reason == CANNOT_REOPEN
+    reason.starts_with(NO_SUCH_SESSION) || reason == CANNOT_REOPEN
 }
 
 /// What the agent itself said in a refusal: the message, without the

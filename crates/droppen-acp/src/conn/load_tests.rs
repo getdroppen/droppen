@@ -1,5 +1,7 @@
 //! Reopening a session: a replay longer than the event channel, and which
-//! failed reopens are the agent's own refusal ([`super::refused_reopen`]).
+//! failed reopens are the agent's own refusal ([`super::refused_reopen`]):
+//! that it has no such session ([`super::no_such_session`]), or cannot
+//! reopen one at all.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -10,7 +12,7 @@ use droppen_base::process_env::clean_env_bare;
 use droppen_instance::paths::Paths;
 use droppen_provider::{ExtraMcp, InjectError};
 
-use super::{refused_reopen, Event, EVENT_CHANNEL_CAPACITY};
+use super::{no_such_session, refused_reopen, Event, EVENT_CHANNEL_CAPACITY};
 use crate::client::FsGuard;
 use crate::launch::{launch_acp, LaunchSpec, StartedAcp};
 use crate::mcp::{open_with_extra, OpenRequest};
@@ -19,9 +21,24 @@ use crate::protocol::{ContentBlock, SessionUpdate, StopReason};
 /// More updates than the channel between the reader and the driver holds.
 const REPLAYED: usize = EVENT_CHANNEL_CAPACITY + 204;
 
+/// Errors an agent may answer `session/load` with: the id that gets it, its
+/// code and message, and whether it says there is no such session.
+const LOAD_ERRORS: [(&str, i64, &str, bool); 9] = [
+    ("gone", -32002, "Resource not found", true),
+    ("missing", -32000, "conversation missing not found", true),
+    ("named", -32603, "Session 6f1c-77 does not exist", true),
+    ("such", -32603, "no such session", true),
+    ("internal", -32603, "internal error", false),
+    ("locked", -32603, "database is locked while loading the conversation", false),
+    ("signed-out", -32000, "Authentication required", false),
+    ("limited", -32000, "rate limited: try again in 20s", false),
+    ("model", -32603, "failed to load session: model gemini-x not found", false),
+];
+
 /// An agent whose answer to `session/load` depends on the session asked for:
-/// `long` replays [`REPLAYED`] updates first, `missing` is refused, `crash`
-/// exits (saying, on stderr, what a refusal would), `hang` never answers.
+/// `long` replays [`REPLAYED`] updates first; the ids of [`LOAD_ERRORS`] are
+/// answered with that error; `crash` exits (saying, on stderr, what a refusal
+/// would), `hang` never answers.
 /// `FAKE_NO_LOAD` makes it an agent that cannot reopen sessions at all. A
 /// prompt is answered with three updates and the end of the turn.
 fn fake_agent(dir: &Path) -> std::path::PathBuf {
@@ -33,6 +50,7 @@ fn fake_agent(dir: &Path) -> std::path::PathBuf {
 import json, os, sys, time
 
 REPLAYED = {REPLAYED}
+ERRORS = {errors}
 
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -55,8 +73,9 @@ for raw in sys.stdin:
             for i in range(REPLAYED):
                 update(sid, f"replayed {{i}}")
             send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
-        elif sid == "missing":
-            send({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "conversation missing not found"}}}})
+        elif sid in ERRORS:
+            code, message = ERRORS[sid]
+            send({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": code, "message": message}}}})
         elif sid == "crash":
             sys.stderr.write("session/load failed: a line of the agent's own log\n")
             sys.stderr.flush()
@@ -69,7 +88,11 @@ for raw in sys.stdin:
             update(sid, word)
         send({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}})
     sys.stdout.flush()
-"#
+"#,
+            errors = serde_json::json!(LOAD_ERRORS
+                .iter()
+                .map(|(id, code, message, _)| (id.to_string(), serde_json::json!([code, message])))
+                .collect::<serde_json::Map<_, _>>()),
         ),
     )
     .expect("write the fake agent");
@@ -195,8 +218,11 @@ async fn only_the_agents_own_answer_is_a_refused_reopen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let script = fake_agent(dir.path());
 
-    let missing = reopen(&script, dir.path(), "missing", false).await;
-    assert!(refused_reopen(&missing), "refused: {missing}");
+    for (id, _, message, gone) in LOAD_ERRORS {
+        let failed = reopen(&script, dir.path(), id, false).await;
+        assert_eq!(refused_reopen(&failed), gone, "{id}: {failed}");
+        assert!(failed.to_string().contains(message), "the agent's words are kept: {failed}");
+    }
     let unable = reopen(&script, dir.path(), "anything", true).await;
     assert!(refused_reopen(&unable), "cannot reopen at all: {unable}");
 
@@ -209,4 +235,34 @@ async fn only_the_agents_own_answer_is_a_refused_reopen() {
     let late = reopen(&script, dir.path(), "hang", false).await;
     assert!(!refused_reopen(&late), "out of time: {late}");
     assert!(!refused_reopen(&InjectError::message("the agent did not read its input within 30s")));
+}
+
+/// What says there is no such session, and what does not, error by error.
+#[test]
+fn which_error_answers_say_there_is_no_such_session() {
+    let says = |code: i64, message: &str| no_such_session(&serde_json::json!({ "code": code, "message": message }));
+    for (_, code, message, gone) in LOAD_ERRORS {
+        assert_eq!(says(code, message), gone, "{code} {message}");
+    }
+    assert!(says(-32002, "anything at all"), "the code is enough");
+    for message in [
+        "session not found on this account",
+        "Conversation \"x-1\" not found",
+        "trajectory 42 was not found",
+        "Error: unknown session id",
+        "the conversation doesn't exist",
+    ] {
+        assert!(says(-32603, message), "{message}");
+    }
+    for message in [
+        "",
+        "not found",
+        "timed out loading the conversation",
+        "session/load: unknown model",
+        "the session was saved by another app and not found in this store's index",
+        "could not open the session database: no such file or directory",
+    ] {
+        assert!(!says(-32603, message), "{message}");
+    }
+    assert!(!no_such_session(&serde_json::json!("a bare string")));
 }
