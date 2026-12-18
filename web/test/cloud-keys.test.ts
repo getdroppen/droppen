@@ -28,7 +28,18 @@ import {
   unwrapUnder,
 } from "../src/lib/e2e/index.js";
 import { recoverySecret } from "../src/lib/hub/recovery-words.js";
-import { ChannelUnavailable, clearPendingReencrypt, deliverMachineKey, flushPendingReencrypts, mailMachineKey, notePendingReencrypt, pendingReencrypts } from "../src/lib/hub/deliver.js";
+import {
+  AgentKeyCheck,
+  type AgentKeyState,
+  agentKeyState,
+  ChannelUnavailable,
+  clearPendingReencrypt,
+  deliverMachineKey,
+  flushPendingReencrypts,
+  mailMachineKey,
+  notePendingReencrypt,
+  pendingReencrypts,
+} from "../src/lib/hub/deliver.js";
 import { keyName, parseKeyName, UserKeyVault, validKeyName } from "../src/lib/hub/keyring.js";
 import { CloudAccount } from "../src/lib/hub/account.js";
 import { browserStorage, containsBytes, createV2Genesis, FakeCourier, FakeKeysHub, RecordingKeyStore } from "./fake-keys-hub.js";
@@ -310,4 +321,43 @@ test("a re-encryption noted while the browser's storage will not take it is stil
   notePendingReencrypt(account, item("m-3", 2));
   assert.deepEqual(pendingReencrypts(account).map((p) => p.machine), ["m-3"]);
   assert.equal(kept.size, 1);
+});
+
+test("an agent key check asked for again while one runs: that one's answer is not told, and the check runs again on what is newest once it ends", async () => {
+  const machine = "m-key-check";
+  const checks: { latest: number | null; answer: (state: AgentKeyState) => void }[] = [];
+  let latest: number | null = 1;
+  const ask = (force = false) => {
+    const at = latest;
+    keyCheck.run(at, force, () => new Promise<AgentKeyState>((resolve) => checks.push({ latest: at, answer: resolve })));
+  };
+  // Asked again (as the page does it): on what is newest then.
+  const keyCheck = new AgentKeyCheck(machine, () => ask(true));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  ask(true);
+  ask();
+  assert.equal(checks.length, 1, "the same epoch, not forced: no second check");
+  // A newer epoch while it runs: noted, not checked at once.
+  latest = 2;
+  ask();
+  assert.equal(checks.length, 1);
+  checks[0]!.answer("current");
+  await settle();
+  assert.equal(agentKeyState(machine), undefined, "what the agent said of the older epoch is not told");
+  assert.equal(checks.length, 2);
+  assert.equal(checks[1]!.latest, 2, "checked again on the newest");
+  checks[1]!.answer("behind");
+  await settle();
+  assert.equal(agentKeyState(machine), "behind");
+  // The channel opening again while one runs (forced): the same.
+  ask(true);
+  ask(true);
+  checks[2]!.answer("current");
+  await settle();
+  assert.equal(agentKeyState(machine), "behind", "the answer from before the channel opened again is not told");
+  assert.equal(checks.length, 4);
+  checks[3]!.answer("current");
+  await settle();
+  assert.equal(agentKeyState(machine), "current");
+  assert.equal(checks.length, 4, "and nothing more is asked");
 });

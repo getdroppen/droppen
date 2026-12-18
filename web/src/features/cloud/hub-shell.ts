@@ -52,7 +52,7 @@ import type { KeyStore } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
 import { type AccountMain, accountMain, type HubApi, HubApiError } from "@/lib/hub/api";
 import { HubCopySource, StreamBudget } from "@/lib/hub/copy-source";
-import { agentKeyEpoch, checkAgentKey, flushPendingReencrypts, linkCourier, noteAgentKeyState, pendingReencrypts, postMachineKey, type RenewalCourier } from "@/lib/hub/deliver";
+import { AgentKeyCheck, agentKeyEpoch, checkAgentKey, flushPendingReencrypts, linkCourier, pendingReencrypts, postMachineKey, type RenewalCourier } from "@/lib/hub/deliver";
 import type { HubLink, PresenceState } from "@/lib/hub/link";
 import { MachineChannel } from "@/lib/hub/machine";
 import { deviceTransact, MachineMirror, mirrorSeal, sweepCopies, type Transact } from "@/lib/hub/mirror";
@@ -233,8 +233,7 @@ export class HubMachine implements MachineDriver {
   private readonly offs: (() => void)[] = [];
   private presenceSince: { state: MachineInfo["state"]; since: number };
   private path: { info: MachineInfo["path"]; at: number } = { info: undefined, at: 0 };
-  private checking = false;
-  private checkedEpoch: number | null | undefined;
+  private readonly keyCheck: AgentKeyCheck;
   private flushing = false;
   private disposed = false;
   private rememberedName: string | null = null;
@@ -251,6 +250,7 @@ export class HubMachine implements MachineDriver {
     const now = opts.now ?? Date.now;
     // Its channel, through a relay (or the hub); it may also run over a direct path next to it.
     this.channel = new MachineChannel(link, account, key, { direct: true, relays });
+    this.keyCheck = new AgentKeyCheck(key, () => this.recheckKey(true));
     // Its copy on this device, from the hub, opened here with its keys as the account comes to hold them.
     this.source = HubCopySource.following({
       account,
@@ -536,26 +536,21 @@ export class HubMachine implements MachineDriver {
    */
   recheckKey(force = false): void {
     const { account } = this.opts;
-    if (!account.isAdmin || this.disposed) return;
+    if (!account.isAdmin || this.disposed || this.channel.status !== "open") return;
     const latest = account.chain?.latestMachineEpoch(this.key) ?? null;
-    if (this.channel.status !== "open" || this.checking || (!force && latest === this.checkedEpoch)) return;
-    this.checking = true;
-    this.checkedEpoch = latest;
-    void checkAgentKey({
-      latest,
-      agentEpoch: () => agentKeyEpoch(this.channel),
-      keyBytes: (epoch) => account.machineKeyBytes(this.key, epoch),
-      // No key leaves a page whose view forked, however long the check took to get here.
-      post: (body) => {
-        account.assertNotForked();
-        return postMachineKey(this.channel, body);
-      },
-    })
-      .then((state) => noteAgentKeyState(this.key, state))
-      .catch((error: unknown) => console.warn("cloud: agent key check:", error))
-      .finally(() => {
-        this.checking = false;
-      });
+    // Asked again while one runs (a newer epoch, the channel open again): that one's answer is dropped, and this asked once it ends.
+    this.keyCheck.run(latest, force, () =>
+      checkAgentKey({
+        latest,
+        agentEpoch: () => agentKeyEpoch(this.channel),
+        keyBytes: (epoch) => account.machineKeyBytes(this.key, epoch),
+        // No key leaves a page whose view forked, however long the check took to get here.
+        post: (body) => {
+          account.assertNotForked();
+          return postMachineKey(this.channel, body);
+        },
+      }),
+    );
   }
 
   /** A re-encryption asked for while the channel could not open (the key went by mailbox) is asked again once it does. */
