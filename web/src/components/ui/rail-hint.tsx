@@ -13,7 +13,7 @@ export function RailHint({ label, render, children }: { label: string; render: R
       </Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Positioner side={column ? "right" : "top"} align="center" sideOffset={6} className="z-50 outline-none">
-          <Tooltip.Popup data-rail-hint="" className="border border-border-strong bg-bg px-2 py-1 font-mono text-2xs whitespace-nowrap text-fg">
+          <Tooltip.Popup data-rail-hint="" className="rounded-sm border border-border-pop bg-pop px-2 py-1 font-mono text-2xs whitespace-nowrap text-fg">
             {label}
           </Tooltip.Popup>
         </Tooltip.Positioner>

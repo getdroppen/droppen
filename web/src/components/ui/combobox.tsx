@@ -22,11 +22,11 @@ export function Combobox({
     >
       <Autocomplete.Input
         placeholder={placeholder}
-        className="h-8 w-full border border-border bg-bg px-3 text-[13px] text-fg placeholder:text-faint hover:border-border-strong focus:border-fg max-md:h-10"
+        className="h-8 w-full rounded-sm border border-border-field bg-bg px-3 text-[13px] text-fg placeholder:text-faint hover:border-border-strong focus:border-fg max-md:h-10"
       />
       <Autocomplete.Portal>
         <Autocomplete.Positioner sideOffset={4} className="z-50 outline-none">
-          <Autocomplete.Popup className="popup-motion max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)] overflow-y-auto border border-border-strong bg-bg py-1.5 outline-none">
+          <Autocomplete.Popup className="popup-motion max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)] overflow-y-auto rounded-md border border-border-pop bg-pop py-1.5 shadow-popover outline-none">
             <Autocomplete.Empty className="px-3 py-2 text-[13px] text-muted">
               {t("no known directory matches — the typed path is used as-is")}
             </Autocomplete.Empty>

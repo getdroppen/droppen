@@ -28,13 +28,13 @@ export function RowMenu({ id, items }: { id: string; items: RowMenuItem[] }) {
         data-testid={`actions-${id}`}
         title={t("more actions")}
         aria-label={t("more actions")}
-        className="flex size-7 shrink-0 items-center justify-center border border-transparent text-muted hover:border-border-strong hover:text-fg data-[popup-open]:border-border-strong data-[popup-open]:text-fg pointer-coarse:size-9"
+        className="flex size-7 shrink-0 items-center justify-center rounded-sm border border-transparent text-muted hover:border-border-strong hover:text-fg data-[popup-open]:border-border-strong data-[popup-open]:text-fg pointer-coarse:size-9"
       >
         <DotsThreeIcon className="size-4" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={8} className="z-50 outline-none">
-          <Menu.Popup data-testid={`actions-menu-${id}`} className="max-h-[min(var(--available-height),20rem)] min-w-44 max-w-[min(var(--available-width),20rem)] overflow-y-auto border border-border-strong bg-bg py-1 outline-none">
+          <Menu.Popup data-testid={`actions-menu-${id}`} className="max-h-[min(var(--available-height),20rem)] min-w-44 max-w-[min(var(--available-width),20rem)] overflow-y-auto rounded-md border border-border-pop bg-pop py-1.5 shadow-popover outline-none">
             {items.map((item, i) => (
               <div key={item.id}>
                 {item.danger && i > 0 && <Menu.Separator className="my-1 h-px bg-border" />}

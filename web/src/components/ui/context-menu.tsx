@@ -8,7 +8,7 @@ export function ContextMenuContent({ children }: { children: React.ReactNode }) 
   return (
     <BaseContextMenu.Portal>
       <BaseContextMenu.Positioner className="z-50 outline-none">
-        <BaseContextMenu.Popup className="min-w-44 border border-border-strong bg-bg py-1 outline-none">
+        <BaseContextMenu.Popup className="min-w-44 rounded-md border border-border-pop bg-pop py-1.5 shadow-popover outline-none">
           {children}
         </BaseContextMenu.Popup>
       </BaseContextMenu.Positioner>

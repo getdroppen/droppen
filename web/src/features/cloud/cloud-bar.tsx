@@ -188,8 +188,8 @@ function Bar({ shell, machine }: { shell: HubShell; machine: HubMachine }) {
   );
 }
 
-/** The strip itself: one 28px line of 11px mono (the ui-audit fixture draws it with this too). */
-export const BAR_STRIP = "flex h-7 shrink-0 items-center gap-2 border-b border-border bg-bg px-3 font-mono text-2xs";
+/** The strip itself: one 28px line of 11px mono, its parts 6px apart on a phone (the ui-audit fixture draws it with this too). */
+export const BAR_STRIP = "flex h-7 shrink-0 items-center gap-2 border-b border-border bg-bg px-3 font-mono text-2xs max-sm:gap-1.5";
 
 /** The bar's sign-out icon; `onClick` asks first (`SignOutChoice`). */
 export function SignOutButton({ onClick }: { onClick: () => void }) {

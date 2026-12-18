@@ -3,7 +3,7 @@
 // arrows and by typing, leave with Escape, and refuse what is disabled. The
 // native `<select>` it replaced drew the system popup (a blue highlight, a
 // rounded menu); what is pinned here is that ours behaves like one and draws
-// the drafting sheet instead.
+// the app's own floating card instead.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -133,7 +133,7 @@ test("closed, it is a labelled combobox that says the chosen label, and no list 
   assert.equal(container.querySelector("select"), null, "no native select underneath");
 });
 
-test("a press opens the list on the drafting sheet: every option, the chosen one checked in ink, nothing blue or rounded", async () => {
+test("a press opens the list on the floating card: every option, the chosen one checked in ink, nothing blue", async () => {
   await render(<Field />);
   await press(trigger());
   const list = listbox();
@@ -145,12 +145,13 @@ test("a press opens the list on the drafting sheet: every option, the chosen one
   assert.ok(chosen.hasAttribute("data-selected"));
   assert.ok(chosen.querySelector("svg"), "the ink check");
   assert.equal(option("low").getAttribute("aria-selected"), "false");
-  const sheet = list.closest<HTMLElement>("[class*='border-border-strong']") ?? list;
-  assert.match(sheet.className, /border-border-strong/, "a hairline frame");
-  assert.match(sheet.className, /\bbg-bg\b/);
-  for (const el of [sheet, ...options()]) {
-    assert.doesNotMatch(el.className, /blue|accent|rounded|shadow/, "no system blue, no corners, no shadow");
-  }
+  const sheet = list.closest<HTMLElement>("[class*='border-border-pop']") ?? list;
+  assert.match(sheet.className, /border-border-pop/, "a hairline frame");
+  assert.match(sheet.className, /\bbg-pop\b/);
+  assert.match(sheet.className, /\brounded-md\b/);
+  assert.match(sheet.className, /\bshadow-popover\b/);
+  for (const el of [sheet, ...options()]) assert.doesNotMatch(el.className, /blue|accent/, "no system blue");
+  for (const el of options()) assert.doesNotMatch(el.className, /rounded|shadow/, "rows run square to the card's sides");
   assert.match(option("low").className, /data-\[highlighted\]:bg-hover/, "the highlight is an ink-tinted row");
 });
 
@@ -271,7 +272,7 @@ test("the menu is 32px rows (44 touch), one hover fill, and a raised, 500-weight
   assert.match(row.className, /pointer-coarse:min-h-11/, "44px under a finger");
   assert.match(row.className, /\bpx-3\b/, "12px in");
   assert.match(row.className, /data-\[highlighted\]:bg-hover/, "one fill for pointer and keyboard");
-  assert.match(row.className, /data-\[selected\]:bg-raised/, "the chosen row is a well");
+  assert.match(row.className, /data-\[selected\]:bg-selected/, "the chosen row has the selection fill");
   assert.match(row.className, /data-\[selected\]:font-medium/, "and 500 weight");
   const check = row.querySelector("svg");
   assert.ok(check, "the ink check");

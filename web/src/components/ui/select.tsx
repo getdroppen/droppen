@@ -13,8 +13,8 @@ export function SelectValue({ className, ...props }: React.ComponentProps<typeof
 
 const TRIGGER = {
   field:
-    "group flex h-8 w-full min-w-0 cursor-pointer items-center justify-between gap-2 border border-border bg-bg px-3 text-left text-[13px] text-fg transition-colors hover:border-border-strong focus:border-fg data-[popup-open]:border-fg disabled:cursor-default disabled:border-border disabled:bg-raised disabled:text-faint max-md:h-10 max-md:text-base",
-  chip: "group relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 pr-1 pl-1.5 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg disabled:cursor-default disabled:opacity-40",
+    "group flex h-8 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-sm border border-border-field bg-bg px-3 text-left text-[13px] text-fg transition-colors hover:border-border-strong focus:border-fg data-[popup-open]:border-fg disabled:cursor-default disabled:border-border disabled:bg-raised disabled:text-faint max-md:h-10 max-md:text-base",
+  chip: "group relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 rounded-sm pr-1 pl-1.5 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg disabled:cursor-default disabled:opacity-40",
 } as const;
 
 export type SelectTriggerVariant = keyof typeof TRIGGER;
@@ -46,7 +46,7 @@ export function SelectTrigger({
 }
 
 const ARROW =
-  "flex h-6 w-full cursor-default items-center justify-center border-border bg-bg text-faint [&>svg]:size-3.5";
+  "flex h-6 w-full cursor-default items-center justify-center border-border bg-pop text-faint [&>svg]:size-3.5";
 
 export function SelectContent({
   className,
@@ -80,7 +80,7 @@ export function SelectContent({
         <BaseSelect.Popup
           className={cn(
             "max-h-[min(var(--available-height),20rem)] min-w-[max(var(--anchor-width),10rem)] max-w-[min(var(--available-width),20rem)]",
-            "popup-motion overflow-y-auto overscroll-contain border border-border-strong bg-bg py-1.5 text-fg outline-none",
+            "popup-motion overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop py-1.5 text-fg shadow-popover outline-none",
             variant === "chip" ? "font-mono text-2xs" : "text-[13px]",
             className,
           )}
@@ -108,7 +108,7 @@ export function SelectItem({ className, children, ...props }: React.ComponentPro
       className={cn(
         "flex min-h-8 cursor-pointer items-center gap-3 px-3 py-1 outline-none select-none",
         "pointer-coarse:min-h-11",
-        "data-[highlighted]:bg-hover data-[selected]:bg-raised data-[selected]:font-medium data-[selected]:text-fg",
+        "data-[highlighted]:bg-hover data-[selected]:bg-selected data-[selected]:font-medium data-[selected]:text-fg",
         "data-[disabled]:cursor-default data-[disabled]:opacity-40",
         className,
       )}

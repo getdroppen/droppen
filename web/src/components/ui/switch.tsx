@@ -42,12 +42,13 @@ export function Switch({
         aria-hidden="true"
         data-audit-switch-track=""
         className={cn(
-          "relative inline-flex h-3.5 w-6 shrink-0 border",
+          "relative inline-flex h-3.5 w-6 shrink-0 rounded-sm border",
           on ? "border-fg bg-fg" : "border-border-strong bg-bg",
           blocked && "opacity-40",
         )}
       >
-        <span className={cn("absolute top-[2px] size-2", on ? "left-[12px] bg-bg" : "left-[2px] bg-faint")} />
+        {/* The thumb sits 2px inside the track's edge, so its corner is the track's less 2px. */}
+        <span className={cn("absolute top-px size-2.5 rounded-thumb", on ? "left-[11px] bg-bg" : "left-px bg-faint")} />
       </span>
       <span className={labelHidden ? "sr-only" : "max-sm:sr-only"}>{label}</span>
     </button>

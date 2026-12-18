@@ -198,6 +198,16 @@ export function ConnectionLogView({ log = connLog, connection = connectionNow }:
     const el = list.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
   }, [drawn]);
+  // A webfont that arrives after the first paint wraps the lines anew; the newest one stays in view.
+  useEffect(() => {
+    const fonts = document.fonts as FontFaceSet | undefined;
+    const stick = () => {
+      const el = list.current;
+      if (el && atEnd.current) el.scrollTop = el.scrollHeight;
+    };
+    fonts?.addEventListener("loadingdone", stick);
+    return () => fonts?.removeEventListener("loadingdone", stick);
+  }, []);
   const filterName: Record<ConnFilter, string> = { all: t("all"), events: t("events"), problems: t("problems") };
   return (
     <div data-testid="connection-log" className="flex min-h-0 flex-1 flex-col gap-2">
