@@ -1551,3 +1551,671 @@ test("re-review: what a refused handshake taught (verified) is kept, not left to
   assert.equal(account.chain!.seq, entry.draft.seq, "the refusal's entry is in this view");
   assert.equal(hex(account.chain!.head), hex(head));
 });
+
+test("controlled auto-failback: moves live auto channel to much faster relay, enforces 90s cooldown, skips manual/direct, and keeps live channel on move failure", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  for (const r of [relayA, relayB]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => queueMicrotask(() => relayB.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  let now = 1_760_000_000_000;
+  let rttMap: Record<string, number | null> = { "a-1": 65, "b-1": null };
+  const directory: RelayDirectory = {
+    relays: [rA, rB],
+    limit: 2,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const played = (id: string) => (id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage,
+    now: () => now,
+    fetchImpl: async (url) => {
+      const id = url.includes("b-1") ? "b-1" : "a-1";
+      const ms = rttMap[id];
+      if (ms === null || ms === undefined) return new Response(null, { status: 503 });
+      await delay(ms);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  const measureWith = async (next: Record<string, number | null>) => {
+    rttMap = next;
+    await pool.measure();
+  };
+
+  await pool.refresh();
+  await measureWith({ "a-1": 65, "b-1": null });
+
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "initial"), { method: "POST", path: "/api/sessions", body: "initial" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+
+  // 1) Insufficient improvement (~13% / ~8ms) does NOT move.
+  await measureWith({ "a-1": 60, "b-1": 52 });
+  await flush(30);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1", "small saving stays on a-1");
+
+  // 2) Much faster b-1 (65ms -> 2ms) triggers seamless make-before-break auto-failback.
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "b-1");
+  assert.equal(channel.status, "open");
+  assert.deepEqual(await echo(channel, "after-failback"), { method: "POST", path: "/api/sessions", body: "after-failback" });
+
+  // 3) Within 90s cooldown, flipping latencies does NOT ping-pong back to a-1.
+  now += 30_000;
+  await measureWith({ "a-1": 2, "b-1": 65 });
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "b-1", "blocked by 90s cooldown");
+
+  // 4) After 90s cooldown elapses, auto-failback is allowed again.
+  now += 65_000;
+  await measureWith({ "a-1": 2, "b-1": 65 });
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "a-1");
+  assert.deepEqual(await echo(channel, "after-cooldown"), { method: "POST", path: "/api/sessions", body: "after-cooldown" });
+
+  // 5) Active healthy direct path skips auto-failback even after cooldown.
+  now += 95_000;
+  channel.paths = { direct: true, relayRttMs: 65, directRttMs: 10, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 };
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1", "direct path skips relay auto-failback");
+  channel.paths = { direct: false, relayRttMs: 65, directRttMs: null, relayProbeAgeMs: 0, relayQuietMs: 0, resent: 0 };
+
+  // 6) Failed auto-failback keeps original live channel on a-1 and enters 90s cooldown.
+  relayB.live.close(1000);
+  relayB.down = true;
+  const bSocketsBefore = relayB.sockets.length;
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await until(() => relayB.sockets.length > bSocketsBefore);
+  await flush(40);
+  assert.equal(channel.status, "open", "original channel remains open after failed failback");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+  assert.deepEqual(await echo(channel, "still-on-a1"), { method: "POST", path: "/api/sessions", body: "still-on-a1" });
+  const bSocketsAfterFail = relayB.sockets.length;
+  now += 15_000;
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await flush(40);
+  assert.equal(relayB.sockets.length, bSocketsAfterFail, "failed failback enters 90s cooldown and does not retry immediately");
+  relayB.down = false;
+
+  // 7) Manual relay selection is NEVER overridden by auto-failback.
+  now += 95_000;
+  pool.setManual("a-1");
+  await channel.move();
+  assert.equal(channel.route?.kind === "relay" ? channel.route.mode : null, "manual");
+  await measureWith({ "a-1": 65, "b-1": 2 });
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1", "manual route never auto-fails back");
+});
+
+test("cold-start unmeasured fallback channel is exempt from initial failback cooldown on first measure()", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  for (const r of [relayA, relayB]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => queueMicrotask(() => relayB.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  const now = 1_760_000_000_000;
+  const directory: RelayDirectory = {
+    relays: [rA, rB],
+    limit: 2,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  let failPings = true;
+  const played = (id: string) => (id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage: null,
+    now: () => now,
+    fetchImpl: async (url) => {
+      if (failPings) return new Response(null, { status: 503 });
+      await delay(url.includes("b-1") ? 2 : 65);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  // First connect happens with zero device RTTs (cold-start unmeasured fallback -> lands on a-1).
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "cold"), { method: "POST", path: "/api/sessions", body: "cold" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+
+  // Simulate a recent failback timestamp (within 90s) to verify the unmeasured cold-start channel exempts the first correction.
+  (channel as unknown as { failback: { lastFailbackAt: number | null } }).failback.lastFailbackAt = now - 5_000;
+  failPings = false;
+  await pool.measure();
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "b-1");
+  assert.deepEqual(await echo(channel, "corrected"), { method: "POST", path: "/api/sessions", body: "corrected" });
+});
+
+test("H1: measure() completing mid-handshake still triggers auto-failback once the channel opens", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  for (const r of [relayA, relayB]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  // Hold relayA's first handshake reply until the initial measure() completes mid-handshake.
+  let holdA = true;
+  const heldFrames: Frame[] = [];
+  hub.agent.route("relayA", (f) => {
+    if (holdA) heldFrames.push(f);
+    else queueMicrotask(() => relayA.live.frame(f));
+  });
+  hub.agent.route("relayB", (f) => queueMicrotask(() => relayB.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  const now = 1_760_000_000_000;
+  const directory: RelayDirectory = {
+    relays: [rA, rB],
+    limit: 2,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  // Stale warm cache says a-1 is fast (10ms) and b-1 is slow (200ms) -> waitMeasured returns 0ms and connects on a-1.
+  const store = new Map<string, string>([
+    [
+      "rh.relays.rtts",
+      JSON.stringify({
+        v: 1,
+        entries: {
+          "a-1": { rtt: 10, at: now - 1000, origin: rA.origin },
+          "b-1": { rtt: 200, at: now - 1000, origin: rB.origin },
+        },
+      }),
+    ],
+  ]);
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const played = (id: string) => (id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage,
+    now: () => now,
+    fetchImpl: async (url) => {
+      // Real network now has b-1 fast (2ms) and a-1 slow (65ms).
+      await delay(url.includes("b-1") ? 2 : 65);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  await pool.refresh();
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  const opening = channel.ensure();
+  // Wait until the handshake is in flight on a-1, then run and complete measure() BEFORE releasing the handshake reply.
+  await until(() => heldFrames.length > 0);
+  await pool.measure();
+  assert.equal(pool.measureSeq, 1);
+  assert.equal(channel.status, "connecting", "measure() finished while channel was still mid-handshake");
+  holdA = false;
+  for (const f of heldFrames.splice(0)) relayA.live.frame(f);
+  await opening;
+  // Without calling measure() again, the post-open catchup check moves the channel onto b-1.
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "b-1");
+  assert.deepEqual(await echo(channel, "caught-up"), { method: "POST", path: "/api/sessions", body: "caught-up" });
+});
+
+test("M1: background auto-failback waits >1.5s for agent to attach to target relay not initially in via", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  for (const r of [relayA, relayB]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => queueMicrotask(() => relayB.live.frame(f)));
+  // Machine starts signed in ONLY on a-1 (b-1 is not in via yet).
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  const now = 1_760_000_000_000;
+  const directory: RelayDirectory = {
+    relays: [rA, rB],
+    limit: 2,
+    accountSet: [{ id: "a-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  let rttMap: Record<string, number | null> = { "a-1": 65, "b-1": null };
+  let attachTimer: ReturnType<typeof setTimeout> | null = null;
+  const played = (id: string) => (id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => {
+        // When ticketed for b-1, simulate the agent signing in on b-1 after 2.0 s (> ATTACH_WAIT_MS 1.5 s).
+        if (ids.includes("b-1") && !attachTimer) {
+          attachTimer = setTimeout(() => {
+            hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }], relays: true };
+            hub.announce();
+          }, 2000);
+        }
+        return {
+          tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+          errors: [],
+        };
+      },
+    } as never,
+    account,
+    storage: null,
+    now: () => now,
+    fetchImpl: async (url) => {
+      const ms = rttMap[url.includes("b-1") ? "b-1" : "a-1"];
+      if (ms == null) return new Response(null, { status: 503 });
+      await delay(ms);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => {
+    if (attachTimer) clearTimeout(attachTimer);
+    pool.stop();
+  });
+
+  await pool.refresh();
+  await pool.measure();
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "on-a1"), { method: "POST", path: "/api/sessions", body: "on-a1" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+
+  rttMap = { "a-1": 65, "b-1": 2 };
+  await pool.measure();
+  // Live channel keeps serving traffic while background failback waits for b-1 attach.
+  assert.deepEqual(await echo(channel, "while-waiting"), { method: "POST", path: "/api/sessions", body: "while-waiting" });
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "b-1", 10_000);
+  assert.deepEqual(await echo(channel, "on-b1"), { method: "POST", path: "/api/sessions", body: "on-b1" });
+});
+
+test("L1/L2/L3/L4: single waitMeasured per connect, failback errors do not pollute refusal, explicit move is not swallowed, and old-channel drop mid-failback installs ready target", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const rC: RelayEntry = { id: "c-1", city: "gamma", region: "c", origin: "wss://c-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  const relayC = new FakeRelay("c-1", rC.origin, "relayC");
+  for (const r of [relayA, relayB, relayC]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  let holdB = false;
+  const heldBFrames: Frame[] = [];
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => {
+    if (holdB) heldBFrames.push(f);
+    else queueMicrotask(() => relayB.live.frame(f));
+  });
+  hub.agent.route("relayC", (f) => queueMicrotask(() => relayC.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }, { relay: "c-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  let now = 1_760_000_000_000;
+  let rttMap: Record<string, number | null> = { "a-1": null, "b-1": null, "c-1": null };
+  const directory: RelayDirectory = {
+    relays: [rA, rB, rC],
+    limit: 3,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }, { id: "c-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const played = (id: string) => (id === "c-1" ? relayC : id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage,
+    now: () => now,
+    fetchImpl: async (url) => {
+      const id = url.includes("c-1") ? "c-1" : url.includes("b-1") ? "b-1" : "a-1";
+      const ms = rttMap[id];
+      if (ms == null) return new Response(null, { status: 503 });
+      await delay(ms);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  // L1: even when first candidate a-1 is down and carrier() recurses to b-1 via skip, waitMeasured is called only once.
+  let waitCalls = 0;
+  const origWait = pool.waitMeasured.bind(pool);
+  pool.waitMeasured = async (ms?: number) => {
+    waitCalls++;
+    return origWait(ms);
+  };
+  relayA.down = true;
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "via-b"), { method: "POST", path: "/api/sessions", body: "via-b" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "b-1");
+  assert.equal(waitCalls, 1, "waitMeasured is called at most once per connect across skip retries");
+  relayA.down = false;
+
+  // Move to a-1 first so we can test L2, L4, L3 toward b-1 / c-1.
+  pool.wake();
+  rttMap = { "a-1": 2, "b-1": 65, "c-1": 65 };
+  await pool.measure();
+  await until(() => channel.route?.kind === "relay" && channel.route.relay.id === "a-1");
+
+  // L2: failed background failback (RELAY_FORBIDDEN) must not pollute live channel's refusal state.
+  now += 95_000;
+  const origBReceived = relayB.received.bind(relayB);
+  let forbidB = true;
+  relayB.received = async (socket, data) => {
+    if (forbidB && typeof data !== "string") {
+      const f = decodeFrame(data);
+      if (f.type === "open") {
+        socket.frame({ type: "close", ch: f.ch, code: 4403, reason: "forbidden" });
+        return;
+      }
+    }
+    return origBReceived(socket, data);
+  };
+  rttMap = { "a-1": 65, "b-1": 2, "c-1": 65 };
+  await pool.measure();
+  await flush(60);
+  assert.equal(channel.status, "open");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+  assert.equal(channel.refusal, null, "failed background failback does not set channel.refusal");
+  assert.equal(channel.lastRefusal, null, "failed background failback does not set channel.lastRefusal");
+  forbidB = false;
+
+  // L3: explicit user move() while an auto-failback is in flight waits and executes (not swallowed).
+  now += 95_000;
+  holdB = true;
+  rttMap = { "a-1": 65, "b-1": 2, "c-1": 65 };
+  await pool.measure();
+  await until(() => heldBFrames.length > 0);
+  // While auto-failback to b-1 is in flight, user selects manual c-1 and clicks "reconnect now".
+  pool.setManual("c-1");
+  const userMove = channel.move();
+  holdB = false;
+  for (const f of heldBFrames.splice(0)) relayB.live.frame(f);
+  assert.equal(await userMove, true, "explicit user move succeeds after waiting for in-flight failback");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "c-1", "landed on user's manual c-1");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.mode : null, "manual");
+  assert.deepEqual(await echo(channel, "manual-c1"), { method: "POST", path: "/api/sessions", body: "manual-c1" });
+
+  // L4: old channel drops mid-failback -> ready b-1 target is installed rather than discarded.
+  pool.setManual(null);
+  await channel.move(new Set(["b-1", "c-1"]));
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.mode : null, "auto");
+
+  now += 95_000;
+  holdB = true;
+  rttMap = { "a-1": 65, "b-1": 2, "c-1": 65 };
+  await pool.measure();
+  await until(() => heldBFrames.length > 0);
+  // Drop the old a-1 channel while b-1 handshake is in flight.
+  relayA.live.close(1006);
+  await until(() => channel.status === "idle");
+  // Now release b-1 handshake reply: move() must install b-1 and bring status back to "open".
+  holdB = false;
+  for (const f of heldBFrames.splice(0)) relayB.live.frame(f);
+  await until(() => channel.status === "open" && channel.route?.kind === "relay" && channel.route.relay.id === "b-1");
+  assert.deepEqual(await echo(channel, "rescued-by-b1"), { method: "POST", path: "/api/sessions", body: "rescued-by-b1" });
+});
+
+test("N1/N2: goaway during in-flight failback reuses the completed move without migrating twice, and close+reopen is not blocked by an old-epoch failback", async (t) => {
+  const { link, account, hub } = await linked(t);
+  hub.carries = false;
+  const rA: RelayEntry = { id: "a-1", city: "alpha", region: "a", origin: "wss://a-1.example", state: "up", load: 0.1 };
+  const rB: RelayEntry = { id: "b-1", city: "beta", region: "b", origin: "wss://b-1.example", state: "up", load: 0.1 };
+  const rC: RelayEntry = { id: "c-1", city: "gamma", region: "c", origin: "wss://c-1.example", state: "up", load: 0.1 };
+  const relayA = new FakeRelay("a-1", rA.origin, "relayA");
+  const relayB = new FakeRelay("b-1", rB.origin, "relayB");
+  const relayC = new FakeRelay("c-1", rC.origin, "relayC");
+  for (const r of [relayA, relayB, relayC]) {
+    r.device = account.deviceId;
+    r.deviceSignKey = account.keys.signPublic;
+    r.agent = hub.agent;
+  }
+  let holdB = false;
+  const heldBFrames: Frame[] = [];
+  hub.agent.route("relayA", (f) => queueMicrotask(() => relayA.live.frame(f)));
+  hub.agent.route("relayB", (f) => {
+    if (holdB) heldBFrames.push(f);
+    else queueMicrotask(() => relayB.live.frame(f));
+  });
+  hub.agent.route("relayC", (f) => queueMicrotask(() => relayC.live.frame(f)));
+  hub.machine = { via: [{ relay: "a-1", rtt_ms: 10 }, { relay: "b-1", rtt_ms: 10 }, { relay: "c-1", rtt_ms: 10 }], relays: true };
+  hub.announce();
+
+  let now = 1_760_000_000_000;
+  let rttMap: Record<string, number | null> = { "a-1": 65, "b-1": null, "c-1": 100 };
+  const directory: RelayDirectory = {
+    relays: [rA, rB, rC],
+    limit: 3,
+    accountSet: [{ id: "a-1", lastUsedMs: now }, { id: "b-1", lastUsedMs: now }, { id: "c-1", lastUsedMs: now }],
+    emergency: [],
+    agents: {},
+    throttled: false,
+  };
+  const played = (id: string) => (id === "c-1" ? relayC : id === "b-1" ? relayB : relayA);
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const pool = new RelayPool({
+    api: {
+      relays: async () => structuredClone(directory),
+      relayTickets: async (_token: string, ids: string[]) => ({
+        tickets: ids.map((id) => ({ relay: id, origin: played(id).origin, ticket: `TICKET-${id}`, expiresMs: now + 900_000, emergency: false, throttled: false })),
+        errors: [],
+      }),
+    } as never,
+    account,
+    storage: null,
+    now: () => now,
+    fetchImpl: async (url) => {
+      const id = url.includes("c-1") ? "c-1" : url.includes("b-1") ? "b-1" : "a-1";
+      const ms = rttMap[id];
+      if (ms == null) return new Response(null, { status: 503 });
+      await delay(ms);
+      return new Response(null, { status: 204 });
+    },
+    makeLink: (entry, ticket) =>
+      new RelayLink({
+        relay: entry.id,
+        origin: entry.origin,
+        account: account.account,
+        deviceId: account.deviceId,
+        signKey: account.keys.sign.privateKey,
+        ticket,
+        makeSocket: played(entry.id).make as never,
+      }),
+  });
+  t.after(() => pool.stop());
+
+  await pool.refresh();
+  await pool.measure();
+  const channel = new MachineChannel(link, account, "m-1", { relays: pool });
+  t.after(() => channel.close());
+  assert.deepEqual(await echo(channel, "init-a1"), { method: "POST", path: "/api/sessions", body: "init-a1" });
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+
+  // N1: goaway on a-1 arrives while auto-failback to b-1 is in flight -> reuses the completed failback with only one b-1 handshake.
+  holdB = true;
+  rttMap = { "a-1": 65, "b-1": 2, "c-1": 65 };
+  await pool.measure();
+  await until(() => heldBFrames.length > 0);
+  const bHandshakesBefore = hub.agent.carriers.filter((c) => c === "relayB").length;
+  const goawayMove = channel.move(new Set(["a-1"]));
+  holdB = false;
+  for (const f of heldBFrames.splice(0)) relayB.live.frame(f);
+  assert.equal(await goawayMove, true);
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "b-1");
+  assert.equal(
+    hub.agent.carriers.filter((c) => c === "relayB").length,
+    bHandshakesBefore,
+    "goaway did not perform a duplicate migration after failback already moved off a-1",
+  );
+
+  // N2: close() + reopen while an old-epoch failback is stuck -> new epoch move() runs immediately without waiting for old epoch.
+  now += 95_000;
+  await channel.move(new Set(["b-1", "c-1"]));
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "a-1");
+  holdB = true;
+  rttMap = { "a-1": 65, "b-1": 2, "c-1": 65 };
+  await pool.measure();
+  await until(() => heldBFrames.length > 0);
+  // Old-epoch failback to b-1 is now stuck waiting for its handshake reply.
+  channel.close();
+  // Reopen immediately in a new epoch (exclude b-1 by making c-1 faster, or connect on a-1 and move to c-1).
+  rttMap = { "a-1": 65, "b-1": null, "c-1": 65 };
+  await pool.measure();
+  assert.deepEqual(await echo(channel, "reopened"), { method: "POST", path: "/api/sessions", body: "reopened" });
+  const movedInNewEpoch = await channel.move(new Set(["a-1", "b-1"]));
+  assert.equal(movedInNewEpoch, true, "new epoch move succeeds immediately even while old-epoch failback is still pending");
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "c-1");
+  // Now release the stale old-epoch b-1 reply: it must be disposed without disturbing the live c-1 channel.
+  holdB = false;
+  for (const f of heldBFrames.splice(0)) relayB.live.frame(f);
+  await flush(40);
+  assert.equal(channel.route?.kind === "relay" ? channel.route.relay.id : null, "c-1", "stale old-epoch failback does not clobber new epoch");
+  assert.deepEqual(await echo(channel, "still-c1"), { method: "POST", path: "/api/sessions", body: "still-c1" });
+});
