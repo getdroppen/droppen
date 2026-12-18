@@ -41,26 +41,27 @@ mod lifecycle;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gotcha::axum::body::Body;
-use gotcha::axum::http::{Request, StatusCode};
 use gotcha::axum::extract::FromRef;
+use gotcha::axum::http::StatusCode;
 use gotcha::{api, GotchaRouter, Json, Schematic, State};
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
-use tokio::sync::oneshot;
 
+use droppen_base::process_env::{self, Env};
+use droppen_base::procs;
+use droppen_base::time::iso8601;
 use droppen_http::error::ApiError;
 use droppen_http::extract::{ApiJson, ApiPath};
 use droppen_http::SendResult;
 use droppen_instance::instance::InstanceDirs;
 use droppen_instance::paths::Paths;
-use droppen_base::process_env::{self, Env};
-use droppen_base::procs;
-use droppen_base::time::iso8601;
 
+#[cfg(test)]
+use launch::log_tail;
+#[cfg(doc)]
+use lifecycle::watch;
 use record::AppRecord;
 
 /// The loopback ports an app may be given, inclusive.

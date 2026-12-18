@@ -1,3 +1,17 @@
+//! Cross-restart adoption, state sweeping, watching, and stopping of app instances.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+
+use droppen_base::procs;
+use droppen_base::time::iso8601;
+
+#[cfg(doc)]
+use super::launch::supervise;
+use super::record::{self, AppRecord};
+use super::{AppDataRootExt, AppInfo, AppType, Instance, Occupant, Origin, Registry, Survivor, REAP_AFTER, WATCH_POLL};
+
 impl Registry {
     /// What became of one record: the pid and the port, asked separately.
     ///
@@ -283,7 +297,7 @@ impl Instance {
 /// goes, so `GET /api/apps` would advertise a dead editor until the next restart
 /// unless something looks. A `Weak` so a shut-down registry is not kept alive by
 /// its own watchers.
-async fn watch(registry: Weak<Registry>, record: AppRecord, exited: Arc<AtomicBool>) {
+pub(super) async fn watch(registry: Weak<Registry>, record: AppRecord, exited: Arc<AtomicBool>) {
     let AppRecord { id, pid, ref pid_token, .. } = record;
     loop {
         tokio::time::sleep(WATCH_POLL).await;

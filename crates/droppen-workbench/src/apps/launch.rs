@@ -1,3 +1,21 @@
+//! Spawning embedded app instances, readiness probing, and child supervision.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use gotcha::axum::body::Body;
+use gotcha::axum::http::{Request, StatusCode};
+use tokio::process::Command;
+use tokio::sync::oneshot;
+
+use droppen_base::process_env::{self, Env};
+
+use super::{
+    app_env, extensions_dir, spawn_error, AppError, AppInfo, AppType, Occupant, Registry, COMMAND, HEALTH, HEALTH_CAP, LOG_CAP, LOG_TAIL, READY_POLL,
+    READY_PROBE_TIMEOUT, READY_TIMEOUT, REAP_AFTER,
+};
+
 impl Registry {
     /// Start an app and wait for it to answer.
     pub async fn create_app(self: &Arc<Self>, kind: AppType) -> Result<AppInfo, AppError> {
@@ -145,7 +163,7 @@ impl Registry {
     /// break the day `code-server` renames a field. And when it is wrong it is
     /// wrong in the safe direction: an unrecognised answer means "leave it
     /// alone", never "kill it".
-    async fn occupant(&self, port: u16) -> Occupant {
+    pub(super) async fn occupant(&self, port: u16) -> Occupant {
         let uri = format!("http://127.0.0.1:{port}{HEALTH}");
         let Ok(request) = Request::builder().uri(&uri).body(Body::empty()) else {
             return Occupant::Foreign;
@@ -174,7 +192,7 @@ impl Registry {
 }
 
 /// Own the child until it exits, then announce it and tidy up after it.
-async fn supervise(
+pub(super) async fn supervise(
     mut child: tokio::process::Child,
     exited: Arc<AtomicBool>,
     exit: oneshot::Sender<Option<i32>>,
@@ -197,7 +215,7 @@ async fn supervise(
 
 /// The last [`LOG_TAIL`] characters of an app's log, for the error that says why
 /// it would not start.
-fn log_tail(path: &Path) -> String {
+pub(super) fn log_tail(path: &Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
 
     let Ok(mut file) = std::fs::File::open(path) else {
