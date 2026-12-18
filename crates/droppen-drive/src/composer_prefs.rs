@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 
-use droppen_instance::db::{scope, Db};
+use droppen_instance::db::{kv_get_in, kv_set_in, scope, Db};
 use droppen_http::openapi_ext::Optional;
 use droppen_instance::paths::Paths;
 use droppen_sessions::reference::local_key;
@@ -48,7 +48,7 @@ use droppen_base::time::iso8601;
 mod sending;
 
 pub(crate) use sending::Sending;
-use sending::{Field, OnTheirWay};
+use sending::{Field, Marks};
 
 /// Maximum number of per-session entries returned in the bulk
 /// `GET /api/composer-prefs` snapshot (newest `updatedAt` first).
@@ -138,8 +138,6 @@ pub struct ComposerPrefsStore {
     /// for safe permission backfill, avoiding repeated tail reads when a
     /// transcript carries no permission mode.
     permission_backfill_checked: Arc<Mutex<HashSet<String>>>,
-    /// The messages on their way to a session ([`Sending`]), in this server.
-    on_their_way: Arc<Mutex<OnTheirWay>>,
 }
 
 /// How [`ComposerPrefsStore::merge_session_choice`] merges a choice in.
@@ -229,7 +227,6 @@ impl ComposerPrefsStore {
             paths,
             write_lock: Arc::new(Mutex::new(())),
             permission_backfill_checked: Arc::new(Mutex::new(HashSet::new())),
-            on_their_way: Arc::default(),
         }
     }
 
@@ -263,8 +260,7 @@ impl ComposerPrefsStore {
     /// One session's remembered choice, read as its one row rather than with
     /// every other: for a reader that asks on every look at a session.
     pub fn session(&self, source: Source, session_id: &str) -> Option<ComposerChoice> {
-        let encoded = self.db().kv_get(scope::COMPOSER, &local_key(source, session_id))?;
-        choice_from_value(&serde_json::from_str(&encoded).ok()?)
+        parse_row(self.db().kv_get(scope::COMPOSER, &local_key(source, session_id)).as_deref())
     }
 
     /// Merge a choice into the source default and, when named, the session entry.
@@ -302,18 +298,26 @@ impl ComposerPrefsStore {
             // orphan pruning); only the bulk `to_public()` snapshot is trimmed
             // to `MAX_SESSION_ENTRIES`.
             let key = local_key(source, session_id);
-            let merged = merge(prefs.sessions.get(&key), patch, &stamp);
-            write_row(&db, &key, &merged);
-            // A message on its way to the session keeps the pick.
-            let mut way = self.on_their_way.lock().unwrap_or_else(|e| e.into_inner());
-            if patch.model.0.is_some() {
-                way.picked(&key, Field::Model);
+            let fields = [(patch.model.0.is_some(), Field::Model), (patch.effort.0.is_some(), Field::Effort)]
+                .into_iter()
+                .filter_map(|(picked, field)| picked.then_some(field))
+                .collect::<Vec<_>>();
+            // With the marks of a message on its way to the session, which
+            // keeps the pick, in the same transaction.
+            let merged = db.write_immediate(|tx| {
+                let merged = merge(parse_row(kv_get_in(tx, scope::COMPOSER, &key)?.as_deref()).as_ref(), patch, &stamp);
+                kv_set_in(tx, scope::COMPOSER, &key, &encoded_row(&merged))?;
+                if let Some(marks) = Marks::after_pick(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref(), &fields) {
+                    kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?;
+                }
+                Ok(merged)
+            });
+            match merged {
+                Ok(merged) => {
+                    prefs.sessions.insert(key, merged);
+                }
+                Err(error) => tracing::warn!(key = %key, %error, "cannot record a session's pick"),
             }
-            if patch.effort.0.is_some() {
-                way.picked(&key, Field::Effort);
-            }
-            drop(way);
-            prefs.sessions.insert(key, merged);
         }
 
         Ok(prefs.to_public())
@@ -343,7 +347,7 @@ impl ComposerPrefsStore {
     /// with [`Self::settle_sent_choice`].
     pub(crate) fn sending(&self, source: Source, session_id: &str) -> Sending {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        Sending::new(&self.on_their_way, source, session_id, local_key(source, session_id))
+        Sending::new(self.db(), source, session_id, local_key(source, session_id))
     }
 
     /// Record the model, effort and (safe, missing) permission a message just
@@ -441,40 +445,53 @@ impl ComposerPrefsStore {
             patch.permission.0.filter(|p| !is_dangerous(p))
         };
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let existing = self.session(source, session_id);
-        let merge_field = |field: Field, cur: Option<String>, incoming: Option<String>| match how.sending {
-            // A message on its way: its own goes in only where it keeps it.
-            Some(sending) => match incoming {
-                Some(incoming) if sending.keeps(field) => Some(incoming),
-                _ => cur,
-            },
-            None if how.over => incoming.or(cur),
-            None => cur.or(incoming),
-        };
-        let next_model = merge_field(Field::Model, existing.as_ref().and_then(|c| c.model.0.clone()), patch.model.0);
-        let next_effort = merge_field(Field::Effort, existing.as_ref().and_then(|c| c.effort.0.clone()), patch.effort.0);
-        let next_permission = existing
-            .as_ref()
-            .and_then(|c| c.permission.0.clone())
-            .or(safe_permission);
-        if next_model.is_none() && next_effort.is_none() && next_permission.is_none() {
-            return Ok(());
-        }
-        let stamp = existing
-            .as_ref()
-            .and_then(|c| c.updated_at.0.clone())
-            .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
-        let merged = ComposerChoice {
-            model: Optional(next_model),
-            effort: Optional(next_effort),
-            permission: Optional(next_permission),
-            updated_at: Optional(Some(stamp)),
-        };
-        if existing.as_ref() == Some(&merged) {
-            return Ok(());
-        }
-        write_row(&self.db(), &local_key(source, session_id), &merged);
-        Ok(())
+        let key = local_key(source, session_id);
+        // The row, and a message's marks, read and written in one
+        // transaction: a pick on either server sharing the database comes
+        // before it or after it, never in between.
+        let written = self.db().write_immediate(|tx| {
+            let existing = parse_row(kv_get_in(tx, scope::COMPOSER, &key)?.as_deref());
+            let mut keeping = match how.sending {
+                Some(sending) => Some(sending.keeping(kv_get_in(tx, scope::COMPOSER_SENDING, &sending.key)?.as_deref())),
+                None => None,
+            };
+            let mut merge_field = |field: Field, cur: Option<String>, incoming: Option<String>| match keeping.as_mut() {
+                // A message on its way: its own goes in only where it keeps it.
+                Some(keeping) => match incoming {
+                    Some(incoming) if keeping.keeps(field) => Some(incoming),
+                    _ => cur,
+                },
+                None if how.over => incoming.or(cur),
+                None => cur.or(incoming),
+            };
+            let next_model = merge_field(Field::Model, existing.as_ref().and_then(|c| c.model.0.clone()), patch.model.0.clone());
+            let next_effort = merge_field(Field::Effort, existing.as_ref().and_then(|c| c.effort.0.clone()), patch.effort.0.clone());
+            if let Some(marks) = keeping.as_ref().and_then(sending::Keeping::encoded) {
+                kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?;
+            }
+            let next_permission = existing
+                .as_ref()
+                .and_then(|c| c.permission.0.clone())
+                .or(safe_permission.clone());
+            if next_model.is_none() && next_effort.is_none() && next_permission.is_none() {
+                return Ok(());
+            }
+            let stamp = existing
+                .as_ref()
+                .and_then(|c| c.updated_at.0.clone())
+                .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
+            let merged = ComposerChoice {
+                model: Optional(next_model),
+                effort: Optional(next_effort),
+                permission: Optional(next_permission),
+                updated_at: Optional(Some(stamp)),
+            };
+            if existing.as_ref() != Some(&merged) {
+                kv_set_in(tx, scope::COMPOSER, &key, &encoded_row(&merged))?;
+            }
+            Ok(())
+        });
+        written.map_err(|error| ComposerPrefsError(format!("cannot record the session's settings: {error}")))
     }
 
     /// Put a session's stored permission back to the mode it runs in: its
@@ -551,23 +568,25 @@ impl ComposerPrefsStore {
         };
         validate(ModelRule::NAMED, &patch)?;
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        // The CLI switched after any message on its way was handed over: the
-        // switch is kept over the model that message carried.
-        self.on_their_way
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .picked(&local_key(source, session_id), Field::Model);
-        let existing = self.session(source, session_id);
-        let stamp = existing
-            .as_ref()
-            .and_then(|c| c.updated_at.0.clone())
-            .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
-        let merged = merge(existing.as_ref(), &patch, &stamp);
-        if existing.as_ref() == Some(&merged) {
-            return Ok(());
-        }
-        write_row(&self.db(), &local_key(source, session_id), &merged);
-        Ok(())
+        let key = local_key(source, session_id);
+        let written = self.db().write_immediate(|tx| {
+            // The CLI switched after any message on its way was handed over:
+            // the switch is kept over the model that message carried.
+            if let Some(marks) = Marks::after_pick(kv_get_in(tx, scope::COMPOSER_SENDING, &key)?.as_deref(), &[Field::Model]) {
+                kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?;
+            }
+            let existing = parse_row(kv_get_in(tx, scope::COMPOSER, &key)?.as_deref());
+            let stamp = existing
+                .as_ref()
+                .and_then(|c| c.updated_at.0.clone())
+                .unwrap_or_else(|| iso8601(std::time::SystemTime::now()));
+            let merged = merge(existing.as_ref(), &patch, &stamp);
+            if existing.as_ref() != Some(&merged) {
+                kv_set_in(tx, scope::COMPOSER, &key, &encoded_row(&merged))?;
+            }
+            Ok(())
+        });
+        written.map_err(|error| ComposerPrefsError(format!("cannot record the session's model: {error}")))
     }
 
     /// Fill any missing `model`, `effort` or safe `permission` fields on a
@@ -733,6 +752,7 @@ impl ComposerPrefsStore {
             let mut deleted = 0usize;
             for key in &filtered {
                 deleted += tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::COMPOSER, key.as_str()))?;
+                tx.execute("DELETE FROM kv WHERE scope = ?1 AND key = ?2", (scope::COMPOSER_SENDING, key.as_str()))?;
             }
             Ok(deleted)
         })
@@ -787,6 +807,17 @@ fn write_row(db: &Db, key: &str, value: &impl Serialize) {
         Ok(encoded) => db.kv_set(scope::COMPOSER, key, &encoded),
         Err(error) => tracing::warn!(key, %error, "cannot encode a composer preference"),
     }
+}
+
+/// A session row as stored, read as every row is ([`choice_from_value`]).
+fn parse_row(encoded: Option<&str>) -> Option<ComposerChoice> {
+    choice_from_value(&serde_json::from_str(encoded?).ok()?)
+}
+
+/// A session row as it is stored. A struct of four optional strings always
+/// encodes ([`write_row`]).
+fn encoded_row(choice: &ComposerChoice) -> String {
+    serde_json::to_string(choice).unwrap_or_default()
 }
 
 /// Keep only the newest [`MAX_SESSION_ENTRIES`] entries for the bulk wire snapshot.

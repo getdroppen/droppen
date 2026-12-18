@@ -71,7 +71,7 @@ mod migrations;
 mod voice;
 
 pub use audit::{AgentAuditEntry, NewAgentAudit, AGENT_AUDIT_KEEP_FOR_MS, AGENT_AUDIT_MAX_ROWS, AGENT_META};
-pub use kv::{kv_remove_in, kv_set_in};
+pub use kv::{kv_get_in, kv_remove_in, kv_set_in};
 pub use kv::scope;
 pub use migrations::SCHEMA;
 pub use voice::VoiceProviderRows;

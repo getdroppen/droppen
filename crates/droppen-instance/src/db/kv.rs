@@ -50,6 +50,11 @@ pub mod scope {
     pub const SEEN: &str = "seen";
     /// `composer-prefs.json` — the defaults, and one row per session.
     pub const COMPOSER: &str = "composer";
+    /// Beside a [`COMPOSER`] session row, under the same key, while a
+    /// message is on its way to the session: when its model and effort were
+    /// last picked, and which message's own were last kept, on either server
+    /// sharing the database.
+    pub const COMPOSER_SENDING: &str = "composer-sending";
     /// `chat-provider.json` — base URL, key and model for the BYO-API chat.
     pub const CHAT_PROVIDER: &str = "chat-provider";
     /// `notify.json` — the Bark channel's settings and its HMAC secret.
@@ -259,6 +264,15 @@ impl Db {
             Ok(false) => {}
             Err(error) => tracing::error!(store = marker, %error, "cannot import a JSON store; it stays the source of truth this boot"),
         }
+    }
+}
+
+/// [`Db::kv_get`]'s statement, for a caller already inside a transaction.
+pub fn kv_get_in(tx: &rusqlite::Transaction<'_>, scope: &str, key: &str) -> rusqlite::Result<Option<String>> {
+    match tx.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope, key), |row| row.get::<_, String>(0)) {
+        Ok(value) => Ok(Some(value)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

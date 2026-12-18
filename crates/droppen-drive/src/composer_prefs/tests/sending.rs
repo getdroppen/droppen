@@ -1,7 +1,8 @@
 //! What a message ran under is kept once it is taken only where nothing came
 //! after it was handed over: a pick made meanwhile stays, field by field,
 //! and so does what a message handed over later ran under, whichever of the
-//! two is taken first.
+//! two is taken first — on this server, or on the other one sharing the
+//! machine's state database.
 
 use super::*;
 
@@ -86,3 +87,67 @@ async fn what_one_message_settled_holds_off_only_messages_handed_over_before_it(
     settle(&store, &third, sent(Some("model-3"), None)).await;
     assert_eq!(stored(&store).0.as_deref(), Some("model-3"), "the third after it");
 }
+
+/// The other server sharing the machine's state database, with a store of
+/// its own over it.
+fn the_other_server(dir: &tempfile::TempDir) -> ComposerPrefsStore {
+    ComposerPrefsStore::new(Arc::new(Paths::new(dir.path().to_path_buf())))
+}
+
+/// A pick made on the other server while a message is on its way here
+/// stays, in its own field, once the message is taken.
+#[tokio::test]
+async fn a_pick_made_on_the_other_server_while_a_message_is_on_its_way_stays() {
+    let (dir, here) = store();
+    let there = the_other_server(&dir);
+    here.update(Source::Acp, ModelRule::NAMED, Some("s1"), &choice(Some("model-0"), Some("low")))
+        .await
+        .expect("picked");
+    let on_its_way = here.sending(Source::Acp, "s1");
+    there
+        .update(Source::Acp, ModelRule::NAMED, Some("s1"), &choice(Some("model-there"), None))
+        .await
+        .expect("picked there meanwhile");
+    settle(&here, &on_its_way, sent(Some("model-x"), Some("high"))).await;
+    assert_eq!(stored(&here), (Some("model-there".to_string()), Some("high".to_string())));
+}
+
+/// Of two messages on their way, one handed over on each server, the later
+/// one's settings stay, whichever is taken first.
+#[tokio::test]
+async fn of_two_messages_on_their_way_on_two_servers_the_later_ones_settings_stay() {
+    for later_first in [false, true] {
+        let (dir, here) = store();
+        let there = the_other_server(&dir);
+        let x = here.sending(Source::Acp, "s1");
+        let y = there.sending(Source::Acp, "s1");
+        if later_first {
+            settle(&there, &y, sent(Some("model-y"), Some("high"))).await;
+            settle(&here, &x, sent(Some("model-x"), Some("medium"))).await;
+        } else {
+            settle(&here, &x, sent(Some("model-x"), Some("medium"))).await;
+            settle(&there, &y, sent(Some("model-y"), Some("high"))).await;
+        }
+        assert_eq!(
+            stored(&here),
+            (Some("model-y".to_string()), Some("high".to_string())),
+            "y taken first: {later_first}"
+        );
+    }
+}
+
+/// The marks of messages on their way go once none is: none is left behind.
+#[tokio::test]
+async fn no_mark_is_left_once_no_message_is_on_its_way() {
+    let (dir, here) = store();
+    let there = the_other_server(&dir);
+    let x = here.sending(Source::Acp, "s1");
+    let y = there.sending(Source::Acp, "s1");
+    settle(&here, &x, sent(Some("model-x"), None)).await;
+    drop(x);
+    let marks = || droppen_instance::db::at(here.paths.config_db()).kv_get(scope::COMPOSER_SENDING, "acp/s1");
+    assert!(marks().is_some(), "one is still on its way");
+    drop(y);
+    assert_eq!(marks(), None);
+}
+
