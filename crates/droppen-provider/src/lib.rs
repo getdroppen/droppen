@@ -49,6 +49,14 @@ pub use registry::{
 };
 pub use traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, WrittenAt};
 
+/// How long an agent driven over ACP may take to start and open a session.
+///
+/// Generous: `initialize` may import a whole framework and its plugins (an
+/// agent may be a Python program), and `session/load` reads and replays the
+/// whole history. The ACP providers' limit, and what a caller of the agent
+/// bus whose call may start such an agent has to allow for.
+pub const AGENT_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 // Crate items that `testing` and the tests below reach through the crate root.
 #[cfg(any(test, feature = "test-support"))]
 use adoption::signal;
