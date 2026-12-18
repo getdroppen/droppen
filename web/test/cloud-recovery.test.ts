@@ -389,6 +389,25 @@ test("the follower subscribes from its head, merges pushed entries, attests each
   assert.deepEqual(removed, []);
 });
 
+test("mail the hub did not take the acknowledgement of is looked at again a moment later, and acknowledged then", async (t) => {
+  const { hub, a, courier } = await account(false);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const link = new FakeLink();
+  const follower = new ChainFollower({ link: link as unknown as FollowLink, account: b, onRemoved: () => undefined, mailRetryMs: 20 });
+  t.after(() => follower.stop());
+  follower.start();
+  await until(() => link.attested.length === 1);
+  // `a` removes a third device: a new user key, mailed to b.
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  await a.removeDevice(c.deviceId, courier);
+  await b.sync();
+  hub.failAcks = 1;
+  link.control({ t: "mail", id: 1 });
+  await until(async () => (await b.vault.epochs()).length === 2, "the key is taken");
+  // Its acknowledgement failed, so the mail is still there: looked at again with no word from the hub.
+  await until(() => !hub.mail.some((m) => m.recipient === b.deviceId && m.purpose === MAIL_USER_KEY), "acknowledged on the next look", 2_000);
+});
+
 test("a 4403 close is confirmed against the chain before the device counts as removed", async (t) => {
   const { hub, a, courier } = await account(false);
   const b = await pairBrowser(hub, a, { rawComplete: true });

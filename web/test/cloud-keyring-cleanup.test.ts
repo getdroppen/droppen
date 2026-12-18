@@ -246,3 +246,30 @@ async function pairWith(a: CloudAccount, c: CloudAccount): Promise<void> {
     r.stop();
   }
 }
+
+test("a user key taken from the mail is told, and the keyring read again, though the hub did not take its acknowledgement", async () => {
+  const { hub, a, b } = await setup();
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  await b.sync();
+  // b removes c: a new user key epoch, mailed to a.
+  await b.removeDevice(c.deviceId, new FakeCourier());
+  await a.sync();
+  let changes = 0;
+  const off = a.onChange(() => changes++);
+  let refreshes = 0;
+  const refresh = a.keyring.refresh.bind(a.keyring);
+  a.keyring.refresh = async () => {
+    refreshes++;
+    return refresh();
+  };
+  hub.failAcks = 1;
+  await assert.rejects(a.receiveMail(), (e: unknown) => e instanceof HubApiError && e.status === 503, "the acknowledgement that failed is said");
+  assert.deepEqual(await a.vault.epochs(), [0, 1], "the key is kept");
+  assert.ok(changes > 0, "and the page is told of it");
+  assert.ok(refreshes > 0, "with the keyring read again");
+  // The hub kept the mail: it comes again, and is acknowledged — nothing new to tell.
+  assert.ok(hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY));
+  assert.equal(await a.receiveMail(), 0);
+  assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY), "acknowledged this time");
+  off();
+});
