@@ -137,14 +137,14 @@ export const SessionRow = memo(function SessionRow({
       data-ctx-row={ctxRowKey}
       data-popup-open={menuOpen ? "" : undefined}
       className={cn(
-        "relative block border-b border-border py-2 pr-2.5 pl-3 hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset",
-        nested && "pl-8 before:pointer-events-none before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-border",
+        "relative mx-2 mb-px block rounded-sm py-2 pr-2.5 pl-3 hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset",
+        nested && "pl-8 before:pointer-events-none before:absolute before:inset-y-0 before:-bottom-px before:left-4 before:w-px before:bg-border",
       )}
-      activeProps={{ className: "bg-hover opacity-100" }}
+      activeProps={{ className: "!bg-selected opacity-100" }}
     >
-      {/* The strongest state, on the edge: a long list can be scanned for
-          colour before a single word of it is read. */}
-      <EdgeBar state={attentionState(session)} />
+      {/* The strongest state, on the edge (clear of the row's corners): a
+          long list can be scanned for colour before a word of it is read. */}
+      <EdgeBar state={attentionState(session)} className="inset-y-1" />
       {/* The trunk its subagents hang off, from under its chevron down. */}
       {foldable && isOpen && <TreeLine x={treeLineX(nested, 1)} top="title" />}
       <div className={cn("flex items-center gap-1.5", mixed && "@container/session-title")}>
@@ -378,12 +378,12 @@ export const SessionChildRow = memo(function SessionChildRow({
       data-subagent-row={child.kind}
       title={child.role ? `${child.name} · ${child.role}` : child.name}
       className={cn(
-        "relative flex h-7 items-center gap-1.5 border-b border-border pr-2.5 [-webkit-touch-callout:default] hover:bg-hover max-md:h-9",
-        nested && "before:pointer-events-none before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-border",
+        "relative mx-2 mb-px flex h-6.75 items-center gap-1.5 rounded-sm pr-2.5 [-webkit-touch-callout:default] hover:bg-hover max-md:h-8.75",
+        nested && "before:pointer-events-none before:absolute before:inset-y-0 before:-bottom-px before:left-4 before:w-px before:bg-border",
       )}
       style={{ paddingLeft: own + 10 }}
       activeOptions={{ exact: true }}
-      activeProps={{ className: "bg-hover" }}
+      activeProps={{ className: "!bg-selected" }}
     >
       {through.map((runs, level) => (runs ? <TreeLine key={level} x={treeLineX(nested, level + 1)} /> : null))}
       <TreeLine x={own} bottom={last ? "middle" : "edge"} />
@@ -527,7 +527,7 @@ export const GroupHeader = memo(function GroupHeader({
       aria-expanded={isOpen}
       data-ctx-row={ctxRowKey}
       data-popup-open={menuOpen ? "" : undefined}
-      className="relative flex h-6.5 w-full cursor-pointer items-center gap-1.5 border-b border-border bg-bg pr-2 pl-3 text-left hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset"
+      className="relative mx-2 mb-px flex h-6.25 w-[calc(100%-1rem)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-3 text-left hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:ring-1 data-[popup-open]:ring-fg/40 data-[popup-open]:ring-inset"
     >
       {/* The heading's own edge: the strongest state inside while folded;
           open, its rows speak for themselves and the heading stays quiet. */}
@@ -535,21 +535,21 @@ export const GroupHeader = memo(function GroupHeader({
         <span
           aria-hidden="true"
           data-edge={inside.strongest}
-          className={cn("pointer-events-none absolute inset-y-0 left-0 w-[2px]", EDGE_CLASS[inside.strongest])}
+          className={cn("pointer-events-none absolute inset-y-1 left-0 w-[2px]", EDGE_CLASS[inside.strongest])}
         />
       )}
       <CaretRightIcon
         className={`size-3 shrink-0 text-muted transition-transform ${isOpen ? "rotate-90" : ""}`}
       />
       <FolderIcon className="size-3.5 shrink-0 text-muted" />
-      <span data-label="" className="label-caps truncate text-2xs text-fg" title={dir}>
+      <span data-label="" className="truncate text-xs font-medium text-muted" title={dir}>
         {realDir ? basename(dir) : dir}
       </span>
       {device && <span data-group-device="" className="max-w-[40%] shrink-0 truncate font-mono text-2xs text-muted">{device}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {inside.asking > 0 && (
           <span
-            data-activity="asking" data-signal="warn" className="inline-flex h-4 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-on-signal"
+            data-activity="asking" data-signal="warn" className="inline-flex h-4 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-on-signal"
             title={t("{{n}} asking you", { n: inside.asking })}
           >
             {inside.asking}
@@ -557,7 +557,7 @@ export const GroupHeader = memo(function GroupHeader({
         )}
         {inside.working > 0 && (
           <span
-            data-activity="working" data-signal="ok" className="inline-flex h-4 items-center gap-1 px-1 font-mono text-[10px] leading-none tabular-nums text-ok shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-ok)_60%,transparent)]"
+            data-activity="working" data-signal="ok" className="inline-flex h-4 items-center gap-1 rounded-sm px-1 font-mono text-[10px] leading-none tabular-nums text-ok shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-ok)_60%,transparent)]"
             title={t("{{n}} working", { n: inside.working })}
           >
             <LiveDot className="bg-ok" />
@@ -1201,7 +1201,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
                 title={`${t("new session")} (${newSessionKeys})`}
                 aria-label={t("new session")}
                 onClick={() => openNewSession(null)}
-                className="flex size-5 items-center justify-center text-muted hover:bg-hover hover:text-fg"
+                className="flex size-5 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg"
               >
                 <PlusIcon className="size-3.5" />
               </button>
@@ -1219,7 +1219,7 @@ function SessionsPanel({ detailOpen, unified, devices }: { detailOpen: boolean; 
         <SetupBars />
         {/* On a phone the list is the page: the first-run card leads it (local page only). */}
         <LinkFirstRun className="m-2 mb-0 md:hidden" />
-        <div className="flex shrink-0 flex-col gap-1.5 border-b border-border p-2">
+        <div className="flex shrink-0 flex-col gap-1.5 p-2">
           <Input placeholder={t("filter title / path…")} value={q} onChange={(e) => setQ(e.target.value)} />
           {unified && <DeviceFilterBar value={shown} onChange={setChoice} devices={devices} needs={needs.entries.length} />}
           {shownInfo && (
