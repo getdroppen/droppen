@@ -384,7 +384,7 @@ test("a user-key seal key that never opens again is replaced, what it sealed for
   const gone = new PageStore(disk);
   gone.nulls.set("local-wrap/v1", Infinity);
   const vault = new UserKeyVault(gone, "a-1");
-  await assert.rejects(vault.key(0), /does not hold user key epoch 0/, "what the old key sealed is forgotten");
+  await assert.rejects(vault.key(0), /holds no key its user keys are sealed under/, "what the old key sealed is forgotten");
   assert.deepEqual(await vault.epochs(), [], "and no longer listed: the device says it lacks keys");
   assert.equal(await new HostKeyVault(gone, "a-1").has("m-1", 0), false, "the hosts' keys too");
   // Another device sends the keys again: taken (not skipped as held), and they open.
@@ -395,7 +395,7 @@ test("a user-key seal key that never opens again is replaced, what it sealed for
   assert.equal((await new UserKeyVault(later, "a-1").key(0)).algorithm.name, "HKDF", "and on the next page too");
 });
 
-test("a read replacing a user-key seal key that never opens again makes none when this browser is wiped before it commits", async () => {
+test("a read that finds a user-key seal key that never opens again makes no key in its place, though this browser is wiped as it forgets it", async () => {
   const disk = new Map<string, unknown>();
   assert.equal(await new UserKeyVault(new PageStore(disk), "a-1").put(0, crypto.getRandomValues(new Uint8Array(32))), true);
   // The next page: the seal key never opens again, and the wipe lands as the read lists what the key sealed.
@@ -409,7 +409,7 @@ test("a read replacing a user-key seal key that never opens again makes none whe
   })(disk);
   gone.nulls.set("local-wrap/v1", Infinity);
   await assert.rejects(new UserKeyVault(gone, "a-1").key(0), /holds no key its user keys are sealed under/);
-  assert.ok(wiped, "the read went on to replace the seal key");
+  assert.ok(wiped, "the read went on to forget the seal key");
   assert.equal(disk.has("local-wrap/v1"), false, "no seal key made again");
 });
 

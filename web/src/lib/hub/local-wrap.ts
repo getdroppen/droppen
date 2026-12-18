@@ -36,35 +36,25 @@ async function sealedLocally(store: KeyStore): Promise<string[]> {
 const UNREADABLE = "this browser could not read the key its user keys are sealed under; reload the page";
 const NONE_KEPT = "this browser holds no key its user keys are sealed under";
 
-const USAGES: KeyUsage[] = ["encrypt", "decrypt", "unwrapKey"];
-
 /**
- * A new device-local wrap key, committed with the forgetting of `lost` in one
- * transaction that reads the record again: a key another page committed
- * meanwhile is the one taken, and nothing of this goes. For a read (not
- * `make`) only a key still kept, the one that never opens, is replaced: none
- * kept by then (a wipe forgot it) stays none.
+ * Forget a device-local wrap key that provably never opens again, and what
+ * it sealed (`lost`), in one transaction — only while that one is still
+ * kept, read as nothing: a key another page made meanwhile, and what it
+ * sealed, stay. Nothing is made in its place: the next write makes a key as
+ * a first install does.
  */
-async function committed(store: KeyStore, lost: readonly string[], make: boolean): Promise<CryptoKey> {
-  // Made before the transaction, which waits on nothing.
-  const key = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, USAGES)) as CryptoKey;
-  const kept = await updateKeyStore<CryptoKey | null>(store, [LOCAL_WRAP], ([now]) => {
-    if (isAesKey(now)) return { result: now };
-    if (now === undefined && !make) return { result: null };
-    return { put: [[LOCAL_WRAP, key]], delete: lost, result: key };
-  });
-  if (!kept) throw new Error(NONE_KEPT);
-  return kept;
+function forgetDead(store: KeyStore, lost: readonly string[]): Promise<void> {
+  return updateKeyStore(store, [LOCAL_WRAP], ([now]) => (now !== undefined && !isAesKey(now) ? { delete: [LOCAL_WRAP, ...lost], result: undefined } : { result: undefined }));
 }
 
 /**
  * The device-local wrap key. Only a write (`make`: a vault's `put`) makes
- * one where there is none. A read never does: with none kept there is
- * nothing it could open, and a read that lands after a wipe must not make
- * again the key that wipe forgot. A read still replaces one kept that
- * provably never opens again, as a write would, so that what it sealed is
- * forgotten and sent again — but only while that one is still kept, in the
- * commit. What a read finds is not kept for the next.
+ * one where there is none, or in place of one that provably never opens
+ * again. A read never does: with none kept there is nothing it could open,
+ * and a read that lands after a wipe must not make again the key that wipe
+ * forgot. A read that finds one that never opens forgets it, and what it
+ * sealed, so that this device says it lacks those keys and is sent them
+ * again, and fails. What a read finds is not kept for the next.
  */
 export function localWrapKey(store: KeyStore, make = false): Promise<CryptoKey> {
   let key = localKeys.get(store);
@@ -76,10 +66,10 @@ export function localWrapKey(store: KeyStore, make = false): Promise<CryptoKey> 
     // another device sending those keys again restores them. Otherwise fail
     // this time: the next use reads it again.
     const found = deviceKey(store, LOCAL_WRAP, {
-      usages: USAGES,
+      usages: ["encrypt", "decrypt", "unwrapKey"],
       unreadable: UNREADABLE,
       // Decided under the lock, on one more read: another page may have made it, or this read may work now.
-      make: () =>
+      make: (_existing, fresh) =>
         underKeyStoreLock("rh-local-wrap", async () => {
           const again = await store.get(LOCAL_WRAP);
           if (isAesKey(again)) return again;
@@ -97,9 +87,14 @@ export function localWrapKey(store: KeyStore, make = false): Promise<CryptoKey> 
           // what it sealed, and the lists naming it, would be taken for held. A store that cannot list them has nothing to say.
           const lost = again !== undefined || store.list ? await sealedLocally(store) : [];
           if (again === undefined && lost.length) console.warn("keyring: the device-local key is gone: what it sealed is forgotten, and other devices send it again");
+          // A read only forgets the key that never opens, and what it sealed; it makes none in its place.
+          if (!make) {
+            await forgetDead(store, lost);
+            throw new Error(NONE_KEPT);
+          }
           // The new key and the forgetting of what the old one sealed in one commit: a store that will not take it changes
           // nothing (the old key and what it sealed stay), and none of it goes if another page's new key is taken instead.
-          return committed(store, lost, make);
+          return fresh(lost);
         }),
     });
     if (!make) return found;
