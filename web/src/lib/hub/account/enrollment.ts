@@ -137,11 +137,16 @@ export class HostEnrollment {
     return found;
   }
 
-  /** No more reads of the keyring on a timer (the account stopped). */
+  /**
+   * The account stopped (a sign-out, a wipe): no more reads of the keyring,
+   * and a look at the mail under way takes, sends and acknowledges nothing
+   * more — nor does the keyring copy keep what a read under way brings.
+   */
   stop(): void {
     this.stopped = true;
     if (this.tellRetry) clearTimeout(this.tellRetry);
     this.tellRetry = null;
+    this.deps.keyring.stop();
   }
 
   /**
@@ -384,6 +389,8 @@ export class HostEnrollment {
   async mailUserKeys(id: string, dhKey: Uint8Array, keys: { epoch: number; key: Uint8Array }[], sent?: (epoch: number) => void): Promise<void> {
     this.deps.assertNotForked();
     for (const { epoch, key } of keys) {
+      // The account stopped meanwhile (a sign-out, a wipe): nothing more goes out.
+      if (this.stopped) return;
       this.deps.assertNotForked();
       const sealed = await sealTo(this.deps.noiseKeys(), dhKey, { purpose: "userKey", account: this.basics.account, sender: this.basics.deviceId, recipient: id, epoch }, key);
       this.deps.assertNotForked();
@@ -476,6 +483,7 @@ export class HostEnrollment {
    * have come since it looked).
    */
   receiveMail(): Promise<number> {
+    if (this.stopped) return Promise.resolve(0);
     if (!this.looking) {
       this.looking = this.lookAtMail().finally(() => {
         this.looking = null;
@@ -492,8 +500,10 @@ export class HostEnrollment {
   }
 
   private async lookAtMail(): Promise<number> {
-    if (this.deps.standing() !== "active" || !this.basics.state || !this.deps.pinned()) return 0;
+    if (this.stopped || this.deps.standing() !== "active" || !this.basics.state || !this.deps.pinned()) return 0;
     const mail = await this.deps.api.mailbox(this.deps.token());
+    // The account stopped while the hub answered (a sign-out, a wipe): nothing of it is taken, sent or acknowledged.
+    if (this.stopped) return 0;
     if (!mail.length) {
       // Keys stored and not told of yet (a keyring read that failed), or missing from it: read for at any look at the mail.
       if (this.keyringGap()) this.owed++;
@@ -517,6 +527,7 @@ export class HostEnrollment {
     ) {
       // A sender, or an epoch, this view does not know yet may be one it is behind on.
       await this.deps.sync();
+      if (this.stopped) return 0;
     }
     const state = this.basics.state!;
     let fresh = 0;
@@ -526,8 +537,9 @@ export class HostEnrollment {
     // An acknowledgement the hub does not take holds up neither the rest of the mail nor the word of what it stored:
     // that mail comes again (held already then, it is only acknowledged), and the failure is thrown once all is done.
     const unacked: unknown[] = [];
+    // Nothing acknowledged once the account stopped: what was not taken comes again.
     const ack = (id: string) =>
-      this.deps.api.ackMail(this.deps.token(), id).then(
+      (this.stopped ? Promise.resolve(false) : this.deps.api.ackMail(this.deps.token(), id)).then(
         () => true,
         (error: unknown) => {
           unacked.push(error);
@@ -538,6 +550,7 @@ export class HostEnrollment {
     const requests = new Map<string, { id: string; acked: boolean }[]>();
     try {
       for (const m of mail) {
+        if (this.stopped) break;
         if (m.purpose === MAIL_KEY_REQUEST) {
           // Answered already, when the hub did not take its acknowledgement: only acknowledged now.
           if (this.answered.get(m.id)?.done) {
@@ -570,7 +583,7 @@ export class HostEnrollment {
             const { host, sealed } = decodeHostKeyMail(m.sealed);
             const raw = await openHostKey(this.deps.noiseKeys(), this.basics.deviceId, state, { account: this.basics.account, sender: m.sender, recipient: this.basics.deviceId, host, epoch: m.epoch }, sealed);
             try {
-              if (await this.deps.hostKeys.put(host, m.epoch, raw)) fresh++;
+              if (!this.stopped && (await this.deps.hostKeys.put(host, m.epoch, raw))) fresh++;
             } finally {
               raw.fill(0);
             }
@@ -584,7 +597,7 @@ export class HostEnrollment {
           try {
             const raw = await openUserKey(this.deps.noiseKeys(), this.basics.deviceId, state, ctx, m.sealed);
             try {
-              if (await this.deps.vault.put(m.epoch, raw)) fresh++;
+              if (!this.stopped && (await this.deps.vault.put(m.epoch, raw))) fresh++;
             } finally {
               raw.fill(0);
             }
@@ -605,6 +618,7 @@ export class HostEnrollment {
         }
       }
       for (const [id, wanted] of asking) {
+        if (this.stopped) break;
         // A user key goes to a current admin only (chain v3 §3.3: never to a host or a plain device).
         const peer = this.basics.state!.admin(id);
         if (!peer) continue;
@@ -618,7 +632,7 @@ export class HostEnrollment {
           `${id} the user keys it asked for`,
         );
       }
-      for (const id of askingHostKeys) await this.answer(requests.get(id) ?? [], () => this.deps.answerHostKeyRequest(id), `${id} the machine keys it asked for`);
+      for (const id of askingHostKeys) if (!this.stopped) await this.answer(requests.get(id) ?? [], () => this.deps.answerHostKeyRequest(id), `${id} the machine keys it asked for`);
     } finally {
       // What was stored is told, whatever failed after it.
       this.owed += fresh + (this.keyringGap() ? 1 : 0);

@@ -61,6 +61,9 @@ export async function forgetBrowser(input: {
       failures.push(`${what}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200));
     }
   };
+  // Nothing more kept by this page, and its writes under way ended, before any key goes: none of them makes the local
+  // wrap key again, or writes a key under it, once it is forgotten.
+  await step("writes under way", () => Promise.all([vault.retire(), hostKeys.retire(), renewalStash.retire()]));
   // The keys that sign as this device and open what it was sealed, first.
   await step("device keys", () => forgetDeviceKeys(store));
   await step("local wrap key", () => forgetLocalWrapKey(store));

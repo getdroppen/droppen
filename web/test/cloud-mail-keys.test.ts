@@ -22,7 +22,7 @@ import { type KeyStoreChange, MemoryKeyStore } from "../src/lib/e2e/index.js";
 import { CloudAccount, type CrossTab } from "../src/lib/hub/account.js";
 import { KEYRING_RETRY_MS } from "../src/lib/hub/account/limits.js";
 import { MAIL_KEY_REQUEST, MAIL_USER_KEY } from "../src/lib/hub/api.js";
-import { keysStoredMessage } from "../src/lib/hub/keyring.js";
+import { forgetLocalWrapKey, keysStoredMessage } from "../src/lib/hub/keyring.js";
 import { browserOf, createV2Genesis, FakeCourier, FakeKeysHub, HUB_ORIGIN, pairBrowser } from "./fake-keys-hub.js";
 
 /** A memory key store whose transactions (`update`) fail while `refuse` is set: as a disk that is full at the commit. */
@@ -372,4 +372,94 @@ test("a keyring read under way when the account stops tells nothing once it land
   release();
   await turns();
   assert.equal(changes, before, "nothing told after the stop");
+});
+
+/** What `store` keeps of the keys sealed under the device-local wrap key: that key, and every account's user keys with their lists. */
+async function sealedHere(store: MemoryKeyStore) {
+  return { wrap: await store.get("local-wrap/v1"), userKeys: [...(await store.list("uk/")), ...(await store.list("uk-epochs/"))] };
+}
+
+test("a look at the mail under way when this device is wiped keeps nothing it brings: no local wrap key, no user key, nothing acknowledged", async () => {
+  const store = new MemoryKeyStore();
+  const { hub, a } = await keyInTheMail(store);
+  // The hub's answer held up while the device is wiped (removed, or signed out for good).
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  let asked = false;
+  const mailbox = a.api.mailbox.bind(a.api);
+  a.api.mailbox = async (token) => {
+    const mail = await mailbox(token);
+    asked = true;
+    await held;
+    return mail;
+  };
+  const looking = a.receiveMail();
+  while (!asked) await turns(1);
+  await a.wipe();
+  answer();
+  assert.equal(await looking, 0);
+  assert.deepEqual(await sealedHere(store), { wrap: undefined, userKeys: [] });
+  assert.ok(hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY), "the mail is not acknowledged");
+});
+
+/** A memory key store whose reads of the device-local wrap key wait while `hold` is set. */
+class HeldWrapReads extends MemoryKeyStore {
+  hold: Promise<void> | null = null;
+  reading = false;
+  override async get(name: string): Promise<unknown> {
+    if (name === "local-wrap/v1" && this.hold) {
+      this.reading = true;
+      await this.hold;
+    }
+    return super.get(name);
+  }
+}
+
+test("a user key from the mail being stored when this device is wiped is not kept, and makes no local wrap key again", async () => {
+  const store = new HeldWrapReads();
+  const { hub, a } = await keyInTheMail(store);
+  // The local wrap key gone (a browser that dropped it): the key from the mail makes a new one — its read held up as the wipe starts.
+  await forgetLocalWrapKey(store);
+  let release!: () => void;
+  store.hold = new Promise<void>((resolve) => (release = resolve));
+  const looking = a.receiveMail().catch(() => 0);
+  while (!store.reading) await turns(1);
+  const wiping = a.wipe();
+  await turns();
+  store.hold = null;
+  release();
+  await wiping;
+  await looking;
+  assert.deepEqual(await sealedHere(store), { wrap: undefined, userKeys: [] });
+  assert.ok(hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_USER_KEY), "the mail is not acknowledged");
+});
+
+test("a keyring read under way when the account stops keeps nothing of what it brings, in memory or on the device", async () => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  const tab = browserTabs();
+  const page = await CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: tab() });
+  await page.sync();
+  await page.keyring.refresh();
+  const before = page.keyring.list().map((e) => e.name);
+  const cachedBefore = await a.store.get(`keyring/${page.account}`);
+  // The hub's keyring, read for a key another page stored, answers once the account has stopped — with a blob more.
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  let asked = false;
+  const keys = page.api.keys.bind(page.api);
+  page.api.keys = async (token) => {
+    const list = await keys(token);
+    asked = true;
+    await held;
+    return [...list, { name: "mk/m-9/0/0/d-9", blob: new Uint8Array([1, 2, 3]), updatedMs: 1 }];
+  };
+  tab().post(keysStoredMessage(page.account));
+  while (!asked) await turns(1);
+  page.stopSession();
+  answer();
+  await turns();
+  assert.deepEqual(page.keyring.list().map((e) => e.name), before, "nothing new in memory");
+  assert.deepEqual(await a.store.get(`keyring/${page.account}`), cachedBefore, "nor in the copy on the device");
 });
