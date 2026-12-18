@@ -32,6 +32,7 @@ import {
   writeSessionDraft,
 } from "@/features/sessions/session-draft";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
+import { useListedDecisions } from "@/features/sessions/decision-flight";
 import {
   activityBanner,
   backgroundPanel,
@@ -306,6 +307,8 @@ export const Composer = memo(function Composer({
   const runtime = useMachineRuntime();
   const api = runtime.api;
   const session = useSessionRef(source, id);
+  // What became of a decision is told by every request the state lists, not only by the cards drawn.
+  useListedDecisions(session, detail.permissions, detail.questions);
   const draftKey = sessionDraftKey(session);
   const [initialDraft] = useState(() => {
     const storage = safeLocalStorage();

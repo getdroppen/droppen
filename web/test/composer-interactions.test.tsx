@@ -420,3 +420,72 @@ test("a session busy with a turn (it takes no message now) still has its permiss
   await until("decided", () => decisions(posted).length === 1);
   assert.equal(decisions(posted)[0]!.path, `/api/sessions/acp/${id}/permissions/perm-1`);
 });
+
+/* ── an unanswered decision, and the session's own record of the request ── */
+
+const { decisionTiming } = await import("../src/features/sessions/decision-flight.js");
+
+/** Decisions given up on after `ms` here, not after the app's twenty seconds. */
+function quickDecisions(t: test.TestContext, ms = 80) {
+  const was = decisionTiming.timeoutMs;
+  decisionTiming.timeoutMs = ms;
+  t.after(() => void (decisionTiming.timeoutMs = was));
+}
+
+/** `device`, whose decisions never answer, and whose list of the session's prompts reads as `look` says. */
+function unanswering(posted: Posted[], look: () => Promise<Response> | Response): Transport {
+  const base = device(posted);
+  return {
+    ...base,
+    fetch: async (request: Request) => {
+      const url = new URL(request.url, "http://device.test");
+      if (request.method === "POST" && url.pathname.includes("/permissions/")) {
+        posted.push({ path: url.pathname, body: ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown> });
+        return new Promise<Response>(() => {});
+      }
+      if (request.method === "GET" && url.pathname.endsWith("/permissions")) return look();
+      return base.fetch(request);
+    },
+  };
+}
+
+const unreadable = () => Response.json({ error: "unreachable" }, { status: 502 });
+const unknownNote = () => document.querySelector("[data-permission-unconfirmed]");
+
+test("a decision left unknown, its request listed decided (its card gone, only pending ones are drawn) and then pending again: it can be decided again", async (t) => {
+  quickDecisions(t);
+  const posted: Posted[] = [];
+  const id = "s-listed-again";
+  const page = await mountComposer(unanswering(posted, unreadable), "claude", id, feed("claude", id, { permissions: [PERMISSION] }));
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
+  await until("not known", () => unknownNote() !== null, 2000);
+  await page.move(feed("claude", id, { permissions: [{ ...PERMISSION, state: "resolved", selectedOptionId: "deny" }] }));
+  await settle();
+  assert.equal(document.querySelector("[data-permission-id]") === null, true, "decided: no card");
+  // The same request, pending again: the device took the decision back.
+  await page.move(feed("claude", id, { permissions: [PERMISSION] }));
+  await settle();
+  assert.equal(unknownNote() === null, true, "taken back: nothing is left unknown");
+  assert.equal(offered(), true, "and it can be decided again");
+  assert.equal(decisions(posted).length, 1, "by a press only");
+});
+
+test("a look at an unanswered decision that comes back after the session's state has moved on (decided, then pending again) is not written over it", async (t) => {
+  quickDecisions(t);
+  const posted: Posted[] = [];
+  const id = "s-look-late";
+  let answer!: () => void;
+  const looked = new Promise<void>((resolve) => (answer = resolve));
+  const page = await mountComposer(unanswering(posted, () => looked.then(unreadable)), "claude", id, feed("claude", id, { permissions: [PERMISSION] }));
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector<HTMLButtonElement>('[data-permission-option="once"]')!));
+  await settle(200);
+  await page.move(feed("claude", id, { permissions: [{ ...PERMISSION, state: "resolved", selectedOptionId: "deny" }] }));
+  await page.move(feed("claude", id, { permissions: [PERMISSION] }));
+  await act(async () => answer());
+  await settle(100);
+  assert.equal(unknownNote() === null, true, "what the look read is older than what the session's state said since");
+  await until("it can be decided again", offered, 2000);
+  assert.equal(decisions(posted).length, 1, "by a press only");
+});

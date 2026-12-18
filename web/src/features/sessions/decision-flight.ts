@@ -28,8 +28,9 @@
  * the session's state, having listed it decided, lists it open again: taken
  * back ([`noteRecord`]).
  */
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { MachineKey } from "@/lib/machines/key";
+import { questionIsOpen, type QuestionState } from "./session-questions";
 
 /** What a decision decides: the request, on its session, on its machine. */
 export interface DecisionTarget {
@@ -49,6 +50,8 @@ interface Doubt {
   shut: Unconfirmed | null;
   /** The session's state has listed it decided since: listed open after that, it was taken back. */
   listed: boolean;
+  /** Counts what the session's state said of it since ([`noteRecord`]): a look sent before is older than that. */
+  moved: number;
 }
 const doubts = new Map<string, Doubt>();
 const decided = new Map<string, unknown>();
@@ -83,7 +86,7 @@ export function takeDecision(target: DecisionTarget, look = false): boolean {
   const key = keyOf(target);
   if (flying.has(key) || ((doubts.get(key)?.shut ?? null) !== null) !== look) return false;
   flying.add(key);
-  if (!look && !doubts.has(key)) keep(doubts, key, { shut: null, listed: false });
+  if (!look && !doubts.has(key)) keep(doubts, key, { shut: null, listed: false, moved: 0 });
   changed();
   return true;
 }
@@ -137,17 +140,37 @@ export function inDoubt(target: DecisionTarget): boolean {
  */
 export function noteRecord(target: DecisionTarget, open: boolean): void {
   const key = keyOf(target);
-  let moved = !open && decided.delete(key);
+  let told = !open && decided.delete(key);
   const doubt = doubts.get(key);
   if (doubt && !open && !doubt.listed) {
     doubt.listed = true;
-    moved = true;
+    doubt.moved++;
+    told = true;
   } else if (doubt && open && doubt.listed) {
     doubt.listed = false;
     doubt.shut = null;
-    moved = true;
+    doubt.moved++;
+    told = true;
   }
-  if (moved) changed();
+  if (told) changed();
+}
+
+/**
+ * [`noteRecord`] for every request the session's state lists, open or not:
+ * a card is drawn only for some of them (a permission while it is pending, a
+ * question while its row is in the window), and one gone from the screen
+ * must still hear it listed decided, and taken back.
+ */
+export function useListedDecisions(
+  session: { machine: MachineKey; source: string; id: string },
+  permissions: readonly { requestId: string; state: string }[] | null | undefined,
+  questions: readonly { requestId: string; state: QuestionState }[] | null | undefined,
+): void {
+  const { machine, source, id } = session;
+  useEffect(() => {
+    for (const permission of permissions ?? []) noteRecord({ machine, source, id, requestId: permission.requestId }, permission.state === "pending");
+    for (const question of questions ?? []) noteRecord({ machine, source, id, requestId: question.requestId }, questionIsOpen(question.state));
+  }, [machine, source, id, permissions, questions]);
 }
 
 /** Whether a decision on `target` is on its way, from this card or any other. */
@@ -251,14 +274,17 @@ export async function sendDecision<T>(target: DecisionTarget, post: (signal: Abo
 /** Ask the device what became of a decision on `target` that went unanswered; as [`sendDecision`], it never settles one. */
 export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<T>): Promise<never> {
   const key = keyOf(target);
+  const sent = doubts.get(key)?.moved ?? 0;
   let record: T | null | typeof TIMED_OUT;
   try {
     record = await within(decisionTiming.timeoutMs, route.look);
   } catch {
     record = TIMED_OUT;
   }
-  const doubt = doubts.get(key) ?? { shut: null, listed: false };
+  const doubt = doubts.get(key) ?? { shut: null, listed: false, moved: 0 };
   if (!doubts.has(key)) keep(doubts, key, doubt);
+  // The session's state has said more of it since the look was sent: what the look read is older.
+  if (doubt.moved !== sent) throw new DecisionUnconfirmed();
   if (record !== TIMED_OUT && record !== null && route.open(record)) {
     doubt.shut = null;
     doubt.listed = false;
