@@ -192,9 +192,17 @@ impl Handle {
     }
 
     pub(crate) async fn try_send(&self, message: Message, placement: Placement) -> Result<Result<Sent, InjectError>, SendStopped> {
-        let (reply, rx) = oneshot::channel();
+        let answer = self.hand_over(message, placement)?;
+        answer.await.map_err(|_| SendStopped)
+    }
+
+    /// Put `message` in line for the driver, behind every command sent
+    /// before it, and return where the driver's answer to it comes; as
+    /// [`Handle::try_send`] does, without waiting for that answer.
+    pub(crate) fn hand_over(&self, message: Message, placement: Placement) -> Result<oneshot::Receiver<Result<Sent, InjectError>>, SendStopped> {
+        let (reply, answer) = oneshot::channel();
         self.tx.send(Cmd::Send { message, placement, reply }).map_err(|_| SendStopped)?;
-        rx.await.map_err(|_| SendStopped)
+        Ok(answer)
     }
 
     pub(crate) async fn send(&self, message: Message, placement: Placement) -> Result<Sent, InjectError> {

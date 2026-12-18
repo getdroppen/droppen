@@ -1,8 +1,9 @@
 //! A session reopened for a message holds the spawn gate only to take its
 //! place: Antigravity is started and the session reloaded outside it, so a
 //! reload that takes minutes holds up no other start — another CLI's, or an
-//! ACP agent's. A message sent meanwhile waits on the place, an archive finds
-//! the session starting, and a reopen given up on leaves nothing behind.
+//! ACP agent's. The message that reopens the session runs first, one sent
+//! meanwhile runs after it, an archive finds the session starting or that
+//! message on its way, and a reopen given up on leaves nothing behind.
 
 use droppen_provider::{InjectError, Sent};
 
@@ -91,6 +92,16 @@ impl Cold {
         std::fs::remove_file(self.work.join("hold_load")).expect("released");
     }
 
+    /// End the fake agy's turns on a prompt with `HOLD_TURN` in it.
+    fn release_turn(&self) {
+        std::fs::write(self.work.join("release_turn"), "1").expect("released");
+    }
+
+    /// Whether a message sent to the session's handle is in its line.
+    fn handed_over(&self) -> bool {
+        self.runs().host.steps().iter().any(|step| step.what == "agent message handed over")
+    }
+
     /// The `session/load`s the fake agy was sent, in order.
     fn loads(&self) -> Vec<serde_json::Value> {
         read_open_events(&self.log)
@@ -133,13 +144,15 @@ async fn gone(pid: u32) {
 
 /// While Antigravity reloads the session the gate is free: another start
 /// takes it at once. The session reads as starting, an archive is refused,
-/// and a second message waits on the session's place rather than starting
-/// another reload; once the reload is done both run, on the one process.
+/// and a second message goes behind the one that reopened the session rather
+/// than starting another reload. Once the reload is done, an archive finds
+/// the first message on its way; both run, in the order they were sent, on
+/// the one process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cold_resume_holds_the_spawn_gate_only_to_take_the_sessions_place() {
     let cold = Cold::new().await;
     cold.hold_load();
-    let first = cold.send("after a while");
+    let first = cold.send("HOLD_TURN after a while");
     until("session/load", || cold.loads().len() == 1).await;
 
     let other_start = tokio::time::timeout(Duration::from_secs(1), cold.providers.gate().permit())
@@ -163,10 +176,20 @@ async fn a_cold_resume_holds_the_spawn_gate_only_to_take_the_sessions_place() {
         .expect_err("starting, so not archived");
     assert!(refused.contains("in progress"), "{refused}");
     let second = cold.send("and another");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!second.is_finished(), "it waits on the session's place");
+    until("the second message to be in line", || cold.handed_over()).await;
+    assert!(!second.is_finished(), "no driver answers it while the session reloads");
 
     cold.release_load();
+    // The first message holds its turn: whenever the archive comes, it finds
+    // that message on its way, or running.
+    let refused = cold
+        .agy()
+        .run()
+        .archive(cold.providers.gate(), &cold.id)
+        .await
+        .expect_err("a message is on its way, so not archived");
+    assert!(refused.contains("in progress"), "{refused}");
+    cold.release_turn();
     for send in [first, second] {
         tokio::time::timeout(Duration::from_secs(20), send)
             .await
@@ -175,6 +198,11 @@ async fn a_cold_resume_holds_the_spawn_gate_only_to_take_the_sessions_place() {
             .expect("taken");
     }
     until("both turns", || cold.prompts().len() == 3).await;
+    assert_eq!(
+        cold.prompts(),
+        ["first turn", "HOLD_TURN after a while", "and another"],
+        "in the order they were sent"
+    );
     let loads = cold.loads();
     assert_eq!(loads.len(), 1, "one reload for both: {loads:?}");
 }

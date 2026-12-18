@@ -45,11 +45,11 @@ use droppen_provider::idle_exit::IdlePolicyOverride;
 use droppen_provider::models::{StartedOn, TURBO_PERMISSION};
 use droppen_provider::{
     require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome,
-    PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, StartAt,
+    PermissionReply, Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, StartAt,
 };
 use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::driver::{Cmd, Driver, DriverInit, Handle, Message, State};
 use crate::models::AgyModels;
@@ -305,8 +305,12 @@ impl AgyRuns {
 
         if let Some(handle) = self.handle(id) {
             let msg = build_message(text, options, explicit_account.clone());
-            if let Ok(result) = handle.try_send(msg, options.placement()).await {
-                return result;
+            if let Ok(answer) = handle.hand_over(msg, options.placement()) {
+                #[cfg(test)]
+                self.host.step("agent message handed over", Source::Agy, Some(id));
+                if let Ok(result) = answer.await {
+                    return result;
+                }
             }
         }
 
@@ -317,24 +321,29 @@ impl AgyRuns {
                 // respawn inside the driver cannot deadlock on SpawnGate.
                 drop(permit);
                 let msg = build_message(text, options, explicit_account.clone());
-                if let Ok(result) = handle.try_send(msg, options.placement()).await {
-                    return result;
+                if let Ok(answer) = handle.hand_over(msg, options.placement()) {
+                    #[cfg(test)]
+                    self.host.step("agent message handed over", Source::Agy, Some(id));
+                    if let Ok(result) = answer.await {
+                        return result;
+                    }
                 }
                 continue;
             }
 
-            // The session's place is taken under the gate, and the session
-            // opened outside it: a reload replays the whole history, and may
-            // be made again in a new process, which no other start waits for.
-            // A message sent meanwhile waits on the placeholder; an archive
-            // finds the session starting.
-            let placeholder = self.placeholder(id);
+            // The session's place is taken under the gate, with this message
+            // first in it, and the session opened outside the gate: a reload
+            // replays the whole history, and may be made again in a new
+            // process, which no other start waits for. A message sent
+            // meanwhile goes behind this one; an archive finds the session
+            // starting, or this message on its way.
+            let msg = build_message(text, options, explicit_account.clone());
+            let (placeholder, answer) = self.placeholder(id, msg, options.placement());
             #[cfg(test)]
             self.host.step("agent placeholder", Source::Agy, Some(id));
             drop(permit);
-            let (handle, account_id) = self.cold_open_session(id, options, placeholder).await?;
-            let msg = build_message(text, options, account_id);
-            if let Ok(result) = handle.try_send(msg, options.placement()).await {
+            self.cold_open_session(id, options, placeholder).await?;
+            if let Ok(result) = answer.await {
                 return result;
             }
         }
@@ -356,26 +365,38 @@ impl AgyRuns {
     }
 
     /// Take session `id`'s place in the map for a process about to start
-    /// ([`Placeholder`]). Under the spawn gate.
-    fn placeholder(self: &Arc<Self>, id: &str) -> Placeholder {
+    /// ([`Placeholder`]), with `message` first in it: one sent once the place
+    /// is taken goes behind it. Under the spawn gate. The driver's answer to
+    /// `message` comes on the receiver returned.
+    fn placeholder(
+        self: &Arc<Self>,
+        id: &str,
+        message: Message,
+        placement: Placement,
+    ) -> (Placeholder, oneshot::Receiver<Result<Sent, InjectError>>) {
         let (tx, cmds) = mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State {
             preparing: true,
             ..State::default()
         }));
         let handle = Handle::new(tx, state.clone());
+        // In line before the place is in the map, so first. A channel whose
+        // other end is still here takes it; were it refused, the answer would
+        // end at once and the message be sent again, as when a driver stops.
+        let answer = handle.hand_over(message, placement).unwrap_or_else(|_| oneshot::channel().1);
         self.handles
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned(), handle.clone());
         self.host.announce(Source::Agy, id);
-        Placeholder {
+        let placeholder = Placeholder {
             runs: self.clone(),
             id: id.to_owned(),
             handle,
             state,
             cmds: Some(cmds),
-        }
+        };
+        (placeholder, answer)
     }
 
     /// Start Antigravity for session `id` and reopen it, or open it anew when
@@ -470,11 +491,16 @@ impl AgyRuns {
 
         let opened_state = State::opened(opened.options, opened.modes, opened.available_models, turbo, account_id.clone());
         let (handle, state, cmds) = match placeholder {
-            // The messages that waited on it are in its channel already, and
-            // the driver takes them first.
+            // The message that reopened the session, and those sent while it
+            // did, are in its channel already, in the order they came: the
+            // driver takes them first. Starting still, until it does
+            // ([`Driver::run`]).
             Some(mut placeholder) => {
                 let cmds = placeholder.cmds.take().expect("a placeholder is taken over once");
-                *placeholder.state.lock().unwrap_or_else(|e| e.into_inner()) = opened_state;
+                *placeholder.state.lock().unwrap_or_else(|e| e.into_inner()) = State {
+                    preparing: true,
+                    ..opened_state
+                };
                 (placeholder.handle.clone(), placeholder.state.clone(), cmds)
             }
             None => {
@@ -536,11 +562,12 @@ struct SpawnDriverArgs {
 }
 
 /// The place of a session being reopened, in [`AgyRuns::handles`] while its
-/// agent starts: the session reads as starting, a message sent meanwhile
-/// waits on it, an archive finds it busy, and no second start begins for it.
-/// Its driver takes it over ([`AgyRuns::spawn_driver`]). Dropped before then
-/// — the open failed, or was given up on — it goes, and the messages that
-/// waited on it with it, each then sent again as it would have been.
+/// agent starts: the session reads as starting, the message that reopens it
+/// is first in line, one sent meanwhile waits behind it, an archive finds it
+/// busy, and no second start begins for it. Its driver takes it over
+/// ([`AgyRuns::spawn_driver`]). Dropped before then — the open failed, or was
+/// given up on — it goes, and the messages that waited on it with it, each
+/// then sent again as it would have been.
 struct Placeholder {
     runs: Arc<AgyRuns>,
     id: String,

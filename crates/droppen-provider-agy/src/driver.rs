@@ -159,6 +159,9 @@ impl Driver {
     }
 
     pub(crate) async fn run(mut self) {
+        // A session reopened for a message reads as starting until here; the
+        // message is the first command in line, taken next.
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
         let mut policy_rx = droppen_provider::idle_exit::subscribe();
         let mut hold_tick = tokio::time::interval(Duration::from_secs(5));
         hold_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
