@@ -1690,3 +1690,6 @@ async fn legacy_unbound_agy_session_lazily_binds_to_agy_local_on_resume() {
         "legacy unbound AGY session must be lazily bound to AGY Local"
     );
 }
+
+/// Reopening an idle session's conversation, or not.
+mod reopen_refusal;
