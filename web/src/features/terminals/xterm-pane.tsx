@@ -5,7 +5,7 @@ import { LiveDot } from "@/components/live-dot";
 import { useShowingCopy } from "@/features/machines/copy-mode";
 import { isTerminalGoneFrame, RECONNECT_STABLE_MS, reconnectDelay, terminalInput } from "@/features/terminals/reconnect";
 import { useEnsureLive, useMachineRuntime } from "@/lib/machines/context";
-import type { SocketLike } from "@/lib/transport";
+import type { SocketLike, Transport } from "@/lib/transport";
 import { noteWsFailure } from "@/lib/ws-url";
 import { holdInView } from "@/lib/kb-native";
 
@@ -26,7 +26,300 @@ const XTERM_THEME = {
 };
 
 /** What the pane's socket is doing, as far as the user needs to care. */
-type LinkState = "connecting" | "attached" | "reconnecting" | "gone";
+export type LinkState = "connecting" | "attached" | "reconnecting" | "gone";
+
+/** `WebSocket.OPEN`. */
+const OPEN = 1;
+
+/** What {@link linkTerminal} draws on: the pane's xterm. */
+export interface TerminalScreen {
+  readonly cols: number;
+  readonly rows: number;
+  reset(): void;
+  write(data: string): void;
+  /** Write an attach's replay (`terminalInput`'s `writeReplay`). */
+  writeReplay(data: string): void;
+}
+
+/**
+ * How long the page has to have been out of sight before a terminal's socket
+ * is doubted when it comes back: a phone asleep that long may have lost it
+ * without a word. Long enough that a look at another tab costs no repaint.
+ */
+export const AWAY_MS = 30_000;
+
+/**
+ * A dial started this recently is the fresh one: the next signal of a burst
+ * (online, then the network change) leaves it to finish.
+ */
+const FRESH_MS = 1_000;
+
+type Listening = { addEventListener?: (type: string, fn: () => void) => void; removeEventListener?: (type: string, fn: () => void) => void };
+
+/** Where {@link watchStale} hears the page; the page's own unless a test says otherwise. */
+export interface StaleSources {
+  document?: Listening & { visibilityState?: string };
+  window?: Listening;
+  connection?: Listening;
+  now?: () => number;
+}
+
+/**
+ * Call `onStale` when the page comes back from long enough away to doubt a
+ * socket it had: in view again after {@link AWAY_MS} out of sight at least,
+ * or online again or on another network (`navigator.connection`'s change) —
+ * a socket that slept through either can still be called open, with nothing
+ * it sends arriving. A focus, or a look at another tab, is not. Told once the
+ * page is in view; returns the stop.
+ *
+ * The events `lib/page-resume.ts` hears for the same reason, heard here: that
+ * module is cloud mode's, which the local app's boot, the pane among it, may
+ * not hold (`build/local-boot.ts`), and the pane's one lazy chunk is xterm's
+ * own (`test/terminal-chunk-stability.test.ts`).
+ */
+export function watchStale(onStale: () => void, sources: StaleSources = {}): () => void {
+  const g = globalThis as { document?: StaleSources["document"]; navigator?: { connection?: Listening } };
+  const doc = sources.document ?? g.document;
+  const win = sources.window ?? (globalThis as Listening);
+  const connection = sources.connection ?? g.navigator?.connection;
+  const now = sources.now ?? Date.now;
+  let hiddenAt: number | null = doc?.visibilityState === "hidden" ? now() : null;
+  let moved = false;
+  const check = () => {
+    if (doc?.visibilityState === "hidden") return;
+    const away = hiddenAt !== null && now() - hiddenAt >= AWAY_MS;
+    hiddenAt = null;
+    if (!away && !moved) return;
+    moved = false;
+    onStale();
+  };
+  const visibility = () => {
+    if (doc?.visibilityState === "hidden") hiddenAt ??= now();
+    else check();
+  };
+  const network = () => {
+    moved = true;
+    check();
+  };
+  doc?.addEventListener?.("visibilitychange", visibility);
+  win.addEventListener?.("online", network);
+  connection?.addEventListener?.("change", network);
+  return () => {
+    doc?.removeEventListener?.("visibilitychange", visibility);
+    win.removeEventListener?.("online", network);
+    connection?.removeEventListener?.("change", network);
+  };
+}
+
+export interface TerminalLinkOptions {
+  id: string;
+  /** The machine's transport as it is at each attempt (`lib/machines`). */
+  transport: () => Pick<Transport, "socketUrl" | "openSocket" | "tunneled">;
+  screen: TerminalScreen;
+  setLink: (state: LinkState) => void;
+  /** A socket closed, the `streak`-th attempt in a row to (`noteWsFailure`). */
+  failed: (streak: number) => void;
+  /** Whether the pane is on screen. */
+  visible: () => boolean;
+  /** Where the page coming back from far enough away is heard (default {@link watchStale}). */
+  stale?: (fn: () => void) => () => void;
+}
+
+export interface TerminalLink {
+  /** Keys and the terminal's answers, for the pty: dropped unless the socket is attached. */
+  input(data: string): void;
+  resize(cols: number, rows: number): void;
+  /** The pane is on screen again. */
+  shown(): void;
+  dispose(): void;
+}
+
+/**
+ * The pane's socket to terminal `id`: attached, re-attached with a backoff
+ * whenever it drops, until the server says the terminal is gone.
+ *
+ * Attached means the server has sent the attach's first frame (its replay,
+ * sent on every attach: `crates/droppen-workbench/src/terminals/routes.rs`),
+ * not just that the handshake went through: a socket the browser still calls
+ * open may be one a phone slept through. Keys go out only on an attached
+ * socket; the ones typed before are dropped, never kept for later, since the
+ * shell they would land in may no longer be the one they were typed at.
+ *
+ * And when the page comes back from long enough away ({@link watchStale}),
+ * a direct socket is re-attached at once rather than trusted: on screen now,
+ * off screen once it is shown. One reached through the machine's channel
+ * (`tunneled`) is left to that channel, which has its own way back.
+ */
+export function linkTerminal({ id, transport, screen, setLink, failed, visible, stale = watchStale }: TerminalLinkOptions): TerminalLink {
+  let socket: SocketLike | null = null;
+  /** Whether {@link socket} has painted the attach: keys go out on it. */
+  let attached = false;
+  let disposed = false;
+  /** The server said the terminal is gone: nothing more to dial. */
+  let ended = false;
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Which dial is the current one, and when it started: a later one supersedes it. */
+  let dial = 0;
+  let dialedAt = 0;
+  /** The page came back while the pane was off screen: re-attach once it is shown. */
+  let doubted = false;
+  /** Set by the first successful attach: a later one is re-attaching. */
+  let attachedBefore = false;
+
+  const send = (message: unknown) => {
+    if (socket?.readyState === OPEN) socket.send(JSON.stringify(message));
+  };
+
+  /** Let go of `ws`: nothing it says from here on reaches the pane. */
+  const retire = (ws: SocketLike) => {
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.close();
+  };
+
+  const retry = () => {
+    timer = setTimeout(connect, reconnectDelay(attempt++));
+  };
+
+  const connect = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    const mine = ++dial;
+    dialedAt = Date.now();
+    // A login-protected server wants a one-shot ticket in the URL, which is a
+    // round-trip; the pane may be gone by the time it lands, or have dialed
+    // again. Through the machine's transport as it is at each attempt
+    // (`lib/machines`).
+    void transport()
+      .socketUrl(`/api/terminals/${id}/ws`)
+      .then(
+        (url) => {
+          if (!disposed && mine === dial) attach(url);
+        },
+        () => {
+          // No ticket, no attach: keep the same escalating backoff.
+          if (disposed || mine !== dial) return;
+          setLink("reconnecting");
+          retry();
+        },
+      );
+  };
+
+  const attach = (url: string) => {
+    let ws: SocketLike;
+    try {
+      ws = transport().openSocket(url);
+    } catch {
+      // No socket to be had (the machine closed on the page as this
+      // landed): a failed attempt, not an error left unhandled.
+      setLink("reconnecting");
+      retry();
+      return;
+    }
+    socket = ws;
+    attached = false;
+    let firstFrame = true;
+    let gone = false;
+    let openedAt = 0;
+    // A re-attach opens with a full-screen repaint, so the rows left over from
+    // the dropped connection have to go — but not before the repaint arrives,
+    // or the pane blinks empty for the whole outage. The first attach paints
+    // into an already empty terminal and needs no reset at all.
+    //
+    // What makes "not before the repaint arrives" safe is that the server
+    // sends a frame on every attach, empty replay and all. Without that
+    // promise a terminal with nothing buffered left this armed until the
+    // user's next keystroke produced output, and the reset then wiped a
+    // screen they were reading.
+    const pendingReset = attachedBefore;
+
+    ws.onopen = () => {
+      if (socket !== ws) return;
+      openedAt = Date.now();
+      // Re-assert the grid: the pane may have been resized while the socket
+      // was down, and the server sizes the screen it repaints from this.
+      ws.send(JSON.stringify({ type: "resize", cols: screen.cols, rows: screen.rows }));
+    };
+    ws.onmessage = (e) => {
+      if (socket !== ws || typeof e.data !== "string") return;
+      if (!firstFrame) {
+        screen.write(e.data);
+        return;
+      }
+      firstFrame = false;
+      if (isTerminalGoneFrame(e.data)) {
+        // End of the line for this terminal. Leave the last output on
+        // screen — unreset — and let the note land under it.
+        gone = true;
+        ended = true;
+        setLink("gone");
+        screen.write(e.data);
+        return;
+      }
+      attachedBefore = true;
+      attached = true;
+      // Attached since the page came back: as fresh as a re-attach would be.
+      doubted = false;
+      setLink("attached");
+      if (pendingReset) screen.reset();
+      screen.writeReplay(e.data);
+    };
+    ws.onclose = () => {
+      if (disposed || socket !== ws) return;
+      socket = null;
+      attached = false;
+      if (gone) return;
+      // An attach that held for a while earns a fresh backoff; one that was
+      // dropped straight away keeps escalating.
+      if (openedAt > 0 && Date.now() - openedAt >= RECONNECT_STABLE_MS) attempt = 0;
+      setLink("reconnecting");
+      // A handshake refused for want of a ticket looks exactly like this, so
+      // a run of them asks whether this browser is still logged in.
+      failed(attempt + 1);
+      retry();
+    };
+  };
+
+  /** The page is back from far enough away: dial again now, rather than trust what it had. */
+  const redial = () => {
+    if (disposed || ended || transport().tunneled) return;
+    if (!visible()) {
+      doubted = true;
+      return;
+    }
+    doubted = false;
+    // A dial still under way that started a moment ago is already the fresh one.
+    if (!attached && timer === undefined && Date.now() - dialedAt < FRESH_MS) return;
+    if (socket) retire(socket);
+    socket = null;
+    attached = false;
+    attempt = 0;
+    setLink("reconnecting");
+    connect();
+  };
+
+  connect();
+  const unwatch = stale(redial);
+
+  return {
+    input: (data) => {
+      if (attached) send({ type: "input", data });
+    },
+    resize: (cols, rows) => send({ type: "resize", cols, rows }),
+    shown: () => {
+      if (doubted) redial();
+    },
+    dispose() {
+      disposed = true;
+      unwatch();
+      clearTimeout(timer);
+      if (socket) retire(socket);
+      socket = null;
+    },
+  };
+}
 
 type XtermKit = typeof import("./xterm-kit");
 type XtermPaneProps = { id: string; visible: boolean };
@@ -43,6 +336,8 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
   const runtime = useMachineRuntime();
   // A terminal is the machine itself in use: live, never its copy.
   useEnsureLive();
+  const linkRef = useRef<TerminalLink | null>(null);
+  const visibleRef = useRef(visible);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -75,104 +370,28 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
     // observer below refits it (`lib/kb-native.ts`).
     const unhold = holdInView(el);
 
-    let socket: SocketLike | null = null;
-    let disposed = false;
-    let attempt = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    /** Set by the first successful attach: a later one is re-attaching. */
-    let attachedBefore = false;
+    const input = terminalInput(term, (data) => linked.input(data));
+    const linked = linkTerminal({
+      id,
+      transport: () => runtime.transport,
+      screen: {
+        get cols() {
+          return term.cols;
+        },
+        get rows() {
+          return term.rows;
+        },
+        reset: () => term.reset(),
+        write: (data) => term.write(data),
+        writeReplay: (data) => input.writeReplay(data),
+      },
+      setLink,
+      failed: (streak) => noteWsFailure(streak, runtime.key),
+      visible: () => visibleRef.current,
+    });
+    linkRef.current = linked;
 
-    const send = (message: unknown) => {
-      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-    };
-    const input = terminalInput(term, (data) => send({ type: "input", data }));
-
-    const connect = () => {
-      // A login-protected server wants a one-shot ticket in the URL, which is a
-      // round-trip; the pane may be gone by the time it lands. Through the
-      // machine's transport as it is at each attempt (`lib/machines`).
-      void runtime.transport.socketUrl(`/api/terminals/${id}/ws`).then(attach, () => {
-        // No ticket, no attach: keep the same escalating backoff.
-        if (disposed) return;
-        setLink("reconnecting");
-        timer = setTimeout(connect, reconnectDelay(attempt++));
-      });
-    };
-
-    const attach = (url: string) => {
-      if (disposed) return;
-      let ws: ReturnType<typeof runtime.transport.openSocket>;
-      try {
-        ws = runtime.transport.openSocket(url);
-      } catch {
-        // No socket to be had (the machine closed on the page as this
-        // landed): a failed attempt, not an error left unhandled.
-        setLink("reconnecting");
-        timer = setTimeout(connect, reconnectDelay(attempt++));
-        return;
-      }
-      socket = ws;
-      let firstFrame = true;
-      let gone = false;
-      let openedAt = 0;
-      // A re-attach opens with a full-screen repaint, so the rows left over from
-      // the dropped connection have to go — but not before the repaint arrives,
-      // or the pane blinks empty for the whole outage. The first attach paints
-      // into an already empty terminal and needs no reset at all.
-      //
-      // What makes "not before the repaint arrives" safe is that the server
-      // sends a frame on every attach, empty replay and all
-      // (`crates/droppen-server/src/terminals/routes.rs`). Without that promise a terminal
-      // with nothing buffered left this armed until the user's next keystroke
-      // produced output, and the reset then wiped a screen they were reading.
-      let pendingReset = attachedBefore;
-
-      ws.onopen = () => {
-        openedAt = Date.now();
-        attachedBefore = true;
-        setLink("attached");
-        // Re-assert the grid: the pane may have been resized while the socket
-        // was down, and the server sizes the screen it repaints from this.
-        ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      };
-      ws.onmessage = (e) => {
-        if (typeof e.data !== "string") return;
-        const replay = firstFrame;
-        if (firstFrame) {
-          firstFrame = false;
-          if (isTerminalGoneFrame(e.data)) {
-            // End of the line for this terminal. Leave the last output on
-            // screen — unreset — and let the note land under it.
-            gone = true;
-            setLink("gone");
-            term.write(e.data);
-            return;
-          }
-        }
-        if (pendingReset) {
-          pendingReset = false;
-          term.reset();
-        }
-        if (replay) input.writeReplay(e.data);
-        else term.write(e.data);
-      };
-      ws.onclose = () => {
-        if (disposed || socket !== ws) return;
-        socket = null;
-        if (gone) return;
-        // An attach that held for a while earns a fresh backoff; one that was
-        // dropped straight away keeps escalating.
-        if (openedAt > 0 && Date.now() - openedAt >= RECONNECT_STABLE_MS) attempt = 0;
-        setLink("reconnecting");
-        // A handshake refused for want of a ticket looks exactly like this, so
-        // a run of them asks whether this browser is still logged in.
-        noteWsFailure(attempt + 1, runtime.key);
-        timer = setTimeout(connect, reconnectDelay(attempt++));
-      };
-    };
-    connect();
-
-    const resizeSub = term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
+    const resizeSub = term.onResize(({ cols, rows }) => linked.resize(cols, rows));
 
     // Coalesce refit into one per frame; split-drag fires the observer rapidly.
     let raf = 0;
@@ -185,21 +404,23 @@ function XtermCanvas({ id, visible, kit }: XtermPaneProps & { kit: XtermKit }) {
     observer.observe(el);
 
     return () => {
-      disposed = true;
       fitRef.current = null;
-      clearTimeout(timer);
+      linkRef.current = null;
       observer.disconnect();
       cancelAnimationFrame(raf);
       input.dispose();
       resizeSub.dispose();
-      socket?.close();
+      linked.dispose();
       unhold();
       term.dispose();
     };
   }, [id, runtime, kit]);
 
   useEffect(() => {
+    visibleRef.current = visible;
     if (!visible) return;
+    // Back on screen: a re-attach the page coming back asked for while it was off screen.
+    linkRef.current?.shown();
     // The pane just became visible; measurements were 0 while hidden.
     const raf = requestAnimationFrame(() => fitRef.current?.fit());
     return () => cancelAnimationFrame(raf);
