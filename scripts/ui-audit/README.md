@@ -52,7 +52,14 @@ can see:
 - select: border change on hover, chevron rotated while open, row height,
   selected row visually distinct from a normal one, a check, an empty-state
   sentence;
-- no border radius and no drop shadow on controls.
+- V1/V2 on controls and, where a fixture runs them, every visible element:
+  each corner on the ladder (0, 2, 3, 4, 5, 6 or 8px; a `[data-shape]` dot or
+  radio circle may be round, nothing else over 8px); a box drawn inside
+  another's corner, closer to both edges than the outer radius, concentric
+  (the same inset on both axes, outer radius = inner radius + inset; a square
+  box in a corner that clips it is fine); and no drop shadow except one of the
+  two elevation tokens (`--shadow-card`, `--shadow-popover`), inset strokes
+  aside.
 
 The `devices` fixture adds: two or more card columns at desktop, one 1px card
 frame, 16px card padding, a card at least 88px tall, a hover that changes the
@@ -94,7 +101,7 @@ margin at either width; the segmented views at 32px, their words whole and
 word for word; the three actions at 28px, whole and inside the dialog (the
 toolbar wraps on a phone); every line mono at 11px, wrapping inside the list
 with no sideways scroll, scrolled to the newest line; each page of the log
-under a line of its own; square corners and no drop shadow; colour only on a
+under a line of its own; V1/V2 corners and shadows; colour only on a
 level marked as a signal (the neutral tokens, the ink included, are not
 colour); and, closed (`&view=setting`), the row under 「这台设备」 on the
 direct-connection row's edges with its 28px action (36px on touch). Outputs
@@ -120,7 +127,8 @@ The `no-copy` fixture is the foot of a session with no copy on this device yet:
 the session composer's box, read-only, its placeholder the reason the offline
 copy gives — the device offline (only when the hub says so), or only the copy
 missing (online, or not said yet). In English, zh-CN, zh-TW and ja: the words
-themselves, the box disabled with its 1px square frame, and the reason whole
+themselves, the box disabled with its 1px frame (its corner on the ladder, no
+shadow but a token's), and the reason whole
 in the box at either width, no line of it cut off (a phone sets form text at
 16px, and the longest take two lines there). Outputs `no-copy-<theme>-<viewport>.png` and
 `no-copy-<lang>-…` for each other language, the fixture alone.
@@ -142,7 +150,8 @@ Then the same session once the machine has answered
 (`&state=live`): no banner, the box free, and the session's own model, effort,
 permission, account quota and context in the row and its account in the
 header, with the name its running CLI goes by on a chip in the metadata row:
-20px, square, mono 11px, the name whole, titled with what the name is for (in
+20px, its corner on the ladder, mono 11px, the name whole, titled with what
+the name is for (in
 English and zh-CN). How far the composer's top edge, its row and the header's metadata
 moved between the two is in `measurements.json` (`session-from-copy-shift`).
 And the same session with the machine away (`&state=offline`): the page on
@@ -178,7 +187,7 @@ session, Escape closes it, and it stays inside the viewport. Outputs
 The `mcp-notice` fixture (`web/ui-audit/mcp-notice.tsx`) draws a session's
 lines about the extra MCP servers it runs without, between ordinary turns, in
 both transcript styles. It checks that each is a warn signal naming its
-servers, square, with nothing overflowing, and writes
+servers, V1/V2 corners and shadows, with nothing overflowing, and writes
 `mcp-notice-<theme>-<viewport>.png`, plus `mcp-notice-<lang>-light-desktop.png`
 for each language the app ships.
 

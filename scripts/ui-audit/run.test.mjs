@@ -6,11 +6,13 @@ import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { inspectVisualInvariants, RADIUS_LADDER, RULES } from "./lib/invariants.mjs";
 
 const execFileAsync = promisify(execFile);
 const script = fileURLToPath(new URL("./run.mjs", import.meta.url));
@@ -101,3 +103,95 @@ for (const mode of [
     }
   });
 }
+
+test("V1: a corner on the ladder passes; off it, or over 8px, it does not", () => {
+  const box = { w: 40, h: 20 };
+  for (const r of RADIUS_LADDER) assert.equal(RULES.radiusProblem(`${r}px`, box), null, `${r}px`);
+  assert.equal(RULES.radiusProblem("4px 6px", box), null, "an elliptical corner of two steps");
+  assert.equal(RULES.radiusProblem("1px", box), "radius-off-ladder");
+  assert.equal(RULES.radiusProblem("7px", box), "radius-off-ladder");
+  assert.equal(RULES.radiusProblem("12px", box), "radius-over-ladder");
+  assert.equal(RULES.radiusProblem("999px", box), "radius-over-ladder", "a capsule");
+  assert.equal(RULES.radiusProblem("3.35544e+07px", box), "radius-over-ladder", "rounded-full off a [data-shape]");
+  assert.equal(RULES.radiusProblem("50%", box), "radius-over-ladder");
+});
+
+test("V2: a drop shadow is one of the elevation tokens; strokes and empty layers are not elevation", () => {
+  const card = "rgba(0, 0, 0, 0.65) 0px 14px 32px -14px";
+  const tokens = [RULES.elevation(card), RULES.elevation("rgba(0, 0, 0, 0.75) 0px 28px 64px -16px")];
+  const empty = "rgba(0, 0, 0, 0) 0px 0px 0px 0px";
+  assert.equal(RULES.shadowProblem(`${empty}, ${empty}, ${empty}, ${empty}, ${card}`, tokens), null, "Tailwind's `shadow-card`");
+  assert.equal(RULES.shadowProblem("none", tokens), null);
+  assert.equal(RULES.shadowProblem("rgb(52, 59, 67) 0px 0px 0px 1px inset", tokens), null, "an inset stroke");
+  assert.equal(RULES.shadowProblem("rgb(242, 162, 12) 2px 0px 0px 0px inset", tokens), null, "a state edge");
+  assert.equal(RULES.shadowProblem("rgb(15, 17, 21) 0px 0px 0px 1px", tokens), null, "a ring");
+  assert.equal(RULES.shadowProblem("rgba(0, 0, 0, 0.35) 0px 24px 60px -28px", tokens), "shadow-not-token");
+  assert.equal(RULES.shadowProblem(`${card}, rgba(0, 0, 0, 0.5) 0px 2px 6px -2px`, tokens), "shadow-not-token", "a token plus a layer of its own");
+});
+
+test("nesting: a box in another's corner is concentric; one clear of the curve is free", () => {
+  const outer = { x: 0, y: 0, w: 400, h: 120 };
+  const at = (inset) => ({ x: inset, y: inset, w: 100, h: 40 });
+  const verdict = ({ nested, concentric }) => ({ nested, concentric });
+  // The composer's tray 8 = card 5 + 3, a select's popup 6 = row 4 + 2.
+  assert.deepEqual(verdict(RULES.nesting(outer, at(3), 8, 5, "tl")), { nested: true, concentric: true });
+  assert.deepEqual(verdict(RULES.nesting(outer, at(2), 6, 4, "tl")), { nested: true, concentric: true });
+  // Too round inside: 14 against 9, 6px in.
+  assert.deepEqual(verdict(RULES.nesting(outer, at(6), 14, 9, "tl")), { nested: true, concentric: false });
+  // 8 = 4 + 4 on one axis only.
+  assert.deepEqual(verdict(RULES.nesting(outer, { x: 4, y: 6, w: 50, h: 30 }, 8, 4, "tl")), { nested: true, concentric: false });
+  // A square box in the corner.
+  assert.deepEqual(verdict(RULES.nesting(outer, at(0), 6, 0, "tl")), { nested: true, concentric: false });
+  // The send key 8px in from a 5px card corner, and a full-width row 7px under a 6px one: no shared curve.
+  assert.equal(RULES.nesting(outer, at(8), 5, 5, "tl").nested, false);
+  assert.equal(RULES.nesting(outer, { x: 1, y: 7, w: 398, h: 32 }, 6, 0, "tl").nested, false);
+  // The far corners measure from the far edges.
+  const br = RULES.nesting(outer, { x: 297, y: 77, w: 100, h: 40 }, 8, 5, "br");
+  assert.deepEqual([br.dx, br.dy, br.nested, br.concentric], [3, 3, true, true]);
+});
+
+test("in a page, V1/V2 report off-ladder corners, corners that are not concentric and stray shadows", { timeout: 60_000 }, async () => {
+  const { chromium } = createRequire(fileURLToPath(new URL("../../e2e/package.json", import.meta.url)))("@playwright/test");
+  const channel = process.env.UI_AUDIT_CHANNEL;
+  const browser = await chromium.launch({ headless: true, ...(channel ? { channel } : {}) });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<style>
+        :root { --shadow-card: 0 14px 32px -14px rgb(0 0 0 / 0.65); --shadow-popover: 0 28px 64px -16px rgb(0 0 0 / 0.75); }
+        div { box-sizing: border-box; width: 200px; }
+        .tray { padding: 3px; border-radius: 8px; background: #0b0b0e; box-shadow: var(--shadow-card); }
+        .card { height: 60px; border-radius: 5px; background: #1b1c21; }
+        .pop { padding: 2px; border-radius: 6px; background: #1c1d22; }
+        .row { height: 30px; border-radius: 6px; background: #2b2c31; }
+        .fill { height: 20px; background: #f5f5f6; }
+      </style>
+      <main data-fixture-root>
+        <div class="tray"><div class="card" data-testid="card"></div></div>
+        <div class="pop"><div class="row" data-testid="row-too-round"></div></div>
+        <div class="pop" style="padding: 0; overflow: hidden"><div class="fill" data-testid="clipped"></div></div>
+        <div class="pop" style="padding: 0"><div class="fill" data-testid="square-in-corner"></div></div>
+        <div class="pop" style="padding: 0"><div class="fill" style="background: #1c1d22" data-testid="same-surface"></div></div>
+        <button style="border-radius: 7px" data-testid="off-ladder">a</button>
+        <button style="border-radius: 999px" data-testid="capsule">b</button>
+        <span data-shape="dot" style="display: inline-block; width: 6px; height: 6px; border-radius: 9999px; background: #3fd97a"></span>
+        <div style="height: 40px; box-shadow: 0 24px 60px -28px rgb(0 0 0 / 0.35)" data-testid="stray-shadow"></div>
+        <div style="height: 40px; box-shadow: var(--shadow-popover)" data-testid="popover"></div>
+      </main>`);
+    const { invalidRadiusShadow } = await inspectVisualInvariants(page);
+    assert.deepEqual(
+      Object.fromEntries(invalidRadiusShadow.map((p) => [p.id, p.rule])),
+      {
+        "row-too-round": "not-concentric",
+        "square-in-corner": "not-concentric",
+        "off-ladder": "radius-off-ladder",
+        capsule: "radius-over-ladder",
+        "stray-shadow": "shadow-not-token",
+      },
+      JSON.stringify(invalidRadiusShadow),
+    );
+    const tooRound = invalidRadiusShadow.find((p) => p.id === "row-too-round");
+    assert.deepEqual([tooRound.inset, tooRound.want], [[2, 2], 4], "the corner it should have: the outer 6 less its 2px inset");
+  } finally {
+    await browser.close();
+  }
+});

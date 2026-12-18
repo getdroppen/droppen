@@ -1,5 +1,5 @@
 // Live URL, cloud bar, catch-up, connection log, welcome/onboarding, desktop-app, and updates UI audit checks.
-import { AUDIT_LANGS as CLOUD_BAR_LANGS, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
+import { AUDIT_LANGS as CLOUD_BAR_LANGS, inspectVisualInvariants, RULES } from "../lib/invariants.mjs";
 
 export function createShellAndCloudChecks(ctx) {
   const { base, out, results, failures, snap, liveUrl, browser } = ctx;
@@ -242,10 +242,6 @@ function cloudBarSnapshot(page) {
         };
       }),
       overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
-      invalid: [...document.querySelectorAll("[data-cloud-bar] button")]
-        .filter(visible)
-        .map((e) => ({ text: (e.textContent ?? "").trim(), radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !x.shadow.includes("inset"))),
     };
   });
 }
@@ -302,7 +298,10 @@ async function loadCloudBar(page, view, theme, lang, states = null) {
   const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
   if (tall > view.height) await page.setViewportSize({ width: view.width, height: tall });
   await page.waitForTimeout(250);
-  return cloudBarSnapshot(page);
+  const snapshot = await cloudBarSnapshot(page);
+  // V1/V2 on the strip's buttons: corners on the ladder and concentric, no drop shadow but a token's.
+  const { invalidRadiusShadow } = await inspectVisualInvariants(page, { only: "[data-cloud-bar] button" });
+  return { ...snapshot, invalid: invalidRadiusShadow };
 }
 
 async function auditCloudBar(theme, view, context) {
@@ -331,7 +330,7 @@ async function auditCloudBar(theme, view, context) {
 
     for (const state of before.states) checkCloudBarState(state, { lang, state: state.name }, view, fail);
     if (before.overflow.doc > before.overflow.win + 1) fail("cloud-bar.overflow", { lang, ...before.overflow }, "no horizontal overflow");
-    if (before.invalid.length) fail("cloud-bar.radius-shadow", { lang, invalid: before.invalid }, "no radius, no drop shadow");
+    if (before.invalid.length) fail("cloud-bar.radius-shadow", { lang, invalid: before.invalid }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
   }
   await page.close();
 }
@@ -406,7 +405,8 @@ const CONNECTION_LOG_FILTERS = {
  * 32px with their words whole, word for word; the dialog's actions at 28px
  * (§2), their words whole and inside the dialog (the toolbar wraps on a
  * phone); every line mono at 11px, wrapping inside the list (no sideways
- * scroll); square corners and no drop shadow (V1, V2); colour only on a
+ * scroll); corners on the ladder and concentric, no drop shadow but a
+ * token's (V1, V2); colour only on a
  * level that is a signal (V4); and, closed (`&view=setting`), the row under
  * 「这台设备」 with its 28px action (36px on touch). Captured:
  * `connection-log[-<lang>]-<theme>-<viewport>.png` and
@@ -479,7 +479,7 @@ async function auditConnectionLog(theme, view, context) {
     if (seen.rows < 10) fail("connection-log.rows", { ...where, rows: seen.rows }, "the fixture's lines drawn");
     if (seen.rowStyle.some((s) => s.size !== "11px" || !s.mono)) fail("connection-log.type", { ...where, rows: seen.rowStyle }, "every line mono at 11px");
     if (seen.pages !== 2) fail("connection-log.pages", { ...where, pages: seen.pages }, "the page before a reload and this page, each under a line of its own");
-    if (seen.invalid.length) fail("connection-log.radius-shadow", { ...where, invalid: seen.invalid.slice(0, 5) }, "no radius, no drop shadow");
+    if (seen.invalid.length) fail("connection-log.radius-shadow", { ...where, invalid: seen.invalid.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
     if (seen.colour.length) fail("connection-log.colour", { ...where, colour: seen.colour.slice(0, 5) }, "colour only on a level that is a signal");
     if (!seen.signals.includes("failed") || !seen.signals.includes("warn")) fail("connection-log.signals", { ...where, signals: seen.signals }, "errors and warnings marked as signals");
   }
@@ -500,7 +500,7 @@ async function auditConnectionLog(theme, view, context) {
   const want = view.name === "mobile" ? 36 : 28;
   if (Math.round(row.button?.h ?? 0) !== want) fail("connection-log.setting-button", row, `a ${want}px action (§2: 28px, 36px on touch)`);
   if (!row.row || !row.direct || row.row.x !== row.direct.x || row.row.w !== row.direct.w) fail("connection-log.setting-row", row, "the same edges as the direct-connection row above it");
-  if (parseFloat(row.radius ?? "0") > 0) fail("connection-log.setting-radius", row, "a square action");
+  if (RULES.radiusProblem(row.radius ?? "0", row.button ?? { w: 0, h: 0 })) fail("connection-log.setting-radius", row, "an action's corner on the ladder (V1)");
   await page.close();
 }
 

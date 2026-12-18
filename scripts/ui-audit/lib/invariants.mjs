@@ -23,11 +23,209 @@ export async function runPool(tasks, limit) {
 }
 
 /**
- * Measure V1–V5 visual invariants (square corners, no drop shadows, 1px borders,
- * signal-gated non-neutral colour) on visible DOM nodes inside `rootSelector`
- * plus any portalled `extraSelectors`.
+ * The corner ladder in px (docs/ui-spec.md §1, V1): `rounded-xs` 3, `-sm` (and
+ * plain `rounded`) 4, `-md`/`-lg` 6, `-xl` and up 8, and the concentric inner
+ * corners 5 and 2. Status dots and radio circles (`[data-shape]`) are round.
  */
-export function inspectVisualInvariants(
+export const RADIUS_LADDER = [0, 2, 3, 4, 5, 6, 8];
+
+/** How far (px) a measured corner or inset may be off and still count. */
+const TOLERANCE = 0.6;
+
+/**
+ * V1/V2 as plain functions over computed values. Self-contained (it closes
+ * over nothing), so the same source runs in Node for the unit tests and in
+ * the page through `page.evaluate`.
+ */
+export function shapeRules(ladder, tolerance) {
+  /** Top-level comma split: `rgb(0, 0, 0) 0px 1px, …` keeps its colours whole. */
+  const splitLayers = (value) => {
+    const out = [];
+    let depth = 0;
+    let cur = "";
+    for (const ch of value) {
+      if (ch === "(") depth++;
+      if (ch === ")") depth--;
+      if (ch === "," && depth === 0) {
+        out.push(cur.trim());
+        cur = "";
+      } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+  /** The alpha of a computed colour (`rgba(…, a)`, `color(… / a)`, `transparent`). */
+  const alpha = (color) => {
+    if (!color || color === "transparent") return 0;
+    const legacy = /^rgba?\(([^)]*)\)$/.exec(color);
+    if (legacy) {
+      const parts = legacy[1].split(/[\s,/]+/).filter(Boolean);
+      return parts.length > 3 ? Number.parseFloat(parts[3]) : 1;
+    }
+    const slash = /\/\s*([\d.]+)(%?)\s*\)$/.exec(color);
+    if (slash) return Number.parseFloat(slash[1]) / (slash[2] ? 100 : 1);
+    return 1;
+  };
+  /** A computed `box-shadow` as layers; `drop` is elevation, the rest are strokes or nothing. */
+  const parseShadow = (value) => {
+    if (!value || value === "none") return [];
+    return splitLayers(value).map((layer) => {
+      const color = /(?:rgba?|oklab|oklch|lab|lch|hsla?|hwb|color)\([^)]*\)|#[0-9a-f]{3,8}\b|\btransparent\b/i.exec(layer)?.[0] ?? "currentcolor";
+      const inset = /\binset\b/.test(layer);
+      const [x = 0, y = 0, blur = 0, spread = 0] = (layer.replace(color, " ").match(/-?\d*\.?\d+(?:e[+-]?\d+)?(?=px|\b)/gi) ?? []).map(Number);
+      const visible = alpha(color) > 0 && (x !== 0 || y !== 0 || blur !== 0 || spread !== 0);
+      return { color, inset, x, y, blur, spread, visible, drop: visible && !inset && (blur !== 0 || x !== 0 || y !== 0) };
+    });
+  };
+  /** The drop layers of a shadow, as one comparable string ("" when it has none). */
+  const elevation = (value) =>
+    parseShadow(value)
+      .filter((l) => l.drop)
+      .map((l) => `${l.color} ${l.x} ${l.y} ${l.blur} ${l.spread}`)
+      .join(" | ");
+  /** A shadow is fine with no elevation, or with exactly one token's (`tokens`: their `elevation()`). */
+  const shadowProblem = (value, tokens) => {
+    const drop = elevation(value);
+    return drop === "" || tokens.includes(drop) ? null : "shadow-not-token";
+  };
+  /** One corner's radius as written: `4px`, `4px 6px` (elliptical), `50%`. */
+  const cornerValues = (value, box) =>
+    String(value ?? "0")
+      .trim()
+      .split(/\s+/)
+      .map((v, i) => (v.endsWith("%") ? (Number.parseFloat(v) / 100) * (i === 0 ? box.w : box.h) : Number.parseFloat(v) || 0));
+  /** `null` when every value of a corner is on the ladder; else why not. */
+  const radiusProblem = (value, box) => {
+    const values = cornerValues(value, box);
+    if (values.every((r) => ladder.some((step) => Math.abs(step - r) < 0.01))) return null;
+    return values.some((r) => r > Math.max(...ladder) + 0.01) ? "radius-over-ladder" : "radius-off-ladder";
+  };
+  /** A corner's radius as the browser draws it: the first value, no more than half the box. */
+  const drawn = (value, box) => Math.min(cornerValues(value, box)[0], box.w / 2, box.h / 2);
+  /**
+   * An inner box in an outer box's corner (`corner` tl|tr|bl|br). Closer to
+   * both edges than the outer radius, the inner corner is nested: it must be
+   * concentric, the same inset on both axes and the outer radius less it.
+   * At least the outer radius away on either axis, the two never share a curve.
+   */
+  const nesting = (outer, inner, ro, ri, corner) => {
+    const dx = corner[1] === "l" ? inner.x - outer.x : outer.x + outer.w - (inner.x + inner.w);
+    const dy = corner[0] === "t" ? inner.y - outer.y : outer.y + outer.h - (inner.y + inner.h);
+    const nested = ro > tolerance && dx > -tolerance && dy > -tolerance && dx < ro - tolerance && dy < ro - tolerance;
+    const concentric = Math.abs(dx - dy) < tolerance && Math.abs(ro - ri - dx) < tolerance;
+    return { dx: +dx.toFixed(2), dy: +dy.toFixed(2), ro: +ro.toFixed(2), ri: +ri.toFixed(2), nested, concentric };
+  };
+  /**
+   * In a page: the elevation of each shadow token, as `elevation()` writes it.
+   * Tailwind inlines `--shadow-card` / `--shadow-popover` into their utilities
+   * and emits no variable for them, so the app's values are read from the
+   * per-theme `--elevation-*` they point at.
+   */
+  const tokensInPage = () =>
+    ["card", "popover"].map((name) => {
+      const probe = document.body.appendChild(document.createElement("span"));
+      probe.style.boxShadow = `var(--shadow-${name}, var(--elevation-${name}))`;
+      const value = elevation(getComputedStyle(probe).boxShadow);
+      probe.remove();
+      return value;
+    });
+  return { alpha, parseShadow, elevation, shadowProblem, radiusProblem, drawn, nesting, tokensInPage };
+}
+
+/**
+ * V1 and V2 on the visible elements of `roots`: every corner on the ladder
+ * (or a `[data-shape]` circle), concentric where one box sits in another's
+ * corner, and no drop shadow but a token's. Runs in the page; `rules` is
+ * `shapeRules()`.
+ */
+function shapeProblemsInPage(opts, rules) {
+  const { rootSelector, fallbackBody, extraSelectors, skipFormControls, only } = opts;
+  const root = document.querySelector(rootSelector) ?? (fallbackBody ? document.body : null);
+  const roots = [...(root ? [root] : []), ...extraSelectors.flatMap((sel) => [...document.querySelectorAll(sel)])];
+  const tokens = rules.tokensInPage();
+  const box = (e) => {
+    const r = e.getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  };
+  const exempt = (e) => e.closest("[data-shape], .xterm") || (skipFormControls && e.tagName === "INPUT" && (e.type === "radio" || e.type === "checkbox"));
+  const CORNERS = { tl: ["Top", "Left"], tr: ["Top", "Right"], bl: ["Bottom", "Left"], br: ["Bottom", "Right"] };
+  const radiusOf = (st, c) => st[`border${CORNERS[c][0]}${CORNERS[c][1]}Radius`];
+  const edge = (st, side) => Number.parseFloat(st[`border${side}Width`]) > 0 && st[`border${side}Style`] !== "none" && rules.alpha(st[`border${side}Color`]) > 0;
+  const shadowed = (st) => rules.parseShadow(st.boxShadow).some((l) => l.visible);
+  const fill = (st) => rules.alpha(st.backgroundColor) > 0 || st.backgroundImage !== "none";
+  /** Draws anything at all: a fill, a line or a shadow. */
+  const paints = (st) => fill(st) || ["Top", "Right", "Bottom", "Left"].some((side) => edge(st, side)) || shadowed(st);
+  /** Draws something in corner `c` that the outer box's background does not already hide. */
+  const paintsCorner = (st, c, outer) =>
+    (fill(st) && st.backgroundColor !== outer.backgroundColor) || CORNERS[c].some((side) => edge(st, side)) || shadowed(st);
+  const clips = (st) => [st.overflowX, st.overflowY].some((o) => o !== "visible");
+  const elements = roots
+    .flatMap((r) => [r, ...r.querySelectorAll("*")])
+    .filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === "visible" && !exempt(e);
+    });
+  const problems = [];
+  for (const e of elements) {
+    const st = getComputedStyle(e);
+    const b = box(e);
+    const checked = !only || e.matches(only);
+    const report = (rule, extra = {}) =>
+      problems.push({
+        rule,
+        tag: e.tagName,
+        id: e.getAttribute("data-testid") ?? e.getAttribute("data-event"),
+        text: (e.textContent ?? "").trim().slice(0, 32),
+        radius: st.borderRadius,
+        shadow: st.boxShadow,
+        ...extra,
+      });
+    if (!checked) continue;
+    const radius = Object.keys(CORNERS).map((c) => rules.radiusProblem(radiusOf(st, c), b)).find(Boolean);
+    if (radius) report(radius);
+    const shadow = rules.shadowProblem(st.boxShadow, tokens);
+    if (shadow) report(shadow);
+    // The nearest ancestor that draws itself is the box this one sits in.
+    let outer = e.parentElement;
+    while (outer && (outer.getBoundingClientRect().width === 0 || !paints(getComputedStyle(outer)))) outer = outer.parentElement;
+    if (!outer || exempt(outer)) continue;
+    const ost = getComputedStyle(outer);
+    const ob = box(outer);
+    for (const c of Object.keys(CORNERS)) {
+      if (!paintsCorner(st, c, ost)) continue;
+      const ri = rules.drawn(radiusOf(st, c), b);
+      // A square box in a corner that clips it takes the corner's curve.
+      if (ri < 0.5 && clips(ost)) continue;
+      const n = rules.nesting(ob, b, rules.drawn(radiusOf(ost, c), ob), ri, c);
+      if (n.nested && !n.concentric) {
+        report("not-concentric", { corner: c, outer: { tag: outer.tagName, radius: ost.borderRadius }, inset: [n.dx, n.dy], want: +(n.ro - n.dx).toFixed(2) });
+        break;
+      }
+    }
+  }
+  return problems;
+}
+
+/** The same rules in Node, for a single measured value (one control's corner). */
+export const RULES = shapeRules(RADIUS_LADDER, TOLERANCE);
+
+/** The page's shadow tokens, for `RULES.shadowProblem` on a value measured there. */
+export function elevationTokens(page) {
+  return page.evaluate(`(${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}).tokensInPage()`);
+}
+
+/** Run `shapeProblemsInPage` in `page` with the rules' source alongside it. */
+function shapeProblems(page, opts) {
+  return page.evaluate(`(${shapeProblemsInPage})(${JSON.stringify(opts)}, (${shapeRules})(${JSON.stringify(RADIUS_LADDER)}, ${TOLERANCE}))`);
+}
+
+/**
+ * Measure V1–V5 visual invariants (corners on the ladder and concentric,
+ * shadows from the elevation tokens, 1px borders, signal-gated non-neutral
+ * colour) on visible DOM nodes inside `rootSelector` plus any portalled
+ * `extraSelectors`. `only` narrows V1/V2 to the elements matching a selector.
+ */
+export async function inspectVisualInvariants(
   page,
   {
     rootSelector = "[data-fixture-root]",
@@ -36,15 +234,18 @@ export function inspectVisualInvariants(
     skipFormControls = false,
     signalSelector = "[data-signal],[data-edge],[data-activity],[data-unread],[data-pane-state],[data-diff],[data-allow-color]",
     checkLeftBorder = true,
+    only = null,
   } = {},
 ) {
-  return page.evaluate(
+  const invalidRadiusShadow = await shapeProblems(page, { rootSelector, fallbackBody, extraSelectors, skipFormControls, only });
+  const { invalidBorderW, invalidColor } = await page.evaluate(
     ({ rootSelector, fallbackBody, extraSelectors, skipFormControls, signalSelector, checkLeftBorder }) => {
       const root = document.querySelector(rootSelector) ?? (fallbackBody ? document.body : null);
       const roots = [...(root ? [root] : []), ...extraSelectors.flatMap((sel) => [...document.querySelectorAll(sel)])];
       const probe = document.body.appendChild(document.createElement("span"));
+      // Every neutral token, the layered surfaces and strokes included: they lean a little cool.
       const tokens = new Set(
-        ["bg", "panel", "raised", "hover", "border", "border-strong", "fg", "muted", "faint", "mark"].map((name) => {
+        ["app", "bg", "panel", "tray", "raised", "card", "pop", "hover", "selected", "border", "border-tray", "border-card", "border-pop", "border-field", "border-strong", "fg", "muted", "faint", "dim", "mark"].map((name) => {
           probe.style.color = `var(--color-${name})`;
           return /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)/.exec(getComputedStyle(probe).color)?.slice(1, 4).join(",") ?? "";
         }),
@@ -63,19 +264,6 @@ export function inspectVisualInvariants(
           const r = e.getBoundingClientRect();
           return checkLeftBorder ? r.width > 0 && r.height > 0 : r.width > 0;
         });
-      const invalidRadiusShadow = all
-        .filter((e) => !e.closest("[data-shape]") && !(skipFormControls && isFormControl(e)))
-        .map((e) => {
-          const st = getComputedStyle(e);
-          return {
-            tag: e.tagName,
-            id: e.getAttribute("data-testid") ?? e.getAttribute("data-event"),
-            text: (e.textContent ?? "").trim().slice(0, 32),
-            radius: st.borderRadius,
-            shadow: st.boxShadow,
-          };
-        })
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !/inset/.test(x.shadow) && !/0px 0px 0px 0px/.test(x.shadow)));
       const invalidBorderW = all
         .filter((e) => !(skipFormControls && isFormControl(e)))
         .map((e) => {
@@ -94,15 +282,24 @@ export function inspectVisualInvariants(
           const st = getComputedStyle(e);
           return { tag: e.tagName, text: (e.textContent ?? "").trim().slice(0, 32), color: st.color, bg: st.backgroundColor, borderL: st.borderLeftColor };
         });
-      return { invalidRadiusShadow, invalidBorderW, invalidColor };
+      return { invalidBorderW, invalidColor };
     },
     { rootSelector, fallbackBody, extraSelectors, skipFormControls, signalSelector, checkLeftBorder },
   );
+  return { invalidRadiusShadow, invalidBorderW, invalidColor };
 }
 
 /** Everything measured on one page load. */
 export async function measure(page) {
-  return page.evaluate(() => {
+  // V1/V2 on the controls themselves: buttons, fields, tabs and lists.
+  const invalidBorders = await shapeProblems(page, {
+    rootSelector: "body",
+    fallbackBody: true,
+    extraSelectors: [],
+    skipFormControls: false,
+    only: "button,input,[role=tab],[role=listbox],[role=option]",
+  });
+  const measured = await page.evaluate(() => {
     const rect = (e) => {
       if (!e) return null;
       const r = e.getBoundingClientRect();
@@ -131,7 +328,6 @@ export async function measure(page) {
         opacity: s.opacity,
       };
     };
-    const root = document.querySelector("[data-audit-row]")?.closest("body") ?? document.body;
     const rows = [...document.querySelectorAll("[data-audit-row]")].map((r) => ({
       id: r.dataset.auditRow,
       rect: rect(r),
@@ -144,11 +340,6 @@ export async function measure(page) {
     const empty = document.querySelector('[data-audit-row="empty"] button');
     const input = document.querySelector('[data-audit-row="name"] input');
     const activeTab = document.querySelector('[data-audit-row="grouping"] [data-active]');
-    const visible = (e) => e && e.getBoundingClientRect().width > 0;
-    const borders = [...root.querySelectorAll("button,input,[role=tab],[role=listbox],[role=option]")]
-      .filter(visible)
-      .map((e) => ({ tag: e.tagName, radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
-      .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !x.shadow.includes("inset")));
     return {
       rows,
       header: rect(document.querySelector("header")),
@@ -168,7 +359,7 @@ export async function measure(page) {
       pageBg: getComputedStyle(document.body).backgroundColor,
       triggerAttrs: trigger ? Object.fromEntries([...trigger.attributes].map((a) => [a.name, a.value])) : null,
       chevronClass: trigger?.querySelector("svg")?.getAttribute("class") ?? null,
-      invalidBorders: borders,
     };
   });
+  return { ...measured, invalidBorders };
 }
