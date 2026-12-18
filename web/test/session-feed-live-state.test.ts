@@ -366,6 +366,47 @@ test("a socket kept open while nobody looked, its re-read failing meanwhile: loo
   assert.equal(live(), true);
 });
 
+test("a socket kept open once nobody looks asks nothing of the state with each delta, its reads failing or not", async (t) => {
+  quickReads(t);
+  const { sockets, answers, refusals, leave, come } = setup(t, COPY(), 1);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(DELTA("a:2"));
+  assert.equal(answers.length, 1, "asked while looked at");
+  leave();
+  for (let n = 3; n < 13; n++) {
+    sockets[0]!.frame(DELTA(`a:${n}`));
+    await flush();
+    refusals.at(-1)!(new Error("unreachable"));
+    await flush();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(sockets.length, 1, "the socket is kept");
+  assert.equal(answers.length, 1, "but nobody looks: no delta asks for the state, and no failed read is tried again");
+  come();
+  await flush();
+  assert.equal(answers.length, 2, "the view that comes back asks");
+});
+
+test("a re-read still out when the last view goes, answering all the same (its call-off not heeded), is not folded in", async (t) => {
+  const { feed, sockets, answers, signals, live, leave, come } = setup(t, COPY(), 1);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(DELTA("a:2"));
+  leave();
+  assert.equal(signals[0]?.aborted, true, "called off");
+  answers[0]!({ canSend: false, questions: [{ requestId: "q-late", state: "pending" }] });
+  await flush();
+  assert.equal(live(), false, "what it says answers for nobody: it is not the state now");
+  assert.deepEqual(feed.getView().data?.questions, [], "and none of it is folded in");
+  come();
+  await flush();
+  assert.equal(answers.length, 2, "looked at again, the state is read again");
+  answers[1]!({ canSend: true, questions: [] });
+  await flush();
+  assert.equal(live(), true);
+});
+
 test("deltas coming all along do not ask past a failed re-read's wait: it doubles, up to its ceiling", async (t) => {
   quickReads(t);
   const { sockets, answers, sentAt } = setup(t, COPY());

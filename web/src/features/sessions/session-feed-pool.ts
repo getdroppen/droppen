@@ -492,10 +492,11 @@ export class SessionFeed {
   /** A re-read sent because the state was not live ([`askStateIfStale`]), not yet back. */
   private stateAsked = false;
   /**
-   * Bumped whenever what told the state stops telling it ([`endLive`]): a
-   * re-read sent before answers for a moment that is gone, and is not the
-   * state now — not on a new socket before its first frame, nor on a page
-   * shown again since it was put away.
+   * Bumped whenever what told the state stops telling it ([`endLive`]), and
+   * when the last view goes ([`detach`]): a re-read sent before answers for a
+   * moment that is gone, and is not the state now — not on a new socket
+   * before its first frame, nor on a page shown again since it was put away,
+   * nor for a view that has gone (called off, it may answer all the same).
    */
   private liveGeneration = 0;
   /** A failed re-read waiting to be tried again ([`retryStateLater`]), and how many have failed in a row. */
@@ -703,12 +704,15 @@ export class SessionFeed {
   }
 
   /**
-   * The window moved on or the page came back, over a state not told since:
-   * ask for it — unless a read is out, or one failed and its wait
-   * ([`retryStateLater`]) is not over: a frame does not ask past it.
+   * The window moved on or the page came back, over a state not told since,
+   * for somebody looking at it: ask for it — unless a read is out, or one
+   * failed and its wait ([`retryStateLater`]) is not over: a frame does not
+   * ask past it. With nobody looking (a socket kept open a while after the
+   * last view went) a frame asks nothing: the next view to come asks
+   * ([`attach`]).
    */
   private askStateIfStale(): void {
-    if (this.view.stateLive || this.view.data === null || this.stateAsked || this.stateRetry !== undefined || !this.stateReadable()) return;
+    if (!this.watched || this.view.stateLive || this.view.data === null || this.stateAsked || this.stateRetry !== undefined || !this.stateReadable()) return;
     this.stateAsked = true;
     this.refreshState();
   }
@@ -796,7 +800,8 @@ export class SessionFeed {
 
   /**
    * That view stops; `idleMs` later the socket follows, if nobody came back.
-   * A state read waiting to be tried again waits for nobody now.
+   * A state read waiting to be tried again waits for nobody now, and one out
+   * answers for nobody: whatever it says is not folded in.
    */
   detach(pinned: PinSource, idleMs: number): void {
     this.viewers.delete(pinned);
@@ -805,6 +810,7 @@ export class SessionFeed {
     clearTimeout(this.stateRetry);
     this.stateRetry = undefined;
     this.stateRetries = 0;
+    this.liveGeneration++;
     this.dropStateReads();
     // The window as the reader left it, rather than a save that would now be
     // skipped because nobody is reading.
