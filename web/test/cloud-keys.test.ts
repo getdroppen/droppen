@@ -795,6 +795,67 @@ test("an agent key check: asks while a look for the missing key runs make one mo
   assert.deepEqual(posts, [1]);
 });
 
+/** An agent behind on every epoch until handed one, and the keys here read by hand (`reads`, each with the epoch read). */
+function keysLater(machine: string) {
+  const reads: { epoch: number; answer: (key: Uint8Array | null) => void }[] = [];
+  const posts: number[] = [];
+  const opts: AgentKeyCheckOptions = {
+    agentEpoch: async () => posts.at(-1) ?? 0,
+    keyBytes: (epoch) => new Promise<Uint8Array | null>((resolve) => reads.push({ epoch, answer: resolve })),
+    post: async (body) => {
+      posts.push(body.epoch);
+      return { status: 200, body: null };
+    },
+    live: () => true,
+  };
+  return { keyCheck: new AgentKeyCheck(machine, () => undefined), opts, reads, posts };
+}
+
+test("an agent key check: a look for an older epoch's missing key still under way neither holds up nor takes the look asked for the newer check's, whichever ends first", async () => {
+  for (const first of ["newer", "older"] as const) {
+    const machine = `m-key-overlap-${first}`;
+    const { keyCheck, opts, reads, posts } = keysLater(machine);
+    keyCheck.run(1, true, opts);
+    await settled();
+    reads[0]!.answer(null);
+    await settled();
+    // A look for epoch 1's key (the account changed), slow; meanwhile the chain names epoch 2.
+    keyCheck.run(1, false, opts);
+    await settled();
+    keyCheck.run(2, false, opts);
+    await settled();
+    assert.deepEqual(
+      reads.map((r) => r.epoch),
+      [1, 1, 2],
+      "epoch 2 checked beside the look for epoch 1's key",
+    );
+    // Asked again while epoch 2's key is read: it may come meanwhile.
+    keyCheck.run(2, false, opts);
+    const [, older, newer] = reads;
+    if (first === "newer") {
+      newer!.answer(null);
+      await settled();
+      older!.answer(null);
+    } else {
+      older!.answer(null);
+      await settled();
+      newer!.answer(null);
+    }
+    await settled();
+    assert.deepEqual(
+      reads.slice(3).map((r) => r.epoch),
+      [2],
+      `the ${first} read ending first: epoch 2's key looked for once more`,
+    );
+    reads[3]!.answer(new Uint8Array(32));
+    await settled();
+    reads[4]!.answer(new Uint8Array(32));
+    await settled();
+    assert.deepEqual(posts, [2]);
+    assert.equal(agentKeyState(machine), "updated");
+  }
+});
+
 test("an agent key check: a key that could not be read is looked for again when the page next asks", async () => {
   const { keyCheck, opts, reads, posts } = keyLater("m-key-unread");
   keyCheck.run(1, true, opts);

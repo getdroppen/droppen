@@ -505,7 +505,14 @@ export class AgentKeyCheck {
   private checked: number | null | undefined;
   /** The epoch the last check found no key here to hand over for (`keyBytes` gave none, or could not read it). */
   private keyless: number | null = null;
-  private probing = false;
+  /**
+   * The check (its {@link generation}) whose look for the key it lacked is
+   * under way ({@link probe}): one of an older check, or on a channel since
+   * let go of, is let be — neither holding up nor telling the check after it.
+   */
+  private probing: number | null = null;
+  /** Bumped by every check begun and every channel: what a probe begun before found is not about them. */
+  private generation = 0;
   /** Asked again for the epoch checked while its key was being read (a check's, a probe's): looked for once more after that read. */
   private asked = false;
   /** What the latest ask asked with. */
@@ -521,6 +528,7 @@ export class AgentKeyCheck {
   /** The machine's channel was installed anew (opened, moved) or stopped being open: checks under way post nothing more, and are not told. */
   newChannel(): void {
     this.channel++;
+    this.generation++;
   }
 
   /** A channel was installed (opened, moved): what was under way on the one before is not told, and the agent is checked on this one. */
@@ -534,7 +542,7 @@ export class AgentKeyCheck {
     this.opts = opts;
     if (!force && latest === this.checked) {
       // Its key being read now: whatever that read finds, it is looked for once more after it (it may have come meanwhile).
-      if (this.running || this.probing) this.asked = true;
+      if (this.running || this.probing === this.generation) this.asked = true;
       else if (latest !== null && latest === this.keyless) this.probe(latest, opts);
       return;
     }
@@ -543,6 +551,7 @@ export class AgentKeyCheck {
       return;
     }
     this.running = true;
+    this.generation++;
     this.checked = latest;
     this.keyless = null;
     this.asked = false;
@@ -572,26 +581,34 @@ export class AgentKeyCheck {
       });
   }
 
-  /** Asked again while the key lacked was being read ({@link asked}): one more look for it. */
+  /**
+   * Asked again while the key lacked was being read ({@link asked}): one more
+   * look for it — taken as done only once that look is under way (a check or
+   * a look of this check running still: it looks after it ends).
+   */
   private lookAgain(): void {
-    if (!this.asked || !this.opts) return;
+    if (!this.asked || !this.opts || this.running) return;
+    if (typeof this.checked === "number" && this.keyless === this.checked && !this.probe(this.checked, this.opts)) return;
     this.asked = false;
-    if (typeof this.checked === "number" && this.keyless === this.checked) this.probe(this.checked, this.opts);
   }
 
-  /** Whether the key the last check lacked is here now (from the mail, or another device): if so, check again — once. */
-  private probe(latest: number, opts: AgentKeyCheckOptions): void {
-    if (this.probing || this.running) return;
-    this.probing = true;
+  /** Whether the key the last check lacked is here now (from the mail, or another device): if so, check again — once. Whether it looks. */
+  private probe(latest: number, opts: AgentKeyCheckOptions): boolean {
+    if (this.running || this.probing === this.generation) return false;
+    const generation = this.generation;
+    this.probing = generation;
     void opts
       .keyBytes(latest)
       .catch(() => null)
       .then((key) => {
-        this.probing = false;
+        if (this.probing === generation) this.probing = null;
         key?.fill(0);
+        // Another check begun since, or another channel: what this found is not about it.
+        if (generation !== this.generation) return;
         if (key && this.keyless === latest && this.checked === latest && opts.live()) this.run(latest, true, this.opts ?? opts);
         else this.lookAgain();
       });
+    return true;
   }
 }
 
