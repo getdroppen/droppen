@@ -17,7 +17,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { HostImage } from "@/components/host-file";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
-import { isSendKeydown, useImeComposition } from "@/lib/ime";
+import { isSendChord, isSendKeydown, useImeComposition } from "@/lib/ime";
 import { useMachineRuntime } from "@/lib/machines/context";
 import { registerUnsavedState, useUnsavedState } from "@/lib/unsaved-state";
 import { editableHere, insertAt } from "@/features/voice-input/insert";
@@ -451,7 +451,14 @@ export function ComposerBox({
           }
         }}
         onKeyDown={(e) => {
-          if (!isSendKeydown(e, enterSends ? false : enterSendsModifier)) return;
+          const modifier = enterSends ? false : enterSendsModifier;
+          // Held down, the chord repeats: one press is one message, and the
+          // repeats are not newlines in the field the press emptied either.
+          if (e.repeat && isSendChord(e, modifier)) {
+            e.preventDefault();
+            return;
+          }
+          if (!isSendKeydown(e, modifier)) return;
           // Nothing to send: the instant-chat form leaves the key to the field
           // (a newline); a session's composer swallows it, as it always has.
           if (enterSends && send.disabled) return;
