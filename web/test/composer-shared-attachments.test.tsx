@@ -489,3 +489,169 @@ test("a pressed send whose text is emptied and typed anew while its upload goes 
   assert.deepEqual(messages(posted), [], "what was taken back does not go");
   assert.equal(field("a").value, "second thought", "and what replaced it stays to be sent");
 });
+
+/* ── the set's life: a send out, a pane closed, an upload removed ───────── */
+
+/** One pane whose composer the test closes and opens again (`away`, `back`), as going to another session and back does. */
+async function mountAway(transport: Transport, id: string) {
+  harness.openLocalMachine(transport);
+  const drafts = createDraftStore();
+  let setShown!: (shown: boolean) => void;
+  function Pane() {
+    const [shown, set] = React.useState(true);
+    setShown = set;
+    return <div data-pane="a">{shown && <Composer source="claude" id={id} detail={feed(id)} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />}</div>;
+  }
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<Pane />, { flushMs: 60, seed: (client) => client.setQueryData(acpAgentsKey(LOCAL), READS["/api/acp/agents"]) });
+  });
+  return {
+    away: () => act(async () => setShown(false)),
+    back: () => act(async () => setShown(true)),
+    unmount: () => {
+      flushSessionDraft();
+      page.unmount();
+      localStorage.clear();
+    },
+  };
+}
+const draftKeyOf = (id: string) => sessionDraftKey({ machine: LOCAL, source: "claude", id });
+const storedPaths = (id: string) => (stored(id).attachments ?? []).map((a) => a.path);
+
+test("a message refused after its session was left and opened again comes back whole, once: text and attachments in the composer, and not in the queue", async (t) => {
+  const posted: Posted[] = [];
+  const id = "refused-reopened";
+  const up = uploads(["notes.txt"]);
+  let refuse!: () => void;
+  const refused = new Promise<void>((resolve) => (refuse = resolve));
+  const answer = async () => {
+    await refused;
+    return Response.json({ error: "bad_request" }, { status: 400 });
+  };
+  const page = await mountAway(device(posted, up.answer, answer), id);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "notes.txt"));
+  await until("the upload", () => names("a").length === 1);
+  await act(async () => void typeInto(field("a"), "read these"));
+  await act(async () => void enter(field("a")));
+  await until("the send", () => messages(posted).length === 1);
+  await settle();
+  // Away to another session and back, the send still out.
+  await page.away();
+  await settle();
+  await page.back();
+  await settle();
+  await act(async () => refuse());
+  await settle(80);
+  assert.equal(field("a").value, "read these", "the text is back");
+  assert.deepEqual(names("a"), ["notes.txt"], "and what it attached, in the composer open now");
+  assert.deepEqual(storedPaths(id), ["/uploads/notes.txt"], "and in the stored draft");
+  assert.deepEqual(outboxTexts(id), [], "and nowhere else: not in the queue as well");
+  await act(async () => void typeInto(field("a"), "read these, please"));
+  await settle(400);
+  assert.deepEqual(storedPaths(id), ["/uploads/notes.txt"], "typing on does not write them out of the draft");
+});
+
+test("an upload still going when the session's last pane closes is kept in the stored draft when it lands", async (t) => {
+  const posted: Posted[] = [];
+  const id = "landed-closed";
+  const up = uploads(["late.txt"], ["late.txt"]);
+  const page = await mountAway(device(posted, up.answer), id);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "late.txt"));
+  await settle();
+  await page.away();
+  await settle();
+  await act(async () => {
+    up.land("late.txt");
+    await sleep(60);
+  });
+  await settle();
+  assert.deepEqual(storedPaths(id), ["/uploads/late.txt"], "what landed with no pane open is written down, so a reload finds it");
+  await page.back();
+  await settle(80);
+  assert.deepEqual(names("a"), ["late.txt"], "and the session opened again shows it");
+});
+
+test("once its last upload lands with no pane open, the set is let go: the next pane reads the draft as it is stored then", async (t) => {
+  const posted: Posted[] = [];
+  const id = "let-go";
+  const up = uploads(["late.txt"], ["late.txt"]);
+  const page = await mountAway(device(posted, up.answer), id);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), "late.txt"));
+  await settle();
+  await page.away();
+  await settle();
+  await act(async () => {
+    up.land("late.txt");
+    await sleep(60);
+  });
+  await settle();
+  // Another tab of the app clears the draft in the meantime.
+  writeSessionDraft(localStorage, draftKeyOf(id), "", []);
+  await page.back();
+  await settle(80);
+  assert.deepEqual(names("a"), [], "not a copy left over from before");
+});
+
+test(`removing an upload still going gives its place back at once: at ${MAX_ATTACHMENTS - 1} and one going up, another file fits straight away`, async (t) => {
+  const posted: Posted[] = [];
+  const id = "removed-going";
+  const files = Array.from({ length: MAX_ATTACHMENTS - 1 }, (_, i) => `part-${i}.txt`);
+  const up = uploads([...files, "slow.txt", "swap.txt"], ["slow.txt"]);
+  const page = await mountPanes(device(posted, up.answer), id, ["a"]);
+  t.after(() => page.unmount());
+  await act(async () => void paste(field("a"), ...files));
+  await until("the uploads", () => names("a").length === MAX_ATTACHMENTS - 1);
+  await act(async () => void paste(field("a"), "slow.txt"));
+  await settle();
+  const remove = document.querySelector('[data-pane="a"] [data-attachment] button[aria-label="remove slow.txt"]');
+  assert.ok(remove, "the upload going up can be removed");
+  await act(async () => void click(remove));
+  await act(async () => void paste(field("a"), "swap.txt"));
+  await settle(80);
+  // A boolean, never the element: a failing assert on a jsdom node walks the whole DOM.
+  assert.equal(document.querySelector('[data-pane="a"] [data-attachments-refused]') === null, true, "the file that replaced it is not refused");
+  assert.equal(names("a").at(-1), "swap.txt");
+  await act(async () => {
+    up.land("slow.txt");
+    await sleep(60);
+  });
+  await settle();
+  assert.equal(names("a").includes("slow.txt"), false, "what was removed does not come back when it lands");
+  assert.equal(names("a").length, MAX_ATTACHMENTS);
+});
+
+test("the previews a closed composer drew are let go with it", async (t) => {
+  const posted: Posted[] = [];
+  const id = "previews-closed";
+  let made = 0;
+  const revoked = new Set<string>();
+  URL.createObjectURL = () => `blob:preview-${++made}`;
+  URL.revokeObjectURL = (url: string) => void revoked.add(url);
+  t.after(() => {
+    URL.createObjectURL = () => "blob:preview";
+    URL.revokeObjectURL = () => undefined;
+  });
+  const up = uploads(["shot.png", "going.png"], ["going.png"]);
+  const page = await mountAway(device(posted, up.answer), id);
+  t.after(() => page.unmount());
+  const image = (name: string) => new window.File([name], name, { type: "image/png" });
+  for (const name of ["shot.png", "going.png"]) {
+    await act(async () => {
+      const event = new window.Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [image(name)] } });
+      field("a").dispatchEvent(event);
+    });
+  }
+  await settle();
+  assert.equal(made, 2, "a preview for each image");
+  await page.away();
+  await settle();
+  assert.equal(revoked.size, 2, "both let go: the one uploaded and the one still going up");
+  up.land("going.png");
+  await settle();
+});
+

@@ -112,13 +112,32 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
   // land only at the next render, and a paste before then would still count
   // what was taken.
   const current = useRef(attachments);
+  // The place each upload under way holds in the shared set, by key: given
+  // back as it ends, or the moment it leaves the list (removed, cleared), not
+  // when the network is done with it — a file can take its place at once.
+  const places = useRef(new Map<string, () => void>());
   const update = (change: (prev: ComposerAttachment[]) => ComposerAttachment[]) => {
     const next = change(current.current);
     current.current = next;
+    for (const [key, giveBack] of places.current) {
+      if (next.some((a) => a.key === key)) continue;
+      giveBack();
+      places.current.delete(key);
+    }
     setState(next);
   };
+  // Closed, previews and all; its uploads still going land in the shared set
+  // all the same, which writes them down with no pane open (`draft-attachments`).
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      current.current.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
+    };
+  }, []);
 
-  const uploadOne = async (entry: ComposerAttachment & { file: File }, giveBack?: () => void) => {
+  const uploadOne = async (entry: ComposerAttachment & { file: File }) => {
     const release = registerUnsavedState("upload");
     try {
       const form = new FormData();
@@ -147,7 +166,8 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
       const error = err instanceof Error ? err.message : "upload failed";
       update((prev) => prev.map((a) => (a.key === entry.key ? { ...a, status: "error", error } : a)));
     } finally {
-      giveBack?.();
+      places.current.get(entry.key)?.();
+      places.current.delete(entry.key);
       release();
     }
   };
@@ -194,9 +214,9 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
       };
     });
     if (!entries.length) return;
-    const giveBack = shared?.reserve(entries.length);
+    if (shared) for (const entry of entries) places.current.set(entry.key, shared.reserve());
     update((prev) => [...prev, ...entries]);
-    entries.forEach((entry) => void uploadOne(entry, giveBack));
+    entries.forEach((entry) => void uploadOne(entry));
   };
 
   const remove = (key: string) => {
@@ -252,6 +272,8 @@ export function useComposerAttachments(initial: () => ComposerAttachment[] = () 
     }
     const { kept, dropped } = mergeBack(list, current.current, MAX_ATTACHMENTS - elsewhere);
     dropped.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
+    // Put back after this composer closed: into the set, which the pane open now draws by path.
+    if (closed.current) list.forEach((a) => a.preview && URL.revokeObjectURL(a.preview));
     update(() => kept);
     shared?.remove(pathsOf(dropped));
     shared?.restore(storedAttachments(list));

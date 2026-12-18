@@ -103,6 +103,8 @@ interface SendRequest {
   typedText?: string;
   /** Attachments taken from the composer for this immediate send, held alive until settled. */
   attachments?: ComposerAttachment[];
+  /** Lets go of the draft's attachment set the send holds while it is out (`DraftAttachments.hold`). */
+  letGo?: () => void;
 }
 
 /**
@@ -504,13 +506,19 @@ export const Composer = memo(function Composer({
     },
     // The mutation's own, not the call's: it runs whatever became of the
     // observer (a `reset`, a remount), so the lock is never left taken.
-    onSettled: () => outbox.release(),
+    onSettled: (_data, _error, request) => {
+      request.letGo?.();
+      outbox.release();
+    },
   });
   // With the lock taken: a send that never started lets it go, and its message waits for ▶ (`unsent`).
+  // The draft's set is held while it is out: a pane opened again meanwhile draws the one a refusal is put back into.
   const startSend = (request: SendRequest) => {
+    const letGo = shared.hold();
     try {
-      send.mutate(request);
+      send.mutate({ ...request, letGo });
     } catch {
+      letGo();
       outbox.release();
       setQueue(withState(queueRef.current, request.message.clientMessageId, "unsent"));
     }
