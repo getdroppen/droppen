@@ -1206,12 +1206,16 @@ test("an earlier cache's good copy behind a bad one of another Vary is still tak
     ["/assets/vendor-1.js", VENDOR],
     ["/assets/lazy-1.js", LAZY],
   ] as const) {
+    // These two alone, the bad one first: no copy of the worker's ahead of them.
+    await a.delete(path, { ignoreVary: true });
     await a.put(asking(path, "text/html"), varied(EVIL));
     await a.put(asking(path, "*/*"), varied(body));
+    assert.deepEqual(await Promise.all((await a.matchAll(path, { ignoreVary: true })).map((res) => res.text())), [EVIL, body], path);
   }
-  // B's vendor chunk is not on the network: A's cache alone has it.
+  // Neither is on the network: A's cache alone has them.
   const { b } = await installedB(stores, { table: { ...RELEASE_B.table, "/assets/lazy-1.js": sha(LAZY) } });
   assert.equal(b.skipped, true);
+  assert.deepEqual(b.fetched.filter((f) => f.includes("vendor-1") || f.includes("lazy-1")), [], "asked of the network: neither");
   assert.equal(await (await b.cache()).text("/assets/vendor-1.js"), VENDOR);
   await b.activate();
   assert.deepEqual([...stores.keys()], [b.cacheName]);
