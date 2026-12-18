@@ -47,8 +47,9 @@ export function Switch({
           blocked && "opacity-40",
         )}
       >
-        {/* The thumb sits 2px inside the track's edge, so its corner is the track's less 2px. */}
-        <span className={cn("absolute top-px size-2.5 rounded-thumb", on ? "left-[11px] bg-bg" : "left-px bg-faint")} />
+        {/* At every font size the thumb sits 2px inside the track's edge (its 1px line, then 1px):
+            pinned top, bottom and to one end, and square, so its corner is the track's less 2px. */}
+        <span className={cn("absolute inset-y-px aspect-square rounded-thumb", on ? "right-px bg-bg" : "left-px bg-faint")} />
       </span>
       <span className={labelHidden ? "sr-only" : "max-sm:sr-only"}>{label}</span>
     </button>
