@@ -89,8 +89,13 @@ export class HostEnrollment {
   private tellWait = KEYRING_RETRY_MS;
   /** The keyring read {@link tell} has under way (one per page). */
   private telling: Promise<void> | null = null;
-  /** The machine key epochs ({@link keyringGap}) the keyring copy was found without at a look at the mail, each read again for once. */
-  private readonly gaps = new Set<string>();
+  /**
+   * The machine key epochs ({@link keyringGap}) the keyring copy was found
+   * without at a look at the mail, each with when it is read for again (and
+   * how long it waited last): a read made for it may land before the other
+   * page put it there. Forgotten once it is there, or the host has another.
+   */
+  private readonly gaps = new Map<string, { at: number; wait: number }>();
   private stopped = false;
   /**
    * Key requests (mail ids) this page answered, in full or in part, while the
@@ -118,22 +123,32 @@ export class HostEnrollment {
 
   /**
    * Whether the keyring copy lacks a machine key the chain names (an active
-   * host's newest) and not read again for yet: another page of this browser
+   * host's newest) and is due a read for it: another page of this browser
    * may have put it there after this one read it — told of it where pages can
    * tell each other ({@link heardKeys}), found so at a look at the mail where
-   * they cannot.
+   * they cannot. Read for once, then — still missing after that read (the
+   * other page had not put it there yet) — again after a wait, doubling from
+   * {@link KEYRING_RETRY_MS} up to {@link KEYRING_RETRY_MAX_MS}.
    */
   private keyringGap(): boolean {
     const chain = this.basics.state;
     if (!chain || !this.deps.isAdmin()) return false;
+    const now = Date.now();
+    const open = new Set<string>();
     let found = false;
     for (const h of chain.hosts()) {
       const epoch = h.status.type === "active" ? chain.latestMachineEpoch(h.info.id) : null;
+      if (epoch === null || this.deps.keyring.machineBlobs(h.info.id).some((b) => b.mkEpoch === epoch)) continue;
       const gap = `${h.info.id}@${epoch}`;
-      if (epoch === null || this.gaps.has(gap) || this.deps.keyring.machineBlobs(h.info.id).some((b) => b.mkEpoch === epoch)) continue;
-      this.gaps.add(gap);
+      open.add(gap);
+      const last = this.gaps.get(gap);
+      if (last && last.at > now) continue;
+      const wait = last ? Math.min(last.wait * 2, KEYRING_RETRY_MAX_MS) : KEYRING_RETRY_MS;
+      this.gaps.set(gap, { at: now + wait, wait });
       found = true;
     }
+    // There now, or the host moved on (a newer epoch, removed): nothing more to read for.
+    for (const gap of [...this.gaps.keys()]) if (!open.has(gap)) this.gaps.delete(gap);
     return found;
   }
 

@@ -9,7 +9,9 @@
 // - another page of the browser that stored the key tells this one, which
 //   reads its keyring again (its own copy of the mail is a key held already),
 //   and tells it again once the machines' keys that came with it are in the
-//   keyring;
+//   keyring; where pages cannot tell each other, a look at the mail reads for
+//   a machine's key the keyring lacks, and again after a doubling wait while
+//   it is still missing;
 // - a key request answered while the hub did not take its acknowledgement is
 //   only acknowledged when it comes again — answered in part, sent only what
 //   did not go — and two looks at the mail at once answer it once: every key
@@ -258,6 +260,67 @@ test("pages that cannot tell each other: one finds the machines' keys another pu
   // Read for once: the next look reads nothing more for it.
   assert.equal(await two.receiveMail(), 0);
   assert.equal(reads.tried, 1);
+  one.stopSession();
+  two.stopSession();
+});
+
+test("pages that cannot tell each other: a look at the mail that reads before the other page put the machine's key in reads for it again after a wait, doubling, until it is there", async (t) => {
+  const hub = new FakeKeysHub();
+  const a = await hub.device("tok");
+  await createV2Genesis(a, true);
+  await hub.enroll(a, "m-1");
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  const open = () => CloudAccount.open(hub.api(), { ...a.session }, a.store, { origin: HUB_ORIGIN, ...browserOf(a.store), crossTab: null });
+  const one = await open();
+  const two = await open();
+  await one.sync();
+  await two.sync();
+  // The machine's new key reaches the keyring only after the other page looked at its mail.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let holding = false;
+  const putKey = one.api.putKey.bind(one.api);
+  one.api.putKey = async (token, name, blob) => {
+    if (name.startsWith("mk/")) {
+      holding = true;
+      await held;
+    }
+    return putKey(token, name, blob);
+  };
+  const removing = one.removeDevice(c.deviceId, new FakeCourier());
+  for (let i = 0; i < 200 && !holding; i++) await turns(5);
+  assert.ok(holding, "the machine's new key is on its way to the keyring");
+  await two.sync();
+  const epoch = two.chain!.latestMachineEpoch("m-1")!;
+  const found = () => two.keyring.machineBlobs("m-1").some((b) => b.mkEpoch === epoch);
+  assert.ok(!found(), "nothing told it of the new key");
+  let ahead = 0;
+  const now = Date.now.bind(Date);
+  t.mock.method(Date, "now", () => now() + ahead);
+  const reads = countReads(two);
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 1, "read for at its look at the mail");
+  assert.ok(!found(), "and not there yet");
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 1, "not again at once");
+  ahead = KEYRING_RETRY_MS + 1;
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 2, "again after the wait");
+  assert.ok(!found());
+  ahead += KEYRING_RETRY_MS;
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 2, "the wait doubled");
+  release();
+  await removing;
+  ahead += KEYRING_RETRY_MS + 1;
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 3);
+  assert.ok(found(), "found once it is there");
+  ahead += 10 * KEYRING_RETRY_MS;
+  assert.equal(await two.receiveMail(), 0);
+  assert.equal(reads.tried, 3, "and nothing more to read for");
   one.stopSession();
   two.stopSession();
 });
