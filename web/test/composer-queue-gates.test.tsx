@@ -456,7 +456,7 @@ test("a queued message refused once goes again with ▶ under the id it was queu
  * The same session in two panes (the second drawn when `second()` is
  * called), each a composer of its own, their state and liveness moved together.
  */
-async function mountTwoPanes(transport: Transport, source: Source, id: string, initial: FeedState, opts: { live?: boolean } = {}) {
+async function mountTwoPanes(transport: Transport, source: Source, id: string, initial: FeedState, opts: { live?: boolean; doubts?: (boolean | undefined)[] } = {}) {
   harness.openLocalMachine(transport);
   let current = { detail: initial, live: opts.live ?? true, both: false, first: true };
   const moves = new Set<(next: typeof current) => void>();
@@ -468,9 +468,16 @@ async function mountTwoPanes(transport: Transport, source: Source, id: string, i
       return () => void moves.delete(setState);
     }, []);
     if (hidden ? !state.both : !state.first) return null;
+    // As the feed does: told the state is in doubt, it reads it again, not live till then (`doubts` counts what it is told).
+    const onQueueChanged = (asked?: { doubt?: boolean }) => {
+      opts.doubts?.push(asked?.doubt);
+      if (!opts.doubts || !asked?.doubt) return;
+      current = { ...current, live: false };
+      for (const move of moves) move(current);
+    };
     return (
       <div data-pane={hidden ? "b" : "a"}>
-        <Composer source={source} id={id} detail={state.detail} live={state.live} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+        <Composer source={source} id={id} detail={state.detail} live={state.live} drafts={drafts} subtasks={[]} onQueueChanged={onQueueChanged} />
       </div>
     );
   }
@@ -495,6 +502,7 @@ async function mountTwoPanes(transport: Transport, source: Source, id: string, i
     /** The first pane closed, the second left open; and drawn again. */
     closeFirst: () => to({ first: false }),
     openFirst: () => to({ first: true }),
+    move: (detail: FeedState) => to({ detail }),
     live: (live: boolean) => to({ live }),
     unmount: () => {
       flushSessionDraft();
@@ -617,6 +625,49 @@ test("a queued message refused in one pane waits for ▶ in every pane: another 
   await until("sent again with ▶", () => messages(posted).length === 2);
   assert.deepEqual(ids(posted), [queued, queued], "under the id it was queued with");
   await until("the device's answer", () => outboxOf("claude", id).length === 0);
+});
+
+test("a send refused as another instance's after the frames gave the session back: the box shows the draft put back, and nothing queued goes until the state is read again", async (t) => {
+  const posted: Posted[] = [];
+  const id = "late-external-two-panes";
+  const first = held();
+  const doubts: (boolean | undefined)[] = [];
+  const page = await mountTwoPanes(
+    device(posted, { gate: () => (messages(posted).length === 1 ? first.wait() : Promise.resolve()), refuse: (n) => (n === 1 ? EXTERNAL : null) }),
+    "claude",
+    id,
+    feed("claude", id),
+    { doubts },
+  );
+  t.after(() => {
+    page.unmount();
+    localStorage.clear();
+  });
+  await page.second();
+  await settle();
+  await typeAndSendIn("a", "first");
+  await until("the first send", () => messages(posted).length === 1);
+  // Queued in the other pane while the first is out.
+  await typeAndSendIn("b", "second");
+  await settle();
+  // The session reads as another instance's, and is given back, while the first is out.
+  await page.move(feed("claude", id, { canSend: false, summary: { scope: "external" } }));
+  await settle();
+  await page.move(feed("claude", id));
+  await settle();
+  // Then the first comes back refused as another instance's: older than the frame that gave the session back, or not.
+  await act(async () => first.release());
+  await settle(120);
+  assert.ok(doubts.includes(true), "the state the refusal contradicts is read again");
+  assert.deepEqual(messages(posted), ["first"], "nothing queued goes while it is read, slow or failing");
+  await until("the box back", () => inPane("a", "textarea") !== null);
+  const box = inPane("a", "textarea") as HTMLTextAreaElement;
+  assert.equal(box.value, "first", "the refused message, put back, is what the box shows");
+  await page.live(true);
+  await until("the queue goes on once the state is read", () => messages(posted).length === 2);
+  await act(async () => void box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await until("Enter sends what the box shows", () => messages(posted).length === 3);
+  assert.deepEqual(messages(posted), ["first", "second", "first"]);
 });
 
 /* ── offline is the composer's to wait out, not the query client's ──────── */

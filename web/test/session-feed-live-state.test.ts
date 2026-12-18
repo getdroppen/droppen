@@ -404,3 +404,22 @@ test("a re-read given up on for want of an answer is called off, and so is one s
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(left.answers.length, 1, "and nothing waits to ask again");
 });
+
+test("a state in doubt (a refusal it did not foresee) is not live until it is read again; a read that fails keeps it so", async (t) => {
+  quickReads(t);
+  const { feed, sockets, answers, refusals, live } = setup(t);
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame(snapshot("a", 10));
+  assert.equal(live(), true);
+  const asked = answers.length;
+  feed.doubtState();
+  assert.equal(live(), false, "in doubt");
+  assert.equal(answers.length, asked + 1, "read again at once");
+  refusals[asked]!(new Error("unreachable"));
+  await flush();
+  assert.equal(live(), false, "a read that fails tells nothing");
+  await until(() => answers.length === asked + 2);
+  answers[asked + 1]!({ canSend: true });
+  await until(() => live());
+});

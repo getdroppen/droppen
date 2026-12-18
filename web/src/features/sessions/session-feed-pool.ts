@@ -660,6 +660,12 @@ export class SessionFeed {
     if (this.view.stateLive) this.patch({ stateLive: false });
   }
 
+  /** The state on screen is in doubt (a refusal it did not foresee): not live until it is read again. */
+  doubtState(): void {
+    this.endLive();
+    this.refreshState();
+  }
+
   /** Call off every state read out: what it would say is wanted by nobody. */
   private dropStateReads(): void {
     this.stateAsked = false;

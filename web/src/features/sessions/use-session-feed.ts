@@ -82,7 +82,7 @@ interface SessionFeedResult {
    * and costs far too much: it re-attaches the socket, which replaces the
    * window and throws away every earlier page the user scrolled back to load.
    */
-  refreshState: () => void;
+  refreshState: (opts?: { doubt?: boolean }) => void;
 }
 
 /**
@@ -232,7 +232,8 @@ export function useSessionFeed(
   const saveScroll = useCallback((saved: SavedScroll | null) => feed.saveScroll(saved), [feed]);
   const getSavedScroll = useCallback(() => feed.getSavedScroll(), [feed]);
   const refresh = useCallback(() => feed.reattach(), [feed]);
-  const refreshState = useCallback(() => feed.refreshState(), [feed]);
+  // `doubt`: the state on screen is not taken as current until it is read again (`doubtState`).
+  const refreshState = useCallback((opts?: { doubt?: boolean }) => (opts?.doubt ? feed.doubtState() : feed.refreshState()), [feed]);
   return {
     data,
     drafts: feed.drafts,

@@ -294,8 +294,8 @@ export const Composer = memo(function Composer({
   chat?: boolean;
   /** The state is the session's as it is now (`FeedView.stateLive`): until it is, nothing goes for the reader. */
   live?: boolean;
-  /** Re-read session state after a queue route changed it. */
-  onQueueChanged: () => void;
+  /** Re-read session state after a queue route changed it; `doubt`: not taken as current till then (a refusal it did not foresee). */
+  onQueueChanged: (opts?: { doubt?: boolean }) => void;
   /** Show another session in this one's place (a continuation onto an account). */
   onOpenSession?: OpenSession;
 }) {
@@ -499,6 +499,8 @@ export const Composer = memo(function Composer({
     onError: (error, request, receiptId) => {
       if (receiptId) delivery.change({ type: "failed", id: receiptId });
       const outcome = error instanceof SendUnknown ? "unknown" : "refused";
+      // Another instance's, the device says, maybe of a session the frames gave back since: nothing goes on that state till it is read again.
+      if (externalRefusal(error) !== null) onQueueChanged({ doubt: true });
       // Refused means nothing was enqueued, so a typed message (text and
       // attachments) goes back where it was typed. Unknown means it may have
       // been, so it stays in the outbox — never in the composer, where sending
@@ -941,7 +943,8 @@ export const Composer = memo(function Composer({
         )}
         <ComposerDraftBox
           draftKey={draftKey}
-          initialText={initialDraft.text}
+          // The draft as it is now: one put back while the box was not drawn (a refusal's) is what it shows, and sends.
+          initialText={textRef.current}
           textRef={textRef}
           readyAttachmentsRef={readyAttachmentsRef}
           draftSenderRef={draftSenderRef}
