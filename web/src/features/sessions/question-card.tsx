@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { CheckIcon, CircleNotchIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -24,6 +24,7 @@ import {
   type SessionQuestion,
 } from "./session-questions";
 import { useApi, useMachine } from "@/lib/machines/context";
+import { type DecisionTarget, noteDecided, releaseDecision, takeDecision, useDecided, useDecisionInFlight } from "./decision-flight";
 import { clearQuestionDraft, questionDraftKey, readQuestionDraft, writeQuestionDraft } from "./question-draft";
 import type { DraftStorage } from "./session-draft";
 
@@ -36,6 +37,7 @@ export interface QuestionSession {
 }
 
 type Settle = { kind: "answer"; body: AnswerQuestion } | { kind: "dismiss" };
+type QuestionTarget = DecisionTarget & QuestionSession;
 
 /**
  * An `AskUserQuestion` call, drawn where the transcript has it.
@@ -55,9 +57,11 @@ type Settle = { kind: "answer"; body: AnswerQuestion } | { kind: "dismiss" };
  *   wrote it, read-only. There is nobody holding it open to answer.
  *
  * Keeps its draft in the browser (`question-draft.ts`), so a session switch or
- * a window trim does not lose what was typed or ticked; and its own request, so
- * a row that is not this one never re-renders for a tap here. It also keeps what
- * the server answered (`local`) so the card settles the moment the route says so
+ * a window trim does not lose what was typed or ticked. Its answer on the way,
+ * and what the server answered, are kept by the request (`decision-flight.ts`),
+ * not by the card: so a row that is not this one never re-renders for a tap
+ * here, another card of the same request (another pane, this one remounted) is
+ * busy while it is out, and every card settles the moment the route says so
  * rather than a frame later — which matters most for a `409`, where the
  * alternative is buttons that can only fail again.
  */
@@ -65,37 +69,80 @@ export function QuestionCard({
   item,
   record,
   session,
+  answerable = session !== undefined,
 }: {
   item: TranscriptItem;
   /** The server's record of this question, when it keeps one. */
   record?: SessionQuestion;
-  /** Where to answer it; absent where nothing can be answered. */
+  /** The session it was asked in: where its draft is kept, and where it is answered. */
   session?: QuestionSession;
+  /** Whether this page answers it there (not another instance's session, a copy, a stale view). */
+  answerable?: boolean;
 }) {
-  const api = useApi();
   const machine = useMachine();
   const toolUseId = item.toolUseId;
   const draftKey = session && toolUseId ? questionDraftKey(machine, session, toolUseId) : null;
+  // The last request the record named: kept once the list has aged it out,
+  // so the card still draws what the server told it.
+  const [requestId, setRequestId] = useState(record?.requestId);
+  if (record && record.requestId !== requestId) setRequestId(record.requestId);
+  // A request of its own — the call asked again, or a record or a session
+  // that has only now arrived — is a card of its own: its draft read afresh,
+  // nothing left of the last one's busy, error or answer.
+  return (
+    <RequestCard
+      key={`${requestId ?? ""}\n${draftKey ?? ""}`}
+      item={item}
+      record={record}
+      requestId={requestId}
+      session={session}
+      draftKey={draftKey}
+      answerable={answerable}
+    />
+  );
+}
+
+function RequestCard({
+  item,
+  record,
+  requestId,
+  session,
+  draftKey,
+  answerable,
+}: {
+  item: TranscriptItem;
+  record: SessionQuestion | undefined;
+  requestId: string | undefined;
+  session: QuestionSession | undefined;
+  draftKey: string | null;
+  answerable: boolean;
+}) {
+  const api = useApi();
+  const machine = useMachine();
   const [draft, setDraft] = useState<QuestionDraft>(() => {
     const storage = browserStorage();
-    return storage && draftKey ? readQuestionDraft(storage, draftKey) : EMPTY_DRAFT;
+    return storage && draftKey ? readQuestionDraft(storage, draftKey, requestId) : EMPTY_DRAFT;
   });
   const setStoredDraft = (next: QuestionDraft) => {
     setDraft(next);
     const storage = browserStorage();
-    if (storage && draftKey) writeQuestionDraft(storage, draftKey, next);
+    if (storage && draftKey) writeQuestionDraft(storage, draftKey, next, requestId);
   };
-  const [local, setLocal] = useState<SessionQuestion | null>(null);
   // Taken as an answer (or a dismissal) is sent, given back once it settles:
   // the fieldset disables the card only at the next render, and a tap before
   // that — the same option twice, or another one — would be a second POST.
-  const inFlight = useRef(false);
+  const target = useMemo<QuestionTarget | null>(
+    () => (session && requestId ? { machine, source: session.source, id: session.id, requestId } : null),
+    [machine, session?.source, session?.id, requestId],
+  );
+  const busy = useDecisionInFlight(target);
+  const local = useDecided<SessionQuestion>(target);
   const settle = useMutation({
-    mutationFn: async (action: Settle) => {
-      if (!session || !record) throw new Error("no question to answer");
+    // What to settle travels with the action: never the card's props at the time it lands.
+    mutationFn: async ({ target, action }: { target: QuestionTarget; action: Settle }) => {
       const release = registerUnsavedState("question-draft");
       try {
-        const path = { source: session.source, id: session.id, requestId: record.requestId };
+        const path = { source: target.source, id: target.id, requestId: target.requestId };
         if (action.kind === "answer") {
           const res = await api.POST("/api/sessions/{source}/{id}/questions/{requestId}/answer", {
             params: { path },
@@ -115,30 +162,28 @@ export function QuestionCard({
         release();
       }
     },
-    onSuccess: (result) => setLocal(result.question),
-    onError: (error) => {
+    onSuccess: (result, { target }) => noteDecided(target, result.question),
+    onError: (error, { target }) => {
       const settled = settledQuestionOf(error);
-      if (settled) setLocal(settled);
+      if (settled) noteDecided(target, settled);
     },
-    onSettled: () => {
-      inFlight.current = false;
-    },
+    // The mutation's own, not the call's: it runs with the card gone too.
+    onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (action: Settle) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    settle.mutate(action);
+    if (!target || !takeDecision(target)) return;
+    settle.mutate({ target, action });
   };
   // A lost race is not an error to show: the card simply turns into what the
   // winner left, who and when included.
   const refusal = settle.error && !settledQuestionOf(settle.error) ? errorText(settle.error) : null;
-  const answerable = session !== undefined && record !== undefined;
+  const answers = answerable && record !== undefined && target !== null;
   const question = effectiveQuestion(record, local);
   const hasQuestionDraft =
-    answerable &&
+    answers &&
     question !== null &&
     questionIsOpen(question.state) &&
-    (settle.isPending ||
+    (busy ||
       Object.values(draft.picked).some((ticks) => ticks.length > 0) ||
       Object.values(draft.other).some((text) => text.trim().length > 0));
   useUnsavedState("question-draft", hasQuestionDraft);
@@ -155,11 +200,11 @@ export function QuestionCard({
       item={item}
       question={question}
       draft={draft}
-      busy={settle.isPending}
+      busy={busy}
       error={refusal}
       onDraft={setStoredDraft}
-      onSubmit={answerable ? (body) => send({ kind: "answer", body }) : undefined}
-      onDismiss={answerable ? () => send({ kind: "dismiss" }) : undefined}
+      onSubmit={answers ? (body) => send({ kind: "answer", body }) : undefined}
+      onDismiss={answers ? () => send({ kind: "dismiss" }) : undefined}
     />
   );
 }

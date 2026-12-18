@@ -27,6 +27,7 @@ const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
 const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
+const { questionDraftKey } = await import("../src/features/sessions/question-draft.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
 
 // The browser's own dialog as WKWebView has it: answered at once, with no.
@@ -187,6 +188,22 @@ test("this instance's own session: the same question can be answered", async (t)
   await until("the question card", () => card() !== null);
   await settle();
   assert.ok(cardButtons().some((text) => text.includes("Red")), "its options are offered");
+  assert.deepEqual(errors, []);
+});
+
+test("a card drawn first as a record, then answerable in place, finds what was typed into it before", async (t) => {
+  const { page, errors, feed } = await open("s-draft");
+  t.after(() => page.unmount());
+  // Typed on this page earlier, before a reload drew the session from another instance's view of it.
+  const key = questionDraftKey(LOCAL, { source: "claude", id: "s-draft" }, "toolu-ask");
+  localStorage.setItem(key, JSON.stringify({ version: 1, picked: {}, other: { 0: "Teal, like the logo" } }));
+  await feed([said, ask], { summary: row("s-draft", { scope: "external" }), questions: [QUESTION] });
+  await until("the question card, as a record", () => card() !== null && cardButtons().length === 0);
+  await feed([said, ask], { summary: row("s-draft"), questions: [QUESTION] });
+  await until("the card, answerable", () => cardButtons().some((text) => text.includes("Red")));
+  const other = card()!.querySelector<HTMLInputElement>('input[aria-label="other answer…"]');
+  assert.equal(other?.value, "Teal, like the logo", "the stored answer is back in its field");
+  assert.match(localStorage.getItem(key) ?? "", /Teal, like the logo/, "and still stored, not overwritten by an empty draft");
   assert.deepEqual(errors, []);
 });
 

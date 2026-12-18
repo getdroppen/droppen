@@ -1,12 +1,13 @@
 import { useMutation } from "@tanstack/react-query";
 import { CircleNotchIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { useRef, useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import type { components } from "@/api/schema";
 import { cn } from "@/lib/cn";
 import { formatExactTime, formatTime } from "@/lib/format";
-import { useApi } from "@/lib/machines/context";
+import { useApi, useMachine } from "@/lib/machines/context";
+import { type DecisionTarget, noteDecided, releaseDecision, takeDecision, useDecided, useDecisionInFlight } from "./decision-flight";
 import {
   effectivePermission,
   hasRejectOption,
@@ -24,6 +25,7 @@ export interface PermissionSession {
 }
 
 type Decision = { kind: "select"; optionId: string } | { kind: "cancel" };
+type PermissionTarget = DecisionTarget & { source: Source };
 
 /**
  * Every pending tool permission prompt for the current session, docked above
@@ -58,41 +60,45 @@ export function PermissionCard({
   session?: PermissionSession;
 }) {
   const api = useApi();
-  const [local, setLocal] = useState<SessionPermission | null>(null);
-  // Taken as a decision is sent, given back once it settles. The card greys
-  // out (`busy`) only at the next render, and a press before that — a double
-  // tap, Allow then Deny — would be a second, contradicting POST.
-  const inFlight = useRef(false);
+  const machine = useMachine();
+  // The request this card decides, shared with every other card of it (another
+  // pane, this one remounted): taken as a decision is sent, given back once it
+  // settles. The card greys out only at the next render, and a press before
+  // that — a double tap, Allow then Deny — would be a second, contradicting POST.
+  const target = useMemo<PermissionTarget | null>(
+    () => (session ? { machine, source: session.source, id: session.id, requestId: record.requestId } : null),
+    [machine, session?.source, session?.id, record.requestId],
+  );
+  const busy = useDecisionInFlight(target);
+  const local = useDecided<SessionPermission>(target);
   const decide = useMutation({
-    mutationFn: async (decision: Decision) => {
-      if (!session) throw new Error("no session to respond to");
+    // What to decide travels with the decision: never the card's props at the time it lands.
+    mutationFn: async ({ target, decision }: { target: PermissionTarget; decision: Decision }) => {
       const res = await api.POST("/api/sessions/{source}/{id}/permissions/{requestId}", {
-        params: { path: { source: session.source, id: session.id, requestId: record.requestId } },
+        params: { path: { source: target.source, id: target.id, requestId: target.requestId } },
         body: decision.kind === "select" ? { optionId: decision.optionId } : { cancel: true },
       });
       if (res.error || !res.data) throw new ApiError(res.error);
       return res.data.permission;
     },
-    onSuccess: (settled) => setLocal(settled),
-    onError: (error) => {
+    onSuccess: (settled, { target }) => noteDecided(target, settled),
+    onError: (error, { target }) => {
       const settled = settledPermissionOf(error);
-      if (settled) setLocal(settled);
+      if (settled) noteDecided(target, settled);
     },
-    onSettled: () => {
-      inFlight.current = false;
-    },
+    // The mutation's own, not the call's: it runs with the card gone too.
+    onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (decision: Decision) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    decide.mutate(decision);
+    if (!target || !takeDecision(target)) return;
+    decide.mutate({ target, decision });
   };
   const permission = effectivePermission(record, local) ?? record;
   const refusal = decide.error && !settledPermissionOf(decide.error) ? errorText(decide.error) : null;
   return (
     <PermissionCardView
       permission={permission}
-      busy={decide.isPending}
+      busy={busy}
       error={refusal}
       onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
       onCancel={session ? () => send({ kind: "cancel" }) : undefined}

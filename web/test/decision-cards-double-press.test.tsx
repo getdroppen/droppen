@@ -215,3 +215,117 @@ test("let the agent decide, pressed twice: one dismissal", async (t) => {
   await act(async () => gate.release());
   await settle();
 });
+
+/* ── one request, many cards ────────────────────────────────────────────── */
+
+const pane = (permission: SessionPermission, id: string) => <PendingPermissions permissions={[permission]} session={{ source: "acp", id }} />;
+const cardsOf = (requestId: string) => [...document.querySelectorAll(`[data-permission-id="${requestId}"]`)];
+const resolvedOnce = () =>
+  Response.json({ permission: { ...PERMISSION, state: "resolved", selectedOptionId: "once", answeredBy: "demo", answeredAt: "2026-12-01T10:00:05Z" } });
+
+test("one session in two panes: Allow in one, and the other's Deny sends nothing while it is out; both settle on its answer", async (t) => {
+  const posted: Posted[] = [];
+  const gate = held();
+  harness.openLocalMachine(device(posted, gate.answer(resolvedOnce)));
+  const page = await harness.mountTree(
+    <>
+      {pane(PERMISSION, "s-two-panes")}
+      {pane(PERMISSION, "s-two-panes")}
+    </>,
+    { withRouter: false },
+  );
+  t.after(() => page.unmount());
+  const [left, right] = cardsOf("perm-1");
+  assert.ok(left && right, "the prompt in both panes");
+  await act(async () => void click(left.querySelector('[data-permission-option="once"]')!));
+  await settle();
+  assert.equal(right.querySelector("fieldset")?.disabled, true, "the other pane's card is busy too");
+  await act(async () => void click(right.querySelector('[data-permission-option="deny"]')!));
+  await settle();
+  assert.deepEqual(posted.map((p) => p.body), [{ optionId: "once" }], "one decision on the wire, not a contradicting second");
+  await act(async () => gate.release());
+  await settle();
+  assert.equal(document.querySelectorAll('[data-settled="resolved"]').length, 2, "both panes settled at once, on the device's answer");
+});
+
+test("a card unmounted while its decision is out and drawn again is busy, sends nothing, and settles when the answer lands", async (t) => {
+  const posted: Posted[] = [];
+  const gate = held();
+  harness.openLocalMachine(device(posted, gate.answer(resolvedOnce)));
+  const page = await harness.mountTree(pane(PERMISSION, "s-remount"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await settle();
+  // Switched away and back: the card is gone and drawn anew.
+  await act(async () => page.rerender(<span />));
+  await settle();
+  assert.equal(cardsOf("perm-1").length, 0);
+  await act(async () => page.rerender(pane(PERMISSION, "s-remount")));
+  await settle();
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-permission-id="perm-1"] fieldset')?.disabled, true, "busy: its decision is still out");
+  await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+  await settle();
+  assert.equal(posted.length, 1, `nothing more sent (${JSON.stringify(posted.map((p) => p.body))})`);
+  await act(async () => gate.release());
+  await settle();
+  assert.ok(document.querySelector('[data-settled="resolved"]'), "settled as the device answered the first card");
+});
+
+test("the same call asked again (a new request id): the card starts over, and answers the new request", async (t) => {
+  const posted: Posted[] = [];
+  const gate = held();
+  // The first request's answer is slow and then refused; the second's is answered.
+  harness.openLocalMachine(
+    device(posted, (path) =>
+      path.includes("/questions/again-1/")
+        ? gate.answer(() => Response.json({ error: "unreachable" }, { status: 502 }))()
+        : Promise.resolve(answered("again-2", "Blue")()),
+    ),
+  );
+  localStorage.clear();
+  const first = record("again-1");
+  const second = { ...first, requestId: "again-2" };
+  const card = (question: SessionQuestion) => <QuestionCard item={call("again-1")} record={question} session={{ source: "claude", id: "s-again" }} />;
+  const page = await harness.mountTree(card(first), { withRouter: false });
+  t.after(() => page.unmount());
+  const field = () => document.querySelector<HTMLInputElement>('input[aria-label="other answer…"]')!;
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setValue.call(field(), "Green");
+    field().dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  const option = (label: string) => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes(label));
+  await act(async () => void click(option("Red")!));
+  await settle();
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-question="pending"] fieldset')?.disabled, true, "busy on the first request");
+
+  // The question asked again under a new request, the first still out.
+  await act(async () => page.rerender(card(second)));
+  await settle();
+  assert.equal(field().value, "", "nothing typed for the last request is carried into this one");
+  assert.ok(option("Blue") && !(option("Blue") as HTMLButtonElement).closest("fieldset")?.disabled, "not busy: nothing is out for this request");
+  await act(async () => gate.release());
+  await settle();
+  assert.equal(document.querySelector('[data-signal="failed"]'), null, "the first request's failure is not drawn under the new one");
+  await act(async () => void click(option("Blue")!));
+  await settle();
+  assert.deepEqual(
+    posted.map((p) => p.path.replace(/^.*\/questions\//, "")),
+    ["again-1/answer", "again-2/answer"],
+    "the new press answers the new request",
+  );
+  assert.ok(document.querySelector('[data-settled="answered"]'));
+});
+
+test("a question whose answer failed can be answered again", async (t) => {
+  const posted: Posted[] = [];
+  const page = await mountQuestion(posted, "retry", async () => Response.json({ error: "unreachable" }, { status: 502 }));
+  t.after(() => page.unmount());
+  const red = () => [...document.querySelectorAll('[data-question="pending"] button')].find((b) => b.textContent?.includes("Red"))!;
+  await act(async () => void click(red()));
+  await settle();
+  assert.ok(document.querySelector('[data-signal="failed"]'), "the failure is shown");
+  await act(async () => void click(red()));
+  await settle();
+  assert.equal(posted.length, 2, "and a second press sends again");
+});

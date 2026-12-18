@@ -63,7 +63,15 @@ afterEach(async () => {
   root = null;
 });
 
+/**
+ * Each mount its own session: what a device answered is kept by the request
+ * (`decision-flight.ts`) for every card of it, so two tests on one session
+ * and one request id would be one request.
+ */
+let mounts = 0;
+
 function mountWith(sent: Sent[], handler: (req: Request, body: unknown) => Response, permissions: SessionPermission[]) {
+  const session = `sess-${++mounts}`;
   const transport: Transport = {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
@@ -87,7 +95,7 @@ function mountWith(sent: Sent[], handler: (req: Request, body: unknown) => Respo
     root!.render(
       <QueryClientProvider client={queries}>
         <MachineProvider machine={LOCAL}>
-          <PendingPermissions permissions={permissions} session={{ source: "acp", id: "sess-1" }} />
+          <PendingPermissions permissions={permissions} session={{ source: "acp", id: session }} />
         </MachineProvider>
       </QueryClientProvider>,
     );

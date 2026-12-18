@@ -663,7 +663,7 @@ export function SessionDetailInner({
   // identity until a question opens or closes — so a state frame twice a second
   // hands the context the same object, and no card hears about it.
   const questionIndex = useMemo<QuestionIndex>(
-    () => ({ session: answersHere ? subagentSession : undefined, byToolUse: questionsByToolUse(data?.questions) }),
+    () => ({ session: subagentSession, answers: answersHere, byToolUse: questionsByToolUse(data?.questions) }),
     [answersHere, subagentSession, data?.questions],
   );
   // Chunking is pure and depends only on the window, so a state frame — which
