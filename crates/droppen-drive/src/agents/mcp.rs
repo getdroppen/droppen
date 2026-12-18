@@ -36,14 +36,13 @@ use super::token::MCP_SERVER_NAME;
 /// a start is answered at once.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `send_message` and `start_session` wait instead
-/// ([`longer_wait`]). Either may have to start the target's agent first, and
-/// an ACP agent may take [`droppen_provider::AGENT_START_TIMEOUT`] to open its
-/// session — a reopened one replays its whole history — and as long again
-/// when its extra MCP servers ran the first try out of time and it is opened
-/// without them. Half a minute more covers what the server does around that.
-/// A send given up on still goes on, so a shorter wait only loses the answer;
-/// it would also invite a retry, which delivers the message twice.
-const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(2 * droppen_provider::AGENT_START_TIMEOUT.as_secs() + HTTP_TIMEOUT.as_secs());
+/// ([`longer_wait`]). Either may have to start the target's agent and open
+/// its session first, which takes up to
+/// [`droppen_provider::AGENT_OPEN_BUDGET`] at worst — a reopened session
+/// replays its whole history, and a try that ran out of time is made again
+/// in a new process. [`HTTP_TIMEOUT`] more covers what the server does
+/// around that.
+const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(droppen_provider::AGENT_OPEN_BUDGET.as_secs() + HTTP_TIMEOUT.as_secs());
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum bytes accepted for a single JSON-RPC line on stdin (1 MiB).
 const MAX_LINE_BYTES: usize = 1024 * 1024;
