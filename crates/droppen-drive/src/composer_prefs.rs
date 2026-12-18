@@ -566,15 +566,12 @@ impl ComposerPrefsStore {
     /// from session `(source, session_id)` once cold resume has skipped them
     /// and surfaced a notice, so subsequent cold resumes do not repeat the
     /// same skip/notice (N6). Never touches source defaults.
-    pub fn clear_stale_picks_sync(
-        &self,
-        source: Source,
-        session_id: &str,
-        clear_model: bool,
-        clear_effort: bool,
-        clear_permission: bool,
-    ) {
-        if !clear_model && !clear_effort && !clear_permission {
+    ///
+    /// Each field is cleared only while it still holds the value `stale`
+    /// names, the one the resume read, compared under the write lock: a
+    /// reopen can take minutes, and a pick the user saved meanwhile is theirs.
+    pub fn clear_stale_picks_sync(&self, source: Source, session_id: &str, stale: &droppen_provider::StalePicks) {
+        if stale.is_empty() {
             return;
         }
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -583,14 +580,15 @@ impl ComposerPrefsStore {
             return;
         };
         let mut changed = false;
-        if clear_model && existing.model.0.take().is_some() {
-            changed = true;
-        }
-        if clear_effort && existing.effort.0.take().is_some() {
-            changed = true;
-        }
-        if clear_permission && existing.permission.0.take().is_some() {
-            changed = true;
+        for (field, read) in [
+            (&mut existing.model.0, &stale.model),
+            (&mut existing.effort.0, &stale.effort),
+            (&mut existing.permission.0, &stale.permission),
+        ] {
+            if read.is_some() && field == read {
+                *field = None;
+                changed = true;
+            }
         }
         if !changed {
             return;
@@ -607,7 +605,7 @@ impl ComposerPrefsStore {
         } else {
             write_row(&db, &key, &existing);
         }
-        if clear_permission {
+        if stale.permission.is_some() {
             self.mark_permission_backfill_checked(key);
         }
     }
@@ -766,14 +764,7 @@ impl droppen_provider::PermissionPicks for ComposerPrefsStore {
         self.clear_permission_sync(source, id);
     }
 
-    fn clear_stale_picks(
-        &self,
-        source: Source,
-        id: &str,
-        clear_model: bool,
-        clear_effort: bool,
-        clear_permission: bool,
-    ) {
-        self.clear_stale_picks_sync(source, id, clear_model, clear_effort, clear_permission);
+    fn clear_stale_picks(&self, source: Source, id: &str, stale: &droppen_provider::StalePicks) {
+        self.clear_stale_picks_sync(source, id, stale);
     }
 }

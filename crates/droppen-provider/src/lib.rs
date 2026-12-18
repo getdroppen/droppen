@@ -47,7 +47,7 @@ pub use options::{
 pub use registry::{
     has_work_in_flight, ArchiveCleanup, ArchiveRefusal, Capabilities, ContinueError, Provider, ProviderRegistry, Run, SendTo, StartAt,
 };
-pub use traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, WrittenAt};
+pub use traits::{Alerts, ExtraSecrets, PermissionPicks, SessionFeeds, StalePicks, WrittenAt};
 
 /// How long an agent driven over ACP may take to start and open a session.
 ///
