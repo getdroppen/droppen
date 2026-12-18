@@ -132,12 +132,6 @@ export interface AcpAgentLook {
   glyph: Glyph;
   /** The agent is not configured (any more): its sessions are shown, not continued. */
   removed: boolean;
-  /**
-   * The device's list is still on its way, so whether the agent is there is
-   * not known: nothing is called removed yet, and nothing is done for the
-   * reader on the strength of it either (a queued message, a decision).
-   */
-  loading: boolean;
 }
 
 /**
@@ -146,11 +140,11 @@ export interface AcpAgentLook {
  */
 export function acpAgentLook(id: string | null | undefined, list: AcpAgentList | undefined, glyphs?: ReadonlyMap<string, Glyph>): AcpAgentLook {
   const glyph = acpAgentGlyph(id, glyphs);
-  if (!id) return { name: null, glyph, removed: false, loading: false };
+  if (!id) return { name: null, glyph, removed: false };
   const configured = list?.agents.find((agent) => agent.id === id);
-  if (configured) return { name: configured.name, glyph, removed: false, loading: false };
+  if (configured) return { name: configured.name, glyph, removed: false };
   const preset = list?.presets.find((candidate) => candidate.id === id);
-  return { name: preset?.name ?? id, glyph, removed: list !== undefined, loading: false };
+  return { name: preset?.name ?? id, glyph, removed: list !== undefined };
 }
 
 /**
@@ -161,9 +155,41 @@ export function acpAgentLook(id: string | null | undefined, list: AcpAgentList |
 export function useAcpAgentLook(id: string | null | undefined, machine?: MachineKey): AcpAgentLook {
   const here = useMachine();
   const ours = machine === undefined || machine === here;
-  const asked = ours && !!id;
-  const { data, isPending } = useAcpAgents(asked);
+  const { data } = useAcpAgents(ours && !!id);
   const glyphs = useAcpAgentGlyphs(id ? [id] : undefined);
-  // A list that failed to come is no list, and blocks nothing: as before it was asked.
-  return { ...acpAgentLook(id, ours ? data : undefined, glyphs), loading: asked && isPending };
+  return acpAgentLook(id, ours ? data : undefined, glyphs);
+}
+
+/**
+ * What the device's list says of an ACP session's agent, for doing anything on
+ * its behalf (a permission decided): there, or removed, or not known for
+ * certain — the list is on its way or being read again (one read a while ago
+ * may predate the agent's removal), it failed to come, or the session does
+ * not name its agent at all. Only `configured` lets a decision go.
+ */
+export type AcpAgentPresence =
+  | { state: "configured" | "removed" }
+  | { state: "unknown"; why: "checking" | "failed" | "unnamed" };
+
+/** {@link AcpAgentPresence} from the state of the device's list. */
+export function acpAgentPresence(
+  id: string | null | undefined,
+  list: { data: AcpAgentList | undefined; isFetching: boolean; isError: boolean },
+): AcpAgentPresence {
+  if (!id) return { state: "unknown", why: "unnamed" };
+  if (list.isFetching || (!list.data && !list.isError)) return { state: "unknown", why: "checking" };
+  if (list.isError || !list.data) return { state: "unknown", why: "failed" };
+  return { state: list.data.agents.some((agent) => agent.id === id) ? "configured" : "removed" };
+}
+
+/**
+ * {@link acpAgentPresence} for an ACP session (`acp`) of the device in view,
+ * with `retry` to read the list again once it failed; `null` for any other
+ * session, which has no agent to wait for.
+ */
+export function useAcpAgentPresence(acp: boolean, id: string | null | undefined): (AcpAgentPresence & { retry?: () => void }) | null {
+  const { data, isFetching, isError, refetch } = useAcpAgents(acp && !!id);
+  if (!acp) return null;
+  const presence = acpAgentPresence(id, { data, isFetching, isError });
+  return presence.state === "unknown" && presence.why === "failed" ? { ...presence, retry: () => void refetch() } : presence;
 }

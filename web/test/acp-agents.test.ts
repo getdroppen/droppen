@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseSvgGlyph } from "../src/components/glyph.js";
 import type { AcpAgentList } from "../src/features/sessions/acp-agent.js";
-import { ACP_GLYPH, acpAgentGlyph, acpAgentLook, glyphsById } from "../src/features/sessions/acp-agent-icons.js";
+import { ACP_GLYPH, acpAgentGlyph, acpAgentLook, acpAgentPresence, glyphsById } from "../src/features/sessions/acp-agent-icons.js";
 import { applyPreset, CUSTOM_PRESET, newAgentId, type AcpAgentDraft } from "../src/features/sessions/acp-agent-presets.js";
 import { agentKey, canCreateConversation, creationRequest, parseAgentKey, type NewConversation } from "../src/features/sessions/new-session-flow.js";
 import { prefillFromSearch, readNewSessionDraft, writeNewSessionDraft, EMPTY_NEW_SESSION_DRAFT } from "../src/features/sessions/new-session.js";
@@ -111,11 +111,25 @@ const LIST: AcpAgentList = {
 };
 
 test("a session's agent is shown by its own id: configured, removed, or not known yet", () => {
-  assert.deepEqual(acpAgentLook("two", LIST, new Map()), { name: "My Two", glyph: ACP_GLYPH, removed: false, loading: false });
-  assert.deepEqual(acpAgentLook("one", LIST, new Map()), { name: "One", glyph: ACP_GLYPH, removed: true, loading: false }, "a built-in that is not configured");
-  assert.deepEqual(acpAgentLook("gone", LIST, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: true, loading: false });
-  assert.deepEqual(acpAgentLook("gone", undefined, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: false, loading: false }, "nothing is called removed before the list is in");
-  assert.deepEqual(acpAgentLook(null, LIST, new Map()), { name: null, glyph: ACP_GLYPH, removed: false, loading: false });
+  assert.deepEqual(acpAgentLook("two", LIST, new Map()), { name: "My Two", glyph: ACP_GLYPH, removed: false });
+  assert.deepEqual(acpAgentLook("one", LIST, new Map()), { name: "One", glyph: ACP_GLYPH, removed: true }, "a built-in that is not configured");
+  assert.deepEqual(acpAgentLook("gone", LIST, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: true });
+  assert.deepEqual(acpAgentLook("gone", undefined, new Map()), { name: "gone", glyph: ACP_GLYPH, removed: false }, "nothing is called removed before the list is in");
+  assert.deepEqual(acpAgentLook(null, LIST, new Map()), { name: null, glyph: ACP_GLYPH, removed: false });
+});
+
+test("an agent is there for a decision only once the device's list says so for certain", () => {
+  const read = { data: LIST, isFetching: false, isError: false };
+  assert.deepEqual(acpAgentPresence("two", read), { state: "configured" });
+  assert.deepEqual(acpAgentPresence("gone", read), { state: "removed" });
+  assert.deepEqual(acpAgentPresence("one", read), { state: "removed" }, "a built-in that is not configured");
+  assert.deepEqual(acpAgentPresence("two", { data: undefined, isFetching: true, isError: false }), { state: "unknown", why: "checking" }, "on its way");
+  assert.deepEqual(acpAgentPresence("two", { data: LIST, isFetching: true, isError: false }), { state: "unknown", why: "checking" }, "an old list being read again");
+  assert.deepEqual(acpAgentPresence("two", { data: undefined, isFetching: false, isError: true }), { state: "unknown", why: "failed" });
+  assert.deepEqual(acpAgentPresence("two", { data: LIST, isFetching: false, isError: true }), { state: "unknown", why: "failed" }, "an old list whose reading again failed");
+  assert.deepEqual(acpAgentPresence("two", { data: undefined, isFetching: false, isError: false }), { state: "unknown", why: "checking" }, "not asked yet");
+  assert.deepEqual(acpAgentPresence(null, read), { state: "unknown", why: "unnamed" });
+  assert.deepEqual(acpAgentPresence("", read), { state: "unknown", why: "unnamed" });
 });
 
 test("the agent picker names a CLI or one ACP agent, and nothing else", () => {

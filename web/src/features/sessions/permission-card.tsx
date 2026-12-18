@@ -27,6 +27,12 @@ export interface PermissionSession {
 type Decision = { kind: "select"; optionId: string } | { kind: "cancel" };
 type PermissionTarget = DecisionTarget & { source: Source };
 
+/** Why decisions wait, said on the card; and, when there is one, what reading again is (`retry`). */
+export interface PermissionHold {
+  note: string;
+  retry?: () => void;
+}
+
 /**
  * Every pending tool permission prompt for the current session, docked above
  * the composer so it is immediately actionable on phone and desktop alike.
@@ -34,19 +40,19 @@ type PermissionTarget = DecisionTarget & { source: Source };
 export function PendingPermissions({
   permissions,
   session,
-  held = false,
+  hold = null,
 }: {
   permissions: readonly SessionPermission[];
   /** Where to send a decision; absent where the session cannot be reached, and the prompts are only shown. */
   session?: PermissionSession;
-  /** Decisions wait: whether the session can take one is not known yet. */
-  held?: boolean;
+  /** Decisions wait, and the cards say why: whether the session can take one is not known yet. */
+  hold?: PermissionHold | null;
 }) {
   if (permissions.length === 0) return null;
   return (
     <div data-permissions-dock="" className="flex flex-col">
       {permissions.map((permission) => (
-        <PermissionCard key={permission.requestId} record={permission} session={session} held={held} />
+        <PermissionCard key={permission.requestId} record={permission} session={session} hold={hold} />
       ))}
     </div>
   );
@@ -58,11 +64,11 @@ export function PendingPermissions({
 export function PermissionCard({
   record,
   session,
-  held = false,
+  hold = null,
 }: {
   record: SessionPermission;
   session?: PermissionSession;
-  held?: boolean;
+  hold?: PermissionHold | null;
 }) {
   const api = useApi();
   const machine = useMachine();
@@ -95,7 +101,7 @@ export function PermissionCard({
     onSettled: (_data, _error, { target }) => releaseDecision(target),
   });
   const send = (decision: Decision) => {
-    if (held || !target || !takeDecision(target)) return;
+    if (hold || !target || !takeDecision(target)) return;
     decide.mutate({ target, decision });
   };
   const permission = effectivePermission(record, local) ?? record;
@@ -104,7 +110,7 @@ export function PermissionCard({
     <PermissionCardView
       permission={permission}
       busy={busy}
-      held={held}
+      hold={hold}
       error={refusal}
       onSelect={session ? (optionId) => send({ kind: "select", optionId }) : undefined}
       onCancel={session ? () => send({ kind: "cancel" }) : undefined}
@@ -132,15 +138,15 @@ function optionClass(kind: PermissionOptionKind): string {
 export function PermissionCardView({
   permission,
   busy = false,
-  held = false,
+  hold = null,
   error = null,
   onSelect,
   onCancel,
 }: {
   permission: SessionPermission;
   busy?: boolean;
-  /** Offered, not yet to be pressed: whether the session can take a decision is not known yet. */
-  held?: boolean;
+  /** Offered, not yet to be pressed, and why. */
+  hold?: PermissionHold | null;
   error?: string | null;
   onSelect?: (optionId: string) => void;
   onCancel?: () => void;
@@ -183,7 +189,7 @@ export function PermissionCardView({
         )}
 
         {open ? (
-          <fieldset disabled={busy || held} data-held={held || undefined} className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <fieldset disabled={busy || hold !== null} data-held={hold !== null || undefined} className="mt-0.5 flex flex-wrap items-center gap-1.5">
             {permission.options.map((option) => (
               <button
                 key={option.id}
@@ -238,6 +244,16 @@ export function PermissionCardView({
           </div>
         )}
 
+        {open && hold && (
+          <p data-permission-hold="" data-signal="warn" className="font-mono text-2xs leading-4 break-words text-warn-fg">
+            {hold.note}
+            {hold.retry && (
+              <button type="button" data-permission-retry="" onClick={hold.retry} className="ml-2 underline hover:text-fg">
+                {t("retry")}
+              </button>
+            )}
+          </p>
+        )}
         {error && (
           <p data-signal="failed" className="font-mono text-2xs leading-4 break-words text-danger">
             {t("send failed:")} {error}
