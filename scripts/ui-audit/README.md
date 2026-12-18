@@ -51,8 +51,31 @@ can see:
 - one control-column width across the settings rows (spread ≤ 1px);
 - select: border change on hover, chevron rotated while open, row height,
   selected row visually distinct from a normal one, a check, an empty-state
-  sentence;
-- no border radius and no drop shadow on controls.
+  sentence; open, V1/V2 on the list as it is on the page (its portal and
+  rows) with the first and then the last row highlighted, and those rows and
+  the chosen one 2px inside the list on both axes with the list's corner less
+  2px (6 = 4 + 2);
+- the switches, on and off, at each font size the app offers (87.5–125%): a
+  square thumb 2px inside the track on top, bottom and its end, its corner the
+  track's less 2px, and V1/V2 on track and thumb;
+- V1/V2 on controls and, where a fixture runs them, every visible element:
+  each corner on the ladder (0, 2, 3, 4, 5, 6 or 8px) on both axes, a
+  percentage taken across the width and down the height, a value that is not
+  px or a percentage (a kept `calc()`) reported rather than read as 0; a
+  `[data-shape]` element itself may be round when it is a circle or a pill no
+  more than 16px across (not its descendants, and never past V2); a box drawn
+  inside another's corner, closer to both edges than the outer radius,
+  concentric on each axis (the same inset on both, outer radius = inner
+  radius + inset, radii as drawn after the browser's overlap scaling; a
+  square box flush in a corner that clips it is fine, one inset from it is
+  not); no drop shadow except one of the two elevation tokens
+  (`--shadow-card`, `--shadow-popover`), inset strokes aside. A terminal's
+  own DOM (`.xterm`) is held to V2 only. A check that holds one control to
+  the ladder (`cornerProblems(page, selector)`) reads its four corner
+  longhands at its drawn size, never the `border-radius` shorthand;
+- V5 by value and alpha: a colour on a see-through token's RGB (hover,
+  selection, the layer lines) counts only at that token's alpha, gray or not
+  (the dark theme's are white); an opaque token may be worn at any opacity.
 
 The `devices` fixture adds: two or more card columns at desktop, one 1px card
 frame, 16px card padding, a card at least 88px tall, a hover that changes the
@@ -93,8 +116,13 @@ ja: the shared dialog widened for a log and inside the viewport with its 16px
 margin at either width; the segmented views at 32px, their words whole and
 word for word; the three actions at 28px, whole and inside the dialog (the
 toolbar wraps on a phone); every line mono at 11px, wrapping inside the list
-with no sideways scroll, scrolled to the newest line; each page of the log
-under a line of its own; square corners and no drop shadow; colour only on a
+with no sideways scroll, at the newest line (within 1px of the end, or the
+last line's foot in view); with the font files held back, the newest line
+still in view once the webfont lands and rewraps the lines, a reader who
+scrolled up left where they are when the fonts change again, the list
+following the newest again once that reader comes back down in one step and
+the lines grow, and no font listener left once the log closes; each page of the log
+under a line of its own; V1/V2 corners and shadows; colour only on a
 level marked as a signal (the neutral tokens, the ink included, are not
 colour); and, closed (`&view=setting`), the row under 「这台设备」 on the
 direct-connection row's edges with its 28px action (36px on touch). Outputs
@@ -120,7 +148,8 @@ The `no-copy` fixture is the foot of a session with no copy on this device yet:
 the session composer's box, read-only, its placeholder the reason the offline
 copy gives — the device offline (only when the hub says so), or only the copy
 missing (online, or not said yet). In English, zh-CN, zh-TW and ja: the words
-themselves, the box disabled with its 1px square frame, and the reason whole
+themselves, the box disabled with its 1px frame (its corner on the ladder, no
+shadow but a token's), and the reason whole
 in the box at either width, no line of it cut off (a phone sets form text at
 16px, and the longest take two lines there). Outputs `no-copy-<theme>-<viewport>.png` and
 `no-copy-<lang>-…` for each other language, the fixture alone.
@@ -142,7 +171,8 @@ Then the same session once the machine has answered
 (`&state=live`): no banner, the box free, and the session's own model, effort,
 permission, account quota and context in the row and its account in the
 header, with the name its running CLI goes by on a chip in the metadata row:
-20px, square, mono 11px, the name whole, titled with what the name is for (in
+20px, its corner on the ladder, mono 11px, the name whole, titled with what
+the name is for (in
 English and zh-CN). How far the composer's top edge, its row and the header's metadata
 moved between the two is in `measurements.json` (`session-from-copy-shift`).
 And the same session with the machine away (`&state=offline`): the page on
@@ -178,7 +208,7 @@ session, Escape closes it, and it stays inside the viewport. Outputs
 The `mcp-notice` fixture (`web/ui-audit/mcp-notice.tsx`) draws a session's
 lines about the extra MCP servers it runs without, between ordinary turns, in
 both transcript styles. It checks that each is a warn signal naming its
-servers, square, with nothing overflowing, and writes
+servers, V1/V2 corners and shadows, with nothing overflowing, and writes
 `mcp-notice-<theme>-<viewport>.png`, plus `mcp-notice-<lang>-light-desktop.png`
 for each language the app ships.
 
@@ -186,6 +216,12 @@ The `mcp` fixture mounts MCP servers against the synthetic preview data.
 It checks all four languages, the enabled failure count, long details,
 the row menu, and the empty list with its add and import actions.
 It writes `mcp-<state>-<lang>-<theme>-<viewport>.png`.
+
+The `rail-hint` fixture (desktop only: a phone has no hover) draws two rail
+entries with their hover hint (`components/ui/rail-hint.tsx`): no hint at
+rest, then, on hover, the entry's label on the pop surface with its 1px line,
+a 6px corner, the popover shadow and V1/V2. Outputs
+`rail-hint-<theme>-desktop.png`.
 
 The `list` fixture reuses the synthetic `list-showcase` preview. It measures
 V1–V5 on the rows, details, list states and portalled menu, V7 on buttons,
