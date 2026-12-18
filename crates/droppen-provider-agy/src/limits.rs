@@ -2,6 +2,7 @@
 //! classification for [`droppen_accounts::rest::LimitLog`] and rotation.
 
 use droppen_accounts::limits::{self, Verdict, SCOPE_ALL};
+use droppen_accounts::rest;
 use droppen_sessions::account::LimitClass;
 
 use crate::login::agy_model_family;
@@ -71,6 +72,17 @@ pub fn classify_agy_error(text: &str, current_model: Option<&str>) -> Option<Ver
             until_ms: limits::read_text(trimmed, None).and_then(|v| v.until_ms),
         });
     }
+    // The CLI's own banner names no window, only when it lifts: one further
+    // out than the five-hour window can be is a weekly one.
+    if quota_words(&lower) {
+        let until_ms = limits::read_text(trimmed, None).and_then(|v| v.until_ms);
+        let weekly = until_ms.is_some_and(|until| until - rest::now_ms() > FIVE_HOURS_MS);
+        return Some(Verdict {
+            class: if weekly { LimitClass::Weekly } else { LimitClass::Session },
+            scope,
+            until_ms,
+        });
+    }
     if lower.contains("5-hour")
         || lower.contains("5 hour")
         || lower.contains("five hour")
@@ -97,6 +109,75 @@ pub fn classify_agy_error(text: &str, current_model: Option<&str>) -> Option<Ver
     }
 
     None
+}
+
+/// The longest a five-hour window can be from its reset.
+const FIVE_HOURS_MS: i64 = 5 * 60 * 60 * 1000;
+
+/// Whether `lower` says a quota ran out the way Antigravity does:
+/// `Individual quota reached`, `third-party quota reached`, `You've reached
+/// your <model> quota limit`, `Model quota exhausted`.
+fn quota_words(lower: &str) -> bool {
+    lower.contains("quota reached")
+        || lower.contains("quota exhausted")
+        || ["you've reached your", "you’ve reached your"]
+            .iter()
+            .filter_map(|lead| lower.find(lead).map(|at| &lower[at + lead.len()..]))
+            .any(|rest| rest.split(['.', '\n']).next().is_some_and(|sentence| sentence.contains("quota limit")))
+}
+
+/// The most characters a reply can have and still be Antigravity's quota
+/// banner rather than an answer, as for claude's ([`limits::is_definitive`]).
+pub const BANNER_MAX_CHARS: usize = 300;
+
+/// The lines Antigravity's quota banner starts with, lower-cased.
+const BANNER_LEADS: [&str; 6] = [
+    "individual quota reached",
+    "third-party quota reached",
+    "model quota exhausted",
+    "quota exhausted",
+    "you've reached your",
+    "you’ve reached your",
+];
+
+/// Antigravity's quota banner, read off the text a turn ended on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Banner {
+    /// The limit it says was hit.
+    pub verdict: Verdict,
+    /// It carries what only the CLI puts there: its warning sign, or when the
+    /// quota comes back. Without either, only the account's own reading can
+    /// say the quota is spent.
+    pub marked: bool,
+}
+
+/// Whether `text`, all a turn said after its last tool call, is Antigravity's
+/// own quota banner: the way agy 1.5 reports a spent quota, as the turn's
+/// answer, ending it `end_turn` like any other.
+///
+/// ```text
+/// ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 115h46m36s.
+/// ```
+///
+/// A turn's text is the model's own answer, and an answer may well quote the
+/// banner. So the whole of it must be short ([`BANNER_MAX_CHARS`]), start with
+/// the CLI's sentence ([`BANNER_LEADS`]), and classify as a quota limit;
+/// [`Banner::marked`] then says whether it also carries the CLI's marks.
+pub fn quota_banner(text: &str, current_model: Option<&str>) -> Option<Banner> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > BANNER_MAX_CHARS {
+        return None;
+    }
+    let warned = trimmed.starts_with('⚠');
+    let lead = trimmed.trim_start_matches(['⚠', '\u{fe0f}']).trim_start().to_lowercase();
+    if !BANNER_LEADS.iter().any(|banner| lead.starts_with(banner)) || !quota_words(&lead) {
+        return None;
+    }
+    let verdict = classify_agy_error(trimmed, current_model).filter(|verdict| matches!(verdict.class, LimitClass::Session | LimitClass::Weekly))?;
+    Some(Banner {
+        marked: warned || verdict.until_ms.is_some(),
+        verdict,
+    })
 }
 
 #[cfg(test)]
@@ -130,3 +211,6 @@ mod tests {
         assert_eq!(classify_agy_error("Prompt is too long: exceeds context window limit", Some("gemini-4-neon-high")), None);
     }
 }
+
+#[cfg(test)]
+mod banner_tests;
