@@ -395,6 +395,24 @@ test("a user-key seal key that never opens again is replaced, what it sealed for
   assert.equal((await new UserKeyVault(later, "a-1").key(0)).algorithm.name, "HKDF", "and on the next page too");
 });
 
+test("a read replacing a user-key seal key that never opens again makes none when this browser is wiped before it commits", async () => {
+  const disk = new Map<string, unknown>();
+  assert.equal(await new UserKeyVault(new PageStore(disk), "a-1").put(0, crypto.getRandomValues(new Uint8Array(32))), true);
+  // The next page: the seal key never opens again, and the wipe lands as the read lists what the key sealed.
+  let wiped = false;
+  const gone = new (class extends PageStore {
+    override async list(prefix: string): Promise<string[]> {
+      for (const name of [...this.disk.keys()]) this.disk.delete(name);
+      wiped = true;
+      return super.list(prefix);
+    }
+  })(disk);
+  gone.nulls.set("local-wrap/v1", Infinity);
+  await assert.rejects(new UserKeyVault(gone, "a-1").key(0), /holds no key its user keys are sealed under/);
+  assert.ok(wiped, "the read went on to replace the seal key");
+  assert.equal(disk.has("local-wrap/v1"), false, "no seal key made again");
+});
+
 test("a user-key seal key that never opens again is not replaced when the new one cannot be stored: what it sealed stays", async () => {
   const disk = new Map<string, unknown>();
   const raw = crypto.getRandomValues(new Uint8Array(32));

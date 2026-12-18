@@ -5,7 +5,7 @@
  * once, read back and checked, and replaced only when it provably never opens
  * again (what it sealed forgotten with it).
  */
-import { type KeyStore, storeKeepsCryptoKeys, underKeyStoreLock } from "@/lib/e2e";
+import { type KeyStore, storeKeepsCryptoKeys, underKeyStoreLock, updateKeyStore } from "@/lib/e2e";
 import { deviceKey, forgetDeviceKey, isAesKey } from "./device-key";
 
 export const LOCAL_WRAP = "local-wrap/v1";
@@ -36,15 +36,38 @@ async function sealedLocally(store: KeyStore): Promise<string[]> {
 const UNREADABLE = "this browser could not read the key its user keys are sealed under; reload the page";
 const NONE_KEPT = "this browser holds no key its user keys are sealed under";
 
+const USAGES: KeyUsage[] = ["encrypt", "decrypt", "unwrapKey"];
+
+/**
+ * A new device-local wrap key, committed with the forgetting of `lost` in one
+ * transaction that reads the record again: a key another page committed
+ * meanwhile is the one taken, and nothing of this goes. For a read (not
+ * `make`) only a key still kept, the one that never opens, is replaced: none
+ * kept by then (a wipe forgot it) stays none.
+ */
+async function committed(store: KeyStore, lost: readonly string[], make: boolean): Promise<CryptoKey> {
+  // Made before the transaction, which waits on nothing.
+  const key = (await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, USAGES)) as CryptoKey;
+  const kept = await updateKeyStore<CryptoKey | null>(store, [LOCAL_WRAP], ([now]) => {
+    if (isAesKey(now)) return { result: now };
+    if (now === undefined && !make) return { result: null };
+    return { put: [[LOCAL_WRAP, key]], delete: lost, result: key };
+  });
+  if (!kept) throw new Error(NONE_KEPT);
+  return kept;
+}
+
 /**
  * The device-local wrap key. Only a write (`make`: a vault's `put`) makes
  * one where there is none. A read never does: with none kept there is
  * nothing it could open, and a read that lands after a wipe must not make
- * again the key that wipe forgot. What a read finds is not kept for the next.
+ * again the key that wipe forgot. A read still replaces one kept that
+ * provably never opens again, as a write would, so that what it sealed is
+ * forgotten and sent again — but only while that one is still kept, in the
+ * commit. What a read finds is not kept for the next.
  */
 export function localWrapKey(store: KeyStore, make = false): Promise<CryptoKey> {
   let key = localKeys.get(store);
-  if (!key && !make) return deviceKey(store, LOCAL_WRAP, { usages: ["encrypt", "decrypt", "unwrapKey"], unreadable: UNREADABLE, make: () => Promise.reject(new Error(NONE_KEPT)) });
   if (!key) {
     // Kept, but handed back as nothing (WebKit, for a stored `CryptoKey` it
     // cannot unseal) is read again: a new one orphans every key sealed
@@ -52,14 +75,16 @@ export function localWrapKey(store: KeyStore, make = false): Promise<CryptoKey> 
     // new keys fine) is it replaced — and what it sealed forgotten, so that
     // another device sending those keys again restores them. Otherwise fail
     // this time: the next use reads it again.
-    key = deviceKey(store, LOCAL_WRAP, {
-      usages: ["encrypt", "decrypt", "unwrapKey"],
+    const found = deviceKey(store, LOCAL_WRAP, {
+      usages: USAGES,
       unreadable: UNREADABLE,
       // Decided under the lock, on one more read: another page may have made it, or this read may work now.
-      make: (_existing, fresh) =>
+      make: () =>
         underKeyStoreLock("rh-local-wrap", async () => {
           const again = await store.get(LOCAL_WRAP);
           if (isAesKey(again)) return again;
+          // None kept: a read has nothing it could open.
+          if (again === undefined && !make) throw new Error(NONE_KEPT);
           // Kept but handed back as nothing here (whatever the first read said): replaced only if it provably never opens again.
           if (again !== undefined) {
             if (!(await storeKeepsCryptoKeys(store))) throw new Error(UNREADABLE);
@@ -74,9 +99,11 @@ export function localWrapKey(store: KeyStore, make = false): Promise<CryptoKey> 
           if (again === undefined && lost.length) console.warn("keyring: the device-local key is gone: what it sealed is forgotten, and other devices send it again");
           // The new key and the forgetting of what the old one sealed in one commit: a store that will not take it changes
           // nothing (the old key and what it sealed stay), and none of it goes if another page's new key is taken instead.
-          return fresh(lost);
+          return committed(store, lost, make);
         }),
     });
+    if (!make) return found;
+    key = found;
     key.catch(() => localKeys.delete(store));
     localKeys.set(store, key);
   }
