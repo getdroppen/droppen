@@ -9,8 +9,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type CopyEvents, type CopyFollow, type CopyName, type CopySource, HubCopySource } from "../src/lib/hub/copy-source.js";
-import { decodeSignedHead, FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1, fromHex, generateDeviceKeys, hex, indexStream, statusStream, streamId } from "../src/lib/e2e/index.js";
-import { isStoredCopy, MachineMirror, metaKey, MIRROR_SCHEMA, SESSION_WAIT_CAP_MS, SESSION_WAIT_MS, streamRecordKey } from "../src/lib/hub/mirror.js";
+import { decodeSignedHead, FMT_FEED_V1, FMT_INDEX_V1, FMT_STATUS_V1, fromHex, generateDeviceKeys, hex, indexStream, MemoryKeyStore, statusStream, streamId } from "../src/lib/e2e/index.js";
+import { isStoredCopy, KEPT_OPENED, MachineMirror, metaKey, MIRROR_SCHEMA, mirrorSeal, SESSION_WAIT_CAP_MS, SESSION_WAIT_MS, streamRecordKey } from "../src/lib/hub/mirror.js";
 import { copyWindow, type FeedCopy, type IndexState, StreamClient, type SubscriptionProgress } from "../src/lib/hub/streams.js";
 import { catchUp, FakeKv, FakeStreamLink, flush, makeMachine, type Machine, putCopy, readCopy, readOpened, StreamWriter, until } from "./stream-fixtures.js";
 
@@ -467,4 +467,74 @@ test("a trimmed session copy keeps its window on the device: the next load still
   const saved = await again.mirror.session("claude", "long", 0);
   assert.deepEqual(copyWindow(saved?.state), { base: 40, before: "2026-10-01T08:00:00.000Z" });
   again.mirror.close();
+});
+
+/** A session's copy as a follow hands it over: one item. */
+const feedCopy = (text: string) => ({ started: true, startIndex: 0, endIndex: 1, items: [{ kind: "user", text }], fp: null, prefixFp: null }) as unknown as FeedCopy;
+const markAt = (seq: number) => ({ mark: `m-${seq}`, seq, timeMs: seq });
+/** The sessions followed now, by id. */
+const followedSessions = (source: HandSource) => source.follows.filter((f) => f.name.kind === "session" && !f.closed).map((f) => (f.name as { id: string }).id).sort();
+
+test("a session the hub had nothing of yet is asked for again when it is wanted again, not taken for missing for good", async () => {
+  const { source, mirror } = await handWorld();
+  const first = mirror.session("claude", "a", 2_000);
+  await until(() => source.session("a") !== undefined);
+  source.session("a")!.events.onSynced?.(false);
+  assert.equal(await first, null, "nothing there yet");
+  // Opened on this device, so its slot is kept; once the page leaves it, nothing follows it.
+  mirror.touch("claude", "a");
+  await until(() => source.session("a") === undefined, "let go of");
+  // The machine has put it on the hub since: opened again, it is asked for again, and its copy comes.
+  const again = mirror.session("claude", "a", 2_000);
+  await until(() => source.session("a") !== undefined, "followed again", 2_000);
+  source.session("a")!.events.onState({ state: feedCopy("there now"), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  assert.deepEqual((await again)?.state.items, [{ kind: "user", text: "there now" }]);
+  mirror.close();
+});
+
+test("warm sessions the page stopped wanting before their copies were read are not followed once the reads land; one a reader asks for is", async () => {
+  const { source, mirror } = await handWorld();
+  const index = source.follows.find((f) => f.name.kind === "index")!;
+  const rows = { "claude/a": row("a", "2026-10-02T00:00:00.000Z"), "claude/b": row("b", "2026-10-01T00:00:00.000Z") };
+  index.events.onState({ state: { rows, asOf: 1 }, at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+  // In view, and switched away at once: the warm sessions' copies are still being read when the page lets them go.
+  mirror.setFollowSessions(true);
+  mirror.setFollowSessions(false);
+  await settle();
+  await flush(10);
+  assert.deepEqual(followedSessions(source), [], "the switch away holds");
+  // The same, with a reader asking for one of them meanwhile: that one is followed for the reader.
+  mirror.setFollowSessions(true);
+  const reading = mirror.session("claude", "b", 2_000);
+  mirror.setFollowSessions(false);
+  await until(() => source.session("b") !== undefined, "followed for its reader");
+  await flush(10);
+  assert.deepEqual(followedSessions(source), ["b"]);
+  source.session("b")!.events.onSynced?.(false);
+  assert.equal(await reading, null);
+  // Wanted again: both are followed.
+  mirror.setFollowSessions(true);
+  await until(() => followedSessions(source).join() === "a,b", "followed again");
+  mirror.close();
+});
+
+test("the opened list's entries are kept sealed only for the sessions still on it", async () => {
+  const source = new HandSource();
+  const kv = new FakeKv();
+  const seal = mirrorSeal(new MemoryKeyStore());
+  const mirror = new MachineMirror({ account: "a-1", machine: "m-1", source, transact: kv.transact, seal, sweep: false, followSessions: false, saveDelayMs: { small: 1, session: 1 } });
+  await mirror.start();
+  for (let i = 0; i < KEPT_OPENED + 5; i++) {
+    const id = `s-${i}`;
+    mirror.touch("claude", id);
+    const asked = mirror.session("claude", id, 2_000);
+    await until(() => source.session(id) !== undefined);
+    source.session(id)!.events.onState({ state: feedCopy(id), at: markAt(1), reset: true, bodies: [], freshestMs: 1 });
+    await asked;
+    await until(() => kv.data.has(streamRecordKey("a-1", "m-1", `session/claude/${id}`)), `${id} saved`);
+  }
+  await mirror.flush();
+  const sealed = (mirror as unknown as { sealedOpened: Map<string, unknown> }).sealedOpened;
+  assert.ok(sealed.size <= KEPT_OPENED, `${sealed.size} sealed entries kept for an opened list of at most ${KEPT_OPENED}`);
+  mirror.close();
 });
