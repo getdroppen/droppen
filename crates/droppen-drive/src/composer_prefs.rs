@@ -37,13 +37,13 @@ use std::sync::{Arc, Mutex};
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 
-use droppen_instance::db::{kv_get_in, kv_set_in, scope, Db};
-use droppen_http::openapi_ext::Optional;
-use droppen_instance::paths::Paths;
-use droppen_sessions::reference::local_key;
-use droppen_provider::models::ModelRule;
-use droppen_sessions::Source;
 use droppen_base::time::iso8601;
+use droppen_http::openapi_ext::Optional;
+use droppen_instance::db::{kv_get_in, kv_set_in, scope, Db};
+use droppen_instance::paths::Paths;
+use droppen_provider::models::ModelRule;
+use droppen_sessions::reference::local_key;
+use droppen_sessions::Source;
 
 mod sending;
 
@@ -469,10 +469,7 @@ impl ComposerPrefsStore {
             if let Some(marks) = keeping.as_ref().and_then(sending::Keeping::encoded) {
                 kv_set_in(tx, scope::COMPOSER_SENDING, &key, &marks)?;
             }
-            let next_permission = existing
-                .as_ref()
-                .and_then(|c| c.permission.0.clone())
-                .or(safe_permission.clone());
+            let next_permission = existing.as_ref().and_then(|c| c.permission.0.clone()).or(safe_permission.clone());
             if next_model.is_none() && next_effort.is_none() && next_permission.is_none() {
                 return Ok(());
             }

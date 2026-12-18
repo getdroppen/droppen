@@ -150,4 +150,3 @@ async fn no_mark_is_left_once_no_message_is_on_its_way() {
     drop(y);
     assert_eq!(marks(), None);
 }
-

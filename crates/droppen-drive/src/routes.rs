@@ -391,7 +391,13 @@ struct Handover {
 
 /// Everything [`send_message`] does once its body is valid and, for a named
 /// message, its id is claimed.
-async fn deliver_message(state: DriveState, source: Source, id: String, body: SendMessage, handover: Handover) -> Result<SendMessageResult, ApiError> {
+async fn deliver_message(
+    state: DriveState,
+    source: Source,
+    id: String,
+    body: SendMessage,
+    handover: Handover,
+) -> Result<SendMessageResult, ApiError> {
     let Handover { qid, by, sender, sending } = handover;
     let drive = &state.drive;
     let images = body.images.0.unwrap_or_default();

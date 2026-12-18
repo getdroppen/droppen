@@ -501,7 +501,10 @@ async fn a_start_holds_the_spawn_gate_only_to_take_the_new_sessions_place() {
         .expect("taken");
     until("its turn", || cold.prompts().len() == 2).await;
     until("the other session to be idle", || {
-        cold.agy().run().resident(&cold.id).is_some_and(|state| state.phase == droppen_provider::Phase::Idle)
+        cold.agy()
+            .run()
+            .resident(&cold.id)
+            .is_some_and(|state| state.phase == droppen_provider::Phase::Idle)
     })
     .await;
     tokio::time::timeout(Duration::from_secs(20), cold.agy().run().archive(cold.providers.gate(), &cold.id))

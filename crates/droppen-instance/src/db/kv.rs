@@ -269,7 +269,9 @@ impl Db {
 
 /// [`Db::kv_get`]'s statement, for a caller already inside a transaction.
 pub fn kv_get_in(tx: &rusqlite::Transaction<'_>, scope: &str, key: &str) -> rusqlite::Result<Option<String>> {
-    match tx.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope, key), |row| row.get::<_, String>(0)) {
+    match tx.query_row("SELECT value FROM kv WHERE scope = ?1 AND key = ?2", (scope, key), |row| {
+        row.get::<_, String>(0)
+    }) {
         Ok(value) => Ok(Some(value)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(error) => Err(error),

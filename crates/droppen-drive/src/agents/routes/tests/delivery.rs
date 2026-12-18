@@ -431,13 +431,19 @@ async fn a_pick_saved_while_a_message_given_up_on_is_looked_up_stays() {
         .expect("picked");
     let _ = release.send(());
 
-    let on_its_way = || droppen_instance::db::at(state.drive.paths.config_db()).kv_get(droppen_instance::db::scope::COMPOSER_SENDING, "claude/target");
+    let on_its_way =
+        || droppen_instance::db::at(state.drive.paths.config_db()).kv_get(droppen_instance::db::scope::COMPOSER_SENDING, "claude/target");
     settled("the message delivered and settled", || {
         delivered(&cfg, "target", "looked up slowly") == 1 && on_its_way().is_none()
     })
     .await;
     assert_eq!(
-        state.drive.composer.session(Source::Claude, "target").and_then(|choice| choice.model.0).as_deref(),
+        state
+            .drive
+            .composer
+            .session(Source::Claude, "target")
+            .and_then(|choice| choice.model.0)
+            .as_deref(),
         Some("model-picked-after")
     );
 }
@@ -575,6 +581,10 @@ async fn an_expired_questions_answer_whose_client_goes_away_is_delivered_once_or
     let _ = release.send(());
     settled("the question open again", || state_of("req-refused") == Some(QuestionState::Expired)).await;
     let handed: Vec<String> = cfg.lock().unwrap().delivered_texts.iter().map(|(_, sent)| sent.clone()).collect();
-    assert_eq!(handed, ["Answer to your question \"Retry?\": Yes"], "the other refused, so never handed over");
+    assert_eq!(
+        handed,
+        ["Answer to your question \"Retry?\": Yes"],
+        "the other refused, so never handed over"
+    );
     server.abort();
 }

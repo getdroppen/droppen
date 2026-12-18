@@ -103,7 +103,10 @@ impl Reopening {
     /// without reloading it again. Its prompts, in full, once it is idle
     /// with nothing queued: its first turn's, `text`, and the next.
     async fn delivered_once_by_the_reopening_process(&self, text: &str) {
-        until("the message's turn", || said_in(&self.target_calls("session/prompt")).iter().any(|said| said == text)).await;
+        until("the message's turn", || {
+            said_in(&self.target_calls("session/prompt")).iter().any(|said| said == text)
+        })
+        .await;
         wait_for(&self.server, &self.target, "the message's turn to end", finished).await;
         let loads = self.target_calls("session/load");
         assert_eq!(loads.len(), 1, "one reload: {loads:?}");
@@ -145,10 +148,7 @@ fn said_in(prompts: &[Value]) -> Vec<String> {
 
 /// A session idle, with nothing queued.
 fn drained(detail: &Value) -> bool {
-    finished(detail)
-        && detail["summary"]["resident"]["queuedMessages"]
-            .as_array()
-            .is_none_or(Vec::is_empty)
+    finished(detail) && detail["summary"]["resident"]["queuedMessages"].as_array().is_none_or(Vec::is_empty)
 }
 
 /// Wait for `what` to hold, polling.
@@ -351,7 +351,10 @@ async fn a_start_given_up_on_while_its_agent_opens_the_session_is_started_and_se
         .into_iter()
         .find(|call| call["method"] == "session/prompt")
         .expect("the first prompt");
-    assert_eq!(first["params"]["prompt"][1]["resource"]["text"], "a note", "its attachment with it: {first}");
+    assert_eq!(
+        first["params"]["prompt"][1]["resource"]["text"], "a note",
+        "its attachment with it: {first}"
+    );
     assert!(
         upload.parent().expect("its directory").join(".sent").exists(),
         "its attachment is marked sent, so the uploads sweep keeps it"
