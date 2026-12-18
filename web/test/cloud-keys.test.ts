@@ -323,6 +323,57 @@ test("a re-encryption noted while the browser's storage will not take it is stil
   assert.equal(kept.size, 1);
 });
 
+test("two pages of a browser, one whose writes storage refused: what it settles once storage takes writes again leaves the other page's entries", async (t) => {
+  const kept = new Map<string, string>();
+  let full = false;
+  const refuse = () => {
+    if (full) throw new DOMException("the quota has been exceeded", "QuotaExceededError");
+  };
+  withStorage(t, {
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => {
+      refuse();
+      kept.set(k, v);
+    },
+    removeItem: (k) => {
+      refuse();
+      kept.delete(k);
+    },
+  });
+  // Each page its own copy of the module (its own memory), over the browser's one storage.
+  const one: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=one");
+  const two: typeof import("../src/lib/hub/deliver.js") = await import("../src/lib/hub/deliver.js?page=two");
+  const account = "a-two-pages";
+  const item = (machine: string, mkEpoch: number) => ({ machine, mkEpoch, ukEpoch: 0, mkHash: "ab".repeat(32) });
+  const machines = (page: typeof one) => page.pendingReencrypts(account).map((p) => `${p.machine}@${p.mkEpoch}`).sort();
+  // Storage full: the first page's entry is noted in its memory only.
+  full = true;
+  one.notePendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(one), ["m-1@1"]);
+  // Room again: the other page notes its own, and a newer epoch for m-1.
+  full = false;
+  two.notePendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual(machines(one), ["m-1@1", "m-2@1"], "the first page reads the other's entry too");
+  // The first page's re-encryption went through: it clears its own, and the other's stays.
+  one.clearPendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(two), ["m-2@1"], "the other page's entry is not wiped");
+  assert.deepEqual(machines(one), ["m-2@1"]);
+  // Full again: the first page clears m-1 at epoch 1 while the other noted epoch 2 for it — only the exact epoch goes.
+  two.notePendingReencrypt(account, item("m-1", 2));
+  full = true;
+  one.notePendingReencrypt(account, item("m-3", 1));
+  one.clearPendingReencrypt(account, item("m-1", 1));
+  assert.deepEqual(machines(one), ["m-1@2", "m-2@1", "m-3@1"]);
+  full = false;
+  one.clearPendingReencrypt(account, item("m-3", 1));
+  assert.deepEqual(machines(two), ["m-1@2", "m-2@1"], "written at last: nothing of the other page's lost");
+  // Cleared everywhere: then storage holds nothing.
+  two.clearPendingReencrypt(account, item("m-1", 2));
+  two.clearPendingReencrypt(account, item("m-2", 1));
+  assert.deepEqual([machines(one), machines(two)], [[], []]);
+  assert.equal(kept.size, 0);
+});
+
 test("an agent key check asked for again while one runs: that one's answer is not told, and the check runs again on what is newest once it ends", async () => {
   const machine = "m-key-check";
   const checks: { latest: number | null; answer: (state: AgentKeyState) => void }[] = [];
