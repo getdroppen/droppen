@@ -257,6 +257,14 @@ export class DecisionUnconfirmed extends Error {
   }
 }
 
+/** The device refused a decision as decided while the session's state took the request back, and a look finds it open: it can be made again. */
+export class DecisionRefusedOpen extends Error {
+  constructor() {
+    super("the device turned this down, and shows it open again");
+    this.name = "DecisionRefusedOpen";
+  }
+}
+
 const TIMED_OUT = Symbol("timed out");
 
 /** `run`, or `TIMED_OUT` after `ms` (its signal aborted), whether or not the transport heeds the signal. */
@@ -290,14 +298,38 @@ export interface DecisionRoute<T> {
  * shut ([`DecisionUnconfirmed`], [`useDecisionUnconfirmed`]) until a look
  * finds it open ([`lookAgain`]) or the session's state takes it back
  * ([`noteRecord`]). Sending it again unasked could decide twice.
+ *
+ * A refusal naming the request decided (`refused`, a `409`) is left to the
+ * card ([`noteRefused`]), but not one that comes after the session's state
+ * said more of the request while the POST was out: listed decided, say, and
+ * then open again, taken back. The refusal may be older than that, so the
+ * device is asked what it lists now, as for a decision that went unanswered;
+ * listed open, it is [`DecisionRefusedOpen`]. Nothing is sent again.
  */
-export async function sendDecision<T>(target: DecisionTarget, post: (signal: AbortSignal) => Promise<T>, route: DecisionRoute<T>): Promise<T> {
-  const answer = await within(decisionTiming.timeoutMs, post);
+export async function sendDecision<T>(
+  target: DecisionTarget,
+  post: (signal: AbortSignal) => Promise<T>,
+  route: DecisionRoute<T>,
+  refused: (error: unknown) => boolean = () => false,
+): Promise<T> {
+  const key = keyOf(target);
+  const sent = doubts.get(key)?.moved ?? 0;
+  let answer: T | typeof TIMED_OUT;
+  try {
+    answer = await within(decisionTiming.timeoutMs, post);
+  } catch (error) {
+    if (refused(error) && (doubts.get(key)?.moved ?? 0) !== sent) return lookAgain(target, route, true);
+    throw error;
+  }
   return answer === TIMED_OUT ? lookAgain(target, route) : answer;
 }
 
-/** Ask the device what became of a decision on `target` that went unanswered; as [`sendDecision`], it never settles one. */
-export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<T>): Promise<never> {
+/**
+ * Ask the device what became of a decision on `target` that went unanswered
+ * (or was `refused` as decided, see [`sendDecision`]); as [`sendDecision`],
+ * it never settles one.
+ */
+export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<T>, refused = false): Promise<never> {
   const key = keyOf(target);
   const sent = doubts.get(key)?.moved ?? 0;
   let record: T | null | typeof TIMED_OUT;
@@ -314,7 +346,7 @@ export async function lookAgain<T>(target: DecisionTarget, route: DecisionRoute<
     doubt.shut = null;
     doubt.listed = false;
     changed();
-    throw new DecisionTimedOut();
+    throw refused ? new DecisionRefusedOpen() : new DecisionTimedOut();
   }
   doubt.shut = record !== TIMED_OUT && record !== null ? "seen" : "unknown";
   changed();

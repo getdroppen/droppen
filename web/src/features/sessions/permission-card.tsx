@@ -9,6 +9,7 @@ import { formatExactTime, formatTime } from "@/lib/format";
 import { useApi, useMachine } from "@/lib/machines/context";
 import {
   confirmDecision,
+  DecisionRefusedOpen,
   DecisionTimedOut,
   DecisionUnconfirmed,
   lookAgain,
@@ -138,6 +139,7 @@ export function PermissionCard({
               return res.data.permission;
             },
             route(target),
+            (error) => settledPermissionOf(error) !== null,
           ),
     onSuccess: (settled, { target }) => confirmDecision(target, settled),
     // A refusal naming the permission decided may name a moment the device takes back: see `noteRefused`.
@@ -164,7 +166,9 @@ export function PermissionCard({
       ? null
       : failure instanceof DecisionTimedOut
         ? t("the device did not answer in time, and still shows this open")
-        : errorText(failure);
+        : failure instanceof DecisionRefusedOpen
+          ? t("the device turned this down, and shows it open again")
+          : errorText(failure);
   return (
     <PermissionCardView
       permission={permission}

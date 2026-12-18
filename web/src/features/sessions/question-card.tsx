@@ -26,6 +26,7 @@ import {
 import { useApi, useMachine } from "@/lib/machines/context";
 import {
   confirmDecision,
+  DecisionRefusedOpen,
   DecisionTimedOut,
   DecisionUnconfirmed,
   lookAgain,
@@ -206,6 +207,7 @@ function RequestCard({
             return res.data.question;
           },
           route(target),
+          (error) => settledQuestionOf(error) !== null,
         );
       } finally {
         release();
@@ -245,7 +247,9 @@ function RequestCard({
       ? null
       : failure instanceof DecisionTimedOut
         ? t("the device did not answer in time, and still shows this open")
-        : errorText(failure);
+        : failure instanceof DecisionRefusedOpen
+          ? t("the device turned this down, and shows it open again")
+          : errorText(failure);
   const answers = answerable && record !== undefined && target !== null;
   const question = effectiveQuestion(record, local);
   const hasQuestionDraft =

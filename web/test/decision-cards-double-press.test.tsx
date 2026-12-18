@@ -972,6 +972,66 @@ for (const [name, look] of [
   });
 }
 
+test("a decision refused (409) after the session's state listed its request decided and then open again while it was out: the device is asked, and listed open, it can be decided again by a press; nothing sent again", async (t) => {
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const gate = held();
+  // Another screen's decision, taken on the device while this one was out, and given back after.
+  const bobs = { ...PERMISSION, state: "resolved", selectedOptionId: "once", answeredBy: "bob", answeredAt: "2026-12-01T10:00:03Z" } as SessionPermission;
+  const refused = gate.answer(() => Response.json({ error: "permission_settled", hint: "bob already decided this permission", permission: bobs }, { status: 409 }));
+  harness.openLocalMachine(device(posted, () => (posted.length === 1 ? refused() : Promise.resolve(resolvedOnce())), listed(PERMISSION), looked));
+  const page = await harness.mountTree(pane(PERMISSION, "s-refused-late"), { withRouter: false });
+  t.after(() => page.unmount());
+  await act(async () => void click(document.querySelector('[data-permission-option="once"]')!));
+  await settle();
+  // While it is out, the session's state lists it decided, and then open again: taken back.
+  await act(async () => page.rerender(pane(bobs, "s-refused-late")));
+  await act(async () => page.rerender(pane(PERMISSION, "s-refused-late")));
+  await act(async () => gate.release());
+  await until("the device asked what it lists now", () => looked.length === 1, 2000);
+  const card = () => document.querySelector<HTMLElement>('[data-permission-id="perm-1"]');
+  await until("free again: the device lists it open", () => card()?.querySelector("fieldset")?.disabled === false, 2000);
+  await settle();
+  assert.equal(document.querySelector("[data-permission-unconfirmed]") === null, true, "not shut as listed decided on a refusal older than the state");
+  assert.match(card()?.textContent ?? "", /the device turned this down, and shows it open again/);
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  await act(async () => void click(document.querySelector('[data-permission-option="deny"]')!));
+  await until("decided again, by a press", () => posted.length === 2);
+  assert.deepEqual(posted[1]!.body, { optionId: "deny" });
+});
+
+test("an answer refused (409) after the session's state listed the question answered and then open again while it was out: the device is asked, and listed open, the draft is there to answer again by a press", async (t) => {
+  const posted: Posted[] = [];
+  const looked: string[] = [];
+  const gate = held();
+  const session = { source: "claude" as const, id: "s-answer-refused-late" };
+  const open = record("answer-refused-late");
+  const taken = { ...open, state: "answered", answers: { [COLOUR.question]: "Blue" }, answeredBy: "bob", answeredAt: "2026-12-01T10:00:03Z" } as SessionQuestion;
+  const refused = gate.answer(() => Response.json({ error: "question_settled", hint: "already answered", question: taken }, { status: 409 }));
+  const answer = () => (posted.length === 1 ? refused() : Promise.resolve(answered("answer-refused-late", "Green")()));
+  harness.openLocalMachine(device(posted, answer, async () => Response.json({ questions: [open] }), looked));
+  localStorage.clear();
+  const card = (current: SessionQuestion) => <QuestionCard item={call("answer-refused-late")} record={current} session={session} />;
+  const page = await harness.mountTree(card(open), { withRouter: false });
+  t.after(() => page.unmount());
+  await typeOther("Green");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await settle();
+  await act(async () => page.rerender(card(taken)));
+  await act(async () => page.rerender(card({ ...open })));
+  await act(async () => gate.release());
+  await until("the device asked what it lists now", () => looked.length === 1, 2000);
+  await until("answerable again", () => document.querySelector<HTMLButtonElement>('button[aria-label="send answer"]')?.disabled === false, 2000);
+  await settle();
+  assert.equal(document.querySelector("[data-question-unconfirmed]") === null, true, "not shut as listed answered on a refusal older than the state");
+  assert.match(document.querySelector("[data-question]")?.textContent ?? "", /the device turned this down, and shows it open again/);
+  assert.equal(other()[0]?.value, "Green", "the typed answer is in its field");
+  assert.equal(posted.length, 1, "nothing sent again on its own");
+  await act(async () => void click(document.querySelector('button[aria-label="send answer"]')!));
+  await until("answered again, by a press", () => posted.length === 2);
+  await until("settled on its reply", () => document.querySelector('[data-settled="answered"]') !== null);
+});
+
 test("a decision that never answers, the device unreadable and then listing nothing: nothing can be decided", async (t) => {
   quickTimeout(t);
   const posted: Posted[] = [];
