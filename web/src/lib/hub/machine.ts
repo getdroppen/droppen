@@ -844,16 +844,21 @@ export class MachineChannel implements PipeOpener {
   /**
    * Pipes on the channel installed now and on no other: once that one is let
    * go of — closed, its close come (ending), moved from — they fail, and
-   * none opens (dials) a channel again. `null` while none is up.
+   * none opens (dials) a channel again. `null` while none is up. Checked as
+   * {@link ensure} checks what it hands out (a key renewed away, a host
+   * isolated meanwhile: the channel is let go of), and again just as the
+   * stream opens: never a stream on one let go of in between.
    */
   bound(): (PipeOpener & { current(): boolean }) | null {
     const driver = this.live();
     if (!driver) return null;
     const current = () => this.live() === driver;
-    return { current, open: (kind, meta) => this.pipe(kind, meta, () => (current() ? Promise.resolve(driver) : Promise.reject(new Error("the device is no longer open on this page")))) };
+    const usable = () => (this.checkKey(), current());
+    return { current, open: (kind, meta) => this.pipe(kind, meta, () => (usable() ? Promise.resolve(driver) : Promise.reject(new Error("the device is no longer open on this page"))), usable) };
   }
 
-  private pipe(kind: PipeKind, meta: PipeMeta, on: () => Promise<ChannelDriver>): Pipe {
+  /** A pipe on the channel `on` hands it — failed, opening nothing, when `usable` says no more just as its stream would open. */
+  private pipe(kind: PipeKind, meta: PipeMeta, on: () => Promise<ChannelDriver>, usable?: () => boolean): Pipe {
     // A head that cannot be written (a path over 64 KiB) throws here, before anything is counted.
     let head: Uint8Array;
     try {
@@ -868,6 +873,10 @@ export class MachineChannel implements PipeOpener {
     this.pipesOpen += 1;
     on().then(
       (driver) => {
+        if (usable && !usable()) {
+          queueMicrotask(() => pipe.fail(4502));
+          return;
+        }
         // The channel refusing the stream (a head over `MAX_META`, every stream in use) fails the pipe: never one left waiting.
         let stream: ReturnType<ChannelDriver["open"]>;
         try {
