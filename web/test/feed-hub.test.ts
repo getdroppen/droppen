@@ -1,15 +1,15 @@
 // The page's one socket, and session feeds carried on it.
 //
-// What these pin: a server that cannot carry feeds is noticed from its first
-// frame and every feed falls back to a socket of its own; one that can gets
-// every waiting feed subscribed in one message with its resume marker, its
-// frames routed by subscription and handed over parsed; compressed frames are
-// read in order with the text around them; a dropped connection closes the
-// channels it carried and the next one re-subscribes them; and silence closes a
-// socket that only looks open. A socket counts as connected only once the
-// server has said `hello`: one that opens and then says nothing is replaced at
-// its hello deadline, or when the page comes back to it, and the feeds waiting
-// on it wait for the next.
+// What these pin: the server's `hello` gets every waiting feed subscribed in
+// one message with its resume marker, their frames routed by subscription and
+// handed over parsed; compressed frames are read in order with the text
+// around them; a dropped connection closes the channels it carried and the
+// next one re-subscribes them; and silence closes a socket that only looks
+// open. A socket counts as connected only once the server has said `hello`:
+// one that opens and then says nothing is replaced at its hello deadline, or
+// when the page comes back to it, and the feeds waiting on it wait for the
+// next. The list hears `close` once for each `open`, whichever way the
+// connection went, and a try that failed before it was up as a failure.
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { inflateRawSync } from "node:zlib";
@@ -30,6 +30,7 @@ function harness(overrides: Partial<FeedHubDeps> = {}) {
   const sockets: FakeSocket[] = [];
   const frames: Record<string, unknown>[] = [];
   const events: string[] = [];
+  const failures: number[] = [];
   const hub = new FeedHub({
     socketUrl: async (path) => path,
     openSocket: (url) => {
@@ -50,8 +51,9 @@ function harness(overrides: Partial<FeedHubDeps> = {}) {
     onFrame: (m) => frames.push(m),
     onOpen: () => events.push("open"),
     onClose: () => events.push("close"),
+    onFailure: () => failures.push(sockets.length),
   });
-  return { hub, sockets, frames, events };
+  return { hub, sockets, frames, events, failures };
 }
 
 test("hello subscribes every waiting feed in one message and routes their frames parsed", async (t) => {
@@ -220,7 +222,7 @@ test("a socket is not reported connected until the server has said hello", async
 
 test("a socket that opens and never says hello is replaced at the hello deadline, and the feeds waiting on it are asked for again", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { hub, sockets, events } = harness({ helloMs: 1_000 });
+  const { hub, sockets, events, failures } = harness({ helloMs: 1_000 });
   t.after(() => hub.stop());
   await flush();
   const a = hub.open({ source: "claude", id: "a", since: 9, fp: "f" })!;
@@ -231,6 +233,8 @@ test("a socket that opens and never says hello is replaced at the hello deadline
   // The network goes away before hello, and the browser never says the socket closed.
   await advance(t, 1_000);
   assert.equal(sockets[0]!.readyState, 3, "given up at the deadline");
+  assert.deepEqual(failures, [1], "a failed try");
+  assert.deepEqual(events, [], "and no close: the list was never told it was up");
   assert.equal(dropped, false, "the feed's channel keeps waiting rather than failing");
   assert.equal(a.readyState, 0);
   await advance(t, 500); // the backoff (random 0: 250 ms)
@@ -239,11 +243,55 @@ test("a socket that opens and never says hello is replaced at the hello deadline
   assert.deepEqual(sockets[1]!.sent[0], { type: "sub", feeds: [{ sub: 1, source: "claude", id: "a", since: 9, fp: "f" }] });
   sockets[1]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
   assert.equal(a.readyState, 1);
-  assert.deepEqual(
-    events.filter((e) => e === "open"),
-    ["open"],
-    "connected once, on the hello that came",
-  );
+  assert.deepEqual(events, ["open"], "connected once, on the hello that came");
+});
+
+test("a connection replaced when the page comes back is told closed at once, and open again on the next hello", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { hub, sockets, events, failures } = harness({ probeMs: 20 });
+  t.after(() => hub.stop());
+  await flush();
+  sockets[0]!.open();
+  sockets[0]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  assert.deepEqual(events, ["open"]);
+  // The page is back, and the socket does not answer its probe: it is replaced.
+  hub.kick();
+  await advance(t, 20);
+  assert.equal(sockets[0]!.readyState, 3);
+  assert.deepEqual(events, ["open", "close"], "the list hears it went the moment it is given up, not on the next connection");
+  assert.equal(sockets.length, 2, "and the next one is dialled at once");
+  sockets[1]!.open();
+  assert.deepEqual(events, ["open", "close"], "an upgrade alone says nothing");
+  sockets[1]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  assert.deepEqual(events, ["open", "close", "open"]);
+  assert.deepEqual(failures, [], "a replacement is not a failed try");
+});
+
+test("tries that fail before hello are failures, never a close; a connection that was up and goes is both", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let ticket = false;
+  const { hub, sockets, events, failures } = harness({
+    socketUrl: async (path) => {
+      if (!ticket) throw new Error("no ticket");
+      return path;
+    },
+  });
+  t.after(() => hub.stop());
+  await flush();
+  assert.equal(sockets.length, 0);
+  assert.deepEqual(failures, [0], "no ticket: a failed try");
+  ticket = true;
+  await advance(t, 300); // the backoff (random 0: 250 ms)
+  sockets[0]!.open();
+  sockets[0]!.close(); // gone between the upgrade and the hello
+  assert.deepEqual(failures, [0, 1]);
+  await advance(t, 600);
+  sockets[1]!.open();
+  sockets[1]!.frame({ type: "hello", features: ["sub", "ping"], compress: null });
+  assert.deepEqual(events, ["open"], "nothing before the first open");
+  sockets[1]!.close();
+  assert.deepEqual(events, ["open", "close"]);
+  assert.deepEqual(failures, [0, 1, 2]);
 });
 
 test("kick replaces a socket still waiting for hello long after it opened", async (t) => {

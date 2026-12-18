@@ -99,7 +99,13 @@ export interface HubHandlers {
   onFrame(frame: Record<string, unknown>): void;
   /** The connection is up: the server has said `hello` on it. */
   onOpen(): void;
+  /** The connection {@link onOpen} told of is gone: once for each `onOpen`, never without one. */
   onClose(): void;
+  /**
+   * A try failed — no socket to be had, or one that closed or was given up
+   * on, before its `hello` or after — and the next waits out the backoff.
+   */
+  onFailure?(): void;
 }
 
 export type HubMode = "unknown" | "mux";
@@ -205,6 +211,8 @@ class Channel implements FeedChannel {
 export class FeedHub {
   private ws: HubSocket | null = null;
   private handlers: HubHandlers | null = null;
+  /** {@link handlers} were told the connection now is open, and are owed an `onClose` when it goes. */
+  private toldOpen = false;
   private retry = 0;
   private connectGen = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -262,6 +270,7 @@ export class FeedHub {
 
   start(handlers: HubHandlers): void {
     this.handlers = handlers;
+    this.toldOpen = false;
     this.list = "started";
     this.ensure();
     // Not before `hello`: that is when the list hears the connection is up.
@@ -271,7 +280,7 @@ export class FeedHub {
     // would be missing whatever was dropped: then a new connection, whose
     // snapshot is the list as it is now.
     if (this.earlyLost) return this.fresh();
-    handlers.onOpen();
+    this.tellOpen();
     for (const frame of this.early.splice(0)) handlers.onFrame(frame);
   }
 
@@ -285,6 +294,7 @@ export class FeedHub {
     this.running = false;
     this.connectGen += 1;
     this.handlers = null;
+    this.toldOpen = false;
     this.early = [];
     this.earlyLost = false;
     clearTimeout(this.timer);
@@ -333,6 +343,7 @@ export class FeedHub {
         channel.requested = false;
       }
     }
+    this.tellClosed();
     try {
       ws.close();
     } catch {
@@ -386,6 +397,20 @@ export class FeedHub {
   private clearHello(): void {
     clearTimeout(this.helloTimer);
     this.helloTimer = undefined;
+  }
+
+  /** Tell the list the connection is up, once. */
+  private tellOpen(): void {
+    if (this.toldOpen || !this.handlers) return;
+    this.toldOpen = true;
+    this.handlers.onOpen();
+  }
+
+  /** Tell the list the connection it was told of is gone; nothing if it was never told one was up. */
+  private tellClosed(): void {
+    if (!this.toldOpen) return;
+    this.toldOpen = false;
+    this.handlers?.onClose();
   }
 
   /** A channel for one session's feed on the multiplexed socket. */
@@ -459,6 +484,7 @@ export class FeedHub {
   private retryLater(): void {
     this.retry += 1;
     this.deps.noteFailure(this.retry);
+    this.handlers?.onFailure?.();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.connect(), hubBackoff(this.retry, this.deps.random));
   }
@@ -470,6 +496,7 @@ export class FeedHub {
       const prev = this.ws;
       this.ws = null;
       prev.onopen = prev.onmessage = prev.onclose = null;
+      this.tellClosed();
       try {
         prev.close();
       } catch {
@@ -560,7 +587,7 @@ export class FeedHub {
         channel.requested = false;
       }
     }
-    this.handlers?.onClose();
+    this.tellClosed();
     if (this.running) this.retryLater();
   }
 
@@ -606,7 +633,7 @@ export class FeedHub {
       this.mode = "mux";
       this.retry = 0;
       this.compressed = this.askedCompression && m.compress === "deflate-raw";
-      this.handlers?.onOpen();
+      this.tellOpen();
       const waiting = [...this.channels.values()].filter((channel) => channel.readyState === 0);
       // Normally all of them were asked for on open already.
       this.request(waiting.filter((channel) => !channel.requested));
