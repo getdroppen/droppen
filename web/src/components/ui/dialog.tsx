@@ -32,7 +32,7 @@ export function DialogContent({
         initialFocus={initialFocus}
         finalFocus={finalFocus}
         className={cn(
-          "fixed top-[calc(50%+env(safe-area-inset-top,0px)/2)] left-1/2 z-50 max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto border border-border-strong bg-bg p-3 outline-none",
+          "fixed top-[calc(50%+env(safe-area-inset-top,0px)/2)] left-1/2 z-50 max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-md border border-border-pop bg-pop p-3 shadow-popover outline-none",
           className,
         )}
       >
@@ -40,7 +40,7 @@ export function DialogContent({
           <BaseDialog.Title className="min-w-0 py-1.5 text-[13px] leading-5 font-semibold break-words text-fg">
             {title}
           </BaseDialog.Title>
-          <BaseDialog.Close aria-label={closeLabel ?? "close"} className="flex size-5 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg">
+          <BaseDialog.Close aria-label={closeLabel ?? "close"} className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg">
             <XIcon className="size-3.5" />
           </BaseDialog.Close>
         </div>

@@ -1,5 +1,5 @@
 // Settings, devices, agents, quota, and unified accounts UI audit checks.
-import { AUDIT_LANGS, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
+import { AUDIT_LANGS, cornerProblems, inspectVisualInvariants, measure } from "../lib/invariants.mjs";
 
 export function createSettingsAndAccountsChecks(ctx) {
   const { base, out, results, failures, snap } = ctx;
@@ -38,6 +38,35 @@ async function auditSettings(theme, view, context) {
   });
 
   const before = await measure(page);
+
+  // The switches (one on, one off) at every font size the app offers: the
+  // thumb 2px inside the track on top, bottom and its end, square, its corner
+  // the track's less 2px (docs/ui-spec.md §2), and V1/V2 on track and thumb.
+  const switches = [];
+  for (const size of ["87.5%", "100%", "112.5%", "125%"]) {
+    const fits = await page.evaluate(async (size) => {
+      document.documentElement.style.fontSize = size;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      return [...document.querySelectorAll("[data-audit-switch-track]")].map((track) => {
+        const thumb = track.firstElementChild;
+        const t = track.getBoundingClientRect();
+        const b = thumb.getBoundingClientRect();
+        const r = (n) => +n.toFixed(2);
+        return {
+          on: track.closest('[role="switch"]')?.getAttribute("aria-checked") === "true",
+          track: { w: r(t.width), h: r(t.height), radius: getComputedStyle(track).borderTopLeftRadius },
+          thumb: { w: r(b.width), h: r(b.height), radius: getComputedStyle(thumb).borderTopLeftRadius },
+          inset: { top: r(b.top - t.top), bottom: r(t.bottom - b.bottom), start: r(b.left - t.left), end: r(t.right - b.right) },
+        };
+      });
+    }, size);
+    const shapes = (await inspectVisualInvariants(page, { only: "[data-audit-switch-track], [data-audit-switch-track] *" })).invalidRadiusShadow;
+    switches.push({ size, fits, shapes });
+  }
+  await page.evaluate(async () => {
+    document.documentElement.style.fontSize = "";
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
 
   const trigger = page.locator('[data-audit-row="model"] button');
   const baseBorder = await trigger.evaluate((e) => getComputedStyle(e).borderColor);
@@ -81,6 +110,42 @@ async function auditSettings(theme, view, context) {
     };
   });
   await snap(page, { path: `${out}/select-open-${theme}-${view.name}.png` });
+  // The open list as it is on the page (its portal and rows): V1/V2 with the
+  // first and then the last row highlighted, and where those rows and the
+  // chosen one sit: 2px in from the list's edge on both axes, a corner the
+  // list's less 2px (docs/ui-spec.md §2).
+  const rows = {};
+  for (const [end, key] of [["first", "Home"], ["last", "End"]]) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(150);
+    rows[end] = await page.evaluate((end) => {
+      const list = [...document.querySelectorAll('[role="listbox"]')].at(-1);
+      const popup = list?.closest('[class*="shadow-popover"]') ?? list;
+      if (!popup) return null;
+      popup.setAttribute("data-audit-open-list", "");
+      const options = [...list.querySelectorAll('[role="option"]')];
+      const fit = (row) => {
+        if (!row) return null;
+        const p = popup.getBoundingClientRect();
+        const b = row.getBoundingClientRect();
+        const r = (n) => +n.toFixed(2);
+        const rs = getComputedStyle(row);
+        return {
+          text: (row.textContent ?? "").trim(),
+          highlighted: row.hasAttribute("data-highlighted"),
+          bg: rs.backgroundColor,
+          inset: { left: r(b.left - p.left), right: r(p.right - b.right), top: r(b.top - p.top), bottom: r(p.bottom - b.bottom) },
+          radius: [rs.borderTopLeftRadius, rs.borderTopRightRadius, rs.borderBottomRightRadius, rs.borderBottomLeftRadius],
+        };
+      };
+      return {
+        listRadius: getComputedStyle(popup).borderTopLeftRadius,
+        row: fit(end === "first" ? options[0] : options.at(-1)),
+        chosen: fit(options.find((o) => o.hasAttribute("data-selected"))),
+      };
+    }, end);
+    rows[end].shapes = (await inspectVisualInvariants(page, { rootSelector: "[data-audit-open-list]", fallbackBody: false })).invalidRadiusShadow;
+  }
   await page.keyboard.press("Escape");
   await page.waitForTimeout(350);
   await page.waitForFunction(() => !document.querySelector('[role="listbox"]'), undefined, { timeout: 2000 }).catch(() => undefined);
@@ -98,7 +163,7 @@ async function auditSettings(theme, view, context) {
 
   await snap(page, { path: `${out}/settings-${theme}-${view.name}.png` });
 
-  const record = { mode: "fixture", theme, viewport: view.name, inputFocus, tabFocus, checkboxFocus, before, select: { baseBorder, hoverBorder, open }, empty };
+  const record = { mode: "fixture", theme, viewport: view.name, inputFocus, tabFocus, checkboxFocus, before, switches, select: { baseBorder, hoverBorder, open, rows }, empty };
   results.push(record);
 
   // ---- target invariants (docs/ui-spec.md) ----
@@ -154,7 +219,34 @@ async function auditSettings(theme, view, context) {
   }
   if (!open.selected?.check) fail("select.check", null, "a check on the selected row");
   if (!empty.open || !empty.text) fail("select.empty", empty, "an open list with a sentence when there are no options");
-  if (before.invalidBorders.length) fail("visual.radius-shadow", before.invalidBorders, "no radius, no drop shadow");
+  const near = (a, b) => Math.abs(a - b) <= 0.6;
+  for (const end of ["first", "last"]) {
+    const at = rows[end];
+    const row = at?.row;
+    const want = parseFloat(at?.listRadius ?? "0") - 2;
+    const sides = end === "first" ? ["left", "right", "top"] : ["left", "right", "bottom"];
+    if (!row || !row.highlighted || row.bg === "rgba(0, 0, 0, 0)") fail(`select.${end}-row`, row, `the ${end} row highlighted, with a fill`);
+    else if (!sides.every((side) => near(row.inset[side], 2)) || !row.radius.every((r) => near(parseFloat(r), want))) {
+      fail(`select.${end}-row`, { inset: row.inset, radius: row.radius, list: at.listRadius }, `2px in on ${sides.join("/")}, ${want}px corners (the list's less 2px)`);
+    }
+    const chosen = at?.chosen;
+    if (!chosen || !near(chosen.inset.left, 2) || !near(chosen.inset.right, 2) || !chosen.radius.every((r) => near(parseFloat(r), want))) {
+      fail("select.chosen-row", chosen, `the chosen row 2px in on both sides, ${want}px corners`);
+    }
+    if (at?.shapes.length) fail("select.radius-shadow", { end, shapes: at.shapes.slice(0, 5) }, "V1/V2 on the open list and its rows");
+  }
+  for (const { size, fits, shapes } of switches) {
+    if (fits.length < 2 || !fits.some((f) => f.on) || !fits.some((f) => !f.on)) fail("choice.switch-states", { size, fits }, "a switch on and one off");
+    for (const f of fits) {
+      const end = f.on ? f.inset.end : f.inset.start;
+      const want = parseFloat(f.track.radius) - 2;
+      if (!near(f.inset.top, 2) || !near(f.inset.bottom, 2) || !near(end, 2) || !near(f.thumb.w, f.thumb.h) || !near(parseFloat(f.thumb.radius), want)) {
+        fail("choice.switch-thumb", { size, ...f }, `the thumb square and 2px in on top, bottom and its ${f.on ? "right" : "left"} end, a ${want}px corner`);
+      }
+    }
+    if (shapes.length) fail("choice.switch-radius-shadow", { size, shapes: shapes.slice(0, 5) }, "V1/V2 on the switch's track and thumb");
+  }
+  if (before.invalidBorders.length) fail("visual.radius-shadow", before.invalidBorders, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
   await page.close();
 }
 
@@ -245,7 +337,8 @@ async function auditDevices(theme, view, context) {
     if (columns < 2) fail("devices.columns", before.list.columns, ">= 2 card columns");
     if (before.card?.borderW !== "1px") fail("devices.card-frame", before.card?.borderW, "a 1px card frame");
     if (before.card?.padding !== "16px") fail("devices.card-padding", before.card?.padding, "16px");
-    if (parseFloat(before.card?.radius ?? "1") !== 0) fail("devices.card-radius", before.card?.radius, "0");
+    const cardCorners = await cornerProblems(page, 'li[data-testid^="device-"]');
+    if (!before.card || cardCorners.length) fail("devices.card-radius", { radius: before.card?.radius, corners: cardCorners }, "every card's corners on the ladder (V1)");
     if ((before.card?.rect.h ?? 0) < 88) fail("devices.card-height", before.card?.rect.h, ">= 88px");
     if (!(before.cards[0]?.h > before.cards[1]?.h)) {
       fail("devices.card-self-start", before.cards.slice(0, 3), "a taller card does not stretch its row");
@@ -290,7 +383,6 @@ async function auditAgents(theme, view, context) {
         return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) };
       };
       const cs = (e) => (e ? getComputedStyle(e) : null);
-      const root = document.querySelector("[data-fixture-root]");
       const legacyTabs = document.querySelectorAll('[role="tablist"], [role="tab"]').length;
       const pageHeaderEl = document.querySelector("[data-agents-header]");
       const pageHeading = pageHeaderEl?.querySelector("h2") ?? null;
@@ -327,11 +419,6 @@ async function auditAgents(theme, view, context) {
       const card = document.querySelector("[data-acp-card]") ?? document.querySelector("[data-acp-preset] > button");
       // The ACP section's lead: a `SettingsHint` in the panel's `SettingsColumn`.
       const hint = document.querySelector('[data-provider-panel="acp"] > div:first-child > p');
-      const visible = (e) => e && e.getBoundingClientRect().width > 0;
-      const invalid = [...(root ?? document.body).querySelectorAll("button,a,input,[role=tab],li,pre,dl")]
-        .filter(visible)
-        .map((e) => ({ tag: e.tagName, radius: getComputedStyle(e).borderRadius, shadow: getComputedStyle(e).boxShadow }))
-        .filter((x) => parseFloat(x.radius) > 0 || (x.shadow !== "none" && !x.shadow.includes("inset")));
       const details = document.querySelector("[data-acp-details]");
       const well = details?.querySelector('pre[data-signal="failed"]');
       return {
@@ -345,14 +432,15 @@ async function auditAgents(theme, view, context) {
         details: details ? { rect: rect(details.closest('[role="dialog"]') ?? details), well: well ? { color: cs(well).color, font: cs(well).fontFamily } : null } : null,
         presets: document.querySelectorAll("[data-acp-preset]").length,
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
-        invalid,
       };
     });
+  // V1/V2 on the page's controls, cards, wells and lists.
+  const shapes = () => inspectVisualInvariants(page, { only: "button,a,input,[role=tab],li,pre,dl" }).then((v) => v.invalidRadiusShadow);
   for (const which of ["cards", "details", "empty"]) {
     await page.goto(`${base}ui-audit/index.html?fixture=agents&view=${which}&theme=${theme}`);
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(250);
-    const before = await snapshot();
+    const before = { ...(await snapshot()), invalid: await shapes() };
     await snap(page, { path: `${out}/agents-${which}-${theme}-${view.name}.png` });
     results.push({ mode: "agents", view: which, theme, viewport: view.name, before });
     if (which === "cards") {
@@ -397,7 +485,8 @@ async function auditAgents(theme, view, context) {
       if (desktop && columns < 3) fail("agents.columns", before.grid?.columns, ">= 3 card columns on a desktop sheet");
       if (!desktop && columns !== 1) fail("agents.mobile-columns", before.grid?.columns, "one column on a phone");
       if (before.card?.borderW !== "1px") fail("agents.card-frame", before.card?.borderW, "a 1px card frame");
-      if (parseFloat(before.card?.radius ?? "1") !== 0) fail("agents.card-radius", before.card?.radius, "0");
+      const cardCorners = await cornerProblems(page, "[data-acp-card], [data-acp-preset] > button");
+      if (!before.card || cardCorners.length) fail("agents.card-radius", { radius: before.card?.radius, corners: cardCorners }, "every card's corners on the ladder (V1)");
       const firstRow = before.cards.filter((c) => c && Math.abs(c.y - before.cards[0].y) < 1);
       if (new Set(firstRow.map((c) => Math.round(c.h))).size > 1) fail("agents.card-height", firstRow, "one height per row");
       if (!before.hint || before.hint.w > 768.5) fail("agents.text-column", before.hint?.w ?? null, "the ACP lead, within 48rem");
@@ -419,7 +508,7 @@ async function auditAgents(theme, view, context) {
       if (acpHeader?.dangerText || acpHeader?.warnText) fail("agents.empty-signals", acpHeader, "no ACP failure signal when empty");
     }
     if (before.overflow.doc > before.overflow.win + 1) fail("agents.overflow", before.overflow, "no horizontal overflow");
-    if (before.invalid.length) fail("agents.radius-shadow", before.invalid, "no radius, no drop shadow");
+    if (before.invalid.length) fail("agents.radius-shadow", before.invalid, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
   }
   await page.close();
 }
@@ -463,7 +552,7 @@ async function auditQuota(theme, view, context) {
       fail("quota.overflow", { lang, ...measured.overflow }, "no horizontal overflow");
     }
     if (measured.invalidRadiusShadow.length) {
-      fail("quota.radius-shadow", { lang, items: measured.invalidRadiusShadow.slice(0, 5) }, "V1/V2: square corners, no drop shadows");
+      fail("quota.radius-shadow", { lang, items: measured.invalidRadiusShadow.slice(0, 5) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
     }
     if (measured.invalidBorderW.length) {
       fail("quota.border-width", { lang, items: measured.invalidBorderW.slice(0, 5) }, "V3: 1px borders (2px only for signals)");
@@ -584,7 +673,7 @@ async function auditVoice(theme, view, context) {
       await snap(page, { path: `${out}/voice-${tag}-${theme}-${view.name}.png`, animations: "disabled" });
       results.push({ mode: "voice", form, lang, theme, viewport: view.name, ...seen, visuals });
       const where = { form, lang };
-      if (visuals.invalidRadiusShadow.length) fail("voice.V1-V2", { ...where, found: visuals.invalidRadiusShadow.slice(0, 3) }, "square corners and no shadow");
+      if (visuals.invalidRadiusShadow.length) fail("voice.V1-V2", { ...where, found: visuals.invalidRadiusShadow.slice(0, 3) }, "V1/V2: corners on the ladder and concentric, shadows from the tokens");
       if (visuals.invalidBorderW.length) fail("voice.V3", { ...where, found: visuals.invalidBorderW.slice(0, 3) }, "1px rules");
       if (visuals.invalidColor.length) fail("voice.V4", { ...where, found: visuals.invalidColor.slice(0, 3) }, "colour only on signals");
       if (seen.rows !== 4 || seen.defaults !== 1) fail("voice.list", { ...where, rows: seen.rows, defaults: seen.defaults }, "four providers, one default");
@@ -1010,7 +1099,7 @@ async function auditAccounts(theme, view, context) {
     ...(limitLogVisual ? [["limit-log", limitLogVisual]] : []),
   ]) {
     if (snapData.overflow.doc > snapData.overflow.win + 1) fail(`accounts.${label}.overflow`, snapData.overflow, "no horizontal overflow");
-    if (snapData.invalidRadiusShadow.length) fail(`accounts.${label}.radius-shadow`, snapData.invalidRadiusShadow.slice(0, 5), "V1/V2: square corners, no drop shadows");
+    if (snapData.invalidRadiusShadow.length) fail(`accounts.${label}.radius-shadow`, snapData.invalidRadiusShadow.slice(0, 5), "V1/V2: corners on the ladder and concentric, shadows from the tokens");
     if (snapData.invalidBorderW.length) fail(`accounts.${label}.border-width`, snapData.invalidBorderW.slice(0, 5), "V3: 1px borders (2px only for signals)");
     if (snapData.invalidColor.length) fail(`accounts.${label}.color`, snapData.invalidColor.slice(0, 5), "V4/V5: non-gray colour only inside signal markers");
     if (snapData.primaries > 1) fail(`accounts.${label}.primary-count`, snapData.primaries, "V10: at most 1 visible primary button");

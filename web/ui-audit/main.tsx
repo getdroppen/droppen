@@ -37,7 +37,8 @@
  * Voice input's providers, `&form=add|edit` with the form open, `&lang=`:
  * `voice.tsx`), `?fixture=voice-recording` (the recording modal,
  * `&state=starting|recording|ending|transcribing|failed|denied`, `&lang=`:
- * `voice-recording.tsx`), `?fixture=mcp` (MCP servers), `?fixture=list` (List rows and states), plus `?theme=dark`.
+ * `voice-recording.tsx`), `?fixture=mcp` (MCP servers), `?fixture=list` (List rows and states),
+ * `?fixture=rail-hint` (the rail's hover hint: `rail-hint.tsx`), plus `?theme=dark`.
  * `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
@@ -115,6 +116,7 @@ import { mountToolUse } from "./tool-use";
 import { mountUpdates } from "./updates";
 import { mountMcp } from "./mcp";
 import { mountList } from "./list";
+import { mountRailHint } from "./rail-hint";
 import { mountVoice } from "./voice";
 import { mountLazyBoundary } from "./lazy-boundary";
 import { mountVoiceRecording } from "./voice-recording";
@@ -554,6 +556,8 @@ function incidentLog(): ConnectionLog {
 
 function ConnectionLogFixture({ dialog }: { dialog: boolean }) {
   const [log] = useState(incidentLog);
+  // Escape closes it, so the audit sees the log let go of what it listens to.
+  const [open, setOpen] = useState(dialog);
   return (
     <div data-fixture-root="" className="mx-auto max-w-[1200px] py-4">
       <section data-audit-row="this-device" className="flex flex-col gap-1">
@@ -561,8 +565,8 @@ function ConnectionLogFixture({ dialog }: { dialog: boolean }) {
         <ConnectionLogSetting onOpen={noop} />
       </section>
       <ConnectionLogDialog
-        open={dialog}
-        onOpenChange={noop}
+        open={open}
+        onOpenChange={setOpen}
         log={log}
         connection={() => ({ hub: "open", device: maskId("studio-mac"), channel: "open", via: "relay:nrt-1", relayRttMs: 38 })}
       />
@@ -1027,6 +1031,8 @@ if (fixture === "new-chat") {
   await mountLazyBoundary(query);
 } else if (fixture === "voice-recording") {
   await mountVoiceRecording(query);
+} else if (fixture === "rail-hint") {
+  mountRailHint();
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

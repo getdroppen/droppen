@@ -40,7 +40,7 @@
   right: 16px;
   bottom: 116px;
   z-index: 9999;
-  font-family: "IBM Plex Sans", "IBM Plex Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Inter", "IBM Plex Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 12px;
   line-height: 1.4;
   color: var(--color-fg, #1a1e23);
