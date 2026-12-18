@@ -1,25 +1,48 @@
 @import "tailwindcss";
 
 /*
- * IBM Plex Sans and IBM Plex Sans SC, self-hosted (SIL OFL 1.1, see
- * fonts/OFL.txt). Only the weights with real files are declared: 400 and 600.
- * A `font-medium` (500) request falls back to 400 and a `font-bold` (700) to
- * 600, instead of claiming a face the files do not contain.
+ * Self-hosted type (SIL OFL 1.1, see fonts/README.md): Inter for text,
+ * JetBrains Mono for code, paths and numbers, and IBM Plex Sans SC for the
+ * CJK text neither of them covers. Inter and JetBrains Mono are variable
+ * fonts, so 400, 500 and 600 are all real weights. Each comes as a Latin and
+ * a Latin Extended file, and the browser downloads only the ones a page's
+ * text needs (`unicode-range`). Plex Sans SC has 400 and 600: a 500 request
+ * there takes 400, and a 700 takes 600.
  */
 @font-face {
-  font-family: "IBM Plex Sans";
+  font-family: "Inter";
   font-style: normal;
-  font-weight: 400;
+  font-weight: 100 900;
   font-display: swap;
-  src: url("./fonts/IBMPlexSans-Regular.woff2") format("woff2");
+  src: url("./fonts/Inter-LatinExt.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
 @font-face {
-  font-family: "IBM Plex Sans";
+  font-family: "Inter";
   font-style: normal;
-  font-weight: 600;
+  font-weight: 100 900;
   font-display: swap;
-  src: url("./fonts/IBMPlexSans-SemiBold.woff2") format("woff2");
+  src: url("./fonts/Inter-Latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("./fonts/JetBrainsMono-LatinExt.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("./fonts/JetBrainsMono-Latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
 @font-face {
@@ -83,50 +106,76 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* "Drafting sheet" (docs/ui-spec.md): one ink on white
-   paper, 1px hairlines, and colour kept for state signals only. Token names are
-   unchanged — tests and ~1500 class names use them — only their values moved.
-   The ink is the dark theme's canvas (#1a1e23), so the two themes are inverses
-   rather than black vs white; `panel` equals `bg` (regions are separated by
-   lines, not tinted panels) and `accent` equals `fg` (there is no blue: focus
-   and primary actions are ink). */
+/* The visual system (docs/ui-spec.md §1): layered neutral surfaces with
+   hairline strokes, small concentric corners and soft elevation; colour is
+   still kept for state signals only. Token names are unchanged — tests and
+   ~1500 class names use them — only their values moved, and the layers the
+   older names had no word for are new tokens beside them.
+
+   Surfaces, from the back: `app` (the shell behind the canvas), `bg` (the
+   canvas the views draw on; `panel` is the same surface), `tray` (a recessed
+   holder), `raised` (a well: the user's message, code and output blocks, a
+   read-only field), `card` (a surface lifted off the canvas) and `pop` (a
+   floating layer: menus, selects, dialogs). Strokes are translucent so one
+   value reads on every surface: `border` is the canvas's hairline, and
+   `border-tray` / `-card` / `-pop` the slightly firmer ones of the lifted
+   layers. `border-field` frames a text field or a select at rest, so an empty
+   field is still found: it keeps the previous sheet's hairline contrast
+   (1.5:1 on the dark canvas, 1.26:1 on the light one). `border-strong` stays
+   opaque: it frames controls (a checkbox, a switch, a field on hover) at no
+   less contrast than before (3.2:1 on the dark canvas, 2.5:1 on the light
+   one). `accent` equals `fg` (there is no blue: focus and primary actions are
+   ink). Every text and signal pair is at least as legible as on the previous
+   sheet: light `fg` 18.4:1, `muted` 10.9:1 and `faint` 5.1:1 on `bg` (4.8:1
+   in a `raised` well). */
 @theme {
-  --color-bg: #ffffff;
-  --color-panel: #ffffff;
-  --color-raised: #f6f6f6;
-  --color-hover: #f0f0f0;
-  --color-border: #e5e5e5;
-  --color-border-strong: #a3a3a3;
-  --color-fg: #1a1e23;
-  --color-muted: #666666;
-  /* The least text there is still has to be read: 4.95:1 on the paper and
-     4.58:1 in a raised well, where #8f8f8f gave 3.23:1 and 2.99:1 (below AA).
-     The dark sheet's `faint` already clears it (5.4:1 / 4.78:1). */
-  --color-faint: #707070;
-  --color-mark: #1a1e23;
-  --color-accent: #1a1e23;
-  --color-ok: #128a3c;
+  --color-app: #f1f2f4;
+  --color-bg: #fcfcfd;
+  --color-panel: #fcfcfd;
+  --color-tray: #f1f2f5;
+  --color-raised: #f3f4f6;
+  --color-card: #ffffff;
+  --color-pop: #ffffff;
+  --color-hover: rgb(15 20 30 / 0.04);
+  /* The chosen row of a list on any surface (a select's current value). */
+  --color-selected: rgb(15 20 30 / 0.065);
+  --color-border: rgb(15 20 30 / 0.1);
+  --color-border-tray: rgb(15 20 30 / 0.09);
+  --color-border-card: rgb(15 20 30 / 0.12);
+  --color-border-pop: rgb(15 20 30 / 0.12);
+  --color-border-field: rgb(15 20 30 / 0.11);
+  --color-border-strong: #9da1aa;
+  --color-fg: #0f1115;
+  --color-muted: #383b42;
+  /* The least text there is still has to be read: 5.1:1 on the canvas and
+     4.8:1 in a raised well. `dim` is the fourth step, for placeholders and
+     disabled text only: it is below 4.5:1 and never the only carrier of
+     something the reader needs. */
+  --color-faint: #686c76;
+  --color-dim: #9da1aa;
+  --color-mark: #0f1115;
+  --color-accent: #0f1115;
+  --color-ok: #10843a;
   /* "Asking you": the one coloured fill. Ink text on it in both themes. */
   --color-warn: #f2a20c;
-  --color-warn-fg: #8f5600;
-  --color-danger: #d42a1f;
+  --color-warn-fg: #8a5300;
+  --color-danger: #cf281d;
   /* Text on a signal fill (the amber "asking you" chip): ink in both themes. */
-  --color-on-signal: #1a1e23;
+  --color-on-signal: #0f1115;
   /* Unread is ink — a solid square, the second loudest thing after asking —
      so a count never reads as working (ok) or asking (warn). */
-  --color-unread: #1a1e23;
+  --color-unread: #0f1115;
   /* Sources are told apart by their words, not by a tint. */
-  --color-claude: #666666;
-  --color-codex: #666666;
+  --color-claude: #383b42;
+  --color-codex: #383b42;
 
   /* shadcn/ui's names for the same inks (`components/ui/*` from the registry
-     say `card`, `foreground`, `muted-foreground`). They are aliases, not a
-     second palette: a shadcn component dropped in from the registry picks up
+     say `background`, `foreground`, `muted-foreground`). They are aliases, not
+     a second palette: a shadcn component dropped in from the registry picks up
      this UI's surfaces without being rewritten, and the dark block below only
-     has to keep the real tokens in step. */
+     has to keep the real tokens in step. `card` is a real surface above. */
   --color-background: var(--color-bg);
   --color-foreground: var(--color-fg);
-  --color-card: var(--color-bg);
   --color-card-foreground: var(--color-fg);
   --color-muted-foreground: var(--color-muted);
   --color-input: var(--color-border);
@@ -135,9 +184,12 @@
   --color-primary-foreground: var(--color-bg);
   --color-destructive: var(--color-danger);
 
-  --font-sans: "IBM Plex Sans", "IBM Plex Sans SC", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --font-sans: "Inter", "IBM Plex Sans SC", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
   --font-sans-text: var(--font-sans);
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "IBM Plex Sans SC", monospace;
+  /* Code, paths and commands are read character by character: `->`, `!=` or
+     `//` stay the characters that were typed, not JetBrains Mono's ligatures. */
+  --font-mono--font-feature-settings: "calt" 0;
 
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
@@ -151,60 +203,100 @@
      step between them, kept a variable so no page hand-writes the ratio. */
   --leading-display: 1.15;
 
-  /* Square corners and no elevation, at the scale itself: every `rounded*` and
-     `shadow-*` utility resolves to nothing. Floating layers are separated by a
-     `border-strong` line instead. `rounded-full` is left for status dots. */
-  --radius: 0;
-  --radius-xs: 0;
-  --radius-sm: 0;
-  --radius-md: 0;
-  --radius-lg: 0;
-  --radius-xl: 0;
-  --radius-2xl: 0;
-  --radius-3xl: 0;
-  --radius-4xl: 0;
-  --shadow-2xs: 0 0 #0000;
-  --shadow-xs: 0 0 #0000;
-  --shadow-sm: 0 0 #0000;
-  --shadow-md: 0 0 #0000;
-  --shadow-lg: 0 0 #0000;
-  --shadow-xl: 0 0 #0000;
-  --shadow-2xl: 0 0 #0000;
+  /* Corners (docs/ui-spec.md §1, §2): a short ladder in px, so a font-size
+     preference never rounds a corner off the ladder. `xs` is kbd and inline
+     code; `sm` (and plain `rounded`) rows, buttons, chips, badges, menu rows
+     and attachments; `md` floating layers, code blocks, step and message cards
+     and folder lists; `lg` the canvas panel; `xl` trays, where the scale stops:
+     the larger steps stay 8px, so no surface grows into a bubble.
+     `rounded-full` is for status dots and radio circles only.
+
+     An element inside another's corner, closer to the edge than the outer
+     radius, takes the outer radius less that gap, the same on both axes
+     (outer = inner + inset). The semantic steps below are those inner
+     corners, written as the subtraction they are. */
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
+  --radius-2xl: 8px;
+  --radius-3xl: 8px;
+  --radius-4xl: 8px;
+  --radius: var(--radius-sm);
+  /* The input card in a tray, 3px in. */
+  --radius-card: calc(var(--radius-xl) - 3px);
+  /* The send key: a 5px square, 8px clear of the card's corner. */
+  --radius-send: 5px;
+  /* An attachment's thumbnail, or a switch's thumb: 2px inside a 4px holder. */
+  --radius-thumb: calc(var(--radius-sm) - 2px);
+  /* A code block's copy key, 4px inside its 6px block. */
+  --radius-copy: calc(var(--radius-md) - 4px);
+
+  /* Elevation: a card lifted off the canvas, and a floating layer. The values
+     are per theme (`--elevation-*` on `:root` and `.dark`); the whole Tailwind
+     scale points at the two, so `shadow-sm` is a card and `shadow-lg` a
+     floating layer, and no other drop shadow exists. Inset rings (a 1px
+     `inset 0 0 0` stroke, the 2px state edges) are strokes, not elevation. */
+  --shadow-card: var(--elevation-card);
+  --shadow-popover: var(--elevation-popover);
+  --shadow: var(--elevation-card);
+  --shadow-2xs: var(--elevation-card);
+  --shadow-xs: var(--elevation-card);
+  --shadow-sm: var(--elevation-card);
+  --shadow-md: var(--elevation-card);
+  --shadow-lg: var(--elevation-popover);
+  --shadow-xl: var(--elevation-popover);
+  --shadow-2xl: var(--elevation-popover);
 }
 
 :root {
   color-scheme: light;
+
+  --elevation-card: 0 1px 2px rgb(15 20 30 / 0.06), 0 12px 28px -14px rgb(15 20 30 / 0.22);
+  --elevation-popover: 0 4px 12px -4px rgb(15 20 30 / 0.1), 0 24px 56px -16px rgb(15 20 30 / 0.25);
 }
 
-/* The dark sheet is a lifted graphite, not the void: #1a1e23 is a cool neutral
-   with room for a base well (#23282f), a hover (#2b3138) and two hairlines
-   (#343b43, #626b76) above it, so large areas read as material instead of a
-   hole. The ramp is adapted from AnyStorage's dark theme (canvas/base/surface
-   at roughly 30%, 26%, 35% lightness) without its shadows or rounded cards:
-   `panel` stays `bg`, `accent` stays `fg`, colour only for state. Body text is
-   14.0:1, muted 7.4:1 and 11px `faint` 5.4:1 against `bg`; border-strong is
-   3.1:1. The terminal keeps its own deeper #0f1115. */
+/* The dark sheet: a near-black shell (#09090b) behind a canvas one step up
+   (#111114), with cards (#1b1c21) and floating layers (#1c1d22) above it and a
+   recessed tray (#0b0b0e) below. The neutrals lean a little cool, as the light
+   ones do. Body text is 17.3:1, muted 11.3:1 and 11px `faint` 5.7:1 against
+   `bg` (5.1:1 on a card or in a well); border-strong is 3.2:1. The terminal
+   keeps its own #0f1115. */
 .dark {
   color-scheme: dark;
 
-  --color-bg: #1a1e23;
-  --color-panel: #1a1e23;
-  --color-raised: #23282f;
-  --color-hover: #2b3138;
-  --color-border: #343b43;
-  --color-border-strong: #626b76;
-  --color-fg: #e9ebee;
-  --color-muted: #a6adb7;
-  --color-faint: #8b939e;
-  --color-mark: #e9ebee;
-  --color-accent: #e9ebee;
-  --color-ok: #3ed273;
-  --color-warn: #f4b13a;
-  --color-warn-fg: #f4b13a;
-  --color-danger: #ff665b;
-  --color-unread: #e9ebee;
-  --color-claude: #a6adb7;
-  --color-codex: #a6adb7;
+  --color-app: #09090b;
+  --color-bg: #111114;
+  --color-panel: #111114;
+  --color-tray: #0b0b0e;
+  --color-raised: #1b1c21;
+  --color-card: #1b1c21;
+  --color-pop: #1c1d22;
+  --color-hover: rgb(255 255 255 / 0.045);
+  --color-selected: rgb(255 255 255 / 0.08);
+  --color-border: rgb(255 255 255 / 0.08);
+  --color-border-tray: rgb(255 255 255 / 0.095);
+  --color-border-card: rgb(255 255 255 / 0.11);
+  --color-border-pop: rgb(255 255 255 / 0.12);
+  --color-border-field: rgb(255 255 255 / 0.14);
+  --color-border-strong: #62656e;
+  --color-fg: #f5f5f6;
+  --color-muted: #c7c8cd;
+  --color-faint: #8b8d96;
+  --color-dim: #5e6169;
+  --color-mark: #f5f5f6;
+  --color-accent: #f5f5f6;
+  --color-ok: #3fd97a;
+  --color-warn: #f5b83d;
+  --color-warn-fg: #f5b83d;
+  --color-danger: #f26d6d;
+  --color-unread: #f5f5f6;
+  --color-claude: #c7c8cd;
+  --color-codex: #c7c8cd;
+
+  --elevation-card: 0 14px 32px -14px rgb(0 0 0 / 0.65);
+  --elevation-popover: 0 28px 64px -16px rgb(0 0 0 / 0.75);
 }
 
 /* Keyboard focus is ink, never blue, and always visible: a 2px outline from
@@ -293,7 +385,9 @@
   }
 }
 
-/* Small uppercase machine labels: section titles, table heads, message roles. */
+/* The previous sheet's machine label: mono, uppercase, tracked. Labels are
+   sentence case now (docs/ui-spec.md §1, V6); the ones that still wear this
+   utility move as their surfaces are redrawn, and no new label takes it. */
 @utility label-caps {
   font-family: var(--font-mono);
   text-transform: uppercase;

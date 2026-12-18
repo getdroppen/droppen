@@ -57,8 +57,8 @@ tokens.textContent = `
   --color-muted: #666666;
   --color-danger: #d42a1f;
   --radius: 0px;
-  --font-sans: "IBM Plex Sans", "IBM Plex Sans SC", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans: "Inter", "IBM Plex Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, "IBM Plex Sans SC", monospace;
 }
 .dark {
   --color-bg: #1a1e23;
@@ -284,7 +284,9 @@ test("every diagram is drawn without links or images, within fixed limits, in th
   assert.equal(options.fontFamily, style["--pele-font"]);
   assert.equal(options.fontFamilyMono, style["--pele-font-mono"]);
   assert.match(options.fontFamily ?? "", /system-ui/, "the families an <img> can resolve");
-  assert.doesNotMatch(options.fontFamily ?? "", /IBM Plex/, "the page's webfont cannot be fetched inside the picture");
+  assert.doesNotMatch(options.fontFamily ?? "", /Inter|IBM Plex/, "the page's webfonts cannot be fetched inside the picture");
+  assert.match(options.fontFamilyMono ?? "", /ui-monospace/, "the mono families an <img> can resolve");
+  assert.doesNotMatch(options.fontFamilyMono ?? "", /JetBrains Mono|IBM Plex/, "nor can the page's mono webfont");
   assert.equal(style["--pele-fg"], "#1a1e23");
   assert.equal(style["--pele-muted"], "#666666");
   assert.equal(style["--pele-line"], "#1a1e23");
