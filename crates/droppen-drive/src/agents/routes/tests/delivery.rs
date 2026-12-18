@@ -2,9 +2,9 @@
 //! that gives up on a target still reopening its session does: the delivery
 //! goes on, and is counted, audited and settled as it ends — or given back,
 //! when the target refuses it then — as if the caller had waited. A person's
-//! message is settled the same way; and a send made again under its key
-//! waits for the first, or is answered as it was whatever has become of its
-//! target, and delivers nothing twice.
+//! message is settled the same way, keeping a pick made meanwhile; and a
+//! send made again under its key waits for the first, or is answered as it
+//! was whatever has become of its target, and delivers nothing twice.
 
 use std::time::SystemTime;
 
@@ -315,4 +315,54 @@ async fn a_message_whose_client_goes_away_is_settled_with_its_attachment() {
     droppen_workbench::files::FileRoots::of(&state.drive.paths).sweep_uploads().await;
     assert!(upload.exists(), "the attachment sent is kept");
     assert!(!unsent.exists(), "one never sent is swept");
+}
+
+/// A pick saved while a person's message is on its way stays as it was
+/// saved once the session takes the message: the message's own settings
+/// are kept only where no pick came after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pick_saved_while_a_message_is_on_its_way_stays() {
+    let (_dir, state, cfg) = sender_and_target();
+    let (entered, release) = gate_send(&cfg, "target");
+    let handler = tokio::spawn(send_message(
+        State(state.clone()),
+        droppen_auth::MaybeIdentity(None),
+        None,
+        ApiPath((Source::Claude, "target".to_string())),
+        ApiJson(SendMessage {
+            text: "with these".to_string(),
+            model: Optional(Some("model-it-was-sent-with".to_string())),
+            effort: Optional(Some("high".to_string())),
+            permission: Default::default(),
+            account_id: None,
+            images: Default::default(),
+            files: Default::default(),
+            client_message_id: Default::default(),
+        }),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .expect("the message reached the session")
+        .expect("entered");
+    let picked = ComposerChoice {
+        model: Optional(Some("model-picked-meanwhile".to_string())),
+        ..Default::default()
+    };
+    state
+        .drive
+        .composer
+        .update(Source::Claude, state.drive.providers.model_rule(Source::Claude), Some("target"), &picked)
+        .await
+        .expect("picked");
+    let _ = release.send(());
+    tokio::time::timeout(Duration::from_secs(5), handler)
+        .await
+        .expect("in time")
+        .expect("joined")
+        .expect("sent");
+
+    let choice = state.drive.composer.session(Source::Claude, "target").expect("its choice");
+    assert_eq!(choice.model.0.as_deref(), Some("model-picked-meanwhile"), "the pick stays");
+    assert_eq!(choice.effort.0.as_deref(), Some("high"), "what no pick came after is the message's");
+    assert_eq!(delivered(&cfg, "target", "with these"), 1);
 }

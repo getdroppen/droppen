@@ -492,6 +492,10 @@ async fn deliver_message(
         Sender::Person => drive.agent_status.note_user_input(source, &id, qid.as_deref()),
         Sender::Plugin => drive.agent_status.note_plugin_input(source, &id, qid.as_deref()),
     };
+    // What the session's settings are as the message goes: the ones it ran
+    // under are kept below only where no pick came after, however long the
+    // session took to take it.
+    let over = drive.composer.sent_over(source, &id);
     let sent = match drive
         .providers
         .send_to_session(source, &id, summary.cwd.as_ref().map(String::as_str), &body.text, &options)
@@ -537,6 +541,7 @@ async fn deliver_message(
             pin_model,
             requested_effort.as_deref(),
             pin_permission,
+            Some(&over),
         )
         .await
     {
