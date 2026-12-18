@@ -7,9 +7,14 @@ use gotcha::axum::{
 use std::collections::HashMap;
 use std::io::Cursor;
 
+/// Calls on one connection answered as they are done.
+mod concurrent;
 /// How long each tool waits for the server.
 mod timeouts;
 
+/// Serve `raw_input`'s lines: the answers, by id, those with none first in
+/// the order they were written. A call is answered once it is done
+/// ([`serve_lines`]), so calls to the server may be answered out of turn.
 async fn run_framed_lines(raw_input: &[u8], limit: usize, base_url: &str) -> Vec<Value> {
     let mut cursor = Cursor::new(raw_input);
     let (tx, rx) = mpsc::channel(32);
@@ -25,11 +30,13 @@ async fn run_framed_lines(raw_input: &[u8], limit: usize, base_url: &str) -> Vec
         token: "rha1.test-token".to_string(),
     };
     serve_lines(rx, &mut output, &client, &creds).await.expect("serve");
-    String::from_utf8(output)
+    let mut answers: Vec<Value> = String::from_utf8(output)
         .expect("utf8")
         .lines()
         .map(|l| serde_json::from_str(l).expect("json"))
-        .collect()
+        .collect();
+    answers.sort_by_key(|answer| answer["id"].as_i64());
+    answers
 }
 
 #[tokio::test]
