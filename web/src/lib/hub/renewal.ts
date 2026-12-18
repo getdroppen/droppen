@@ -40,7 +40,6 @@
 import { type Action, ASSURANCE_AUTO, ASSURANCE_ON_DEVICE, type Assurance, type ChainState, equal, hex, type LoginRole, MAX_PAUSE_ENTRY_LEN, type OpenPause, PAUSE_COMPLETED, PAUSE_START, type PauseRemoval, Serial, verifyHubLogin } from "@/lib/e2e";
 import {
   type CloudAccount,
-  disputeIsolates,
   type Exposure,
   exposedControllers,
   edgeHeld,
@@ -59,6 +58,9 @@ import {
 import { type AccountView, type HostDispute, type HostRotationView, HubApiError, disputePush, rotationPush, type RotationsView } from "./api";
 import type { RenewalCourier } from "./deliver";
 import type { HubLink } from "./link";
+import { flaggedHosts, isolatedHosts } from "./renewal-hosts";
+
+export { flaggedHosts, isolatedHosts } from "./renewal-hosts";
 
 /** How long after a failed automatic attempt to try again: 1, 5 and 30 minutes; after the last, the person is asked (§4.2). */
 export const RENEW_RETRY_MS = [60_000, 5 * 60_000, 30 * 60_000] as const;
@@ -204,37 +206,6 @@ export async function checkRetiredLogin(chain: ChainState, d: HostDispute): Prom
     if (await verifyHubLogin(login, signKey, d.sig)) return { host: d.host, retiredSeq: d.retiredSeq, timeMs: d.login.timeMs };
   }
   return null;
-}
-
-/**
- * The current hosts isolated (§3.8, §7 decision 2): only by a dispute
- * statement checked here, of an automatic renewal with no renewal confirmed
- * on the device after it (R6 review: `disputeIsolates`). The hub's `isolated`
- * flag alone is a note, never this (R6 review: it does not lead the person to
- * remove the device): {@link flaggedHosts}.
- */
-export function isolatedHosts(chain: ChainState, statements: readonly KeptDispute[]): Set<string> {
-  const out = new Set<string>();
-  for (const d of statements) if (disputeIsolates(chain, d)) out.add(d.host);
-  return out;
-}
-
-/**
- * The current hosts the hub flags isolated without evidence checked here (an
- * unverified note, R6 review): sealed no keys and renewed only confirmed on the
- * device — the stricter side — but not isolated on this page. Not once a
- * renewal confirmed on the device is its latest.
- */
-export function flaggedHosts(chain: ChainState, hubIsolated: Iterable<string>, isolated: ReadonlySet<string>): Set<string> {
-  const out = new Set<string>();
-  for (const host of hubIsolated) {
-    const record = chain.machine(host);
-    if (!record || isolated.has(host)) continue;
-    const latest = record.rotatedSeq === null ? undefined : chain.entryAt(record.rotatedSeq)?.draft.action;
-    if (latest?.type === "rotateHostKey" && latest.rotation.assurance === ASSURANCE_ON_DEVICE) continue;
-    out.add(host);
-  }
-  return out;
 }
 
 /**
