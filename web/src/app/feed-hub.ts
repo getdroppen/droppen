@@ -291,10 +291,21 @@ export class FeedHub {
 
   stop(): void {
     this.list = "stopped";
-    this.running = false;
-    this.connectGen += 1;
     this.handlers = null;
     this.toldOpen = false;
+    this.halt();
+    for (const channel of [...this.channels.values()]) channel.dropped();
+    this.channels.clear();
+  }
+
+  /**
+   * Let go of the socket and everything that keeps it going — the dial in
+   * flight, the heartbeat, the deadlines, the retry — until {@link ensure}
+   * starts it again.
+   */
+  private halt(): void {
+    this.running = false;
+    this.connectGen += 1;
     this.early = [];
     this.earlyLost = false;
     clearTimeout(this.timer);
@@ -304,8 +315,6 @@ export class FeedHub {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
-    for (const channel of [...this.channels.values()]) channel.dropped();
-    this.channels.clear();
   }
 
   /**
@@ -441,6 +450,9 @@ export class FeedHub {
   forget(channel: Channel, subscribed: boolean): void {
     this.channels.delete(channel.sub);
     if (subscribed) this.sendRaw({ type: "unsub", subs: [channel.sub] });
+    // The last feed of a socket the list never asked for (a prefetch nobody followed): nothing wants it any more, and
+    // it is let go of — the next feed, or the list, starts it again.
+    if (this.list === "idle" && this.running && this.channels.size === 0) this.halt();
   }
 
   /**
