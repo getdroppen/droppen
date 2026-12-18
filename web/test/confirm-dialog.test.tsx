@@ -323,6 +323,61 @@ test("a host that goes for good answers what it was asking no, and a page put in
   await act(async () => page.unmount());
 });
 
+test("two hosts on the page: one going leaves the question the other is drawing asked", async () => {
+  // Two hosts at once (a page that draws its own, beside the root's): each draws the one queue.
+  let first!: Awaited<ReturnType<typeof harness.mountTree>>;
+  let second!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    first = await harness.mountTree(<ConfirmHost />, { withRouter: false, flushMs: 0 });
+    second = await harness.mountTree(<ConfirmHost />, { withRouter: false, flushMs: 0 });
+  });
+  let done = false;
+  let pending!: Promise<boolean>;
+  await act(async () => {
+    pending = requestConfirm("archive all on this device?");
+    void pending.then(() => (done = true));
+  });
+  await until("asked", () => dialog() !== null);
+  await act(async () => first.unmount());
+  await settle();
+  assert.equal(done, false, "the question is still asked: a host is still there to draw it");
+  assert.ok(dialog(), "and still drawn");
+  await act(async () => void click(button("confirm")!));
+  assert.equal(await pending, true, "and answered there");
+  await act(async () => second.unmount());
+});
+
+test("a host put in the old one's place, asked in that same commit, keeps its question", async () => {
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(<ConfirmHost key="a" />, { withRouter: false, flushMs: 0 });
+  });
+  // Device b's page asks the moment it is drawn: in the commit that puts its host in place of a's.
+  let fromB!: Promise<boolean>;
+  let done = false;
+  function AsksOnMount() {
+    React.useEffect(() => {
+      fromB = requestConfirm("asked as device b's page opens?");
+      void fromB.then(() => (done = true));
+    }, []);
+    return null;
+  }
+  await act(async () =>
+    page.rerender(
+      <>
+        <ConfirmHost key="b" />
+        <AsksOnMount />
+      </>,
+    ),
+  );
+  await settle();
+  assert.equal(done, false, "the new page's question is not answered by the old host's going");
+  await until("drawn on the new page", () => dialog() !== null);
+  await act(async () => void click(button("confirm")!));
+  assert.equal(await fromB, true, "and is answered there");
+  await act(async () => page.unmount());
+});
+
 test("under StrictMode the host's replayed mount keeps what it is asking", async () => {
   let page!: Awaited<ReturnType<typeof harness.mountTree>>;
   await act(async () => {
