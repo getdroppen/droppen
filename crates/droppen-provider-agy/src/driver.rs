@@ -122,9 +122,6 @@ pub(crate) struct DriverInit {
     pub(crate) started: StartedAcp,
     pub(crate) account_id: Option<String>,
     pub(crate) turbo: bool,
-    /// Whether the session's place was taken while it opened, with the
-    /// message that opened it first in [`Self::cmds`].
-    pub(crate) opening: bool,
     pub(crate) mcp_lease: Option<Arc<dyn McpLease>>,
     pub(crate) mcp_refresh: Arc<AtomicBool>,
     pub(crate) on_exit: Box<dyn FnOnce() + Send + Sync>,
@@ -146,7 +143,9 @@ pub(crate) struct Driver {
     account_id: Option<String>,
     turbo: bool,
     /// Until the message that opened the session is taken, the session reads
-    /// as starting ([`DriverInit::opening`]).
+    /// as starting. Every driver takes over the place the session took while
+    /// it opened, with that message first in [`Self::cmds`]
+    /// ([`crate::AgyRuns::spawn_driver`]).
     opening: bool,
     on_exit: Box<dyn FnOnce() + Send + Sync>,
     pending_permissions: PermissionQueue,
@@ -172,7 +171,7 @@ impl Driver {
             translator: Translator::default(),
             account_id: init.account_id,
             turbo: init.turbo,
-            opening: init.opening,
+            opening: true,
             on_exit: init.on_exit,
             pending_permissions: PermissionQueue::default(),
             turn: TurnState::default(),

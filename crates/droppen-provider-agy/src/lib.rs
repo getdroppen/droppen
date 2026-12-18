@@ -335,7 +335,7 @@ impl AgyRuns {
             opened,
             account_id,
             turbo,
-            placeholder: Some(placeholder),
+            placeholder,
         }))
     }
 
@@ -554,7 +554,7 @@ impl AgyRuns {
             opened,
             account_id,
             turbo,
-            placeholder: Some(placeholder),
+            placeholder,
         }))
     }
 
@@ -571,30 +571,18 @@ impl AgyRuns {
         } = args;
 
         let opened_state = State::opened(opened.options, opened.modes, opened.available_models, turbo, account_id.clone());
-        let opening = placeholder.is_some();
-        let (handle, state, cmds) = match placeholder {
-            // The message that reopened the session, and those sent while it
-            // did, are in its channel already, in the order they came: the
-            // driver takes them first. Starting still, until it takes the
-            // first ([`Driver::run`]).
-            Some(mut placeholder) => {
-                let cmds = placeholder.cmds.take().expect("a placeholder is taken over once");
-                *placeholder.state.lock().unwrap_or_else(|e| e.into_inner()) = State {
-                    preparing: true,
-                    ..opened_state
-                };
-                (placeholder.handle.clone(), placeholder.state.clone(), cmds)
-            }
-            None => {
-                let (tx, cmds) = mpsc::unbounded_channel();
-                let state = Arc::new(Mutex::new(opened_state));
-                let handle = Handle::new(tx, state.clone());
-                self.handles
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(session_id.clone(), handle.clone());
-                (handle, state, cmds)
-            }
+        // The message that opened the session, and those sent while it did,
+        // are in its channel already, in the order they came: the driver
+        // takes them first. Starting still, until it takes the first
+        // ([`Driver::run`]).
+        let (handle, state, cmds) = {
+            let mut placeholder = placeholder;
+            let cmds = placeholder.cmds.take().expect("a placeholder is taken over once");
+            *placeholder.state.lock().unwrap_or_else(|e| e.into_inner()) = State {
+                preparing: true,
+                ..opened_state
+            };
+            (placeholder.handle.clone(), placeholder.state.clone(), cmds)
         };
         let mcp_refresh = handle.mcp_refresh();
 
@@ -622,7 +610,6 @@ impl AgyRuns {
             started,
             account_id,
             turbo,
-            opening,
             mcp_lease: opened.lease,
             mcp_refresh,
             on_exit,
@@ -640,8 +627,9 @@ struct SpawnDriverArgs {
     opened: Opened,
     account_id: Option<String>,
     turbo: bool,
-    /// The place the session's handle took while it opened, if it did.
-    placeholder: Option<Placeholder>,
+    /// The place the session's handle took while it opened, with the message
+    /// that opened it first in its channel.
+    placeholder: Placeholder,
 }
 
 /// The place of a session being reopened, in [`AgyRuns::handles`] while its
