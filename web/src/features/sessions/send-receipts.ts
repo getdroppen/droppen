@@ -1,4 +1,5 @@
 import type { components } from "../../api/schema.js";
+import { randomUuid, type RandomSource } from "../../lib/random-id.js";
 
 /**
  * Idempotent sends, from the composer's side.
@@ -56,20 +57,11 @@ export interface OutgoingMessage {
 }
 
 /**
- * A UUID v4, without needing a secure context.
- *
- * `crypto.randomUUID` only exists on HTTPS and localhost, and this app is just
- * as often reached over plain HTTP on a LAN; `getRandomValues` is available on
- * both. `Math.random` is the last resort for an environment with neither.
+ * A message's name: a UUID v4, without needing a secure context
+ * ([`randomUuid`], shared with every other id the web mints).
  */
-export function newClientMessageId(source: Pick<Crypto, "getRandomValues"> | undefined = globalThis.crypto): string {
-  const bytes = new Uint8Array(16);
-  if (source?.getRandomValues) source.getRandomValues(bytes);
-  else for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+export function newClientMessageId(source: RandomSource | undefined = globalThis.crypto): string {
+  return randomUuid(source);
 }
 
 const OUTBOX_STATES: readonly OutboxState[] = ["saved", "sending", "unknown", "unsent", "failed"];

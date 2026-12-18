@@ -23,6 +23,7 @@ import { useMachineNavigate } from "@/app/machine-route";
 import { LiveDot } from "@/components/live-dot";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { isImeKeydown } from "@/lib/ime";
 import { PortalHost } from "@/lib/portal-host";
 import { holdView } from "@/lib/view-hold";
 import { MAX_RECORDING_MS, type VoiceState } from "./recorder";
@@ -175,8 +176,13 @@ export function VoiceModal({
   return (
     <BaseDialog.Root
       open={open}
-      // Esc and ×: thrown away, as before. A press outside does nothing.
-      onOpenChange={(next) => {
+      // Esc and ×: thrown away, as before. A press outside does nothing. The
+      // input method's Esc closes its candidates, not this (`isImeKeydown`).
+      onOpenChange={(next, details) => {
+        if (!next && details.reason === "escape-key" && isImeKeydown(details.event)) {
+          details.cancel();
+          return;
+        }
         if (!next) voice.cancel();
       }}
       disablePointerDismissal
