@@ -18,6 +18,8 @@ const ORIGIN = "https://droppen.test";
 const SOURCE = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 /** The worker's cache (bumped by hand as the kill switch: docs/web-integrity.md). */
 const CACHE = /^const CACHE = "([^"]+)";$/m.exec(SOURCE)![1]!;
+/** Where a build's cache says its install finished: a cache without it is an unfinished one. */
+const COMPLETE = /^const COMPLETE = "([^"]+)";$/m.exec(SOURCE)![1]!;
 const sha = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 const APP = "console.log('the app')";
@@ -36,6 +38,9 @@ const HTML = { "content-type": "text/html; charset=utf-8" };
 /** One Cache: request URL → response, as the browser keeps them. */
 class FakeCache {
   entries = new Map<string, Response>();
+  /** Each entry's body size, for {@link Storage}'s quota. */
+  sizes = new Map<string, number>();
+  constructor(private readonly storage?: Storage) {}
   private key(req: Request | string) {
     return new URL(typeof req === "string" ? req : req.url, ORIGIN).href;
   }
@@ -43,9 +48,16 @@ class FakeCache {
     return this.entries.get(this.key(req))?.clone();
   }
   async put(req: Request | string, res: Response) {
-    this.entries.set(this.key(req), res.clone());
+    const key = this.key(req);
+    const size = (await res.clone().arrayBuffer()).byteLength;
+    if (this.storage && this.storage.used() - (this.sizes.get(key) ?? 0) + size > this.storage.limit) {
+      throw new DOMException("the origin's storage is full", "QuotaExceededError");
+    }
+    this.entries.set(key, res.clone());
+    this.sizes.set(key, size);
   }
   async delete(req: Request | string) {
+    this.sizes.delete(this.key(req));
     return this.entries.delete(this.key(req));
   }
   async keys() {
@@ -54,7 +66,31 @@ class FakeCache {
   async text(path: string) {
     return (await this.match(path))?.text();
   }
+  /** Mark this as a cache whose install finished. */
+  async finished() {
+    await this.put(COMPLETE, new Response("{}", { headers: { "content-type": "application/json" } }));
+    return this;
+  }
+  /** Its paths, sorted. */
+  async paths() {
+    return (await this.keys()).map((r) => new URL(r.url).pathname).sort();
+  }
 }
+
+/** The browser's Cache Storage for one origin, with a quota every cache it opens shares (bytes of bodies). */
+class Storage extends Map<string, FakeCache> {
+  constructor(public limit = Number.POSITIVE_INFINITY) {
+    super();
+  }
+  used() {
+    let bytes = 0;
+    for (const cache of this.values()) for (const size of cache.sizes.values()) bytes += size;
+    return bytes;
+  }
+}
+
+/** A network answer: its body and headers, and, for a response that is not a plain 200 from its own URL, what else it says. */
+type Answer = [string, Record<string, string>] | [string, Record<string, string>, { status?: number; url?: string; redirected?: boolean }] | number;
 
 type Listener = (event: any) => void;
 
@@ -65,7 +101,7 @@ type Listener = (event: any) => void;
  */
 function worker(
   opts: {
-    network?: Record<string, [string, Record<string, string>] | number>;
+    network?: Record<string, Answer>;
     precache?: string[];
     precacheCloud?: string[];
     languages?: Record<string, { prefix: string; files: string[] }>;
@@ -101,10 +137,10 @@ function worker(
   /** This build's own cache, as the worker names it. */
   const generation = /^const CACHE = "([^"]+)";$/m.exec(source)![1]!;
   const own = source.includes('const BUILD = "";') ? `${generation}-${build}` : generation;
-  const stores = opts.stores ?? new Map<string, FakeCache>();
+  const stores = opts.stores ?? new Storage();
   const caches = {
     async open(name: string) {
-      if (!stores.has(name)) stores.set(name, new FakeCache());
+      if (!stores.has(name)) stores.set(name, new FakeCache(stores instanceof Storage ? stores : undefined));
       return stores.get(name)!;
     },
     async keys() {
@@ -130,7 +166,11 @@ function worker(
     const answer = network[url.pathname];
     if (answer === undefined) throw new TypeError("Failed to fetch");
     if (typeof answer === "number") return new Response("not found", { status: answer });
-    return new Response(answer[0], { headers: answer[1] });
+    const [body, headers, as] = answer;
+    const res = new Response(body, { status: as?.status ?? 200, headers });
+    if (as?.url !== undefined) Object.defineProperty(res, "url", { value: as.url });
+    if (as?.redirected) Object.defineProperty(res, "redirected", { value: true });
+    return res;
   };
   const listeners = new Map<string, Listener[]>();
   const opened: string[] = [];
@@ -278,7 +318,7 @@ test("install precaches the translations of the languages this browser shows, wi
 
   // A release: the older build's ja chunk in its cache says this browser shows ja; the new one comes before the reload.
   const update = worker({ precache: ["/assets/app-1.js"], languages, table, network: { "/sessions": [SHELL, HTML], "/assets/app-1.js": [APP, JS], "/assets/lang-ja-2.js": [JA, JS], "/assets/lang-zh-CN-2.js": [ZH, JS] } });
-  const older = new FakeCache();
+  const older = await new FakeCache().finished();
   await older.put("/assets/lang-ja-1.js", new Response("export default {}", { headers: JS }));
   update.stores.set(`${CACHE}-older`, older);
   await update.install();
@@ -292,7 +332,7 @@ test("install precaches the translations of the languages this browser shows, wi
   const english = worker({ precache: ["/assets/app-1.js"], languages, table, network: { "/sessions": [SHELL, HTML], "/assets/app-1.js": [APP, JS], "/assets/lang-ja-2.js": [JA, JS], "/assets/lang-zh-CN-2.js": [ZH, JS] } });
   await english.install();
   assert.deepEqual(languageFetches(english), []);
-  assert.deepEqual((await (await english.cache()).keys()).map((r) => new URL(r.url).pathname), ["/", "/assets/app-1.js"]);
+  assert.deepEqual(await (await english.cache()).paths(), ["/", COMPLETE, "/assets/app-1.js"].sort());
 
   // Bytes that are not the listed ones are not kept, from either cache or the network, and the install fails.
   const tampered = worker({ precache: [], languages, table, httpCache: { "/assets/lang-zh-CN-2.js": EVIL }, network: { "/sessions": [SHELL, HTML], "/assets/lang-zh-CN-2.js": [EVIL, JS] } });
@@ -454,14 +494,13 @@ test("activate drops other caches, unlisted and tampered assets, a foreign shell
   sw.stores.set("rh-sw-v0-older", new FakeCache());
   await sw.activate();
   assert.deepEqual([...sw.stores.keys()], [sw.cacheName]);
-  const left = (await cache.keys()).map((r) => new URL(r.url).pathname).sort();
-  assert.deepEqual(left, ["/", "/assets/app-1.js"]);
+  assert.deepEqual(await cache.paths(), ["/", COMPLETE, "/assets/app-1.js"].sort());
   assert.equal(await cache.text("/"), marked(), "the shell seeded from the network, this build's");
 });
 
 test("activate carries this build's assets from the old cache before dropping it", async () => {
   const LANG = "console.log('ja')";
-  const sw = worker({ table: { "/assets/app-1.js": sha(APP), "/assets/lang-ja-1.js": sha(LANG) } });
+  const sw = worker({ table: { "/assets/app-1.js": sha(APP), "/assets/lang-ja-1.js": sha(LANG) }, network: { "/sessions": [SHELL, HTML] } });
   const old = new FakeCache();
   await old.put("/assets/app-1.js", new Response(APP, { headers: JS }));
   await old.put("/assets/lang-ja-1.js", new Response(LANG, { headers: JS }));
@@ -469,12 +508,13 @@ test("activate carries this build's assets from the old cache before dropping it
   await old.put("/", new Response(legacyMarked(), { headers: HTML }));
   sw.stores.set("rh-sw-v1", old);
 
+  await sw.install();
   await sw.activate();
   const cache = await sw.cache();
   assert.equal(await cache.text("/assets/app-1.js"), APP, "a boot asset is carried over");
   assert.equal(await cache.text("/assets/lang-ja-1.js"), LANG, "and a language chunk the page had");
   assert.equal(await cache.match("/assets/gone-1.js"), undefined, "not a path this build lists");
-  assert.equal(await cache.match("/"), undefined, "the old shell is not this build's");
+  assert.equal(await cache.text("/"), SHELL, "the old shell is not this build's: its own is");
   assert.equal(sw.stores.has("rh-sw-v1"), false, "the old cache is gone");
 });
 
@@ -597,20 +637,222 @@ test("an install whose cache is deleted under it (an earlier worker's activate) 
   assert.equal(await (await a.navigate("/sessions"))!.text(), SHELL, "A is still in charge, and opens offline");
 });
 
-test("the kill switch: a worker with CACHE bumped takes nothing from the caches before it", async () => {
+test("the kill switch: a worker with CACHE bumped takes nothing from any cache before it, the oldest name's included", async () => {
+  const LAZY = "export const lazy = 1;";
   const stores = new Map<string, FakeCache>();
   await releaseA(stores);
-  const bumped = SOURCE.replace(`const CACHE = "${CACHE}";`, 'const CACHE = "droppen-sw-v999";');
+  // Besides A's own: the cache every build shared before builds had their own, and the one before that name.
+  for (const name of [CACHE, "rh-sw-v1"]) {
+    const cache = new FakeCache();
+    await cache.put("/assets/vendor-1.js", new Response(VENDOR, { headers: JS }));
+    await cache.put("/assets/lazy-1.js", new Response(LAZY, { headers: JS }));
+    stores.set(name, cache);
+  }
+  await stores.get(RELEASE_A_CACHE)!.put("/assets/lazy-1.js", new Response(LAZY, { headers: JS }));
+  const bumped = SOURCE.replace(`const CACHE = "${CACHE}";`, 'const CACHE = "droppen-sw-v2";');
   assert.notEqual(bumped, SOURCE);
-  const b = worker({ ...RELEASE_B, stores, source: bumped, network: { "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS] } });
-  // Not on the network, and not taken from A's cache: the install fails.
+  const table = { ...RELEASE_B.table, "/assets/lazy-1.js": sha(LAZY) };
+  const b = worker({ ...RELEASE_B, table, stores, source: bumped, network: { "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS] } });
+  // Not on the network, and taken from none of the caches before it: the install fails.
   await assert.rejects(b.install());
   assert.ok(b.fetched.includes("/assets/vendor-1.js"), "the unchanged vendor chunk was asked of the network");
   b.network["/assets/vendor-1.js"] = [VENDOR, JS];
   await b.install();
   await b.activate();
-  assert.equal(b.cacheName, "droppen-sw-v999-b");
+  assert.equal(b.cacheName, "droppen-sw-v2-b");
   assert.deepEqual([...stores.keys()], [b.cacheName], "and every cache before it goes");
+  assert.equal(await (await b.cache()).match("/assets/lazy-1.js"), undefined, "a lazy chunk is not carried from any of them");
+});
+
+/** A's cache's name (`releaseA`'s build). */
+const RELEASE_A_CACHE = `${CACHE}-${RELEASE_A.build}`;
+
+/** B installed (online), then the network gone: what the browser activates next. */
+async function installedB(stores: Map<string, FakeCache>, extra: Partial<Parameters<typeof worker>[0]> = {}) {
+  const b = worker({ ...RELEASE_B, stores, network: { "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS] }, ...extra });
+  await b.install();
+  const network = { ...b.network };
+  for (const path of Object.keys(b.network)) delete b.network[path];
+  return { b, online: () => Object.assign(b.network, network) };
+}
+
+test("a build whose cache lost its shell or a boot chunk after its install lets go of nothing until it has them again", async () => {
+  const lose: [string, (stores: Map<string, FakeCache>, b: ReturnType<typeof worker>) => Promise<unknown>][] = [
+    ["its whole cache", async (stores, b) => stores.delete(b.cacheName)],
+    ["only its own entry chunk", async (_, b) => (await b.cache()).delete("/assets/app-2.js")],
+    ["only its shell", async (_, b) => (await b.cache()).delete("/")],
+  ];
+  for (const [what, loss] of lose) {
+    const stores = new Map<string, FakeCache>();
+    const a = await releaseA(stores);
+    const { b, online } = await installedB(stores);
+    await loss(stores, b);
+    // Taking over offline: nothing to make its cache whole with.
+    await b.activate();
+    assert.ok(stores.has(RELEASE_A_CACHE), `${what}: A's cache is kept`);
+    assert.equal(await (await a.cache()).text("/"), SHELL, what);
+    assert.equal(await (await a.cache()).text("/assets/app-1.js"), APP, what);
+    // Back online, the next navigation makes it whole, and only then are the caches before it let go.
+    online();
+    await b.navigate("/sessions");
+    assert.deepEqual([...stores.keys()], [b.cacheName], `${what}: whole again, A's cache goes`);
+    for (const path of Object.keys(b.network)) delete b.network[path];
+    assert.equal(await (await b.navigate("/sessions"))!.text(), SHELL_B, `${what}: B opens offline`);
+    assert.equal(await (await b.get("/assets/app-2.js"))!.text(), APP_B, what);
+  }
+});
+
+test("a shell written over the install's with another mode: the install fails, and activate wants that mode's boot set", async () => {
+  const CLOUD = "export const cloud = 2;";
+  const cloud = { precacheCloud: ["/assets/cloud-2.js"], table: { ...RELEASE_B.table, "/assets/cloud-2.js": sha(CLOUD) } };
+  const markedB = SHELL_B.replace("<head>", '<head><meta name="droppen-hub" content="wss://droppen.test" />');
+  // During the install: the local shell it fetched is replaced by this build's shell with a hub's marker.
+  {
+    const stores = new Map<string, FakeCache>();
+    const a = await releaseA(stores);
+    let b: ReturnType<typeof worker>;
+    b = worker({
+      ...RELEASE_B,
+      ...cloud,
+      stores,
+      network: { "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS], "/assets/vendor-1.js": [VENDOR, JS] },
+      onFetch: (path) => {
+        if (path === "/assets/app-2.js") void b.cache().then((c) => c.put("/", new Response(markedB, { headers: HTML })));
+      },
+    });
+    assert.equal(await update(a, b), a, "read back against the shell it fetched: not this install's");
+    assert.equal(stores.has(b.cacheName), false, "and its cache is gone");
+  }
+  // After it, before activate: the marked shell wants the cloud chunk, which is not there and not to be had offline.
+  {
+    const stores = new Map<string, FakeCache>();
+    await releaseA(stores);
+    const { b, online } = await installedB(stores, cloud);
+    await (await b.cache()).put("/", new Response(markedB, { headers: HTML }));
+    await b.activate();
+    assert.ok(stores.has(RELEASE_A_CACHE), "A's cache is kept");
+    assert.equal(await (await b.cache()).text("/"), markedB, "the marked shell is this build's: kept, its cloud chunk wanted");
+    online();
+    b.network["/sessions"] = [markedB, HTML];
+    b.network["/assets/cloud-2.js"] = [CLOUD, JS];
+    await b.navigate("/sessions");
+    assert.equal(await (await b.cache()).text("/assets/cloud-2.js"), CLOUD);
+    assert.deepEqual([...stores.keys()], [b.cacheName]);
+  }
+});
+
+test("an asset is kept only with a content type of its kind, from its own URL, and rebuilt without the response's other headers", async () => {
+  const CSS = "body { color: red }";
+  const table = { ...RELEASE_B.table, "/assets/app-2.css": sha(CSS) };
+  const precache = [...RELEASE_B.precache, "/assets/app-2.css"];
+  const network = { "/sessions": [SHELL_B, HTML], "/assets/vendor-1.js": [VENDOR, JS], "/assets/app-2.css": [CSS, { "content-type": "text/css" }] } as Record<string, Answer>;
+  const wrong: [string, Answer][] = [
+    ["a script as CSS", [APP_B, { "content-type": "text/css" }]],
+    ["a script as plain text", [APP_B, { "content-type": "text/plain" }]],
+    ["a script from a redirect", [APP_B, JS, { redirected: true, url: `${ORIGIN}/elsewhere/app-2.js` }]],
+    ["a script from another URL", [APP_B, JS, { url: `${ORIGIN}/assets/app-2.js?v=2` }]],
+    ["a partial answer", [APP_B, JS, { status: 206 }]],
+  ];
+  for (const [what, answer] of wrong) {
+    const sw = worker({ ...RELEASE_B, table, precache, network: { ...network, "/assets/app-2.js": answer } });
+    await assert.rejects(sw.install(), `${what}: the install fails`);
+    assert.equal(sw.stores.size, 0, `${what}: and keeps nothing`);
+  }
+  const css = worker({ ...RELEASE_B, table, precache, network: { ...network, "/assets/app-2.js": [APP_B, JS], "/assets/app-2.css": [CSS, JS] } });
+  await assert.rejects(css.install(), "a stylesheet as a script");
+
+  // Bytes right, but kept with headers that would stop a request matching them or misdescribe the body.
+  const sw = worker({
+    ...RELEASE_B,
+    table,
+    precache,
+    network: { ...network, "/assets/app-2.js": [APP_B, { ...JS, vary: "Accept", "content-encoding": "br", "content-length": "9999" }] },
+  });
+  const old = new FakeCache();
+  await old.put("/assets/vendor-1.js", new Response(VENDOR, { headers: { ...JS, vary: "Accept" } }));
+  sw.stores.set(CACHE, old);
+  await sw.install();
+  for (const path of ["/assets/app-2.js", "/assets/vendor-1.js", "/assets/app-2.css"]) {
+    const kept = (await (await sw.cache()).match(path))!;
+    assert.deepEqual([...kept.headers.keys()], ["content-type"], `${path}: its content type alone`);
+  }
+  assert.deepEqual(
+    sw.fetched.filter((f) => f.startsWith("/assets/")),
+    ["/assets/app-2.js", "/assets/app-2.css"],
+    "the vendor chunk carried, rebuilt, not fetched",
+  );
+});
+
+test("only a listed asset's own URL is carried or kept: never a query's variant or another origin's copy", async () => {
+  const LAZY = "export const lazy = 1;";
+  const table = { ...RELEASE_B.table, "/assets/lazy-1.js": sha(LAZY) };
+  const stores = new Map<string, FakeCache>();
+  const shared = new FakeCache();
+  await shared.put(`${ORIGIN}/assets/lazy-1.js?v=1`, new Response(LAZY, { headers: JS }));
+  await shared.put("https://elsewhere.example/assets/lazy-1.js", new Response(LAZY, { headers: JS }));
+  await shared.put("/assets/vendor-1.js", new Response(VENDOR, { headers: JS }));
+  stores.set(CACHE, shared);
+  const b = worker({ ...RELEASE_B, table, stores, network: { "/sessions": [SHELL_B, HTML], "/assets/app-2.js": [APP_B, JS] } });
+  await b.install();
+  await b.activate();
+  assert.deepEqual(await (await b.cache()).paths(), ["/", COMPLETE, "/assets/app-2.js", "/assets/vendor-1.js"].sort());
+  // A page asking with a query: the network's answer, never kept.
+  b.network["/assets/lazy-1.js"] = [LAZY, JS];
+  assert.equal(await (await b.get("/assets/lazy-1.js?v=2"))!.text(), LAZY);
+  assert.equal(await (await b.cache()).match("/assets/lazy-1.js?v=2"), undefined);
+  assert.equal(await (await b.cache()).match("/assets/lazy-1.js"), undefined);
+  // Its own URL: kept.
+  assert.equal(await (await b.get("/assets/lazy-1.js"))!.text(), LAZY);
+  assert.equal(await (await b.cache()).text("/assets/lazy-1.js"), LAZY);
+});
+
+test("a failed install gives its room back, as does one that died part way: the next release still fits", async () => {
+  const pad = (s: string) => s.padEnd(1000, " ");
+  const app = (n: number) => pad(`console.log('release ${n}')`);
+  const big = (n: number) => pad(`export const big${n} = 1;`);
+  const shell = (n: number) => SHELL.replace("app-1", `app-${n}`);
+  const release = (n: number) => ({
+    build: `r${n}`,
+    shell: sha(shell(n)),
+    precache: [`/assets/app-${n}.js`, `/assets/big-${n}.js`],
+    table: { [`/assets/app-${n}.js`]: sha(app(n)), [`/assets/big-${n}.js`]: sha(big(n)) },
+  });
+  const online = (n: number) => ({ "/sessions": [shell(n), HTML], [`/assets/app-${n}.js`]: [app(n), JS], [`/assets/big-${n}.js`]: [big(n), JS] }) as Record<string, Answer>;
+  // Room for two releases, not three.
+  const stores = new Storage(5000);
+  const a = worker({ ...release(1), stores, network: online(1) });
+  await a.install();
+  await a.activate();
+  for (const path of Object.keys(a.network)) delete a.network[path];
+
+  // B: cut off after its app chunk, before its big one.
+  const b = worker({ ...release(2), stores, network: { ...online(2), "/assets/big-2.js": 404 } });
+  assert.equal(await update(a, b), a);
+  assert.equal(stores.has(b.cacheName), false, "B's room is given back");
+
+  // B': as if the browser had closed part way: what it put there, and no mark that it finished.
+  const dead = new FakeCache(stores);
+  await dead.put("/", new Response(shell(2), { headers: HTML }));
+  await dead.put("/assets/app-2.js", new Response(app(2), { headers: JS }));
+  stores.set(`${CACHE}-r2`, dead);
+
+  // C, fully online: it fits, and takes over.
+  const c = worker({ ...release(3), stores, network: online(3) });
+  assert.equal(await update(a, c), c);
+  assert.deepEqual([...stores.keys()], [c.cacheName]);
+  for (const path of Object.keys(c.network)) delete c.network[path];
+  assert.equal(await (await c.navigate("/sessions"))!.text(), shell(3));
+
+  // And while C was failing for want of room, A was untouched.
+  const full = new Storage(3000);
+  const a2 = worker({ ...release(1), stores: full, network: online(1) });
+  await a2.install();
+  await a2.activate();
+  for (const path of Object.keys(a2.network)) delete a2.network[path];
+  const c2 = worker({ ...release(3), stores: full, network: online(3) });
+  assert.equal(await update(a2, c2), a2, "no room for C next to A");
+  assert.equal(await (await a2.navigate("/sessions"))!.text(), shell(1));
+  assert.deepEqual([...full.keys()], [a2.cacheName]);
 });
 
 test("the offline shell: kept and served only when it is this build's, this origin's hub's marker aside", async () => {

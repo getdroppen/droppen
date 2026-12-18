@@ -16,8 +16,12 @@
  *   have been put there by a page (a page's scripts can write it) or by an
  *   earlier delivery — so an asset is cached only when its bytes have its
  *   listed sha256, and served from the cache only after they are hashed again
- *   and still do. A cached copy that does not is deleted and fetched again; a
- *   fetched one that does not is refused, never handed to the page. An asset
+ *   and still do. Only under its own URL (no query, this origin), answered
+ *   200 by that URL with a content type its kind takes (ASSET_KINDS), and
+ *   kept rebuilt from those bytes with that type alone: nothing else of the
+ *   response it came in (a Vary, an encoding) goes with it. A cached copy
+ *   that does not pass is deleted and fetched again; a fetched one that does
+ *   not is refused, never handed to the page. An asset
  *   this build does not list (a newer release's, while this worker is the
  *   older one) passes through from the network and is never cached. The
  *   offline shell is kept and served only when it is this build's with no
@@ -32,12 +36,15 @@
  *   calls update() on every foreground, and when the server reports a new
  *   build). Each build keeps its own cache (BUILD_CACHE), so installing one
  *   never touches what the worker in charge opens offline from. Activate
- *   carries what this build lists from the caches before it, deletes every
- *   cache but its own, then every entry of its own this build does not list
- *   or whose bytes are not the listed ones: a release drops what it no longer
- *   has (a tab still running the build before loads its lazy chunks from the
- *   network). Bumping CACHE by hand is the kill switch — the next worker
- *   starts from an empty cache (docs/web-integrity.md);
+ *   first makes sure its cache still holds its shell and everything it boots
+ *   from (`settle`), taking what is missing from the network; only then does
+ *   it carry what this build lists from the caches before it and delete them,
+ *   then every entry of its own this build does not list or whose bytes are
+ *   not the listed ones: a release drops what it no longer has (a tab still
+ *   running the build before loads its lazy chunks from the network). Until
+ *   its cache is whole the caches before it stay, and the next online
+ *   navigation tries again. Bumping CACHE by hand is the kill switch — the
+ *   next worker takes nothing from any earlier cache (docs/web-integrity.md);
  * - precache: the build writes the assets it boots from into PRECACHE.
  *   Installing it fetches the shell and whatever of the boot set no cache
  *   has (good) yet — the release's new app chunk, in the background, before
@@ -46,9 +53,10 @@
  *   this browser shows are precached with it, and no other. A page a hub
  *   serves boots from the cloud app's chunks as well (PRECACHE_CLOUD):
  *   precached there, and only there. All or nothing: an install that cannot
- *   get every one of them with the listed bytes fails, and the worker before
- *   stays in charge with its cache as it was — a release that arrives just
- *   before the network goes never costs the app it replaces its offline start;
+ *   get every one of them with the listed bytes fails, deletes what it put in
+ *   its cache, and the worker before stays in charge with its cache as it was
+ *   — a release that arrives just before the network goes never costs the app
+ *   it replaces its offline start;
  * - only real assets are kept under /assets/: never the HTML a server answers
  *   for a path it does not have, which cached under a script's name would be
  *   handed to the module loader for good.
@@ -56,8 +64,10 @@
 
 const CACHE = "droppen-sw-v1";
 /* The cache before that name: activate carries this build's assets from it,
- * then deletes it, so an update does not cost the chunks a page already had. */
-const OLD_CACHE = "rh-sw-v1";
+ * then deletes it, so an update does not cost the chunks a page already had.
+ * Only while CACHE is the name it preceded: a bumped CACHE (the kill switch)
+ * takes nothing from it either. */
+const OLD_CACHE = CACHE === "droppen-sw-v1" ? "rh-sw-v1" : "";
 /* Filled in by the build, after everything else in this file: the build's id
  * (web/build/service-worker.ts), which names its own cache. */
 const BUILD = "";
@@ -68,7 +78,22 @@ const BUILD_CACHE = `${CACHE}-${BUILD}`;
  * that name. Install and activate take what this build lists from them, each
  * entry checked against INTEGRITY first; a bumped CACHE leaves them all out. */
 function earlierCache(name) {
-  return name !== BUILD_CACHE && (name === CACHE || name === OLD_CACHE || name.startsWith(`${CACHE}-`));
+  return name !== BUILD_CACHE && (name === CACHE || (OLD_CACHE !== "" && name === OLD_CACHE) || name.startsWith(`${CACHE}-`));
+}
+
+/* Where a build's cache says the install that filled it finished. One without
+ * it is an install that failed or died part way (the browser closed, the
+ * worker stopped), or one under way: the next install deletes it, so its room
+ * is not lost for good. */
+const COMPLETE = "/__droppen-sw/complete";
+
+function completeMark() {
+  return new Response(JSON.stringify({ build: BUILD }), { headers: { "content-type": "application/json" } });
+}
+
+/* Whether the cache `name` is one of this line's builds' that no install finished. */
+async function unfinished(name) {
+  return name !== BUILD_CACHE && name.startsWith(`${CACHE}-`) && (await (await caches.open(name)).match(COMPLETE)) === undefined;
 }
 
 /* Filled in by the build; empty under `vite dev`, which never registers this. */
@@ -105,8 +130,38 @@ const ENTRY = "/sessions";
 
 /* What may be cached under /assets/: what vite emits, and never a page. */
 const ASSET_TYPE = /^(?:text\/javascript|application\/javascript|text\/css|font\/|image\/|application\/(?:wasm|json|font))/i;
-function cacheableAsset(res) {
-  return res.ok && ASSET_TYPE.test(res.headers.get("content-type") ?? "");
+/* The content types an asset may have by its kind (its name's extension): a
+ * script only a JavaScript type and a stylesheet only CSS, as the browser's
+ * loaders insist; a font a font's, an image an image's. An extension not here
+ * is held to ASSET_TYPE alone. */
+const SCRIPT_TYPE = /^(?:text|application)\/(?:x-)?(?:java|ecma)script$/i;
+const FONT_TYPE = /^(?:font\/|application\/(?:x-)?font)/i;
+const IMAGE_TYPE = /^image\//i;
+const ASSET_KINDS = {
+  js: SCRIPT_TYPE,
+  mjs: SCRIPT_TYPE,
+  css: /^text\/css$/i,
+  json: /^application\/(?:[\w.-]+\+)?json$/i,
+  wasm: /^application\/wasm$/i,
+  woff2: FONT_TYPE,
+  woff: FONT_TYPE,
+  ttf: FONT_TYPE,
+  otf: FONT_TYPE,
+  svg: /^image\/svg\+xml$/i,
+  png: IMAGE_TYPE,
+  jpg: IMAGE_TYPE,
+  jpeg: IMAGE_TYPE,
+  gif: IMAGE_TYPE,
+  webp: IMAGE_TYPE,
+  avif: IMAGE_TYPE,
+  ico: IMAGE_TYPE,
+};
+
+/* Whether an asset at `path` may be served with the content type `type` (its essence: no parameters). */
+function typeFits(path, type) {
+  const ext = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase();
+  const kind = ext !== undefined && Object.prototype.hasOwnProperty.call(ASSET_KINDS, ext) ? ASSET_KINDS[ext] : null;
+  return kind !== null ? kind.test(type) : ASSET_TYPE.test(type);
 }
 
 /* The sha256 this build lists for `path`, or undefined. */
@@ -121,14 +176,35 @@ async function sha256Hex(bytes) {
   return out;
 }
 
-/* Whether `res` (left unread) is the asset at `path` as this build has it. */
-async function assetMatches(path, res) {
-  const want = listedHash(path);
-  if (typeof want !== "string" || !cacheableAsset(res)) return false;
+/* The listed path `url` is, when it is exactly a listed asset's URL: of this
+ * origin, with no query or fragment. Else null. */
+function assetPath(url) {
   try {
-    return (await sha256Hex(await res.clone().arrayBuffer())) === want;
+    const at = new URL(url, self.location.origin);
+    return at.origin === self.location.origin && at.search === "" && at.hash === "" && listedHash(at.pathname) !== undefined ? at.pathname : null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+/* `res` (left unread) as the asset `url` names, when it is exactly that: a
+ * listed asset's own URL (`assetPath`), answered 200 by that URL itself and
+ * not a redirect to another, with a content type its kind takes, and the
+ * bytes this build lists for it. Returned rebuilt from those bytes with that
+ * content type and nothing else of the response — no Vary, encoding or
+ * length it was sent or kept with. Else null. */
+async function checkedAsset(url, res) {
+  const path = assetPath(url);
+  if (path === null || res === undefined || res === null || res.status !== 200 || res.redirected) return null;
+  if (res.url !== "" && assetPath(res.url) !== path) return null;
+  const type = res.headers.get("content-type") ?? "";
+  if (!typeFits(path, type.split(";")[0].trim())) return null;
+  try {
+    const bytes = await res.clone().arrayBuffer();
+    if ((await sha256Hex(bytes)) !== listedHash(path)) return null;
+    return new Response(bytes, { status: 200, headers: { "content-type": type } });
+  } catch {
+    return null;
   }
 }
 
@@ -178,7 +254,7 @@ async function shellCheck(bytes) {
 
 /* `res` (left unread) as this build's shell: its bytes and whether a hub marked it, or null. */
 async function shellOf(res) {
-  if (!res.ok) return null;
+  if (res === undefined || !res.ok) return null;
   try {
     const bytes = new Uint8Array(await res.clone().arrayBuffer());
     const check = await shellCheck(bytes);
@@ -237,15 +313,18 @@ function shellResponse(shell) {
   });
 }
 
-/* A listed asset from the network, checked. The browser's own HTTP cache
- * keeps /assets/ for a year: a bad copy there is passed by once, for the
- * network's. Returns the response when it is good (or not a 2xx at all: a
- * 404 is not a tampered asset), else null. */
+/* A listed asset from the network, checked (`checkedAsset`): rebuilt from its
+ * bytes when they are this build's, else null — or, when the network has no
+ * asset there at all (not a 200: a 404 is not a tampered asset), its answer
+ * as it is. The browser's own HTTP cache keeps /assets/ for a year: a bad
+ * copy there is passed by once, for the network's. */
 async function fetchListed(req, path) {
-  let res = await fetch(req);
-  if (!res.ok || (await assetMatches(path, res))) return res;
-  res = await fetch(req, { cache: "reload" });
-  if (!res.ok || (await assetMatches(path, res))) return res;
+  for (const init of [undefined, { cache: "reload" }]) {
+    const res = await fetch(req, init);
+    if (res.status !== 200) return res;
+    const good = await checkedAsset(path, res);
+    if (good !== null) return good;
+  }
   return null;
 }
 
@@ -335,103 +414,185 @@ self.addEventListener("install", (e) => {
   );
 });
 
-/* Fill this build's cache with its shell and the boot set (PRECACHE, the
- * shown languages', the cloud app's where a hub marked the shell): from a
- * cache before it where that has the listed bytes (an asset a release did not
- * change), else from the network. Throws unless every one of them is there
- * with this build's bytes at the end, read back by name — offline part way,
- * the server on another build already, or the shell rewritten on its way. */
-async function precache() {
-  const shell = await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
-  if (!shell) throw new Error(`${ENTRY}: not this build's shell`);
+/* The caches of this worker's line but its own (`earlierCache`), opened. */
+async function earlierCaches() {
+  const out = [];
+  for (const name of await caches.keys()) if (earlierCache(name)) out.push(await caches.open(name));
+  return out;
+}
+
+/* What this build boots from on a page whose shell a hub `marked` or not:
+ * PRECACHE, the cloud app's chunks on a hub's page, and the shown languages'
+ * (`shownLanguages`, asked of what the caches `kept` hold). */
+async function bootSet(marked, kept) {
+  const paths = [];
+  for (const cache of kept) for (const req of await cache.keys()) paths.push(new URL(req.url).pathname);
+  return [...PRECACHE, ...(marked ? PRECACHE_CLOUD : []), ...(await shownLanguages(paths, marked))];
+}
+
+/* Put `url` in `cache` with the bytes this build lists: as `cache` has it,
+ * else as one of the `earlier` caches does (an asset a release did not
+ * change), else from the network. Throws when none of them has it. */
+async function fill(cache, earlier, url) {
+  if ((await checkedAsset(url, await cache.match(url))) !== null) return;
+  await cache.delete(url);
+  for (const from of earlier) {
+    const good = await checkedAsset(url, await from.match(url));
+    if (good !== null) return cache.put(url, good);
+  }
+  const res = await fetchListed(url, url);
+  if (res === null || res.status !== 200) throw new Error(`${url}: not the bytes this build lists`);
+  await cache.put(url, res);
+}
+
+/* Whether two shells' bytes are the same. */
+function sameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/* What of `shell` and the boot set `boot` this build's cache does not hold
+ * with this build's bytes — the cache opened by name, so one deleted since is
+ * an empty one, and the shell this very one, marked or not as it is: [] when
+ * all of it is there. */
+async function missing(boot, shell) {
   const cache = await caches.open(BUILD_CACHE);
-  const earlier = [];
-  for (const name of await caches.keys()) if (earlierCache(name)) earlier.push(await caches.open(name));
-  const kept = [];
-  for (const c of [cache, ...earlier]) for (const req of await c.keys()) kept.push(new URL(req.url).pathname);
-  const boot = [...PRECACHE, ...(shell.marked ? PRECACHE_CLOUD : []), ...(await shownLanguages(kept, shell.marked))];
-  for (const url of boot) {
-    const hit = await cache.match(url);
-    if (hit !== undefined) {
-      if (await assetMatches(url, hit)) continue;
-      await cache.delete(url);
-    }
-    const res = (await carried(earlier, url)) ?? (await fetchListed(url, url));
-    if (res === null || !(await assetMatches(url, res))) throw new Error(`${url}: not the bytes this build lists`);
-    await cache.put(url, res);
-  }
-  const done = await caches.open(BUILD_CACHE);
-  const back = await done.match(SHELL);
-  if (back === undefined || (await shellOf(back)) === null) throw new Error(`${BUILD_CACHE} lost the shell`);
-  for (const url of boot) {
-    const res = await done.match(url);
-    if (res === undefined || !(await assetMatches(url, res))) throw new Error(`${BUILD_CACHE} lost ${url}`);
-  }
+  const out = [];
+  const kept = await shellOf(await cache.match(SHELL));
+  if (kept === null || kept.marked !== shell.marked || !sameBytes(kept.bytes, shell.bytes)) out.push(SHELL);
+  for (const url of boot) if ((await checkedAsset(url, await cache.match(url))) === null) out.push(url);
+  return out;
 }
 
-/* `url` from one of the `earlier` caches, if one has it with the bytes this build lists; else null. */
-async function carried(earlier, url) {
-  for (const cache of earlier) {
-    const res = await cache.match(url);
-    if (res !== undefined && (await assetMatches(url, res))) return res;
+/* Fill this build's cache with its shell and the boot set and mark it
+ * finished (COMPLETE) — or, when any of it cannot be had with the bytes this
+ * build lists (offline part way, the server on another build already, the
+ * shell rewritten on its way), delete what it put there and throw. Read back
+ * by name at the end against the shell it fetched: a cache deleted under it,
+ * or another shell written over this one since, fails it too. */
+async function precache() {
+  // What an install before this one left unfinished: its room back first.
+  for (const name of await caches.keys()) {
+    if (await unfinished(name)) await caches.delete(name);
   }
-  return null;
-}
-
-/* Copy the assets this build lists — and whose bytes still match — from the
- * cache `from` into `cache`, so a worker taking over keeps what the page
- * already had beyond its boot set (a lazy chunk a release did not change)
- * even if it goes offline before its next online load. Another build's shell
- * is not copied. Never throws. */
-async function carryFrom(from, cache) {
   try {
-    for (const req of await from.keys()) {
-      const path = new URL(req.url).pathname;
-      if (path === SHELL || !(path in INTEGRITY)) continue;
-      if ((await cache.match(path)) !== undefined) continue;
-      const res = await from.match(req);
-      if (res !== undefined && (await assetMatches(path, res))) await cache.put(path, res);
-    }
-  } catch {
-    /* not readable */
+    const shell = await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
+    if (!shell) throw new Error(`${ENTRY}: not this build's shell`);
+    const cache = await caches.open(BUILD_CACHE);
+    const earlier = await earlierCaches();
+    const boot = await bootSet(shell.marked, [cache, ...earlier]);
+    for (const url of boot) await fill(cache, earlier, url);
+    const lost = await missing(boot, shell);
+    if (lost.length > 0) throw new Error(`${BUILD_CACHE} lost ${lost.join(", ")}`);
+    await (await caches.open(BUILD_CACHE)).put(COMPLETE, completeMark());
+  } catch (err) {
+    // No worker opens from what it put there: its room goes back, and the
+    // caches before it are as they were.
+    await caches.delete(BUILD_CACHE).catch(() => undefined);
+    throw err;
   }
+}
+
+/* Copy the assets this build lists — under their own URL only, never a
+ * query's variant or another origin's, and with the listed bytes — from the
+ * cache `from` into `cache` where that has no good copy, so a worker taking
+ * over keeps what the page already had beyond its boot set (a lazy chunk a
+ * release did not change) even if it goes offline before its next online
+ * load. Another build's shell is not copied. One that cannot be read stays
+ * behind; never throws. */
+async function carryFrom(from, cache) {
+  let keys;
+  try {
+    keys = await from.keys();
+  } catch {
+    return;
+  }
+  for (const req of keys) {
+    try {
+      const path = assetPath(req.url);
+      if (path === null || (await checkedAsset(path, await cache.match(path))) !== null) continue;
+      const good = await checkedAsset(path, await from.match(req));
+      if (good !== null) await cache.put(path, good);
+    } catch {
+      /* this one stays behind */
+    }
+  }
+}
+
+/* Whether this build's cache holds its shell and everything it boots from,
+ * what is missing taken from an earlier cache or the network where they have
+ * it. Only once it does are the caches before it let go: what this build
+ * lists of theirs carried over, then every other cache deleted — but one of
+ * this line no install finished, which may be one under way and is the next
+ * install's to clear — and this build's own pruned to what it lists. Until
+ * then every cache stays as it was. */
+async function settle() {
+  const cache = await caches.open(BUILD_CACHE);
+  let shell = await shellOf(await cache.match(SHELL));
+  if (shell === null) {
+    // Not this build's (a page wrote it, say): never served, so gone at once.
+    await cache.delete(SHELL);
+    try {
+      shell = await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
+    } catch {
+      /* offline */
+    }
+  }
+  if (!shell) return false;
+  const earlier = await earlierCaches();
+  const boot = await bootSet(shell.marked, [cache, ...earlier]);
+  for (const url of boot) {
+    try {
+      await fill(cache, earlier, url);
+    } catch {
+      /* offline, or not to be had: stays missing */
+    }
+  }
+  if ((await missing(boot, shell)).length > 0) return false;
+  for (const name of await caches.keys()) {
+    if (name === BUILD_CACHE || (await unfinished(name))) continue;
+    if (earlierCache(name)) await carryFrom(await caches.open(name), cache);
+    await caches.delete(name);
+  }
+  // Only what this build lists, with the bytes it lists, under its own URL:
+  // an asset it no longer has, a copy that is not the asset, an older shell,
+  // and anything else (an older worker's records) go.
+  const here = (path) => new URL(path, self.location.origin).href;
+  for (const req of await cache.keys()) {
+    try {
+      const res = await cache.match(req);
+      const good =
+        req.url === here(SHELL) ? (await shellOf(res)) !== null : req.url === here(COMPLETE) || (await checkedAsset(req.url, res)) !== null;
+      if (!good) await cache.delete(req);
+    } catch {
+      /* left for the next */
+    }
+  }
+  await cache.put(COMPLETE, completeMark());
+  return true;
+}
+
+/* Set once this build's cache is known whole and the caches before it gone. */
+let settled = false;
+
+/* `settle`, if caches before this build's are still there: once a worker
+ * whose cache could not be made whole when it took over is back online. */
+async function settleIfPending() {
+  if (settled) return;
+  for (const name of await caches.keys()) {
+    if (name === BUILD_CACHE || (await unfinished(name))) continue;
+    settled = await settle();
+    return;
+  }
+  settled = true;
 }
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     (async () => {
-      // In charge now, with everything it boots from: no cache before it is
-      // what anything opens from any more.
-      const cache = await caches.open(BUILD_CACHE);
-      for (const name of await caches.keys()) {
-        if (name === BUILD_CACHE) continue;
-        if (earlierCache(name)) await carryFrom(await caches.open(name), cache);
-        await caches.delete(name);
-      }
-      // Only what this build lists, with the bytes it lists: an asset it no
-      // longer has, a copy that is not the asset, an older shell, and
-      // anything else (an older worker's records) go.
-      try {
-        for (const req of await cache.keys()) {
-          const path = new URL(req.url).pathname;
-          const res = await cache.match(req);
-          const good =
-            res !== undefined &&
-            (path === SHELL ? (await shellOf(res)) !== null : path.startsWith("/assets/") && (await assetMatches(path, res)));
-          if (!good) await cache.delete(req);
-        }
-      } catch {
-        /* nothing to prune */
-      }
-      // The install kept the shell; a page's script may have written over it
-      // since. Failure is fine — the first successful navigation fills it in.
-      if ((await cache.match(SHELL)) === undefined) {
-        try {
-          await keepShell(await fetch(ENTRY, { cache: "no-cache" }));
-        } catch {
-          /* offline */
-        }
-      }
+      // In charge now: its cache made whole before any cache before it goes.
+      settled = await settle().catch(() => false);
       await self.clients.claim();
     })(),
   );
@@ -458,7 +619,13 @@ self.addEventListener("fetch", (e) => {
           // Refresh the offline shell as we go, with this build's only: a
           // newer release's waits for its own worker. Served as it came
           // either way — an older worker must never stand in a release's way.
-          if (res.ok) e.waitUntil(keepShell(res.clone()).catch(() => undefined));
+          if (res.ok) {
+            e.waitUntil(
+              keepShell(res.clone())
+                .then(settleIfPending)
+                .catch(() => undefined),
+            );
+          }
           return res;
         } catch (err) {
           const cache = await caches.open(BUILD_CACHE);
@@ -480,10 +647,12 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(
       (async () => {
         const cache = await caches.open(BUILD_CACHE);
-        const listed = listedHash(path) !== undefined;
+        // A listed asset's own URL only: a query's variant is another request.
+        const listed = assetPath(req.url) !== null;
         const hit = await cache.match(req);
         if (hit !== undefined) {
-          if (listed && (await assetMatches(path, hit))) return hit;
+          const good = listed ? await checkedAsset(path, hit) : null;
+          if (good !== null) return good;
           // Not this build's asset, or not its bytes: never served from here.
           await cache.delete(req);
         }
@@ -504,10 +673,7 @@ self.addEventListener("fetch", (e) => {
         }
         const res = await fetchListed(req, path);
         if (res === null) return refused(path);
-        if (res.ok) {
-          const copy = res.clone();
-          e.waitUntil(cache.put(req, copy));
-        }
+        if (res.status === 200) e.waitUntil(cache.put(path, res.clone()));
         return res;
       })(),
     );
