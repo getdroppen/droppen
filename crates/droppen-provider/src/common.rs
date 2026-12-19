@@ -145,6 +145,14 @@ pub struct ResidentState {
     /// An ACP session's Turbo as its process runs it ([`droppen_sessions::TurboLive`]);
     /// `None` for every other driver, and an agent that offers no Turbo.
     pub turbo: Option<droppen_sessions::TurboLive>,
+    /// The permission mode the process runs in, as the picker id
+    /// ([`droppen_sessions::ResidentInfo::permission_mode`]); `None` when the
+    /// driver cannot say.
+    pub permission_mode: Option<String>,
+    /// Session-only scheduled tasks the process holds
+    /// ([`droppen_sessions::ResidentInfo::scheduled`]); `None` for a driver
+    /// that does not track them.
+    pub scheduled: Option<usize>,
 }
 
 impl ResidentState {
@@ -174,8 +182,33 @@ impl From<ResidentState> for droppen_sessions::ResidentInfo {
             turn_started_at: droppen_http::openapi_ext::Nullable(state.turn_started_at),
             asking: state.question.is_some() || state.permission.is_some(),
             turbo: state.turbo,
+            permission_mode: state.permission_mode,
+            scheduled: state.scheduled.map(|count| count.try_into().unwrap_or(u32::MAX)),
         }
     }
+}
+
+/// What applying a session's settings to its live process did, or why it
+/// could not ([`crate::Run::apply_settings`]).
+///
+/// Reported rather than logged for the reason [`QueueOutcome`] is: the person
+/// who pressed "apply now" is waiting on the answer, and each one changes
+/// what the composer should say next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// The message parked at the head of the queue for new settings went to a
+    /// process started under them; the one it replaced, and whatever it was
+    /// minding, is gone.
+    Restarted,
+    /// The process has exited; the next message starts one under the
+    /// settings it carries.
+    Retired,
+    /// Nothing to do: no process holds the session, or its CLI takes the
+    /// settings with the next message by itself.
+    NotNeeded,
+    /// Not now, in words for the person who asked: a turn is in flight, a
+    /// prompt is waiting for an answer, or the process could not be replaced.
+    Refused(String),
 }
 
 /// What a queue route did, or why it could not.

@@ -96,6 +96,7 @@ use droppen_provider::{
     SpawnPermit, StartAt, WrittenAt,
 };
 mod account_rotation;
+mod apply;
 mod archive;
 mod attach;
 mod background;
@@ -144,7 +145,7 @@ use types::{
     TRANSCRIPT_SETTLES_AFTER,
 };
 pub(crate) use types::{Continuation, Delivery, Handle, LandOutcome, Landed, ABSORB_POLL, RECOVERY_BACKOFF, STEER_SETTLE};
-pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR};
+pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR, ARCHIVE_WHILE_APPLYING_ERR};
 #[cfg(test)]
 use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
 #[cfg(test)]
@@ -682,6 +683,12 @@ impl Run for ClaudeCode {
 
     fn steer_queued<'a>(&'a self, id: &'a str, qid: &'a str) -> BoxFuture<'a, QueueOutcome> {
         Box::pin(self.runs.steer_queued(id, qid))
+    }
+
+    /// The one CLI here that takes a setting by replacing its process; see
+    /// `Driver::apply_settings`.
+    fn apply_settings<'a>(&'a self, id: &'a str) -> BoxFuture<'a, droppen_provider::ApplyOutcome> {
+        Box::pin(self.runs.apply_settings(id))
     }
 
     /// The resident, when this server holds one; otherwise a run adopted

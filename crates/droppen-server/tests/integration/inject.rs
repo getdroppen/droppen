@@ -755,6 +755,52 @@ async fn the_queue_routes_answer_404_where_there_is_no_queue() {
     probe.stop().await;
 }
 
+/// "Apply now", end to end: a session no process holds needs nothing; a
+/// turn in flight is refused in words the user reads, and goes on; an idle
+/// process is retired, the row stops naming one, and the next message starts
+/// a process of its own.
+#[tokio::test]
+async fn applying_settings_is_refused_mid_turn_and_retires_an_idle_process() {
+    let probe = Probe::start().await;
+    let workspace = probe.workspace();
+    probe.seed_session(&probe.managed_root(), OWNED_ID, &workspace);
+    let apply = format!("/api/sessions/claude/{OWNED_ID}/settings/apply");
+    let detail_path = format!("/api/sessions/claude/{OWNED_ID}");
+
+    let body = probe.send_ok("POST", &apply, json!({}), 200).await;
+    assert_eq!(body, json!({"applied": "notNeeded"}), "no process holds the session");
+
+    support::plan_held_cli(&workspace);
+    message(&probe, "claude", OWNED_ID, json!({"text": "one"})).await;
+    support::wait_for_prompts(&workspace, 1).await;
+    let (status, body) = probe.send("POST", &apply, json!({})).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.to_string().contains("a turn is running"), "the reason is the user's to read: {body}");
+
+    support::release_turn(&workspace);
+    probe.wait_for_injection("claude", OWNED_ID).await;
+    let detail = probe.get_json(&detail_path).await;
+    let resident = &detail["summary"]["resident"];
+    assert!(resident["permissionMode"].is_string(), "the row names the mode it runs in: {detail}");
+    assert_eq!(resident["scheduled"], 0, "{detail}");
+
+    let body = probe.send_ok("POST", &apply, json!({}), 200).await;
+    assert_eq!(body, json!({"applied": "retired"}));
+    let detail = probe.get_json(&detail_path).await;
+    assert!(detail["summary"]["resident"].is_null(), "no process holds the session now: {detail}");
+
+    std::fs::remove_file(workspace.join("hold")).expect("unhold");
+    message(&probe, "claude", OWNED_ID, json!({"text": "two"})).await;
+    assert_eq!(
+        support::wait_for_prompts(&workspace, 2).await,
+        vec!["one".to_string(), "two".to_string()],
+        "the next message started a process and ran"
+    );
+    probe.wait_for_injection("claude", OWNED_ID).await;
+
+    probe.stop().await;
+}
+
 /// A session nobody here drives says so, rather than saying nothing.
 #[tokio::test]
 async fn a_session_without_a_resident_has_no_resident_block() {

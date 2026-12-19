@@ -1176,6 +1176,19 @@
         ],
         "type": "string"
       },
+      "ApplySettingsResult": {
+        "description": "The answer to `POST /api/sessions/{source}/{id}/settings/apply`.",
+        "properties": {
+          "applied": {
+            "$ref": "#/components/schemas/SettingsApplied",
+            "description": "What was done."
+          }
+        },
+        "required": [
+          "applied"
+        ],
+        "type": "object"
+      },
       "ArchiveResult": {
         "description": "Result of archiving a session.",
         "properties": {
@@ -5371,6 +5384,10 @@
             "description": "How many background tasks claude is still minding.\n\nThese outlive the turn that started them, which is why a session can be\n`idle` and still be doing work.\n\nStays the authoritative number. `tasks` is capped and this is not, so a\nsession minding more than the cap reports all of them here and describes\nthe first hundred there.",
             "type": "integer"
           },
+          "permissionMode": {
+            "description": "The permission mode the process runs in now, as the id the composer's\npermission picker offers for it — not the session's pick, which can be\nahead of it: a Claude Code process takes a new mode only when it is\nreplaced (`POST /api/sessions/{source}/{id}/settings/apply`), the\nothers with the next turn.\n\nClaude Code: the mode the CLI itself reported in `system:init`, else\nthe `--permission-mode` it was started with, else the CLI's own\n`default`. Codex: read off the sandbox policy the app server runs\nturns in; `full-access` and `bypass-all` run the same policy, so it\nnames whichever of the two the session asked for, and is absent when\nit cannot tell them apart. An ACP agent: its current mode, or `turbo`\nwhile an Antigravity session runs with its skip-all flag.\n\nAbsent when the process does not say — a Claude Code instant chat has\nno permission mode, while a Codex one runs `read-only` and says so —\nand from an older server: a client then knows only the pick.",
+            "type": "string"
+          },
           "phase": {
             "$ref": "#/components/schemas/ResidentPhase",
             "description": "Where the process is in its cycle."
@@ -5385,6 +5402,10 @@
               "$ref": "#/components/schemas/QueuedMessage"
             },
             "type": "array"
+          },
+          "scheduled": {
+            "description": "How many session-only scheduled tasks the process holds: live cron\njobs, plus one for a pending scheduled wakeup. They live in the\nprocess' memory, so replacing or retiring it ends them, like the\nbackground tasks in `background`.\n\nClaude Code only; absent for the other CLIs, which this server does\nnot see schedule anything.",
+            "type": "integer"
           },
           "stalled": {
             "description": "Whether the turn in flight has produced nothing for a long time.\n\nNever a reason to kill anything; it is the flag a Stop button is offered\nbeside.",
@@ -7163,6 +7184,15 @@
           "plugins"
         ],
         "type": "object"
+      },
+      "SettingsApplied": {
+        "description": "What applying a session's settings to its live process did.",
+        "enum": [
+          "restarted",
+          "retired",
+          "notNeeded"
+        ],
+        "type": "string"
       },
       "SetupCommand": {
         "description": "One whitelisted command, as the guide shows it.",
@@ -15759,6 +15789,58 @@
           }
         },
         "summary": "Mark a session read",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{source}/{id}/settings/apply": {
+      "post": {
+        "deprecated": false,
+        "description": "Have a session's live process take the session's settings now.\n\nA Claude Code process takes its model, effort and permission mode on its\ncommand line, so a changed setting otherwise waits for the next message —\nand for any background work the process is minding. This is the explicit\n\"apply now\": a message parked for the new settings is restarted for, and\nan idle process is retired so the next message starts one under them.\nEither ends the process' background and session-only scheduled tasks\n(`resident.background`, `resident.scheduled`); asking the user first is\nthe client's part. Answered once done: the replacement has the message, or\nthe retired process has exited.",
+        "operationId": "apply_session_settings",
+        "parameters": [
+          {
+            "description": "Which CLI a session belongs to.",
+            "in": "path",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Source"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplySettingsResult"
+                }
+              }
+            },
+            "description": "What was done: restarted for the parked message, retired the idle process, or nothing needed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not now: a turn is running, a question or permission prompt is waiting, or the process could not be replaced; the error says which"
+          }
+        },
+        "summary": "Apply a session's settings now",
         "tags": [
           "sessions"
         ]

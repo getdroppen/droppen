@@ -8,6 +8,8 @@ use std::process::Stdio;
 
 /// Sessions reopened for a message, whatever becomes of its request.
 mod cold_reopen;
+/// The permission mode the row reports.
+mod permission_mode;
 
 /// The ACP provider and no other, on the base's own injection registry
 /// at a home ([`droppen_provider::testing::injection_registry`]: stand-in

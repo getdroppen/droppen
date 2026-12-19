@@ -337,6 +337,10 @@ impl Handle {
             // The agent states each reading's window itself.
             model: None,
             turbo: None,
+            // The agent's own mode now, whose ids are the ones it published
+            // for the picker; it takes a new one before the next turn.
+            permission_mode: droppen_acp::options::current_mode(&state.options, state.modes.as_ref()),
+            scheduled: None,
         }
     }
 

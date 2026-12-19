@@ -124,8 +124,10 @@ impl Driver {
                 Wake::Deadline(DeadlineKind::ScheduledExpiry) => {
                     // Prune expired crons/wakeups; the next loop iteration's
                     // `refresh_idle_clock()` starts the full grace period once
-                    // nothing scheduled remains active.
+                    // nothing scheduled remains active. And say so: the row's
+                    // count would otherwise go on naming work that has ended.
                     self.scheduled.prune_expired(Instant::now());
+                    self.publish();
                 }
             }
         }
@@ -152,7 +154,12 @@ impl Driver {
             self.draft.observe(value);
         }
         match value.as_ref().map_or(Event::Unparseable, classify_value) {
-            Event::Init { session, model } => {
+            Event::Init {
+                session,
+                model,
+                permission_mode,
+            } => {
+                self.note_cli_permission(permission_mode);
                 self.canonicalize_model(model);
                 self.on_init(session.as_deref()).await
             }
@@ -233,7 +240,14 @@ impl Driver {
                 }
                 self.on_speech();
                 if let Some(value) = &value {
+                    let now = Instant::now();
+                    let before = self.scheduled.active_count(now);
                     self.scheduled.observe(value);
+                    // On the row as soon as it changes: it is what an
+                    // "apply now" would end, and the button asks about it.
+                    if self.scheduled.active_count(now) != before {
+                        self.publish();
+                    }
                 }
             }
             Event::Permission(request) => {
@@ -720,6 +734,19 @@ impl Driver {
                     if let Some(tx) = done {
                         self.retire_waiters.push(tx);
                     }
+                }
+                // An apply that came in behind the one retiring the process —
+                // a second click — gets the answer the first does, not one
+                // that depends on whether it was read before the exit was.
+                Cmd::ApplySettings { reply } => {
+                    let outcome = if !self.retiring {
+                        droppen_provider::ApplyOutcome::NotNeeded
+                    } else if archive_requested || self.retire_reason == Some(RetireReason::AdoptedArchived) {
+                        droppen_provider::ApplyOutcome::Refused("the session is being archived".to_string())
+                    } else {
+                        droppen_provider::ApplyOutcome::Retired
+                    };
+                    let _ = reply.send(outcome);
                 }
                 _ => {}
             }
