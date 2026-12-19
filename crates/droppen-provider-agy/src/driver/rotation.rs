@@ -202,6 +202,7 @@ impl Driver {
                 effort: failed_msg.and_then(|m| m.effort.clone()),
                 permission: failed_msg.and_then(|m| m.permission.clone()),
                 account: Some(to.id.clone()),
+                pinned_account: false,
                 switches: switches.saturating_add(1),
                 is_continuation: true,
             };
@@ -260,6 +261,7 @@ impl Driver {
                         effort: None,
                         permission: None,
                         account: Some(hold.account.clone()),
+                        pinned_account: false,
                         switches: hold.switches,
                         is_continuation: true,
                     };
