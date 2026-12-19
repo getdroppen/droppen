@@ -18,9 +18,9 @@ use super::writer::{PageSpec, Plan, Step};
 pub(super) enum SessionPlanMode {
     /// Keep the existing link and reuse unchanged pages from the last manifest.
     Compact,
-    /// Keep the existing link and upload all pages fresh without reusing prior ones.
-    CompactFresh,
-    /// Mint a fresh link and upload all pages fresh without reusing prior ones.
+    /// Keep the existing link and re-upload every page without reusing prior ones.
+    CompactNoReuse,
+    /// Mint a fresh link and upload every page without reusing prior ones.
     Rebase,
 }
 

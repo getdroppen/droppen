@@ -136,7 +136,7 @@ impl Sync {
         let mode = if fresh_link {
             SessionPlanMode::Rebase
         } else {
-            SessionPlanMode::CompactFresh
+            SessionPlanMode::CompactNoReuse
         };
         let (plan, _) = session_plan(
             row,
