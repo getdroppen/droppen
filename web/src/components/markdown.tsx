@@ -48,8 +48,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt: string }) {
       alt={alt}
       caption={inLink ? undefined : alt || undefined}
       zoom={!inLink}
-      frameClassName="max-w-[min(24rem,100%)]"
-      thumbClassName="max-h-60 rounded border border-border object-contain"
+      thumbClassName="max-h-60 max-w-[min(24rem,100%)] rounded border border-border object-contain"
     />
   );
 }

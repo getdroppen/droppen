@@ -1443,13 +1443,14 @@ async function auditMessageImages(theme, view, context) {
   await page.setViewportSize({ width: view.width, height: view.height });
   await page.goto(`${base}ui-audit/index.html?fixture=message-images&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
-  // Wait for all loaded images (15 total across all sections) and the fallback card.
+  // Wait for all loaded images (16 total across all sections), fallback, and pending placeholders.
   await page.waitForFunction(
     () => {
       const imgs = [...document.querySelectorAll("[data-fixture-root] img")];
       const fallback = document.querySelector('[data-audit-row="failed-and-pending"] [data-image-fallback]');
       const pending = document.querySelector('[data-audit-row="failed-and-pending"] [role="img"][aria-busy="true"]');
-      return imgs.length === 15 && imgs.every((img) => img.complete && img.naturalWidth > 0) && !!fallback && !!pending;
+      const deliveryPending = document.querySelector('[data-audit-row="delivery-preview"] [role="img"][aria-busy="true"]');
+      return imgs.length === 16 && imgs.every((img) => img.complete && img.naturalWidth > 0) && !!fallback && !!pending && !!deliveryPending;
     },
     undefined,
     { timeout: 10_000 },
@@ -1475,6 +1476,7 @@ async function auditMessageImages(theme, view, context) {
         const bh = parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
         const br = rect(btn);
         const ir = rect(img);
+        const cap = btn.querySelector("span");
         return {
           alt: img.alt,
           naturalW: img.naturalWidth,
@@ -1483,6 +1485,9 @@ async function auditMessageImages(theme, view, context) {
           img: ir,
           contentW: +(ir.w - bw).toFixed(1),
           contentH: +(ir.h - bh).toFixed(1),
+          caption: cap
+            ? { ...rect(cap), scrollW: cap.scrollWidth, clientW: cap.clientWidth }
+            : null,
         };
       });
       const fallback = rect(section.querySelector("[data-image-fallback]"));
@@ -1586,27 +1591,39 @@ async function auditMessageImages(theme, view, context) {
     }
   }
 
-  // Markdown images (with caption): button width must not balloon beyond image + caption width.
+  // Markdown images (with caption): images stay within 384x240 and long desktop
+  // captions keep their original paragraph width without premature 384px truncation.
   const md = snapshot.rows["markdown-images"];
   for (const thumb of md?.thumbs ?? []) {
     const maxW = Math.min(384, view.width) + 1.5;
-    if (thumb.button.w > maxW || thumb.img.w > maxW || thumb.img.h > 240 + 1.5) {
-      fail("message-images.markdown.bounds", thumb, `within ${maxW}x240 without expanding frame`);
+    if (thumb.img.w > maxW || thumb.img.h > 240 + 1.5 || thumb.img.w < 10 || thumb.img.h < 10) {
+      fail("message-images.markdown.bounds", thumb, `image within ${maxW}x240`);
     }
-    if (thumb.button.w - thumb.img.w > 24) {
-      fail("message-images.markdown.frame-width", thumb, "markdown button frame does not balloon past image width");
+    const natRatio = thumb.naturalW / thumb.naturalH;
+    const curRatio = thumb.contentW / thumb.contentH;
+    if (Math.abs(curRatio / natRatio - 1) > 0.06) {
+      fail("message-images.markdown.aspect", { alt: thumb.alt, natRatio: +natRatio.toFixed(3), curRatio: +curRatio.toFixed(3) }, "markdown image preserves aspect ratio");
     }
+  }
+  const longCaption = md?.thumbs?.[0]?.caption;
+  if (view.width >= 1000 && (!longCaption || longCaption.w <= 400 || longCaption.scrollW > longCaption.clientW + 1)) {
+    fail("message-images.markdown.long-caption", longCaption, "long desktop markdown caption keeps full paragraph width (>400px) without 384px truncation");
   }
 
-  // Delivery preview: fixed 40x40 square thumbnails remain unchanged.
+  // Delivery preview: first row has 3 loaded 40x40 square thumbnails; second row
+  // has 1 pending placeholder beside 1 loaded 40x40 thumbnail (unchanged from main).
   const dp = snapshot.rows["delivery-preview"];
-  if (!dp || dp.thumbs.length !== 3) {
-    fail("message-images.delivery-preview.count", dp?.thumbs?.length, "3 delivery preview thumbnails");
+  if (!dp || dp.thumbs.length !== 4 || !dp.pending) {
+    fail("message-images.delivery-preview.count", { thumbs: dp?.thumbs?.length, pending: dp?.pending }, "4 loaded thumbnails and 1 pending placeholder across the two delivery preview rows");
   }
-  for (const thumb of dp?.thumbs ?? []) {
+  for (const thumb of dp?.thumbs?.slice(0, 3) ?? []) {
     if (Math.abs(thumb.img.w - 40) > 1.5 || Math.abs(thumb.img.h - 40) > 1.5 || Math.abs(thumb.button.w - 40) > 1.5 || Math.abs(thumb.button.h - 40) > 1.5) {
       fail("message-images.delivery-preview.size", thumb, "40x40 square thumbnail tightly hugged by button");
     }
+  }
+  const mixedLoaded = dp?.thumbs?.[3];
+  if (!mixedLoaded || Math.abs(mixedLoaded.img.w - 40) > 1.5 || Math.abs(mixedLoaded.img.h - 40) > 1.5) {
+    fail("message-images.delivery-preview.mixed-loaded", mixedLoaded, "loaded thumbnail in mixed-loading delivery preview stays 40x40");
   }
 
   await page.close();

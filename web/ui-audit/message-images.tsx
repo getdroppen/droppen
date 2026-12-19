@@ -102,12 +102,18 @@ async function renderSyntheticPng(spec: SyntheticSpec): Promise<Blob> {
   ctx.lineWidth = Math.max(4, Math.round(inset * 0.6));
   ctx.strokeRect(inset, inset, spec.width - inset * 2, spec.height - inset * 2);
 
-  const fontSize = Math.max(28, Math.min(72, Math.round(Math.min(spec.width, spec.height) * 0.22)));
-  ctx.fillStyle = spec.accent;
+  const safeWidth = Math.max(40, spec.width - inset * 4);
+  let fontSize = Math.max(24, Math.min(72, Math.round(Math.min(spec.width, spec.height) * 0.22)));
   ctx.font = `700 ${fontSize}px monospace`;
+  const measured = ctx.measureText(spec.label).width;
+  if (measured > safeWidth) {
+    fontSize = Math.max(16, Math.floor(fontSize * (safeWidth / measured)));
+    ctx.font = `700 ${fontSize}px monospace`;
+  }
+  ctx.fillStyle = spec.accent;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(spec.label, spec.width / 2, spec.height / 2);
+  ctx.fillText(spec.label, spec.width / 2, spec.height / 2, safeWidth);
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error(`failed to encode ${spec.path}`);
@@ -156,10 +162,13 @@ const TOOL_RESULT = createTranscriptItem({
   timestamp: at(7),
 });
 
+const LONG_MARKDOWN_CAPTION =
+  "Wide synthetic capture with a long caption past 384px that fits inside the desktop paragraph";
+
 const MARKDOWN_MESSAGE = createTranscriptItem({
   role: "assistant",
   kind: "text",
-  text: `Inline markdown captures:\n\n![Wide sample](${SPECS[0]!.path})\n\n![Square sample](${SPECS[1]!.path})`,
+  text: `Inline markdown captures:\n\n![${LONG_MARKDOWN_CAPTION}](${SPECS[0]!.path})\n\n![Square sample](${SPECS[1]!.path})`,
   model: "claude-opus-5",
   timestamp: at(8),
 });
@@ -167,14 +176,27 @@ const MARKDOWN_MESSAGE = createTranscriptItem({
 const DELIVERY_MESSAGES: readonly DeliveryPreview[] = [
   {
     id: "deliv-1",
-    text: "Queued message with three thumbnails.",
+    text: "Queued message with three loaded thumbnails.",
     truncated: false,
     attachments: 3,
     sending: false,
     receipt: null,
     resend: {
-      text: "Queued message with three thumbnails.",
+      text: "Queued message with three loaded thumbnails.",
       images: [SPECS[0]!.path, SPECS[1]!.path, SPECS[2]!.path],
+      files: [],
+    },
+  },
+  {
+    id: "deliv-2",
+    text: "Queued message with mixed pending and loaded thumbnails.",
+    truncated: false,
+    attachments: 2,
+    sending: false,
+    receipt: null,
+    resend: {
+      text: "Queued message with mixed pending and loaded thumbnails.",
+      images: [PENDING_PATH, SPECS[1]!.path],
       files: [],
     },
   },
@@ -241,9 +263,9 @@ function MessageImagesFixture() {
               </section>
 
               <section data-audit-row="delivery-preview">
-                <div className="mb-1 px-4 font-mono text-2xs text-muted">Delivery preview thumbnails</div>
+                <div className="mb-1 px-4 font-mono text-2xs text-muted">Delivery preview thumbnails (loaded + mixed pending)</div>
                 <div className="border-t border-border">
-                  <DeliveryPreviews messages={DELIVERY_MESSAGES} />
+                  <DeliveryPreviews messages={DELIVERY_MESSAGES} className="border-b border-border px-3 py-2" />
                 </div>
               </section>
             </div>
