@@ -48,6 +48,8 @@ use thiserror::Error;
 use crate::codec::{put_str16, DecodeError, Reader};
 use crate::noise::{Binding, ChannelError};
 
+pub use deadline::{decayed_rate, direct_deadline, next_rate, DeadlineRate, DirectDeadline, DirectLoad, DirectTimer};
+
 /// What a device puts in its hello's client info, and an agent in its
 /// features, when it speaks this module: sequenced frames and a direct path.
 pub const CLIENT_FEATURE: &str = "paths/1";

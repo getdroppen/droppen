@@ -1,3 +1,10 @@
+//! Direct-path deadlines and link-rate estimation.
+
+use super::{
+    Via, ASSUMED_BYTES_PER_MS, BULK_RECENT_MS, DIRECT_TIMEOUT_MAX_MS, DIRECT_TIMEOUT_MS, LOAD_FACTOR, RATE_DECAY_MS, RATE_SAMPLE_BYTES,
+    UNACKED_TIMEOUT_MS,
+};
+
 /// Which of the direct path's deadlines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectTimer {
