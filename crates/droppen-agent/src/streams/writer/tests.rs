@@ -1,4 +1,4 @@
-use super::super::store::Kind;
+use super::super::store::{Kind, NewStream};
 use super::*;
 use droppen_proto::record::{self, LogReader, SignedHead};
 use droppen_proto::stream::{open_page, reader_from_manifest, SealedPage};
@@ -171,7 +171,17 @@ fn appends_are_written_ahead_committed_on_ack_and_survive_a_lost_ack_and_a_resta
     let stream = record::stream_id(&MK, "claude", "s1").unwrap();
     let mut hub = FakeHub::default();
     let mut w = writer(dir.path());
-    let row = w.store.create(&stream, Kind::Session, "claude", "s1", 0, None, 1);
+    let row = w.store.create(
+        &stream,
+        NewStream {
+            kind: Kind::Session,
+            source: "claude",
+            id: "s1",
+            epoch: 0,
+            name_epoch: None,
+        },
+        1,
+    );
     let f = w.append(&row, &[step("one", "c1"), step("two", "c2")]).unwrap().unwrap();
     assert_eq!(exchange(&mut w, &mut hub, vec![f]), vec![Answer::Committed { stream, checkpoint: false }]);
     let row = w.store.get(&stream).unwrap();
@@ -202,7 +212,17 @@ fn a_cas_conflict_is_answered_with_a_rebase_readers_restart_from() {
     let stream = record::stream_id(&MK, "claude", "s2").unwrap();
     let mut hub = FakeHub::default();
     let mut w = writer(dir.path());
-    let row = w.store.create(&stream, Kind::Session, "claude", "s2", 0, None, 1);
+    let row = w.store.create(
+        &stream,
+        NewStream {
+            kind: Kind::Session,
+            source: "claude",
+            id: "s2",
+            epoch: 0,
+            name_epoch: None,
+        },
+        1,
+    );
     let f = w.append(&row, &[step("one", "c1")]).unwrap().unwrap();
     exchange(&mut w, &mut hub, vec![f]);
     // The hub moved on without us (another writer with the stream key, or our lost state).
@@ -255,7 +275,17 @@ fn a_manifest_is_signed_again_with_a_renewed_key_without_its_pages() {
     let stream = record::stream_id(&MK, "claude", "old").unwrap();
     let mut hub = FakeHub::default();
     let mut w = writer(dir.path());
-    let row = w.store.create(&stream, Kind::Session, "claude", "old", 0, None, 1);
+    let row = w.store.create(
+        &stream,
+        NewStream {
+            kind: Kind::Session,
+            source: "claude",
+            id: "old",
+            epoch: 0,
+            name_epoch: None,
+        },
+        1,
+    );
     let f = w.append(&row, &[step("one", "c1"), step("two", "c2")]).unwrap().unwrap();
     exchange(&mut w, &mut hub, vec![f]);
     let row = w.store.get(&stream).unwrap();
@@ -317,7 +347,17 @@ fn a_compaction_keeps_the_link_and_reuses_unchanged_pages() {
     let stream = record::stream_id(&MK, "codex", "s3").unwrap();
     let mut hub = FakeHub::default();
     let mut w = writer(dir.path());
-    let row = w.store.create(&stream, Kind::Session, "codex", "s3", 0, None, 1);
+    let row = w.store.create(
+        &stream,
+        NewStream {
+            kind: Kind::Session,
+            source: "codex",
+            id: "s3",
+            epoch: 0,
+            name_epoch: None,
+        },
+        1,
+    );
     let f = w.append(&row, &[step("a", "1"), step("b", "2")]).unwrap().unwrap();
     exchange(&mut w, &mut hub, vec![f]);
     let row = w.store.get(&stream).unwrap();
@@ -386,7 +426,17 @@ fn an_append_held_back_outlives_a_compaction_and_goes_after_it_unchanged() {
     let stream = record::stream_id(&MK, "claude", "held").unwrap();
     let mut hub = FakeHub::default();
     let mut w = writer(dir.path());
-    let row = w.store.create(&stream, Kind::Session, "claude", "held", 0, None, 1);
+    let row = w.store.create(
+        &stream,
+        NewStream {
+            kind: Kind::Session,
+            source: "claude",
+            id: "held",
+            epoch: 0,
+            name_epoch: None,
+        },
+        1,
+    );
     let f = w.append(&row, &[step("one", "c1"), step("two", "c2")]).unwrap().unwrap();
     exchange(&mut w, &mut hub, vec![f]);
     let row = w.store.get(&stream).unwrap();
@@ -462,7 +512,17 @@ fn only_one_request_per_stream_is_in_flight_and_a_disconnect_forgets_them() {
     let dir = tempfile::tempdir().unwrap();
     let stream = record::stream_id(&MK, "claude", "s4").unwrap();
     let mut w = writer(dir.path());
-    let row = w.store.create(&stream, Kind::Session, "claude", "s4", 0, None, 1);
+    let row = w.store.create(
+        &stream,
+        NewStream {
+            kind: Kind::Session,
+            source: "claude",
+            id: "s4",
+            epoch: 0,
+            name_epoch: None,
+        },
+        1,
+    );
     assert!(w.append(&row, &[step("x", "1")]).unwrap().is_some());
     let row = w.store.get(&stream).unwrap();
     assert!(w.append(&row, &[step("y", "2")]).unwrap().is_none(), "busy, and pending");
@@ -473,7 +533,17 @@ fn only_one_request_per_stream_is_in_flight_and_a_disconnect_forgets_them() {
     let dir2 = tempfile::tempdir().unwrap();
     let mut w2 = writer(dir2.path());
     let s2 = record::stream_id(&MK, "claude", "s5").unwrap();
-    let row2 = w2.store.create(&s2, Kind::Session, "claude", "s5", 0, None, 1);
+    let row2 = w2.store.create(
+        &s2,
+        NewStream {
+            kind: Kind::Session,
+            source: "claude",
+            id: "s5",
+            epoch: 0,
+            name_epoch: None,
+        },
+        1,
+    );
     // 15 KB bodies pad to 16 KiB records: three fit a frame, four do not.
     let big: Vec<Step> = (0..5).map(|i| step(&"z".repeat(15_000), &i.to_string())).collect();
     let Some(Frame::Append { records, .. }) = w2.append(&row2, &big).unwrap() else {

@@ -82,7 +82,7 @@ use rounds::manifests_to_resign;
 use rounds::save_resign;
 use source::StreamSource;
 #[cfg(test)]
-use store::{Kind, PageRef};
+use store::{Kind, NewStream, PageRef};
 use store::{Row, Store};
 use writer::Writer;
 #[cfg(test)]
@@ -710,8 +710,28 @@ mod tests {
         let store = Store::at(&dir.path().join("streams.db"));
         let with = StreamId([1; 32]);
         let without = StreamId([2; 32]);
-        store.create(&with, Kind::Session, "claude", "a", 0, None, 1);
-        store.create(&without, Kind::Session, "claude", "b", 0, None, 1);
+        store.create(
+            &with,
+            NewStream {
+                kind: Kind::Session,
+                source: "claude",
+                id: "a",
+                epoch: 0,
+                name_epoch: None,
+            },
+            1,
+        );
+        store.create(
+            &without,
+            NewStream {
+                kind: Kind::Session,
+                source: "claude",
+                id: "b",
+                epoch: 0,
+                name_epoch: None,
+            },
+            1,
+        );
         store.commit_checkpoint(&with, 0, 2, &[0; 32], "c", &[], 0, None, 1).unwrap();
         let (old, new) = ([7; 32], [8; 32]);
         assert!(manifests_to_resign(&store, &old).is_empty(), "the first key it signs with");

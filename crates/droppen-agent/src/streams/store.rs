@@ -199,6 +199,16 @@ pub(crate) struct Row {
     pub updated_ms: u64,
 }
 
+/// Identity and epoch metadata for a newly created stream row.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NewStream<'a> {
+    pub(crate) kind: Kind,
+    pub(crate) source: &'a str,
+    pub(crate) id: &'a str,
+    pub(crate) epoch: u32,
+    pub(crate) name_epoch: Option<u32>,
+}
+
 /// The rows an index append adds or removes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct IndexDiff {
@@ -359,13 +369,12 @@ impl Store {
     }
 
     /// A stream the hub has never seen: at seq 0 with an empty cursor, its
-    /// name derived under `name_epoch` (`None`: the first epoch).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn create(&self, stream: &StreamId, kind: Kind, source: &str, id: &str, epoch: u32, name_epoch: Option<u32>, now: u64) -> Row {
+    /// name derived under `new.name_epoch` (`None`: the first epoch).
+    pub(crate) fn create(&self, stream: &StreamId, new: NewStream<'_>, now: u64) -> Row {
         self.db.commit("a new stream", |tx| {
             tx.execute(
                 "INSERT OR IGNORE INTO streams (stream, kind, source, id, epoch, name_epoch, next_seq, link, cursor, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, '', ?8)",
-                params![&stream.0[..], kind.as_str(), source, id, epoch, name_epoch, &[0u8; 32][..], now as i64],
+                params![&stream.0[..], new.kind.as_str(), new.source, new.id, new.epoch, new.name_epoch, &[0u8; 32][..], now as i64],
             )?;
             Ok(())
         });
@@ -589,7 +598,17 @@ mod tests {
         let mk = [3; 32];
         let stream = record::stream_id(&mk, "rh.index", "").unwrap();
         let store = Store::at(&file);
-        store.create(&stream, Kind::Index, "rh.index", "", 0, None, 1);
+        store.create(
+            &stream,
+            NewStream {
+                kind: Kind::Index,
+                source: "rh.index",
+                id: "",
+                epoch: 0,
+                name_epoch: None,
+            },
+            1,
+        );
         let mut w = LogWriter::new(&mk, 0, stream, 0, [0; 32]);
         let rec = w.append(2, b"{}", Compression::None, &mut OsRng).unwrap();
         let diff = IndexDiff {
@@ -653,8 +672,28 @@ mod tests {
         let store = Store::at(&dir.path().join("streams.db"));
         let legacy = StreamId([1; 32]);
         let moved = StreamId([2; 32]);
-        store.create(&legacy, Kind::Session, "claude", "a", 0, None, 1);
-        store.create(&moved, Kind::Session, "claude", "a", 3, Some(3), 2);
+        store.create(
+            &legacy,
+            NewStream {
+                kind: Kind::Session,
+                source: "claude",
+                id: "a",
+                epoch: 0,
+                name_epoch: None,
+            },
+            1,
+        );
+        store.create(
+            &moved,
+            NewStream {
+                kind: Kind::Session,
+                source: "claude",
+                id: "a",
+                epoch: 3,
+                name_epoch: Some(3),
+            },
+            2,
+        );
         assert_eq!(
             store.get(&legacy).unwrap().name_epoch,
             None,
