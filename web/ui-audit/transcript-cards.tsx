@@ -75,7 +75,8 @@ const COLLAPSED_STEPS: TranscriptItem[] = [
   item({ role: "user", kind: "tool_result", resultOf: "tc-8", text: "The user doesn't want to proceed with this tool use. The tool use was not executed.", isError: true, timestamp: at(9400) }),
 ];
 
-// 2. Agent reply with prose, inline code, and multiple fenced code blocks (including a long line).
+// 2. Agent reply with prose, inline code, and multiple fenced code blocks
+// (including a long line, an unbreakable URL/hash/path, and a language-less fence).
 const AGENT_CODE_REPLY: TranscriptItem = createTranscriptItem({
   role: "assistant",
   kind: "text",
@@ -94,10 +95,15 @@ const AGENT_CODE_REPLY: TranscriptItem = createTranscriptItem({
     "}",
     "```",
     "",
-    "Added `crlf_split_across_chunks` to `tests/stream.rs` — all **38** tests pass; 4 fixture files regenerated:",
+    "Added `crlf_split_across_chunks` to `tests/stream.rs` — all **38** tests pass; artifact digest and plain output:",
     "",
     "```json",
-    '{ "suite": "tokenizer::stream", "passed": 38, "failed": 0, "fixtures": ["crlf-boundary-01.txt", "crlf-boundary-02.txt"] }',
+    '{ "suite": "tokenizer::stream", "passed": 38, "artifact": "https://artifacts.example.test/builds/2026/12/19/sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08/tokenizer-linux-x86_64.tar.gz" }',
+    "```",
+    "",
+    "```",
+    "checksum e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8550123456789abcdef",
+    "/workspace/services/ingestion/pipelines/tokenizer/benchmarks/fixtures/windows_crlf_boundary_regression_2026_12_19.txt",
     "```",
   ].join("\n"),
 });

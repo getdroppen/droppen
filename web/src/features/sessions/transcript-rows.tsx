@@ -180,6 +180,18 @@ export const StepGroup = memo(function StepGroup({
     const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
     return { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge };
   }, [items, groupPairing, externalResults, t]);
+  const statusEdgeStyle =
+    failedCount > 0
+      ? {
+          borderImage:
+            "linear-gradient(to bottom, transparent 4px, var(--color-danger) 4px, var(--color-danger) calc(100% - 4px), transparent calc(100% - 4px)) 1",
+        }
+      : rejectedCount > 0
+        ? {
+            borderImage:
+              "linear-gradient(to bottom, transparent 4px, var(--color-warn-fg) 4px, var(--color-warn-fg) calc(100% - 4px), transparent calc(100% - 4px)) 1",
+          }
+        : undefined;
   return (
     <div className={inBubble ? "my-1.5" : "px-4 py-1.5"}>
       <details
@@ -200,6 +212,7 @@ export const StepGroup = memo(function StepGroup({
       >
         <summary
           data-signal={summarySignal}
+          style={statusEdgeStyle}
           className={cn(
             "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
             hasStatusEdge ? "pl-[10px] pr-3" : "px-3",
@@ -213,7 +226,7 @@ export const StepGroup = memo(function StepGroup({
           <span className="flex min-h-7.5 items-center gap-1.5 py-1 font-mono text-2xs">
             <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
             <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
-            <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
+            <span className="mr-1.5 min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
             {failedCount > 0 && (
               <span
                 data-signal="failed"

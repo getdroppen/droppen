@@ -145,7 +145,7 @@ function MarkdownCodeBlock({
   return (
     <div data-code-block="" className="my-2 min-w-0 overflow-hidden rounded-md border border-border bg-tray">
       <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border py-[3px] pr-[3px] pl-3">
-        <span className="min-w-0 truncate font-mono text-2xs text-faint">{lang ?? ""}</span>
+        <span className="min-w-0 truncate font-mono text-2xs text-faint">{lang || t("code")}</span>
         <button
           type="button"
           data-code-copy=""
@@ -163,7 +163,7 @@ function MarkdownCodeBlock({
         </button>
       </div>
       <InCodeBlock.Provider value={true}>
-        <pre className="overflow-x-auto px-3 py-2.5 whitespace-pre">{children}</pre>
+        <pre className="px-3 py-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{children}</pre>
       </InCodeBlock.Provider>
     </div>
   );
