@@ -243,7 +243,12 @@ impl Driver {
         };
         let store = self.runs.host.permissions().clone();
         let now = permissions::now_ms();
-        let stored = match store.resolve(request_id, to, selected.as_deref(), Some(&response), by.as_deref(), now) {
+        let resolution = permissions::Resolution {
+            delivery: Some(&response),
+            by: by.as_deref(),
+            now,
+        };
+        let stored = match store.resolve(request_id, to, selected.as_deref(), resolution) {
             Ok(stored) => stored,
             Err(Some(current)) => {
                 // Already resolved elsewhere (another device or expiry): drop it
@@ -256,7 +261,7 @@ impl Driver {
             Err(None) => {
                 let spec = self.permission_spec(&perm);
                 store.open(&spec, now);
-                match store.resolve(request_id, to, selected.as_deref(), Some(&response), by.as_deref(), now) {
+                match store.resolve(request_id, to, selected.as_deref(), resolution) {
                     Ok(stored) => stored,
                     Err(Some(current)) => {
                         self.pending_permissions.remove(at);
@@ -321,15 +326,12 @@ impl Driver {
         };
         let store = self.runs.host.questions().clone();
         let now = questions::now_ms();
-        let stored = match store.resolve(
-            request_id,
-            &[QuestionState::Pending],
-            to,
-            answer.as_ref(),
-            Some(&response),
-            by.as_deref(),
+        let resolution = questions::Resolution {
+            delivery: Some(&response),
+            by: by.as_deref(),
             now,
-        ) {
+        };
+        let stored = match store.resolve(request_id, &[QuestionState::Pending], to, answer.as_ref(), resolution) {
             Ok(stored) => stored,
             Err(Some(current)) => {
                 // Already answered/dismissed/expired elsewhere: clear it from
@@ -345,15 +347,7 @@ impl Driver {
             // answered the same way.
             Err(None) => {
                 store.open(request_id, &self.id, question.tool_use_id.as_deref(), &question.questions, now);
-                match store.resolve(
-                    request_id,
-                    &[QuestionState::Pending],
-                    to,
-                    answer.as_ref(),
-                    Some(&response),
-                    by.as_deref(),
-                    now,
-                ) {
+                match store.resolve(request_id, &[QuestionState::Pending], to, answer.as_ref(), resolution) {
                     Ok(stored) => stored,
                     Err(Some(current)) => {
                         self.asked.remove(at);

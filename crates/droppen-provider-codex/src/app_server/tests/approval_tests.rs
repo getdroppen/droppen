@@ -875,9 +875,11 @@ async fn driver_restart_flushes_pre_crash_decision_and_codex_dead_cancels_rows()
             &req_id2,
             PermissionState::Resolved,
             Some(CODEX_ALLOW),
-            Some(&stored_wire),
-            Some("alice"),
-            droppen_provider::permissions::now_ms(),
+            droppen_provider::permissions::Resolution {
+                delivery: Some(&stored_wire),
+                by: Some("alice"),
+                now: droppen_provider::permissions::now_ms(),
+            },
         )
         .unwrap();
 

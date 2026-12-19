@@ -521,9 +521,11 @@ impl Run for MockProvider {
             &[QuestionState::Pending],
             QuestionState::Answered,
             answer.as_ref(),
-            None,
-            by.as_deref(),
-            now,
+            droppen_provider::questions::Resolution {
+                delivery: None,
+                by: by.as_deref(),
+                now,
+            },
         ) {
             Ok(q) => {
                 self.cfg.lock().unwrap().open_questions.remove(id);
@@ -554,7 +556,16 @@ impl Run for MockProvider {
         };
         let store = self.runs.host.permissions();
         let now = droppen_provider::permissions::now_ms();
-        let outcome = match store.resolve(request_id, to, selected, None, by.as_deref(), now) {
+        let outcome = match store.resolve(
+            request_id,
+            to,
+            selected,
+            droppen_provider::permissions::Resolution {
+                delivery: None,
+                by: by.as_deref(),
+                now,
+            },
+        ) {
             Ok(p) => PermissionOutcome::Delivered(p.wire()),
             Err(Some(p)) => PermissionOutcome::Resolved(p.wire()),
             Err(None) => PermissionOutcome::Unknown,

@@ -17,6 +17,17 @@ pub const RECENT_CAP: usize = 20;
 /// How often the prune runs, at most.
 const PRUNE_EVERY_MS: i64 = 10 * 60 * 1000;
 
+/// Delivery payload, actor, and timestamp recorded when settling a prompt.
+#[derive(Debug, Clone, Copy)]
+pub struct Resolution<'a> {
+    /// Protocol response written for this decision, kept for restart replay.
+    pub delivery: Option<&'a Value>,
+    /// User who answered or dismissed the prompt, when known.
+    pub by: Option<&'a str>,
+    /// Decision timestamp in epoch milliseconds.
+    pub now: i64,
+}
+
 /// Schema descriptor for one SQLite prompt table.
 #[derive(Clone, Copy)]
 pub(crate) struct PromptTable<Row> {

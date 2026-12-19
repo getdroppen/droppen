@@ -372,9 +372,11 @@ async fn settle_expired(
                 &[QuestionState::Expired],
                 QuestionState::Dismissed,
                 None,
-                None,
-                by.as_deref(),
-                now,
+                questions::Resolution {
+                    delivery: None,
+                    by: by.as_deref(),
+                    now,
+                },
             ) {
                 Ok(question) => Ok(QuestionAnswerResult {
                     question: question.wire(),
@@ -409,9 +411,11 @@ async fn settle_expired(
         &[QuestionState::Expired],
         QuestionState::Answered,
         Some(&answer),
-        None,
-        by.as_deref(),
-        now,
+        questions::Resolution {
+            delivery: None,
+            by: by.as_deref(),
+            now,
+        },
     ) {
         Ok(question) => question,
         Err(Some(current)) => return Err(already_settled(current.wire())),
