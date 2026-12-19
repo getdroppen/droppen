@@ -80,28 +80,6 @@ pub enum Plan {
     CapReached,
 }
 
-/// Where a session on `from` goes, all rules at once.
-///
-/// The cap first. Then a binding somebody set by hand while the process was
-/// still running on `from`: that account, unless it is resting under a scope
-/// that covers `family` too — then the ordinary choice, as if nobody had. Then
-/// [`candidates`].
-pub fn choose(pool: &[PoolAccount], from: &str, bound: Option<&str>, family: Option<&str>, switches_so_far: u8, now_ms: i64) -> Plan {
-    if switches_so_far >= ROTATION_CAP {
-        return Plan::CapReached;
-    }
-    if let Some(bound) = bound.filter(|bound| *bound != from) {
-        let free = pool
-            .iter()
-            .find(|account| account.id == bound)
-            .is_some_and(|account| !account.unavailable && !account.resting.iter().any(|scope| rest_covers(scope, family)));
-        if free {
-            return Plan::Switch(bound.to_string());
-        }
-    }
-    plan(switches_so_far, &candidates(pool, from, family, now_ms))
-}
-
 /// The plan for a limit, given how many switches the failed message's chain has
 /// already had and the candidates in order.
 pub fn plan(switches_so_far: u8, candidates: &[String]) -> Plan {
@@ -135,6 +113,53 @@ pub struct PoolAccount {
     /// `NotLoggedIn` probe verdict) and therefore unavailable for placement or
     /// rotation.
     pub unavailable: bool,
+}
+
+impl PoolAccount {
+    /// How this account stands for a session of `family`, at `now_ms`.
+    ///
+    /// Purely data-driven over the relevant windows actually reported for this
+    /// account (`5h`, `weekly`, and the family's own weekly window when present).
+    /// Accounts whose plan omits a 5-hour window (weekly-only) rank and participate
+    /// in rotate-ahead over the windows they actually report. A window whose reset
+    /// has passed counts as empty, however full it was when it was read — the
+    /// reading is of a window that no longer exists.
+    pub(super) fn standing(&self, family: Option<&str>, now_ms: i64) -> Standing {
+        let relevant: Vec<&Window> = self.windows.iter().filter(|window| relevant(&window.label, family)).collect();
+        if relevant.is_empty() {
+            return Standing::Unknown;
+        }
+        let used = |window: &Window| {
+            if window.resets_at_ms.is_some_and(|at| at <= now_ms) {
+                0.0
+            } else {
+                window.used_percent
+            }
+        };
+        if relevant.iter().any(|window| used(window) >= EXHAUSTED_PERCENT) {
+            return Standing::Spent;
+        }
+        let fresh = relevant
+            .iter()
+            .all(|window| window.read_at_ms.is_some_and(|at| now_ms.saturating_sub(at) < FRESH_READING_MS));
+        if !fresh {
+            return Standing::Unknown;
+        }
+        Standing::Ready(relevant.iter().map(|window| 100.0 - used(window)).fold(f64::INFINITY, f64::min))
+    }
+
+    /// Whether a session of `family` may be moved onto this account ahead of a limit:
+    /// a reading recent enough to rank by ([`FRESH_READING_MS`]) in which every
+    /// relevant window is under `threshold − `[`AHEAD_HYSTERESIS`]. No reading, or
+    /// a stale one, is not known to be good, however good it once was.
+    pub fn known_good(&self, family: Option<&str>, threshold: f64, now_ms: i64) -> bool {
+        match self.standing(family, now_ms) {
+            // The tightest window's remaining percent, so every window is under the
+            // line exactly when that one is.
+            Standing::Ready(remaining) => 100.0 - remaining < threshold - AHEAD_HYSTERESIS,
+            Standing::Unknown | Standing::Spent => false,
+        }
+    }
 }
 
 /// One quota window, with the two instants the choice needs as numbers.
@@ -211,75 +236,6 @@ pub(super) enum Standing {
     Unknown,
     /// A relevant window at or past [`EXHAUSTED_PERCENT`].
     Spent,
-}
-
-/// How one account stands for a session of `family`, at `now_ms`.
-///
-/// Purely data-driven over the relevant windows actually reported for this
-/// account (`5h`, `weekly`, and the family's own weekly window when present).
-/// Accounts whose plan omits a 5-hour window (weekly-only) rank and participate
-/// in rotate-ahead over the windows they actually report. A window whose reset
-/// has passed counts as empty, however full it was when it was read — the
-/// reading is of a window that no longer exists.
-pub(super) fn standing(account: &PoolAccount, family: Option<&str>, now_ms: i64) -> Standing {
-    let relevant: Vec<&Window> = account.windows.iter().filter(|window| relevant(&window.label, family)).collect();
-    if relevant.is_empty() {
-        return Standing::Unknown;
-    }
-    let used = |window: &Window| {
-        if window.resets_at_ms.is_some_and(|at| at <= now_ms) {
-            0.0
-        } else {
-            window.used_percent
-        }
-    };
-    if relevant.iter().any(|window| used(window) >= EXHAUSTED_PERCENT) {
-        return Standing::Spent;
-    }
-    let fresh = relevant
-        .iter()
-        .all(|window| window.read_at_ms.is_some_and(|at| now_ms.saturating_sub(at) < FRESH_READING_MS));
-    if !fresh {
-        return Standing::Unknown;
-    }
-    Standing::Ready(relevant.iter().map(|window| 100.0 - used(window)).fold(f64::INFINITY, f64::min))
-}
-
-/// The accounts a session on `current` may move to, best first.
-///
-/// Only pool accounts other than `current`, and none resting under a scope that
-/// covers `family`. Then three groups, in this order:
-///
-/// 1. read in the last [`FRESH_READING_MS`] with every relevant window under
-///    [`EXHAUSTED_PERCENT`], the most headroom in its tightest window first;
-/// 2. no reading, or a stale one, in the order the accounts are listed;
-/// 3. anything with a relevant window at [`EXHAUSTED_PERCENT`] or more, last —
-///    a reading can be wrong, and a nearly-spent account beats none.
-pub fn candidates(pool: &[PoolAccount], current: &str, family: Option<&str>, now_ms: i64) -> Vec<String> {
-    let mut ready: Vec<(f64, usize, &PoolAccount)> = Vec::new();
-    let mut unknown: Vec<&PoolAccount> = Vec::new();
-    let mut spent: Vec<&PoolAccount> = Vec::new();
-    for (index, account) in pool.iter().enumerate() {
-        if !account.in_pool || account.id == current || account.unavailable {
-            continue;
-        }
-        if account.resting.iter().any(|scope| rest_covers(scope, family)) {
-            continue;
-        }
-        match standing(account, family, now_ms) {
-            Standing::Ready(remaining) => ready.push((remaining, index, account)),
-            Standing::Unknown => unknown.push(account),
-            Standing::Spent => spent.push(account),
-        }
-    }
-    ready.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
-    ready
-        .into_iter()
-        .map(|(_, _, account)| account)
-        .chain(unknown)
-        .chain(spent)
-        .map(|account| account.id.clone())
-        .collect()
 }
 
 // ------------------------------------------------------------ ahead of a limit
@@ -365,31 +321,6 @@ pub fn near_window(windows: &[Window], family: Option<&str>, threshold: f64, now
         })
 }
 
-/// Whether a session of `family` may be moved onto `account` ahead of a limit:
-/// a reading recent enough to rank by ([`FRESH_READING_MS`]) in which every
-/// relevant window is under `threshold − `[`AHEAD_HYSTERESIS`]. No reading, or
-/// a stale one, is not known to be good, however good it once was.
-pub fn known_good(account: &PoolAccount, family: Option<&str>, threshold: f64, now_ms: i64) -> bool {
-    match standing(account, family, now_ms) {
-        // The tightest window's remaining percent, so every window is under the
-        // line exactly when that one is.
-        Standing::Ready(remaining) => 100.0 - remaining < threshold - AHEAD_HYSTERESIS,
-        Standing::Unknown | Standing::Spent => false,
-    }
-}
-
-/// The best account a session on `from` can be moved to ahead of a limit:
-/// [`candidates`]' first that is [`known_good`]. The ordering puts the most
-/// headroom first, so when that one is not good enough none of the read ones
-/// is, and an unread one is never enough for a move nothing forced.
-pub fn ahead_candidate(pool: &[PoolAccount], from: &str, family: Option<&str>, threshold: f64, now_ms: i64) -> Option<String> {
-    candidates(pool, from, family, now_ms).into_iter().find(|id| {
-        pool.iter()
-            .find(|account| &account.id == id)
-            .is_some_and(|account| known_good(account, family, threshold, now_ms))
-    })
-}
-
 /// What the session's own circumstances say about a move ahead of a limit,
 /// gathered by its driver.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -426,61 +357,155 @@ pub enum AheadPlan {
     Switch(String, Near),
 }
 
-/// Whether a session of `family` on `from` moves ahead of a limit, and where.
-///
-/// In order: the account must be in the pool, a relevant window near
-/// ([`near_window`]); then background work, a move in the last
-/// [`AHEAD_EVERY_MS`] and a binding set by hand in the last
-/// [`HAND_BINDING_GRACE_MS`] each put it off; then [`ahead_candidate`].
-pub fn plan_ahead(pool: &[PoolAccount], from: &str, family: Option<&str>, threshold: f64, guards: AheadGuards, now_ms: i64) -> AheadPlan {
-    let Some(account) = pool.iter().find(|account| account.id == from && account.in_pool) else {
-        return AheadPlan::Stay;
-    };
-    let Some(near) = near_window(&account.windows, family, threshold, now_ms) else {
-        return AheadPlan::Stay;
-    };
-    let within = |at: Option<i64>, span: i64| at.is_some_and(|at| now_ms.saturating_sub(at) < span);
-    if guards.background {
-        return AheadPlan::Defer(near, Deferral::Background);
-    }
-    if within(guards.last_ahead_ms, AHEAD_EVERY_MS) {
-        return AheadPlan::Defer(near, Deferral::RecentlyMoved);
-    }
-    if within(guards.bound_by_hand_ms, HAND_BINDING_GRACE_MS) {
-        return AheadPlan::Defer(near, Deferral::BoundByHand);
-    }
-    match ahead_candidate(pool, from, family, threshold, now_ms) {
-        Some(to) => AheadPlan::Switch(to, near),
-        None => AheadPlan::NoCandidate(near),
-    }
+/// Read-only view of an account pool for one model family at a given instant.
+#[derive(Debug, Clone, Copy)]
+pub struct PoolView<'a> {
+    pool: &'a [PoolAccount],
+    family: Option<&'a str>,
+    now_ms: i64,
 }
 
-/// The account a new session should start on, given the default.
-///
-/// The default, unless it is in the pool and resting under a scope that covers
-/// the model asked for — then the first candidate [`candidates`] names, or the
-/// default after all when there is none. Or, with `ahead` set, unless one of its
-/// relevant windows is about to run out ([`near_window`]) — then the first
-/// [`known_good`] candidate, or the default when nothing is known to be better.
-/// A default outside the pool is never replaced, for the reason the module note
-/// gives.
-pub fn default_for_new_session(default_id: &str, pool: &[PoolAccount], family: Option<&str>, ahead: Option<f64>, now_ms: i64) -> String {
-    let Some(default) = pool.iter().find(|account| account.id == default_id) else {
-        return default_id.to_string();
-    };
-    if !default.in_pool {
-        return default_id.to_string();
+impl<'a> PoolView<'a> {
+    /// Build a read-only selection view over `pool` for `family` at `now_ms`.
+    ///
+    /// `family` is `None` when the caller does not know which model family the
+    /// session will run; in that case the view conservatively avoids *every*
+    /// family-scoped rest rather than ignoring family rests (see [`rest_covers`]
+    /// and [`relevant`]).
+    ///
+    /// `now_ms` is the caller-supplied evaluation instant in epoch milliseconds;
+    /// every freshness, reset, and grace check on this view uses it directly
+    /// without reading a wall clock.
+    pub fn new(pool: &'a [PoolAccount], family: Option<&'a str>, now_ms: i64) -> Self {
+        Self { pool, family, now_ms }
     }
-    if default.unavailable || default.resting.iter().any(|scope| rest_covers(scope, family)) {
-        return candidates(pool, default_id, family, now_ms)
+
+    /// Where a session on `from` goes, all rules at once.
+    ///
+    /// The cap first. Then a binding somebody set by hand while the process was
+    /// still running on `from`: that account, unless it is resting under a scope
+    /// that covers `self.family` too — then the ordinary choice, as if nobody
+    /// had. Then [`Self::candidates`].
+    pub fn choose(&self, from: &str, bound: Option<&str>, switches_so_far: u8) -> Plan {
+        if switches_so_far >= ROTATION_CAP {
+            return Plan::CapReached;
+        }
+        if let Some(bound) = bound.filter(|bound| *bound != from) {
+            let free = self
+                .pool
+                .iter()
+                .find(|account| account.id == bound)
+                .is_some_and(|account| !account.unavailable && !account.resting.iter().any(|scope| rest_covers(scope, self.family)));
+            if free {
+                return Plan::Switch(bound.to_string());
+            }
+        }
+        plan(switches_so_far, &self.candidates(from))
+    }
+
+    /// The accounts a session on `current` may move to, best first.
+    ///
+    /// Only pool accounts other than `current`, and none resting under a scope that
+    /// covers `self.family`. Then three groups, in this order:
+    ///
+    /// 1. read in the last [`FRESH_READING_MS`] with every relevant window under
+    ///    [`EXHAUSTED_PERCENT`], the most headroom in its tightest window first;
+    /// 2. no reading, or a stale one, in the order the accounts are listed;
+    /// 3. anything with a relevant window at [`EXHAUSTED_PERCENT`] or more, last —
+    ///    a reading can be wrong, and a nearly-spent account beats none.
+    pub fn candidates(&self, current: &str) -> Vec<String> {
+        let mut ready: Vec<(f64, usize, &PoolAccount)> = Vec::new();
+        let mut unknown: Vec<&PoolAccount> = Vec::new();
+        let mut spent: Vec<&PoolAccount> = Vec::new();
+        for (index, account) in self.pool.iter().enumerate() {
+            if !account.in_pool || account.id == current || account.unavailable {
+                continue;
+            }
+            if account.resting.iter().any(|scope| rest_covers(scope, self.family)) {
+                continue;
+            }
+            match account.standing(self.family, self.now_ms) {
+                Standing::Ready(remaining) => ready.push((remaining, index, account)),
+                Standing::Unknown => unknown.push(account),
+                Standing::Spent => spent.push(account),
+            }
+        }
+        ready.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
+        ready
             .into_iter()
-            .next()
-            .unwrap_or_else(|| default_id.to_string());
+            .map(|(_, _, account)| account)
+            .chain(unknown)
+            .chain(spent)
+            .map(|account| account.id.clone())
+            .collect()
     }
-    ahead
-        .filter(|threshold| near_window(&default.windows, family, *threshold, now_ms).is_some())
-        .and_then(|threshold| ahead_candidate(pool, default_id, family, threshold, now_ms))
-        .unwrap_or_else(|| default_id.to_string())
+
+    /// The best account a session on `from` can be moved to ahead of a limit:
+    /// [`Self::candidates`]' first that is [`PoolAccount::known_good`]. The ordering puts the most
+    /// headroom first, so when that one is not good enough none of the read ones
+    /// is, and an unread one is never enough for a move nothing forced.
+    pub fn ahead_candidate(&self, from: &str, threshold: f64) -> Option<String> {
+        self.candidates(from).into_iter().find(|id| {
+            self.pool
+                .iter()
+                .find(|account| &account.id == id)
+                .is_some_and(|account| account.known_good(self.family, threshold, self.now_ms))
+        })
+    }
+
+    /// Whether a session on `from` moves ahead of a limit, and where.
+    ///
+    /// In order: the account must be in the pool, a relevant window near
+    /// ([`near_window`]); then background work, a move in the last
+    /// [`AHEAD_EVERY_MS`] and a binding set by hand in the last
+    /// [`HAND_BINDING_GRACE_MS`] each put it off; then [`Self::ahead_candidate`].
+    pub fn plan_ahead(&self, from: &str, threshold: f64, guards: AheadGuards) -> AheadPlan {
+        let Some(account) = self.pool.iter().find(|account| account.id == from && account.in_pool) else {
+            return AheadPlan::Stay;
+        };
+        let Some(near) = near_window(&account.windows, self.family, threshold, self.now_ms) else {
+            return AheadPlan::Stay;
+        };
+        let within = |at: Option<i64>, span: i64| at.is_some_and(|at| self.now_ms.saturating_sub(at) < span);
+        if guards.background {
+            return AheadPlan::Defer(near, Deferral::Background);
+        }
+        if within(guards.last_ahead_ms, AHEAD_EVERY_MS) {
+            return AheadPlan::Defer(near, Deferral::RecentlyMoved);
+        }
+        if within(guards.bound_by_hand_ms, HAND_BINDING_GRACE_MS) {
+            return AheadPlan::Defer(near, Deferral::BoundByHand);
+        }
+        match self.ahead_candidate(from, threshold) {
+            Some(to) => AheadPlan::Switch(to, near),
+            None => AheadPlan::NoCandidate(near),
+        }
+    }
+
+    /// The account a new session should start on, given the default.
+    ///
+    /// The default, unless it is in the pool and resting under a scope that covers
+    /// the model asked for — then the first candidate [`Self::candidates`] names, or the
+    /// default after all when there is none. Or, with `ahead` set, unless one of its
+    /// relevant windows is about to run out ([`near_window`]) — then the first
+    /// [`PoolAccount::known_good`] candidate, or the default when nothing is known to be better.
+    /// A default outside the pool is never replaced, for the reason the module note
+    /// gives.
+    pub fn default_for_new_session(&self, default_id: &str, ahead: Option<f64>) -> String {
+        let Some(default) = self.pool.iter().find(|account| account.id == default_id) else {
+            return default_id.to_string();
+        };
+        if !default.in_pool {
+            return default_id.to_string();
+        }
+        if default.unavailable || default.resting.iter().any(|scope| rest_covers(scope, self.family)) {
+            return self.candidates(default_id).into_iter().next().unwrap_or_else(|| default_id.to_string());
+        }
+        ahead
+            .filter(|threshold| near_window(&default.windows, self.family, *threshold, self.now_ms).is_some())
+            .and_then(|threshold| self.ahead_candidate(default_id, threshold))
+            .unwrap_or_else(|| default_id.to_string())
+    }
 }
 
 // ------------------------------------------------------------ the words

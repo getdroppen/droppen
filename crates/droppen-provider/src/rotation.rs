@@ -177,7 +177,7 @@ pub async fn choose_account(
 ) -> Choice {
     let bound = host.accounts.session_account_id_for(session_id, provider).await;
     let pool = mid_session_pool(host, provider).await;
-    match rotation::choose(&pool, from_id, bound.as_deref(), family, switches, now_ms) {
+    match rotation::PoolView::new(&pool, family, now_ms).choose(from_id, bound.as_deref(), switches) {
         Plan::Switch(id) => Choice::Switch(rotation::account_ref(&pool, &id)),
         Plan::NoCandidate => Choice::Nowhere(RotationOutcome::NoCandidate),
         Plan::CapReached => Choice::Nowhere(RotationOutcome::CapReached),
@@ -268,7 +268,7 @@ impl<'a> RotationScope<'a> {
             bound_by_hand_ms: log.bound_by_hand_ms(self.session_id),
         };
         let pool = mid_session_pool(self.host, self.provider).await;
-        match rotation::plan_ahead(&pool, self.from_id, self.family, threshold, guards, now_ms) {
+        match rotation::PoolView::new(&pool, self.family, now_ms).plan_ahead(self.from_id, threshold, guards) {
             AheadPlan::Stay => None,
             AheadPlan::Defer(near, why) => {
                 tracing::debug!(
