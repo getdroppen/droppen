@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gotcha::Schematic;
 use serde::{Deserialize, Serialize};
 
-use super::policy::{ahead_threshold_from_env, candidates, default_for_new_session, rest_covers, PoolAccount, Window};
+use super::policy::{ahead_threshold_from_env, rest_covers, PoolAccount, PoolView, Window};
 use crate::login::Login;
 use crate::quota::readings::UsageLogin;
 use crate::quota::QuotaCache;
@@ -130,7 +130,7 @@ impl StartInputs {
         if let Some(default) = &self.default {
             push(Some(default.clone()));
         }
-        for id in candidates(&self.pool, self.default.as_deref().unwrap_or(""), None, self.now_ms) {
+        for id in PoolView::new(&self.pool, None, self.now_ms).candidates(self.default.as_deref().unwrap_or("")) {
             push(Some(id));
         }
         for account in self.pool.iter().filter(|account| account.in_pool) {
@@ -197,9 +197,9 @@ impl StartInputs {
 /// 1. Empty `pool`: [`StartReason::NoAccount`] (`account_id: null`).
 /// 2. A configured default present in `pool`: kept directly when its CLI does
 ///    not rotate or the account is out of the pool; otherwise moved off a rest,
-///    unhealed `NotLoggedIn`, or near-limit window via [`default_for_new_session`].
+///    unhealed `NotLoggedIn`, or near-limit window via [`PoolView::default_for_new_session`].
 /// 3. No default (automatic rotation): best healthy pool candidate via
-///    [`candidates`]; if all pool accounts are resting/unavailable, stay within
+///    [`PoolView::candidates`]; if all pool accounts are resting/unavailable, stay within
 ///    the pool rather than spilling onto an out-of-pool gateway; if no account
 ///    is in the pool (e.g. Codex or env-only), pick the first usable account.
 pub fn start_choice(
@@ -224,16 +224,17 @@ pub fn start_choice(
             placed: false,
         };
     }
+    let view = PoolView::new(pool, family, now_ms);
     if let Some(default) = default.filter(|id| pool.iter().any(|account| account.id == *id)) {
         let chosen = if login.rotates() {
-            default_for_new_session(default, pool, family, ahead, now_ms)
+            view.default_for_new_session(default, ahead)
         } else {
             default.to_string()
         };
         let reason = if chosen == default { StartReason::Default } else { StartReason::Rotated };
         return on(Some(chosen), reason);
     }
-    if let Some(best) = candidates(pool, "", family, now_ms).into_iter().next() {
+    if let Some(best) = view.candidates("").into_iter().next() {
         return on(Some(best), StartReason::Auto);
     }
     if pool.iter().any(|account| account.in_pool) {

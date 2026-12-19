@@ -657,7 +657,7 @@ impl Driver {
     /// before the pump starts the next one — and never while claude minds
     /// background work: the point of moving early is that nothing is cut off,
     /// so a subagent still running puts the question off to the next quiet
-    /// point. The rules themselves are [`rotation::plan_ahead`]'s.
+    /// point. The rules themselves are [`rotation::PoolView::plan_ahead`]'s.
     ///
     /// Only the binding and the queue move here. The process is replaced the
     /// next time the pump has something for it: the head of the queue then

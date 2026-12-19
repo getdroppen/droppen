@@ -70,13 +70,13 @@ fn only_limits_that_outlast_a_respawn_trigger_a_rotation() {
     assert!(!triggers(&logins, LimitClass::Session, Some(&codex), true), "nor a codex one, ever");
 }
 
-/// [`default_for_new_session`] against the store: the account a new claude
+/// [`PoolView::default_for_new_session`] against the store: the account a new claude
 /// session asking for `model` should start on, given the configured default
 /// and `DROPPEN_ROTATE_AHEAD_PERCENT`.
 async fn default_for(accounts: &AccountsStore, quota: &QuotaCache, default_id: &str, model: Option<&str>) -> String {
     let pool = pool_of(accounts, quota, AccountProvider::Claude).await;
     let family = accounts.logins().claude.model_family(model);
-    default_for_new_session(default_id, &pool, family, ahead_threshold_from_env(), droppen_accounts::rest::now_ms())
+    PoolView::new(&pool, family, droppen_accounts::rest::now_ms()).default_for_new_session(default_id, ahead_threshold_from_env())
 }
 
 /// The same rule against a real store: the default resting under the
