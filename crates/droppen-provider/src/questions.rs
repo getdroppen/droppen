@@ -234,7 +234,7 @@ impl Questions {
                 from_states: &from_states,
                 to: to.as_str(),
                 decision: answer.as_deref(),
-                decided,
+                is_decided: decided,
             },
             resolution,
         )

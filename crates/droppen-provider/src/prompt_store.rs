@@ -34,7 +34,7 @@ pub(crate) struct Transition<'a> {
     pub(crate) from_states: &'a [&'a str],
     pub(crate) to: &'a str,
     pub(crate) decision: Option<&'a str>,
-    pub(crate) decided: bool,
+    pub(crate) is_decided: bool,
 }
 
 /// Schema descriptor for one SQLite prompt table.
@@ -121,7 +121,7 @@ impl<Row> PromptStore<Row> {
                     transition.decision,
                     delivery,
                     resolution.by,
-                    transition.decided,
+                    transition.is_decided,
                     resolution.now
                 ],
             )
@@ -208,7 +208,7 @@ impl<Row> PromptStore<Row> {
                         from_states: &["pending"],
                         to,
                         decision: None,
-                        decided: false,
+                        is_decided: false,
                     },
                     Resolution {
                         delivery: None,

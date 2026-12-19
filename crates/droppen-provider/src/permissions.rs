@@ -206,7 +206,7 @@ impl Permissions {
                 from_states: &["pending"],
                 to: to.as_str(),
                 decision: selected_option_id,
-                decided,
+                is_decided: decided,
             },
             resolution,
         )
