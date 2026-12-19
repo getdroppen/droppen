@@ -562,7 +562,7 @@ export async function mountSessionMobile(query: URLSearchParams): Promise<void> 
   await applyLanguage(lang);
 
   renderAuditApp(
-    <div data-fixture-root="" className="mx-auto flex max-w-4xl flex-col gap-4 bg-bg py-3">
+    <div data-fixture-root="" className="flex w-full flex-col gap-4 bg-bg py-3">
       {(part === "all" || part === "header") && <HeaderSection />}
       {(part === "all" || part === "cards") && <CardsSection />}
       {(part === "all" || part === "controls") && <ControlsSection />}
