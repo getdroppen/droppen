@@ -51,33 +51,45 @@ impl Hold {
     }
 }
 
+/// Accounts, limit context, and trigger describing a planned account switch.
+#[derive(Debug, Clone, Copy)]
+pub struct SwitchPlan<'a> {
+    /// Account the session is leaving.
+    pub from: &'a AccountRef,
+    /// Account the session is moving to.
+    pub to: &'a AccountRef,
+    /// Limit that caused or motivated the switch.
+    pub hit: &'a LimitHit,
+    /// Whether the switch was reactive (`Limit`) or proactive (`Ahead`).
+    pub trigger: RotationTrigger,
+    /// Approaching quota window for proactive switches, or `None` for reactive ones.
+    pub ahead: Option<&'a Near>,
+}
+
 /// Build a [`Decision`] and user-visible notice for an account switch (reactive or ahead-of-limit).
-#[allow(clippy::too_many_arguments)]
-pub fn build_switch_decision(
-    session_id: &str,
-    from: &AccountRef,
-    to: &AccountRef,
-    hit: &LimitHit,
-    interrupted_tasks: u32,
-    trigger: RotationTrigger,
-    ahead: Option<&Near>,
-) -> (Decision, String) {
+pub fn build_switch_decision(session_id: &str, plan: SwitchPlan<'_>, interrupted_tasks: u32) -> (Decision, String) {
     let decision = Decision {
         session_id: session_id.to_string(),
         at_ms: rest::now_ms(),
-        from: from.clone(),
-        to: to.clone(),
-        class: hit.class,
-        scope: hit.scope.clone(),
-        until_ms: hit.until_ms,
+        from: plan.from.clone(),
+        to: plan.to.clone(),
+        class: plan.hit.class,
+        scope: plan.hit.scope.clone(),
+        until_ms: plan.hit.until_ms,
         interrupted_tasks,
         outcome: RotationOutcome::Switched,
-        trigger,
-        used_percent: ahead.map(|near| near.used_percent),
+        trigger: plan.trigger,
+        used_percent: plan.ahead.map(|near| near.used_percent),
     };
-    let notice = match ahead {
-        Some(near) => rotation::ahead_notice(&from.label, &to.label, near, hit.until.as_deref()),
-        None => rotation::notice(RotationOutcome::Switched, &from.label, &to.label, &hit.reason, hit.until.as_deref()),
+    let notice = match plan.ahead {
+        Some(near) => rotation::ahead_notice(&plan.from.label, &plan.to.label, near, plan.hit.until.as_deref()),
+        None => rotation::notice(
+            RotationOutcome::Switched,
+            &plan.from.label,
+            &plan.to.label,
+            &plan.hit.reason,
+            plan.hit.until.as_deref(),
+        ),
     };
     (decision, notice)
 }
