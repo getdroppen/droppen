@@ -547,9 +547,11 @@ async fn an_answer_the_last_server_never_wrote_is_written_after_the_restart() {
             &[QuestionState::Pending],
             QuestionState::Answered,
             Some(&blue_with_cheese_and_olives()),
-            Some(&delivery),
-            Some("phone"),
-            now,
+            questions::Resolution {
+                delivery: Some(&delivery),
+                by: Some("phone"),
+                now,
+            },
         )
         .expect("answered before the restart");
     // A question the record holds open and the history does not: settled

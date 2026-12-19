@@ -17,6 +17,26 @@ pub const RECENT_CAP: usize = 20;
 /// How often the prune runs, at most.
 const PRUNE_EVERY_MS: i64 = 10 * 60 * 1000;
 
+/// Delivery payload, actor, and timestamp recorded when settling a prompt.
+#[derive(Debug, Clone, Copy)]
+pub struct Resolution<'a> {
+    /// Protocol response written for this decision, kept for restart replay.
+    pub delivery: Option<&'a Value>,
+    /// User who answered or dismissed the prompt, when known.
+    pub by: Option<&'a str>,
+    /// Decision timestamp in epoch milliseconds.
+    pub now: i64,
+}
+
+/// Compare-and-set state transition and recorded decision for a prompt row.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Transition<'a> {
+    pub(crate) from_states: &'a [&'a str],
+    pub(crate) to: &'a str,
+    pub(crate) decision: Option<&'a str>,
+    pub(crate) is_decided: bool,
+}
+
 /// Schema descriptor for one SQLite prompt table.
 #[derive(Clone, Copy)]
 pub(crate) struct PromptTable<Row> {
@@ -66,20 +86,15 @@ impl<Row> PromptStore<Row> {
             .flatten()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn resolve(
         &self,
         request_id: &str,
-        from_states: &[&str],
-        to: &str,
-        decision: Option<&str>,
-        delivery: Option<&Value>,
-        by: Option<&str>,
-        decided: bool,
-        now: i64,
+        transition: Transition<'_>,
+        resolution: Resolution<'_>,
     ) -> Result<Row, Option<Box<Row>>> {
         // State names are internal enum words, never caller input.
-        let from = from_states
+        let from = transition
+            .from_states
             .iter()
             .map(|state| format!("'{state}'"))
             .collect::<Vec<_>>()
@@ -96,10 +111,21 @@ impl<Row> PromptStore<Row> {
             table = self.table.table,
             decision_col = self.table.decision_col,
         );
-        let delivery = delivery.map(Value::to_string);
-        let changed = self
-            .db
-            .write(|tx| tx.execute(&sql, rusqlite::params![request_id, to, decision, delivery, by, decided, now]));
+        let delivery = resolution.delivery.map(Value::to_string);
+        let changed = self.db.write(|tx| {
+            tx.execute(
+                &sql,
+                rusqlite::params![
+                    request_id,
+                    transition.to,
+                    transition.decision,
+                    delivery,
+                    resolution.by,
+                    transition.is_decided,
+                    resolution.now
+                ],
+            )
+        });
         match changed {
             Ok(1) => self.get(request_id).ok_or(None),
             Ok(_) => Err(self.get(request_id).map(Box::new)),
@@ -176,8 +202,21 @@ impl<Row> PromptStore<Row> {
             .into_iter()
             .filter(|(_, session)| !held.contains(session))
             .filter(|(request_id, _)| {
-                self.resolve(request_id, &["pending"], to, None, None, None, false, now)
-                    .is_ok()
+                self.resolve(
+                    request_id,
+                    Transition {
+                        from_states: &["pending"],
+                        to,
+                        decision: None,
+                        is_decided: false,
+                    },
+                    Resolution {
+                        delivery: None,
+                        by: None,
+                        now,
+                    },
+                )
+                .is_ok()
             })
             .count()
     }

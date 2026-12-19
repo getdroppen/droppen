@@ -171,10 +171,16 @@ impl PermissionQueue {
             }
         };
         let now = permissions::now_ms();
-        match host
-            .permissions()
-            .resolve(request_id, to, selected.as_deref(), None, by.as_deref(), now)
-        {
+        match host.permissions().resolve(
+            request_id,
+            to,
+            selected.as_deref(),
+            permissions::Resolution {
+                delivery: None,
+                by: by.as_deref(),
+                now,
+            },
+        ) {
             Ok(stored) => {
                 let open = self.pending.remove(at);
                 let _ = open.reply.send(wire_outcome);
