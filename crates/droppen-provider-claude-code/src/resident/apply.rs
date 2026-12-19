@@ -148,7 +148,7 @@ impl Driver {
                     tracing::warn!(session = %self.id, pid, "claude did not exit after SIGTERM; killing it so new settings can apply");
                     self.link.kill_claude(libc::SIGKILL);
                     self.retire_stage = RetireStage::Killed;
-                    self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
+                    self.retire_deadline = Some(tokio::time::Instant::now() + self.stop_grace(RetireStage::Killed));
                 }
             }
             // Joining a retirement for settings, or one `retire_for_settings`

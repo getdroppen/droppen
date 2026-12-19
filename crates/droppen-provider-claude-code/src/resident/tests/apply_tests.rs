@@ -664,3 +664,60 @@ async fn applying_while_an_archived_session_is_retired_at_boot_is_refused_as_arc
     }
     assert!(!resident_is_gone(&harness), "the archive's retirement goes on as it was");
 }
+
+/// A restart for a parked change stops the outgoing process the way a
+/// retirement does — `SIGTERM` before any `SIGKILL` — which is what lets
+/// claude end a background task it started in a session of its own: one a
+/// kill of its process group never reaches, and that would run on, adopted
+/// by init. The fake ends its task on `SIGTERM`, as claude does.
+#[tokio::test]
+async fn restarting_for_a_parked_change_lets_claude_end_background_work_in_its_own_session() {
+    let body = r#"
+perl -MPOSIX -e 'POSIX::setsid() or die; exec @ARGV' sh -c 'n=0; while [ "$n" -lt 1200 ] && [ -d "$1" ]; do sleep 0.05; n=$((n + 1)); done' task "$(dirname "$GO")" &
+task=$!
+printf '%s\n' "$task" > "${GO}.task"
+trap 'kill "$task" 2>/dev/null; wait "$task"; exit 0' TERM
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+*control_request*) : ;;
+*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+n=0
+while [ "$n" -lt 1200 ]; do
+  [ -d "$(dirname "$GO")" ] || exit 0
+  sleep 0.05
+  n=$((n + 1))
+done
+"#;
+    let harness = Harness::build(
+        &history_with_an_orphan_task(),
+        body,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::Fresh),
+            close_grace: Duration::from_millis(150),
+            retire_term_grace: Duration::from_millis(150),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("the replay to settle", || harness.state().phase == Phase::Idle).await;
+    let marker = harness.go.with_extension("task");
+    until("the task in its own session to start", || marker.exists()).await;
+    let task: libc::pid_t = std::fs::read_to_string(&marker).expect("task pid").trim().parse().expect("a pid");
+    harness.send_with("now in plan mode", under_plan(&harness));
+    until("the change to park", || harness.state().awaiting_background).await;
+
+    let restarted = tokio::time::timeout(Duration::from_secs(30), harness.registry.apply_settings(SESSION))
+        .await
+        .expect("apply answers in bounded time");
+    assert_eq!(restarted, ApplyOutcome::Restarted);
+    assert!(harness.spawns()[0].contains("--permission-mode plan"), "{:?}", harness.spawns());
+    // SAFETY: signal 0 only asks whether the process exists.
+    until("the task in its own session to be gone", || unsafe { libc::kill(task, 0) } != 0).await;
+}
