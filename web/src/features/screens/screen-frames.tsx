@@ -32,7 +32,7 @@ export function ScreenSyncNotices({ id }: { id: string }) {
           role="status"
           className="pointer-events-auto flex items-center gap-2 rounded-md border border-border-pop bg-pop px-2 py-1 font-mono text-2xs text-muted shadow-popover"
         >
-          <ArrowsClockwiseIcon aria-hidden="true" className="size-3 text-accent" />
+          <ArrowsClockwiseIcon aria-hidden="true" className="size-3 text-muted" />
           {t("this screen was changed on another device and has been synced to the latest")}
           <button
             type="button"

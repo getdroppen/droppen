@@ -84,7 +84,7 @@ function MenusPart() {
   const { t } = useTranslation();
   return (
     <div data-fixture-root="" className="flex h-full min-h-0 flex-col gap-6 overflow-y-auto bg-bg p-4 text-fg">
-      <div data-overlay-host="session-menu" className="flex h-8 min-w-0 items-center gap-2 border-b border-border">
+      <div data-overlay-host="session-menu" className="flex h-8 min-w-0 items-center gap-2 border-b border-border pointer-coarse:h-11">
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">Tidy the release checklist</span>
         <SessionActionsMenu onRename={noop} onArchive={noop} archiving={false} />
       </div>
@@ -176,7 +176,7 @@ function InputsPart() {
   const rail = railView();
   return (
     <div data-fixture-root="" className="flex h-full min-h-0 flex-col bg-bg text-fg">
-      <div data-overlay-host="input-list-button" className="flex h-8 min-w-0 shrink-0 items-center gap-2 border-b border-border pr-1.5 pl-4">
+      <div data-overlay-host="input-list-button" className="flex h-8 min-w-0 shrink-0 items-center gap-2 border-b border-border pr-1.5 pl-4 pointer-coarse:h-11">
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">Tidy the release checklist</span>
         <InputListButton rail={rail} />
       </div>

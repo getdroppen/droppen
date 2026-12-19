@@ -995,14 +995,14 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
                   data-machine={info.key}
                   aria-current={info.key === current ? "true" : undefined}
                   onClick={() => pick(info.key)}
-                  className="flex h-7 w-full items-center gap-2 rounded-sm px-[11px] text-left font-mono text-2xs text-fg hover:bg-hover"
+                  className="flex min-h-8 w-full items-center gap-2 rounded-sm px-[11px] py-1 text-left font-mono text-2xs text-fg hover:bg-hover pointer-coarse:min-h-11"
                 >
                   <DeviceDot state={info.state} title={null} />
                   <span className="max-w-[60%] shrink-0 truncate" title={info.key}>
                     {info.name}
                   </span>
                   {info.key === home && <span data-main-device="" className="shrink-0 rounded-sm border border-border px-1 text-[10px] leading-3.5 text-muted">{t("main device")}</span>}
-                  <span title={note ?? undefined} className={cn("min-w-0 flex-1 truncate text-right", info.state === "offline" ? "text-danger" : "text-faint")}>
+                  <span title={note ?? undefined} data-signal={info.state === "offline" ? "offline" : undefined} className={cn("min-w-0 flex-1 truncate text-right", info.state === "offline" ? "text-danger" : "text-faint")}>
                     {note}
                   </span>
                   <CheckIcon className={cn("size-3 shrink-0", info.key === current ? "text-fg" : "invisible")} />
@@ -1027,7 +1027,7 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
             data-testid="set-main-device"
             title={t("The main device keeps your screens and layouts.")}
             onClick={() => setConfirming(true)}
-            className="mt-1 flex h-7 w-full items-center rounded-b-sm border-t border-border px-[11px] text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+            className="mt-1 flex min-h-8 w-full items-center rounded-b-sm border-t border-border px-[11px] py-1 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
           >
             {t("set as main device")}
           </button>

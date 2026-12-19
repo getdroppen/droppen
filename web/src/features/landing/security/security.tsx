@@ -632,7 +632,7 @@ function TocSheet({ active, open, onClose }: { active: (typeof SECURITY_SECTIONS
       >
         <div className="sticky top-0 z-10 flex h-9 items-center justify-between gap-2 border-b border-border bg-pop px-4">
           <Dialog.Title className="min-w-0 py-1.5 text-sm leading-5 font-semibold text-fg">{t("On this page")}</Dialog.Title>
-          <Dialog.Close aria-label={t("close")} className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
+          <Dialog.Close aria-label={t("close")} className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9 pointer-coarse:focus-visible:-outline-offset-2">
             <XIcon className="size-3.5" />
           </Dialog.Close>
         </div>
