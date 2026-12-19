@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::super::hub::WireText;
 use super::content::{self, CliVersions, Delta, SessionCursor};
 use super::naming;
-use super::plan::{cli_version, copy_start, index_plan, session_plan, session_steps, short, status_plan};
+use super::plan::{cli_version, copy_start, index_plan, session_plan, session_steps, short, status_plan, SessionPlanMode, SessionPlanRequest};
 use super::retention;
 use super::source::{CompactionTranscript, ListedSession, Transcript};
 use super::store::{Kind, Row};
@@ -50,7 +50,18 @@ impl Sync {
                 // the empty stream's: a reader that subscribed before the
                 // stream existed holds the empty state at seq 0 and must not
                 // take this for a compaction it is already consistent with.
-                let (plan, _) = session_plan(row, &*transcript, sig, start, 0, true, false, cutoff, self.epoch());
+                let (plan, _) = session_plan(
+                    row,
+                    &*transcript,
+                    SessionPlanRequest {
+                        sig,
+                        start,
+                        upto: 0,
+                        mode: SessionPlanMode::Rebase,
+                        cutoff,
+                        epoch: self.epoch(),
+                    },
+                );
                 self.checkpoint(row, plan)?;
             } else {
                 let steps = session_steps(&*transcript, start, start, len, chain, sig);
@@ -122,7 +133,23 @@ impl Sync {
 
     pub(super) fn rebuild_session(&mut self, row: &Row, transcript: &dyn Transcript, sig: &str, upto: u64, fresh_link: bool) -> Result<(), String> {
         let start = content::session_start(transcript.len());
-        let (plan, _) = session_plan(row, transcript, sig, start, upto, fresh_link, false, self.trim_cutoff(), self.epoch());
+        let mode = if fresh_link {
+            SessionPlanMode::Rebase
+        } else {
+            SessionPlanMode::CompactNoReuse
+        };
+        let (plan, _) = session_plan(
+            row,
+            transcript,
+            SessionPlanRequest {
+                sig,
+                start,
+                upto,
+                mode,
+                cutoff: self.trim_cutoff(),
+                epoch: self.epoch(),
+            },
+        );
         self.checkpoint(row, plan)?;
         self.seen_sig.insert(row.stream, sig.to_string());
         Ok(())
@@ -476,13 +503,14 @@ impl Sync {
         let (mut plan, base) = session_plan(
             row,
             &*truncated,
-            &cursor.sig,
-            cursor.start,
-            row.next_seq,
-            false,
-            true,
-            self.trim_cutoff(),
-            self.epoch(),
+            SessionPlanRequest {
+                sig: &cursor.sig,
+                start: cursor.start,
+                upto: row.next_seq,
+                mode: SessionPlanMode::Compact,
+                cutoff: self.trim_cutoff(),
+                epoch: self.epoch(),
+            },
         );
         // The same cursor, but for where the copy now starts (the retention
         // window may have moved it on).
