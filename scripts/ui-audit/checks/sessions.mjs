@@ -1625,6 +1625,27 @@ async function auditMessageImages(theme, view, context) {
   if (!mixedLoaded || Math.abs(mixedLoaded.img.w - 40) > 1.5 || Math.abs(mixedLoaded.img.h - 40) > 1.5) {
     fail("message-images.delivery-preview.mixed-loaded", mixedLoaded, "loaded thumbnail in mixed-loading delivery preview stays 40x40");
   }
+  if (mixedLoaded && dp?.pending) {
+    const topDiff = Math.abs(mixedLoaded.button.y - dp.pending.y);
+    const heightDiff = Math.abs(mixedLoaded.button.h - dp.pending.h);
+    const imgCenterY = mixedLoaded.img.y + mixedLoaded.img.h / 2;
+    const pendingCenterY = dp.pending.y + dp.pending.h / 2;
+    const centerDiff = Math.abs(imgCenterY - pendingCenterY);
+    if (topDiff > 1.5 || heightDiff > 1.5 || centerDiff > 1.5) {
+      fail(
+        "message-images.delivery-preview.mixed-align",
+        {
+          button: mixedLoaded.button,
+          img: mixedLoaded.img,
+          pending: dp.pending,
+          topDiff: +topDiff.toFixed(1),
+          heightDiff: +heightDiff.toFixed(1),
+          centerDiff: +centerDiff.toFixed(1),
+        },
+        "loaded button aligns top/height with pending placeholder and centers 40x40 image vertically within 1.5px",
+      );
+    }
+  }
 
   await page.close();
 }
