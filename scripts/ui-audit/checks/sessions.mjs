@@ -542,15 +542,33 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     const comboboxes = chips ? [...chips.querySelectorAll('[role="combobox"]')].filter(isVisible) : [];
     const modelTrigger = comboboxes[0] ?? null;
     const effortTrigger = comboboxes.find((el) => el.querySelector("[data-effort-value]")) ?? null;
-    const effortValueEl = effortTrigger?.querySelector("[data-effort-value]") ?? null;
+    const effortShortEl = effortTrigger?.querySelector("[data-effort-short]") ?? null;
     const visibleModelText = modelTrigger ? modelTrigger.innerText.replace(/\s+/g, " ").trim() : "";
     const visibleEffortText = effortTrigger ? effortTrigger.innerText.replace(/\s+/g, " ").trim() : "";
-    const rawEffortText = effortTrigger ? (effortTrigger.textContent ?? "").replace(/\s+/g, " ").trim() : "";
-    const effortBeforeContent = effortValueEl ? getComputedStyle(effortValueEl, "::before").content : "none";
+    const effortShortAriaHidden = effortShortEl?.getAttribute("aria-hidden") === "true";
+    const effortBeforeContent = effortShortEl ? getComputedStyle(effortShortEl, "::before").content : "none";
+    const effortShortStyle = effortShortEl ? getComputedStyle(effortShortEl) : null;
     const visibleEffortShort =
-      effortValueEl && isVisible(effortValueEl) && effortBeforeContent && effortBeforeContent !== "none" && effortBeforeContent !== '""'
+      effortShortEl &&
+      effortShortStyle &&
+      effortShortStyle.display !== "none" &&
+      effortShortStyle.visibility !== "hidden" &&
+      effortBeforeContent &&
+      effortBeforeContent !== "none" &&
+      effortBeforeContent !== '""'
         ? effortBeforeContent.replace(/^["']|["']$/g, "")
         : "";
+    const effortDescIds = (effortTrigger?.getAttribute("aria-describedby") ?? "").trim().split(/\s+/).filter(Boolean);
+    const effortAccessibleDesc = effortDescIds
+      .map((id) => document.getElementById(id))
+      .filter((el) => {
+        if (!el || el.getAttribute("aria-hidden") === "true") return false;
+        const s = getComputedStyle(el);
+        return s.display !== "none" && s.visibility !== "hidden";
+      })
+      .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+      .filter(Boolean)
+      .join(" ");
     const visibleOpeners = (root) =>
       [...root.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]')].filter(isVisible).length;
     const visibleEnabled = (root) =>
@@ -571,8 +589,9 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
             barText,
             visibleModelText,
             visibleEffortText,
-            rawEffortText,
             visibleEffortShort,
+            effortShortAriaHidden,
+            effortAccessibleDesc,
             text: visibleRoots.map((r) => r.innerText.replace(/\s+/g, " ").trim()).filter(Boolean).join(" "),
             // Every visible control that opens something: model, effort, permission, and visible quota/summary trigger.
             openers: visibleRoots.reduce((n, r) => n + visibleOpeners(r), 0) + (traySummaryVisible ? 1 : 0),
@@ -690,30 +709,33 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     const visModel = state.chips?.visibleModelText ?? "";
     const visEffort = state.chips?.visibleEffortText ?? "";
-    const rawEffort = state.chips?.rawEffortText ?? "";
     const visEffortShort = state.chips?.visibleEffortShort ?? "";
+    const effortShortAriaHidden = state.chips?.effortShortAriaHidden === true;
+    const effortAccessibleDesc = state.chips?.effortAccessibleDesc ?? "";
     if (state.trayExtraVisible) {
       const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
       const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
       if (
         !visModel.includes("sonnet") ||
         !visEffort.includes("low") ||
+        !effortAccessibleDesc.includes("low") ||
         missing.length ||
         defaults.length ||
         CJK.test(barWords) ||
         (state.chips?.openers ?? 0) < 4
       ) {
-        fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own visible ${COPY_OWN_WORDS.join(", ")}, untranslated, and its model, effort and permission pickers`);
+        fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own visible ${COPY_OWN_WORDS.join(", ")}, untranslated, accessible effort description, and its model, effort and permission pickers`);
       }
     } else {
-      // Narrow layout: verify visible model text, visible CSS compact effort ("L" for "low"), exact raw effort textContent ("low"), visible permission, and opened summary popover quota/context separately.
-      const narrowSurface = [barWords, rawEffort, summaryPopoverText].filter(Boolean).join(" ");
+      // Narrow layout: verify visible model text, visible aria-hidden short effort ("L"), explicit aria-describedby full rung ("low", independent of title or hidden textContent), visible permission, and opened summary popover quota/context separately.
+      const narrowSurface = [barWords, effortAccessibleDesc, summaryPopoverText].filter(Boolean).join(" ");
       const defaults = COPY_DEFAULT_WORDS.filter((w) => narrowSurface.includes(w));
       const missingPopover = ["37%", "21%", "42%"].filter((w) => !summaryPopoverText.includes(w));
       if (
         !visModel.includes("sonnet") ||
         visEffortShort !== "L" ||
-        rawEffort !== "low" ||
+        !effortShortAriaHidden ||
+        !effortAccessibleDesc.includes("low") ||
         !barWords.includes("plan") ||
         missingPopover.length ||
         defaults.length ||
@@ -723,7 +745,7 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
         fail(
           "session-from-copy.live-chips",
           { ...where, chips: state.chips, summaryPopoverText, missingPopover, defaults },
-          `visible model "sonnet", visible short effort "L" (raw textContent "low"), visible permission "plan", 4 visible openers, and summary popover readouts 37%/21%/42%`,
+          `visible model "sonnet", visible aria-hidden short effort "L", aria-describedby full effort "low", visible permission "plan", 4 visible openers, and summary popover readouts 37%/21%/42%`,
         );
       }
     }
@@ -1851,15 +1873,26 @@ async function auditComposerLayout(theme, view, context) {
             return {
               tag: el.tagName,
               ariaLabel: el.getAttribute("aria-label") || "",
-              label: el.getAttribute("aria-label") || el.textContent?.trim() || "",
+              label: el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent?.trim() || "",
               left: +r.left.toFixed(1),
               right: +r.right.toFixed(1),
               top: +r.top.toFixed(1),
               bottom: +r.bottom.toFixed(1),
+              width: +r.width.toFixed(1),
               height: +r.height.toFixed(1),
             };
           })
         : [];
+      const modelTriggerEl = bar?.querySelector('[role="combobox"][aria-label="model"]') ?? null;
+      const modelValueEl = modelTriggerEl?.querySelector("span.truncate") ?? modelTriggerEl?.querySelector("span") ?? null;
+      const modelValue = modelValueEl
+        ? {
+            text: (modelValueEl.textContent ?? "").trim(),
+            scrollWidth: Math.round(modelValueEl.scrollWidth),
+            clientWidth: Math.round(modelValueEl.clientWidth),
+            truncated: modelValueEl.scrollWidth > modelValueEl.clientWidth + 1,
+          }
+        : null;
       const overlaps = [];
       for (let i = 0; i < controls.length; i++) {
         for (let j = i + 1; j < controls.length; j++) {
@@ -1877,18 +1910,39 @@ async function auditComposerLayout(theme, view, context) {
       const effortCtrl = controls.find((c) => c.ariaLabel === "effort") ?? null;
       const permCtrl = controls.find((c) => c.ariaLabel === "permission") ?? null;
       return {
+        barWidth: bar ? +bar.getBoundingClientRect().width.toFixed(1) : null,
         controlsCount: controls.length,
+        controls: controls.map((c) => ({ label: c.label, width: c.width, top: c.top })),
         hasCustomInput: controls.some((c) => c.tag === "INPUT"),
         chipHeights: { model: modelCtrl?.height ?? null, effort: effortCtrl?.height ?? null, permission: permCtrl?.height ?? null },
         modelEffortSameRow: modelCtrl && effortCtrl ? Math.abs(modelCtrl.top - effortCtrl.top) <= 1.5 : null,
+        modelValue,
         overlaps,
         clipped,
         overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
       };
     });
 
+  // 1b. Session long-paths: long model name ("Model Alpha Extended 2026") renders untruncated on both desktop and 390px.
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=long-paths&theme=${theme}`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-composer-bar] [role="combobox"][aria-label="model"]')?.textContent?.includes("Model Alpha Extended 2026"),
+    { timeout: 5_000 },
+  );
+  const sessionLongMetrics = await measureToolbarGeometry();
+  if (
+    sessionLongMetrics.overlaps.length > 0 ||
+    sessionLongMetrics.clipped.length > 0 ||
+    !sessionLongMetrics.modelValue ||
+    sessionLongMetrics.modelValue.truncated
+  ) {
+    fail("composer.session-long-model.no-truncate", sessionLongMetrics, "session long-paths renders full model name (scrollWidth <= clientWidth) without overlap or clip");
+  }
+
   // 2. New-session full-load row (Agent + long model name + Effort + Permission + Mic + Send):
-  //    verify 30px aligned chip heights, zero overlap/clip, real Chromium Tab between the two native Selects,
+  //    verify 30px aligned chip heights, full untruncated model value, zero overlap/clip, real Chromium Tab between the two native Selects,
   //    closed-trigger typeahead on both chips, and keyboard scroll-into-view on End/typeahead.
   await page.goto(`${base}ui-audit/index.html?fixture=composer&view=new&scenario=long-paths&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
@@ -1908,6 +1962,9 @@ async function auditComposerLayout(theme, view, context) {
     !fullLoadMetrics.modelEffortSameRow
   ) {
     fail("composer.full-load.no-overlap", fullLoadMetrics, "full-load new-session toolbar (Agent + long model + effort + permission + mic + send) keeps model & effort on one row with zero overlap/clip/overflow");
+  }
+  if (!fullLoadMetrics.modelValue || fullLoadMetrics.modelValue.truncated) {
+    fail("composer.full-load.model-no-truncate", fullLoadMetrics, "full-load new-session renders full model name (scrollWidth <= clientWidth)");
   }
   const { model: mH, effort: eH, permission: pH } = fullLoadMetrics.chipHeights;
   if (mH === null || eH === null || pH === null || Math.abs(mH - 30) > 1 || Math.abs(eH - 30) > 1 || Math.abs(pH - 30) > 1) {

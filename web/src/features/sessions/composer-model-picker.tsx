@@ -10,7 +10,7 @@
  * input.
  */
 import { CpuIcon, type Icon, type IconProps } from "@phosphor-icons/react";
-import { forwardRef, memo } from "react";
+import { forwardRef, memo, useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { GlyphIcon } from "@/components/glyph";
@@ -126,7 +126,7 @@ export function ComposerModelChip({
       onChange={onChange}
       allowCustom={allowCustom}
       icon={icon}
-      className="h-7.5 min-w-0 max-w-48 shrink gap-1.5 rounded-sm px-2.5 font-sans text-ui font-medium text-fg max-md:max-w-32 max-md:gap-1 max-md:px-1.5"
+      className="h-7.5 min-w-0 max-w-full shrink gap-1.5 rounded-sm px-2.5 font-sans text-ui font-medium text-fg max-md:gap-1 max-md:px-1.5"
     />
   );
 }
@@ -171,47 +171,55 @@ const ComposerEffortChipView = memo(function ComposerEffortChipView({
 }) {
   const { t } = useTranslation();
   const label = t("effort");
+  const descId = useId();
   // Remount Base UI Select when the rung catalog changes (e.g. models finish loading
   // or switching models) so closed-trigger `selectedIndex` stays synced with `value`.
   return (
-    <Select
-      key={options.join("\u0000")}
-      value={value}
-      items={items}
-      disabled={disabled}
-      onValueChange={(next) => {
-        if (next !== null && next !== value) onChange(next);
-      }}
-    >
-      <SelectTrigger
-        variant="chip"
-        aria-label={label}
-        title={`${label}: ${value}`}
-        iconClassName="max-md:hidden"
-        className="h-7.5 shrink-0 gap-1.5 rounded-sm px-2.5 font-sans text-ui data-[popup-open]:bg-selected max-md:gap-1 max-md:px-1.5"
+    <>
+      <Select
+        key={options.join("\u0000")}
+        value={value}
+        items={items}
+        disabled={disabled}
+        onValueChange={(next) => {
+          if (next !== null && next !== value) onChange(next);
+        }}
       >
-        <EffortMeter effort={value} options={options} />
-        <span
-          data-effort-value=""
-          data-effort-short={shortEffortLabel(value)}
-          className="font-mono text-xs text-muted max-md:text-2xs max-md:before:content-[attr(data-effort-short)]"
+        <SelectTrigger
+          variant="chip"
+          aria-label={label}
+          aria-describedby={descId}
+          title={`${label}: ${value}`}
+          iconClassName="max-md:hidden"
+          className="h-7.5 shrink-0 gap-1.5 rounded-sm px-2.5 font-sans text-ui data-[popup-open]:bg-selected max-md:gap-1 max-md:px-1.5"
         >
-          <span className="max-md:hidden">{value}</span>
-        </span>
-      </SelectTrigger>
-      <SelectContent variant="chip">
-        {items.map((o) => {
-          const selected = o.value === value;
-          return (
-            <SelectItem key={o.value} value={o.value}>
-              <span className="flex min-w-0 items-center gap-2">
-                <EffortMeter effort={o.value} options={options} active={selected} />
-                <span className="min-w-0 truncate">{o.label}</span>
-              </span>
-            </SelectItem>
-          );
-        })}
-      </SelectContent>
-    </Select>
+          <EffortMeter effort={value} options={options} />
+          <span
+            aria-hidden="true"
+            data-effort-short={shortEffortLabel(value)}
+            className="hidden font-mono text-2xs text-muted max-md:inline max-md:before:content-[attr(data-effort-short)]"
+          />
+          <span data-effort-value="" className="font-mono text-xs text-muted max-md:sr-only">
+            {value}
+          </span>
+        </SelectTrigger>
+        <SelectContent variant="chip">
+          {items.map((o) => {
+            const selected = o.value === value;
+            return (
+              <SelectItem key={o.value} value={o.value}>
+                <span className="flex min-w-0 items-center gap-2">
+                  <EffortMeter effort={o.value} options={options} active={selected} />
+                  <span className="min-w-0 truncate">{o.label}</span>
+                </span>
+              </SelectItem>
+            );
+          })}
+        </SelectContent>
+      </Select>
+      <span id={descId} className="sr-only">
+        {value}
+      </span>
+    </>
   );
 });

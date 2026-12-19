@@ -157,8 +157,13 @@ test("ComposerChoiceChips renders agent/CpuIcon, 4-bar effort meter, and ShieldC
   assert.match(effortBtn.inner, /data-effort-meter="xhigh"[^>]*data-effort-level="4"/, "xhigh lights level 4");
   assert.match(effortBtn.inner, /aria-hidden="true"[^>]*data-effort-meter="xhigh"/, "effort meter is aria-hidden");
   assert.equal((effortBtn.inner.match(/data-bar-lit="true"/g) ?? []).length, 4, "4 lit bars for xhigh");
-  const effortSpan = spanByDataAttr(effortBtn.inner, 'data-effort-value=""');
-  assert.match(effortSpan.attrs, /data-effort-short="XH"/, "mobile short effort attribute distinguishes xhigh");
+  const shortSpan = spanByDataAttr(effortBtn.inner, 'data-effort-short="XH"');
+  assert.match(shortSpan.attrs, /aria-hidden="true"/, "mobile short effort badge is aria-hidden");
+  const descMatch = effortBtn.attrs.match(/aria-describedby="([^"]+)"/);
+  assert.ok(descMatch, "effort chip links an accessible description via aria-describedby");
+  const descSpan = spanByDataAttr(safeHtml, `id="${descMatch[1]}"`);
+  assert.match(descSpan.attrs, /\bsr-only\b/, "effort accessible description is screen-reader readable (sr-only)");
+  assert.ok(descSpan.inner.includes("xhigh"), "effort accessible description includes full rung identifier");
 
   // Pure decorative icons: aria-hidden="true", no <title>, and raw visible text untouched.
   for (const [name, btn, expectedText] of [

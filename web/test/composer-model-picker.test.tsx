@@ -527,7 +527,7 @@ test("ComposerEffortChip disabled trigger does not open by pointer or keyboard",
   assert.equal(openListbox(), null);
 });
 
-test("ComposerEffortChip distinguishes all 5 effort rungs via data-effort-short while keeping exact raw textContent", async () => {
+test("ComposerEffortChip distinguishes all 5 effort rungs via aria-hidden short badge and aria-describedby full rung while keeping exact raw textContent", async () => {
   const shortLabels = FIVE_EFFORTS.map((r) => shortEffortLabel(r));
   assert.equal(new Set(shortLabels).size, FIVE_EFFORTS.length, `all 5 short labels are unique (${shortLabels.join(", ")})`);
   for (const rung of FIVE_EFFORTS) {
@@ -535,7 +535,16 @@ test("ComposerEffortChip distinguishes all 5 effort rungs via data-effort-short 
     const btn = effortTrigger();
     assert.equal(btn.getAttribute("aria-label"), "effort");
     assert.equal(btn.textContent, rung, "effort trigger textContent stays exact raw CLI identifier");
-    assert.equal(btn.querySelector("[data-effort-value]")?.getAttribute("data-effort-short"), shortEffortLabel(rung));
+    const shortEl = btn.querySelector<HTMLElement>("[data-effort-short]");
+    assert.ok(shortEl, "separate short-label element renders");
+    assert.equal(shortEl.getAttribute("aria-hidden"), "true", "short label is aria-hidden");
+    assert.equal(shortEl.getAttribute("data-effort-short"), shortEffortLabel(rung));
+    const descId = btn.getAttribute("aria-describedby");
+    assert.ok(descId, "effort trigger sets aria-describedby");
+    const descEl = document.getElementById(descId);
+    assert.ok(descEl, "aria-describedby target exists in DOM");
+    assert.match(descEl.className, /\bsr-only\b/, "description uses sr-only instead of display:none");
+    assert.ok((descEl.textContent ?? "").includes(rung), `accessible description carries full rung "${rung}" independently of title`);
   }
 });
 
@@ -611,8 +620,8 @@ test("ComposerBox bounds attachment strip height, allows bottom bar wrapping, ke
   await click(customOpt);
   const input = container.querySelector<HTMLInputElement>('input[aria-label="custom model id"]');
   assert.ok(input, "custom model input renders");
-  assert.match(input.className, /\bmax-w-(?:full|48|36|32)\b/, "custom model input is capped to container width");
-  assert.match(input.className, /\bmax-md:max-w-32\b/, "custom model input is capped on narrow 390px viewports");
+  assert.match(input.className, /\bmax-w-full\b/, "custom model input is capped to container width");
+  assert.match(input.className, /\bmin-w-0\b/, "custom model input can shrink on narrow 390px viewports");
   assert.doesNotMatch(input.className, /\bshrink-0\b/, "custom model input can shrink on narrow viewports");
 });
 
