@@ -192,7 +192,7 @@ export function PhraseInput({ value, onChange, onCheck }: { value: string; onCha
       {suggestions.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {suggestions.map((w) => (
-            <button key={w} type="button" onClick={() => complete(w)} className="px-1.5 py-0.5 font-mono text-2xs text-muted shadow-[inset_0_0_0_1px_var(--color-border)] hover:text-fg">
+            <button key={w} type="button" onClick={() => complete(w)} className="rounded-sm px-1.5 py-0.5 font-mono text-2xs text-muted shadow-[inset_0_0_0_1px_var(--color-border)] hover:text-fg">
               {w}
             </button>
           ))}

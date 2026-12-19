@@ -91,7 +91,7 @@ function LimitEventRow({ event, accountName }: { event: AccountLimitEvent; accou
         The whole message, wrapped rather than clipped: collecting the CLIs'
         real wording is what this log is for.
       */}
-      <pre className="mt-2 border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg select-text">
+      <pre className="mt-2 rounded-sm border border-border bg-raised px-2.5 py-1.5 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-fg select-text">
         {event.raw}
       </pre>
     </li>
@@ -190,10 +190,10 @@ export function LimitEventsPanel({
             </SettingsNote>
           )}
           {events.isSuccess && list.length === 0 && (
-            <p className="mt-2 border border-border px-3 py-3 text-xs text-muted">{t("no limit messages recorded yet")}</p>
+            <p className="mt-2 rounded-md border border-border px-3 py-3 text-xs text-muted">{t("no limit messages recorded yet")}</p>
           )}
           {list.length > 0 && (
-            <ul className="mt-2 divide-y divide-border border border-border">
+            <ul className="mt-2 divide-y divide-border overflow-hidden rounded-md border border-border">
               {list.map((event) => (
                 <LimitEventRow key={event.id} event={event} accountName={nameOf(event.accountId)} />
               ))}

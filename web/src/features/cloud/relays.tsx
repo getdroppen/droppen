@@ -78,7 +78,7 @@ export function RelaySection({ pool, machine, channel, bare = false }: { pool: R
       {!bare && (
         <span className="flex items-center gap-2 font-mono text-xs text-fg">
           {t("Relays")}
-          <span className="px-1 text-[10px] tracking-[0.08em] text-fg uppercase shadow-[inset_0_0_0_1px_var(--color-border-strong)]">{t("this device")}</span>
+          <span className="rounded-sm px-1 text-[10px] tracking-[0.08em] text-fg uppercase shadow-[inset_0_0_0_1px_var(--color-border-strong)]">{t("this device")}</span>
         </span>
       )}
       <ul role="radiogroup" aria-label={t("Relays")} className="flex flex-col">

@@ -329,7 +329,7 @@ export function AccountRow({
               onKeyDown={onHandleKeyDown}
               onBlur={onHandleBlur}
               className={cn(
-                "flex size-6 shrink-0 touch-none items-center justify-center text-faint hover:text-fg pointer-coarse:size-9 disabled:cursor-default disabled:opacity-30",
+                "flex size-6 shrink-0 touch-none items-center justify-center rounded-sm text-faint hover:text-fg pointer-coarse:size-9 disabled:cursor-default disabled:opacity-30",
                 isKeyboardGrabbed ? "bg-hover text-fg" : "cursor-grab active:cursor-grabbing",
               )}
             >
@@ -381,7 +381,7 @@ export function AccountRow({
             {accountQuota?.blocked === true && (
               <span
                 data-signal="failed"
-                className="shrink-0 bg-danger/15 px-1 py-0.5 font-mono text-[10px] leading-none text-danger"
+                className="shrink-0 rounded-sm bg-danger/15 px-1 py-0.5 font-mono text-[10px] leading-none text-danger"
                 title={t("Codex is refusing ordinary usage on this account until the window resets.")}
               >
                 {t("blocked")}

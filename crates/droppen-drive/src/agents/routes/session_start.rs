@@ -129,7 +129,13 @@ pub async fn start_agent_session(
     };
 
     let Some(key_raw) = idempotency_key else {
-        return execute_start_session(ctx, None).await.map(Json);
+        // On a task of its own, as a start under a key is: an agent can take
+        // minutes to start, and the session it starts for a caller that went
+        // away meanwhile is started, and its first message run, all the same.
+        return tokio::spawn(execute_start_session(ctx, None))
+            .await
+            .unwrap_or_else(|_| Err(ApiError::internal("failed to start the agent session")))
+            .map(Json);
     };
 
     let fallback_cwd = ctx.resolved_cwd.clone();

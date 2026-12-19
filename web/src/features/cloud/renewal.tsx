@@ -319,7 +319,7 @@ export function RenewPanel({
   };
   if (done) {
     return (
-      <div data-testid={`renew-done-${host}`} data-signal="ok" className="flex flex-col gap-1 border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
+      <div data-testid={`renew-done-${host}`} data-signal="ok" className="flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
         <span className="font-mono text-xs text-ok">{t("{{id}} has a new identity key", { id: host })}</span>
         <span className="text-xs leading-5 text-muted">
           {t("A device that could control {{id}} may have read its Claude login and SSH keys: change them where they were issued.", { id: host })}
@@ -331,7 +331,7 @@ export function RenewPanel({
     );
   }
   return (
-    <div role="dialog" data-testid={`renew-${host}`} className="flex flex-col gap-2 border border-border p-3">
+    <div role="dialog" data-testid={`renew-${host}`} className="flex flex-col gap-2 rounded-md border border-border p-3">
       <span className="font-mono text-xs text-fg">{t("renew the identity key of {{id}}?", { id: host })}</span>
       <p className="text-xs leading-5 text-muted">
         {t("It gets a new identity key and keeps its name, its settings and its copies. A device that copied the old key can no longer sign in as it, nor read anything new.")}
@@ -391,7 +391,7 @@ export function EnterCode({ host, onCode, onCancel }: { host: string; onCode: (c
       role="alertdialog"
       data-testid={`renew-code-${host}`}
       data-signal="warn"
-      className="flex flex-col gap-2 border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]"
+      className="flex flex-col gap-2 rounded-md border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]"
       onSubmit={(e) => {
         e.preventDefault();
         if (ready) onCode(code);
@@ -446,7 +446,7 @@ export function AlwaysConfirmSetting({
   const [local, setLocal] = useState(() => account.localAssured());
   // Renewing on their own is asked about first: every device of the account is asked "is this you?" after.
   const [askingOff, setAskingOff] = useState(false);
-  const badge = "px-1 text-[10px] tracking-[0.08em] text-fg uppercase shadow-[inset_0_0_0_1px_var(--color-border-strong)]";
+  const badge = "rounded-sm px-1 text-[10px] tracking-[0.08em] text-fg uppercase shadow-[inset_0_0_0_1px_var(--color-border-strong)]";
   const write = async (on: boolean) => {
     setBusy(true);
     setError(null);
@@ -464,7 +464,7 @@ export function AlwaysConfirmSetting({
     <div className="flex flex-col gap-3 border-b border-border px-6 py-3.5 max-md:px-4">
       {!chosen && (
         // §5.6 「打开的顺序」: nothing renews on its own until an admin chose, once, either way.
-        <div data-testid="renewal-policy-choose" data-signal="warn" className="flex flex-col gap-2 border border-border p-3 shadow-[inset_2px_0_0_var(--color-warn)]">
+        <div data-testid="renewal-policy-choose" data-signal="warn" className="flex flex-col gap-2 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-warn)]">
           <span className="font-mono text-xs text-fg">{t("Choose how identity keys are renewed")}</span>
           <span className="text-xs leading-5 text-muted">{t("Until you choose, no device that runs AI renews its identity key on its own.")}</span>
           <span className="flex flex-wrap gap-2">

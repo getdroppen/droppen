@@ -430,7 +430,7 @@ function RowDetailsBody({
                   type="button"
                   onClick={() => onOpenSession?.(row)}
                   disabled={!onOpenSession}
-                  className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-1 text-left hover:bg-hover pointer-coarse:py-2"
+                  className="-mx-1.5 grid w-[calc(100%+0.75rem)] grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-sm px-1.5 py-1 text-left hover:bg-hover pointer-coarse:py-2"
                 >
                   <span className={cn("truncate text-xs text-fg", unreadCountOf(row) > 0 && "font-semibold")}>{row.title}</span>
                   <span className="flex items-center gap-1.5">
@@ -702,7 +702,7 @@ export function DeviceRow({
         data-host={view.host ? "" : undefined}
         data-limited={view.limited ? "" : undefined}
         data-status={status}
-        className="min-w-0 self-start @min-[44rem]/devices:border @min-[44rem]/devices:border-border @min-[44rem]/devices:p-4"
+        className="min-w-0 self-start @min-[44rem]/devices:rounded-md @min-[44rem]/devices:border @min-[44rem]/devices:border-border @min-[44rem]/devices:p-4"
       >
         <div className="group/summary flex h-14 min-w-0 items-center gap-3 @min-[44rem]/devices:h-auto @min-[44rem]/devices:min-h-11">
           <Icon aria-hidden="true" className={cn("size-4 shrink-0", removed ? "text-faint" : "text-muted")} />
@@ -735,8 +735,10 @@ export function DeviceRow({
       data-current={view.self ? "" : undefined}
       aria-current={view.self ? "true" : undefined}
       className={cn(
-        "group/row min-w-0 self-start @min-[44rem]/devices:border @min-[44rem]/devices:border-border @min-[44rem]/devices:p-4 @min-[44rem]/devices:hover:border-border-strong",
-        view.self && "@min-[44rem]/devices:shadow-[inset_1px_0_0_var(--color-fg)]",
+        // From 44rem a card: the card surface, its corner and elevation; the
+        // current device keeps its 1px ink line inside the card's shadow.
+        "group/row min-w-0 self-start @min-[44rem]/devices:rounded-md @min-[44rem]/devices:border @min-[44rem]/devices:border-border-card @min-[44rem]/devices:bg-card @min-[44rem]/devices:p-4 @min-[44rem]/devices:hover:border-border-strong",
+        view.self ? "@min-[44rem]/devices:shadow-[inset_1px_0_0_var(--color-fg),var(--elevation-card)]" : "@min-[44rem]/devices:shadow-card",
       )}
     >
       {/*
@@ -771,7 +773,7 @@ export function DeviceRow({
             <span data-testid="row-badges" className="hidden min-w-0 shrink flex-wrap items-center gap-1.5 overflow-hidden @min-[44rem]/devices:inline-flex">
               <RowBadges view={view} />
               {openWarnings && (
-                <span data-signal="warn" className="inline-flex h-3.5 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">
+                <span data-signal="warn" className="inline-flex h-3.5 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">
                   {t("re-enroll it")}
                 </span>
               )}

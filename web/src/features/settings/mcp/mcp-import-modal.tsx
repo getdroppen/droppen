@@ -265,7 +265,7 @@ function McpImportModalBody({
       )}
 
       {rows.length === 0 ? (
-        <div data-mcp-import-empty="" className="border border-border p-3">
+        <div data-mcp-import-empty="" className="rounded-md border border-border p-3">
           <p className="text-xs leading-[18px] text-muted">
             {t("No importable extra MCP servers were found in Claude Code configuration. Built-in Droppen entries and project-level configs are skipped automatically.")}
           </p>

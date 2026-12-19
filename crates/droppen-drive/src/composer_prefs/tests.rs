@@ -1,8 +1,41 @@
 use super::*;
 
+/// What a message on its way ran under, kept only where nothing came after.
+mod sending;
+/// Stale picks cleared only as the resume read them.
+mod stale;
+
+/// The paths of instance `name`'s server on `home`, a temporary directory of
+/// the test's own, returned only once both databases they name, the
+/// instance's and the machine's state one, are under `home` and neither
+/// `DROPPEN_CONFIG_DIR` nor `DROPPEN_DATA_DIR` is set in this process.
+/// [`Paths`] follows either: these tests would then change another
+/// install's picks, and the boot tests make an identity and forget messages
+/// on their way in its files. This fails before anything is opened or
+/// written instead. Every store these tests make has its paths from here.
+fn paths_on(home: &tempfile::TempDir, name: &str) -> Arc<Paths> {
+    let paths = Paths::for_instance(home.path().to_path_buf(), name);
+    for db in [paths.instance_db(), paths.config_db()] {
+        assert!(
+            db.starts_with(home.path()),
+            "{} is outside the test's home {}: unset DROPPEN_CONFIG_DIR and DROPPEN_DATA_DIR to run these tests",
+            db.display(),
+            home.path().display()
+        );
+    }
+    for variable in ["DROPPEN_CONFIG_DIR", "DROPPEN_DATA_DIR"] {
+        assert!(
+            std::env::var_os(variable).is_none(),
+            "{variable} is set in this test process, so these tests would use another install's files: unset it to run them"
+        );
+    }
+    Arc::new(paths)
+}
+
+/// A store on a home of its own ([`paths_on`]).
 fn store() -> (tempfile::TempDir, ComposerPrefsStore) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = ComposerPrefsStore::new(Arc::new(Paths::new(dir.path().to_path_buf())));
+    let store = ComposerPrefsStore::new(paths_on(&dir, droppen_instance::instance::DEFAULT_INSTANCE));
     (dir, store)
 }
 
@@ -137,8 +170,8 @@ async fn one_session_s_choice_reads_as_the_document_has_it() {
 #[tokio::test]
 async fn a_pick_is_still_there_through_a_fresh_connection() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let paths = Paths::new(dir.path().to_path_buf());
-    let store = ComposerPrefsStore::new(Arc::new(paths.clone()));
+    let paths = paths_on(&dir, droppen_instance::instance::DEFAULT_INSTANCE);
+    let store = ComposerPrefsStore::new(paths.clone());
     store
         .update(Source::Claude, ModelRule::NAMED, Some("abc"), &choice(Some("opus"), None))
         .await

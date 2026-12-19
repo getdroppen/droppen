@@ -666,7 +666,7 @@ export function DevicesPanel({ account, link }: DevicesPanelProps) {
         )}
       </section>
       {section.kind === "list" && done && (
-        <div data-testid="change-report" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:mx-4">
+        <div data-testid="change-report" data-signal="ok" className="mx-6 my-4 flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)] max-md:mx-4">
           <span className="font-mono text-xs text-ok">{done.title}</span>
           <ReportLines report={done.report} t={t} />
           <Button variant="ghost" className="self-start" onClick={() => setDone(null)}>
@@ -737,7 +737,7 @@ function AddHead({ title, onBack }: { title: string; onBack: () => void }) {
   const { t } = useTranslation();
   return (
     <div className="flex h-12 items-center gap-3 border-b border-border px-6 max-md:px-4">
-      <button type="button" onClick={onBack} title={t("back")} aria-label={t("back")} className="flex size-6 items-center justify-center text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
+      <button type="button" onClick={onBack} title={t("back")} aria-label={t("back")} className="flex size-6 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
         <ArrowLeftIcon className="size-3.5" />
       </button>
       <h2 className="text-base leading-6 font-semibold text-fg">{title}</h2>
@@ -760,14 +760,15 @@ export function AddChooser({ onPick, onCancel }: { onPick: (kind: "addBrowser" |
           {t("cancel")}
         </button>
       </div>
-      <div className="grid grid-cols-2 max-md:grid-cols-1">
+      {/* Two cards side by side (stacked on a phone), not two halves of a ruled band. */}
+      <div className="grid grid-cols-2 gap-3 px-6 py-4 max-md:grid-cols-1 max-md:gap-2 max-md:px-4">
         {choices.map(({ kind, testId, Icon, title, body }) => (
           <button
             key={kind}
             type="button"
             data-testid={testId}
             onClick={() => onPick(kind)}
-            className="group flex items-start gap-3 border-border px-6 py-4 text-left first:border-r hover:bg-hover max-md:px-4 max-md:first:border-r-0 max-md:first:border-b"
+            className="group flex items-start gap-3 rounded-md border border-border p-4 text-left hover:bg-hover"
           >
             <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted group-hover:text-fg" />
             <span className="flex min-w-0 flex-1 flex-col gap-1">
@@ -1040,7 +1041,7 @@ function RemoveDevice({
   const renewing = v3 && account.chain ? hostsExposedBy(account.chain, device).filter((h) => account.renews?.(h) === true) : [];
   if (report) {
     return (
-      <div data-signal="ok" className="flex flex-col gap-1 border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
+      <div data-signal="ok" className="flex flex-col gap-1 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
         <span className="font-mono text-xs text-ok">{t("removed {{id}}", { id: device })}</span>
         <ReportLines report={report} t={t} />
         <div className="flex gap-2">
@@ -1057,7 +1058,7 @@ function RemoveDevice({
     );
   }
   return (
-    <div data-signal="failed" data-testid="remove-device" className="flex flex-col gap-2 border border-border bg-danger/4 p-3 shadow-[inset_2px_0_0_var(--color-danger)]">
+    <div data-signal="failed" data-testid="remove-device" className="flex flex-col gap-2 rounded-md border border-border bg-danger/4 p-3 shadow-[inset_2px_0_0_var(--color-danger)]">
       <span className="font-mono text-xs text-danger">{t("remove {{id}}?", { id: device })}</span>
       {fingerprint && <Fingerprint value={fingerprint} />}
       <p className="text-xs leading-5 text-muted">

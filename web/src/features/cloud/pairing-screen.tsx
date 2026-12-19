@@ -261,7 +261,7 @@ function PairingAttempt({
   const body = (() => {
     if (state.kind === "paired") {
       return (
-        <div data-signal="ok" className="flex flex-col gap-2 border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
+        <div data-signal="ok" className="flex flex-col gap-2 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
           <span className="flex items-center gap-1.5 font-mono text-xs text-ok">
             <CheckIcon className="size-3.5" />
             {t("paired")}
@@ -311,7 +311,7 @@ function PairingAttempt({
         <div className="flex flex-col gap-2">
           <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open my devices → add a browser or phone, and scan this code — or paste its text there.")}</p>
           <QrCode text={state.text} label={t("pairing code for this device")} />
-          <code data-testid="pairing-text" className="max-h-16 overflow-y-auto border border-border bg-raised p-2 font-mono text-2xs break-all text-fg select-all">
+          <code data-testid="pairing-text" className="max-h-16 overflow-y-auto rounded-sm border border-border bg-raised p-2 font-mono text-2xs break-all text-fg select-all">
             {state.text}
           </code>
           <CopyButton text={state.text} label={t("copy the text")} />
@@ -348,7 +348,7 @@ function PairingAttempt({
         {again && !settled && (
           <Note tone="warn">
             <span data-testid="no-keys" className="flex items-center gap-2 font-mono text-xs text-warn-fg">
-              <span className="inline-flex h-4 items-center bg-warn px-1 text-[10px] leading-none font-semibold text-on-signal">{t("needs you")}</span>
+              <span className="inline-flex h-4 items-center rounded-sm bg-warn px-1 text-[10px] leading-none font-semibold text-on-signal">{t("needs you")}</span>
               {t("in the account, but no keys here yet")}
             </span>
             <p className="text-xs leading-5 text-muted">
@@ -412,7 +412,7 @@ export function CodeShown({
   return (
     <div className="flex flex-col gap-2">
       <p className="text-xs leading-5 text-muted">{t("On a device already in this account, open my devices → add a browser or phone → enter a code, and type:")}</p>
-      <div data-testid="pairing-code" className="border border-border p-4 text-center font-mono text-[40px] leading-none font-semibold tracking-[0.12em] text-fg select-all max-md:text-[32px]">
+      <div data-testid="pairing-code" className="rounded-md border border-border p-4 text-center font-mono text-[40px] leading-none font-semibold tracking-[0.12em] text-fg select-all max-md:text-[32px]">
         {state.code.slice(0, 4)} {state.code.slice(4)}
       </div>
       <p className="text-2xs text-faint">

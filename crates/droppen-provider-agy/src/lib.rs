@@ -45,16 +45,17 @@ use droppen_provider::idle_exit::IdlePolicyOverride;
 use droppen_provider::models::{StartedOn, TURBO_PERMISSION};
 use droppen_provider::{
     require_provider, AccountChoice, ArchiveCleanup, Capabilities, DriverStatesBuilder, InjectError, InjectionRegistry, PermissionOutcome,
-    PermissionReply, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, StartAt,
+    PermissionReply, Placement, Provider, ProviderRuns, Run, RunHost, SendOptions, SendTo, Sent, SpawnDecoration, SpawnGate, StartAt,
 };
 use droppen_sessions::{Injection, Source};
 use futures_util::future::BoxFuture;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use crate::driver::{Driver, DriverInit, Handle, Message, State};
+use crate::driver::{Cmd, Driver, DriverInit, Handle, Message, State};
 use crate::models::AgyModels;
 
-pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long Antigravity may take to start and open a session, as any ACP agent.
+pub(crate) const START_TIMEOUT: Duration = droppen_provider::AGENT_START_TIMEOUT;
 
 /// Launch configuration for one `agy acp` child process.
 pub(crate) struct AgyLaunchSpec {
@@ -138,6 +139,8 @@ pub struct AgyRuns {
     options_cache: OptionCache,
     idle_exit_override: IdlePolicyOverride,
     pub(crate) process_cache: ProcessTableCache,
+    #[cfg(test)]
+    driver_starts: Mutex<Option<Arc<testing::StartHold>>>,
 }
 
 impl AgyRuns {
@@ -151,6 +154,8 @@ impl AgyRuns {
             options_cache: OptionCache::new(),
             idle_exit_override: IdlePolicyOverride::from_env(),
             process_cache: ProcessTableCache::default(),
+            #[cfg(test)]
+            driver_starts: Mutex::new(None),
         })
     }
 
@@ -220,19 +225,67 @@ impl AgyRuns {
         self.idle_exit_override.set(value);
     }
 
+    /// Hold every session driver started from now on before it takes its
+    /// first command, until the hold returned lets it go.
+    #[cfg(test)]
+    pub(crate) fn hold_driver_starts(&self) -> Arc<testing::StartHold> {
+        let hold = Arc::new(testing::StartHold::new());
+        *self.driver_starts.lock().unwrap_or_else(|e| e.into_inner()) = Some(hold.clone());
+        hold
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn at_driver_start(&self) {
+        let hold = self.driver_starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hold) = hold {
+            hold.hold().await;
+        }
+    }
+
     /// Start a brand-new Antigravity session, resolving its account via the
     /// rotation pool when no explicit account was named.
+    ///
+    /// The session's place is taken under the spawn gate, with its first
+    /// message in it, and Antigravity started and the session opened outside
+    /// the gate, as a reopened session's is: opening one can take minutes,
+    /// which no other start, send or archive waits for, whatever becomes of
+    /// the request that asked for it.
     pub async fn start_session(self: &Arc<Self>, gate: &SpawnGate, cwd: &str, text: &str, options: &SendOptions) -> Result<String, InjectError> {
         let permit = gate.permit().await;
-        let workdir = session_workdir(&self.host.paths, Some(cwd));
         let account_id = self.host.resolve_account(AccountProvider::Agy, options, None).await?;
-        let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
         let session_id = new_uuid();
+        let msg = Message {
+            pinned_account: true,
+            ..build_message(text, options, account_id.clone())
+        };
+        let (placeholder, answer) = self.placeholder(&session_id, msg, options.placement());
+        #[cfg(test)]
+        self.host.step("agent placeholder", Source::Agy, Some(&session_id));
+        drop(permit);
 
+        let turbo = options.permission.as_deref() == Some(TURBO_PERMISSION);
+        let workdir = session_workdir(&self.host.paths, Some(cwd));
+        self.open_new_session(&session_id, workdir, account_id, turbo, placeholder).await?;
+        match answer.await {
+            Ok(sent) => sent.map(|_| session_id),
+            Err(_) => Err(InjectError::message("session driver stopped")),
+        }
+    }
+
+    /// Start Antigravity for the new session `session_id` on `account_id`
+    /// and open it, in `placeholder`'s place. Not under the spawn gate.
+    async fn open_new_session(
+        self: &Arc<Self>,
+        session_id: &str,
+        workdir: PathBuf,
+        account_id: Option<String>,
+        turbo: bool,
+        placeholder: Placeholder,
+    ) -> Result<Handle, InjectError> {
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
         let launch = || launch_agy(&spec, &workdir, &self.host.paths);
         let started = launch().await?;
-        let request = self.open_request(&session_id, &workdir, None).await;
+        let request = self.open_request(session_id, &workdir, None).await;
         let (started, opened) = self.open_in(started, request, launch).await?;
 
         let setup = async {
@@ -241,7 +294,7 @@ impl AgyRuns {
                 .await
                 .map_err(|e| InjectError::Internal(format!("cannot create agy-sessions directory: {e}")))?;
             let transcript_path = transcripts
-                .flat_file(&session_id)
+                .flat_file(session_id)
                 .ok_or_else(|| InjectError::Internal("generated invalid session id".into()))?;
             let transcript = Transcript::open(&transcript_path)
                 .await
@@ -249,7 +302,7 @@ impl AgyRuns {
             if let Some(acc) = account_id.as_deref() {
                 self.host
                     .accounts
-                    .bind_session_account(&session_id, Some(acc), AccountProvider::Agy)
+                    .bind_session_account(session_id, Some(acc), AccountProvider::Agy)
                     .await?;
             }
             Ok::<Transcript, InjectError>(transcript)
@@ -263,34 +316,27 @@ impl AgyRuns {
         };
 
         let mut records = vec![Record::Session {
-            id: &session_id,
+            id: session_id,
             agent: crate::mcp::AGENT_ID,
             agent_session_id: &opened.id,
             cwd: &workdir.to_string_lossy(),
         }
         .stamped()];
-        if let Some(notice) = self.mcp_notice(&session_id, &opened.dropped) {
+        if let Some(notice) = self.mcp_notice(session_id, &opened.dropped) {
             records.push(Record::McpNotice(&notice).stamped());
         }
         transcript.append(&records).await;
 
-        let handle = self.spawn_driver(SpawnDriverArgs {
-            session_id: session_id.clone(),
+        Ok(self.spawn_driver(SpawnDriverArgs {
+            session_id: session_id.to_owned(),
             workdir,
             transcript,
             started,
             opened,
-            account_id: account_id.clone(),
+            account_id,
             turbo,
-        });
-        // Release SpawnGate once the live handle is in the map so we never
-        // hold SpawnGate while awaiting the driver task (which itself may
-        // acquire SpawnGate during a respawn).
-        drop(permit);
-
-        let msg = build_message(text, options, account_id);
-        handle.send(msg, options.placement()).await?;
-        Ok(session_id)
+            placeholder,
+        }))
     }
 
     /// Send a message to an existing Antigravity session, reopening it via
@@ -316,8 +362,12 @@ impl AgyRuns {
 
         if let Some(handle) = self.handle(id) {
             let msg = build_message(text, options, explicit_account.clone());
-            if let Ok(result) = handle.try_send(msg, options.placement()).await {
-                return result;
+            if let Ok(answer) = handle.hand_over(msg, options.placement()) {
+                #[cfg(test)]
+                self.host.step("agent message handed over", Source::Agy, Some(id));
+                if let Ok(result) = answer.await {
+                    return result;
+                }
             }
         }
 
@@ -328,18 +378,39 @@ impl AgyRuns {
                 // respawn inside the driver cannot deadlock on SpawnGate.
                 drop(permit);
                 let msg = build_message(text, options, explicit_account.clone());
-                if let Ok(result) = handle.try_send(msg, options.placement()).await {
-                    return result;
+                if let Ok(answer) = handle.hand_over(msg, options.placement()) {
+                    #[cfg(test)]
+                    self.host.step("agent message handed over", Source::Agy, Some(id));
+                    if let Ok(result) = answer.await {
+                        return result;
+                    }
                 }
                 continue;
             }
 
-            let (handle, account_id) = self.cold_open_session(id, options).await?;
-            // Live handle is now registered in `self.handles`; release the
-            // gate before awaiting the driver's send reply.
+            // The session's place is taken under the gate, with this message
+            // first in it, and the session opened outside the gate: a reload
+            // replays the whole history, and may be made again in a new
+            // process, which no other start waits for. A message sent
+            // meanwhile goes behind this one; an archive finds the session
+            // starting, or this message on its way. The account it opens on
+            // is settled first, and this message runs on it, the machine's
+            // own login included: one sent meanwhile may bind the session to
+            // another, which it then switches to for that one.
+            let account_id = match explicit_account.clone() {
+                Some(account) => Some(account),
+                None => self.resolve_resume_account(id).await?,
+            };
+            let msg = Message {
+                pinned_account: true,
+                ..build_message(text, options, account_id.clone())
+            };
+            let (placeholder, answer) = self.placeholder(id, msg, options.placement());
+            #[cfg(test)]
+            self.host.step("agent placeholder", Source::Agy, Some(id));
             drop(permit);
-            let msg = build_message(text, options, account_id);
-            if let Ok(result) = handle.try_send(msg, options.placement()).await {
+            self.cold_open_session(id, options, account_id, placeholder).await?;
+            if let Ok(result) = answer.await {
                 return result;
             }
         }
@@ -360,7 +431,51 @@ impl AgyRuns {
         Ok(Some(local_id))
     }
 
-    async fn cold_open_session(self: &Arc<Self>, id: &str, options: &SendOptions) -> Result<(Handle, Option<String>), InjectError> {
+    /// Take session `id`'s place in the map for a process about to start
+    /// ([`Placeholder`]), with `message` first in it: one sent once the place
+    /// is taken goes behind it. Under the spawn gate. The driver's answer to
+    /// `message` comes on the receiver returned.
+    fn placeholder(
+        self: &Arc<Self>,
+        id: &str,
+        message: Message,
+        placement: Placement,
+    ) -> (Placeholder, oneshot::Receiver<Result<Sent, InjectError>>) {
+        let (tx, cmds) = mpsc::unbounded_channel();
+        let state = Arc::new(Mutex::new(State {
+            preparing: true,
+            ..State::default()
+        }));
+        let handle = Handle::new(tx, state.clone());
+        // In line before the place is in the map, so first. A channel whose
+        // other end is still here takes it; were it refused, the answer would
+        // end at once and the message be sent again, as when a driver stops.
+        let answer = handle.hand_over(message, placement).unwrap_or_else(|_| oneshot::channel().1);
+        self.handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned(), handle.clone());
+        self.host.announce(Source::Agy, id);
+        let placeholder = Placeholder {
+            runs: self.clone(),
+            id: id.to_owned(),
+            handle,
+            state,
+            cmds: Some(cmds),
+        };
+        (placeholder, answer)
+    }
+
+    /// Start Antigravity for session `id` on `account_id` and reopen it, or
+    /// open it anew when its agent will not, in `placeholder`'s place. Not
+    /// under the spawn gate.
+    async fn cold_open_session(
+        self: &Arc<Self>,
+        id: &str,
+        options: &SendOptions,
+        account_id: Option<String>,
+        placeholder: Placeholder,
+    ) -> Result<Handle, InjectError> {
         let transcript_path = crate::sessions::store(&self.host.paths)
             .locate_flat(id)
             .await
@@ -369,7 +484,6 @@ impl AgyRuns {
             .await
             .ok_or_else(|| InjectError::message("unreadable Antigravity session header"))?;
         let workdir = session_workdir(&self.host.paths, header.cwd.as_deref());
-        let account_id = self.resolve_resume_account(id).await?;
         let turbo = options.permission.as_deref().or(options.picks.permission.as_deref()) == Some(TURBO_PERMISSION);
 
         let spec = AgyLaunchSpec::resolve(&self.host, account_id.as_deref(), turbo).await?;
@@ -432,16 +546,16 @@ impl AgyRuns {
             transcript.append(&[Record::McpNotice(&notice).stamped()]).await;
         }
 
-        let handle = self.spawn_driver(SpawnDriverArgs {
+        Ok(self.spawn_driver(SpawnDriverArgs {
             session_id: id.to_owned(),
             workdir,
             transcript,
             started,
             opened,
-            account_id: account_id.clone(),
+            account_id,
             turbo,
-        });
-        Ok((handle, account_id))
+            placeholder,
+        }))
     }
 
     fn spawn_driver(self: &Arc<Self>, args: SpawnDriverArgs) -> Handle {
@@ -453,22 +567,24 @@ impl AgyRuns {
             opened,
             account_id,
             turbo,
+            placeholder,
         } = args;
 
-        let (tx, cmds) = mpsc::unbounded_channel();
-        let state = Arc::new(Mutex::new(State::opened(
-            opened.options,
-            opened.modes,
-            opened.available_models,
-            turbo,
-            account_id.clone(),
-        )));
-        let handle = Handle::new(tx, state.clone());
+        let opened_state = State::opened(opened.options, opened.modes, opened.available_models, turbo, account_id.clone());
+        // The message that opened the session, and those sent while it did,
+        // are in its channel already, in the order they came: the driver
+        // takes them first. Starting still, until it takes the first
+        // ([`Driver::run`]).
+        let (handle, state, cmds) = {
+            let mut placeholder = placeholder;
+            let cmds = placeholder.cmds.take().expect("a placeholder is taken over once");
+            *placeholder.state.lock().unwrap_or_else(|e| e.into_inner()) = State {
+                preparing: true,
+                ..opened_state
+            };
+            (placeholder.handle.clone(), placeholder.state.clone(), cmds)
+        };
         let mcp_refresh = handle.mcp_refresh();
-        self.handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.clone(), handle.clone());
 
         let runs_weak = Arc::downgrade(self);
         let remove_id = session_id.clone();
@@ -511,6 +627,38 @@ struct SpawnDriverArgs {
     opened: Opened,
     account_id: Option<String>,
     turbo: bool,
+    /// The place the session's handle took while it opened, with the message
+    /// that opened it first in its channel.
+    placeholder: Placeholder,
+}
+
+/// The place of a session being reopened, in [`AgyRuns::handles`] while its
+/// agent starts: the session reads as starting, the message that reopens it
+/// is first in line, one sent meanwhile waits behind it, an archive finds it
+/// busy, and no second start begins for it. Its driver takes it over
+/// ([`AgyRuns::spawn_driver`]). Dropped before then — the open failed, or was
+/// given up on — it goes, and the messages that waited on it with it, each
+/// then sent again as it would have been.
+struct Placeholder {
+    runs: Arc<AgyRuns>,
+    id: String,
+    handle: Handle,
+    state: Arc<Mutex<State>>,
+    cmds: Option<mpsc::UnboundedReceiver<Cmd>>,
+}
+
+impl Drop for Placeholder {
+    fn drop(&mut self) {
+        if self.cmds.is_none() {
+            return;
+        }
+        let mut handles = self.runs.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if handles.get(&self.id).is_some_and(|handle| handle.shares(&self.state)) {
+            handles.remove(&self.id);
+            drop(handles);
+            self.runs.host.announce(Source::Agy, &self.id);
+        }
+    }
 }
 
 fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> Message {
@@ -524,6 +672,7 @@ fn build_message(text: &str, options: &SendOptions, account: Option<String>) -> 
         effort: picked(&options.effort).or_else(|| picked(&options.picks.effort)),
         permission: picked(&options.permission).or_else(|| picked(&options.picks.permission)),
         account,
+        pinned_account: false,
         switches: 0,
         is_continuation: false,
     }

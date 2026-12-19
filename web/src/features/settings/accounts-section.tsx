@@ -298,7 +298,7 @@ export function AccountsSection({
               {t("default for new sessions")}
             </span>
           </div>
-          <div className="divide-y divide-border border border-border">
+          <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
             {CLI_PROVIDERS.map((provider) => (
               <DefaultProviderRow
                 key={provider}
@@ -352,7 +352,7 @@ export function AccountsSection({
 
         {data ? (
           orderedAccounts.length > 0 ? (
-            <ul ref={listRef} data-account-list="" className="divide-y divide-border border border-border">
+            <ul ref={listRef} data-account-list="" className="divide-y divide-border overflow-hidden rounded-md border border-border">
               {orderedAccounts.map((account, index) => {
                 const provider = accountProvider(account);
                 const isPointerDrag = dragState?.mode === "pointer";
@@ -398,14 +398,14 @@ export function AccountsSection({
               })}
             </ul>
           ) : (
-            <p className="border border-border px-3 py-4 text-xs text-muted">{t("no accounts yet")}</p>
+            <p className="rounded-md border border-border px-3 py-4 text-xs text-muted">{t("no accounts yet")}</p>
           )
         ) : isPending ? (
-          <div className="border border-border px-3 py-4">
+          <div className="rounded-md border border-border px-3 py-4">
             <Spinner />
           </div>
         ) : isError ? (
-          <SettingsNote as="p" mono={false} tone="danger" className="border border-border px-3 py-3 text-xs">
+          <SettingsNote as="p" mono={false} tone="danger" className="rounded-md border border-border px-3 py-3 text-xs">
             {error instanceof Error && error.message ? error.message : t("failed to load accounts")}
           </SettingsNote>
         ) : null}

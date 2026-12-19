@@ -389,10 +389,10 @@ impl RemoteHandApp {
                 // Who this server is, minted once and kept for ever after.
                 // Under the lock like everything else here: it writes to the
                 // instance's database, and a throwaway in-process server must
-                // not mint an identity into the real one's file. Nothing reads
-                // the uuid yet — see [`droppen_instance::identity`] for why it is written
-                // before anything does.
-                droppen_instance::identity::ensure(&paths);
+                // not mint an identity into the real one's file. The composer
+                // store tells this server's runs from another's by its uuid
+                // (below); see [`droppen_instance::identity`] for the rest.
+                let identity = droppen_instance::identity::ensure(&paths);
                 // The directories the user adopted for a CLI found off the
                 // PATH, back on every child's PATH. Under the lock because the
                 // PATH is the whole process's: a throwaway in-process server
@@ -411,6 +411,22 @@ impl RemoteHandApp {
                 // owner's move, like the adoptions: a throwaway server must not
                 // stop the real one's.
                 state.drive.mcp.reclaim_hosted();
+                // What an earlier run of this server that died left counted
+                // of the messages it had on their way: never settled, it would
+                // keep their sessions' composer marks for ever. An owner's move
+                // too: only with the lock held have this server's other runs
+                // surely ended. They are told from another server's by its
+                // identity, not its name, which a server with a data directory
+                // of its own can share; without one, nothing is forgotten.
+                match &identity {
+                    Some(identity) => {
+                        let reclaimed = state.drive.composer.reclaim_exited_runs(&identity.uuid);
+                        if reclaimed > 0 {
+                            tracing::info!(sessions = reclaimed, "forgot the messages an earlier run left on their way");
+                        }
+                    }
+                    None => tracing::warn!("this server's identity is unknown; what its earlier runs left on their way is kept"),
+                }
                 let (adopted_terminals, runs, adopted_apps, _) = tokio::join!(
                     state.terminals.readopt_all(),
                     state.drive.providers.adopt_all(),

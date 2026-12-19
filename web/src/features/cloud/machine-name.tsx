@@ -437,7 +437,7 @@ export function RenameMachineForm({
     }
   };
   const icon = "size-3.5";
-  const button = "flex size-9 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg disabled:opacity-40";
+  const button = "flex size-9 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg disabled:opacity-40";
   return (
     <form onSubmit={submit} data-testid="rename-machine" className="flex min-w-0 flex-wrap items-center gap-1">
       <input
@@ -455,7 +455,7 @@ export function RenameMachineForm({
         placeholder={t("empty: the device's hostname")}
         spellCheck={false}
         disabled={busy}
-        className="h-9 min-w-0 flex-1 border border-border bg-bg px-2 font-mono text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none max-md:text-base"
+        className="h-9 min-w-0 flex-1 rounded-sm border border-border bg-bg px-2 font-mono text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none max-md:text-base"
       />
       <button type="submit" disabled={busy} title={t("save")} aria-label={t("save")} className={button}>
         {busy ? <CircleNotchIcon className={cn(icon, "animate-spin")} /> : <CheckIcon className={icon} />}
@@ -528,13 +528,13 @@ export function MachineNotes({
     <div className="flex min-w-0 flex-col gap-1" data-old-key={oldKey ? "" : undefined} data-chain-alarm={alarm ? "" : undefined}>
       {alarm && (
         <span role="alert" data-signal="alarm" data-testid={`chain-alarm-${id}`} className="flex min-w-0 items-center gap-2 text-2xs text-muted" title={alarm.what}>
-          <span className="inline-flex h-4 shrink-0 items-center bg-danger px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("chain alarm")}</span>
+          <span className="inline-flex h-4 shrink-0 items-center rounded-sm bg-danger px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("chain alarm")}</span>
           <span className="truncate">{t("it was shown a device chain that conflicts with its own: {{what}}", { what: alarm.what })}</span>
         </span>
       )}
       {oldKey && (
         <span data-signal="warn" className="flex min-w-0 items-center gap-2 text-2xs text-muted">
-          <span className="inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("old key")}</span>
+          <span className="inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("old key")}</span>
           <span className="truncate">{t("it still uses an old key — open it to update")}</span>
         </span>
       )}

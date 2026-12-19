@@ -24,6 +24,45 @@ pub(crate) fn agy_bin_override(home: &Path) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+/// Where a test holds every session driver that starts, before it takes its
+/// first command, until [`StartHold::release`]
+/// ([`crate::AgyRuns::hold_driver_starts`]).
+#[cfg(test)]
+pub(crate) struct StartHold {
+    waiting: std::sync::atomic::AtomicUsize,
+    release: tokio::sync::Semaphore,
+}
+
+#[cfg(test)]
+impl StartHold {
+    pub(crate) fn new() -> Self {
+        Self {
+            waiting: std::sync::atomic::AtomicUsize::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
+
+    /// Hold a driver here until it is let go.
+    pub(crate) async fn hold(&self) {
+        use std::sync::atomic::Ordering;
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        if let Ok(permit) = self.release.acquire().await {
+            permit.forget();
+        }
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// How many drivers are held here.
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Let one held driver go on.
+    pub(crate) fn release(&self) {
+        self.release.add_permits(1);
+    }
+}
+
 /// RAII guard registering a fake `agy` executable for a single test `home`
 /// directory so parallel integration tests never race on `PATH` or global env.
 pub struct AgyBinGuard {

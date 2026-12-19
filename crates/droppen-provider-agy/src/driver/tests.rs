@@ -449,6 +449,7 @@ fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
         effort: None,
         permission: None,
         account: None,
+        pinned_account: false,
         switches: 0,
         is_continuation: false,
     });
@@ -461,6 +462,7 @@ fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
         effort: None,
         permission: None,
         account: None,
+        pinned_account: false,
         switches: 1,
         is_continuation: true,
     });
@@ -473,6 +475,7 @@ fn queued_preview_truncates_without_ellipsis_and_excludes_continuations() {
         effort: None,
         permission: None,
         account: None,
+        pinned_account: false,
         switches: 0,
         is_continuation: false,
     });

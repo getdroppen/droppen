@@ -754,6 +754,8 @@ export function SettingsView() {
     <>
       <Panel className="max-md:hidden">
         <PanelHeader title={t("Settings")} />
+        {/* Rows like the session list's: 4px corners, inset 8px from the
+            panel's edges, a 1px gap instead of a rule (docs/ui-spec.md §3). */}
         <div className="flex flex-col">
           {sections.map((id) => (
             <button
@@ -762,8 +764,8 @@ export function SettingsView() {
               data-settings-section={id}
               onClick={() => setSection(id)}
               className={cn(
-                "flex h-8 items-center border-b border-border px-3 text-left text-[13px] hover:bg-hover",
-                section === id ? "!bg-fg font-medium text-bg" : "text-fg",
+                "mx-2 mb-px flex h-8 items-center rounded-sm px-3 text-left text-[13px] hover:bg-hover",
+                section === id ? "!bg-selected font-medium text-fg" : "text-fg",
               )}
             >
               {t(SECTION_LABEL[id])}
