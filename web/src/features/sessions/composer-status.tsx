@@ -46,7 +46,7 @@ export function ContextRing({
       aria-valuemax={100}
       aria-valuenow={rounded}
       data-signal={pct >= 60 ? "context" : undefined}
-      className={cn("flex h-6 shrink-0 items-center gap-1 px-1.5", tone)}
+      className={cn("flex h-7 shrink-0 items-center gap-1 rounded-sm px-1.5", tone)}
       title={label}
     >
       <StackIcon aria-hidden="true" className={cn("size-3 shrink-0", pct < 60 && "text-faint")} />
@@ -120,7 +120,7 @@ export function ChecklistChip({
       <PopoverTrigger
         title={t("task checklist")}
         aria-label={t("task checklist")}
-        className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+        className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
       >
         <ListChecksIcon aria-hidden="true" className="size-3 shrink-0" />
         <span className="tabular-nums">

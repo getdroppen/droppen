@@ -57,15 +57,18 @@ export function AgentSelect({
         title={selected?.failing ? `${selected.label}: ${selected.failing}` : t("agent")}
         data-chip="agent"
         data-signal={selected?.failing ? "failed" : undefined}
-        iconClassName={selected?.failing ? "text-danger" : undefined}
-        className={cn(selected?.failing && "text-danger hover:text-danger data-[popup-open]:text-danger")}
+        iconClassName={cn(selected?.failing && "text-danger", "max-md:hidden")}
+        className={cn(
+          "h-7.5 gap-1.5 rounded-sm px-2.5 font-sans text-[13px] data-[popup-open]:bg-selected max-md:px-2",
+          selected?.failing && "text-danger hover:text-danger data-[popup-open]:text-danger",
+        )}
       >
-        <SelectValue className="max-w-48">
+        <SelectValue className="max-w-44">
           {() =>
             selected ? (
               <span className="flex min-w-0 items-center gap-1.5">
-                <GlyphIcon glyph={selected.glyph} />
-                <span className="min-w-0 truncate">{selected.label}</span>
+                <GlyphIcon glyph={selected.glyph} className="size-3.5" />
+                <span className="min-w-0 truncate max-md:hidden">{selected.label}</span>
               </span>
             ) : (
               value

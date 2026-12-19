@@ -9,7 +9,8 @@ import { useTranslation } from "react-i18next";
 import { ApiError, errorText } from "@/api/errors";
 import { safeLocalStorage } from "@/lib/storage";
 import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
-import { ChecklistChip, ComposerChoiceChips, ComposerQuota, ContextRing, useComposerChoice } from "@/features/sessions/composer-controls";
+import { ComposerChoiceChips, ComposerPermissionChip, useComposerChoice } from "@/features/sessions/composer-controls";
+import { SessionComposerTray } from "@/features/sessions/composer-tray";
 import {
   attachmentPaths,
   ComposerBox,
@@ -171,7 +172,9 @@ function ComposerDraftBox({
   disabled,
   placeholder,
   onSubmit,
+  tray,
   chips,
+  rightChips,
   sendBase,
 }: {
   draftKey: string;
@@ -184,7 +187,9 @@ function ComposerDraftBox({
   disabled: boolean;
   placeholder: string;
   onSubmit: () => void;
+  tray?: ReactNode;
   chips: ReactNode;
+  rightChips?: ReactNode;
   sendBase: {
     disabled: boolean;
     label: string;
@@ -256,6 +261,7 @@ function ComposerDraftBox({
 
   return (
     <ComposerBox
+      tray={tray}
       attachments={attachments}
       text={text}
       onText={handleTextChange}
@@ -264,6 +270,7 @@ function ComposerDraftBox({
       onSubmit={onSubmit}
       placeholder={placeholder}
       chips={chips}
+      rightChips={rightChips}
       send={{
         ...sendBase,
         disabled: sendBase.disabled || (!text.trim() && attachments.attachments.length === 0),
@@ -939,15 +946,14 @@ export const Composer = memo(function Composer({
           {attachments.find((a) => a.error)?.error ?? t("upload failed")} — {t("remove the failed attachment to send")}
         </div>
       )}
-      <div className="px-3 pt-0 pb-3 max-md:px-2 max-md:pb-2">
+      <div className="px-4 pt-2 pb-3 max-md:px-2 max-md:pt-1.5 max-md:pb-2">
         {chat && (source === "claude" || source === "codex") && (
-          <p data-attachment-hint="" className="mb-1 px-2.5 font-mono text-2xs text-faint">
+          <p data-attachment-hint="" className="mb-1.5 px-2.5 font-mono text-2xs text-faint">
             {t("instant chats take PNG/JPEG/GIF/WebP images up to 5 MB and UTF-8 text files up to 100 KB — other files are refused")}
           </p>
         )}
         <ComposerDraftBox
           draftKey={draftKey}
-          // The draft as it is now: one put back while the box was not drawn (a refusal's) is what it shows, and sends.
           initialText={textRef.current}
           textRef={textRef}
           readyAttachmentsRef={readyAttachmentsRef}
@@ -967,25 +973,9 @@ export const Composer = memo(function Composer({
                     ? withSendHint(sendsAnswer ? t("type your answer…") : t("send a message to this session…"), sendHint)
                     : `${detail.sendBlockReason ?? t("session is busy")} — ${t("messages are queued")}`
           }
-          chips={<>
-            {/* These three read the machine's state, which neither a window
-                drawn from the copy nor the page on the copy has
-                (`useMachineStateIn`): the model, effort and permission would
-                be the defaults, the quota would be the local login's rather
-                than that of the account the session runs on, and its context
-                is not known. They are left out until the state is in rather
-                than shown wrong and then changed under the reader. So are the
-                pickers: a pick made from a wrong starting value would be
-                stored as the session's own choice, and one made on the copy
-                would reach nothing. The checklist is read from the machine
-                itself. */}
-            {stateIn && <>
-              <ComposerChoiceChips source={source} choice={choice} permission={!chat} />
-              <ComposerQuota source={source} accountId={detail.account?.id ?? null} />
-              <ContextRing used={detail.contextTokens} contextWindow={detail.contextWindow} />
-            </>}
-            <ChecklistChip source={source} id={id} toolTick={toolTick} />
-          </>}
+          tray={<SessionComposerTray source={source} id={id} detail={detail} chat={chat} toolTick={toolTick} stateIn={stateIn} />}
+          chips={stateIn && <ComposerChoiceChips source={source} choice={choice} permission={false} />}
+          rightChips={stateIn && !chat && <ComposerPermissionChip source={source} choice={choice} />}
           sendBase={{
             disabled: send.isPending || shut || !stateIn || questionPending || anyFailed,
             label: sendsAnswer ? t("send as your answer") : willQueue ? t("add to queue") : t("send"),

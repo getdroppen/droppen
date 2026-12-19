@@ -776,7 +776,7 @@ function PasskeyRow({
             <span className="font-mono text-2xs break-words text-faint">{meta.join(" · ")}</span>
           </div>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 max-md:pl-6.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 max-md:pl-6.5">
           {/* The switch's words stay on a phone too (a bare switch says nothing there): the label clicks it. */}
           <label className={cn("flex cursor-pointer items-center pr-1.5 font-mono text-2xs", switchHeld ? "cursor-not-allowed text-faint" : "text-muted hover:text-fg")} title={joinBlocked ?? undefined}>
             <Switch on={slot !== null} blocked={switchHeld} title={joinBlocked ?? undefined} label={t("new devices can join with it")} labelHidden testId="join-switch" onChange={(on) => void toggleJoin(on)} />

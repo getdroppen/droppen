@@ -372,7 +372,7 @@ export function QuotaBlock({
   return (
     <div
       data-quota-card={current ? "current" : "other"}
-      className={cn("border px-2 py-1.5", current ? "border-fg/40 bg-hover" : "border-border")}
+      className={cn("rounded-sm border px-2.5 py-2", current ? "border-border-strong bg-selected" : "border-border")}
     >
       {notice}
       <div className="mb-0.5 flex min-w-0 items-center gap-1.5">

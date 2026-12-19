@@ -163,9 +163,9 @@ function AccountRow({
       disabled={disabled || selected}
       onClick={onSelect}
       className={cn(
-        "flex w-full flex-col gap-0.5 rounded px-1.5 py-1 text-left font-mono text-2xs",
-        selected ? "bg-hover text-accent" : "text-fg hover:bg-hover",
-        disabled && !selected && "opacity-40",
+        "flex w-full cursor-pointer flex-col gap-0.5 rounded-sm px-2.5 py-1.5 text-left font-mono text-2xs transition-colors",
+        selected ? "bg-selected font-medium text-fg" : "text-fg hover:bg-hover",
+        disabled && !selected && "cursor-default opacity-40",
       )}
     >
       {/*
@@ -207,6 +207,8 @@ export type AccountRowsProps = {
   disabled?: boolean;
   /** A borderless trigger, for a composer's chips row (`ComposerSelect` ghost). */
   ghost?: boolean;
+  /** Tray top-bar trigger (32px, rounded-sm, matches composer tray chips). */
+  tray?: boolean;
 };
 
 /** How to sign the local login back in, said where a `local` account is signed out. */
@@ -340,6 +342,7 @@ export function AccountPicker({
   provider = "claude",
   disabled = false,
   ghost = false,
+  tray = false,
 }: AccountRowsProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -403,12 +406,13 @@ export function AccountPicker({
         aria-label={t("account")}
         data-signal={signedOutPick ? "warn" : undefined}
         className={cn(
-          ghost
-            ? "flex h-6 max-w-full shrink-0 items-center gap-1 rounded pr-1 pl-1.5 font-mono text-2xs data-[popup-open]:bg-hover"
-            : "flex h-5.5 max-w-full items-center gap-1 rounded border border-border bg-raised px-1.5 font-mono text-2xs focus:border-accent/60",
+          tray
+            ? "flex h-8 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-2 font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected data-[popup-open]:text-fg"
+            : ghost
+              ? "flex h-6 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-sm pr-1 pl-1.5 font-mono text-2xs hover:bg-hover data-[popup-open]:bg-selected data-[popup-open]:text-fg"
+              : "flex h-6 max-w-full cursor-pointer items-center gap-1 rounded-sm border border-border-field bg-bg px-1.5 font-mono text-2xs focus:border-fg",
           signedOutPick ? "text-warn-fg" : "text-muted hover:text-fg",
-          "focus:outline-none disabled:opacity-40",
-          ghost && "hover:bg-hover",
+          "focus:outline-none disabled:cursor-default disabled:opacity-40",
         )}
       >
         <span className="max-w-40 truncate">{label}</span>
@@ -424,7 +428,7 @@ export function AccountPicker({
         )}
         <CaretDownIcon className="size-2.5 shrink-0 text-faint" />
       </PopoverTrigger>
-      <PopoverContent side="bottom" className="max-h-[50vh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto">
+      <PopoverContent side={tray ? "top" : "bottom"} className="max-h-[50vh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto p-px">
         <AccountRows
           accounts={accounts}
           value={value}
