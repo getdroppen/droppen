@@ -1888,9 +1888,9 @@ async function auditComposerLayout(theme, view, context) {
       const modelValue = modelValueEl
         ? {
             text: (modelValueEl.textContent ?? "").trim(),
-            scrollWidth: Math.round(modelValueEl.scrollWidth),
-            clientWidth: Math.round(modelValueEl.clientWidth),
-            truncated: modelValueEl.scrollWidth > modelValueEl.clientWidth + 1,
+            scrollWidth: modelValueEl.scrollWidth,
+            clientWidth: modelValueEl.clientWidth,
+            truncated: modelValueEl.scrollWidth > modelValueEl.clientWidth,
           }
         : null;
       const overlaps = [];
@@ -1923,7 +1923,7 @@ async function auditComposerLayout(theme, view, context) {
       };
     });
 
-  // 1b. Session long-paths: long model name ("Model Alpha Extended 2026") renders untruncated on both desktop and 390px.
+  // 1b. Session long-paths: long model name ("Model Alpha Extended 2026") renders untruncated at 1440/1280/390.
   await page.goto(`${base}ui-audit/index.html?fixture=composer&view=session&scenario=long-paths&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
   await page.waitForFunction(
@@ -1940,10 +1940,26 @@ async function auditComposerLayout(theme, view, context) {
   ) {
     fail("composer.session-long-model.no-truncate", sessionLongMetrics, "session long-paths renders full model name (scrollWidth <= clientWidth) without overlap or clip");
   }
+  let sessionLong1280 = null;
+  if (view.name === "desktop") {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(50);
+    sessionLong1280 = await measureToolbarGeometry();
+    if (
+      sessionLong1280.overlaps.length > 0 ||
+      sessionLong1280.clipped.length > 0 ||
+      !sessionLong1280.modelValue ||
+      sessionLong1280.modelValue.truncated
+    ) {
+      fail("composer.session-long-model.no-truncate-1280", sessionLong1280, "session long-paths at 1280px renders full model name (scrollWidth <= clientWidth) without overlap or clip");
+    }
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.waitForTimeout(50);
+  }
 
   // 2. New-session full-load row (Agent + long model name + Effort + Permission + Mic + Send):
-  //    verify 30px aligned chip heights, full untruncated model value, zero overlap/clip, real Chromium Tab between the two native Selects,
-  //    closed-trigger typeahead on both chips, and keyboard scroll-into-view on End/typeahead.
+  //    verify 30px aligned chip heights, full untruncated model value at 1440/1280/390, zero overlap/clip,
+  //    real Chromium Tab between the two native Selects, closed-trigger typeahead, and keyboard scroll-into-view.
   await page.goto(`${base}ui-audit/index.html?fixture=composer&view=new&scenario=long-paths&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
   await page.waitForSelector('[data-composer-bar] [role="combobox"][aria-label="model"]', { timeout: 5_000 });
@@ -1965,6 +1981,24 @@ async function auditComposerLayout(theme, view, context) {
   }
   if (!fullLoadMetrics.modelValue || fullLoadMetrics.modelValue.truncated) {
     fail("composer.full-load.model-no-truncate", fullLoadMetrics, "full-load new-session renders full model name (scrollWidth <= clientWidth)");
+  }
+  let fullLoad1280 = null;
+  if (view.name === "desktop") {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(50);
+    fullLoad1280 = await measureToolbarGeometry();
+    if (
+      fullLoad1280.overlaps.length > 0 ||
+      fullLoad1280.clipped.length > 0 ||
+      fullLoad1280.overflow.doc > fullLoad1280.overflow.win + 1 ||
+      !fullLoad1280.modelEffortSameRow ||
+      !fullLoad1280.modelValue ||
+      fullLoad1280.modelValue.truncated
+    ) {
+      fail("composer.full-load.model-no-truncate-1280", fullLoad1280, "full-load new-session at 1280px renders full model name (scrollWidth <= clientWidth) on one row with effort and zero overlap/clip");
+    }
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.waitForTimeout(50);
   }
   const { model: mH, effort: eH, permission: pH } = fullLoadMetrics.chipHeights;
   if (mH === null || eH === null || pH === null || Math.abs(mH - 30) > 1 || Math.abs(eH - 30) > 1 || Math.abs(pH - 30) > 1) {
@@ -2043,7 +2077,7 @@ async function auditComposerLayout(theme, view, context) {
   await page.waitForTimeout(100);
 
   const toolbarMetrics = await measureToolbarGeometry();
-  results.push({ mode: "composer-layout", theme, viewport: view.name, attachMetrics, fullLoadMetrics, tabFlow, toolbarMetrics });
+  results.push({ mode: "composer-layout", theme, viewport: view.name, attachMetrics, sessionLongMetrics, sessionLong1280, fullLoadMetrics, fullLoad1280, tabFlow, toolbarMetrics });
   if (!toolbarMetrics.hasCustomInput || toolbarMetrics.overlaps.length > 0 || toolbarMetrics.clipped.length > 0) {
     fail("composer.custom-model.no-overlap", toolbarMetrics, "custom model input and adjacent controls do not overlap or clip outside the composer card");
   }
