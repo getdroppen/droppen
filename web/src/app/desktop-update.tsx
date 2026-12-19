@@ -220,7 +220,7 @@ export function DesktopUpdate() {
           to="/updates"
           aria-label={label}
           data-testid="desktop-update"
-          className="relative flex items-center gap-0.5 p-1 text-muted hover:bg-hover hover:text-fg max-[480px]:size-[28px] max-[480px]:justify-center max-[480px]:p-0 max-md:flex-row md:mb-1 md:w-full md:flex-col md:px-0.5"
+          className="relative flex items-center gap-0.5 rounded-sm p-1 text-muted hover:bg-hover hover:text-fg max-[480px]:size-[28px] max-[480px]:justify-center max-[480px]:p-0 max-md:flex-row md:mb-1 md:w-full md:flex-col md:px-0.5"
         />
       }
     >

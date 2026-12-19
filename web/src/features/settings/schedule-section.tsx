@@ -362,7 +362,7 @@ function TaskForm({ initial, onDone }: { initial?: ScheduledTask; onDone: () => 
   };
 
   return (
-    <SettingsColumn className="mt-2 flex w-full flex-col gap-2 border border-border bg-panel p-2">
+    <SettingsColumn className="mt-2 flex w-full flex-col gap-2 rounded-md border border-border bg-panel p-2">
       <Tabs value={source} onValueChange={(v) => switchSource(v as Source)}>
         <TabsList className="w-full">
           <TabsTab value="claude">claude</TabsTab>
@@ -729,7 +729,7 @@ function TaskRow({ task }: { task: ScheduledTask }) {
               disabled={remove.isPending}
               onClick={() => remove.mutate()}
               data-signal="failed"
-              className="h-auto px-1.5 py-0.5 font-mono text-2xs text-danger hover:bg-danger/15"
+              className="h-auto rounded-sm px-1.5 py-0.5 font-mono text-2xs text-danger hover:bg-danger/15"
             >
               {remove.isPending ? t("removing…") : t("remove")}
             </Button>

@@ -81,7 +81,7 @@ export function AcpStatusWord({ status }: { status: AcpStatus }) {
 function CheckError({ check }: { check: AcpCheck }) {
   if (!check.error) return null;
   return (
-    <pre data-signal="failed" className="max-h-40 overflow-y-auto bg-raised px-2 py-1 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-danger select-text">
+    <pre data-signal="failed" className="max-h-40 overflow-y-auto rounded-sm bg-raised px-2 py-1 font-mono text-2xs leading-4 break-words whitespace-pre-wrap text-danger select-text">
       {check.error}
     </pre>
   );
@@ -106,7 +106,7 @@ export function AcpAgentCard({ agent, status, actions }: { agent: AcpAgentInfo; 
   ];
   const checkedAt = "check" in status ? status.check.checkedAt : null;
   return (
-    <li data-acp-card={agent.id} className="group/card scroll-mt-3 flex min-w-0 flex-col gap-3 border border-border p-3 hover:border-border-strong">
+    <li data-acp-card={agent.id} className="group/card scroll-mt-3 flex min-w-0 flex-col gap-3 rounded-md border border-border-card bg-card shadow-card p-3 hover:border-border-strong">
       <div className="flex min-w-0 items-start gap-2">
         <GlyphIcon glyph={glyph} className="mt-0.5 size-4 text-muted" />
         <div className="min-w-0 flex-1">
@@ -130,7 +130,7 @@ export function AcpAgentCard({ agent, status, actions }: { agent: AcpAgentInfo; 
       </div>
       <div className="mt-auto flex min-h-7 min-w-0 items-center justify-between gap-2">
         {/* The status is the way in: the details are where the fix is. */}
-        <button type="button" onClick={() => actions.onOpen(agent.id)} className="-mx-1 flex min-w-0 px-1 py-0.5 hover:bg-hover">
+        <button type="button" onClick={() => actions.onOpen(agent.id)} className="-mx-1 flex min-w-0 rounded-sm px-1 py-0.5 hover:bg-hover">
           <AcpStatusWord status={status} />
         </button>
         {checkedAt && <span className="shrink-0 font-mono text-2xs text-faint">{t("checked {{ago}}", { ago: ago(checkedAt) })}</span>}
@@ -147,7 +147,7 @@ export function AddCard({ label, hint, onClick }: { label: string; hint?: string
         type="button"
         data-add-card=""
         onClick={onClick}
-        className="flex min-h-[5.5rem] w-full flex-col items-center justify-center gap-1 border border-border px-3 text-xs font-medium text-muted hover:border-border-strong hover:text-fg"
+        className="flex min-h-[5.5rem] w-full flex-col items-center justify-center gap-1 rounded-md border border-border px-3 text-xs font-medium text-muted hover:border-border-strong hover:text-fg"
       >
         <span className="flex items-center gap-1.5">
           <PlusIcon className="size-3.5" />
@@ -185,7 +185,7 @@ export function AcpEmpty({ presets, onPick }: { presets: readonly AcpAgentPreset
             <button
               type="button"
               onClick={() => onPick(preset.id)}
-              className="group/card flex min-h-[5.5rem] w-full min-w-0 flex-col gap-3 border border-border p-3 text-left hover:border-border-strong"
+              className="group/card flex min-h-[5.5rem] w-full min-w-0 flex-col gap-3 rounded-md border border-border-card bg-card shadow-card p-3 text-left hover:border-border-strong"
             >
               <span className="flex min-w-0 items-start gap-2">
                 <GlyphIcon glyph={acpAgentGlyph(preset.id, glyphs)} className="mt-0.5 size-4 text-muted" />
@@ -437,7 +437,7 @@ export function PresetChoices({
             autoFocus={idx === 0}
             data-acp-choice={preset?.id ?? CUSTOM_PRESET}
             onClick={() => onPick(preset?.id ?? CUSTOM_PRESET)}
-            className="relative -mt-px flex min-h-12 w-full min-w-0 items-center gap-2.5 border border-border bg-bg px-2.5 py-2 text-left first:mt-0 hover:bg-hover"
+            className="relative -mt-px flex min-h-12 w-full min-w-0 items-center gap-2.5 border border-border bg-bg px-2.5 py-2 text-left first:mt-0 first:rounded-t-md last:rounded-b-md hover:bg-hover"
           >
             <GlyphIcon glyph={preset ? acpAgentGlyph(preset.id, glyphs) : ACP_GLYPH} className="size-4 text-muted" />
             <span className="min-w-0 flex-1">

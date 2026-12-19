@@ -69,7 +69,7 @@ function VoiceProviderRow({
       data-voice-provider={provider.id}
       data-voice-default={isDefault ? "true" : "false"}
       data-voice-has-key={provider.hasKey ? "true" : "false"}
-      className="flex min-w-0 flex-col gap-2 border border-border p-3"
+      className="flex min-w-0 flex-col gap-2 rounded-md border border-border-card bg-card shadow-card p-3"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span className={cn(SETTING_LABEL_CLASS, "min-w-0 truncate")}>{provider.label}</span>
@@ -200,7 +200,7 @@ export function VoiceProvidersView({
               </ul>
             </>
           ) : (
-            <div data-voice-empty="" className="flex flex-col items-start gap-2.5 border border-border p-3">
+            <div data-voice-empty="" className="flex flex-col items-start gap-2.5 rounded-md border border-border p-3">
               <p className="text-xs leading-[18px] text-muted">
                 {t("No voice providers yet. Add OpenAI, OpenRouter, Gemini, Fish Audio or an OpenAI-compatible address to use voice input.")}
               </p>

@@ -231,7 +231,7 @@ export function CodeRoundView({
       <div className={cn(pad, "flex flex-col gap-3 md:border-r md:border-border")}>
         <p className="text-xs leading-5 text-muted">{t("For a Linux server, or any device with no browser: it joins your account from its command line.")}</p>
         <CapsLabel>{t("01 · on that device, run")}</CapsLabel>
-        <code data-testid="enroll-command" className="border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
+        <code data-testid="enroll-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
           {command}
         </code>
         <div className="flex">
@@ -239,7 +239,7 @@ export function CodeRoundView({
         </div>
         <p className="text-2xs leading-4 text-muted">{t("It installs or updates Droppen there and adds that device to your account with this code.")}</p>
         <p className="text-2xs leading-4 text-muted">{t("Droppen already running there, installed some other way? Give it the code on standard input instead:")}</p>
-        <code data-testid="enroll-stdin-command" className="border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
+        <code data-testid="enroll-stdin-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
           {stdinCommand}
         </code>
         <div className="flex">
@@ -407,7 +407,7 @@ export function AddComputer({
                   : t("The Droppen App for Mac is coming soon; until then, Droppen runs in the background.")}
               </p>
               <p className="text-xs leading-5 text-muted">{t("On the device your AI runs on (a Mac, for now), open Terminal and run:")}</p>
-              <code data-testid="install-command" className="border border-border bg-raised px-2.5 py-2 font-mono text-2xs whitespace-pre-wrap text-fg select-all [overflow-wrap:anywhere]">
+              <code data-testid="install-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs whitespace-pre-wrap text-fg select-all [overflow-wrap:anywhere]">
                 {INSTALL_COMMAND}
               </code>
               <div className="flex flex-wrap items-center gap-2">

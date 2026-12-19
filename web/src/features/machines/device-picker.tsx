@@ -215,7 +215,7 @@ export function DevicePicker({
           // ghost chip keeps its 24px mono form.
           ghost
             ? "group flex h-6 max-w-full shrink-0 items-center gap-1.5 pr-1 pl-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg"
-            : "group flex h-8 max-w-full items-center justify-between gap-2 border border-border bg-bg px-3 text-[13px] text-fg transition-colors hover:border-border-strong data-[popup-open]:border-fg max-md:h-10",
+            : "group flex h-8 max-w-full items-center justify-between gap-2 rounded-sm border border-border bg-bg px-3 text-[13px] text-fg transition-colors hover:border-border-strong data-[popup-open]:border-fg max-md:h-10",
           "disabled:cursor-default disabled:border-border disabled:bg-raised disabled:text-faint",
           className,
         )}

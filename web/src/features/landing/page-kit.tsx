@@ -217,7 +217,7 @@ export function CommandLine({ command, testId, primaryCopy = false }: { command:
   const label = t("copy the command");
   return (
     <div className="@container/command">
-      <div className="flex min-w-0 items-stretch border border-border-strong bg-raised @max-[30rem]/command:flex-col">
+      <div className="flex min-w-0 items-stretch rounded-sm border border-border-strong bg-raised @max-[30rem]/command:flex-col">
         {/* Too long for a phone, the command wraps without leaving one word alone on its last line. */}
         <code data-testid={testId} className="min-w-0 flex-1 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap text-pretty text-fg select-all [overflow-wrap:anywhere]">
           <span aria-hidden="true" className="mr-2 text-faint select-none">$</span>
@@ -231,7 +231,7 @@ export function CommandLine({ command, testId, primaryCopy = false }: { command:
           onClick={() => copy(command)}
           className={cn(
             "flex h-auto min-h-9 justify-center py-1.5 text-sm",
-            "[&_svg]:size-3.5 min-w-[11rem] shrink-0 rounded-none border-0 @max-[30rem]/command:h-9 @max-[30rem]/command:border-t @max-[30rem]/command:border-border-strong @min-[30rem]/command:border-l @min-[30rem]/command:border-border-strong",
+            "[&_svg]:size-3.5 min-w-[11rem] shrink-0 rounded-none border-0 @max-[30rem]/command:rounded-b-[calc(var(--radius-sm)-1px)] @min-[30rem]/command:rounded-r-[calc(var(--radius-sm)-1px)] @max-[30rem]/command:h-9 @max-[30rem]/command:border-t @max-[30rem]/command:border-border-strong @min-[30rem]/command:border-l @min-[30rem]/command:border-border-strong",
           )}
         >
           {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}

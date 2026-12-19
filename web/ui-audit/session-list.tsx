@@ -156,7 +156,7 @@ function SessionListFixture({ showArchiveNotice }: { showArchiveNotice: boolean 
     );
   return (
     <div data-fixture-root="" className="flex h-dvh w-full flex-col bg-app md:w-76">
-      <div className="flex h-8 shrink-0 items-center border-b border-border px-3">
+      <div className="flex h-8 shrink-0 items-center px-3">
         <span className="label-caps text-2xs text-muted">Sessions</span>
       </div>
       {showArchiveNotice && (

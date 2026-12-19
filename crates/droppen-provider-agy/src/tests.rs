@@ -47,6 +47,9 @@ impl Drop for ChildPathGuard {
     }
 }
 
+/// A session reopened for a message, opened outside the spawn gate.
+mod cold_open;
+
 /// Write a fake `agy` executable into `bin_dir` that handles both:
 /// - `agy usage --json` (returning per-HOME quota JSON)
 /// - `agy acp ...` (minimal JSON-RPC 2.0 ACP server supporting `initialize`,
@@ -132,6 +135,9 @@ if args and args[0] == "acp":
             sid = f"agy-sess-{{os.getpid()}}-{{session_counter}}"
             mcp_names = [s.get("name", "") for s in msg.get("params", {{}}).get("mcpServers", [])]
             log({{"cmd": "open", "method": "session/new", "sid": sid, "pid": os.getpid(), "mcpServers": mcp_names, "gemini_dir": gemini_dir}})
+            while os.path.exists(os.path.join(os.getcwd(), "hold_new")):
+                import time
+                time.sleep(0.02)
             if os.path.exists(os.path.join(os.getcwd(), "fail_spawn")):
                 sys.stderr.write("simulated spawn open failure\n")
                 sys.stderr.flush()
@@ -270,6 +276,9 @@ if args and args[0] == "acp":
             sid = params.get("sessionId", "")
             mcp_names = [s.get("name", "") for s in params.get("mcpServers", [])]
             log({{"cmd": "open", "method": "session/load", "sid": sid, "pid": os.getpid(), "mcpServers": mcp_names, "gemini_dir": gemini_dir}})
+            while os.path.exists(os.path.join(os.getcwd(), "hold_load")):
+                import time
+                time.sleep(0.02)
             if os.path.exists(os.path.join(os.getcwd(), "fail_spawn")):
                 sys.stderr.write("simulated load open failure\n")
                 sys.stderr.flush()

@@ -51,7 +51,7 @@ function Dismiss({ onClick, className }: { onClick: () => void; className?: stri
       aria-label={t("dismiss")}
       title={t("dismiss")}
       onClick={onClick}
-      className={cn("flex size-5 shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg", className)}
+      className={cn("flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg", className)}
     >
       <XIcon className="size-3" />
     </button>
@@ -77,7 +77,7 @@ export function AddDeviceHint({ variant, onAdd, className }: { variant: "row" | 
           type="button"
           data-testid="add-device-hint-add"
           onClick={add}
-          className="flex h-7 shrink-0 items-center gap-1.5 border border-border-strong px-2.5 text-xs text-fg hover:bg-hover"
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded-sm border border-border-strong px-2.5 text-xs text-fg hover:bg-hover"
         >
           <PlusIcon className="size-3.5" />
           <span className="max-sm:hidden">{t("add a device that runs AI")}</span>
@@ -126,7 +126,7 @@ export function SideBySideTip({ onScreen }: { onScreen: () => void }) {
           dismiss();
           onScreen();
         }}
-        className="flex h-6 shrink-0 items-center gap-1 border border-border-strong bg-bg px-2 font-mono text-2xs text-fg hover:bg-hover"
+        className="flex h-6 shrink-0 items-center gap-1 rounded-sm border border-border-strong bg-bg px-2 font-mono text-2xs text-fg hover:bg-hover"
       >
         <PlusIcon className="size-3" />
         {t("new screen")}

@@ -308,7 +308,7 @@ export function ConnectionLogButton() {
       type="button"
       data-testid="connection-log-open"
       onClick={openConnectionLog}
-      className="flex h-5 items-center px-1.5 text-muted hover:bg-hover hover:text-fg max-sm:hidden"
+      className="flex h-5 items-center rounded-sm px-1.5 text-muted hover:bg-hover hover:text-fg max-sm:hidden"
       title={t("connection log")}
       aria-label={t("connection log")}
     >

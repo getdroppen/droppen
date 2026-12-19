@@ -227,16 +227,15 @@ pub async fn answer_question(
     ApiJson(body): ApiJson<AnswerQuestion>,
 ) -> Result<Json<QuestionAnswerResult>, ApiError> {
     let answer = build_answer(body.answers, body.notes.0.unwrap_or_default(), body.response.0);
-    settle_question(
-        &state.drive,
-        source,
-        &id,
-        &request_id,
-        Reply::Answer(answer),
-        identity.map(|identity| identity.username),
-    )
-    .await
-    .map(Json)
+    let by = identity.map(|identity| identity.username);
+    // On a task of its own, as a message is: the answer to an expired
+    // question goes out as a message, which may have to start its session
+    // first, and is settled as it ends — the question answered, or open
+    // again if the message is refused — whatever becomes of the client.
+    tokio::spawn(async move { settle_question(&state.drive, source, &id, &request_id, Reply::Answer(answer), by).await })
+        .await
+        .unwrap_or_else(|_| Err(ApiError::internal("failed to answer the question")))
+        .map(Json)
 }
 
 /// Decline to answer: the agent is told to use its own judgement and carries

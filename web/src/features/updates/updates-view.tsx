@@ -97,9 +97,9 @@ const notesComponents: React.ComponentProps<typeof ReactMarkdown>["components"] 
   blockquote: ({ children }) => <blockquote className="my-1.5 border-l border-border-strong pl-3 text-muted">{children}</blockquote>,
   hr: () => <hr className="my-3 border-border" />,
   code: ({ children }) => (
-    <code className="bg-raised px-1 py-px font-mono text-[0.9em] text-fg shadow-[inset_0_0_0_1px_var(--color-border)]">{children}</code>
+    <code className="rounded-xs bg-raised px-1 py-px font-mono text-[0.9em] text-fg shadow-[inset_0_0_0_1px_var(--color-border)]">{children}</code>
   ),
-  pre: ({ children }) => <pre className="my-2 overflow-x-auto border border-border bg-raised px-2.5 py-2 font-mono text-2xs">{children}</pre>,
+  pre: ({ children }) => <pre className="my-2 overflow-x-auto rounded-md border border-border bg-raised px-2.5 py-2 font-mono text-2xs">{children}</pre>,
 };
 
 export interface UpdatesPageProps {
@@ -181,7 +181,7 @@ export function UpdatesPage({ status, dismissed, onDismiss, onRestart, onCheck, 
                   data-variant="primary"
                   data-testid="updates-restart"
                   onClick={onRestart}
-                  className="flex h-7 items-center justify-center bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
+                  className="flex h-7 items-center justify-center rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
                 >
                   {t("Restart to update")}
                 </button>

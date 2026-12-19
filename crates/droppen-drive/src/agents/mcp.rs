@@ -42,7 +42,9 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// [`droppen_provider::AGENT_OPEN_BUDGET`] at worst — a reopened session
 /// replays its whole history, and a try that ran out of time is made again
 /// in a new process. [`HTTP_TIMEOUT`] more covers what the server does
-/// around that.
+/// around that. A send given up on still goes on, so a shorter wait would
+/// only lose its answer; a send made again under its key is answered with
+/// it ([`send_message`]).
 const SPAWN_HTTP_TIMEOUT: Duration = Duration::from_secs(droppen_provider::AGENT_OPEN_BUDGET.as_secs() + HTTP_TIMEOUT.as_secs());
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 /// Maximum bytes accepted for a single JSON-RPC line on stdin (1 MiB).
@@ -543,7 +545,8 @@ fn tool_definitions() -> Vec<ToolDef> {
                     "message": { "type": "string", "description": "Plain-text message to send (max 16 KiB)." },
                     "delivery": { "type": "string", "enum": ["queue", "steer", "interrupt"], "description": "Delivery mode when the target is busy: 'queue' (default), 'steer' (ahead of in-flight turn when supported), or 'interrupt' (stop the active turn; the message runs next)." },
                     "queuePosition": { "type": "string", "enum": ["head", "tail"], "description": "Where the message waits in the target's queue if it cannot run at once: 'head' (next, ahead of every message still waiting; behind one already steered into the CLI) or 'tail' (after them). Defaults to 'tail' for delivery 'queue' and 'head' for 'steer' and 'interrupt'. With 'steer' it is where the message waits if steering is refused (ACP always queues). While the target's process is still starting, 'head' can go ahead of the message that started it, if the CLI has not taken that message yet." },
-                    "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." }
+                    "reason": { "type": "string", "description": "Optional reason recorded in the audit log (recommended for 'steer' and 'interrupt', max 1000 chars)." },
+                    "idempotencyKey": { "type": "string", "description": "Optional key for this send, minted for you when omitted, empty or blank; null is refused, so leave the field out instead. A send whose answer never came names its key in the error: send_message again from this session with that key, the same target and the same message, and you get what became of the first, which it waits for if it is still under way, and nothing is delivered twice. That holds while the first is under way and for an hour after it went through on the server, not after you saw its error, on the same run of the server: later, or once the server has restarted, the send may be delivered again. A send that was refused can be made again under its key." }
                 }
             }),
             annotations: None,
@@ -770,7 +773,7 @@ async fn call_tool(
             let url = format!("{base_url}{AGENTS_LIST_PATH}");
             execute_request(client.get(&url).bearer_auth(token).query(&params)).await
         }
-        "send_message" => post_json_tool::<SendAgentMessageBody>(client, base_url, AGENTS_SEND_PATH, token, args).await,
+        "send_message" => send_message(client, base_url, token, args).await,
         "cancel_queued_message" => post_json_tool::<CancelQueuedMessageBody>(client, base_url, AGENTS_QUEUE_CANCEL_PATH, token, args).await,
         "read_session" => {
             let args: ReadSessionArgs = match serde_json::from_value(args) {
@@ -836,12 +839,56 @@ async fn post_json_tool<T: DeserializeOwned + Serialize>(
         Ok(parsed) => parsed,
         Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
     };
-    let url = format!("{base_url}{path}");
-    let mut request = client.post(&url).bearer_auth(token).json(&parsed);
-    if let Some(wait) = longer_wait(path) {
-        request = request.timeout(wait);
+    let request = client.post(format!("{base_url}{path}")).bearer_auth(token).json(&parsed);
+    execute_request(waiting_as_for(path, request)).await
+}
+
+/// `request`, a call to `path`, waiting as long as a call to it gets
+/// ([`longer_wait`]).
+fn waiting_as_for(path: &str, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    match longer_wait(path) {
+        Some(wait) => request.timeout(wait),
+        None => request,
     }
-    execute_request(request).await
+}
+
+/// `send_message`, under an idempotency key: the caller's, or one minted
+/// here. A send whose answer never came, or came cut short, may have gone
+/// all the same, so the error says to make it again under that key, which
+/// answers what became of it and delivers nothing twice for as long as the
+/// server keeps the send: while it is under way, and for an hour after it
+/// went through on the server, which can be before the error came, on that
+/// run of the server ([`super::routes::KeyedSends`]).
+async fn send_message(client: &reqwest::Client, base_url: &str, token: &str, mut args: Value) -> ToolCallResult {
+    if let Value::Object(fields) = &mut args {
+        let named = match fields.get("idempotencyKey") {
+            None => false,
+            Some(Value::String(key)) => !key.trim().is_empty(),
+            // Not a key a send can be made again under, `null` included, as
+            // the tool declares a string: said rather than replaced, as the
+            // caller would make it again under its own.
+            Some(_) => return ToolCallResult::text("invalid arguments: idempotencyKey must be a string".to_string(), true),
+        };
+        if !named {
+            fields.insert("idempotencyKey".into(), Value::String(uuid::Uuid::new_v4().to_string()));
+        }
+    }
+    let parsed: SendAgentMessageBody = match serde_json::from_value(args) {
+        Ok(parsed) => parsed,
+        Err(error) => return ToolCallResult::text(format!("invalid arguments: {error}"), true),
+    };
+    let key = parsed.idempotency_key.clone().unwrap_or_default();
+    let request = client.post(format!("{base_url}{AGENTS_SEND_PATH}")).bearer_auth(token).json(&parsed);
+    match answered(waiting_as_for(AGENTS_SEND_PATH, request)).await {
+        Ok(result) => result,
+        Err(error) => ToolCallResult::text(
+            format!(
+                "{}; the message may have been delivered all the same: send_message again with idempotencyKey \"{key}\" from this session, with the same target and message, to learn what became of it without sending it twice: while the first send is under way, or within an hour after it went through on the server, not after this error, on the same run of the server; later, or once the server has restarted, it may be sent again",
+                unanswered(&error)
+            ),
+            true,
+        ),
+    }
 }
 
 /// The wait a call to `path` gets in place of the client's [`HTTP_TIMEOUT`]:

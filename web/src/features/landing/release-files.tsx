@@ -55,7 +55,7 @@ export function DownloadButton({ file, mark, label, testId, fallback, menu }: {
   const link = file ? fileLink(file) : (fallback ?? releasePageLink);
   return (
     <div ref={group} className={cn("inline-flex w-fit", menu ? "relative" : "items-center")}>
-      <ButtonLink {...link} variant="primary" data-testid={testId} className={cn("min-h-9", menu ? "border-fg border-r-0 bg-fg" : "border-fg")}>
+      <ButtonLink {...link} variant="primary" data-testid={testId} className={cn("min-h-9", menu ? "rounded-r-none border-fg border-r-0 bg-fg" : "border-fg")}>
         {mark}
         {label}
       </ButtonLink>

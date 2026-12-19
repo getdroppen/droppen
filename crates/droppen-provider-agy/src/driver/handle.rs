@@ -23,6 +23,11 @@ pub(crate) struct Message {
     pub(crate) effort: Option<String>,
     pub(crate) permission: Option<String>,
     pub(crate) account: Option<String>,
+    /// The message runs on `account` even when that is `None`, the machine's
+    /// own login, rather than on whatever the session is bound to by the
+    /// time its turn comes: the message a session is reopened for runs where
+    /// the session was reopened, in the native session reloaded.
+    pub(crate) pinned_account: bool,
     pub(crate) switches: u8,
     pub(crate) is_continuation: bool,
 }
@@ -113,7 +118,7 @@ pub(crate) enum Cmd {
     },
 }
 
-/// Returned by [`Handle::try_send`] when the driver exited before taking the
+/// Returned by [`Handle::hand_over`] when the driver exited before taking the
 /// message (for instance after retiring cleanly on idle or MCP refresh).
 pub(crate) struct SendStopped;
 
@@ -191,16 +196,13 @@ impl Handle {
         (guard.current_model(), guard.current_effort())
     }
 
-    pub(crate) async fn try_send(&self, message: Message, placement: Placement) -> Result<Result<Sent, InjectError>, SendStopped> {
-        let (reply, rx) = oneshot::channel();
+    /// Put `message` in line for the driver, behind every command sent
+    /// before it, and return where the driver's answer to it comes, without
+    /// waiting for that answer.
+    pub(crate) fn hand_over(&self, message: Message, placement: Placement) -> Result<oneshot::Receiver<Result<Sent, InjectError>>, SendStopped> {
+        let (reply, answer) = oneshot::channel();
         self.tx.send(Cmd::Send { message, placement, reply }).map_err(|_| SendStopped)?;
-        rx.await.map_err(|_| SendStopped)
-    }
-
-    pub(crate) async fn send(&self, message: Message, placement: Placement) -> Result<Sent, InjectError> {
-        self.try_send(message, placement)
-            .await
-            .map_err(|_| InjectError::message("session driver stopped"))?
+        Ok(answer)
     }
 
     pub(crate) async fn drop_queued(&self, qid: &str) -> QueueOutcome {
@@ -224,7 +226,10 @@ impl Handle {
         if !state.active && !state.preparing {
             return false;
         }
-        self.tx.send(Cmd::Interrupt(state.turns)).is_ok()
+        // A session still reopening has run no turn here yet: the message
+        // that reopens it runs as the first, which this stops once it starts.
+        // Every other turn is counted as soon as it is prepared.
+        self.tx.send(Cmd::Interrupt(state.turns.max(1))).is_ok()
     }
 
     pub(crate) fn permission_picked(&self, permission: &str) {

@@ -18,7 +18,11 @@ and is answered with an error. A prompt containing "terse" announces a tool
 call with only its tool name and sends the title and input in the first
 update, holding the call open half a second. `FAKE_AGENT_SLOW=<method>=<seconds>,...`
 makes it take that long over a request, after writing it down, so a test can
-act while the request is in flight; `FAKE_AGENT_DEAF` the same, but after
+act while the request is in flight; `FAKE_AGENT_HOLD=<method>=<file>,...` holds
+one the same way until `<file>` is there in its working directory, for as long
+as the test wants, and `FAKE_AGENT_HOLD_WHILE=<method>=<file>,...` while
+`<file>` is there, so a process in another directory, as a probe of what the
+agent offers is, is not held; `FAKE_AGENT_DEAF` the same as `FAKE_AGENT_SLOW`, but after
 answering, without reading what it is sent meanwhile. `FAKE_AGENT_TITLE` is
 what it calls itself, and `FAKE_AGENT_FIRST_MODEL` a model it offers before the
 others, which its sessions start on; `FAKE_AGENT_LAST_MODEL` one it offers after
@@ -144,6 +148,19 @@ def pauses(variable):
 
 slow = pauses("FAKE_AGENT_SLOW")
 deaf = pauses("FAKE_AGENT_DEAF")
+held = dict(pair.split("=", 1) for pair in os.environ.get("FAKE_AGENT_HOLD", "").split(",") if "=" in pair)
+held_while = dict(pair.split("=", 1) for pair in os.environ.get("FAKE_AGENT_HOLD_WHILE", "").split(",") if "=" in pair)
+
+
+def hold(method):
+    """Wait until the file `FAKE_AGENT_HOLD` names for `method` is there, and
+    while the one `FAKE_AGENT_HOLD_WHILE` names is, as `nap` waits."""
+    release = cwd / held[method] if method in held else None
+    marker = cwd / held_while[method] if method in held_while else None
+    while (release is not None and not release.exists()) or (marker is not None and marker.exists()):
+        if os.getppid() != parent:
+            sys.exit(97)
+        time.sleep(0.02)
 if SKIP_FLAG in sys.argv and os.environ.get("FAKE_AGENT_SLOW_WITH_FLAG"):
     slow["initialize"] = float(os.environ["FAKE_AGENT_SLOW_WITH_FLAG"])
 refused = {tuple(pair.split("=", 1)) for pair in os.environ.get("FAKE_AGENT_REFUSE", "").split(",") if "=" in pair}
@@ -493,6 +510,7 @@ for raw in sys.stdin:
         entry["othersAlive"] = others_alive()
     log(entry)
     nap(slow.get(method, 0))
+    hold(method)
     if method == "session/cancel":
         done = waiting.pop(params.get("sessionId"), None)
         if done:
