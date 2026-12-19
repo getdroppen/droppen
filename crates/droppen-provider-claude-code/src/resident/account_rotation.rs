@@ -1,7 +1,7 @@
 //! Rate-limit tracking, account rotation, hold management, and ahead-of-limit switching.
 
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, AheadSwitch, Choice, Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, AheadSwitch, Choice, Hold, HoldCheck, LimitHit, RotationScope, SwitchPlan,
 };
 
 use super::*;
@@ -399,18 +399,14 @@ impl Driver {
             return false;
         }
         let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
-        let Some((from, hit, choice)) = plan_after_limit(
-            &self.runs.host,
-            AccountProvider::Claude,
-            &self.id,
-            &from_id,
-            verdict,
+        let scope = RotationScope {
+            host: &self.runs.host,
+            provider: AccountProvider::Claude,
+            session_id: &self.id,
+            from_id: &from_id,
             family,
-            switches,
-            rest::now_ms(),
-        )
-        .await
-        else {
+        };
+        let Some((from, hit, choice)) = scope.plan_after_limit(verdict, switches, rest::now_ms()).await else {
             return false;
         };
         let outcome = match choice {
@@ -481,12 +477,14 @@ impl Driver {
         let text = rotation::continuation_prompt(&note.from, &note.to, &note.reason, note.until.as_deref(), &interrupted);
         let (decision, notice) = build_switch_decision(
             &self.id,
-            from,
-            to,
-            hit,
+            SwitchPlan {
+                from,
+                to,
+                hit,
+                trigger: RotationTrigger::Limit,
+                ahead: None,
+            },
             u32::try_from(interrupted.len()).unwrap_or(u32::MAX),
-            RotationTrigger::Limit,
-            None,
         );
         note.record = droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
         let continuation = Pending {
@@ -696,18 +694,16 @@ impl Driver {
         }
         let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
         let background = self.minding_background().await;
-        let Some(AheadSwitch::Move(from, to, near)) = plan_ahead_switch(
-            &self.runs.host,
-            AccountProvider::Claude,
-            &self.id,
-            &from_id,
+        let scope = RotationScope {
+            host: &self.runs.host,
+            provider: AccountProvider::Claude,
+            session_id: &self.id,
+            from_id: &from_id,
             family,
-            threshold,
-            background,
-            &mut self.ahead_noted,
-            rest::now_ms(),
-        )
-        .await
+        };
+        let Some(AheadSwitch::Move(from, to, near)) = scope
+            .plan_ahead_switch(threshold, background, &mut self.ahead_noted, rest::now_ms())
+            .await
         else {
             return false;
         };
@@ -747,7 +743,17 @@ impl Driver {
             .await?;
         self.retarget_queue(&from.id, &recipe);
         let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
-        let (decision, notice) = build_switch_decision(&self.id, from, to, &hit, 0, RotationTrigger::Ahead, Some(near));
+        let (decision, notice) = build_switch_decision(
+            &self.id,
+            SwitchPlan {
+                from,
+                to,
+                hit: &hit,
+                trigger: RotationTrigger::Ahead,
+                ahead: Some(near),
+            },
+            0,
+        );
         droppen_provider::rotation::record_decision_and_alert(&self.runs.host, Source::Claude, &decision, &notice);
         self.ahead_noted = None;
         self.publish();
