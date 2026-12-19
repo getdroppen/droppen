@@ -119,6 +119,7 @@ import { mountCrossSession } from "./cross-session";
 import { mountMcpNotice } from "./mcp-notice";
 import { mountMessageImages } from "./message-images";
 import { mountTranscriptCards } from "./transcript-cards";
+import { mountSessionMobile } from "./session-mobile";
 import { mountToolUse } from "./tool-use";
 import { mountUpdates } from "./updates";
 import { mountMcp } from "./mcp";
@@ -1013,6 +1014,8 @@ if (fixture === "new-chat") {
   await mountMessageImages(query);
 } else if (fixture === "transcript-cards") {
   await mountTranscriptCards(query);
+} else if (fixture === "session-mobile") {
+  await mountSessionMobile(query);
 } else if (fixture === "cross-session") {
   await mountCrossSession(query);
 } else if (fixture === "mcp-notice") {

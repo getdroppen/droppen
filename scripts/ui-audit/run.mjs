@@ -18,7 +18,7 @@
  *   --theme <t>          light | dark | both (default both)
  *   --viewport <v>       desktop | mobile | both (default both)
  *   --channel <name>     Playwright browser channel, e.g. chrome (default: bundled Chromium)
- *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | composer | transcript-cards | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | overlays | both (default both: every fixture)
+ *   --fixture <f>        settings | devices | agents | new-chat | cloud-bar | connection-log | session-opening | no-copy | session-from-copy | welcome | desktop-app | updates | session-list | search-lazy-fold | acp-permission | tool-use | message-images | composer | transcript-cards | session-mobile | cross-session | mcp-notice | quota | accounts | voice | voice-recording | mcp | list | overlays | both (default both: every fixture)
  *   --url <url>          skip the fixture and audit a running page
  *   --check              exit 1 if any target invariant fails
  *   --no-screenshots     skip writing PNG screenshots (all measurements and checks still run)
@@ -344,6 +344,7 @@ async function main(argv = process.argv.slice(2)) {
       { name: "message-images", run: sessionChecks.auditMessageImages },
       { name: "composer", run: sessionChecks.auditComposerLayout },
       { name: "transcript-cards", run: sessionChecks.auditTranscriptCards },
+      { name: "session-mobile", run: sessionChecks.auditSessionMobile },
       {
         name: "search-lazy-fold",
         when: (theme, view) => theme === "light" && view.name === "mobile",

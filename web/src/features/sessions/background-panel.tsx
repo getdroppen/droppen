@@ -20,7 +20,7 @@ import { formatCompact, formatElapsed, formatElapsedMs, formatInt } from "@/lib/
 const TICK = 30_000;
 
 /** One row of the list, shared by a plain child and an expandable one. */
-const ROW = "flex items-baseline gap-1.5 px-2.5 py-1 font-mono text-2xs";
+const ROW = "flex items-baseline gap-1.5 rounded-sm px-2.5 py-1 font-mono text-2xs";
 
 /**
  * The list of live children pinned above the transcript scroller.
@@ -157,7 +157,7 @@ export function BackgroundTaskPanel({
       data-background-panel=""
       className="max-h-[min(18rem,45%)] shrink-0 overflow-x-hidden overflow-y-auto border-b border-border bg-bg px-2 py-1.5"
     >
-      <div className="border border-border-strong bg-bg">
+      <div className="flex flex-col gap-px rounded-md border border-border bg-bg p-px">
         {foldable && (
           // The summary is the fold control rather than sitting beside one: on
           // a phone the whole line is the target, and a 12px chevron is not.
@@ -166,11 +166,7 @@ export function BackgroundTaskPanel({
             onClick={toggle}
             aria-expanded={open}
             title={open ? t("hide the background task list") : t("show the background task list")}
-            className={cn(
-              ROW,
-              "w-full cursor-pointer text-left text-accent hover:bg-hover",
-              open && "border-b border-border",
-            )}
+            className={cn(ROW, "w-full cursor-pointer text-left text-accent hover:bg-hover")}
           >
             <PanelSummary count={panel.count} subtasks={panel.subtasks} now={now} />
             <CaretRightIcon
@@ -187,7 +183,7 @@ export function BackgroundTaskPanel({
           </div>
         ) : (
           open && (
-            <div>
+            <div className="flex flex-col gap-px">
               {panel.subtasks.map((subtask, i) => (
                 // Position is the fallback key because a transcript entry can
                 // reach us with no tool_use id, and two of those must still be
@@ -292,8 +288,8 @@ function SubtaskRow({
           the CLI is minding — so it is labelled by what it is instead. */}
       <span
         className={cn(
-          "shrink-0 rounded px-1",
-          subtask.background ? "bg-warn/15 text-warn-fg" : "text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
+          "shrink-0 rounded-sm px-1",
+          subtask.background ? "bg-raised text-muted" : "text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
         )}
       >
         {subtask.background ? t("bg") : (type ?? t("subagent"))}
@@ -337,7 +333,8 @@ function SubtaskRow({
             event.stopPropagation();
             onStop(subtask);
           }}
-          className="-my-0.5 shrink-0 self-center rounded p-1 text-faint hover:bg-danger/15 hover:text-danger disabled:opacity-50"
+          data-signal="stop"
+          className="-my-0.5 shrink-0 self-center rounded-sm p-1 text-faint hover:bg-danger/15 hover:text-danger disabled:opacity-50"
         >
           {stopping?.has(subtask.taskId) ? (
             <CircleNotchIcon className="size-3 animate-spin" />
@@ -348,19 +345,15 @@ function SubtaskRow({
       )}
     </>
   );
-  // A hairline between children, not around the outside: the card's own border
-  // already draws that, and the first row must not double it.
-  const divider = "border-t border-border first:border-t-0";
-
   if (!subtask.detail) {
     return (
-      <div className={cn(ROW, divider)} title={subtask.meta ?? undefined}>
+      <div className={ROW} title={subtask.meta ?? undefined}>
         {line}
       </div>
     );
   }
   return (
-    <details ref={fold.ref} open={fold.open} onToggle={fold.onToggle} className={cn("group/task", divider)}>
+    <details ref={fold.ref} open={fold.open} onToggle={fold.onToggle} className="group/task">
       <summary
         title={subtask.meta ?? t("show what this task is running")}
         className={cn(ROW, "cursor-pointer list-none hover:bg-hover")}
@@ -372,7 +365,7 @@ function SubtaskRow({
         /* The transcript's own `DetailPre`, in the panel's smaller box: the
            prompt is the thing being quoted, so it is drawn where the rest of
            this UI draws quoted tool input. */
-        <pre className="mx-2.5 mt-0.5 mb-1.5 max-h-48 overflow-y-auto rounded bg-raised p-2 font-mono text-2xs leading-4 whitespace-pre-wrap text-muted">
+        <pre className="mx-2.5 mt-0.5 mb-1.5 max-h-48 overflow-y-auto rounded-sm bg-raised p-2 font-mono text-2xs leading-4 whitespace-pre-wrap text-muted">
           {subtask.detail}
         </pre>
       )}

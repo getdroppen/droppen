@@ -189,7 +189,7 @@ export function useFirstUnread(input: {
 }
 
 const PILL =
-  "flex h-7 max-w-full items-center gap-1.5 px-2.5 text-xs font-medium";
+  "flex h-7 max-w-full items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium";
 
 /**
  * `↑ 12 unread · jump to the first`, floating over the bottom of the
@@ -233,7 +233,7 @@ export function FirstUnreadButton({
           title={t("stop")}
           aria-label={t("stop")}
           onClick={onCancel}
-          className="flex size-5 shrink-0 items-center justify-center hover:bg-bg/20"
+          className="flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-bg/20"
         >
           <XIcon className="size-3.5" />
         </button>

@@ -1021,10 +1021,11 @@ export function ModelDriftBadge({
       <PopoverTrigger
         openOnHover
         delay={150}
+        data-signal="warn"
         // No `title`: the popover is the tooltip, and a native one on the same
         // hover would say the same sentence twice.
         aria-label={said}
-        className="flex size-5 shrink-0 items-center justify-center rounded bg-warn/15 text-warn-fg hover:bg-warn/25"
+        className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-warn/15 text-warn-fg hover:bg-warn/25 pointer-coarse:size-9"
       >
         <WarningIcon className="size-3 shrink-0" />
       </PopoverTrigger>
