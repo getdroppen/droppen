@@ -14,9 +14,11 @@ use droppen_http::openapi_ext::Nullable;
 use droppen_instance::db::Db;
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState, SessionPermission};
 
-use crate::prompt_store::{PromptStore, PromptTable};
+use crate::prompt_store::{PromptStore, PromptTable, Transition};
 use crate::questions::PermissionRequest;
 
+/// Delivery payload, actor, and timestamp for resolving a permission prompt.
+pub use crate::prompt_store::Resolution;
 /// How long a settled permission row is kept.
 pub use crate::prompt_store::KEEP_FOR_MS;
 /// Most permission rows carried in one session's state.
@@ -190,25 +192,40 @@ impl Permissions {
     }
 
     /// Compare-and-set a permission prompt out of `pending` into `to`.
-    #[allow(clippy::too_many_arguments)]
     pub fn resolve(
         &self,
         request_id: &str,
         to: PermissionState,
         selected_option_id: Option<&str>,
-        delivery: Option<&Value>,
-        by: Option<&str>,
-        now: i64,
+        resolution: Resolution<'_>,
     ) -> Result<Stored, Option<Box<Stored>>> {
-        let decided = to == PermissionState::Resolved || by.is_some();
-        self.store
-            .resolve(request_id, &["pending"], to.as_str(), selected_option_id, delivery, by, decided, now)
+        let decided = to == PermissionState::Resolved || resolution.by.is_some();
+        self.store.resolve(
+            request_id,
+            Transition {
+                from_states: &["pending"],
+                to: to.as_str(),
+                decision: selected_option_id,
+                is_decided: decided,
+            },
+            resolution,
+        )
     }
 
     /// Close a pending permission prompt without a user choice (turn stopped,
     /// agent withdrew it, or process exited).
     pub fn close(&self, request_id: &str, to: PermissionState, now: i64) -> bool {
-        self.resolve(request_id, to, None, None, None, now).is_ok()
+        self.resolve(
+            request_id,
+            to,
+            None,
+            Resolution {
+                delivery: None,
+                by: None,
+                now,
+            },
+        )
+        .is_ok()
     }
 
     /// Move a row back from `from` to `pending`, forgetting its decision (for a
@@ -394,7 +411,16 @@ mod tests {
         assert!(store.open(&spec("req-1", "sess-a", "first"), 100));
         assert!(store.open(&spec("req-3", "sess-a", "settled"), 150));
         store
-            .resolve("req-3", PermissionState::Resolved, Some(CLAUDE_ALLOW), None, Some("alice"), 160)
+            .resolve(
+                "req-3",
+                PermissionState::Resolved,
+                Some(CLAUDE_ALLOW),
+                Resolution {
+                    delivery: None,
+                    by: Some("alice"),
+                    now: 160,
+                },
+            )
             .expect("resolve");
 
         let pending = store.all_pending();

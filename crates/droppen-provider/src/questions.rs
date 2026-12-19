@@ -61,8 +61,10 @@ use droppen_http::openapi_ext::Nullable;
 use droppen_sessions::delivery::{QuestionState, SessionQuestion};
 use droppen_sessions::util::QuestionEntry;
 
-use crate::prompt_store::{PromptStore, PromptTable};
+use crate::prompt_store::{PromptStore, PromptTable, Transition};
 
+/// Delivery payload, actor, and timestamp for resolving a question.
+pub use crate::prompt_store::Resolution;
 /// How long a question is remembered once it is no longer waiting.
 pub use crate::prompt_store::KEEP_FOR_MS;
 /// The most questions a session's state carries.
@@ -215,28 +217,44 @@ impl Questions {
 
     /// Move a question out of one of `from` into `to`, and only if nobody has
     /// moved it first.
-    #[allow(clippy::too_many_arguments)]
     pub fn resolve(
         &self,
         request_id: &str,
         from: &[QuestionState],
         to: QuestionState,
         answer: Option<&Answer>,
-        delivery: Option<&Value>,
-        by: Option<&str>,
-        now: i64,
+        resolution: Resolution<'_>,
     ) -> Result<Stored, Option<Box<Stored>>> {
         let from_states: Vec<&str> = from.iter().map(|state| state.as_str()).collect();
         let decided = matches!(to, QuestionState::Answered | QuestionState::Dismissed);
         let answer = answer.and_then(|answer| serde_json::to_string(answer).ok());
-        self.store
-            .resolve(request_id, &from_states, to.as_str(), answer.as_deref(), delivery, by, decided, now)
+        self.store.resolve(
+            request_id,
+            Transition {
+                from_states: &from_states,
+                to: to.as_str(),
+                decision: answer.as_deref(),
+                is_decided: decided,
+            },
+            resolution,
+        )
     }
 
     /// Close a question nobody answered: the turn was stopped, claude withdrew
     /// it, or the process went. `true` when it was still pending.
     pub fn close(&self, request_id: &str, to: QuestionState, now: i64) -> bool {
-        self.resolve(request_id, &[QuestionState::Pending], to, None, None, None, now).is_ok()
+        self.resolve(
+            request_id,
+            &[QuestionState::Pending],
+            to,
+            None,
+            Resolution {
+                delivery: None,
+                by: None,
+                now,
+            },
+        )
+        .is_ok()
     }
 
     /// Take a question back from `from` to `to`, forgetting any answer.

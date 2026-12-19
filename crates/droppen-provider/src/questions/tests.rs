@@ -403,9 +403,11 @@ fn a_question_is_answered_once_and_the_second_answer_finds_the_first() {
             &[QuestionState::Pending],
             QuestionState::Answered,
             Some(&answer),
-            Some(&delivery),
-            Some("phone"),
-            now + 5,
+            Resolution {
+                delivery: Some(&delivery),
+                by: Some("phone"),
+                now: now + 5,
+            },
         )
         .expect("the first answer wins");
     assert_eq!(first.state, QuestionState::Answered);
@@ -419,9 +421,11 @@ fn a_question_is_answered_once_and_the_second_answer_finds_the_first() {
             &[QuestionState::Pending],
             QuestionState::Answered,
             Some(&answer),
-            None,
-            Some("laptop"),
-            now + 9,
+            Resolution {
+                delivery: None,
+                by: Some("laptop"),
+                now: now + 9,
+            },
         )
         .expect_err("the second finds it answered");
     let second = second.expect("and is told by whom");
@@ -431,7 +435,17 @@ fn a_question_is_answered_once_and_the_second_answer_finds_the_first() {
         "an answered question is not cancelled after the fact"
     );
     assert!(store
-        .resolve("nope", &[QuestionState::Pending], QuestionState::Answered, None, None, None, now)
+        .resolve(
+            "nope",
+            &[QuestionState::Pending],
+            QuestionState::Answered,
+            None,
+            Resolution {
+                delivery: None,
+                by: None,
+                now,
+            },
+        )
         .unwrap_err()
         .is_none());
 
@@ -469,9 +483,11 @@ fn a_question_whose_process_did_not_survive_expires_and_one_that_did_stays() {
             &[QuestionState::Expired],
             QuestionState::Answered,
             Some(&Answer::default()),
-            None,
-            None,
-            now + 2
+            Resolution {
+                delivery: None,
+                by: None,
+                now: now + 2,
+            },
         )
         .is_ok());
     assert!(store
@@ -480,9 +496,11 @@ fn a_question_whose_process_did_not_survive_expires_and_one_that_did_stays() {
             &[QuestionState::Expired],
             QuestionState::Answered,
             Some(&Answer::default()),
-            None,
-            None,
-            now + 3
+            Resolution {
+                delivery: None,
+                by: None,
+                now: now + 3,
+            },
         )
         .is_err());
     // An answer that could not be written goes back to waiting.

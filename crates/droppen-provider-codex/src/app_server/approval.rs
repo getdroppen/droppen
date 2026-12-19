@@ -801,7 +801,12 @@ impl Driver {
         let wire_response = jsonrpc_response(&perm.rpc_id, result_value);
         let store = self.runs.host.permissions().clone();
         let now = permissions::now_ms();
-        let stored = match store.resolve(request_id, to, selected.as_deref(), Some(&wire_response), by.as_deref(), now) {
+        let resolution = permissions::Resolution {
+            delivery: Some(&wire_response),
+            by: by.as_deref(),
+            now,
+        };
+        let stored = match store.resolve(request_id, to, selected.as_deref(), resolution) {
             Ok(stored) => stored,
             Err(Some(current)) => {
                 self.state.pending_permissions.remove(at);
@@ -811,7 +816,7 @@ impl Driver {
             }
             Err(None) => {
                 store.open(&perm.spec(&self.record.session_id), now);
-                match store.resolve(request_id, to, selected.as_deref(), Some(&wire_response), by.as_deref(), now) {
+                match store.resolve(request_id, to, selected.as_deref(), resolution) {
                     Ok(stored) => stored,
                     Err(Some(current)) => {
                         self.state.pending_permissions.remove(at);
