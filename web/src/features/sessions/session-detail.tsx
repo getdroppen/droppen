@@ -29,7 +29,7 @@ import { Badge } from "@/components/ui/badge";
 import { SessionHeader } from "@/features/sessions/session-header";
 import { cloudParts } from "@/app/cloud-parts";
 import { SessionActionsMenu } from "@/features/sessions/session-actions-menu";
-import { useMachineStateIn } from "@/features/machines/copy-mode";
+import { useMachineStateIn, useShowingCopy } from "@/features/machines/copy-mode";
 import { ModelDriftBadge } from "@/features/sessions/composer-controls";
 import {
   scrollTopAfterPrepend,
@@ -654,13 +654,17 @@ export function SessionDetailInner({
     () => (source === "claude" ? ({ source, id } as SubagentCtx) : undefined),
     [source, id],
   );
+  // Questions are answered only where this page drives the session — not on
+  // another device's, a copy, or another instance's: there a card is a record.
+  const showingCopy = useShowingCopy();
+  const answersHere = !readOnly && !showingCopy && data?.summary.scope !== "external";
   // What became of each question the agent asked, for the cards in the
   // transcript. Keyed on the list itself, which `applyStateFrame` holds by
   // identity until a question opens or closes — so a state frame twice a second
   // hands the context the same object, and no card hears about it.
   const questionIndex = useMemo<QuestionIndex>(
-    () => ({ session: subagentSession, byToolUse: questionsByToolUse(data?.questions) }),
-    [subagentSession, data?.questions],
+    () => ({ session: subagentSession, answers: answersHere, byToolUse: questionsByToolUse(data?.questions) }),
+    [answersHere, subagentSession, data?.questions],
   );
   // Chunking is pure and depends only on the window, so a state frame — which
   // arrives twice a second and leaves `items` untouched — reuses these objects

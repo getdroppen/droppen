@@ -403,12 +403,12 @@ test("a question with no record is drawn as the transcript wrote it", () => {
   assert.doesNotMatch(html, /<button|<input/);
 });
 
-test("a lost race draws the winner's answer straight away", () => {
-  // What the card does with a 409: adopt the question it carries, ahead of
-  // the frame that will say the same thing.
+test("the device's reply to this screen's answer is drawn straight away", () => {
+  // What the card does with its own answer's reply: draw the question it
+  // carries, ahead of the frame that will say the same thing. (A 409's
+  // question is not drawn so: it may be a moment the device takes back.)
   const winner = record({ state: "answered", answers: { "Which colour do you prefer?": "Blue" }, answeredBy: "alice" });
-  const conflict = new ApiError({ error: "question_settled", hint: "alice already answered it", question: winner });
-  const shown = effectiveQuestion(record(), settledQuestionOf(conflict));
+  const shown = effectiveQuestion(record(), winner);
   const html = draw(<QuestionCardView item={call()} question={shown} onSubmit={() => {}} onDismiss={() => {}} />);
   assert.match(visibleText(html), /→ Blue/);
   assert.match(visibleText(html), /answered · alice/);
