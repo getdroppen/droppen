@@ -235,10 +235,10 @@ test("ServerQueue shows restarting state, timed success confirmation after row l
     const [res, setRes] = React.useState<ResidentInfo>(parkedResident);
     setResident = setRes;
     return (
-      <>
+      <I18nextProvider i18n={enI18n}>
         <ServerQueue source="claude" id="s-lifecycle" resident={res} onChanged={() => { changed += 1; }} />
         <ConfirmHost />
-      </>
+      </I18nextProvider>
     );
   }
 
