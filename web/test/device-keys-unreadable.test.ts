@@ -40,7 +40,8 @@ const QUICK = [0, 0, 0];
  * the browser keeps (shared by every page made over it). During an `outage`
  * (the master key out of reach) every stored `CryptoKey` reads back as `null`
  * and storing one fails; a record named in `nulls` reads back as `null` that
- * many more times (a key sealed under a master key that is gone: `Infinity`);
+ * many more times (a key sealed under a master key that is gone: `Infinity`),
+ * until a new value is stored under that name (sealed under the master key there is);
  * one named in `passThenNull` reads fine that many more times, then as `null`;
  * one named in `script` reads as the values listed, in turn, before the
  * record itself; one named in `failPut` cannot be stored; `throws` reads fail
@@ -79,6 +80,7 @@ class PageStore implements KeyStore {
   async put(name: string, value: unknown): Promise<void> {
     if ((this.outage && value instanceof CryptoKey) || this.failPut.has(name)) throw new DOMException("the key could not be sealed for storage", "DataCloneError");
     this.disk.set(name, value);
+    this.nulls.delete(name);
   }
   async delete(name: string): Promise<void> {
     this.disk.delete(name);
@@ -384,7 +386,7 @@ test("a user-key seal key that never opens again is replaced, what it sealed for
   const gone = new PageStore(disk);
   gone.nulls.set("local-wrap/v1", Infinity);
   const vault = new UserKeyVault(gone, "a-1");
-  await assert.rejects(vault.key(0), /does not hold user key epoch 0/, "what the old key sealed is forgotten");
+  await assert.rejects(vault.key(0), /holds no key its user keys are sealed under/, "what the old key sealed is forgotten");
   assert.deepEqual(await vault.epochs(), [], "and no longer listed: the device says it lacks keys");
   assert.equal(await new HostKeyVault(gone, "a-1").has("m-1", 0), false, "the hosts' keys too");
   // Another device sends the keys again: taken (not skipped as held), and they open.
@@ -393,6 +395,24 @@ test("a user-key seal key that never opens again is replaced, what it sealed for
   const later = new PageStore(disk);
   later.nulls.set("local-wrap/v1", 0);
   assert.equal((await new UserKeyVault(later, "a-1").key(0)).algorithm.name, "HKDF", "and on the next page too");
+});
+
+test("a read that finds a user-key seal key that never opens again makes no key in its place, though this browser is wiped as it forgets it", async () => {
+  const disk = new Map<string, unknown>();
+  assert.equal(await new UserKeyVault(new PageStore(disk), "a-1").put(0, crypto.getRandomValues(new Uint8Array(32))), true);
+  // The next page: the seal key never opens again, and the wipe lands as the read lists what the key sealed.
+  let wiped = false;
+  const gone = new (class extends PageStore {
+    override async list(prefix: string): Promise<string[]> {
+      for (const name of [...this.disk.keys()]) this.disk.delete(name);
+      wiped = true;
+      return super.list(prefix);
+    }
+  })(disk);
+  gone.nulls.set("local-wrap/v1", Infinity);
+  await assert.rejects(new UserKeyVault(gone, "a-1").key(0), /holds no key its user keys are sealed under/);
+  assert.ok(wiped, "the read went on to forget the seal key");
+  assert.equal(disk.has("local-wrap/v1"), false, "no seal key made again");
 });
 
 test("a user-key seal key that never opens again is not replaced when the new one cannot be stored: what it sealed stays", async () => {
@@ -439,9 +459,13 @@ function fakeIndexedDb(failOpens = 0) {
   const data = new Map<string, unknown>();
   let exists = false;
   const state = { opened: 0, last: null as null | { onclose: (() => void) | null; closed: boolean } };
-  const answer = <T>(result: T) => {
+  /** A request answered with `result`; of a write, its transaction `tx` committing after it. */
+  const answer = <T>(result: T, tx?: { oncomplete: (() => void) | null }) => {
     const req = { result, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
-    queueMicrotask(() => req.onsuccess?.());
+    queueMicrotask(() => {
+      req.onsuccess?.();
+      queueMicrotask(() => tx?.oncomplete?.());
+    });
     return req;
   };
   const factory = {
@@ -462,13 +486,17 @@ function fakeIndexedDb(failOpens = 0) {
           close() {
             conn.closed = true;
           },
-          transaction: () => ({
-            objectStore: () => ({
-              get: (k: string) => answer(data.get(k)),
-              put: (v: unknown, k: string) => answer(void data.set(k, v)),
-              delete: (k: string) => answer(void data.delete(k)),
-            }),
-          }),
+          transaction: () => {
+            const tx = {
+              oncomplete: null as (() => void) | null,
+              objectStore: () => ({
+                get: (k: string) => answer(data.get(k)),
+                put: (v: unknown, k: string) => answer(void data.set(k, v), tx),
+                delete: (k: string) => answer(void data.delete(k), tx),
+              }),
+            };
+            return tx;
+          },
         };
         req.result = conn;
         if (!exists) req.onupgradeneeded?.({ oldVersion: 0 });

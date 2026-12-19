@@ -78,18 +78,20 @@ import {
   STREAMS_FEATURE,
   utf8,
 } from "@/lib/e2e";
-import { DIRECT_TIMEOUT_MS, RELAY_SILENT_MS, relayPathGone, UNACKED_TIMEOUT_MS } from "@/lib/e2e/path";
+import { RELAY_SILENT_MS, relayPathGone } from "@/lib/e2e/path";
 import type { PathEvent } from "@/lib/e2e/channel";
 import { type ConnFields, connLog, errorFields, maskId } from "@/lib/connection-log";
 import { type DirectEnv, DirectHistory, DirectPaths } from "@/lib/transport/p2p";
 import type { Pipe, PipeKind, PipeMessage, PipeMeta, PipeOpener } from "@/lib/transport/tunnel";
 import { HUB_NO_CHANNELS, LINK_LOST } from "./link";
 import type { CloudAccount } from "./account";
-import { type Carrier, ChannelOpening, channelSampler, FrameQueue } from "./machine-helpers";
+import { type Carrier, ChannelOpening, channelSampler, directTimeoutFields, FrameQueue } from "./machine-helpers";
 import type { HubLink } from "./link";
 import { AutoFailbackController } from "./relay-failback";
 import { INITIAL_MEASURE_WAIT_MS, type RelayChoice, type RelayEntry, type RelayPool, RelayRefused } from "./relays";
 import type { RelayLink } from "./relay-link";
+
+export { directTimeoutFields } from "./machine-helpers";
 
 export type MachineStatus = "idle" | "connecting" | "open" | "offline" | "error";
 
@@ -184,37 +186,6 @@ export function relayGone(driver: ChannelDriver, stats: PathStats): boolean {
 /** How long since anything came in on `driver`'s channel, over either path (ms); never anything: as long as it can be. */
 function channelQuietMs(driver: ChannelDriver): number {
   return driver.diagnostics().lastRxAgoMs ?? Number.POSITIVE_INFINITY;
-}
-
-/**
- * The connection log's `timeout` for a direct path given up on a deadline
- * (`null` for any other way it went): which, after how long, and what the
- * deadline was made of — the limit it came to, its floor and what the load
- * added, the bytes that stood ahead and the rate they were timed at (whole
- * bytes a second; `rateMeasured`: false while the path had shown none and
- * `ASSUMED_BYTES_PER_MS` stood in), the round trip, and which bulk was
- * reckoned with. Numbers and flags only.
- */
-export function directTimeoutFields(on: string, event: Extract<PathEvent, { type: "directDown" }>): ConnFields | null {
-  if (!event.timer) return null;
-  const d = event.deadline;
-  const load = event.load;
-  return {
-    timer: event.timer,
-    limitMs: d?.limitMs ?? (event.timer === "DIRECT_TIMEOUT_MS" ? DIRECT_TIMEOUT_MS : UNACKED_TIMEOUT_MS),
-    elapsedMs: event.elapsedMs,
-    floorMs: d?.floorMs,
-    loadMs: d?.loadMs,
-    aheadBytes: d?.aheadBytes,
-    rateBytesPerSec: d ? Math.round(d.bytesPerMs * 1000) : undefined,
-    rateMeasured: load ? load.bytesPerMs !== null : undefined,
-    unackedBytes: load?.unackedBytes ?? event.unackedBytes,
-    rttMs: load?.rttMs,
-    relayBulkSent: load?.relayBulkSent,
-    relayBulkReceived: load?.relayBulkReceived,
-    directBulkReceived: load?.directBulkReceived,
-    on: `${on}.direct`,
-  };
 }
 
 /** A relay's close for a refused `OPEN`: not a machine this ticket names (`droppen-relay-core/src/route.rs`). */
@@ -860,6 +831,27 @@ export class MachineChannel implements PipeOpener {
   }
 
   open(kind: PipeKind, meta: PipeMeta): Pipe {
+    return this.pipe(kind, meta, () => this.ensure());
+  }
+
+  /**
+   * Pipes on the channel installed now and on no other: once that one is let
+   * go of — closed, its close come (ending), moved from — they fail, and
+   * none opens (dials) a channel again. `null` while none is up. Checked as
+   * {@link ensure} checks what it hands out (a key renewed away, a host
+   * isolated meanwhile: the channel is let go of), and again just as the
+   * stream opens: never a stream on one let go of in between.
+   */
+  bound(): (PipeOpener & { current(): boolean }) | null {
+    const driver = this.live();
+    if (!driver) return null;
+    const current = () => this.live() === driver;
+    const usable = () => (this.checkKey(), current());
+    return { current, open: (kind, meta) => this.pipe(kind, meta, () => (usable() ? Promise.resolve(driver) : Promise.reject(new Error("the device is no longer open on this page"))), usable) };
+  }
+
+  /** A pipe on the channel `on` hands it — failed, opening nothing, when `usable` says no more just as its stream would open. */
+  private pipe(kind: PipeKind, meta: PipeMeta, on: () => Promise<ChannelDriver>, usable?: () => boolean): Pipe {
     // A head that cannot be written (a path over 64 KiB) throws here, before anything is counted.
     let head: Uint8Array;
     try {
@@ -872,8 +864,12 @@ export class MachineChannel implements PipeOpener {
       this.pipesOpen = Math.max(0, this.pipesOpen - 1);
     });
     this.pipesOpen += 1;
-    this.ensure().then(
+    on().then(
       (driver) => {
+        if (usable && !usable()) {
+          queueMicrotask(() => pipe.fail(4502));
+          return;
+        }
         // The channel refusing the stream (a head over `MAX_META`, every stream in use) fails the pipe: never one left waiting.
         let stream: ReturnType<ChannelDriver["open"]>;
         try {

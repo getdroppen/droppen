@@ -15,6 +15,9 @@ import { AccountError } from "./errors";
 import { HOST_KEYS_WAIT, KEY_REQUEST_EVERY_MS, MAX_HOST_KEY_MAILS } from "./limits";
 
 /** What host-key distribution reads of the account beyond its basics. */
+/** How a host's key epoch that went to a device for a request is named ({@link HostKeys.answerHostKeyRequest}). */
+export const hostKeyMailed = (host: string, epoch: number): string => `${host}@${epoch}`;
+
 export interface HostKeysDeps {
   api: HubApi;
   token(): string;
@@ -102,7 +105,10 @@ export class HostKeys {
    * ({@link sendHostKeys}) — of `only` that host, or newer than `after`
    * says per host. The epochs sealed.
    */
-  private async sealHostKeys(id: string, opts: { only?: string; after?: Record<string, number> } = {}): Promise<{ host: string; epoch: number }[]> {
+  private async sealHostKeys(
+    id: string,
+    opts: { only?: string; after?: Record<string, number>; skip?: ReadonlySet<string>; before?: { host: string; epoch: number }[]; sent?: (key: string) => void } = {},
+  ): Promise<{ host: string; epoch: number }[]> {
     const chain = this.deps.requireAdmin();
     const to = chain.device(id);
     if (!to || id === this.basics.deviceId) throw new AccountError("notInChain", `${id} is not a current device of the account`);
@@ -124,11 +130,17 @@ export class HostKeys {
     }
     for (const { host, epoch } of wanted) {
       if (sealed.length >= MAX_HOST_KEY_MAILS) break;
+      // Gone for this request already ({@link answerHostKeyRequest}): not again.
+      if (opts.skip?.has(hostKeyMailed(host, epoch))) {
+        opts.before?.push({ host, epoch });
+        continue;
+      }
       const key = await this.deps.machineKeyBytes(host, epoch);
       if (!key) continue;
       try {
         await this.mailHostKeyTo(to, host, epoch, key);
         sealed.push({ host, epoch });
+        opts.sent?.(hostKeyMailed(host, epoch));
       } finally {
         key.fill(0);
       }
@@ -155,13 +167,22 @@ export class HostKeys {
     this.deps.hostKeysSentNote(to).write(JSON.stringify({ atMs, through } satisfies HostKeysSent));
   }
 
-  async answerHostKeyRequest(id: string): Promise<number> {
+  /**
+   * Answer device `id`'s request for the hosts' keys: those of the window
+   * ({@link KEY_REQUEST_EVERY_MS}) not sent it yet, all of them past it. The
+   * request coming again (its acknowledgement failed) skips what went for it
+   * already (`skip`, named by {@link hostKeyMailed}); `sent` is told of each
+   * key as it goes, so a batch that fails part way is sent only the rest.
+   */
+  async answerHostKeyRequest(id: string, skip?: ReadonlySet<string>, sent?: (key: string) => void): Promise<number> {
     const last = this.hostKeysSent(id);
     // A window that starts in the future (this browser's clock went back, or the record is spoiled) is no window (re-review 1).
     const since = last === null ? -1 : Date.now() - last.atMs;
     const within = last !== null && since >= 0 && since < KEY_REQUEST_EVERY_MS;
-    const sealed = await this.sealHostKeys(id, within ? { after: last.through } : {});
-    this.noteHostKeysSent(id, sealed, !within);
+    const before: { host: string; epoch: number }[] = [];
+    const sealed = await this.sealHostKeys(id, { after: within ? last.through : undefined, skip, before, sent });
+    // What went for this request before went to the device all the same.
+    this.noteHostKeysSent(id, [...before, ...sealed], !within);
     return sealed.length;
   }
 

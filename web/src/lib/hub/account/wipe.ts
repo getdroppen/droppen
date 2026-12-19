@@ -7,6 +7,7 @@ import {
   type AccountStorage,
   ackKey,
   afreshKey,
+  defaultStorage,
   deviceKey,
   deviceSignKey,
   forgetIn,
@@ -17,12 +18,14 @@ import {
   localAssuredKey,
   lostDeviceKey,
   lostWhyKey,
+  readFrom,
   reEnrollConnectedKey,
   reEnrollDismissedKey,
 } from "../account-storage";
 import { forgetPendingReencrypts } from "../deliver";
 import { forgetRememberedHostNames } from "../host-names";
-import { forgetLocalWrapKey, type HostKeyVault, type RenewalStash, type UserKeyVault } from "../keyring";
+import { forgetLocalWrapKey, HostKeyVault, Keyring, RenewalStash, UserKeyVault } from "../keyring";
+import { pageSeenStore, parseStored, seenKey, type SeenStore } from "../seen-store";
 
 /** What a wipe could not forget, each step on its own (`CloudAccount.wipe`, `CloudAccount.wipeLocal`). */
 export class WipeError extends Error {
@@ -61,6 +64,9 @@ export async function forgetBrowser(input: {
       failures.push(`${what}: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200));
     }
   };
+  // Nothing more kept by this page, and its writes under way ended, before any key goes: none of them makes the local
+  // wrap key again, or writes a key under it, once it is forgotten.
+  await step("writes under way", () => Promise.all([vault.retire(), hostKeys.retire(), renewalStash.retire()]));
   // The keys that sign as this device and open what it was sealed, first.
   await step("device keys", () => forgetDeviceKeys(store));
   await step("local wrap key", () => forgetLocalWrapKey(store));
@@ -77,4 +83,26 @@ export async function forgetBrowser(input: {
   forgetRememberedHostNames(account, storage);
   await step("seen record", () => input.forgetSeen());
   if (failures.length) throw new WipeError(failures);
+}
+
+/** `CloudAccount.wipe` for a page that could not open the account (`CloudAccount.wipeLocal`). */
+export async function wipeLocalAccount(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<void> {
+    const storage = opts.storage ?? defaultStorage();
+    const deviceId = readFrom(storage, deviceKey(account));
+    const seen = opts.seen ?? pageSeenStore(storage);
+    const keyring = new Keyring({ list: async () => [], put: async () => undefined }, store, account, deviceId ?? "");
+    await forgetBrowser({
+      store,
+      storage,
+      account,
+      deviceId,
+      vaults: [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring],
+      forgetSeen: async () => {
+        await seen.update(account, (raw) => {
+          const stored = parseStored(raw);
+          return stored.seen === null ? undefined : { ...stored, seen: null };
+        });
+        forgetIn(storage, seenKey(account));
+      },
+    });
 }

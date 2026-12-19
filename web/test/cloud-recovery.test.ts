@@ -389,6 +389,71 @@ test("the follower subscribes from its head, merges pushed entries, attests each
   assert.deepEqual(removed, []);
 });
 
+test("mail the hub did not take the acknowledgement of is looked at again a moment later, and acknowledged then", async (t) => {
+  const { hub, a, courier } = await account(false);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const link = new FakeLink();
+  const follower = new ChainFollower({ link: link as unknown as FollowLink, account: b, onRemoved: () => undefined, mailRetryMs: 20 });
+  t.after(() => follower.stop());
+  follower.start();
+  await until(() => link.attested.length === 1);
+  // `a` removes a third device: a new user key, mailed to b.
+  const c = await pairBrowser(hub, a, { rawComplete: true });
+  await a.removeDevice(c.deviceId, courier);
+  await b.sync();
+  hub.failAcks = 1;
+  link.control({ t: "mail", id: 1 });
+  await until(async () => (await b.vault.epochs()).length === 2, "the key is taken");
+  // Its acknowledgement failed, so the mail is still there: looked at again with no word from the hub.
+  await until(() => !hub.mail.some((m) => m.recipient === b.deviceId && m.purpose === MAIL_USER_KEY), "acknowledged on the next look", 2_000);
+});
+
+test("mail looked at again only while it is needed: a look that works clears the one a failure asked for", async (t) => {
+  const { hub, a } = await account(false);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const link = new FakeLink();
+  let looks = 0;
+  let failing = 1;
+  b.receiveMail = async () => {
+    looks++;
+    if (failing-- > 0) throw new Error("the hub did not take an acknowledgement");
+    return 0;
+  };
+  const follower = new ChainFollower({ link: link as unknown as FollowLink, account: b, onRemoved: () => undefined, mailRetryMs: 60 });
+  t.after(() => follower.stop());
+  follower.start();
+  await until(() => looks === 1, "the look on connecting fails");
+  link.control({ t: "mail", id: 1 });
+  await until(() => looks === 2, "the next notice is looked at, and works");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(looks, 2, "the look again the failure asked for is not made");
+});
+
+test("mail a follower was looking at when it stopped is not looked at again on a timer", async (t) => {
+  const { hub, a } = await account(false);
+  const b = await pairBrowser(hub, a, { rawComplete: true });
+  const link = new FakeLink();
+  let fail: ((error: Error) => void) | null = null;
+  b.receiveMail = () => new Promise((_, reject) => void (fail = reject));
+  const RETRY = 4321;
+  const follower = new ChainFollower({ link: link as unknown as FollowLink, account: b, onRemoved: () => undefined, mailRetryMs: RETRY });
+  follower.start();
+  await until(() => fail !== null);
+  follower.stop();
+  const armed: (number | undefined)[] = [];
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    armed.push(ms);
+    return real(fn, ms);
+  }) as typeof setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = real;
+  });
+  fail!(new Error("the hub did not take an acknowledgement"));
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(!armed.includes(RETRY), "no look again is set up once stopped");
+});
+
 test("a 4403 close is confirmed against the chain before the device counts as removed", async (t) => {
   const { hub, a, courier } = await account(false);
   const b = await pairBrowser(hub, a, { rawComplete: true });

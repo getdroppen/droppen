@@ -52,7 +52,7 @@ import type { KeyStore } from "@/lib/e2e";
 import type { CloudAccount } from "@/lib/hub/account";
 import { type AccountMain, accountMain, type HubApi, HubApiError } from "@/lib/hub/api";
 import { HubCopySource, StreamBudget } from "@/lib/hub/copy-source";
-import { agentKeyEpoch, checkAgentKey, flushPendingReencrypts, linkCourier, noteAgentKeyState, pendingReencrypts, postMachineKey, type RenewalCourier } from "@/lib/hub/deliver";
+import { AgentKeyCheck, agentKeyEpoch, linkCourier, postMachineKey, ReencryptFlush, type RenewalCourier } from "@/lib/hub/deliver";
 import type { HubLink, PresenceState } from "@/lib/hub/link";
 import { MachineChannel } from "@/lib/hub/machine";
 import { deviceTransact, MachineMirror, mirrorSeal, sweepCopies, type Transact } from "@/lib/hub/mirror";
@@ -233,9 +233,8 @@ export class HubMachine implements MachineDriver {
   private readonly offs: (() => void)[] = [];
   private presenceSince: { state: MachineInfo["state"]; since: number };
   private path: { info: MachineInfo["path"]; at: number } = { info: undefined, at: 0 };
-  private checking = false;
-  private checkedEpoch: number | null | undefined;
-  private flushing = false;
+  private readonly keyCheck: AgentKeyCheck;
+  private readonly reencrypts: ReencryptFlush;
   private disposed = false;
   private rememberedName: string | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -251,6 +250,8 @@ export class HubMachine implements MachineDriver {
     const now = opts.now ?? Date.now;
     // Its channel, through a relay (or the hub); it may also run over a direct path next to it.
     this.channel = new MachineChannel(link, account, key, { direct: true, relays });
+    this.keyCheck = new AgentKeyCheck(key, () => this.recheckKey(true));
+    this.reencrypts = new ReencryptFlush(account, key, () => (this.disposed ? null : this.channel.bound()));
     // Its copy on this device, from the hub, opened here with its keys as the account comes to hold them.
     this.source = HubCopySource.following({
       account,
@@ -322,12 +323,14 @@ export class HubMachine implements MachineDriver {
       this.channel.onStatus((status) => {
         // Its first requests come now: background page downloads wait a while (`OPENED_MS`).
         if (status === "open") this.pages?.pauseFor("opened");
-        if (status === "open") this.recheckKey(true);
+        if (status !== "open") this.keyCheck.newChannel();
         // Open while nobody wants it (something late dialled it): let it go again in a while.
         if (status === "open" && !this.wanted && !this.inUse && this.idleTimer === undefined) this.idleAfter(this.opts.idleMs ?? IDLE_MS);
         this.flushReencrypts();
         refresh();
       }),
+      // Every channel installed (opened, moved) has its agent's key checked on it (`AgentKeyCheck.installed`), and what is noted to re-encrypt asked on it.
+      this.channel.onOpen(() => (this.keyCheck.installed(), this.flushReencrypts())),
       this.channel.onPaths(() => {
         const next = this.pathNow();
         const held = this.path;
@@ -536,41 +539,27 @@ export class HubMachine implements MachineDriver {
    */
   recheckKey(force = false): void {
     const { account } = this.opts;
-    if (!account.isAdmin || this.disposed) return;
+    // On the channel up now only: one let go of (closed, ending, moved from) fails what is asked on it, and dials nothing.
+    const on = this.channel.bound();
+    if (!account.isAdmin || this.disposed || !on) return;
     const latest = account.chain?.latestMachineEpoch(this.key) ?? null;
-    if (this.channel.status !== "open" || this.checking || (!force && latest === this.checkedEpoch)) return;
-    this.checking = true;
-    this.checkedEpoch = latest;
-    void checkAgentKey({
-      latest,
-      agentEpoch: () => agentKeyEpoch(this.channel),
+    // Asked again while one runs (a newer epoch, the channel open again): that one's answer is dropped, and this asked once it ends.
+    this.keyCheck.run(latest, force, {
+      agentEpoch: () => agentKeyEpoch(on),
       keyBytes: (epoch) => account.machineKeyBytes(this.key, epoch),
       // No key leaves a page whose view forked, however long the check took to get here.
       post: (body) => {
         account.assertNotForked();
-        return postMachineKey(this.channel, body);
+        return postMachineKey(on, body);
       },
-    })
-      .then((state) => noteAgentKeyState(this.key, state))
-      .catch((error: unknown) => console.warn("cloud: agent key check:", error))
-      .finally(() => {
-        this.checking = false;
-      });
+      // Nor one that no longer manages the account or has the machine open, nor for an epoch no longer the newest.
+      live: () => account.isAdmin && !this.disposed && on.current() && (account.chain?.latestMachineEpoch(this.key) ?? null) === latest,
+    });
   }
 
   /** A re-encryption asked for while the channel could not open (the key went by mailbox) is asked again once it does. */
   private flushReencrypts(): void {
-    const { account } = this.opts;
-    if (this.channel.status !== "open" || this.flushing || this.disposed || !pendingReencrypts(account.account).some((p) => p.machine === this.key)) return;
-    this.flushing = true;
-    void flushPendingReencrypts(account.account, this.key, (item) => account.pinnedMachineKey(item), (body) => {
-      account.assertNotForked();
-      return postMachineKey(this.channel, body);
-    })
-      .catch((error: unknown) => console.warn("cloud: re-encryption:", error))
-      .finally(() => {
-        this.flushing = false;
-      });
+    this.reencrypts.run();
   }
 
   /** Stop everything kept for it: the controller, the channel, the copy (what it still had to save goes with it). */

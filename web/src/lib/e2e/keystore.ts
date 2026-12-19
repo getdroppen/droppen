@@ -39,6 +39,31 @@ export interface KeyStore {
   createdAfresh?(): boolean;
   /** The names of the records whose name starts with `prefix`. */
   list?(prefix: string): Promise<string[]>;
+  /**
+   * Read `names`, then write what `change` makes of them, as one transaction:
+   * settled once it is committed (IndexedDB: `complete`), refused if it
+   * aborts. `change` runs inside it, so it waits on nothing. A store without
+   * one reads and writes one by one ({@link updateKeyStore}).
+   */
+  update?<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T>;
+}
+
+/** What {@link KeyStore.update} writes — records put, records deleted — and what it settles with. */
+export interface KeyStoreChange<T> {
+  put?: readonly (readonly [name: string, value: unknown])[];
+  delete?: readonly string[];
+  result: T;
+}
+
+/** {@link KeyStore.update} where the store has it; else the reads and writes one by one. */
+export async function updateKeyStore<T>(store: KeyStore, names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
+  if (store.update) return store.update(names, change);
+  const values: unknown[] = [];
+  for (const name of names) values.push(await store.get(name));
+  const { put = [], delete: drop = [], result } = change(values);
+  for (const [name, value] of put) await store.put(name, value);
+  for (const name of drop) await store.delete(name);
+  return result;
 }
 
 export class MemoryKeyStore implements KeyStore {
@@ -54,6 +79,35 @@ export class MemoryKeyStore implements KeyStore {
   }
   async list(prefix: string): Promise<string[]> {
     return [...this.values.keys()].filter((name) => name.startsWith(prefix));
+  }
+  /** The transaction under way, the next one waiting on it (as IndexedDB runs its readwrite transactions). */
+  private committing: Promise<unknown> = Promise.resolve();
+  /**
+   * One transaction at a time, read and written through `get`, `put` and
+   * `delete` (what a store built on this one watches or holds): no other
+   * transaction of this store in between. A write that fails undoes those
+   * before it, so none of the change is made.
+   */
+  update<T>(names: readonly string[], change: (values: unknown[]) => KeyStoreChange<T>): Promise<T> {
+    const run = this.committing.then(async () => {
+      const values: unknown[] = [];
+      for (const name of names) values.push(await this.get(name));
+      const { put = [], delete: drop = [], result } = change(values);
+      const before = new Map([...put.map(([name]) => name), ...drop].map((name) => [name, this.values.has(name) ? { value: this.values.get(name) } : null]));
+      try {
+        for (const [name, value] of put) await this.put(name, value);
+        for (const name of drop) await this.delete(name);
+      } catch (error) {
+        for (const [name, was] of before) {
+          if (was) this.values.set(name, was.value);
+          else this.values.delete(name);
+        }
+        throw error;
+      }
+      return result;
+    });
+    this.committing = run.catch(() => undefined);
+    return run;
   }
 }
 
@@ -93,15 +147,24 @@ export function indexedDbKeyStore(factory: IDBFactory = indexedDB, dbName = KEY_
     },
   });
   const tx = async (mode: IDBTransactionMode) => (await idb.open()).transaction(STORE, mode).objectStore(STORE);
+  /** A write on a transaction of its own, done once that commits: a request's success is not one, as the transaction may yet abort. */
+  const write = async (op: (store: IDBObjectStore) => IDBRequest): Promise<void> => {
+    const transaction = (await idb.open()).transaction(STORE, "readwrite");
+    const req = op(transaction.objectStore(STORE));
+    return new Promise((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(req.error ?? transaction.error ?? new Error("the browser's key store did not keep the change"));
+    });
+  };
   return {
     async get(name) {
       return request((await tx("readonly")).get(name));
     },
-    async put(name, value) {
-      await request((await tx("readwrite")).put(value, name));
+    put(name, value) {
+      return write((store) => store.put(value, name));
     },
-    async delete(name) {
-      await request((await tx("readwrite")).delete(name));
+    delete(name) {
+      return write((store) => store.delete(name));
     },
     reopen() {
       idb.reopen();
@@ -110,6 +173,38 @@ export function indexedDbKeyStore(factory: IDBFactory = indexedDB, dbName = KEY_
     async list(prefix) {
       const keys = await request((await tx("readonly")).getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`)));
       return keys.filter((k): k is string => typeof k === "string" && k.startsWith(prefix));
+    },
+    async update(names, change) {
+      const transaction = (await idb.open()).transaction(STORE, "readwrite");
+      return new Promise((resolve, reject) => {
+        const store = transaction.objectStore(STORE);
+        const values: unknown[] = [];
+        let left = names.length;
+        let settled: { result: unknown } | null = null;
+        let failed: unknown = null;
+        const write = () => {
+          try {
+            const { put = [], delete: drop = [], result } = change(values);
+            for (const [name, value] of put) store.put(value, name);
+            for (const name of drop) store.delete(name);
+            settled = { result };
+          } catch (error) {
+            failed = error;
+            transaction.abort();
+          }
+        };
+        names.forEach((name, i) => {
+          const req = store.get(name);
+          req.onsuccess = () => {
+            values[i] = req.result;
+            if (--left === 0) write();
+          };
+        });
+        if (!names.length) write();
+        // Only a committed transaction is a write that happened: a request's success is not, as it may yet abort.
+        transaction.oncomplete = () => (settled ? resolve(settled.result as never) : reject(new Error("the browser's key store ended the change unwritten")));
+        transaction.onabort = () => reject(failed ?? transaction.error ?? new Error("the browser's key store did not keep the change"));
+      });
     },
   };
 }
@@ -593,5 +688,6 @@ export async function keepStorage(
  */
 export async function forgetDeviceKeys(store: KeyStore): Promise<void> {
   const names = new Set([DEVICE_KEYS, DEVICE_KEYS_V2, DEVICE_WRAP, ...((await store.list?.(DEVICE_KEYS_PREFIX)) ?? [])]);
-  for (const name of names) await store.delete(name);
+  // In one commit, which a wipe hears of if the store does not keep it (a request's success may yet abort).
+  await updateKeyStore(store, [], () => ({ delete: [...names], result: undefined }));
 }

@@ -13,6 +13,7 @@
  */
 import { type Bytes, equal, fromHex, hex, machineKeyCommit, type NoiseKeyPair, sealTo } from "@/lib/e2e";
 import { safeLocalStorage as storage } from "@/lib/storage";
+import { defaultLocks } from "./account-storage";
 import { type PipeOpener, tunnelTransport } from "@/lib/transport/tunnel";
 import type { CloudAccount } from "./account";
 import { type HubApi, MAIL_MACHINE_KEY } from "./api";
@@ -185,10 +186,41 @@ export interface PendingReencrypt {
   ukEpoch: number;
   /** `machineKeyCommit(account, machine, mkEpoch, MK)`, hex. */
   mkHash: string;
+  /**
+   * Which noting of it this is (random, given by {@link notePendingReencrypt};
+   * none on entries written before there was one): a clear or a forget takes
+   * the notings there when it is made, not one of the same epoch after.
+   */
+  noted?: string;
 }
 
 const pendingKey = (account: string) => `rh.hub.reencrypt.v2.${account}`;
-const pendingMemory = new Map<string, PendingReencrypt[]>();
+/** The Web Lock a page holds to read and write an account's noted list (`navigator.locks`), so two pages' writes never cross. */
+const pendingLock = (account: string) => `rh.hub.reencrypt.${account}`;
+/**
+ * What this page changed in an account's noted list that storage has not
+ * taken: where there is no storage, and where storage would not take a write
+ * (full), or not yet (another page holds the list's lock). Kept as the
+ * changes themselves, in the order made — an entry noted; a clear; a forget
+ * — and laid over what storage holds, one after another, whenever the list
+ * is read or written: another page's entries, written there meanwhile, are
+ * kept (an older epoch noted here never takes the place of its newer one,
+ * and is dropped once that is seen), and only what this page settled goes.
+ * A write that goes through takes them all.
+ *
+ * What a clear or a forget settles (`notings`, each the very noting) is what
+ * it finds the first time it is laid over storage in a write, holding the
+ * list's lock ({@link writePending}): what another page noted before that,
+ * written or waiting on the lock, goes; what is noted after — of the same
+ * epoch too — stays, however many writes storage refuses first. A clear
+ * also takes every noting of an older epoch of its machine, whenever noted.
+ */
+type PendingChange =
+  | { note: PendingReencrypt; gone?: boolean }
+  | { clear: Pick<PendingReencrypt, "machine" | "mkEpoch">; notings?: Set<string> }
+  | { forget: true; notings?: Set<string> };
+const unwritten = new Map<string, PendingChange[]>();
+const clearedKey = (item: Pick<PendingReencrypt, "machine" | "mkEpoch" | "noted">) => `${item.machine}@${item.mkEpoch}/${item.noted ?? ""}`;
 
 function isPending(p: unknown): p is PendingReencrypt {
   const x = p as Partial<PendingReencrypt> | null;
@@ -200,13 +232,15 @@ function isPending(p: unknown): p is PendingReencrypt {
     Number.isSafeInteger(x.ukEpoch) &&
     x.ukEpoch! >= 0 &&
     typeof x.mkHash === "string" &&
-    /^[0-9a-f]{64}$/.test(x.mkHash)
+    /^[0-9a-f]{64}$/.test(x.mkHash) &&
+    (x.noted === undefined || typeof x.noted === "string")
   );
 }
 
-export function pendingReencrypts(account: string): PendingReencrypt[] {
+/** What storage holds for `account` (none there, or no storage: nothing). */
+function storedPending(account: string): PendingReencrypt[] {
   const s = storage();
-  if (!s) return [...(pendingMemory.get(account) ?? [])];
+  if (!s) return [];
   try {
     const list = JSON.parse(s.getItem(pendingKey(account)) ?? "[]") as unknown;
     return Array.isArray(list) ? list.filter(isPending) : [];
@@ -215,35 +249,84 @@ export function pendingReencrypts(account: string): PendingReencrypt[] {
   }
 }
 
-function savePending(account: string, list: PendingReencrypt[]): void {
-  const s = storage();
-  if (!s) {
-    pendingMemory.set(account, list);
-    return;
+/**
+ * `list` with this page's unwritten changes laid over it, in order; what it
+ * noted that the list has a newer epoch of is dropped from them. In a write
+ * (`writing`), a clear or a forget laid over for the first time keeps what
+ * it settles then ({@link PendingChange}).
+ */
+function withUnwritten(list: PendingReencrypt[], changes: PendingChange[] | undefined, writing = false): PendingReencrypt[] {
+  let out = list;
+  for (const change of changes ?? []) {
+    if ("note" in change) {
+      const item = change.note;
+      // Only the newest epoch per machine matters, whichever page noted it.
+      if (out.some((p) => p.machine === item.machine && p.mkEpoch > item.mkEpoch)) change.gone = true;
+      if (!change.gone) out = [...out.filter((p) => p.machine !== item.machine), item];
+      continue;
+    }
+    const older = (p: PendingReencrypt) => "clear" in change && p.machine === change.clear.machine && p.mkEpoch < change.clear.mkEpoch;
+    const settles = (p: PendingReencrypt) => "forget" in change || (p.machine === change.clear.machine && p.mkEpoch === change.clear.mkEpoch);
+    const notings = change.notings ?? new Set(out.filter(settles).map(clearedKey));
+    if (writing) change.notings = notings;
+    out = out.filter((p) => !older(p) && !notings.has(clearedKey(p)));
   }
+  return out;
+}
+
+export function pendingReencrypts(account: string): PendingReencrypt[] {
+  return withUnwritten(storedPending(account), unwritten.get(account));
+}
+
+/**
+ * Add `change` to this page's changes (seen at once by {@link pendingReencrypts}),
+ * then write them over what storage holds — holding the account's lock where
+ * the browser has Web Locks, read again in it: another page's read and write
+ * of the list never falls between this one's. Those storage will not take
+ * are kept. Settles once written, or kept.
+ */
+function changePending(account: string, change: PendingChange): Promise<void> {
+  unwritten.set(account, [...(unwritten.get(account) ?? []), change]);
+  const locks = defaultLocks();
+  if (!locks) return Promise.resolve(writePending(account));
+  return locks.request(pendingLock(account), { mode: "exclusive" }, () => writePending(account)).catch(() => undefined);
+}
+
+/** Write this page's changes over what storage holds just now: what another page wrote stays, but for what this page settled. */
+function writePending(account: string): void {
+  const changes = unwritten.get(account);
+  const s = storage();
+  if (!changes || !s) return;
   try {
+    const list = withUnwritten(storedPending(account), changes, true);
     if (list.length) s.setItem(pendingKey(account), JSON.stringify(list));
     else s.removeItem(pendingKey(account));
+    unwritten.delete(account);
   } catch {
-    pendingMemory.set(account, list);
+    // kept: laid over the list until a write goes through
   }
 }
 
 /** Note a re-encryption to ask for again; only the newest epoch per machine matters. */
 export function notePendingReencrypt(account: string, item: PendingReencrypt): void {
-  savePending(account, [...pendingReencrypts(account).filter((p) => p.machine !== item.machine), item]);
+  void changePending(account, { note: { ...item, noted: hex(crypto.getRandomValues(new Uint8Array(8))) } });
 }
 
-export function clearPendingReencrypt(account: string, item: Pick<PendingReencrypt, "machine" | "mkEpoch">): void {
-  savePending(
-    account,
-    pendingReencrypts(account).filter((p) => !(p.machine === item.machine && p.mkEpoch === item.mkEpoch)),
-  );
+/**
+ * Clear machine `machine`'s re-encryption at epoch `mkEpoch` (the agent took
+ * it, or is past it): every noting of an older epoch — stored, or noted here
+ * — and of that epoch the one `noted` names (the one asked for), or without
+ * it every noting of that epoch there when the clear is written
+ * ({@link PendingChange}). A newer epoch stays, and the same epoch noted after.
+ */
+export function clearPendingReencrypt(account: string, item: Pick<PendingReencrypt, "machine" | "mkEpoch" | "noted">): void {
+  const clear = { machine: item.machine, mkEpoch: item.mkEpoch };
+  void changePending(account, item.noted === undefined ? { clear } : { clear, notings: new Set([clearedKey(item)]) });
 }
 
-/** Forget every noted re-encryption of `account` (a removed device's wipe). */
-export function forgetPendingReencrypts(account: string): void {
-  savePending(account, []);
+/** Forget every noted re-encryption of `account` (a removed device's wipe): the notings there when it is written — not one another page notes after, of the same epoch too. */
+export function forgetPendingReencrypts(account: string): Promise<void> {
+  return changePending(account, { forget: true });
 }
 
 /**
@@ -275,7 +358,8 @@ export async function flushPendingReencrypts(
         continue;
       }
       const res = await post({ epoch: item.mkEpoch, key: hex(key), reencrypt: true });
-      if (reencryptSettled(res, item.mkEpoch)) clearPendingReencrypt(account, item);
+      // The very noting asked for (one written before notings had ids: the one with none); the same epoch noted since stays.
+      if (reencryptSettled(res, item.mkEpoch)) clearPendingReencrypt(account, { ...item, noted: item.noted ?? "" });
       else if (res.status === 409) console.warn(`cloud: ${machine} did not take the re-encryption under epoch ${item.mkEpoch} yet (${conflictCode(res.body) ?? "conflict"}): asking again later`);
       asked++;
     } finally {
@@ -283,6 +367,47 @@ export async function flushPendingReencrypts(
     }
   }
   return asked;
+}
+
+/**
+ * A re-encryption asked for while the channel could not open (the key went by
+ * mailbox) is asked again once it does ({@link flushPendingReencrypts}): for
+ * machine `machine`, on the channel `bound` says is up, one run at a time. One
+ * asked for while a run is under way on a channel let go of since (another
+ * up: moved, opened again) is made once that run ends, on the channel up then
+ * — what that run asked on the old one failed.
+ */
+export class ReencryptFlush {
+  /** The channel the run under way asks on. */
+  private flushing: (PipeOpener & { current(): boolean }) | null = null;
+  private again = false;
+
+  constructor(
+    private readonly account: Pick<CloudAccount, "account" | "pinnedMachineKey" | "assertNotForked">,
+    private readonly machine: string,
+    private readonly bound: () => (PipeOpener & { current(): boolean }) | null,
+  ) {}
+
+  run(): void {
+    const { account } = this;
+    const on = this.bound();
+    if (!on || !pendingReencrypts(account.account).some((p) => p.machine === this.machine)) return;
+    if (this.flushing) {
+      if (!this.flushing.current()) this.again = true;
+      return;
+    }
+    this.flushing = on;
+    this.again = false;
+    void flushPendingReencrypts(account.account, this.machine, (item) => account.pinnedMachineKey(item), (body) => {
+      account.assertNotForked();
+      return postMachineKey(on, body);
+    })
+      .catch((error: unknown) => console.warn("cloud: re-encryption:", error))
+      .finally(() => {
+        this.flushing = null;
+        if (this.again) this.run();
+      });
+  }
 }
 
 /** The error code of an agent's JSON answer, if it has one. */
@@ -353,6 +478,142 @@ export async function checkAgentKey(opts: {
     return "behind";
   } finally {
     key.fill(0);
+  }
+}
+
+/** What one agent key check asks with ({@link checkAgentKey}'s), and whether what it began on still holds. */
+export interface AgentKeyCheckOptions {
+  agentEpoch: () => Promise<number | null | undefined>;
+  keyBytes: (mkEpoch: number) => Promise<Bytes | null>;
+  post: (body: { epoch: number; key: string; reencrypt: boolean }) => Promise<{ status: number; body: unknown }>;
+  /** Whether it may still hand a key over and be told: the page still manages the account and has the machine open, and its epoch is still the newest. */
+  live: () => boolean;
+}
+
+/**
+ * One machine's agent key checks ({@link checkAgentKey}), as its page asks
+ * for them: after every channel install (`force`: opened, moved), and
+ * whenever the chain's newest key epoch for it moves. One at a time — and one
+ * asked for while another runs (a newer epoch, the channel open again) means
+ * the running one's answer is about what no longer holds: it is not told,
+ * and once it ends `again` asks on what is newest then.
+ *
+ * A check hands a key over, and is told, only on the channel it began on
+ * ({@link newChannel}) and while it is `live`: one finishing after its
+ * machine was let go of would otherwise dial it again to post. An epoch it
+ * could not hand over for want of the key here is not taken for checked: once
+ * the key is held, the next ask checks again, once.
+ */
+export class AgentKeyCheck {
+  private running = false;
+  private stale = false;
+  private checked: number | null | undefined;
+  /** The epoch the last check found no key here to hand over for (`keyBytes` gave none, or could not read it). */
+  private keyless: number | null = null;
+  /**
+   * The check (its {@link generation}) whose look for the key it lacked is
+   * under way ({@link probe}): one of an older check, or on a channel since
+   * let go of, is let be — neither holding up nor telling the check after it.
+   */
+  private probing: number | null = null;
+  /** Bumped by every check begun and every channel: what a probe begun before found is not about them. */
+  private generation = 0;
+  /** Asked again for the epoch checked while its key was being read (a check's, a probe's): looked for once more after that read. */
+  private asked = false;
+  /** What the latest ask asked with. */
+  private opts: AgentKeyCheckOptions | null = null;
+  /** Bumped by {@link newChannel}. */
+  private channel = 0;
+
+  constructor(
+    private readonly machine: string,
+    private readonly again: () => void,
+  ) {}
+
+  /** The machine's channel was installed anew (opened, moved) or stopped being open: checks under way post nothing more, and are not told. */
+  newChannel(): void {
+    this.channel++;
+    this.generation++;
+  }
+
+  /** A channel was installed (opened, moved): what was under way on the one before is not told, and the agent is checked on this one. */
+  installed(): void {
+    this.newChannel();
+    this.again();
+  }
+
+  /** Check the agent against `latest`, unless that was checked last and nothing forces it (or the key it lacked is here now). */
+  run(latest: number | null, force: boolean, opts: AgentKeyCheckOptions): void {
+    this.opts = opts;
+    if (!force && latest === this.checked) {
+      // Its key being read now: whatever that read finds, it is looked for once more after it (it may have come meanwhile).
+      if (this.running || this.probing === this.generation) this.asked = true;
+      else if (latest !== null && latest === this.keyless) this.probe(latest, opts);
+      return;
+    }
+    if (this.running) {
+      this.stale = true;
+      return;
+    }
+    this.running = true;
+    this.generation++;
+    this.checked = latest;
+    this.keyless = null;
+    this.asked = false;
+    const channel = this.channel;
+    const live = () => channel === this.channel && opts.live();
+    void checkAgentKey({
+      latest,
+      agentEpoch: opts.agentEpoch,
+      keyBytes: async (epoch) => {
+        // One that could not be read is not here either: looked for again as one not here yet.
+        const key = await opts.keyBytes(epoch).catch(() => null);
+        if (!key) this.keyless = epoch;
+        return key;
+      },
+      // Never on a channel since let go of: opening a pipe for it would dial the machine again.
+      post: (body) => (live() ? opts.post(body) : Promise.reject(new Error("the channel this check began on is gone"))),
+    })
+      .then((state) => {
+        if (!this.stale && live()) noteAgentKeyState(this.machine, state);
+      })
+      .catch((error: unknown) => console.warn("cloud: agent key check:", error))
+      .finally(() => {
+        this.running = false;
+        if (!this.stale) return this.lookAgain();
+        this.stale = false;
+        this.again();
+      });
+  }
+
+  /**
+   * Asked again while the key lacked was being read ({@link asked}): one more
+   * look for it — taken as done only once that look is under way (a check or
+   * a look of this check running still: it looks after it ends).
+   */
+  private lookAgain(): void {
+    if (!this.asked || !this.opts || this.running) return;
+    if (typeof this.checked === "number" && this.keyless === this.checked && !this.probe(this.checked, this.opts)) return;
+    this.asked = false;
+  }
+
+  /** Whether the key the last check lacked is here now (from the mail, or another device): if so, check again — once. Whether it looks. */
+  private probe(latest: number, opts: AgentKeyCheckOptions): boolean {
+    if (this.running || this.probing === this.generation) return false;
+    const generation = this.generation;
+    this.probing = generation;
+    void opts
+      .keyBytes(latest)
+      .catch(() => null)
+      .then((key) => {
+        if (this.probing === generation) this.probing = null;
+        key?.fill(0);
+        // Another check begun since, or another channel: what this found is not about it.
+        if (generation !== this.generation) return;
+        if (key && this.keyless === latest && this.checked === latest && opts.live()) this.run(latest, true, this.opts ?? opts);
+        else this.lookAgain();
+      });
+    return true;
   }
 }
 

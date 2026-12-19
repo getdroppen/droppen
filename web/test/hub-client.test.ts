@@ -59,7 +59,7 @@ import { SHORT_LIVED_LIMIT } from "../src/lib/transport/p2p.js";
 import { AGENT_UNSAVED, type ConnectStep, MachineChannel } from "../src/lib/hub/machine.js";
 import { type RelayDirectory, type RelayEntry, RelayPool } from "../src/lib/hub/relays.js";
 import { RelayLink } from "../src/lib/hub/relay-link.js";
-import { tunnelTransport } from "../src/lib/transport/tunnel.js";
+import { type PipeOpener, tunnelTransport } from "../src/lib/transport/tunnel.js";
 import { ModeController, SwitchingTransport } from "../src/lib/transport/switching.js";
 import { connLog } from "../src/lib/connection-log.js";
 import { logText } from "../src/features/cloud/connection-log-format.js";
@@ -1064,6 +1064,74 @@ test("a refused OPEN is kept as the reason across retries, and cleared once a ch
   await channel.ensure();
   assert.equal(channel.status, "open");
   assert.equal(channel.refusal, null, "a channel that opened is no longer refused");
+});
+
+test("pipes bound to the channel up now go on it only: once it is moved from, or its close came, they fail at once and dial nothing", async (t) => {
+  const { account, hub, link } = await linked(t);
+  // On the hub: a channel that goes with the hub connection.
+  const channel = new MachineChannel(link, account, "m-1");
+  t.after(() => channel.close());
+  assert.equal(channel.bound(), null, "none before a channel is up");
+  await within(channel.ensure(), "the channel");
+  const ensure = channel.ensure.bind(channel);
+  let dials = 0;
+  channel.ensure = () => {
+    dials++;
+    return ensure();
+  };
+  const ask = async (on: PipeOpener, body: string) => (await tunnelTransport(on).fetch(new Request("http://machine/api/sessions", { method: "POST", body }))).json();
+  const first = channel.bound()!;
+  assert.deepEqual(await ask(first, "one"), { method: "POST", path: "/api/sessions", body: "one" });
+  // A move: the channel moved from is let go of as the new one goes in, before the new one's listeners are told.
+  const heard: boolean[] = [];
+  t.after(channel.onOpen(() => heard.push(first.current())));
+  assert.equal(await channel.move(), true);
+  assert.equal(first.current(), false);
+  await flush(5);
+  assert.deepEqual(heard, [false], "let go of before the move was told");
+  await assert.rejects(ask(first, "two"));
+  const second = channel.bound()!;
+  assert.deepEqual(await ask(second, "three"), { method: "POST", path: "/api/sessions", body: "three" });
+  // The hub connection goes (a deploy): the channel's close comes, and what is bound to it fails without dialling again.
+  hub.live.close(1012);
+  await until(() => !second.current());
+  await assert.rejects(ask(second, "four"));
+  assert.equal(dials, 0, "nothing bound dials a channel");
+});
+
+test("pipes bound to the channel up now open nothing on it once the host is isolated meanwhile, or the channel is let go of before their stream opens: they fail, and dial nothing", async (t) => {
+  const { account, link } = await linked(t);
+  const channel = new MachineChannel(link, account, "m-1");
+  t.after(() => channel.close());
+  await within(channel.ensure(), "the channel");
+  const ensure = channel.ensure.bind(channel);
+  let dials = 0;
+  channel.ensure = () => {
+    dials++;
+    return ensure();
+  };
+  const ask = async (on: PipeOpener, body: string) => (await tunnelTransport(on).fetch(new Request("http://machine/api/sessions", { method: "POST", body }))).json();
+  // Another page kept the host isolated, and this one was not told: nothing more goes on the channel to it.
+  const bound = channel.bound()!;
+  const isolated = t.mock.method(account, "isolated", (id: string) => id === "m-1");
+  await assert.rejects(ask(bound, "one"));
+  assert.equal(bound.current(), false, "the channel to it is let go of");
+  isolated.mock.restore();
+  // A channel let go of in the very turn a pipe bound to it is opened: no stream opens on it.
+  await within(ensure(), "a channel again");
+  const again = channel.bound()!;
+  const driver = (channel as unknown as { driver: { open: (...args: unknown[]) => unknown } }).driver;
+  let streams = 0;
+  const open = driver.open.bind(driver);
+  driver.open = (...args) => (streams++, open(...args));
+  const pipe = again.open("rpc", { path: "/api/sessions", method: "POST" });
+  const closed = new Promise<number>((resolve) => {
+    pipe.onclose = resolve;
+  });
+  channel.close();
+  assert.equal(await within(closed, "the pipe's end"), 4502);
+  assert.equal(streams, 0, "no stream on the channel let go of");
+  assert.equal(dials, 0, "nothing bound dials a channel");
 });
 
 test("the transport hears each new channel, so what was lost with the old one can be asked about at once", async (t) => {

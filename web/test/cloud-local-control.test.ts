@@ -12,7 +12,8 @@
 // host's device role only once it signed in as a device: a 400 before):
 // - a host is a host-key recipient like any device that is not an admin, and
 //   a 400 for one that has no device role yet is "waiting", not a failure;
-// - its request gets the keys of the hosts that accept it, only those;
+// - its request gets the keys of the hosts that accept it, only those — and,
+//   answered in part when it comes again, only those that did not go;
 // - `handHostKeys` waits for its device role, gives up quietly after;
 // - `addHost` writes `[addDevice3{host, admin: false}, keyEpochs]`, refuses
 //   `admin: true` before any code is issued, and hands the keys over;
@@ -123,6 +124,27 @@ test("S1-4: a host's key request is answered with the keys of the hosts that acc
     (e) => e instanceof HubApiError && e.code === "not_an_admin",
   );
   assert.equal((await opened(hub, a, "m-3", m3.dh)).size, 0);
+});
+
+test("S1-4: a host's key request whose answer failed part way, its acknowledgement refused too, is sent only the keys that did not go when it comes again", async () => {
+  const { hub, a } = await account();
+  // m-1 has two key epochs; m-2 may hold both.
+  await a.rotate(new FakeCourier(), false, [], { userKey: false });
+  assert.equal(a.chain!.machineKeyEpochs("m-1"), 2);
+  await admit(a, "m-1", "m-2");
+  const token = hub.signInHost("m-2");
+  hub.mailLog.length = 0;
+  const sent = () => hostKeysTo(hub, "m-2").map((m) => m.epoch);
+  await a.api.mail(token, { recipient: a.deviceId, sender: "m-2", purpose: MAIL_KEY_REQUEST, epoch: 0, sealed: new Uint8Array(0) });
+  // The first key goes, the second is refused; and the hub does not take the acknowledgement.
+  hub.failAcks = 1;
+  hub.passMail = 1;
+  hub.failMail = 1;
+  await assert.rejects(a.receiveMail());
+  assert.deepEqual(sent(), [1], "the newest went first");
+  assert.equal(await a.receiveMail(), 0);
+  assert.deepEqual(sent(), [1, 0], "then only the one that did not go");
+  assert.ok(!hub.mail.some((m) => m.recipient === a.deviceId && m.purpose === MAIL_KEY_REQUEST), "acknowledged at last");
 });
 
 test("S1-4: registration hands the new host the others' keys once its device role shows up; it waits a bounded time and gives up quietly", async () => {

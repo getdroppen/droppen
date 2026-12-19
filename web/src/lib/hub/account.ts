@@ -128,7 +128,7 @@ export type {
   RenewalNote,
   RotateAnswer,
 } from "./chain-policy";
-import { type AckRecord, genesisKey, pageSeenStore, parseStored, seenKey, type SeenStore } from "./seen-store";
+import { type AckRecord, genesisKey, pageSeenStore, seenKey, type SeenStore } from "./seen-store";
 import {
   type AccountLocks,
   type AccountStorage,
@@ -139,7 +139,6 @@ import {
   defaultLocks,
   defaultSeenWatch,
   defaultStorage,
-  deviceKey,
   deviceSignKey,
   forgetIn,
   hostKeyRequestKey,
@@ -157,7 +156,7 @@ import {
 export type { AccountLocks, AccountStorage, CrossTab, SeenWatch } from "./account-storage";
 import type { ControllersRecord } from "./streams";
 import { ChainAlerts } from "./account/alerts";
-import { type AccountNote, accountBasics } from "./account/basics";
+import { type AccountNote, accountBasics, type Listener } from "./account/basics";
 import { ChainSync } from "./account/chain-sync";
 import { ChainTrust } from "./account/chain-trust";
 import { type Refusal, type SelfRemoval, type Standing } from "./account/devices";
@@ -175,7 +174,8 @@ import { RenewalNotes } from "./account/renewal-notes";
 import { AccountSession, openAccount } from "./account/session";
 import { AccountUserKeys } from "./account/user-keys";
 import type { ChainAlert, FreshUserKey, HeldBack, HeldChange, RotationReport, VetoPlan } from "./account/views";
-import { forgetBrowser } from "./account/wipe";
+import { stoppableApi, stoppableTab } from "./account/stopped";
+import { forgetBrowser, wipeLocalAccount } from "./account/wipe";
 
 export { deviceFingerprint, hasRunAi, joinAction, limitedDevice } from "./account/devices";
 export type { JoinKeys, PromoteBlock, Refusal, SelfRemoval, Standing } from "./account/devices";
@@ -211,8 +211,6 @@ export interface AccountOptions {
   crossTab?: CrossTab | null;
 }
 
-type Listener = () => void;
-
 export class CloudAccount {
   private clock = ChainClock.live(Date.now(), 0);
   readonly vault: UserKeyVault;
@@ -242,6 +240,10 @@ export class CloudAccount {
   /** Stop hearing the other tabs ({@link stopSession}). */
   private unhearCrossTab: (() => void) | null = null;
   private readonly crossTab: CrossTab | null;
+  /** Set once the session stops ({@link stopSession}): nothing more is mailed, acknowledged or told other pages (`stoppableApi`). */
+  private halted = false;
+  /** The hub API this account's flows use: `mail` and `ackMail` refused once {@link halted}. */
+  readonly api: HubApi;
   /** What `HubApi.renew` is set to for this account (`open` sets it). */
   readonly renewer = (stale: string): Promise<string | null> => this.renewAfter401(stale);
   private readonly storage: AccountStorage;
@@ -284,7 +286,7 @@ export class CloudAccount {
   private readonly renewalFlow: RenewalFlow;
 
   private constructor(
-    readonly api: HubApi,
+    api: HubApi,
     readonly session: HubSession,
     readonly deviceId: string,
     readonly keys: DeviceKeys,
@@ -292,6 +294,7 @@ export class CloudAccount {
     readonly store: KeyStore,
     opts: AccountOptions,
   ) {
+    api = this.api = stoppableApi(api, () => this.halted);
     const origin = opts.origin ?? hubOrigin() ?? "";
     this.storage = opts.storage ?? defaultStorage();
     const seen = opts.seen ?? pageSeenStore(this.storage);
@@ -324,10 +327,14 @@ export class CloudAccount {
         this.trust.keepWatching();
       },
       onStop: () => {
+        // Nothing more mailed, acknowledged or told, and no key the vaults are still storing kept.
+        this.halted = true;
+        for (const vault of [this.vault, this.hostKeys, this.renewalStash]) void vault.retire();
         this.hold.stopTimer();
         this.trust.stopWatching();
         this.unhearCrossTab?.();
         this.unhearCrossTab = null;
+        this.enrollmentFlow.stop();
         if (this.api.renew === this.renewer) this.api.renew = null;
       },
     });
@@ -348,9 +355,11 @@ export class CloudAccount {
       connected: this.note(reEnrollConnectedKey(this.account)),
     });
     // Another tab kept disputes: merged here, and every listener (each channel among them) looks again once they are checked.
-    this.unhearCrossTab = this.crossTab?.subscribe((message) => this.renewalNotes.heardDisputes(message)) ?? null;
-    this.vault = new UserKeyVault(store, session.account);
-    this.hostKeys = new HostKeyVault(store, session.account);
+    // Another tab stored a key epoch: read the keyring again here, and tell (`HostEnrollment.heardKeys`).
+    this.unhearCrossTab = this.crossTab?.subscribe((message) => { this.renewalNotes.heardDisputes(message); this.enrollmentFlow.heardKeys(message); }) ?? null;
+    const keysTab = stoppableTab(this.crossTab, () => this.halted);
+    this.vault = new UserKeyVault(store, session.account, keysTab);
+    this.hostKeys = new HostKeyVault(store, session.account, keysTab);
     this.renewalStash = new RenewalStash(store, session.account);
     this.keyring = new Keyring(
       {
@@ -462,7 +471,7 @@ export class CloudAccount {
       noUserKey: () => this.userKeysFlow.noUserKey(),
       ensureRecoveryPackages: (scope) => this.ensureRecoveryPackages(scope),
       mailHostKey: (host, epoch, key, noRole) => this.mailHostKey(host, epoch, key, noRole),
-      answerHostKeyRequest: (id) => this.answerHostKeyRequest(id),
+      answerHostKeyRequest: (id, skip, sent) => this.answerHostKeyRequest(id, skip, sent),
       machineKeyBytes: (machine, mkEpoch, ukEpoch) => this.machineKeyBytes(machine, mkEpoch, ukEpoch),
       isolated: (id) => this.isolated(id),
     });
@@ -933,8 +942,8 @@ export class CloudAccount {
   }
 
   /** Answer non-admin device `id`'s throttled request for host keys (purpose 4). */
-  answerHostKeyRequest(id: string): Promise<number> {
-    return this.hostKeysFlow.answerHostKeyRequest(id);
+  answerHostKeyRequest(id: string, skip?: ReadonlySet<string>, sent?: (key: string) => void): Promise<number> {
+    return this.hostKeysFlow.answerHostKeyRequest(id, skip, sent);
   }
 
   /** Wait briefly for a newly registered host's device role and seal it the other admitting hosts' keys. */
@@ -1408,25 +1417,8 @@ export class CloudAccount {
   }
 
   /** {@link wipe} for a page that could not open the account. */
-  static async wipeLocal(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<void> {
-    const storage = opts.storage ?? defaultStorage();
-    const deviceId = readFrom(storage, deviceKey(account));
-    const seen = opts.seen ?? pageSeenStore(storage);
-    const keyring = new Keyring({ list: async () => [], put: async () => undefined }, store, account, deviceId ?? "");
-    await forgetBrowser({
-      store,
-      storage,
-      account,
-      deviceId,
-      vaults: [new UserKeyVault(store, account), new HostKeyVault(store, account), new RenewalStash(store, account), keyring],
-      forgetSeen: async () => {
-        await seen.update(account, (raw) => {
-          const stored = parseStored(raw);
-          return stored.seen === null ? undefined : { ...stored, seen: null };
-        });
-        forgetIn(storage, seenKey(account));
-      },
-    });
+  static wipeLocal(store: KeyStore, account: string, opts: { storage?: AccountStorage; seen?: SeenStore } = {}): Promise<void> {
+    return wipeLocalAccount(store, account, opts);
   }
 
   /** This device's signed statement of the chain head it sees now. */
