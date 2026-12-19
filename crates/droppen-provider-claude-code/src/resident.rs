@@ -145,7 +145,7 @@ use types::{
     TRANSCRIPT_SETTLES_AFTER,
 };
 pub(crate) use types::{Continuation, Delivery, Handle, LandOutcome, Landed, ABSORB_POLL, RECOVERY_BACKOFF, STEER_SETTLE};
-pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR};
+pub(super) use types::{PendingSlashModel, RetireReason, RetireStage, ARCHIVE_BUSY_ERR, ARCHIVE_WHILE_APPLYING_ERR};
 #[cfg(test)]
 use types::{DEFAULT_RESIDENT_IDLE, QUEUE_PREVIEW_CAP};
 #[cfg(test)]

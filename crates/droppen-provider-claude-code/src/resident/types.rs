@@ -38,6 +38,11 @@ pub(super) const ARCHIVE_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
 pub(in super::super) const ARCHIVE_BUSY_ERR: &str =
     "Claude session is running or has queued messages, pending prompts, or background tasks; stop it and clear the queue before archiving";
 
+/// Why an archive is refused while the session's process is being retired to
+/// apply new settings ([`RetireReason::ApplySettings`]).
+pub(in super::super) const ARCHIVE_WHILE_APPLYING_ERR: &str =
+    "Claude session is stopping its process to apply new settings; archive it once that is done";
+
 /// How long an archived session's transcript must remain quiet before a stuck
 /// turn or pending prompt is treated as stale and retired gracefully.
 ///
@@ -289,8 +294,9 @@ pub(in super::super) enum RetireStage {
     /// `SIGKILL` has been sent ([`RetireReason::ApplySettings`] only); waiting
     /// up to `retire_term_grace` for the exit to be seen.
     Killed,
-    /// `SIGTERM` grace elapsed without process exit; semaphore released and
-    /// deliveries rejected with a bounded error (never `SIGKILL`).
+    /// The last signal's grace elapsed without process exit — `SIGTERM`'s,
+    /// or `SIGKILL`'s for [`RetireReason::ApplySettings`]; semaphore released
+    /// and deliveries rejected with a bounded error.
     TimedOut,
 }
 

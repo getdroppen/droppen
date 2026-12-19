@@ -135,15 +135,20 @@ impl Driver {
         if self.retiring {
             return self.retire_deadline.map(|at| (at, DeadlineKind::RetireEscalate));
         }
-        if self.is_busy_for_idle() {
-            return None;
-        }
+        // Scheduled work runs out on its own clock, whatever else the process
+        // is busy with, and the row counts it: a wakeup that passes while a
+        // background task runs must stop being counted then, not when the
+        // task ends. Its expiry only prunes and publishes, so it is safe in
+        // any state but a replay, which is still finding out what is scheduled.
         let now = Instant::now();
-        if self.scheduled.has_active(now) {
+        if !self.replaying && self.scheduled.has_active(now) {
             return self
                 .scheduled
                 .next_expiry(now)
                 .map(|at| (tokio::time::Instant::from_std(at), DeadlineKind::ScheduledExpiry));
+        }
+        if self.is_busy_for_idle() {
+            return None;
         }
         let since = self.idle_since?;
         self.idle_guard
@@ -348,16 +353,11 @@ impl Driver {
                 self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
             }
             RetireStage::SigtermSent | RetireStage::Killed => {
-                let signal = if self.retire_stage == RetireStage::Killed {
-                    "SIGKILL"
-                } else {
-                    "SIGTERM"
-                };
-                let msg = format!("Claude session (pid {pid}) did not stop after {signal}; end pid {pid} manually or retry once it exits");
+                let msg = self.retire_timeout_message();
                 tracing::error!(
                     session = %self.id,
                     pid,
-                    signal,
+                    killed = self.retire_stage == RetireStage::Killed,
                     "claude has not exited after its last signal during graceful retirement; releasing boot permit and failing parked sends"
                 );
                 self.retire_stage = RetireStage::TimedOut;
@@ -379,6 +379,20 @@ impl Driver {
                 self.retire_deadline = None;
             }
         }
+    }
+
+    /// What a retirement that has timed out says to everybody still waiting
+    /// on it: the pid, and the last signal it did not stop after — `SIGKILL`
+    /// for a retirement applying settings, which is the only one that sends
+    /// it ([`RetireReason::ApplySettings`]), `SIGTERM` for the others.
+    pub(in super::super) fn retire_timeout_message(&self) -> String {
+        let pid = self.link.claude_pid();
+        let signal = if self.retire_reason == Some(RetireReason::ApplySettings) {
+            "SIGKILL"
+        } else {
+            "SIGTERM"
+        };
+        format!("Claude session (pid {pid}) did not stop after {signal}; end pid {pid} manually or retry once it exits")
     }
 
     /// Evaluate an adopted session that was already archived at boot once its

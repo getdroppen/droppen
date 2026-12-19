@@ -99,7 +99,12 @@ impl Driver {
             QueueOutcome::Unreachable => {
                 ApplyOutcome::Refused("the new process could not be started; the session is ending, and its message with it".to_string())
             }
-            other => ApplyOutcome::Refused(format!("the waiting message could not be restarted for: {other:?}")),
+            // Answers a restart for the head never gives: logged, and refused
+            // in words, should that change.
+            outcome @ (QueueOutcome::Refused { .. } | QueueOutcome::NoResident | QueueOutcome::Unknown | QueueOutcome::AlreadySteered) => {
+                tracing::warn!(session = %self.id, ?outcome, "restarting for the parked message gave an answer apply does not expect");
+                ApplyOutcome::Refused("the waiting message could not be restarted for; try again, or delete it and send it again".to_string())
+            }
         }
     }
 
@@ -117,21 +122,38 @@ impl Driver {
         self.begin_retire(RetireReason::ApplySettings).await;
     }
 
-    /// Answer `reply` when the retirement under way is over: the process has
-    /// exited, or it will not.
+    /// Answer `reply` when the retirement under way, or about to start, is
+    /// over: the process has exited, or it will not.
+    ///
+    /// An idle retirement joined here becomes one applying settings, and is
+    /// owed what that one gets: `SIGKILL` once `SIGTERM` has had its grace
+    /// ([`Driver::on_retire_escalate`]). One that has already timed out on
+    /// `SIGTERM` is killed now, and waited for again.
     fn join_retirement(&mut self, reply: tokio::sync::oneshot::Sender<ApplyOutcome>) {
-        if self.retire_reason == Some(RetireReason::Archive) {
-            let _ = reply.send(ApplyOutcome::Refused("the session is being archived".to_string()));
-            return;
-        }
-        if self.retire_stage == RetireStage::TimedOut {
-            // The waiters were answered when the time-out was reached, and
-            // nothing will answer a new one.
-            let pid = self.link.claude_pid();
-            let _ = reply.send(ApplyOutcome::Refused(format!(
-                "Claude session (pid {pid}) did not stop; end pid {pid} manually or retry once it exits"
-            )));
-            return;
+        match self.retire_reason {
+            Some(RetireReason::Archive | RetireReason::AdoptedArchived) => {
+                let _ = reply.send(ApplyOutcome::Refused("the session is being archived".to_string()));
+                return;
+            }
+            Some(RetireReason::ApplySettings) if self.retire_stage == RetireStage::TimedOut => {
+                // The waiters were answered when `SIGKILL`'s grace ran out,
+                // and nothing will answer a new one.
+                let _ = reply.send(ApplyOutcome::Refused(self.retire_timeout_message()));
+                return;
+            }
+            Some(RetireReason::Idle) => {
+                self.retire_reason = Some(RetireReason::ApplySettings);
+                if self.retire_stage == RetireStage::TimedOut {
+                    let pid = self.link.claude_pid();
+                    tracing::warn!(session = %self.id, pid, "claude did not exit after SIGTERM; killing it so new settings can apply");
+                    self.link.kill_claude(libc::SIGKILL);
+                    self.retire_stage = RetireStage::Killed;
+                    self.retire_deadline = Some(tokio::time::Instant::now() + self.runs.retire_term_grace);
+                }
+            }
+            // Joining a retirement for settings, or one `retire_for_settings`
+            // is about to start.
+            Some(RetireReason::ApplySettings) | None => {}
         }
         let (done, ended) = tokio::sync::oneshot::channel();
         self.retire_waiters.push(done);

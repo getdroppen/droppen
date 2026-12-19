@@ -735,6 +735,19 @@ impl Driver {
                         self.retire_waiters.push(tx);
                     }
                 }
+                // An apply that came in behind the one retiring the process —
+                // a second click — gets the answer the first does, not one
+                // that depends on whether it was read before the exit was.
+                Cmd::ApplySettings { reply } => {
+                    let outcome = if !self.retiring {
+                        droppen_provider::ApplyOutcome::NotNeeded
+                    } else if archive_requested || self.retire_reason == Some(RetireReason::AdoptedArchived) {
+                        droppen_provider::ApplyOutcome::Refused("the session is being archived".to_string())
+                    } else {
+                        droppen_provider::ApplyOutcome::Retired
+                    };
+                    let _ = reply.send(outcome);
+                }
                 _ => {}
             }
         }

@@ -25,13 +25,10 @@ impl Driver {
                         ));
                         return;
                     }
-                    // M3: once SIGTERM grace has timed out, fail immediately
-                    // rather than hanging forever.
+                    // M3: once the last signal's grace has timed out, fail
+                    // immediately rather than hanging forever.
                     if self.retire_stage == RetireStage::TimedOut {
-                        let pid = self.link.claude_pid();
-                        let _ = recorded.send(LandOutcome::Rejected(format!(
-                            "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
-                        )));
+                        let _ = recorded.send(LandOutcome::Rejected(self.retire_timeout_message()));
                         return;
                     }
                     // Idle / boot retirement still shutting down: park
@@ -115,11 +112,18 @@ impl Driver {
                     return;
                 }
                 if self.retiring {
-                    if self.retire_stage == RetireStage::TimedOut {
-                        let pid = self.link.claude_pid();
-                        let refusal = droppen_provider::ArchiveRefusal::Other(format!(
-                            "Claude session (pid {pid}) did not stop after SIGTERM; end pid {pid} manually or retry once it exits"
-                        ));
+                    let refusal = if self.retire_stage == RetireStage::TimedOut {
+                        Some(droppen_provider::ArchiveRefusal::Other(self.retire_timeout_message()))
+                    } else if reason == RetireReason::Archive && self.retire_reason == Some(RetireReason::ApplySettings) {
+                        // Taking the retirement over would drop the `SIGKILL`
+                        // the settings change is owed and skip the checks an
+                        // archive makes of a live process: refused, to be
+                        // asked again once the process has gone.
+                        Some(droppen_provider::ArchiveRefusal::Busy(ARCHIVE_WHILE_APPLYING_ERR.to_string()))
+                    } else {
+                        None
+                    };
+                    if let Some(refusal) = refusal {
                         if let Some(tx) = ack {
                             let _ = tx.send(Err(refusal));
                         } else if let Some(tx) = done {

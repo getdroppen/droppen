@@ -374,3 +374,293 @@ done
     assert_eq!(info.scheduled, Some(1));
     until("the count to drop when it passes", || harness.state().scheduled == Some(0)).await;
 }
+
+/// A CLI that answers, then ignores its stdin closing and `SIGTERM`, and
+/// stays until its test's home is gone: the process a retirement has to kill.
+fn ignores_eof_and_sigterm() -> &'static str {
+    r#"
+trap '' TERM
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+done
+touch "${GO}.eof"
+n=0
+while [ "$n" -lt 600 ]; do
+  [ -d "$(dirname "$GO")" ] || exit 0
+  sleep 0.05
+  n=$((n + 1))
+done
+"#
+}
+
+/// The `claude` a restart finds, holding every turn until `released` appears
+/// beside `$AFTER`: a restarted turn a test can act in the middle of.
+fn replacement_holding_its_turn() -> String {
+    format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$SPAWNS"
+printf '%s\n' '{{"type":"system","subtype":"hook_started"}}'
+printf '{{"type":"system","subtype":"init","session_id":"%s"}}\n' '{SESSION}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$AFTER"
+  case "$line" in
+*control_request*) : ;;
+*) n=0
+   while [ ! -f "${{AFTER%/*}}/released" ] && [ "$n" -lt 400 ]; do sleep 0.025; n=$((n + 1)); done
+   printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}' ;;
+  esac
+done
+"#
+    )
+}
+
+/// Two clicks on an idle process: one retirement, and both told so — the
+/// second whether it is read while the process goes or after it has gone.
+#[tokio::test]
+async fn applying_twice_to_an_idle_process_retires_it_once_and_answers_both() {
+    let harness = Harness::ordinary_with(answers_and_exits_on_eof()).await;
+    harness.send("in the default mode");
+    until("the turn", || harness.state().phase == Phase::Idle && harness.seen().len() == 1).await;
+
+    let (first, second) = tokio::join!(apply(&harness), apply(&harness));
+    assert_eq!((first, second), (ApplyOutcome::Retired, ApplyOutcome::Retired));
+    assert!(resident_is_gone(&harness));
+    assert!(harness.spawns().is_empty(), "nothing is started for nothing");
+}
+
+/// Two clicks on a parked change: one restart, and the second refused while
+/// the restarted turn runs — never a second process, and the message runs once.
+#[tokio::test]
+async fn applying_twice_to_a_parked_change_restarts_once_and_refuses_the_second() {
+    let harness = Harness::start_attached(
+        &history_with_an_orphan_task(),
+        hold_until_released(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        Witness::Fresh,
+    )
+    .await;
+    write_claude(&harness.bin, &replacement_holding_its_turn());
+    until("the replay to settle", || harness.state().phase == Phase::Idle).await;
+    harness.send_with("now in plan mode", under_plan(&harness));
+    until("the change to park", || harness.state().awaiting_background).await;
+
+    let (first, second) = tokio::join!(apply(&harness), apply(&harness));
+    assert_eq!(first, ApplyOutcome::Restarted);
+    match second {
+        ApplyOutcome::Refused(why) => assert!(why.contains("turn is running"), "{why}"),
+        other => panic!("the second click is refused while the restarted turn runs, not {other:?}"),
+    }
+    assert_eq!(harness.spawns().len(), 1, "one replacement: {:?}", harness.spawns());
+
+    std::fs::write(harness.go.with_file_name("released"), "").expect("release the turn");
+    until("the restarted turn to end", || harness.state().phase == Phase::Idle).await;
+    let ran = harness.after().iter().filter(|line| line.contains("now in plan mode")).count();
+    assert_eq!(ran, 1, "the message ran once: {:?}", harness.after());
+}
+
+/// A message sent while an apply is retiring the process waits for it to go,
+/// then starts a process of its own under the settings it carries.
+#[tokio::test]
+async fn a_message_sent_while_applying_waits_for_the_process_and_starts_under_its_settings() {
+    let lingers = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+*control_request*) : ;;
+*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+touch "${GO}.eof"
+n=0
+while [ ! -f "${GO}.leave" ] && [ "$n" -lt 400 ]; do
+  [ -d "$(dirname "$GO")" ] || exit 0
+  sleep 0.025
+  n=$((n + 1))
+done
+"#;
+    let harness = Harness::ordinary_with(lingers).await;
+    harness.send("in the default mode");
+    until("the turn", || harness.state().phase == Phase::Idle && harness.seen().len() == 1).await;
+
+    let applying = apply(&harness);
+    let sending = async {
+        until("the retirement to close stdin", || harness.go.with_extension("eof").exists()).await;
+        let sent = harness.registry.deliver(
+            harness.providers.gate(),
+            SESSION,
+            "sent while applying",
+            Vec::new(),
+            Vec::new(),
+            under_plan(&harness),
+            None,
+            Placement::default(),
+        );
+        let leave = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(harness.spawns().is_empty(), "nothing starts while the old process is still going");
+            std::fs::write(harness.go.with_extension("leave"), "").expect("let the process go");
+        };
+        tokio::join!(sent, leave).0
+    };
+    let (applied, sent) = tokio::join!(applying, sending);
+    assert_eq!(applied, ApplyOutcome::Retired);
+    sent.expect("the message starts a process of its own");
+    until("it to run there", || {
+        harness.after().iter().any(|line| line.contains("sent while applying"))
+    })
+    .await;
+    let spawns = harness.spawns();
+    assert_eq!(spawns.len(), 1, "{spawns:?}");
+    assert!(spawns[0].contains("--permission-mode plan"), "under the settings it carries: {spawns:?}");
+}
+
+/// An idle retirement that `SIGTERM` did not end is one an apply finishes:
+/// the process is killed, and the apply says it is gone, where on its own the
+/// retirement would have timed out and left it running.
+#[tokio::test]
+async fn applying_during_an_idle_retirement_that_sigterm_did_not_end_kills_the_process() {
+    let harness = Harness::build(
+        &preamble(),
+        ignores_eof_and_sigterm(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            resident_idle: Some(Duration::from_millis(150)),
+            close_grace: Duration::from_millis(120),
+            retire_term_grace: Duration::from_millis(150),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.send("hello");
+    until("the turn", || harness.state().phase == Phase::Idle && harness.seen().len() == 1).await;
+    let pid = harness.record().cli_pid as libc::pid_t;
+    until("the idle retirement to close stdin", || harness.go.with_extension("eof").exists()).await;
+    // A message parked behind the retirement is failed when it times out:
+    // the moment `SIGTERM` has had its grace.
+    let parked = harness.post_at(
+        Pending::new("behind the retirement", harness.recipe(Fingerprint::default())),
+        Placement::default(),
+    );
+    match tokio::time::timeout(Duration::from_secs(5), parked)
+        .await
+        .expect("bounded")
+        .expect("answered")
+    {
+        LandOutcome::Rejected(why) => assert!(why.contains("SIGTERM"), "{why}"),
+        LandOutcome::Landed(_) => panic!("a retirement that timed out takes no message"),
+    }
+
+    assert_eq!(apply(&harness).await, ApplyOutcome::Retired);
+    assert!(resident_is_gone(&harness));
+    // SAFETY: signal 0 only asks whether the process exists.
+    until("the process to be gone", || unsafe { libc::kill(pid, 0) } != 0).await;
+}
+
+/// An archive asked for while an apply retires the process is refused, not
+/// allowed to take the retirement over: that would cancel the `SIGKILL` the
+/// apply is owed, and skip the checks an archive makes. The apply still ends
+/// the process, and the session is not archived.
+#[tokio::test]
+async fn archiving_while_settings_apply_is_refused_and_the_process_is_still_killed() {
+    let harness = Harness::build(
+        &preamble(),
+        ignores_eof_and_sigterm(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            close_grace: Duration::from_millis(400),
+            retire_term_grace: Duration::from_millis(150),
+            ..Adoption::default()
+        },
+    )
+    .await;
+    harness.send("hello");
+    until("the turn", || harness.state().phase == Phase::Idle && harness.seen().len() == 1).await;
+    let pid = harness.record().cli_pid as libc::pid_t;
+
+    let applying = apply(&harness);
+    let archiving = async {
+        until("the apply's retirement to close stdin", || harness.go.with_extension("eof").exists()).await;
+        harness.providers.archive(Source::Claude, SESSION).await
+    };
+    let (applied, archived) = tokio::join!(applying, archiving);
+    let refusal = archived.expect_err("the archive is refused while settings apply");
+    assert!(refusal.contains("apply new settings"), "{refusal}");
+    assert_eq!(applied, ApplyOutcome::Retired, "the apply still ends the process");
+    assert!(resident_is_gone(&harness));
+    // SAFETY: signal 0 only asks whether the process exists.
+    until("the process to be gone", || unsafe { libc::kill(pid, 0) } != 0).await;
+    assert!(!crate::sessions::claude::archive::is_claude_archived(
+        &harness.registry.host.paths,
+        SESSION
+    ));
+}
+
+/// A wakeup that passes while a background task runs stops being counted
+/// then, not when the task ends: the row must not offer to end scheduled
+/// work that has already run out.
+#[tokio::test]
+async fn a_scheduled_wakeup_stops_being_counted_while_background_work_runs() {
+    let ts = iso8601(SystemTime::now() - Duration::from_secs(87));
+    let body = format!(
+        r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  printf '%s\n' '{{"type":"system","subtype":"task_started","task_id":"mon-1","task_type":"monitor","description":"watch deploy"}}'
+  printf '%s\n' '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"tu-wk","name":"ScheduleWakeup","input":{{"delaySeconds":10}}}}]}}}}'
+  printf '%s\n' '{{"type":"user","timestamp":"{ts}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tu-wk","content":"scheduled"}}]}}}}'
+  printf '%s\n' '{{"type":"result","subtype":"success","is_error":false}}'
+done
+"#
+    );
+    let harness = Harness::ordinary_with(&body).await;
+    until("the init", || harness.state().phase == Phase::Idle).await;
+    harness.send("watch, and wake up later");
+    until("the task and the wakeup", || {
+        harness.state().background == 1 && harness.state().scheduled == Some(1)
+    })
+    .await;
+    until("the wakeup to stop counting while the task runs", || harness.state().scheduled == Some(0)).await;
+    assert_eq!(harness.state().background, 1, "the task is still running");
+}
+
+/// A session found archived at boot is being retired for the archive, and an
+/// apply then is refused as one during an archive is — at once, not after
+/// joining a retirement it has no part in.
+#[tokio::test]
+async fn applying_while_an_archived_session_is_retired_at_boot_is_refused_as_archived() {
+    let idle_history = format!(
+        "{}\nprintf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}}\\n'",
+        preamble()
+    );
+    let harness = Harness::build(
+        &idle_history,
+        ignores_eof_and_sigterm(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        Duration::from_millis(120),
+        NEVER_SETTLES,
+        Adoption {
+            attach: Some(Witness::None),
+            close_grace: Duration::from_secs(3600),
+            archived: true,
+            ..Adoption::default()
+        },
+    )
+    .await;
+    until("the boot retirement to close stdin", || harness.go.with_extension("eof").exists()).await;
+
+    match apply(&harness).await {
+        ApplyOutcome::Refused(why) => assert!(why.contains("being archived"), "{why}"),
+        other => panic!("refused as archived, not {other:?}"),
+    }
+    assert!(!resident_is_gone(&harness), "the archive's retirement goes on as it was");
+}
