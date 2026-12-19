@@ -27,7 +27,7 @@ use droppen_proto::record::{stream_key, Compression, LogWriter, SealedRecord, St
 use droppen_proto::stream::{seal_page, Manifest};
 use zeroize::Zeroizing;
 
-use super::store::{IndexDiff, PageRef, Pending, Row, Store};
+use super::store::{Checkpoint, IndexDiff, PageRef, Pending, Row, Store};
 
 /// What the records of one `APPEND` may add up to.
 const APPEND_BUDGET: usize = MAX_PAYLOAD_LEN - 32 - 8 - 2;
@@ -433,10 +433,19 @@ impl Writer {
                 // A rebase stands where it said; a compaction leaves the head
                 // where the stream's records are, which is ours.
                 let _ = head;
-                if let Err(error) =
-                    self.store
-                        .commit_checkpoint(&stream, epoch, next_seq, &link, &cursor, &pages, state_bytes, rows.as_deref(), now_ms)
-                {
+                if let Err(error) = self.store.commit_checkpoint(
+                    &stream,
+                    Checkpoint {
+                        epoch,
+                        next_seq,
+                        link: &link,
+                        cursor: &cursor,
+                        pages: &pages,
+                        state_bytes,
+                        rows: rows.as_deref(),
+                    },
+                    now_ms,
+                ) {
                     tracing::error!(%error, "cannot record an acknowledged checkpoint");
                     return Answer::Unknown;
                 }

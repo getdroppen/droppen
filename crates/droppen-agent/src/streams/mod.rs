@@ -75,14 +75,14 @@ use content::SessionCursor;
 use content::{CliVersions, Scope};
 use plan::short;
 #[cfg(test)]
-use plan::{copy_start, ms_iso, session_plan};
+use plan::{copy_start, ms_iso, session_plan, SessionPlanMode, SessionPlanRequest};
 use retention::HubPlan;
 use rounds::manifests_to_resign;
 #[cfg(test)]
 use rounds::save_resign;
 use source::StreamSource;
 #[cfg(test)]
-use store::{Kind, PageRef};
+use store::{Checkpoint, Kind, NewStream, PageRef};
 use store::{Row, Store};
 use writer::Writer;
 #[cfg(test)]
@@ -710,9 +710,43 @@ mod tests {
         let store = Store::at(&dir.path().join("streams.db"));
         let with = StreamId([1; 32]);
         let without = StreamId([2; 32]);
-        store.create(&with, Kind::Session, "claude", "a", 0, None, 1);
-        store.create(&without, Kind::Session, "claude", "b", 0, None, 1);
-        store.commit_checkpoint(&with, 0, 2, &[0; 32], "c", &[], 0, None, 1).unwrap();
+        store.create(
+            &with,
+            NewStream {
+                kind: Kind::Session,
+                source: "claude",
+                id: "a",
+                epoch: 0,
+                name_epoch: None,
+            },
+            1,
+        );
+        store.create(
+            &without,
+            NewStream {
+                kind: Kind::Session,
+                source: "claude",
+                id: "b",
+                epoch: 0,
+                name_epoch: None,
+            },
+            1,
+        );
+        store
+            .commit_checkpoint(
+                &with,
+                Checkpoint {
+                    epoch: 0,
+                    next_seq: 2,
+                    link: &[0; 32],
+                    cursor: "c",
+                    pages: &[],
+                    state_bytes: 0,
+                    rows: None,
+                },
+                1,
+            )
+            .unwrap();
         let (old, new) = ([7; 32], [8; 32]);
         assert!(manifests_to_resign(&store, &old).is_empty(), "the first key it signs with");
         assert!(manifests_to_resign(&store, &old).is_empty(), "the same key again");
@@ -849,7 +883,18 @@ mod tests {
         r.manifest_upto = Some(0);
 
         // Before any plan: the whole of it, no window page.
-        let (plan, base) = session_plan(&r, &transcript, "sig", 0, 0, true, false, None, Some(0));
+        let (plan, base) = session_plan(
+            &r,
+            &transcript,
+            SessionPlanRequest {
+                sig: "sig",
+                start: 0,
+                upto: 0,
+                mode: SessionPlanMode::Rebase,
+                cutoff: None,
+                epoch: Some(0),
+            },
+        );
         assert_eq!(base, 0);
         assert_eq!(kinds(&plan), ["new 0..7", "new 7..14", "new 14..21", "new 21..28", "new 28..30"]);
         r.pages = refs(&plan);
@@ -860,7 +905,18 @@ mod tests {
         // A 7-day plan: the two pages wholly older go, the page holding item 20
         // stays whole (so the copy starts at 14), nothing kept is uploaded again.
         let cutoff = Some(now - 7 * DAY);
-        let (plan, base) = session_plan(&r, &transcript, "sig", 0, 3, false, true, cutoff, Some(0));
+        let (plan, base) = session_plan(
+            &r,
+            &transcript,
+            SessionPlanRequest {
+                sig: "sig",
+                start: 0,
+                upto: 3,
+                mode: SessionPlanMode::Compact,
+                cutoff,
+                epoch: Some(0),
+            },
+        );
         assert_eq!(base, 14);
         assert_eq!(
             kinds(&plan),
@@ -879,16 +935,49 @@ mod tests {
         // a plan any more (the copy does not grow back by itself).
         r.pages = refs(&plan);
         for cutoff in [cutoff, None] {
-            let (again, base) = session_plan(&r, &transcript, "sig", 14, 3, false, true, cutoff, Some(0));
+            let (again, base) = session_plan(
+                &r,
+                &transcript,
+                SessionPlanRequest {
+                    sig: "sig",
+                    start: 14,
+                    upto: 3,
+                    mode: SessionPlanMode::Compact,
+                    cutoff,
+                    epoch: Some(0),
+                },
+            );
             assert_eq!(base, 14);
             assert_eq!(kinds(&again)[..4], ["reuse w14", "reuse p14-21", "reuse p21-28", "reuse p28-30"]);
         }
         // A new epoch reuses nothing.
-        let (other, _) = session_plan(&r, &transcript, "sig", 14, 3, false, true, cutoff, Some(1));
+        let (other, _) = session_plan(
+            &r,
+            &transcript,
+            SessionPlanRequest {
+                sig: "sig",
+                start: 14,
+                upto: 3,
+                mode: SessionPlanMode::Compact,
+                cutoff,
+                epoch: Some(1),
+            },
+        );
         assert!(other.pages.iter().all(|p| matches!(p, PageSpec::New { .. })));
 
         // A rebuild (or a first upload) trims to the item: the copy starts at 20.
-        let (rebuilt, base) = session_plan(&r, &transcript, "sig", 0, 9, true, false, cutoff, Some(0));
+        let (rebuilt, base) = session_plan(
+            &r,
+            &transcript,
+            SessionPlanRequest {
+                sig: "sig",
+                start: 0,
+                upto: 9,
+                mode: SessionPlanMode::Rebase,
+                cutoff,
+                epoch: Some(0),
+            },
+        );
         assert_eq!(base, 20);
         assert_eq!(kinds(&rebuilt), ["window 20..20", "new 20..27", "new 27..30"]);
         assert_eq!(body_of(&rebuilt, 0)["base"], 20);
@@ -896,7 +985,18 @@ mod tests {
         assert_eq!(copy_start(&transcript.items, None), (0, false));
         // A session all within the window is not touched.
         let young = TestTranscript::new(path, dated_items(10, 0, 0, now));
-        let (plan, base) = session_plan(&r, &young, "sig", 0, 0, true, false, cutoff, Some(0));
+        let (plan, base) = session_plan(
+            &r,
+            &young,
+            SessionPlanRequest {
+                sig: "sig",
+                start: 0,
+                upto: 0,
+                mode: SessionPlanMode::Rebase,
+                cutoff,
+                epoch: Some(0),
+            },
+        );
         assert_eq!(base, 0);
         assert!(!kinds(&plan).iter().any(|k| k.starts_with("window")));
     }

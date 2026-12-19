@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::naming;
 use super::plan::short;
 use super::retention::{self, HubPlan};
-use super::store::{Kind, Row};
+use super::store::{Kind, NewStream, Row};
 use super::writer::Answer;
 use super::{committed_only, quota_wait, Event, Sync, PLAN_KEY};
 
@@ -374,7 +374,17 @@ impl Sync {
             Some(row) => row,
             None => {
                 let epoch = self.mk().map_or(0, |(e, _)| e);
-                self.writer.store.create(&stream, kind, source, id, epoch, name_epoch, now_ms_u64())
+                self.writer.store.create(
+                    &stream,
+                    NewStream {
+                        kind,
+                        source,
+                        id,
+                        epoch,
+                        name_epoch,
+                    },
+                    now_ms_u64(),
+                )
             }
         }
     }
