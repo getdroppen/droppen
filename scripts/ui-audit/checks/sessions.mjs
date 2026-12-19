@@ -2431,7 +2431,11 @@ async function auditSessionMobile(theme, view, context) {
   const bgPaneMetrics = await page.evaluate(() => {
     const bgFrames = [...document.querySelectorAll("[data-background-panel] > div")].map((el) => {
       const st = getComputedStyle(el);
-      return { radius: st.borderTopLeftRadius, overflow: st.overflow };
+      const row = el.querySelector("summary, button");
+      return {
+        radius: st.borderTopLeftRadius,
+        rowRadius: row ? getComputedStyle(row).borderTopLeftRadius : null,
+      };
     });
     const pickerCards = [...document.querySelectorAll('[data-audit-case="secondary-pane"] button')]
       .filter((b) => !b.getAttribute("aria-label"))
@@ -2446,8 +2450,8 @@ async function auditSessionMobile(theme, view, context) {
   if (bgPaneVisuals.invalidRadiusShadow.length) fail("session-mobile.bg-pane.radius-shadow", bgPaneVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
   if (bgPaneVisuals.invalidBorderW.length) fail("session-mobile.bg-pane.border-width", bgPaneVisuals.invalidBorderW.slice(0, 5), "V3");
   if (bgPaneVisuals.invalidColor.length) fail("session-mobile.bg-pane.color", bgPaneVisuals.invalidColor.slice(0, 5), "V4/V5");
-  if (bgPaneMetrics.bgFrames.length < 2 || bgPaneMetrics.bgFrames.some((f) => f.radius !== "6px" || f.overflow !== "hidden")) {
-    fail("session-mobile.background.frame", bgPaneMetrics.bgFrames, "background panel frames use 6px rounded-md + overflow-hidden");
+  if (bgPaneMetrics.bgFrames.length < 2 || bgPaneMetrics.bgFrames.some((f) => f.radius !== "6px" || f.rowRadius !== "4px")) {
+    fail("session-mobile.background.frame", bgPaneMetrics.bgFrames, "background panel frames use 6px rounded-md with concentric 4px rounded-sm rows");
   }
   if (bgPaneMetrics.pickerCards.length < 4 || bgPaneMetrics.pickerCards.some((r) => r !== "6px")) {
     fail("session-mobile.pane-picker.cards", bgPaneMetrics.pickerCards, ">= 4 pane picker cards use 6px rounded-md");
