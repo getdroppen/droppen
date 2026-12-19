@@ -668,17 +668,17 @@ fn weekly_only_accounts_participate_in_ranking_and_rotate_ahead() {
         weekly_only("weekly-roomy", 25.0),
         weekly_only("weekly-spent", 99.0),
     ];
-    assert_eq!(standing(&pool[3], None, NOW), Standing::Ready(75.0));
-    assert_eq!(standing(&pool[4], None, NOW), Standing::Spent);
-    assert_eq!(standing(&pool[2], None, NOW), Standing::Unknown);
+    assert_eq!(pool[3].standing(None, NOW), Standing::Ready(75.0));
+    assert_eq!(pool[4].standing(None, NOW), Standing::Spent);
+    assert_eq!(pool[2].standing(None, NOW), Standing::Unknown);
     let view = PoolView::new(&pool, None, NOW);
     assert_eq!(
         view.candidates("from"),
         vec!["weekly-roomy", "weekly-tight", "unread", "weekly-spent"],
         "weekly-only accounts rank ahead of unread accounts by headroom"
     );
-    assert!(known_good(&pool[3], None, AHEAD, NOW), "25% used is well under 85% hysteresis");
-    assert!(!known_good(&weekly_only("weekly-close", 86.0), None, AHEAD, NOW));
+    assert!(pool[3].known_good(None, AHEAD, NOW), "25% used is well under 85% hysteresis");
+    assert!(!weekly_only("weekly-close", 86.0).known_good(None, AHEAD, NOW));
 
     // Rotate-ahead off a near-limit weekly-only account onto another weekly-only account.
     let near = near_window(&pool[0].windows, None, AHEAD, NOW).expect("weekly near limit");

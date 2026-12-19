@@ -50,7 +50,7 @@ use droppen_sessions::account::{AccountRef, LimitClass, RotationOutcome, Rotatio
 #[cfg(test)]
 use chrono::{DateTime, TimeZone};
 #[cfg(test)]
-use policy::{standing, Standing};
+use policy::Standing;
 
 /// At most this many automatic switches for one message and the continuations
 /// that follow it. Three accounts refusing in a row is not bad luck.
@@ -83,9 +83,9 @@ mod policy;
 mod start;
 
 pub use policy::{
-    ahead_notice, ahead_stuck_notice, ahead_threshold, ahead_threshold_from_env, continuation_prompt, known_good, near_window, notice, percent_text,
-    plan, reason, relevant, rest_covers, resumed_prompt, rotates_on, triggers, until_text, until_text_local, wait_policy, AheadGuards, AheadPlan,
-    Deferral, Interrupted, Near, Plan, PoolAccount, PoolView, Wait, Window,
+    ahead_notice, ahead_stuck_notice, ahead_threshold, ahead_threshold_from_env, continuation_prompt, near_window, notice, percent_text, plan,
+    reason, relevant, rest_covers, resumed_prompt, rotates_on, triggers, until_text, until_text_local, wait_policy, AheadGuards, AheadPlan, Deferral,
+    Interrupted, Near, Plan, PoolAccount, PoolView, Wait, Window,
 };
 pub use start::{account_ref, pool_of, start_choice, start_for, AccountStart, StartInputs, StartReason};
 
