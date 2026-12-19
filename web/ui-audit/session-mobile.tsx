@@ -14,6 +14,7 @@ import { useState } from "react";
 import { PaneLeafContent } from "@/app/secondary-pane";
 import type { PaneContent } from "@/app/pane-tree";
 import { SourceIcon } from "@/components/source-icon";
+import { AccountSettings } from "@/features/cloud/account-settings";
 import { ActivityBar } from "@/features/sessions/activity-bar";
 import { BackgroundTaskPanel } from "@/features/sessions/background-panel";
 import { FirstUnreadButton } from "@/features/sessions/first-unread-view";
@@ -26,6 +27,7 @@ import { AgentNameChip, SessionMetaChip, sessionMetaFacts } from "@/features/ses
 import type { SessionPermission } from "@/features/sessions/session-permissions";
 import type { QuestionDraft, SessionQuestion } from "@/features/sessions/session-questions";
 import { applyLanguage, type LanguagePref } from "@/i18n";
+import type { AccountPasskey, SignInMethods } from "@/lib/hub/api";
 import { createClock } from "../fixtures/datasets/common";
 import {
   createResident,
@@ -345,6 +347,66 @@ function BackgroundSection() {
   );
 }
 
+const PASSKEY_ROWS: AccountPasskey[] = [
+  {
+    id: "pk-audit-1",
+    label: "Workstation Key",
+    provider: "Platform Keychain",
+    credentialId: "AQID",
+    credHash: "ab".repeat(32),
+    backupEligible: true,
+    backupState: true,
+    prf: "yes",
+    createdMs: Date.UTC(2026, 9, 17, 10, 0),
+    createdBy: "d-1",
+    lastUsedMs: Date.UTC(2026, 10, 14, 18, 30),
+    unlock: "on",
+  },
+  {
+    id: "pk-audit-2",
+    label: "",
+    provider: "Hardware Key 5",
+    credentialId: "BAUG",
+    credHash: "cd".repeat(32),
+    backupEligible: false,
+    backupState: false,
+    prf: "yes",
+    createdMs: Date.UTC(2026, 9, 20, 12, 0),
+    createdBy: "d-1",
+    lastUsedMs: null,
+    unlock: "off",
+  },
+];
+
+function PasskeyVerifyFixture() {
+  const methods: SignInMethods = { password: true, max: 10, passkeys: PASSKEY_ROWS };
+  const hashes = new Map(PASSKEY_ROWS.map((p) => [p.id, p.credHash]));
+  const fakeAccount = {
+    account: "acct-audit-1",
+    standing: "active",
+    isAdmin: true,
+    chain: { isV3: true, currentRecoveryKey: new Uint8Array(32) },
+    session: { token: "fixture-token" },
+    passkeySlotFor: (hash: string) => (hash === PASSKEY_ROWS[0]!.credHash ? { slot: { slot: "p-aaaaaaaaaaaa" } } : null),
+  } as never;
+  return (
+    <div data-fixture-root="" className="mx-auto max-w-3xl bg-bg py-2">
+      <AccountSettings
+        account={fakeAccount}
+        email="operator@example.test"
+        verified
+        methods={methods}
+        hashes={hashes}
+        loadError={null}
+        rpId="example.test"
+        token="fixture-token"
+        onChanged={noop}
+        onWords={noop}
+      />
+    </div>
+  );
+}
+
 function PanePickerSection() {
   const [content, setContent] = useState<PaneContent>({ kind: "picker" });
   return (
@@ -403,7 +465,7 @@ async function mountLiveSessionPart(lang: LanguagePref): Promise<void> {
   const record = createSessionRecord(summary, items, {
     claudeRoot: "managed",
     account: { id: "acct-work", label: "Work" },
-    cliChoice: { model: "Model A", effort: "high", permission: "auto", at: at(0) },
+    cliChoice: { model: "model-a", effort: "high", permission: "auto", at: at(0) },
   });
 
   mountMockMachine(
@@ -415,10 +477,19 @@ async function mountLiveSessionPart(lang: LanguagePref): Promise<void> {
         defaultAccountId: "acct-work",
         defaultCodexAccountId: null,
       };
+      state.composerPrefs = {
+        defaults: {},
+        sessions: {
+          [`claude/${SESSION_ID}`]: { model: "model-b", updatedAt: at(-10_000) },
+        },
+      };
       state.modelsBySource = {
         ...state.modelsBySource,
         claude: {
-          models: [{ id: "Model A", label: "Model A", efforts: ["low", "medium", "high"], defaultEffort: "high" }],
+          models: [
+            { id: "model-a", label: "Model A", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+            { id: "model-b", label: "Model B", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+          ],
           source: "cache",
         },
       };
@@ -460,6 +531,13 @@ export async function mountSessionMobile(query: URLSearchParams): Promise<void> 
     return;
   }
 
+  if (part === "passkey") {
+    clearLocalStorageSafely();
+    await applyLanguage(lang);
+    renderAuditApp(<PasskeyVerifyFixture />, { machine: AUDIT_MACHINE, icons: true });
+    return;
+  }
+
   const clock = createClock(BASE_MS);
   const sampleSummary = createSessionSummary(
     {
@@ -488,8 +566,8 @@ export async function mountSessionMobile(query: URLSearchParams): Promise<void> 
       {(part === "all" || part === "header") && <HeaderSection />}
       {(part === "all" || part === "cards") && <CardsSection />}
       {(part === "all" || part === "controls") && <ControlsSection />}
-      {(part === "all" || part === "background") && <BackgroundSection />}
-      {(part === "all" || part === "pane") && <PanePickerSection />}
+      {(part === "all" || part === "background" || part === "bg-pane") && <BackgroundSection />}
+      {(part === "all" || part === "pane" || part === "bg-pane") && <PanePickerSection />}
     </div>,
     { machine: AUDIT_MACHINE, icons: true, globalFeed: true },
   );
