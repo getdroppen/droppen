@@ -30,7 +30,7 @@ function ScreenSyncNotices({ id }: { id: string }) {
       {noticeAt !== null && (
         <div
           role="status"
-          className="pointer-events-auto flex items-center gap-2 rounded border border-border bg-panel px-2 py-1 font-mono text-2xs text-muted shadow-sm"
+          className="pointer-events-auto flex items-center gap-2 rounded-md border border-border-pop bg-pop px-2 py-1 font-mono text-2xs text-muted shadow-popover"
         >
           <ArrowsClockwiseIcon aria-hidden="true" className="size-3 text-accent" />
           {t("this screen was changed on another device and has been synced to the latest")}
@@ -48,7 +48,7 @@ function ScreenSyncNotices({ id }: { id: string }) {
         <div
           role="status"
           data-signal="warn"
-          className="pointer-events-auto flex max-w-[min(32rem,100%)] items-start gap-2 rounded border border-border bg-panel px-2 py-1 font-mono text-2xs text-warn-fg shadow-sm"
+          className="pointer-events-auto flex max-w-[min(32rem,100%)] items-start gap-2 rounded-md border border-border-pop bg-pop px-2 py-1 font-mono text-2xs text-warn-fg shadow-popover"
         >
           <span className="min-w-0 flex-1">
             {t("The device that keeps this screen runs an older Droppen and cannot keep panes of other devices: they went back to it. Update it, then choose them again.")}

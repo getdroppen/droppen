@@ -1,4 +1,3 @@
-import { Menu } from "@base-ui/react/menu";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
@@ -22,6 +21,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { LOGIN_PATH, SETUP_PATH } from "@/lib/auth";
 import { WELCOME_PATH } from "@/features/setup/model";
 import { SetupToasts } from "@/features/setup/toast";
@@ -202,8 +202,8 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
   return (
     <div className="flex flex-col items-center max-md:hidden">
       <div className="my-1 h-px w-5 bg-border" />
-      <Menu.Root>
-        <Menu.Trigger
+      <DropdownMenu>
+        <DropdownMenuTrigger
           title={create.isError ? appLaunchErrorText(create.error, t) : t("new…")}
           className={cn(
             "flex size-8 items-center justify-center rounded-sm hover:bg-hover hover:text-fg",
@@ -211,45 +211,29 @@ function RailNew({ routeMachine }: { routeMachine: MachineKey }) {
           )}
         >
           <PlusIcon className="size-4" />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner side="right" align="end" sideOffset={4} className="z-50 outline-none">
-            <Menu.Popup className="min-w-36 border border-border-strong bg-bg py-1 outline-none">
-              {/* A session, on the routed view's device (as ⌘N / Ctrl+N opens it). */}
-              <Menu.Item
-                onClick={() => openNewSession()}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1 text-left font-mono text-2xs text-fg outline-none data-[highlighted]:bg-hover"
-              >
-                <ChatsCircleIcon className="size-3.5 text-muted" />
-                <span className="flex-1">{t("session")}</span>
-                <kbd className="font-mono text-[10px] text-faint">{newSessionKeys}</kbd>
-              </Menu.Item>
-              <Menu.Item
-                disabled={pending}
-                onClick={createScreen}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-1 text-left font-mono text-2xs text-fg outline-none data-[highlighted]:bg-hover"
-              >
-                <SquaresFourIcon className="size-3.5 text-muted" />
-                {t("screen")}
-              </Menu.Item>
-              {(Object.keys(APP_ICONS) as (keyof typeof APP_ICONS)[]).map((type) => {
-                const Icon = APP_ICONS[type];
-                return (
-                  <Menu.Item
-                    key={type}
-                    disabled={pending}
-                    onClick={() => create.mutate(type)}
-                    className="flex w-full cursor-pointer items-center gap-2 px-3 py-1 text-left font-mono text-2xs text-fg outline-none data-[highlighted]:bg-hover"
-                  >
-                    <Icon className="size-3.5 text-muted" />
-                    {create.isPending ? t("starting…") : "vscode"}
-                  </Menu.Item>
-                );
-              })}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="right" align="end" sideOffset={4} className="min-w-36">
+          {/* A session, on the routed view's device (as ⌘N / Ctrl+N opens it). */}
+          <DropdownMenuItem onClick={() => openNewSession()} className="gap-2">
+            <ChatsCircleIcon className="size-3.5 text-muted" />
+            <span className="flex-1">{t("session")}</span>
+            <kbd className="font-mono text-[10px] text-faint">{newSessionKeys}</kbd>
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={pending} onClick={createScreen} className="gap-2">
+            <SquaresFourIcon className="size-3.5 text-muted" />
+            {t("screen")}
+          </DropdownMenuItem>
+          {(Object.keys(APP_ICONS) as (keyof typeof APP_ICONS)[]).map((type) => {
+            const Icon = APP_ICONS[type];
+            return (
+              <DropdownMenuItem key={type} disabled={pending} onClick={() => create.mutate(type)} className="gap-2">
+                <Icon className="size-3.5 text-muted" />
+                {create.isPending ? t("starting…") : "vscode"}
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
       <CodeServerMissingDialog open={codeServerMissing} onOpenChange={setCodeServerMissing} />
     </div>
   );

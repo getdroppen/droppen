@@ -49,7 +49,7 @@ export function SessionPinButton({ session, onError }: { session: Session; onErr
       aria-pressed={!!pinned}
       disabled={pin.isPending}
       onClick={() => pin.mutate({ source: session.source, id: session.id, pinned })}
-      className={`flex size-6 shrink-0 items-center justify-center rounded hover:bg-hover disabled:opacity-40 ${pinned ? "text-accent" : "text-muted hover:text-fg"}`}
+      className={`flex size-6 shrink-0 items-center justify-center rounded hover:bg-hover disabled:opacity-40 pointer-coarse:-mx-1 pointer-coarse:size-9 ${pinned ? "text-accent" : "text-muted hover:text-fg"}`}
     >
       {pinned ? <PushPinSlashIcon className="size-3.5" /> : <PushPinIcon className="size-3.5" />}
     </button>

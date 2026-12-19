@@ -17,12 +17,17 @@ import { formatInt, formatTime } from "@/lib/format";
 import { ordinalOf, type InputList, type InputOrigin, type SessionInput } from "./input-index";
 import type { InputRailView } from "./use-input-rail";
 
-/** The header's icon buttons (the search's beside it is the same). */
+/**
+ * The header's icon buttons (the search's beside it is the same): 36px under a
+ * finger, as the back button, and side by side there (`-mx-1` takes back the
+ * row's 8px gap), so the title keeps its room beside a long status.
+ */
 const ICON_BUTTON =
-  "flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40";
+  "flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 pointer-coarse:-mx-1 pointer-coarse:size-9";
 
-/** The popover's surface: the menus' and the cards'. */
-export const LIST_POPUP = "popup-motion flex max-h-[min(28rem,70dvh)] w-80 max-w-[calc(100vw-2rem)] flex-col border border-border-strong bg-bg outline-none";
+/** The popover's surface: the menus' and the cards' (`pop`, 1px `border-pop`, `md` corners, 1px in, the popover elevation). */
+export const LIST_POPUP =
+  "popup-motion flex max-h-[min(28rem,70dvh)] w-80 max-w-[calc(100vw-2rem)] flex-col rounded-md border border-border-pop bg-pop p-px shadow-popover outline-none";
 
 /**
  * A popover's focus as it opens: the row of the input the reader is in. Its
@@ -65,7 +70,7 @@ function OriginSwitch({ rail }: { rail: InputRailView }) {
     </button>
   );
   return (
-    <div role="group" aria-label={t("inputs in this session")} className="flex h-8 min-w-0 flex-1 divide-x divide-border border border-border-strong max-md:h-9">
+    <div role="group" aria-label={t("inputs in this session")} className="flex h-8 min-w-0 flex-1 divide-x divide-border overflow-hidden rounded-sm border border-border-strong max-md:h-9">
       {option("person", t("my inputs"), rail.counts.person)}
       {option("peer", t("from other sessions"), rail.counts.peer)}
     </div>
@@ -103,7 +108,7 @@ export function InputListBody({ rail, list, onPick }: { rail: InputRailView; lis
               type="button"
               onClick={rail.loadEarlier}
               disabled={rail.loadingEarlier || !rail.ready}
-              className="flex h-8 w-full items-center justify-center gap-1.5 border-b border-border font-mono text-2xs text-faint hover:bg-hover hover:text-muted disabled:pointer-events-none max-md:h-11"
+              className="flex h-8 w-full items-center justify-center gap-1.5 border-b border-border font-mono text-2xs text-faint hover:bg-hover hover:text-muted focus-visible:-outline-offset-2 disabled:pointer-events-none max-md:h-11"
             >
               {rail.loadingEarlier && <CircleNotchIcon className="size-3 animate-spin" />}
               {t("load earlier inputs")}
@@ -114,7 +119,7 @@ export function InputListBody({ rail, list, onPick }: { rail: InputRailView; lis
           const currentRow = at === rail.current;
           const sender = list.origin === "peer" ? senderOf(input) : null;
           return (
-            <li key={input.index} className="border-b border-border last:border-b-0">
+            <li key={input.index}>
               <button
                 type="button"
                 data-input-row={input.index}
@@ -122,8 +127,8 @@ export function InputListBody({ rail, list, onPick }: { rail: InputRailView; lis
                 aria-disabled={!rail.ready || undefined}
                 onClick={() => rail.ready && onPick(input)}
                 className={cn(
-                  "flex min-h-11 w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-hover",
-                  currentRow && "bg-raised",
+                  "flex min-h-11 w-full items-start gap-2 rounded-sm px-3 py-1.5 text-left hover:bg-hover focus-visible:-outline-offset-2",
+                  currentRow && "bg-selected",
                   !rail.ready && "cursor-default text-faint",
                 )}
               >

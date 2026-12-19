@@ -18,7 +18,7 @@ export interface RowMenuItem {
   onSelect: () => void;
 }
 
-/** A row's 「⋯」: its actions as the app's menus draw them (24px rows, 36px under a finger), a destructive one last and apart. */
+/** A row's 「⋯」: its actions as the app's menus draw them (32px rows, 44px under a finger), a destructive one last and apart. */
 export function RowMenu({ id, items }: { id: string; items: RowMenuItem[] }) {
   const { t } = useTranslation();
   if (!items.length) return null;
@@ -44,8 +44,8 @@ export function RowMenu({ id, items }: { id: string; items: RowMenuItem[] }) {
                   disabled={item.busy || item.blocked !== null}
                   onClick={item.onSelect}
                   className={cn(
-                    "flex min-h-6 w-full cursor-pointer flex-col items-start justify-center gap-0.5 rounded-sm px-[7px] py-1 text-left font-mono text-2xs outline-none select-none data-[highlighted]:bg-hover",
-                    "pointer-coarse:min-h-9 pointer-coarse:text-sm data-[disabled]:cursor-default",
+                    "flex min-h-8 w-full cursor-pointer flex-col items-start justify-center gap-0.5 rounded-sm px-[11px] py-1 text-left font-mono text-2xs outline-none select-none data-[highlighted]:bg-hover",
+                    "pointer-coarse:min-h-11 pointer-coarse:text-sm data-[disabled]:cursor-default",
                     item.danger ? "text-danger" : "text-fg",
                   )}
                 >

@@ -616,7 +616,7 @@ function TocSheet({ active, open, onClose }: { active: (typeof SECURITY_SECTIONS
       <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/20 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 dark:bg-black/60" />
       <Dialog.Popup
         data-slot="sheet-content"
-        className="fixed inset-x-0 bottom-0 z-50 flex max-h-[80dvh] flex-col gap-0 overflow-y-auto border-t border-border-strong bg-bg text-fg outline-none transition duration-150 ease-out data-ending-style:translate-y-2 data-ending-style:opacity-0 data-starting-style:translate-y-2 data-starting-style:opacity-0 md:mx-auto md:w-[min(32rem,calc(100vw-2rem))] md:border-x"
+        className="fixed inset-x-0 bottom-0 z-50 flex max-h-[80dvh] flex-col gap-0 overflow-y-auto rounded-t-md border-t border-border-pop bg-pop pb-safe text-fg shadow-popover outline-none transition duration-150 ease-out data-ending-style:translate-y-2 data-ending-style:opacity-0 data-starting-style:translate-y-2 data-starting-style:opacity-0 md:mx-auto md:w-[min(32rem,calc(100vw-2rem))] md:border-x"
         finalFocus={() => {
           const id = destinationRef.current;
           destinationRef.current = null;
@@ -630,7 +630,7 @@ function TocSheet({ active, open, onClose }: { active: (typeof SECURITY_SECTIONS
           return false;
         }}
       >
-        <div className="sticky top-0 z-10 flex h-9 items-center justify-between gap-2 border-b border-border bg-bg px-4">
+        <div className="sticky top-0 z-10 flex h-9 items-center justify-between gap-2 border-b border-border bg-pop px-4">
           <Dialog.Title className="min-w-0 py-1.5 text-sm leading-5 font-semibold text-fg">{t("On this page")}</Dialog.Title>
           <Dialog.Close aria-label={t("close")} className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
             <XIcon className="size-3.5" />
@@ -650,7 +650,7 @@ function TocSheet({ active, open, onClose }: { active: (typeof SECURITY_SECTIONS
                   aria-current={active === e.id ? "location" : undefined}
                   className={cn(
                     "flex gap-3 border-l-2 py-3 pr-4 pl-3 transition-colors",
-                    active === e.id ? "border-fg bg-raised" : "border-transparent hover:bg-hover",
+                    active === e.id ? "border-fg bg-selected" : "border-transparent hover:bg-hover",
                   )}
                 >
                   <span className="w-5 shrink-0 text-base leading-6 font-semibold tabular-nums text-faint">{String(i + 1).padStart(2, "0")}</span>
