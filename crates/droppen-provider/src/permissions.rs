@@ -14,7 +14,7 @@ use droppen_http::openapi_ext::Nullable;
 use droppen_instance::db::Db;
 use droppen_sessions::delivery::{PermissionOption, PermissionOptionKind, PermissionState, SessionPermission};
 
-use crate::prompt_store::{PromptStore, PromptTable};
+use crate::prompt_store::{PromptStore, PromptTable, Transition};
 use crate::questions::PermissionRequest;
 
 /// Delivery payload, actor, and timestamp for resolving a permission prompt.
@@ -202,13 +202,13 @@ impl Permissions {
         let decided = to == PermissionState::Resolved || resolution.by.is_some();
         self.store.resolve(
             request_id,
-            &["pending"],
-            to.as_str(),
-            selected_option_id,
-            resolution.delivery,
-            resolution.by,
-            decided,
-            resolution.now,
+            Transition {
+                from_states: &["pending"],
+                to: to.as_str(),
+                decision: selected_option_id,
+                decided,
+            },
+            resolution,
         )
     }
 

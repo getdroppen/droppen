@@ -61,7 +61,7 @@ use droppen_http::openapi_ext::Nullable;
 use droppen_sessions::delivery::{QuestionState, SessionQuestion};
 use droppen_sessions::util::QuestionEntry;
 
-use crate::prompt_store::{PromptStore, PromptTable};
+use crate::prompt_store::{PromptStore, PromptTable, Transition};
 
 /// Delivery payload, actor, and timestamp for resolving a question.
 pub use crate::prompt_store::Resolution;
@@ -230,13 +230,13 @@ impl Questions {
         let answer = answer.and_then(|answer| serde_json::to_string(answer).ok());
         self.store.resolve(
             request_id,
-            &from_states,
-            to.as_str(),
-            answer.as_deref(),
-            resolution.delivery,
-            resolution.by,
-            decided,
-            resolution.now,
+            Transition {
+                from_states: &from_states,
+                to: to.as_str(),
+                decision: answer.as_deref(),
+                decided,
+            },
+            resolution,
         )
     }
 
