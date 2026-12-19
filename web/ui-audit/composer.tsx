@@ -24,6 +24,7 @@ import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { openMachine, setShell } from "@/lib/machines/registry";
 import type { MachineInfo } from "@/lib/machines/runtime";
 import { constantStore } from "@/lib/machines/store";
+import { SwitchingTransport } from "@/lib/transport/switching";
 import type { Transport } from "@/lib/transport/types";
 import { createClock } from "../fixtures/datasets/common";
 import { createResident, createSessionRecord, createSessionSummary, createTranscriptItem } from "../fixtures/datasets/sessions";
@@ -72,7 +73,7 @@ function registerDevice(
   key: MachineKey,
   info: MachineInfo,
   customize: (state: ReturnType<typeof createDefaultMockState>, clock: ReturnType<typeof createClock>) => void,
-  holdSend = false,
+  opts: { holdSend?: boolean; offlineCopy?: boolean } = {},
 ) {
   const clock = createClock();
   const state = createDefaultMockState(clock);
@@ -83,7 +84,10 @@ function registerDevice(
     replyDelayMs: 0,
     reconnectHoldMs: Infinity,
   });
-  const transport = withSyntheticImage(server.transport, holdSend);
+  const baseTransport = withSyntheticImage(server.transport, opts.holdSend === true);
+  const transport = opts.offlineCopy
+    ? new SwitchingTransport({ offline: baseTransport, live: baseTransport }, "offline")
+    : baseTransport;
   openMachine(key, transport, { ...server.driver, info: constantStore(info), hold: () => noop });
   return server;
 }
@@ -358,12 +362,11 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         state: "online",
         since: 0,
         canManage: true,
-        readOnly: scenario === "disabled",
         live: scenario === "disabled" ? "copy" : "live",
         path: { kind: "relay", relay: "nrt-1", rttMs: 18 },
       },
       setupState,
-      scenario === "busy",
+      { holdSend: scenario === "busy", offlineCopy: scenario === "disabled" },
     );
     registerDevice(
       "m-runner",
@@ -386,11 +389,11 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         state: "offline",
         since: 0,
         canManage: true,
-        readOnly: true,
         live: "copy",
         copyAsOf: Date.now() - 3 * 3600_000,
       },
       setupState,
+      { offlineCopy: true },
     );
     setShell("hub", primaryKey);
   }
