@@ -215,7 +215,13 @@ export const StepGroup = memo(function StepGroup({
           style={statusEdgeStyle}
           className={cn(
             "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
-            hasStatusEdge ? "pl-[10px] pr-3" : "px-3",
+            inBubble
+              ? hasStatusEdge
+                ? "pl-[6px] pr-2"
+                : "px-2"
+              : hasStatusEdge
+                ? "pl-[10px] pr-3"
+                : "px-3",
             failedCount > 0
               ? "border-l-2 border-danger"
               : rejectedCount > 0
@@ -223,10 +229,10 @@ export const StepGroup = memo(function StepGroup({
                 : null,
           )}
         >
-          <span className="flex min-h-7.5 items-center gap-1.5 py-1 font-mono text-2xs">
+          <span className={cn("flex min-h-7.5 items-center py-1 font-mono text-2xs", inBubble ? "gap-1" : "gap-1.5")}>
             <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
             <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
-            <span className="mr-1.5 min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
+            <span className={cn("min-w-0 truncate text-muted", !inBubble && "mr-1.5")} title={fullSummary}>{summary}</span>
             {failedCount > 0 && (
               <span
                 data-signal="failed"
@@ -248,7 +254,7 @@ export const StepGroup = memo(function StepGroup({
               </span>
             )}
             {groupDuration && (
-              <span className="ml-auto shrink-0 pl-1.5 tabular-nums text-faint">{groupDuration}</span>
+              <span className={cn("ml-auto shrink-0 tabular-nums text-faint", !inBubble && "pl-1.5")}>{groupDuration}</span>
             )}
           </span>
         </summary>
