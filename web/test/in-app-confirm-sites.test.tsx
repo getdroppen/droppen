@@ -121,6 +121,7 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   await act(async () => void click(restart));
   await until("the question, asked in the app, not by a browser confirm WKWebView answers no to unseen", () => dialog() !== null);
   assert.match(dialog()!.textContent ?? "", /kills the 2 background tasks/, "naming the cost");
+  assert.match(dialog()!.textContent ?? "", /scheduled tasks.*\/loop/, "naming session-scoped scheduled tasks");
   await act(async () => void click(dialogButton("cancel")!));
   await settle();
   assert.deepEqual(sent, [], "no: nothing restarts");
@@ -131,4 +132,41 @@ test("a queued message that needs a restart asks in the app's dialog first, and 
   await until("the restart to reach the device", () => sent.length > 0);
   await settle();
   assert.deepEqual(sent.map((s) => `${s.method} ${s.path}`), ["POST /api/sessions/claude/s-restart/queue/q-1/steer"], "yes: it restarts");
+});
+
+test("a parked restart with zero running background tasks still asks in the app's dialog and warns about scheduled tasks", async (t) => {
+  const sent: Sent[] = [];
+  harness.openLocalMachine(device(sent, {}));
+  const resident = {
+    phase: "idle",
+    queued: 1,
+    queuedMessages: [{ id: "q-zero", text: "switch to plan mode", steered: false }],
+    background: 0,
+    tasks: [],
+    awaitingBackground: true,
+    stalled: false,
+  } as unknown as ResidentInfo;
+  let page!: Awaited<ReturnType<typeof harness.mountTree>>;
+  await act(async () => {
+    page = await harness.mountTree(
+      <>
+        <ServerQueue source="claude" id="s-restart-zero" resident={resident} onChanged={() => undefined} />
+        <ConfirmHost />
+      </>,
+      { withRouter: false },
+    );
+  });
+  t.after(() => page.unmount());
+  const restart = document.querySelector<HTMLButtonElement>("[data-queue-restart]");
+  assert.ok(restart, "the labeled restart-and-send button");
+
+  await act(async () => void click(restart));
+  await until("the in-app confirm dialog opens", () => dialog() !== null);
+  const text = dialog()!.textContent ?? "";
+  assert.match(text, /finishing subtask/, "zero-task wording");
+  assert.match(text, /scheduled tasks.*\/loop/, "scheduled tasks warning");
+  assert.doesNotMatch(text, /0 background/, "never says 0 background tasks");
+  await act(async () => void click(dialogButton("cancel")!));
+  await settle();
+  assert.deepEqual(sent, [], "no: nothing restarts");
 });

@@ -2487,6 +2487,218 @@ async function auditSessionMobile(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Parked queue head ("Restart & send") across all lifecycle states:
+ * parked (2 background tasks + 0 background tasks), confirm dialog,
+ * restarting (LiveDot + disabled remove), success (timed notice after row
+ * leaves), failed (server error + retryable), and 30s timeout (amber notice +
+ * session state re-read).
+ */
+async function auditQueueRestart(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "queue-restart", id, actual, expected });
+
+  const openState = async (state, lang = "en") => {
+    await page.goto(`${base}ui-audit/index.html?fixture=queue-restart&state=${state}&lang=${lang}&theme=${theme}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector('[data-server-queue] [data-queue-restart]', { timeout: 5_000 });
+    await page.waitForTimeout(80);
+  };
+
+  const confirmRestart = async () => {
+    await page.locator('[data-queue-restart]').click();
+    await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+    await page.locator('[role="dialog"] button[type="submit"]').click();
+  };
+
+  const measureQueue = () =>
+    page.evaluate(() => {
+      const queue = document.querySelector("[data-server-queue]");
+      const directRows = queue ? [...queue.querySelectorAll(":scope > [data-queue-row]")] : [];
+      const btn = queue?.querySelector("[data-queue-restart]") ?? null;
+      const dropBtn = queue?.querySelector('[data-queue-row="parked"] button[title="remove from queue"]') ?? null;
+      const status = queue?.querySelector("[data-parked-status]") ?? null;
+      const reason = queue?.querySelector("[data-parked-reason]") ?? null;
+      const notice = queue?.querySelector("[data-queue-notice-banner]") ?? null;
+      const rect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), left: +r.left.toFixed(1), right: +r.right.toFixed(1) };
+      };
+      return {
+        hasQueue: !!queue,
+        directRowCount: directRows.length,
+        restartBtn: btn
+          ? {
+              text: (btn.textContent ?? "").trim(),
+              disabled: btn.disabled,
+              busy: btn.getAttribute("aria-busy"),
+              hasLiveDot: !!btn.querySelector('[data-live][data-shape="dot"]'),
+              hasSpinner: !!btn.querySelector(".animate-spin"),
+              radius: getComputedStyle(btn).borderTopLeftRadius,
+              rect: rect(btn),
+            }
+          : null,
+        dropBtn: dropBtn ? { disabled: dropBtn.disabled, rect: rect(dropBtn) } : null,
+        statusText: status ? (status.textContent ?? "").trim() : null,
+        reasonText: reason ? (reason.textContent ?? "").trim() : null,
+        hasSpinInParkedRow: !!queue?.querySelector('[data-queue-row="parked"] .animate-spin'),
+        outerAwaitingNotices: [...document.querySelectorAll('[data-signal="waiting"]')].filter((el) => !queue?.contains(el)).length,
+        notice: notice
+          ? {
+              tone: notice.getAttribute("data-queue-notice-banner"),
+              text: (notice.textContent ?? "").trim(),
+              rect: rect(notice),
+            }
+          : null,
+        queueOverflow: queue ? { scrollWidth: queue.scrollWidth, clientWidth: queue.clientWidth } : null,
+        docOverflow: { scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth },
+        stateReads: window.__queueRestartStateReads ?? 0,
+      };
+    });
+
+  const checkCommon = async (tag, m) => {
+    if (m.docOverflow.scrollWidth > m.docOverflow.clientWidth) {
+      fail(`queue-restart.${tag}.doc-overflow`, m.docOverflow, "strict scrollWidth <= clientWidth");
+    }
+    if (m.queueOverflow && m.queueOverflow.scrollWidth > m.queueOverflow.clientWidth) {
+      fail(`queue-restart.${tag}.queue-overflow`, m.queueOverflow, "strict queue scrollWidth <= clientWidth");
+    }
+    const visuals = await inspectVisualInvariants(page, { only: "[data-server-queue], [data-server-queue] *" });
+    if (visuals.invalidRadiusShadow.length) fail(`queue-restart.${tag}.radius-shadow`, visuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+    if (visuals.invalidBorderW.length) fail(`queue-restart.${tag}.border-width`, visuals.invalidBorderW.slice(0, 5), "V3");
+    if (visuals.invalidColor.length) fail(`queue-restart.${tag}.color`, visuals.invalidColor.slice(0, 5), "V4/V5");
+  };
+
+  const snapState = {};
+
+  // 1. Parked (2 background tasks) + confirm dialog check
+  await openState("parked");
+  const parked = await measureQueue();
+  snapState.parked = parked;
+  await checkCommon("parked", parked);
+  if (parked.directRowCount <= 0) fail("queue-restart.parked.scope-count", parked.directRowCount, "> 0 :scope > [data-queue-row]");
+  if (parked.outerAwaitingNotices !== 0) fail("queue-restart.parked.no-duplicate-notice", parked.outerAwaitingNotices, "0 outer awaiting-background notices");
+  if (!parked.restartBtn || !parked.restartBtn.text.includes("Restart & send")) {
+    fail("queue-restart.parked.button-text", parked.restartBtn, "Restart & send visible label");
+  }
+  if (parked.restartBtn && parked.restartBtn.radius !== "4px") {
+    fail("queue-restart.parked.button-radius", parked.restartBtn.radius, "4px (rounded-sm)");
+  }
+  const minBtnH = view.name === "mobile" ? 35.5 : 23.5;
+  if (parked.restartBtn && parked.restartBtn.rect.h < minBtnH) {
+    fail("queue-restart.parked.button-height", parked.restartBtn.rect, `>= ${minBtnH}px`);
+  }
+  if (parked.dropBtn && view.name === "mobile" && (parked.dropBtn.rect.h < 35.5 || parked.dropBtn.rect.w < 35.5)) {
+    fail("queue-restart.parked.drop-touch-size", parked.dropBtn.rect, ">= 36x36px on touch");
+  }
+  if (!parked.statusText || !parked.statusText.includes("waiting on background") || parked.statusText.includes("delivered")) {
+    fail("queue-restart.parked.status", parked.statusText, "waiting on background (not delivered)");
+  }
+  if (!parked.reasonText || !parked.reasonText.includes("permission acceptEdits → plan") || !parked.reasonText.includes("2 background tasks")) {
+    fail("queue-restart.parked.reason", parked.reasonText, "visible reason naming permission diff and 2 background tasks");
+  }
+  await snap(page, { path: `${out}/queue-restart-parked-${theme}-${view.name}.png` });
+
+  // Open confirm dialog and verify scheduled-task warning
+  await page.locator("[data-queue-restart]").click();
+  await page.waitForSelector('[role="dialog"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const confirmText = await page.evaluate(() => (document.querySelector('[role="dialog"]')?.textContent ?? "").trim());
+  snapState.confirmText = confirmText;
+  if (!confirmText.includes("2 background tasks") || !confirmText.includes("/loop")) {
+    fail("queue-restart.confirm.text", confirmText, "confirm dialog names 2 background tasks and /loop scheduled tasks");
+  }
+  await snap(page, { path: `${out}/queue-restart-confirm-${theme}-${view.name}.png` });
+
+  // 2. Parked with 0 background tasks
+  await openState("parked-zero");
+  const parkedZero = await measureQueue();
+  snapState.parkedZero = parkedZero;
+  await checkCommon("parked-zero", parkedZero);
+  if (!parkedZero.reasonText || !parkedZero.reasonText.includes("finishing subtask") || /0 background/.test(parkedZero.reasonText)) {
+    fail("queue-restart.parked-zero.reason", parkedZero.reasonText, "finishing subtask wrap-up wording without '0 background'");
+  }
+  await snap(page, { path: `${out}/queue-restart-parked-zero-${theme}-${view.name}.png` });
+
+  // 3. Restarting (in flight: LiveDot + Restarting… + disabled remove, no animate-spin)
+  await openState("restarting");
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-restart][aria-busy="true"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const restarting = await measureQueue();
+  snapState.restarting = restarting;
+  await checkCommon("restarting", restarting);
+  if (
+    !restarting.restartBtn ||
+    !restarting.restartBtn.text.includes("Restarting…") ||
+    !restarting.restartBtn.disabled ||
+    !restarting.restartBtn.hasLiveDot ||
+    restarting.hasSpinInParkedRow
+  ) {
+    fail("queue-restart.restarting.state", restarting, "disabled Restarting… button with LiveDot and no spinning SVG");
+  }
+  if (!restarting.dropBtn?.disabled) {
+    fail("queue-restart.restarting.drop-disabled", restarting.dropBtn, "remove button disabled while restarting");
+  }
+  await snap(page, { path: `${out}/queue-restart-restarting-${theme}-${view.name}.png` });
+
+  // 4. Success (row disappears, timed confirmation stays in place)
+  await openState("success");
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-notice-banner="ok"]', { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelectorAll('[data-queue-row="parked"]').length === 0, undefined, { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const success = await measureQueue();
+  snapState.success = success;
+  await checkCommon("success", success);
+  if (success.directRowCount !== 0 || !success.notice || success.notice.tone !== "ok" || !success.notice.text.includes("Restarted — message sent")) {
+    fail("queue-restart.success.state", success, "parked row gone and ok notice visible");
+  }
+  await snap(page, { path: `${out}/queue-restart-success-${theme}-${view.name}.png` });
+
+  // 5. Failed (server error in red, button clickable again for retry)
+  await openState("failed");
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-notice-banner="danger"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const failed = await measureQueue();
+  snapState.failed = failed;
+  await checkCommon("failed", failed);
+  if (
+    !failed.notice ||
+    failed.notice.tone !== "danger" ||
+    !failed.notice.text.includes("session process did not exit within 15s") ||
+    !failed.restartBtn ||
+    failed.restartBtn.disabled
+  ) {
+    fail("queue-restart.failed.state", failed, "danger server error shown and Restart & send re-enabled");
+  }
+  await snap(page, { path: `${out}/queue-restart-failed-${theme}-${view.name}.png` });
+
+  // 6. 30s timeout (amber notice + session state re-read, not marked failed)
+  await openState("timeout");
+  const readsBefore = await page.evaluate(() => window.__queueRestartStateReads ?? 0);
+  await confirmRestart();
+  await page.waitForSelector('[data-queue-notice-banner="warn"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const timedOut = await measureQueue();
+  snapState.timeout = { ...timedOut, readsBefore };
+  await checkCommon("timeout", timedOut);
+  if (
+    !timedOut.notice ||
+    timedOut.notice.tone !== "warn" ||
+    !timedOut.notice.text.includes("Still restarting — check the session status") ||
+    timedOut.stateReads <= readsBefore
+  ) {
+    fail("queue-restart.timeout.state", { timedOut, readsBefore }, "amber timeout notice and state re-read triggered");
+  }
+  await snap(page, { path: `${out}/queue-restart-timeout-${theme}-${view.name}.png` });
+
+  results.push({ mode: "queue-restart", theme, viewport: view.name, ...snapState });
+  await page.close();
+}
+
   return {
     auditNewChat,
     auditSessionOpening,
@@ -2502,5 +2714,6 @@ async function auditSessionMobile(theme, view, context) {
     auditComposerLayout,
     auditTranscriptCards,
     auditSessionMobile,
+    auditQueueRestart,
   };
 }
