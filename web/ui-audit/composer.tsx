@@ -71,7 +71,6 @@ function registerDevice(
 ) {
   const clock = createClock();
   const state = createDefaultMockState(clock);
-  if (info.state === "offline") state.connectionMode = "reconnecting";
   customize(state, clock);
   const server = createMockServer(state, {
     machineKey: key,
