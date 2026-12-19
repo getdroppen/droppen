@@ -321,7 +321,14 @@ pub(super) fn classify_value(value: &Value) -> Event {
             // listening either way, and the id we asked for stays in force.
             session: value.get("session_id").and_then(Value::as_str).map(str::to_owned),
             model: value.get("model").and_then(Value::as_str).map(str::to_owned),
-            permission_mode: value.get("permissionMode").and_then(Value::as_str).map(str::to_owned),
+            // A blank mode says nothing, and must not stand in for the one
+            // the command line named.
+            permission_mode: value
+                .get("permissionMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|mode| !mode.is_empty())
+                .map(str::to_owned),
         },
         // The authoritative one. Every change to what claude is running in the
         // background republishes the whole list, so this needs no history to be

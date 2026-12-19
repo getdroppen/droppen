@@ -649,6 +649,19 @@ fn the_two_lines_that_matter_are_read_with_defaults_rather_than_a_schema() {
         },
         "the mode the CLI says it runs in"
     );
+    for blank in ["", "  "] {
+        assert_eq!(
+            classify(&format!(
+                r#"{{"type":"system","subtype":"init","session_id":"abc","permissionMode":"{blank}"}}"#
+            )),
+            Event::Init {
+                session: Some("abc".into()),
+                model: None,
+                permission_mode: None,
+            },
+            "a blank mode says nothing: {blank:?}"
+        );
+    }
     assert_eq!(
         classify(r#"{"type":"system","subtype":"init"}"#),
         Event::Init {
