@@ -161,15 +161,26 @@ async function open(id: string) {
       });
       await sleep(30);
     });
-  return { page, errors, sent, feed };
+  /**
+   * The page goes, and the machine's feeds with it. They are the machine's,
+   * not the page's: the page's teardown stops the socket while the transcript
+   * still watches its feed, so a feed left open goes back for its session half
+   * a second later — onto the next test's socket, asked for ahead of that
+   * test's session, and handed the snapshot meant for it.
+   */
+  const unmount = async () => {
+    await React.act(async () => page.unmount());
+    registry.closeMachine(LOCAL, { evenTheHome: true });
+  };
+  return { unmount, errors, sent, feed };
 }
 
 const card = () => document.querySelector<HTMLElement>("[data-question]");
 const cardButtons = () => [...(card()?.querySelectorAll("button") ?? [])].map((b) => b.textContent ?? "");
 
 test("a session of another instance: its open question is drawn as a record, with nothing to press", async (t) => {
-  const { page, errors, sent, feed } = await open("s-external");
-  t.after(() => page.unmount());
+  const { unmount, errors, sent, feed } = await open("s-external");
+  t.after(unmount);
   await feed([said, ask], { summary: row("s-external", { scope: "external" }), questions: [QUESTION] });
   await until("the question card", () => card() !== null);
   await settle();
@@ -182,8 +193,8 @@ test("a session of another instance: its open question is drawn as a record, wit
 });
 
 test("this instance's own session: the same question can be answered", async (t) => {
-  const { page, errors, sent, feed } = await open("s-owned");
-  t.after(() => page.unmount());
+  const { unmount, errors, sent, feed } = await open("s-owned");
+  t.after(unmount);
   await feed([said, ask], { summary: row("s-owned"), questions: [QUESTION] });
   await until("the question card", () => card() !== null);
   await settle();
@@ -197,8 +208,8 @@ test("this instance's own session: the same question can be answered", async (t)
 });
 
 test("a card drawn first as a record, then answerable in place, finds what was typed into it before", async (t) => {
-  const { page, errors, feed } = await open("s-draft");
-  t.after(() => page.unmount());
+  const { unmount, errors, feed } = await open("s-draft");
+  t.after(unmount);
   // Typed on this page earlier, before a reload drew the session from another instance's view of it.
   const key = questionDraftKey(LOCAL, { source: "claude", id: "s-draft" }, "toolu-ask");
   localStorage.setItem(key, JSON.stringify({ version: 1, picked: {}, other: { 0: "Teal, like the logo" } }));
@@ -213,8 +224,8 @@ test("a card drawn first as a record, then answerable in place, finds what was t
 });
 
 test("stopping a background task asks in the app's dialog, and stops it only on yes", async (t) => {
-  const { page, errors, sent, feed } = await open("s-tasks");
-  t.after(() => page.unmount());
+  const { unmount, errors, sent, feed } = await open("s-tasks");
+  t.after(unmount);
   const resident = {
     phase: "idle", queued: 0, queuedMessages: [], background: 1, awaitingBackground: false, stalled: false,
     tasks: [{ id: "b0task", description: "build the docs", taskType: "local_bash", startedAt: "2026-12-01T09:59:00Z" }],
