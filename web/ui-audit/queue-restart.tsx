@@ -262,7 +262,7 @@ export async function mountQueueRestart(query: URLSearchParams): Promise<void> {
                 background: 0,
                 tasks: [],
                 awaitingBackground: false,
-                turnStartedAt: clock.iso(0),
+                turnStartedAt: clock.isoOffset(0),
               },
             };
           }
