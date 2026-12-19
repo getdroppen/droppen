@@ -2,7 +2,6 @@
   "maxLoc": 1000,
   "files": {
     "crates/droppen-auth/src/users.rs": 1017,
-    "crates/droppen-proto/src/path.rs": 1008,
     "desktop/core/src/update.rs": 1180,
     "desktop/src-tauri/src/shell.rs": 1142,
     "web/src/features/cloud/account-settings.tsx": 1119,
