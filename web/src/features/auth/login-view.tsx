@@ -49,7 +49,7 @@ export function LoginView() {
   };
 
   const field =
-    "h-8 w-full border border-border bg-bg px-2 font-mono text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none";
+    "h-8 w-full rounded-sm border border-border-field bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint hover:border-border-strong focus:border-fg max-md:h-10";
 
   return (
     <div className="flex h-full w-full items-center justify-center p-6">
@@ -62,7 +62,7 @@ export function LoginView() {
           <PrefsControls />
         </div>
         <div className="flex items-center gap-2 border-b border-border pb-2">
-          <h1 data-label="" className="label-caps text-2xs text-muted">{t("sign in")}</h1>
+          <h1 data-label="" className="text-xs font-medium text-muted">{t("sign in")}</h1>
         </div>
         <label className="flex flex-col gap-1">
           <span className="text-2xs text-faint">{t("username")}</span>
@@ -92,7 +92,7 @@ export function LoginView() {
         <button
           type="submit"
           disabled={busy || username.trim() === "" || password === ""}
-          data-variant="primary" className="flex h-8 items-center justify-center gap-1.5 bg-fg text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40"
+          data-variant="primary" className="flex h-8 items-center justify-center gap-1.5 rounded-sm bg-fg text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40 max-md:h-10"
         >
           {busy && <CircleNotchIcon className="size-3.5 animate-spin" />}
           {busy ? t("signing in…") : t("sign in")}

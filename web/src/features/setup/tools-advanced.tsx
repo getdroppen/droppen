@@ -61,7 +61,7 @@ export function GitRow({
   if (git === "unknown") return null;
   const linux = system === "linux";
   return (
-    <div data-testid="tools-git" className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 border border-border px-3.5 py-3 max-[960px]:grid-cols-1">
+    <div data-testid="tools-git" className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 rounded-md border border-border-card bg-card px-3.5 py-3 shadow-card max-[960px]:grid-cols-1">
       <div className="min-w-0">
         <div className="text-[13px] leading-[18px] font-semibold">
           {t("Developer tools (git)")} <span className="font-mono text-2xs font-normal text-faint">· {t("optional")}</span>
@@ -182,13 +182,13 @@ export function AdvancedAccounts({
     add.mutate({ label: name, provider, env: body });
   };
   return (
-    <div data-testid="tools-advanced" className="mt-4 border border-border">
+    <div data-testid="tools-advanced" className="mt-4 overflow-hidden rounded-md border border-border-card bg-card shadow-card">
       <button
         type="button"
         data-testid="advanced-toggle"
         aria-expanded={open}
         onClick={() => onOpen(!open)}
-        className="flex h-10 w-full items-center gap-2 px-3.5 text-left text-[13px] font-semibold hover:bg-hover"
+        className="flex h-10 w-full items-center gap-2 px-3.5 text-left text-[13px] font-semibold hover:bg-hover focus-visible:-outline-offset-2"
       >
         {open ? <CaretDownIcon className="size-3" aria-hidden="true" /> : <CaretRightIcon className="size-3" aria-hidden="true" />}
         <span className="min-w-0 flex-1">{t("Add accounts to Droppen (advanced)")}</span>
@@ -199,7 +199,7 @@ export function AdvancedAccounts({
           <p className="max-w-[46em] text-xs leading-[18px] text-muted">
             {t("For switching accounts automatically when one runs out of quota, or paying through an API key or a company gateway. Most people don't need this. Keys stay on this device and are never shown again.")}
           </p>
-          <div role="radiogroup" aria-label={t("Add accounts to Droppen (advanced)")} className="mt-3 flex flex-col">
+          <div role="radiogroup" aria-label={t("Add accounts to Droppen (advanced)")} className="mt-3 flex flex-col gap-2">
             {options.map((option) => {
               const on = option.id === kind;
               return (
@@ -214,10 +214,10 @@ export function AdvancedAccounts({
                     add.reset();
                     setAdded(null);
                   }}
-                  className={cn("-mt-px grid grid-cols-[13px_minmax(0,1fr)] items-start gap-x-3 border px-3 py-2.5 text-left first:mt-0", on ? "relative z-[1] border-fg" : "border-border hover:bg-hover")}
+                  className={cn("grid grid-cols-[13px_minmax(0,1fr)] items-start gap-x-3 rounded-sm border px-3 py-2.5 text-left", on ? "border-fg bg-bg" : "border-border hover:bg-hover")}
                 >
-                  <span aria-hidden="true" className={cn("mt-[3px] flex size-[13px] items-center justify-center rounded-full border", on ? "border-fg" : "border-border-strong")}>
-                    {on && <span className="size-[7px] rounded-full bg-fg" />}
+                  <span data-shape="radio" aria-hidden="true" className={cn("mt-[3px] flex size-[13px] items-center justify-center rounded-full border", on ? "border-fg" : "border-border-strong")}>
+                    {on && <span data-shape="radio" className="size-[7px] rounded-full bg-fg" />}
                   </span>
                   <span className="text-xs leading-[18px] font-semibold">{option.title}</span>
                   {option.body && <span className="col-start-2 text-2xs leading-4 text-muted">{option.body}</span>}
@@ -256,7 +256,7 @@ export function AdvancedAccounts({
                   </Button>
                   <AddError error={add.error} />
                   {added && !added.unverified && (
-                    <span className="flex items-center gap-1 font-mono text-2xs text-ok">
+                    <span data-signal="ok" className="flex items-center gap-1 font-mono text-2xs text-ok">
                       <CheckIcon className="size-3" aria-hidden="true" />
                       {t("Added to Droppen as “{{label}}”.", { label: added.label })}
                     </span>

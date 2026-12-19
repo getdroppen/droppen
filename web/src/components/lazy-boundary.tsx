@@ -568,8 +568,9 @@ export function StaleViewCard({ onReload }: { onReload: () => void }) {
     >
       <div
         data-signal="warn"
-        className="flex w-full max-w-md flex-col gap-3 border border-border border-l-2 border-l-warn bg-panel p-4 text-left"
+        className="relative flex w-full max-w-md flex-col gap-3 overflow-hidden rounded-md border border-border-card bg-card p-4 text-left shadow-card"
       >
+        <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-warn" />
         <div className="flex items-center gap-2">
           <ArrowsClockwiseIcon aria-hidden="true" className="size-3.5 shrink-0 text-warn-fg" />
           <span className="font-mono text-xs font-medium text-fg">{t("App updated")}</span>
@@ -582,7 +583,7 @@ export function StaleViewCard({ onReload }: { onReload: () => void }) {
             type="button"
             data-variant="primary"
             onClick={onReload}
-            className="inline-flex h-7 items-center justify-center bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
+            className="inline-flex h-7 items-center justify-center rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
           >
             {t("Reload to open")}
           </button>
@@ -619,8 +620,9 @@ export function ChunkErrorCard({
     >
       <div
         data-signal="failed"
-        className="flex w-full max-w-md flex-col gap-3 border border-border border-l-2 border-l-danger bg-panel p-4 text-left"
+        className="relative flex w-full max-w-md flex-col gap-3 overflow-hidden rounded-md border border-border-card bg-card p-4 text-left shadow-card"
       >
+        <span aria-hidden="true" className="pointer-events-none absolute inset-y-1.5 left-0 w-0.5 bg-danger" />
         <div className="font-mono text-xs font-medium text-danger">{title}</div>
         <p className="text-xs leading-5 text-muted">{body}</p>
         <div className="flex flex-wrap items-center gap-2">
@@ -628,14 +630,14 @@ export function ChunkErrorCard({
             type="button"
             data-variant="primary"
             onClick={onRetry}
-            className="inline-flex h-7 items-center justify-center bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
+            className="inline-flex h-7 items-center justify-center rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85"
           >
             {t("retry")}
           </button>
           <button
             type="button"
             onClick={onReload}
-            className="inline-flex h-7 items-center justify-center border border-border-strong bg-bg px-3 text-xs font-medium text-fg hover:bg-hover"
+            className="inline-flex h-7 items-center justify-center rounded-sm border border-border-strong bg-bg px-3 text-xs font-medium text-fg hover:bg-hover"
           >
             {t("reload")}
           </button>

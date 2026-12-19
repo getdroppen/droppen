@@ -168,14 +168,14 @@ function CommandBox({ text }: { text: string }) {
   const { t } = useTranslation();
   const { copied, copy } = useCopy();
   return (
-    <div className="flex items-stretch border border-border bg-raised">
+    <div className="flex items-stretch overflow-hidden rounded-sm border border-border bg-raised">
       <pre className="min-w-0 flex-1 px-2 py-1.5 font-mono text-2xs break-all whitespace-pre-wrap text-fg select-all">{text}</pre>
       <button
         type="button"
         onClick={() => copy(text)}
         aria-label={copied ? t("copied") : t("copy command")}
         title={copied ? t("copied") : t("copy command")}
-        className="flex shrink-0 items-center justify-center border-l border-border px-2 text-muted hover:bg-hover hover:text-fg"
+        className="flex shrink-0 items-center justify-center border-l border-border px-2 text-muted hover:bg-hover hover:text-fg focus-visible:-outline-offset-2"
       >
         {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
       </button>
@@ -199,7 +199,7 @@ export function SetupProblemLine({ problem, testId = "setup-error" }: { problem:
         <a
           href={problem.action === "sign-in" ? LOGIN_PATH : "/"}
           data-testid={problem.action === "sign-in" ? "setup-sign-in" : "setup-home"}
-          className="flex h-8 items-center justify-center border border-border-strong text-xs font-medium text-fg hover:bg-hover"
+          className="flex h-8 items-center justify-center rounded-sm border border-border-strong text-xs font-medium text-fg hover:bg-hover"
         >
           {problem.action === "sign-in" ? t("sign in") : t("continue")}
         </a>
@@ -213,15 +213,15 @@ const SIZES = {
   page: {
     form: "flex flex-col gap-3",
     field:
-      "h-8 w-full rounded border border-border bg-bg px-2 font-mono text-xs text-fg placeholder:text-faint focus:border-fg focus:outline-none",
-    button: "flex h-8 items-center justify-center gap-1.5 bg-fg text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40",
+      "h-8 w-full rounded-sm border border-border-field bg-bg px-2.5 font-mono text-xs text-fg placeholder:text-faint hover:border-border-strong focus:border-fg max-md:h-10",
+    button: "flex h-8 items-center justify-center gap-1.5 rounded-sm bg-fg text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40 max-md:h-10",
   },
   settings: {
     form: "flex max-w-xs flex-col gap-2",
     field:
-      "h-6.5 w-full rounded border border-border bg-bg px-2 font-mono text-2xs text-fg placeholder:text-faint focus:border-fg focus:outline-none",
+      "h-6.5 w-full rounded-sm border border-border-field bg-bg px-2 font-mono text-2xs text-fg placeholder:text-faint hover:border-border-strong focus:border-fg",
     button:
-      "flex h-7 items-center justify-center gap-1.5 self-start bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40",
+      "flex h-7 items-center justify-center gap-1.5 self-start rounded-sm bg-fg px-3 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40",
   },
 } as const;
 
@@ -366,7 +366,7 @@ export function SetupPage({ owner, localOpenError = null }: { owner: boolean; lo
           <PrefsControls />
         </div>
         <div className="flex items-center gap-2 border-b border-border pb-2">
-          <h1 data-label="" className="label-caps text-2xs text-muted">{t("set up this device")}</h1>
+          <h1 data-label="" className="text-xs font-medium text-muted">{t("set up this device")}</h1>
         </div>
         {owner ? (
           <>

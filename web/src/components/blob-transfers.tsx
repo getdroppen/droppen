@@ -12,6 +12,7 @@ import type { TFunction } from "i18next";
 import { DownloadSimpleIcon, CircleNotchIcon, XIcon } from "@phosphor-icons/react";
 import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { useMobileFloatingBottom } from "@/lib/floating-bottom";
 import { formatBytes } from "@/lib/format";
 import { BlobError } from "@/lib/transport/blob";
 
@@ -114,8 +115,13 @@ export function BlobTransfers({ labelOf }: { labelOf?: (machine: string | undefi
 /** Exported for its test: the list as given, no store. */
 export function TransferList({ transfers: list, labelOf }: { transfers: readonly Transfer[]; labelOf?: (machine: string | undefined) => string | null }) {
   const { t } = useTranslation();
+  const mobileBottom = useMobileFloatingBottom(list.length > 0, { stackAboveToast: true });
   return (
-    <div data-testid="blob-transfers" className="pointer-events-none fixed right-3 bottom-3 z-50 flex max-w-80 flex-col gap-1.5">
+    <div
+      data-testid="blob-transfers"
+      className="pointer-events-none fixed right-3 bottom-3 z-50 flex max-w-[min(20rem,calc(100vw-1.5rem))] flex-col gap-1.5"
+      style={mobileBottom ? { bottom: mobileBottom } : undefined}
+    >
       {list.map((item) => {
         const failed = item.error !== undefined;
         const percent = item.total ? Math.min(100, Math.floor((item.received / item.total) * 100)) : null;
