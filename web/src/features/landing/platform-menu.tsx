@@ -63,7 +63,7 @@ export function PlatformMenu({ anchor }: { anchor?: RefObject<HTMLDivElement | n
       <DropdownMenuTrigger
         aria-label={t("Other platforms")}
         data-testid="platform-menu-trigger"
-        className="group flex min-h-9 shrink-0 items-center justify-center border border-fg border-l-bg/25 bg-fg px-2.5 text-bg transition-colors hover:bg-fg/85 data-[popup-open]:bg-fg/85"
+        className="group flex min-h-9 shrink-0 items-center justify-center rounded-r-sm border border-fg border-l-bg/25 bg-fg px-2.5 text-bg transition-colors hover:bg-fg/85 data-[popup-open]:bg-fg/85"
       >
         <CaretDownIcon aria-hidden="true" className="size-4 transition-transform duration-150 group-data-[popup-open]:rotate-180" />
       </DropdownMenuTrigger>

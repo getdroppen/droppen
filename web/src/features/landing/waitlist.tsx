@@ -73,12 +73,12 @@ function PlanChoice({ plan, onPlan }: { plan: WaitlistPlan; onPlan: (plan: Waitl
       <legend className="mb-1.5">
         <CapsLabel variant="section">{t("Plan")}</CapsLabel>
       </legend>
-      <div className="grid grid-cols-2 gap-px border border-border-strong bg-border-strong">
+      <div className="grid grid-cols-2 gap-px rounded-sm border border-border-strong bg-border-strong">
         {options.map((o) => (
           <label
             key={o.id}
             className={cn(
-              "flex h-9 cursor-pointer items-center justify-center gap-2 bg-bg px-3 text-sm font-medium text-fg hover:bg-hover max-md:h-10",
+              "flex h-9 cursor-pointer items-center justify-center gap-2 bg-bg px-3 text-sm font-medium text-fg first:rounded-l-[calc(var(--radius-sm)-1px)] last:rounded-r-[calc(var(--radius-sm)-1px)] hover:bg-hover max-md:h-10",
               "has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent",
               plan === o.id && "bg-fg text-bg hover:bg-fg",
             )}
@@ -96,7 +96,7 @@ function PlanChoice({ plan, onPlan }: { plan: WaitlistPlan; onPlan: (plan: Waitl
 function Joined({ plan, signup, onAgain }: { plan: WaitlistPlan; signup: SignupMode; onAgain: () => void }) {
   const { t } = useTranslation();
   return (
-    <div role="status" data-testid="waitlist-done" data-plan={plan} className="flex w-full flex-col gap-3 border border-border bg-raised px-5 py-5 max-md:px-4">
+    <div role="status" data-testid="waitlist-done" data-plan={plan} className="flex w-full flex-col gap-3 rounded-md border border-border bg-raised px-5 py-5 max-md:px-4">
       <p className={cn("flex items-start gap-2.5", SUBHEAD)}>
         <CheckIcon aria-hidden="true" className="mt-1 size-4 shrink-0" />
         <span>

@@ -43,7 +43,7 @@ export function ThisDeviceSection({ name, relays, index = "03" }: { name: string
         <ConnectionLogSetting />
         {relays && (
           <details open={relaysOpen} onToggle={(e) => setRelaysOpen(e.currentTarget.open)} className="group/relays">
-            <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 px-6 py-2 select-none hover:bg-hover max-md:px-4 [&::-webkit-details-marker]:hidden">
+            <summary className="mx-3 flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-sm px-3 py-2 select-none hover:bg-hover max-md:mx-2 max-md:px-2 [&::-webkit-details-marker]:hidden">
               <CaretRightIcon aria-hidden="true" className="size-3 shrink-0 text-muted transition-transform group-open/relays:rotate-90" />
               <span className="text-[13px] font-medium text-fg">{t("Relays")}</span>
               <span className="min-w-0 truncate text-xs text-muted">{t("what carries a connection that is not direct")}</span>

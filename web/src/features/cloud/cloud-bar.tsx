@@ -199,7 +199,7 @@ export function SignOutButton({ onClick }: { onClick: () => void }) {
       type="button"
       data-testid="cloud-bar-sign-out"
       onClick={onClick}
-      className="flex h-5 items-center gap-1 px-1.5 text-muted hover:bg-hover hover:text-fg"
+      className="flex h-5 items-center gap-1 rounded-sm px-1.5 text-muted hover:bg-hover hover:text-fg"
       title={t("sign out")}
       aria-label={t("sign out")}
     >
@@ -716,7 +716,7 @@ export function OldKeyNotice({ onRetry }: { onRetry?: () => void }) {
       data-signal="warn"
       className="flex shrink-0 items-center gap-2 border-b border-border bg-warn/7 px-3 py-1.5 shadow-[inset_2px_0_0_var(--color-warn)]"
     >
-      <span className="inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("old key")}</span>
+      <span className="inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("old key")}</span>
       <KeyIcon aria-hidden="true" className="size-3 shrink-0 text-muted" />
       <span className="min-w-0 flex-1 truncate text-xs text-muted">{t("the device in view still uses an old key, and could not be given the new one")}</span>
       {onRetry && (
@@ -883,7 +883,7 @@ export function NoCopyCover({ onDevices }: { onDevices: () => void }) {
           type="button"
           data-variant="primary"
           onClick={onDevices}
-          className="mt-1 flex h-9 items-center justify-center gap-1.5 self-start border border-fg bg-fg px-4 text-[13px] font-medium text-bg hover:bg-fg/85"
+          className="mt-1 flex h-9 items-center justify-center gap-1.5 self-start rounded-sm border border-fg bg-fg px-4 text-[13px] font-medium text-bg hover:bg-fg/85"
         >
           <SquaresFourIcon className="size-3.5" />
           {t("my devices")}
@@ -914,14 +914,14 @@ export function MainDeviceConfirm({ next, old, onConfirm, onCancel }: { next: st
           data-testid="set-main-device-confirm"
           data-variant="primary"
           onClick={onConfirm}
-          className="flex h-6 items-center bg-fg px-2 font-mono text-2xs text-bg hover:bg-fg/85"
+          className="flex h-6 items-center rounded-sm bg-fg px-2 font-mono text-2xs text-bg hover:bg-fg/85"
         >
           {t("set as main device")}
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="flex h-6 items-center border border-border px-2 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+          className="flex h-6 items-center rounded-sm border border-border px-2 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
         >
           {t("cancel")}
         </button>
@@ -980,7 +980,7 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
         data-testid="machine-switcher"
         aria-label={t("switch device")}
         title={t("switch device")}
-        className="flex h-5 shrink-0 items-center px-1 text-muted hover:bg-hover hover:text-fg"
+        className="flex h-5 shrink-0 items-center rounded-sm px-1 text-muted hover:bg-hover hover:text-fg"
       >
         <CaretUpDownIcon className="size-3" />
       </PopoverTrigger>
@@ -1001,7 +1001,7 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
                   <span className="max-w-[60%] shrink-0 truncate" title={info.key}>
                     {info.name}
                   </span>
-                  {info.key === home && <span data-main-device="" className="shrink-0 border border-border px-1 text-[10px] leading-3.5 text-muted">{t("main device")}</span>}
+                  {info.key === home && <span data-main-device="" className="shrink-0 rounded-sm border border-border px-1 text-[10px] leading-3.5 text-muted">{t("main device")}</span>}
                   <span title={note ?? undefined} className={cn("min-w-0 flex-1 truncate text-right", info.state === "offline" ? "text-danger" : "text-faint")}>
                     {note}
                   </span>

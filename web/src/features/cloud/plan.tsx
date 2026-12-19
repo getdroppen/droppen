@@ -73,10 +73,10 @@ export function LimitNote({ hit, action }: { hit: LimitHit; action?: { label: st
       data-testid="plan-limit"
       data-limit={hit.key}
       data-signal="warn"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-warn/7 p-3 shadow-[inset_2px_0_0_var(--color-warn)]"
     >
       <span className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-2">
-        <span className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("limit")}</span>
+        <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("limit")}</span>
         <span className="min-w-0 flex-1 text-xs leading-5 text-fg">{limitText(hit, t)}</span>
       </span>
       {action && (
@@ -101,7 +101,7 @@ export function CopyWarningLine({ warning, plan }: { warning: CopyWarning; plan:
     >
       <span
         className={cn(
-          "inline-flex h-4 shrink-0 items-center px-1 font-mono text-[10px] leading-none font-semibold text-on-signal",
+          "inline-flex h-4 shrink-0 items-center rounded-sm px-1 font-mono text-[10px] leading-none font-semibold text-on-signal",
           deleted ? "bg-danger" : "bg-warn",
         )}
       >
@@ -192,7 +192,7 @@ function Strip({ tone, chip, testid, children }: { tone: "warn" | "danger"; chip
     >
       <span
         className={cn(
-          "mt-0.5 inline-flex h-4 shrink-0 items-center px-1 font-mono text-[10px] leading-none font-semibold text-on-signal",
+          "mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm px-1 font-mono text-[10px] leading-none font-semibold text-on-signal",
           tone === "warn" ? "bg-warn" : "bg-danger",
         )}
       >
@@ -493,7 +493,7 @@ export function RegistrationList({
         return (
           <div key={a.device} data-testid={`registered-${a.device}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5 last:border-b-0">
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
-              <span className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
+              <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               <span className="min-w-0 flex-1 text-xs leading-5 text-fg" title={formatExactTime(iso)}>
                 {t("A new device signed in with your password ({{device}}, {{time}}). If it was not you, change your password.", {
                   device: a.device,
@@ -570,7 +570,7 @@ export function SignInChangeList({
         return (
           <div key={c.id} data-testid={`sign-in-change-${c.id}`} data-kind={c.kind} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5 last:border-b-0">
             <span className="flex min-w-[min(100%,16rem)] flex-1 items-start gap-3">
-              <span className="mt-0.5 inline-flex h-4 shrink-0 items-center bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
+              <span className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded-sm bg-warn px-1 font-mono text-[10px] leading-none font-semibold text-on-signal">{t("check")}</span>
               <span role="status" className="min-w-0 flex-1 text-xs leading-5 text-fg" title={formatExactTime(iso)}>
                 {signInChangeText(c, device, formatMoment(c.atMs, i18n.language), t)}
                 <span className="ms-1 text-muted">{t("If it was not you, check how your account signs in.")}</span>

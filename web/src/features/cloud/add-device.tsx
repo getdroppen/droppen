@@ -209,7 +209,7 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
     // The device it took the place of, if any (never one in use, nor while an activation is held back).
     const old = retiring;
     return (
-      <div data-signal="ok" className="flex flex-col gap-2 border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
+      <div data-signal="ok" className="flex flex-col gap-2 rounded-md border border-border p-3 shadow-[inset_2px_0_0_var(--color-ok)]">
         <span className="font-mono text-xs text-ok">{t("added {{id}}", { id: added })}</span>
         <p className="text-xs leading-5 text-muted">{t("Its keys are on their way: the new device says “paired” once it has checked them.")}</p>
         {old && (
@@ -244,7 +244,7 @@ export function AddDevice({ account, link, onDone, initialMode = "paste" }: { ac
     );
   }
   return (
-    <div className="flex flex-col gap-2 border border-border p-3">
+    <div className="flex flex-col gap-2 rounded-md border border-border p-3">
       {full && <LimitNote hit={full} />}
       <Tabs
         value={mode}
@@ -492,7 +492,7 @@ export function ConfirmCandidate({
   const replaced = joining && !busy && record?.status.type !== "pending";
   if (replaced) {
     return (
-      <div data-testid="join-replaced" className="flex flex-col gap-2 border border-fg p-3">
+      <div data-testid="join-replaced" className="flex flex-col gap-2 rounded-md border border-fg p-3">
         <Note tone="danger">
           <p className="text-xs leading-5 text-muted">
             {t("{{id}} no longer waits to join: a newer join with the same passkey replaced it, or a device removed it. Nothing was approved.", { id: candidate.device })}
@@ -505,7 +505,7 @@ export function ConfirmCandidate({
     );
   }
   return (
-    <div className="flex flex-col gap-2 border border-fg p-3">
+    <div className="flex flex-col gap-2 rounded-md border border-fg p-3">
       <span className="font-mono text-xs text-fg">
         {joining
           ? t("approve {{id}}, which asked to join with a passkey?", { id: candidate.device })
@@ -514,7 +514,7 @@ export function ConfirmCandidate({
             : t("add {{id}} to this account?", { id: candidate.device })}
       </span>
       <p className="text-xs leading-5 text-muted">{t("Check that the new device shows the same fingerprint:")}</p>
-      <div className="border border-border bg-raised p-2.5 text-center">
+      <div className="rounded-sm border border-border bg-raised p-2.5 text-center">
         <Fingerprint value={candidate.fingerprint} />
       </div>
       {limit && <LimitNote hit={limit} action={{ label: t("devices"), onClick: onCancel }} />}

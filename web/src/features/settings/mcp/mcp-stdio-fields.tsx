@@ -30,7 +30,7 @@ export function ClearedBanner({
   onKeep: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border border-border p-2.5">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5">
       <SettingsNote as="span" tone="warn" mono={false} className="text-xs">
         {message}
       </SettingsNote>
@@ -113,7 +113,7 @@ export function McpStdioFields({
         </div>
 
         {cloudHiddenArgs && draft.argsMode === "keep" && (
-          <div className="flex flex-col gap-2 border border-border p-2.5">
+          <div className="flex flex-col gap-2 rounded-md border border-border p-2.5">
             <span className="text-2xs text-faint">
               {savedArgsCount > 0
                 ? savedArgsCount === 1
@@ -225,7 +225,7 @@ export function McpStdioFields({
         </div>
 
         {isEdit && draft.envMode === "keep" && (
-          <div className="flex flex-col gap-2 border border-border p-2.5">
+          <div className="flex flex-col gap-2 rounded-md border border-border p-2.5">
             {existing.envNames.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-2xs text-faint">{t("saved:")}</span>

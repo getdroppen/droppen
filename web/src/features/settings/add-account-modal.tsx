@@ -391,7 +391,7 @@ export function AddAccountModal({
                     {group.name}
                   </span>
                 </div>
-                <div className={cn("grid grid-cols-1 gap-px border border-border bg-border", group.cols)}>
+                <div className={cn("grid grid-cols-1 gap-2", group.cols)}>
                   {group.choices.map((choice) => {
                     const alreadyAdded = Boolean(choice.existingLocalLabel);
                     const requiresUpdate = isLocalCard(choice.id) && localUnsupported;
@@ -407,7 +407,7 @@ export function AddAccountModal({
                         data-requires-update={requiresUpdate ? "true" : undefined}
                         onClick={() => pickType(choice.id)}
                         className={cn(
-                          "group flex min-h-24 w-full min-w-0 flex-col justify-between bg-bg p-2.5 text-left transition-colors",
+                          "group flex min-h-24 w-full min-w-0 flex-col justify-between rounded-md border border-border bg-bg p-2.5 text-left transition-colors",
                           cardDisabled ? "cursor-not-allowed opacity-55" : "hover:bg-hover",
                         )}
                       >
@@ -464,9 +464,9 @@ export function AddAccountModal({
                   type="button"
                   data-add-type="acp"
                   onClick={() => pickType("acp")}
-                  className="group flex w-full min-w-0 items-center gap-3 border border-border bg-bg p-2.5 text-left transition-colors hover:bg-hover"
+                  className="group flex w-full min-w-0 items-center gap-3 rounded-md border border-border bg-bg p-2.5 text-left transition-colors hover:bg-hover"
                 >
-                  <span className="flex size-8 shrink-0 items-center justify-center border border-border bg-raised text-fg transition-colors group-hover:border-border-strong">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-sm border border-border bg-raised text-fg transition-colors group-hover:border-border-strong">
                     <GlyphIcon glyph={ACP_GLYPH} className="size-4" />
                   </span>
                   <span className="min-w-0 flex-1">

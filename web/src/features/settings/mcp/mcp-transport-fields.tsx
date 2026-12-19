@@ -99,7 +99,7 @@ export function McpHttpFields({
         </div>
 
         {isEdit && draft.headersMode === "keep" && (
-          <div className="flex flex-col gap-2 border border-border p-2.5">
+          <div className="flex flex-col gap-2 rounded-md border border-border p-2.5">
             {existing.headerNames.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-2xs text-faint">{t("saved:")}</span>

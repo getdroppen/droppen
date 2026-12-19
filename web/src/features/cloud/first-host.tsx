@@ -94,7 +94,7 @@ function Command({ command }: { command: string }) {
   const { t } = useTranslation();
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <code data-testid="first-host-command" className="border border-border bg-raised px-2.5 py-2 font-mono text-2xs whitespace-pre-wrap text-fg select-all [overflow-wrap:anywhere]">
+      <code data-testid="first-host-command" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs whitespace-pre-wrap text-fg select-all [overflow-wrap:anywhere]">
         {command}
       </code>
       <div className="flex">
@@ -222,7 +222,7 @@ function PhoneWay({ link, share }: { link: string; share: boolean }) {
     <div data-testid="first-host-phone" className="flex flex-col gap-3">
       <p className="text-xs leading-5 font-medium text-fg">{t("Set it up on the device your AI runs on.")}</p>
       <p className="text-xs leading-5 text-muted">{t("Droppen goes on the Mac or Linux device where your AI runs, not on this one. Open this link there:")}</p>
-      <code data-testid="first-host-link" className="border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
+      <code data-testid="first-host-link" className="rounded-sm border border-border bg-raised px-2.5 py-2 font-mono text-2xs break-all text-fg select-all">
         {link}
       </code>
       <div className="flex flex-wrap gap-2">

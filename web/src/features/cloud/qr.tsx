@@ -45,7 +45,7 @@ export function QrCode({ text, label }: { text: string; label: string }) {
   }, [text]);
   if (!qr) {
     return (
-      <div className="flex aspect-square w-full max-w-64 items-center justify-center self-center border border-border">
+      <div className="flex aspect-square w-full max-w-64 items-center justify-center self-center rounded-md border border-border">
         <CircleNotchIcon className="size-4 animate-spin text-faint" />
       </div>
     );
@@ -58,7 +58,7 @@ export function QrCode({ text, label }: { text: string; label: string }) {
       data-testid="pairing-qr"
       viewBox={`0 0 ${n} ${n}`}
       shapeRendering="crispEdges"
-      className="aspect-square w-full max-w-64 self-center border border-border"
+      className="aspect-square w-full max-w-64 self-center rounded-md border border-border"
     >
       <rect width={n} height={n} fill="#fff" />
       <path d={qr.path} fill="#000" />
@@ -200,7 +200,7 @@ export function QrScanner({ onText, accept, onAgain }: { onText: (text: string) 
   }
   return (
     <div className="flex flex-col gap-2">
-      <video ref={video} muted playsInline className="aspect-square w-full max-w-64 self-center border border-border bg-black object-cover" />
+      <video ref={video} muted playsInline className="aspect-square w-full max-w-64 self-center rounded-md border border-border bg-black object-cover" />
       {error ? (
         <p className="font-mono text-2xs break-words text-danger">{error}</p>
       ) : (

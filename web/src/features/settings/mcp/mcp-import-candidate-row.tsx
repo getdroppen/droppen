@@ -68,7 +68,7 @@ export function McpImportCandidateRow({
       data-mcp-import-source={candidate.source}
       data-mcp-importable={importable ? "true" : "false"}
       className={cn(
-        "flex min-w-0 flex-col gap-2 border p-2.5",
+        "flex min-w-0 flex-col gap-2 rounded-md border p-2.5",
         !importable
           ? "border-border bg-raised/40"
           : row.selected
