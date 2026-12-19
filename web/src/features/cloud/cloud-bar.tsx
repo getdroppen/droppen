@@ -901,7 +901,7 @@ export function NoCopyCover({ onDevices }: { onDevices: () => void }) {
 export function MainDeviceConfirm({ next, old, onConfirm, onCancel }: { next: string; old: string; onConfirm: () => void; onCancel: () => void }) {
   const { t } = useTranslation();
   return (
-    <div data-testid="set-main-confirm" className="mt-1 flex flex-col gap-2 border-t border-border px-2 pt-2 pb-1">
+    <div data-testid="set-main-confirm" className="mt-1 flex flex-col gap-2 border-t border-border px-[11px] pt-2 pb-1">
       <p className="text-2xs leading-4 text-muted">
         {t(
           "Screens are kept on the main device, which is the same on all your devices: with {{new}} as the main device, the screens on {{old}} are out of sight on all of them until you switch back to {{old}}.",
@@ -984,7 +984,7 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
       >
         <CaretUpDownIcon className="size-3" />
       </PopoverTrigger>
-      <PopoverContent side="bottom" className="w-80 max-w-[calc(100vw-2rem)] p-1">
+      <PopoverContent side="bottom" className="w-80 max-w-[calc(100vw-2rem)] p-px">
         <ul data-testid="machine-switcher-list" className="flex flex-col">
           {machines.map((info) => {
             const note = switcherNote(info, t);
@@ -995,14 +995,14 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
                   data-machine={info.key}
                   aria-current={info.key === current ? "true" : undefined}
                   onClick={() => pick(info.key)}
-                  className="flex h-7 w-full items-center gap-2 px-2 text-left font-mono text-2xs text-fg hover:bg-hover"
+                  className="flex min-h-8 w-full items-center gap-2 rounded-sm px-[11px] py-1 text-left font-mono text-2xs text-fg hover:bg-hover pointer-coarse:min-h-11"
                 >
                   <DeviceDot state={info.state} title={null} />
                   <span className="max-w-[60%] shrink-0 truncate" title={info.key}>
                     {info.name}
                   </span>
                   {info.key === home && <span data-main-device="" className="shrink-0 rounded-sm border border-border px-1 text-[10px] leading-3.5 text-muted">{t("main device")}</span>}
-                  <span title={note ?? undefined} className={cn("min-w-0 flex-1 truncate text-right", info.state === "offline" ? "text-danger" : "text-faint")}>
+                  <span title={note ?? undefined} data-signal={info.state === "offline" ? "offline" : undefined} className={cn("min-w-0 flex-1 truncate text-right", info.state === "offline" ? "text-danger" : "text-faint")}>
                     {note}
                   </span>
                   <CheckIcon className={cn("size-3 shrink-0", info.key === current ? "text-fg" : "invisible")} />
@@ -1014,7 +1014,7 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
         {machines.length < 2 && (
           <AddDeviceHint
             variant="line"
-            className="mt-1 border-t border-border px-2 pt-2 pb-1"
+            className="mt-1 border-t border-border px-[11px] pt-2 pb-1"
             onAdd={() => {
               setOpen(false);
               openAddDevice();
@@ -1027,7 +1027,7 @@ export function MachineSwitcher({ shell, current }: { shell: HubShell; current: 
             data-testid="set-main-device"
             title={t("The main device keeps your screens and layouts.")}
             onClick={() => setConfirming(true)}
-            className="mt-1 flex h-7 w-full items-center border-t border-border px-2 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+            className="mt-1 flex min-h-8 w-full items-center rounded-b-sm border-t border-border px-[11px] py-1 text-left font-mono text-2xs text-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
           >
             {t("set as main device")}
           </button>

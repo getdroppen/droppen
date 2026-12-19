@@ -71,7 +71,7 @@ export function SetupToasts() {
         <div
           role="status"
           data-testid="setup-toast"
-          className="pointer-events-auto flex max-w-[34rem] items-center gap-3 border border-fg bg-fg py-2 pr-2 pl-3.5 text-xs leading-[18px] text-bg"
+          className="pointer-events-auto flex max-w-[34rem] items-center gap-3 rounded-md border border-fg bg-fg py-2 pr-2 pl-3.5 text-xs leading-[18px] text-bg shadow-popover"
         >
           <span className="min-w-0">{t(toast.text, toast.vars)}</span>
           <button

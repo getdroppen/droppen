@@ -124,7 +124,8 @@ export function TransferList({ transfers: list, labelOf }: { transfers: readonly
           <div
             key={item.id}
             role={failed ? "alert" : "status"}
-            className="pointer-events-auto flex flex-col gap-1 rounded border border-border bg-panel px-2.5 py-1.5 font-mono text-2xs shadow-lg"
+            data-signal={failed ? "failed" : undefined}
+            className="pointer-events-auto flex flex-col gap-1 rounded-md border border-border-pop bg-pop px-2.5 py-1.5 font-mono text-2xs shadow-popover"
           >
             <div className="flex min-w-0 items-center gap-1.5">
               {failed ? <DownloadSimpleIcon className="size-3 shrink-0 text-danger" /> : <CircleNotchIcon className="size-3 shrink-0 animate-spin text-faint" />}

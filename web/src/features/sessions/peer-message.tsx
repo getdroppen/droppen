@@ -117,8 +117,8 @@ export function usableTitle(title: string | null | undefined): string | null {
 const NAME_CLASS =
   "min-w-0 break-words text-fg decoration-1 underline-offset-2 hover:underline focus-visible:underline data-[popup-open]:underline";
 
-/** The card's frame: the app's popover (bg, 1px strong rule, square, no shadow). */
-const CARD_POPUP = "popup-motion w-72 max-w-[calc(100vw-2rem)] border border-border-strong bg-bg p-3 outline-none";
+/** The card's frame: the app's popover (`pop`, 1px `border-pop`, `md` corners, the popover elevation). */
+const CARD_POPUP = "popup-motion w-72 max-w-[calc(100vw-2rem)] rounded-md border border-border-pop bg-pop p-3 shadow-popover outline-none";
 
 /**
  * A plain click on a session's link opens it the way this view opens
@@ -297,7 +297,7 @@ function SessionCard({
       href={hrefOf(nav, target)}
       onClick={followWith(nav, target)}
       data-session-open=""
-      className="flex h-7 items-center self-start border border-border-strong px-2.5 text-xs font-medium text-fg hover:bg-hover pointer-coarse:h-9"
+      className="flex h-7 items-center self-start rounded-sm border border-border-strong px-2.5 text-xs font-medium text-fg hover:bg-hover pointer-coarse:h-9"
     >
       {t("open session")}
     </a>

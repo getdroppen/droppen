@@ -36,7 +36,7 @@ type ScreenList = components["schemas"]["ScreenList"];
 /** The screens are the home machine's (`lib/machines/registry.ts`), and so is their cache entry. */
 const screensKey = (machine: MachineKey) => mq(machine, "screens");
 
-interface ScreensApi {
+export interface ScreensApi {
   screens: ScreenInfo[] | undefined;
   activeScreenId: string | null;
   /** Null until the screen's layout has been seeded from the server list. */
@@ -74,7 +74,8 @@ interface ScreenActionsApi {
   getActiveTreeApi: () => PaneTreeApi | null;
 }
 
-const ScreensContext = createContext<ScreensApi | null>(null);
+/** Provided by `ScreensProvider`; the ui-audit fixture provides a still one of its own. */
+export const ScreensContext = createContext<ScreensApi | null>(null);
 const ScreensActionsContext = createContext<ScreenActionsApi | null>(null);
 
 export function useScreens(): ScreensApi {
