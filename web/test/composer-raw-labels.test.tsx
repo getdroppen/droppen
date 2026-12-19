@@ -76,35 +76,6 @@ function chip(name: string): HTMLElement {
   return found;
 }
 
-/** The merged model + effort trigger chip. */
-function modelEffortChip(): HTMLElement {
-  const found = container.querySelector<HTMLElement>('[data-chip="model-effort"]');
-  assert.ok(found, "the merged model+effort picker is on the page");
-  return found;
-}
-
-/** The effort label shown on the closed merged model+effort chip. */
-function effortValue(): string {
-  const el = modelEffortChip().querySelector<HTMLElement>("[data-effort-value]");
-  assert.ok(el, "the effort label is shown on the closed chip");
-  return el.textContent ?? "";
-}
-
-/** Each effort option inside the open merged model+effort popover, located by its localized group name. */
-async function effortRows(using: I18n = i18n): Promise<{ label: string; hint: string | null }[]> {
-  await press(modelEffortChip());
-  const effortName = using.t("effort");
-  const group = [
-    ...document.querySelectorAll<HTMLElement>(`[data-composer-model-popover] [role="radiogroup"][aria-label="${effortName}"]`),
-  ].find((g) => !g.closest("[hidden]"));
-  assert.ok(group, `the "${effortName}" effort group is open`);
-  return [...group.querySelectorAll<HTMLElement>('[role="radio"]')].map((row) => {
-    const text = row.textContent ?? "";
-    const hint = row.querySelector("[data-option-hint]")?.textContent ?? null;
-    return { label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text, hint };
-  });
-}
-
 /** Each row of the list `trigger` opens: its name, apart from what it says after it. */
 async function rows(trigger: HTMLElement): Promise<{ label: string; hint: string | null }[]> {
   await press(trigger);
@@ -172,10 +143,10 @@ test("the effort picker says each rung's identifier in every language", async ()
     for (const [cli, efforts] of [["claude", CLAUDE_EFFORTS], ["codex", EFFORT_FALLBACK.codex]] as const) {
       for (const effort of efforts) {
         await render(<ComposerChoiceChips source={cli} choice={cliChoice(cli, [...efforts], effort, "auto")} />);
-        assert.equal(effortValue(), effort, `${lang} ${cli}: the closed chip says ${effort}`);
+        assert.equal(chip(i18n.t("effort")).textContent, effort, `${lang} ${cli}: the closed chip says ${effort}`);
       }
       await render(<ComposerChoiceChips source={cli} choice={cliChoice(cli, [...efforts], "low", "auto")} />);
-      assert.deepEqual(await effortRows(), efforts.map((label) => ({ label, hint: null })), `${lang} ${cli}: the open list`);
+      assert.deepEqual(await rows(chip(i18n.t("effort"))), efforts.map((label) => ({ label, hint: null })), `${lang} ${cli}: the open list`);
     }
   }
 });
@@ -207,8 +178,8 @@ test("an ACP agent's modes keep its own labels and Turbo is “Turbo” in every
     const does = i18n.t("restarts agent, skips all prompts");
     if (lang !== "en") assert.notEqual(does, "restarts agent, skips all prompts", `${lang} says what Turbo does in its own words`);
     await render(<ComposerChoiceChips source="acp" choice={agyChoice("default")} />);
-    assert.equal(effortValue(), "xhigh", `${lang}: the agent's rung, as it is`);
-    assert.deepEqual(await effortRows(), ["low", "medium", "high", "xhigh"].map((label) => ({ label, hint: null })), `${lang}: the agent's rungs`);
+    assert.equal(chip(i18n.t("effort")).textContent, "xhigh", `${lang}: the agent's rung, as it is`);
+    assert.deepEqual(await rows(chip(i18n.t("effort"))), ["low", "medium", "high", "xhigh"].map((label) => ({ label, hint: null })), `${lang}: the agent's rungs`);
     await render(<ComposerChoiceChips source="acp" choice={agyChoice("default")} />);
     assert.deepEqual(
       await rows(chip(i18n.t("permission"))),
@@ -243,10 +214,10 @@ test("a table that translates the identifiers, or the words #724 named them with
     },
   });
   await render(<ComposerChoiceChips source="claude" choice={cliChoice("claude", CLAUDE_EFFORTS, "xhigh", "bypassPermissions")} />, poisoned);
-  assert.equal(effortValue(), "xhigh");
+  assert.equal(chip(poisoned.t("effort")).textContent, "xhigh");
   assert.equal(chip(poisoned.t("permission")).textContent, "bypassPermissions");
   await render(<ComposerChoiceChips source="claude" choice={cliChoice("claude", CLAUDE_EFFORTS, "low", "plan")} />, poisoned);
-  assert.deepEqual((await effortRows(poisoned)).map((r) => r.label), CLAUDE_EFFORTS);
+  assert.deepEqual((await rows(chip(poisoned.t("effort")))).map((r) => r.label), CLAUDE_EFFORTS);
   await render(<ComposerChoiceChips source="claude" choice={cliChoice("claude", CLAUDE_EFFORTS, "low", "plan")} />, poisoned);
   assert.deepEqual((await rows(chip(poisoned.t("permission")))).map((r) => r.label), PERMISSION_OPTIONS.claude);
   await render(<ComposerChoiceChips source="codex" choice={cliChoice("codex", EFFORT_FALLBACK.codex, "high", "full-access")} />, poisoned);

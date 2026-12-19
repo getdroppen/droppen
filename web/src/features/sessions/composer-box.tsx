@@ -636,7 +636,7 @@ export function ComposerBox({
       {allowVoice && voice.visible && <VoiceNotice voice={voice} />}
       {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
       {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. Wraps cleanly when custom model input or long labels need room. */}
-      <div data-composer-bar="" className="flex flex-wrap items-center gap-1 px-[7px] pb-[7px]">
+      <div data-composer-bar="" className="flex flex-wrap items-center gap-1 px-[7px] pb-[7px] max-md:gap-0.5">
         {allowAttach && (
           <>
             <input
@@ -687,7 +687,7 @@ export function ComposerBox({
         )}
         {chips}
         {/* Permission, voice input and send stay together at the right; wraps cleanly without overlapping left chips. */}
-        <span className="ml-auto flex max-w-full shrink-0 items-center gap-1">
+        <span className="ml-auto flex max-w-full shrink-0 items-center gap-1 max-md:gap-0.5">
           {rightChips}
           {allowVoice && voice.visible && <VoiceControls voice={voice} disabled={disabled} />}
           <button

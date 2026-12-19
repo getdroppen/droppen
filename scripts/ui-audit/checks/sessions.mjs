@@ -539,14 +539,18 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       };
     }
     const barText = chips ? chips.innerText.replace(/\s+/g, " ").trim() : "";
-    const modelTrigger = chips?.querySelector('[data-chip="model-effort"]');
-    const modelValueEl = modelTrigger?.querySelector("[data-model-value]") ?? null;
-    const effortValueEl = modelTrigger?.querySelector("[data-effort-value]") ?? null;
-    const effortShortEl = modelTrigger?.querySelector("[data-effort-short]") ?? null;
-    const visibleModelText = isVisible(modelValueEl) ? modelValueEl.innerText.replace(/\s+/g, " ").trim() : "";
-    const visibleEffortText = isVisible(effortValueEl) ? effortValueEl.innerText.replace(/\s+/g, " ").trim() : "";
-    const visibleEffortShort = isVisible(effortShortEl) ? effortShortEl.innerText.replace(/\s+/g, " ").trim() : "";
-    const modelAriaDesc = modelTrigger?.getAttribute("aria-description") ?? "";
+    const comboboxes = chips ? [...chips.querySelectorAll('[role="combobox"]')].filter(isVisible) : [];
+    const modelTrigger = comboboxes[0] ?? null;
+    const effortTrigger = comboboxes.find((el) => el.querySelector("[data-effort-value]")) ?? null;
+    const effortValueEl = effortTrigger?.querySelector("[data-effort-value]") ?? null;
+    const visibleModelText = modelTrigger ? modelTrigger.innerText.replace(/\s+/g, " ").trim() : "";
+    const visibleEffortText = effortTrigger ? effortTrigger.innerText.replace(/\s+/g, " ").trim() : "";
+    const rawEffortText = effortTrigger ? (effortTrigger.textContent ?? "").replace(/\s+/g, " ").trim() : "";
+    const effortBeforeContent = effortValueEl ? getComputedStyle(effortValueEl, "::before").content : "none";
+    const visibleEffortShort =
+      effortValueEl && isVisible(effortValueEl) && effortBeforeContent && effortBeforeContent !== "none" && effortBeforeContent !== '""'
+        ? effortBeforeContent.replace(/^["']|["']$/g, "")
+        : "";
     const visibleOpeners = (root) =>
       [...root.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]')].filter(isVisible).length;
     const visibleEnabled = (root) =>
@@ -567,10 +571,10 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
             barText,
             visibleModelText,
             visibleEffortText,
+            rawEffortText,
             visibleEffortShort,
-            modelAriaDesc,
             text: visibleRoots.map((r) => r.innerText.replace(/\s+/g, " ").trim()).filter(Boolean).join(" "),
-            // Every visible control that opens something: model+effort, permission, and visible quota/summary trigger.
+            // Every visible control that opens something: model, effort, permission, and visible quota/summary trigger.
             openers: visibleRoots.reduce((n, r) => n + visibleOpeners(r), 0) + (traySummaryVisible ? 1 : 0),
             enabled: visibleRoots.reduce((n, r) => n + visibleEnabled(r), 0),
             marks: visibleRoots.reduce((n, r) => n + visibleMarks(r), 0),
@@ -686,43 +690,40 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     const visModel = state.chips?.visibleModelText ?? "";
     const visEffort = state.chips?.visibleEffortText ?? "";
+    const rawEffort = state.chips?.rawEffortText ?? "";
     const visEffortShort = state.chips?.visibleEffortShort ?? "";
-    const ariaDesc = state.chips?.modelAriaDesc ?? "";
     if (state.trayExtraVisible) {
       const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
       const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
       if (
         !visModel.includes("sonnet") ||
         !visEffort.includes("low") ||
-        !ariaDesc.includes("sonnet") ||
-        !ariaDesc.includes("low") ||
         missing.length ||
         defaults.length ||
         CJK.test(barWords) ||
-        (state.chips?.openers ?? 0) < 3
+        (state.chips?.openers ?? 0) < 4
       ) {
         fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own visible ${COPY_OWN_WORDS.join(", ")}, untranslated, and its model, effort and permission pickers`);
       }
     } else {
-      // Narrow layout: verify visible model text, visible compact short effort ("L" for "low"), full aria-description, visible permission, and opened summary popover quota/context separately so aria-description alone cannot mask missing visible controls.
-      const narrowSurface = [barWords, ariaDesc, summaryPopoverText].filter(Boolean).join(" ");
+      // Narrow layout: verify visible model text, visible CSS compact effort ("L" for "low"), exact raw effort textContent ("low"), visible permission, and opened summary popover quota/context separately.
+      const narrowSurface = [barWords, rawEffort, summaryPopoverText].filter(Boolean).join(" ");
       const defaults = COPY_DEFAULT_WORDS.filter((w) => narrowSurface.includes(w));
       const missingPopover = ["37%", "21%", "42%"].filter((w) => !summaryPopoverText.includes(w));
       if (
         !visModel.includes("sonnet") ||
         visEffortShort !== "L" ||
-        !ariaDesc.includes("sonnet") ||
-        !ariaDesc.includes("low") ||
+        rawEffort !== "low" ||
         !barWords.includes("plan") ||
         missingPopover.length ||
         defaults.length ||
         CJK.test(barWords) ||
-        (state.chips?.openers ?? 0) < 3
+        (state.chips?.openers ?? 0) < 4
       ) {
         fail(
           "session-from-copy.live-chips",
           { ...where, chips: state.chips, summaryPopoverText, missingPopover, defaults },
-          `visible model "sonnet", visible short effort "L", full aria-description ("sonnet" + "low"), visible permission "plan", and summary popover readouts 37%/21%/42%`,
+          `visible model "sonnet", visible short effort "L" (raw textContent "low"), visible permission "plan", 4 visible openers, and summary popover readouts 37%/21%/42%`,
         );
       }
     }
@@ -1026,13 +1027,7 @@ async function auditAcpPermission(theme, view, context) {
   // The foot of the page, where the composer is and its lists open upward.
   const foot = { x: 0, y: view.height - 400, width: view.width, height: 400 };
   const chip = (name) => page.locator(`[data-audit-row="composer"] [role="combobox"][aria-label="${name}"]`);
-  const modelEffortChip = () => page.locator('[data-audit-row="composer"] [data-chip="model-effort"]');
   const closedOf = (trigger) => trigger.evaluate((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") }));
-  const closedEffort = () =>
-    modelEffortChip().evaluate((el) => ({
-      text: el.querySelector("[data-effort-value]")?.textContent ?? null,
-      signal: el.getAttribute("data-signal"),
-    }));
   // The list a chip opens, read whole: each row's name apart from the hint after it.
   const openList = async (trigger) => {
     await trigger.click();
@@ -1052,28 +1047,8 @@ async function auditAcpPermission(theme, view, context) {
       };
     });
   };
-  // Effort cells inside the merged model + effort popover (`h-12` = 48px segmented grid).
-  const openEffortGroup = async () => {
-    await modelEffortChip().click();
-    await page.waitForSelector('[data-composer-model-popover] [role="radiogroup"] [role="radio"]');
-    await page.waitForTimeout(250);
-    return page.evaluate(() => {
-      const popup = document.querySelector("[data-composer-model-popover]");
-      const rows = [...(popup?.querySelectorAll('[role="radiogroup"] [role="radio"]') ?? [])];
-      const box = popup?.getBoundingClientRect();
-      return {
-        options: rows.map((row) => ({
-          text: row.textContent ?? "",
-          label: row.textContent ?? "",
-          h: row.getBoundingClientRect().height,
-          hint: null,
-        })),
-        popup: box ? { w: box.width, h: box.height } : null,
-      };
-    });
-  };
-  const listShape = (open, where, expectedRowH = rowH) => {
-    for (const o of open.options) if (Math.round(o.h) !== expectedRowH) fail("acp-permission.row-height", { ...where, ...o }, `${expectedRowH}px`);
+  const listShape = (open, where) => {
+    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
     if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", { ...where, popup: open.popup }, "<= 20rem");
   };
   const sameList = (id, open, expected, where) => {
@@ -1091,7 +1066,7 @@ async function auditAcpPermission(theme, view, context) {
       const trigger = chip(names.permission);
       await trigger.waitFor();
       const closed = await closedOf(trigger);
-      const effort = await closedEffort();
+      const effort = await closedOf(chip(names.effort));
       const trace = await page.evaluate(() => {
         const line = document.querySelector("[data-turbo]");
         return line ? { text: line.textContent, signal: line.getAttribute("data-signal"), color: getComputedStyle(line).color } : null;
@@ -1125,7 +1100,8 @@ async function auditAcpPermission(theme, view, context) {
       };
       await load();
       const permissionChip = chip(names.permission);
-      const effort = await closedEffort();
+      const effortChip = chip(names.effort);
+      const effort = await closedOf(effortChip);
       const closed = await closedOf(permissionChip);
       await snap(page, { path: `${out}/acp-permission-${state}${tag}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
       if (effort.text !== CLAUDE_EFFORT) fail("acp-permission.claude-effort-label", { ...where, effort }, CLAUDE_EFFORT);
@@ -1136,14 +1112,14 @@ async function auditAcpPermission(theme, view, context) {
         results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort });
         continue;
       }
-      const efforts = await openEffortGroup();
+      const efforts = await openList(effortChip);
       await snap(page, { path: `${out}/acp-permission-${state}${tag}-effort-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
       await load();
       const permissions = await openList(permissionChip);
       await snap(page, { path: `${out}/acp-permission-${state}${tag}-permission-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
       await page.keyboard.press("Escape");
       results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, efforts, permissions });
-      listShape(efforts, { ...where, picker: "effort" }, 48);
+      listShape(efforts, { ...where, picker: "effort" });
       listShape(permissions, { ...where, picker: "permission" });
       sameList("acp-permission.claude-efforts", efforts, CLAUDE_EFFORTS, where);
       sameList("acp-permission.claude-permissions", permissions, CLAUDE_PERMISSIONS, where);
@@ -1851,33 +1827,126 @@ async function auditComposerLayout(theme, view, context) {
     fail("composer.attachments.overflow", attachMetrics.overflow, "no horizontal overflow with 20 long-named attachments");
   }
 
-  // 2. New-session merged ModelEffortPicker: real browser Tab between model & effort groups and scroll-into-view on End/typeahead.
-  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=new&theme=${theme}`);
+  const measureToolbarGeometry = () =>
+    page.evaluate(() => {
+      const composer = document.querySelector("[data-composer]");
+      const bar = document.querySelector("[data-composer-bar]");
+      const boxRect = composer ? composer.getBoundingClientRect() : null;
+      const isVisible = (el) => {
+        if (el.getAttribute("aria-hidden") === "true") return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 1.5 || r.height <= 1.5) return false;
+        const s = getComputedStyle(el);
+        return s.display !== "none" && s.visibility !== "hidden";
+      };
+      const controls = bar
+        ? [...bar.querySelectorAll('button, input:not([type="file"])')].filter(isVisible).map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              tag: el.tagName,
+              ariaLabel: el.getAttribute("aria-label") || "",
+              label: el.getAttribute("aria-label") || el.textContent?.trim() || "",
+              left: +r.left.toFixed(1),
+              right: +r.right.toFixed(1),
+              top: +r.top.toFixed(1),
+              bottom: +r.bottom.toFixed(1),
+              height: +r.height.toFixed(1),
+            };
+          })
+        : [];
+      const overlaps = [];
+      for (let i = 0; i < controls.length; i++) {
+        for (let j = i + 1; j < controls.length; j++) {
+          const a = controls[i];
+          const b = controls[j];
+          const sepX = a.right <= b.left + 1 || b.right <= a.left + 1;
+          const sepY = a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+          if (!sepX && !sepY) overlaps.push([a, b]);
+        }
+      }
+      const clipped = boxRect
+        ? controls.filter((c) => c.left < boxRect.left - 1 || c.right > boxRect.right + 1)
+        : [];
+      const modelCtrl = controls.find((c) => c.ariaLabel === "model") ?? null;
+      const effortCtrl = controls.find((c) => c.ariaLabel === "effort") ?? null;
+      const permCtrl = controls.find((c) => c.ariaLabel === "permission") ?? null;
+      return {
+        controlsCount: controls.length,
+        hasCustomInput: controls.some((c) => c.tag === "INPUT"),
+        chipHeights: { model: modelCtrl?.height ?? null, effort: effortCtrl?.height ?? null, permission: permCtrl?.height ?? null },
+        modelEffortSameRow: modelCtrl && effortCtrl ? Math.abs(modelCtrl.top - effortCtrl.top) <= 1.5 : null,
+        overlaps,
+        clipped,
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+      };
+    });
+
+  // 2. New-session full-load row (Agent + long model name + Effort + Permission + Mic + Send):
+  //    verify 30px aligned chip heights, zero overlap/clip, real Chromium Tab between the two native Selects,
+  //    closed-trigger typeahead on both chips, and keyboard scroll-into-view on End/typeahead.
+  await page.goto(`${base}ui-audit/index.html?fixture=composer&view=new&scenario=long-paths&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForSelector('[data-chip="model-effort"]', { timeout: 5_000 });
-  await page.locator('[data-chip="model-effort"]').focus();
+  await page.waitForSelector('[data-composer-bar] [role="combobox"][aria-label="model"]', { timeout: 5_000 });
+  await page.waitForSelector('[data-composer-bar] [role="combobox"][aria-label="effort"]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-composer-bar] [role="combobox"][aria-label="model"]')?.textContent?.includes("Model Alpha Extended 2026") &&
+      document.querySelector('[data-composer-bar] [role="combobox"][aria-label="effort"]')?.textContent?.trim() === "xhigh",
+    { timeout: 5_000 },
+  );
+  const fullLoadMetrics = await measureToolbarGeometry();
+  if (
+    fullLoadMetrics.overlaps.length > 0 ||
+    fullLoadMetrics.clipped.length > 0 ||
+    fullLoadMetrics.overflow.doc > fullLoadMetrics.overflow.win + 1 ||
+    !fullLoadMetrics.modelEffortSameRow
+  ) {
+    fail("composer.full-load.no-overlap", fullLoadMetrics, "full-load new-session toolbar (Agent + long model + effort + permission + mic + send) keeps model & effort on one row with zero overlap/clip/overflow");
+  }
+  const { model: mH, effort: eH, permission: pH } = fullLoadMetrics.chipHeights;
+  if (mH === null || eH === null || pH === null || Math.abs(mH - 30) > 1 || Math.abs(eH - 30) > 1 || Math.abs(pH - 30) > 1) {
+    fail("composer.chips.aligned-height", fullLoadMetrics.chipHeights, "model, effort, and permission chips all measure 30px (h-7.5)");
+  }
+
+  // Real browser Tab / Shift+Tab between the two independent native Base UI Select triggers.
+  const modelBtn = page.locator('[data-composer-bar] [role="combobox"][aria-label="model"]');
+  await modelBtn.focus();
   await page.waitForTimeout(50);
-  await page.keyboard.press("ArrowDown");
-  await page.waitForSelector('[data-composer-model-popover] [role="option"]', { timeout: 5_000 });
-  await page.waitForTimeout(100);
-
   const tabFlow = {};
-  tabFlow.openedRole = await page.evaluate(() => document.activeElement?.getAttribute("role") ?? null);
+  tabFlow.startAria = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
   await page.keyboard.press("Tab");
+  await page.waitForTimeout(60);
+  tabFlow.afterTabAria = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+  // Closed-trigger typeahead directly commits effort while both chips coexist ("xhigh" -> "m" -> "max").
+  await page.keyboard.press("m");
   await page.waitForTimeout(80);
-  tabFlow.afterTabRole = await page.evaluate(() => document.activeElement?.getAttribute("role") ?? null);
+  tabFlow.closedEffortAfterM = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? null);
   await page.keyboard.press("Shift+Tab");
-  await page.waitForTimeout(80);
-  tabFlow.afterShiftTabRole = await page.evaluate(() => document.activeElement?.getAttribute("role") ?? null);
+  await page.waitForTimeout(60);
+  tabFlow.afterShiftTabAria = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+  if (
+    tabFlow.startAria !== "model" ||
+    tabFlow.afterTabAria !== "effort" ||
+    tabFlow.closedEffortAfterM !== "max" ||
+    tabFlow.afterShiftTabAria !== "model"
+  ) {
+    fail("composer.model-picker.tab-flow", tabFlow, "real Tab moves model -> effort (closed m commits max) -> Shift+Tab -> model");
+  }
 
-  // Verify End and letter typeahead scroll the focused option into the visible viewport when the popover scrolls.
+  // Verify End and letter typeahead scroll the focused option into the visible viewport when the native Select popup scrolls.
+  await page.keyboard.press("ArrowDown");
+  await page.waitForSelector('[role="listbox"] [role="option"]', { timeout: 5_000 });
+  await page.waitForTimeout(100);
   await page.evaluate(() => {
-    const pop = document.querySelector("[data-composer-model-popover]");
-    if (pop) pop.style.maxHeight = "80px";
+    const pop = [...document.querySelectorAll('[role="listbox"]')].find((el) => !el.closest("[hidden]"));
+    if (pop) {
+      pop.style.maxHeight = "72px";
+      pop.style.overflowY = "auto";
+    }
   });
   const readScroll = () =>
     page.evaluate(() => {
-      const pop = document.querySelector("[data-composer-model-popover]");
+      const pop = [...document.querySelectorAll('[role="listbox"]')].find((el) => !el.closest("[hidden]"));
       const active = document.activeElement;
       if (!pop || !active) return null;
       const pr = pop.getBoundingClientRect();
@@ -1896,78 +1965,22 @@ async function auditComposerLayout(theme, view, context) {
   await page.keyboard.press("c");
   await page.waitForTimeout(100);
   const typeaheadScroll = await readScroll();
-  await page.keyboard.press("Tab");
-  await page.waitForTimeout(80);
-  await page.keyboard.press("Tab");
-  await page.waitForTimeout(100);
-  tabFlow.exitedPopover = await page.evaluate(() => {
-    const pop = document.querySelector("[data-composer-model-popover]");
-    return !pop || !pop.contains(document.activeElement);
-  });
-
-  if (tabFlow.openedRole !== "option" || tabFlow.afterTabRole !== "radio" || tabFlow.afterShiftTabRole !== "option" || !tabFlow.exitedPopover) {
-    fail("composer.model-picker.tab-flow", tabFlow, "real Tab moves focus option -> radio -> Shift+Tab -> option, and Tab exits popover");
-  }
   if (!endScroll || endScroll.scrollTop <= 0 || !endScroll.inView || !typeaheadScroll || typeaheadScroll.scrollTop <= 0 || !typeaheadScroll.inView) {
-    fail("composer.model-picker.keyboard-scroll", { endScroll, typeaheadScroll }, "End and typeahead scroll the focused option into the visible popover viewport");
+    fail("composer.model-picker.keyboard-scroll", { endScroll, typeaheadScroll }, "End and typeahead scroll the focused option into the visible Select popup viewport");
   }
   await page.keyboard.press("Escape");
   await page.waitForTimeout(100);
 
   // 3. New-session toolbar with custom model input open: zero overlap between any visible controls.
-  await page.locator('[data-chip="model-effort"]').click();
-  await page.waitForSelector('[data-composer-model-popover] [role="option"]', { timeout: 5_000 });
-  await page.locator('[data-composer-model-popover] [role="option"]').last().click();
+  await modelBtn.click();
+  await page.waitForSelector('[role="listbox"]:visible [role="option"]', { timeout: 5_000 });
+  await page.locator('[role="listbox"]:visible [role="option"]').last().click();
   await page.waitForSelector('input[aria-label="custom model id"]', { timeout: 5_000 });
   await page.locator('input[aria-label="custom model id"]').fill("custom-reasoning-v2");
   await page.waitForTimeout(100);
 
-  const toolbarMetrics = await page.evaluate(() => {
-    const composer = document.querySelector("[data-composer]");
-    const bar = document.querySelector("[data-composer-bar]");
-    const boxRect = composer ? composer.getBoundingClientRect() : null;
-    const isVisible = (el) => {
-      if (el.getAttribute("aria-hidden") === "true") return false;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 1.5 || r.height <= 1.5) return false;
-      const s = getComputedStyle(el);
-      return s.display !== "none" && s.visibility !== "hidden";
-    };
-    const controls = bar
-      ? [...bar.querySelectorAll('button, input:not([type="file"])')].filter(isVisible).map((el) => {
-          const r = el.getBoundingClientRect();
-          return {
-            tag: el.tagName,
-            label: el.getAttribute("aria-label") || el.textContent?.trim() || "",
-            left: +r.left.toFixed(1),
-            right: +r.right.toFixed(1),
-            top: +r.top.toFixed(1),
-            bottom: +r.bottom.toFixed(1),
-          };
-        })
-      : [];
-    const overlaps = [];
-    for (let i = 0; i < controls.length; i++) {
-      for (let j = i + 1; j < controls.length; j++) {
-        const a = controls[i];
-        const b = controls[j];
-        const sepX = a.right <= b.left + 1 || b.right <= a.left + 1;
-        const sepY = a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
-        if (!sepX && !sepY) overlaps.push([a, b]);
-      }
-    }
-    const clipped = boxRect
-      ? controls.filter((c) => c.left < boxRect.left - 1 || c.right > boxRect.right + 1)
-      : [];
-    return {
-      controlsCount: controls.length,
-      hasCustomInput: controls.some((c) => c.tag === "INPUT"),
-      overlaps,
-      clipped,
-      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
-    };
-  });
-  results.push({ mode: "composer-layout", theme, viewport: view.name, attachMetrics, toolbarMetrics });
+  const toolbarMetrics = await measureToolbarGeometry();
+  results.push({ mode: "composer-layout", theme, viewport: view.name, attachMetrics, fullLoadMetrics, tabFlow, toolbarMetrics });
   if (!toolbarMetrics.hasCustomInput || toolbarMetrics.overlaps.length > 0 || toolbarMetrics.clipped.length > 0) {
     fail("composer.custom-model.no-overlap", toolbarMetrics, "custom model input and adjacent controls do not overlap or clip outside the composer card");
   }

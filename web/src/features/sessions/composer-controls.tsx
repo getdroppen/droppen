@@ -6,7 +6,7 @@ import type { components } from "@/api/schema";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
-import { ModelEffortPicker } from "./composer-model-picker";
+import { ComposerEffortChip, ComposerModelChip } from "./composer-model-picker";
 import { activeRests, restChipText, restTitle, restTone } from "@/features/accounts/account-rest";
 import { isDynamicCatalogSource, PROVIDER_SPEC, quotaDoubtLabel } from "@/features/accounts/providers";
 import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
@@ -773,8 +773,8 @@ export function ModelSelect({
   leading?: { value: string; label: string };
   /** Offer the box a model id can be typed into; off for an agent that takes only what it lists. */
   allowCustom?: boolean;
-  /** Optional leading icon on the closed trigger; defaults to `CpuIcon` in ghost toolbar mode. */
-  icon?: IconComponent;
+  /** Optional leading icon on the closed trigger; defaults to `CpuIcon` in ghost toolbar mode (`null` hides it). */
+  icon?: IconComponent | null;
 }) {
   const { t } = useTranslation();
   // Null while the box is closed; the draft while it is open, which is why ""
@@ -821,8 +821,8 @@ export function ModelSelect({
         aria-label={t("custom model id")}
         placeholder="GLM-4.6 / claude-opus-5 …"
         className={cn(
-          "min-w-0 border border-fg bg-bg px-1.5 font-mono text-2xs text-fg placeholder:text-faint focus:outline-none",
-          ghost ? "h-6 w-44 shrink-0" : "h-5.5 w-44",
+          "min-w-0 rounded-sm border border-fg bg-bg px-1.5 font-mono text-2xs text-fg placeholder:text-faint focus:outline-none",
+          ghost ? "h-6 w-36 min-w-24 max-w-full shrink" : "h-5.5 w-44",
           className,
         )}
       />
@@ -836,7 +836,7 @@ export function ModelSelect({
       ghost={ghost}
       className={className}
       label={t("model")}
-      icon={icon}
+      icon={icon ?? undefined}
       value={value}
       options={leading ? [leading, ...options] : options}
       onChange={(next) => {
@@ -873,7 +873,7 @@ export function ComposerPermissionChip({ source, choice }: { source: Source; cho
       options={permissionOptions}
       onChange={choice.setPermission}
       danger={permissionDanger}
-      className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:px-2"
+      className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5"
       iconClassName="max-md:hidden"
       note={
         turboUnavailable
@@ -888,7 +888,7 @@ export function ComposerPermissionChip({ source, choice }: { source: Source; cho
   );
 }
 
-/** The composer's own pickers: merged model + effort, optional account, and optional permission. */
+/** The composer's own pickers: independent model and effort chips, optional account, and optional permission. */
 export function ComposerChoiceChips({
   source, choice, permission = true, hideModelIcon = false, account,
 }: {
@@ -905,21 +905,21 @@ export function ComposerChoiceChips({
   }
   return (
     <>
-      {(!dynamic || choice.models.length > 0 || choice.activeEffort !== null) && (
-        <ModelEffortPicker
+      {(!dynamic || choice.models.length > 0) && (
+        <ComposerModelChip
           source={source}
           models={choice.models}
-          activeModel={choice.activeModel}
+          value={choice.activeModel.id}
           customId={choice.customModel}
-          onPickModel={choice.pickModel}
-          effortOptions={choice.effortOptions}
-          activeEffort={choice.activeEffort}
-          onPickEffort={choice.setEffort}
+          onChange={choice.pickModel}
           allowCustom={!dynamic}
           hideIcon={hideModelIcon}
         />
       )}
       <ModelSourceHint fallback={choice.modelsAreFallback} hidden={choice.modelsHidden} />
+      {choice.activeEffort !== null && choice.effortOptions.length > 0 && (
+        <ComposerEffortChip value={choice.activeEffort} options={choice.effortOptions} onChange={choice.setEffort} />
+      )}
       {account}
       {showPermission && <ComposerPermissionChip source={source} choice={choice} />}
     </>

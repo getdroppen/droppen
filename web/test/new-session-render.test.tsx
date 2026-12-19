@@ -653,14 +653,30 @@ function componentProps(node: FakeNode | undefined, name: string): Record<string
   assert.ok(node, "the element is on the page");
   const key = Object.keys(node).find((k) => k.startsWith("__reactFiber$"));
   assert.ok(key, "rendered by React");
-  type Fiber = { type?: { name?: string }; return?: Fiber | null; alternate?: Fiber | null; stateNode?: { current?: Fiber }; memoizedProps?: unknown };
+  type Fiber = {
+    type?: { name?: string };
+    return?: Fiber | null;
+    child?: Fiber | null;
+    sibling?: Fiber | null;
+    alternate?: Fiber | null;
+    stateNode?: { current?: Fiber };
+    memoizedProps?: unknown;
+  };
   let fiber = (node as unknown as Record<string, Fiber | undefined>)[key];
   while (fiber && fiber.type?.name !== name) fiber = fiber.return ?? undefined;
   assert.ok(fiber, `inside ${name}`);
-  // DOM nodes keep the fiber from mount; on odd re-renders `alternate` is the current tree.
+  // DOM nodes keep the fiber from mount; after re-renders or bailouts, pick whichever
+  // of `fiber` / `fiber.alternate` is actually attached to the committed root tree.
   let root: Fiber = fiber;
   while (root.return) root = root.return;
-  const current = root.stateNode?.current === root ? fiber : (fiber.alternate ?? fiber);
+  const liveRoot = root.stateNode?.current;
+  const inTree = (cur: Fiber | null | undefined, want: Fiber): boolean => {
+    for (let n = cur; n; n = n.sibling) {
+      if (n === want || inTree(n.child, want)) return true;
+    }
+    return false;
+  };
+  const current = liveRoot && fiber.alternate && inTree(liveRoot.child, fiber.alternate) ? fiber.alternate : fiber;
   return current.memoizedProps as Record<string, (...args: unknown[]) => unknown>;
 }
 
@@ -934,7 +950,7 @@ test("N2b: legacy 0.2.155 NewSessionView keeps legacy picker mode without flashi
   storedModel = "opus";
   const modelBtn = first((n) => n.nodeName === "BUTTON" && n.getAttribute("aria-label") === "model");
   assert.ok(modelBtn, "model picker trigger exists");
-  componentProps(modelBtn, "ModelEffortPicker").onPickModel!("opus");
+  componentProps(modelBtn, "ModelSelect").onChange!("opus");
   await until("opus start requested while pending", () => opusRequested);
   await flush(40);
 

@@ -139,54 +139,44 @@ function spanByDataAttr(html: string, attr: string): { attrs: string; inner: str
   return { attrs: match[1]!, inner: match[2]! };
 }
 
-test("ComposerChoiceChips renders agent/CpuIcon, 4-bar effort meter, separate raw model & effort values, accessible names, and ShieldCheckIcon/ShieldWarningIcon", async () => {
+test("ComposerChoiceChips renders agent/CpuIcon, 4-bar effort meter, and ShieldCheckIcon/ShieldWarningIcon without altering text or aria-labels", async () => {
   await i18n.changeLanguage("en");
 
   const safeHtml = draw(<ComposerChoiceChips source="claude" choice={makeChoice("acceptEdits")} />);
   const modelBtn = buttonByAriaLabel(safeHtml, "model");
+  const effortBtn = buttonByAriaLabel(safeHtml, "effort");
   const safePermBtn = buttonByAriaLabel(safeHtml, "permission");
 
-  assert.match(modelBtn.attrs, /data-chip="model-effort"/, "merged model+effort chip");
-  assert.match(
-    modelBtn.attrs,
-    /aria-description="model: claude-opus-5-5 · effort: xhigh"/,
-    "accessible description names both model and effort",
-  );
-  assert.ok(modelBtn.inner.includes(SVG_CLAUDE_GLYPH), "CLI model+effort chip renders the CLI glyph");
+  assert.ok(modelBtn.inner.includes(SVG_CLAUDE_GLYPH), "CLI model chip renders the CLI glyph");
   assert.ok(safePermBtn.inner.includes(SVG_SHIELD_CHECK), "safe permission chip renders ShieldCheckIcon");
   assert.ok(!safePermBtn.inner.includes(SVG_SHIELD_WARNING), "safe permission chip does not render ShieldWarningIcon");
 
   // 4-bar neutral effort meter is present, decorative, and lights all 4 bars for `xhigh`.
-  const meterMatch = modelBtn.inner.match(/<span[^>]*data-effort-meter="xhigh"[^>]*>(.*?)<\/span>/s);
-  assert.ok(meterMatch, "merged chip renders 4-bar effort meter for xhigh");
-  assert.match(modelBtn.inner, /data-effort-meter="xhigh"[^>]*data-effort-level="4"/, "xhigh lights level 4");
-  assert.match(modelBtn.inner, /aria-hidden="true"[^>]*data-effort-meter="xhigh"/, "effort meter is aria-hidden");
-  assert.equal((modelBtn.inner.match(/data-bar-lit="true"/g) ?? []).length, 4, "4 lit bars for xhigh");
+  const meterMatch = effortBtn.inner.match(/<span[^>]*data-effort-meter="xhigh"[^>]*>(.*?)<\/span>/s);
+  assert.ok(meterMatch, "effort chip renders 4-bar effort meter for xhigh");
+  assert.match(effortBtn.inner, /data-effort-meter="xhigh"[^>]*data-effort-level="4"/, "xhigh lights level 4");
+  assert.match(effortBtn.inner, /aria-hidden="true"[^>]*data-effort-meter="xhigh"/, "effort meter is aria-hidden");
+  assert.equal((effortBtn.inner.match(/data-bar-lit="true"/g) ?? []).length, 4, "4 lit bars for xhigh");
+  const effortSpan = spanByDataAttr(effortBtn.inner, 'data-effort-value=""');
+  assert.match(effortSpan.attrs, /data-effort-short="XH"/, "mobile short effort attribute distinguishes xhigh");
 
-  // Model, effort, and permission visible values are verified separately (never concatenated).
-  const modelSpan = spanByDataAttr(modelBtn.inner, 'data-model-value=""');
-  const effortSpan = spanByDataAttr(modelBtn.inner, 'data-effort-value=""');
-  const effortShortSpan = spanByDataAttr(modelBtn.inner, 'data-effort-short=""');
-  assert.equal(visibleText(modelSpan.inner), "claude-opus-5-5", "model visible text stays exact");
-  assert.equal(visibleText(effortSpan.inner), "xhigh", "effort visible text stays exact");
-  assert.equal(visibleText(effortShortSpan.inner), "XH", "mobile short effort label distinguishes xhigh");
-  assert.match(effortShortSpan.attrs, /aria-hidden="true"/, "mobile short effort label does not duplicate screen-reader text");
-  assert.equal(visibleText(safePermBtn.inner), "acceptEdits", "permission visible text stays exact");
+  // Pure decorative icons: aria-hidden="true", no <title>, and raw visible text untouched.
+  for (const [name, btn, expectedText] of [
+    ["model", modelBtn, "claude-opus-5-5"],
+    ["effort", effortBtn, "xhigh"],
+    ["permission", safePermBtn, "acceptEdits"],
+  ] as const) {
+    assert.equal(visibleText(btn.inner), expectedText, `${name} chip visible text stays exact`);
+    assert.doesNotMatch(btn.inner, /<title>/, `${name} chip icon has no <title>`);
+  }
+  assert.match(modelBtn.inner, /<svg[^>]*aria-hidden="true"/, "model chip icon is aria-hidden");
+  assert.match(safePermBtn.inner, /<svg[^>]*aria-hidden="true"/, "permission chip icon is aria-hidden");
 
-  // ACP source falls back to CpuIcon on the merged chip.
+  // ACP source falls back to CpuIcon on the model chip.
   const acpHtml = draw(<ComposerChoiceChips source="acp" choice={makeChoice("acceptEdits")} />);
   const acpModelBtn = buttonByAriaLabel(acpHtml, "model");
   assert.ok(acpModelBtn.inner.includes(SVG_CPU), "ACP model chip renders CpuIcon");
-
-  // Pure decorative SVGs: aria-hidden="true" and no <title>.
-  for (const [name, btn] of [
-    ["model+effort", modelBtn],
-    ["acp model+effort", acpModelBtn],
-    ["permission", safePermBtn],
-  ] as const) {
-    assert.doesNotMatch(btn.inner, /<title>/, `${name} chip icon has no <title>`);
-    assert.match(btn.inner, /<svg[^>]*aria-hidden="true"/, `${name} chip icon is aria-hidden`);
-  }
+  assert.match(acpModelBtn.inner, /<svg[^>]*aria-hidden="true"/, "ACP model chip icon is aria-hidden");
 
   // Narrow tray summary chip renders GaugeIcon at rest and WarningIcon on alert.
   const healthyInfo = {

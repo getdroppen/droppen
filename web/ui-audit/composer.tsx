@@ -45,6 +45,7 @@ const SYNTHETIC_MODELS: ModelList = {
     { id: "model-alpha", label: "Model A", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
     { id: "model-beta", label: "Model B", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
     { id: "model-gamma", label: "Model C", efforts: [], defaultEffort: null },
+    { id: "model-long", label: "Model Alpha Extended 2026", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
   ],
   source: "cache",
 };
@@ -189,11 +190,17 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
     state.prefs = { ...state.prefs, composerSend: "enter", sessionGrouping: "flat", transcriptStyle: "flat", fontSize: "default", language: lang };
     state.settings = { ...state.settings, homeDir: "/home/dev" };
     state.voiceProviders = createVoiceProviders(clock);
-    state.modelsBySource = { ...state.modelsBySource, claude: SYNTHETIC_MODELS, codex: SYNTHETIC_MODELS };
+    const modelsForScenario: ModelList =
+      scenario === "long-paths"
+        ? { ...SYNTHETIC_MODELS, models: [SYNTHETIC_MODELS.models[3]!, ...SYNTHETIC_MODELS.models.slice(0, 3)] }
+        : SYNTHETIC_MODELS;
+    state.modelsBySource = { ...state.modelsBySource, claude: modelsForScenario, codex: modelsForScenario };
+    const initialModel = scenario === "long-paths" ? "model-long" : "model-alpha";
+    const initialEffort = scenario === "long-paths" ? "xhigh" : "high";
     state.composerPrefs = {
-      defaults: { claude: { model: "model-alpha", effort: "high", permission: "auto", updatedAt: clock.minutesAgo(5) } },
+      defaults: { claude: { model: initialModel, effort: initialEffort, permission: "auto", updatedAt: clock.minutesAgo(5) } },
       sessions: {
-        [`claude/${SESSION_ID}`]: { model: "model-alpha", effort: "high", permission: "auto", updatedAt: clock.minutesAgo(1) },
+        [`claude/${SESSION_ID}`]: { model: initialModel, effort: initialEffort, permission: "auto", updatedAt: clock.minutesAgo(1) },
       },
     };
     const warnRest =

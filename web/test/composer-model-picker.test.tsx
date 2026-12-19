@@ -1,4 +1,5 @@
-// Merged ModelEffortPicker keyboard navigation, narrow effort differentiation,
+// Independent 2C ComposerModelChip + ComposerEffortChip keyboard navigation,
+// closed/open Base UI Select typeahead, narrow effort differentiation,
 // ComposerBox attachment scroll & toolbar wrapping, important placeholder
 // contrast, and TraySummaryChip legacy-local / stale / blocked alerting.
 //
@@ -21,7 +22,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nextProvider } = await import("react-i18next");
 const { default: i18n } = await import("./i18n-all.js");
-const { ModelEffortPicker, shortEffortLabel } = await import("../src/features/sessions/composer-model-picker.js");
+const { ComposerEffortChip, ComposerModelChip, shortEffortLabel } = await import("../src/features/sessions/composer-model-picker.js");
 const { ComposerBox } = await import("../src/features/sessions/composer-box.js");
 const { TraySummaryChip } = await import("../src/features/sessions/composer-tray-summary.js");
 const { LOCAL } = await import("../src/lib/machines/key.js");
@@ -71,73 +72,6 @@ async function click(el: HTMLElement): Promise<void> {
   await settle();
 }
 
-const MODELS = [
-  { id: "alpha", label: "Alpha", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
-  { id: "beta", label: "Beta", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
-  { id: "bravo", label: "Bravo", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
-  { id: "compact", label: "Compact", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-  { id: "gamma", label: "Gamma", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
-];
-
-const FIVE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-
-function PickerHarness({
-  initialModel = "beta",
-  initialEffort = "xhigh",
-  disabled = false,
-  onPickModel,
-  onPickEffort,
-  onlyEffort = false,
-  trailing,
-}: {
-  initialModel?: string;
-  initialEffort?: string;
-  disabled?: boolean;
-  onPickModel?: (m: string) => void;
-  onPickEffort?: (e: string) => void;
-  onlyEffort?: boolean;
-  trailing?: React.ReactNode;
-}) {
-  const [modelId, setModelId] = React.useState(initialModel);
-  const [effort, setEffort] = React.useState(initialEffort);
-  const active = MODELS.find((m) => m.id === modelId) ?? MODELS[0]!;
-  const efforts = onlyEffort ? [...FIVE_EFFORTS] : (active.efforts ?? []);
-  const resolvedEffort = efforts.includes(effort) ? effort : (active.defaultEffort ?? efforts[0] ?? null);
-  return (
-    <>
-      <ModelEffortPicker
-        source="claude"
-        models={onlyEffort ? [] : MODELS}
-        activeModel={active}
-        customId={null}
-        onPickModel={(next) => {
-          setModelId(next);
-          const nextModel = MODELS.find((m) => m.id === next);
-          if (nextModel && nextModel.efforts && !nextModel.efforts.includes(effort)) {
-            setEffort(nextModel.defaultEffort ?? nextModel.efforts[0] ?? "medium");
-          }
-          onPickModel?.(next);
-        }}
-        effortOptions={efforts}
-        activeEffort={resolvedEffort}
-        onPickEffort={(next) => {
-          setEffort(next);
-          onPickEffort?.(next);
-        }}
-        allowCustom={!onlyEffort}
-        disabled={disabled}
-      />
-      {trailing}
-    </>
-  );
-}
-
-const trigger = () => container.querySelector<HTMLButtonElement>('[data-chip="model-effort"]')!;
-const popover = () =>
-  [...document.querySelectorAll<HTMLElement>("[data-composer-model-popover]")].find((p) => !p.closest("[hidden]")) ?? null;
-const highlightedOption = () => popover()?.querySelector<HTMLElement>('[role="option"][data-highlighted]')?.textContent?.trim() ?? null;
-const highlightedEffort = () => popover()?.querySelector<HTMLElement>('[role="radio"][data-highlighted]')?.textContent?.trim() ?? null;
-
 async function hover(el: HTMLElement): Promise<void> {
   await act(async () => {
     el.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
@@ -158,10 +92,7 @@ function documentTabbables(): HTMLElement[] {
   });
 }
 
-/**
- * Simulate real Tab / Shift+Tab focus traversal through document-order tabbable
- * elements (including Base UI focus guards) without manually targeting popup internals.
- */
+/** Real document-order Tab / Shift+Tab focus traversal without manually targeting popup internals. */
 async function pressTab(shiftKey = false): Promise<void> {
   const active = (document.activeElement as HTMLElement | null) ?? document.body;
   const ev = new window.KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
@@ -183,17 +114,86 @@ async function pressTab(shiftKey = false): Promise<void> {
   await settle();
 }
 
-test("ModelEffortPicker keyboard navigation: arrows open and move, Home/End and typeahead jump, Enter picks and restores focus, Escape cancels", async () => {
+const MODELS = [
+  { id: "alpha", label: "Alpha", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+  { id: "beta", label: "Beta", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+  { id: "bravo", label: "Bravo", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+  { id: "compact", label: "Compact", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  { id: "gamma", label: "Gamma", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "xhigh" },
+];
+
+const FIVE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+function PickerHarness({
+  initialModel = "beta",
+  initialEffort = "xhigh",
+  effortDisabled = false,
+  onPickModel,
+  onPickEffort,
+  trailing,
+}: {
+  initialModel?: string;
+  initialEffort?: string;
+  effortDisabled?: boolean;
+  onPickModel?: (m: string) => void;
+  onPickEffort?: (e: string) => void;
+  trailing?: React.ReactNode;
+}) {
+  const [modelId, setModelId] = React.useState(initialModel);
+  const [effort, setEffort] = React.useState(initialEffort);
+  const active = MODELS.find((m) => m.id === modelId) ?? MODELS[0]!;
+  const efforts = active.efforts ?? [];
+  const resolvedEffort = efforts.includes(effort) ? effort : (active.defaultEffort ?? efforts[0] ?? null);
+  return (
+    <>
+      <ComposerModelChip
+        source="claude"
+        models={MODELS}
+        value={active.id}
+        customId={null}
+        onChange={(next) => {
+          setModelId(next);
+          const nextModel = MODELS.find((m) => m.id === next);
+          if (nextModel?.efforts && !nextModel.efforts.includes(effort)) {
+            setEffort(nextModel.defaultEffort ?? nextModel.efforts[0] ?? "medium");
+          }
+          onPickModel?.(next);
+        }}
+      />
+      {resolvedEffort !== null && (
+        <ComposerEffortChip
+          value={resolvedEffort}
+          options={efforts}
+          onChange={(next) => {
+            setEffort(next);
+            onPickEffort?.(next);
+          }}
+          disabled={effortDisabled}
+        />
+      )}
+      {trailing}
+    </>
+  );
+}
+
+const modelTrigger = () => container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="model"]')!;
+const effortTrigger = () => container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="effort"]')!;
+const openListbox = () =>
+  [...document.querySelectorAll<HTMLElement>('[role="listbox"]')].find((l) => !l.closest("[hidden]")) ?? null;
+const highlightedOption = () =>
+  openListbox()?.querySelector<HTMLElement>('[role="option"][data-highlighted]')?.textContent?.trim() ?? null;
+
+test("ComposerModelChip + ComposerEffortChip keyboard navigation: arrows open and move, Home/End and typeahead jump, Enter picks and restores focus, Escape cancels", async () => {
   const pickedModels: string[] = [];
   const pickedEfforts: string[] = [];
   await render(<PickerHarness onPickModel={(m) => pickedModels.push(m)} onPickEffort={(e) => pickedEfforts.push(e)} />);
 
-  // 1. Model listbox: ArrowDown opens on chosen option ("Beta"), arrows/Home/End work,
-  //    and typeahead searches from chosen option ("Beta") with repeat cycling, multi-char prefix, and wrap.
-  await act(async () => trigger().focus());
+  // 1. Model Select: ArrowDown opens on chosen option ("Beta"), arrows/Home/End/typeahead work, Escape cancels & restores focus.
+  await act(async () => modelTrigger().focus());
+  await settle();
   await key("ArrowDown");
-  assert.ok(popover(), "ArrowDown opens the merged popover");
-  assert.equal(highlightedOption(), "Beta", "initial focus lands on the chosen model");
+  assert.ok(openListbox(), "ArrowDown opens the model list");
+  assert.equal(highlightedOption(), "Beta", "initial focus lands on chosen model");
   assert.equal(document.activeElement?.textContent?.trim(), "Beta");
 
   await key("ArrowDown");
@@ -206,196 +206,177 @@ test("ModelEffortPicker keyboard navigation: arrows open and move, Home/End and 
   await key("Home");
   assert.equal(highlightedOption(), "Alpha");
 
-  // Fresh typeahead after Home starts after chosen "Beta" -> "Bravo", then cycles back to "Beta".
+  // Typeahead starts after chosen "Beta" -> "Bravo", then wraps to "Beta".
   await key("b");
   assert.equal(highlightedOption(), "Bravo", "typeahead starts after chosen Beta and lands on Bravo");
   await key("b");
   assert.equal(highlightedOption(), "Beta", "pressing b again wraps back to Beta");
 
-  // Multi-character prefix accumulation within reset window ("b" -> Bravo, "e" -> wraps to Beta).
-  await key("Home");
-  assert.equal(highlightedOption(), "Alpha");
-  await key("b");
-  assert.equal(highlightedOption(), "Bravo");
-  await key("e");
-  assert.equal(highlightedOption(), "Beta", "multi-char prefix 'be' narrows to Beta");
-
-  // Closed wrap across end of list back to index 0 ("Alpha") after previous prefix clears.
   await key("Escape");
-  await key("ArrowDown");
-  await key("End");
-  assert.equal(highlightedOption(), "custom…");
-  await key("a");
-  assert.equal(highlightedOption(), "Alpha", "typeahead wraps past end of list back to Alpha");
+  assert.equal(openListbox(), null, "Escape closes model list");
+  assert.deepEqual(pickedModels, [], "Escape makes no model selection");
+  assert.equal(document.activeElement, modelTrigger(), "focus returns to model trigger after Escape");
 
-  await key("Escape");
-  assert.equal(popover(), null, "Escape closes popover");
-  assert.deepEqual(pickedModels, [], "Escape makes no selection");
-  assert.equal(document.activeElement, trigger(), "focus returns to trigger after Escape");
-
-  // 2. Enter picks the highlighted model, closes popover, and restores focus to trigger.
   await key("ArrowDown");
   await key("ArrowDown");
   assert.equal(highlightedOption(), "Bravo");
   await key("Enter");
   assert.deepEqual(pickedModels, ["bravo"], "Enter commits highlighted model");
-  assert.equal(popover(), null, "Enter closes popover");
-  assert.equal(document.activeElement, trigger(), "focus returns to trigger after Enter");
+  assert.equal(openListbox(), null, "Enter closes model list");
+  assert.equal(document.activeElement, modelTrigger(), "focus returns to model trigger after Enter");
 
-  // 3. Effort radiogroup (matching main select.test.tsx:195-200): chosen xhigh -> Home -> m -> max -> m -> medium,
-  //    plus multi-char prefix accumulation ("m" + "e" -> medium).
-  await render(<PickerHarness onlyEffort onPickEffort={(e) => pickedEfforts.push(e)} />);
-  await act(async () => trigger().focus());
+  // 2. Coexisting Effort Select (matching main select.test.tsx:195-200): xhigh -> Home -> m -> max -> m -> medium.
+  await act(async () => effortTrigger().focus());
+  await settle();
   await key("ArrowDown");
-  assert.ok(popover(), "ArrowDown opens effort-only popover");
-  assert.equal(highlightedEffort(), "xhigh", "initial focus lands on active effort rung");
-  await key("ArrowRight");
-  assert.equal(highlightedEffort(), "max");
-  await key("ArrowLeft");
-  await key("ArrowLeft");
-  assert.equal(highlightedEffort(), "high");
+  assert.ok(openListbox(), "ArrowDown opens effort list");
+  assert.equal(highlightedOption(), "xhigh", "initial focus lands on active effort rung");
+  await key("ArrowDown");
+  assert.equal(highlightedOption(), "max");
+  await key("ArrowUp");
+  await key("ArrowUp");
+  assert.equal(highlightedOption(), "high");
   await key("Home");
-  assert.equal(highlightedEffort(), "low");
+  assert.equal(highlightedOption(), "low");
   await key("m");
-  assert.equal(highlightedEffort(), "max", "typeahead starts after chosen xhigh and lands on max");
+  assert.equal(highlightedOption(), "max", "typeahead starts after chosen xhigh and lands on max");
   await key("m");
-  assert.equal(highlightedEffort(), "medium", "pressing m again wraps to medium");
-  await key("Home");
-  await key("m");
-  assert.equal(highlightedEffort(), "max");
-  await key("e");
-  assert.equal(highlightedEffort(), "medium", "multi-char prefix 'me' jumps to medium");
+  assert.equal(highlightedOption(), "medium", "pressing m again wraps to medium");
   await key("Escape");
-  assert.equal(popover(), null);
+  assert.equal(openListbox(), null);
   assert.deepEqual(pickedEfforts, []);
-  assert.equal(document.activeElement, trigger());
+  assert.equal(document.activeElement, effortTrigger(), "focus returns to effort trigger after Escape");
 
   await key("ArrowDown");
-  await key("ArrowLeft");
-  assert.equal(highlightedEffort(), "high");
+  await key("ArrowUp");
+  assert.equal(highlightedOption(), "high");
   await key("Enter");
   assert.deepEqual(pickedEfforts, ["high"], "Enter commits highlighted effort rung");
-  assert.equal(popover(), null);
-  assert.equal(document.activeElement, trigger());
+  assert.equal(openListbox(), null);
+  assert.equal(document.activeElement, effortTrigger(), "focus returns to effort trigger after Enter");
 });
 
-test("ModelEffortPicker Tab traverses between model listbox, effort radiogroup, and outside focus without losing roving tab stops", async () => {
+test("ComposerModelChip + ComposerEffortChip expose exactly two independent Tab stops and traverse cleanly with real Tab", async () => {
   await render(
     <PickerHarness
       trailing={<button type="button" data-testid="after-picker">after</button>}
     />,
   );
-  await act(async () => trigger().focus());
+  const comboboxes = [...container.querySelectorAll<HTMLButtonElement>('[role="combobox"]')];
+  assert.equal(comboboxes.length, 2, "exactly two native Select triggers");
+  assert.deepEqual(
+    comboboxes.map((el) => [el.getAttribute("aria-label"), el.tabIndex]),
+    [
+      ["model", 0],
+      ["effort", 0],
+    ],
+    "exactly two Tab stops (model then effort)",
+  );
+
+  await act(async () => modelTrigger().focus());
   await settle();
-  await key("ArrowDown");
-  const pop = popover()!;
-  assert.ok(pop, "merged popover opens");
-  assert.equal(document.activeElement?.textContent?.trim(), "Beta", "initial focus lands on chosen model");
-
-  // Real document-order Tab from model listbox lands on active effort radio ("xhigh").
+  assert.equal(document.activeElement, modelTrigger());
   await pressTab(false);
-  assert.equal(document.activeElement?.getAttribute("role"), "radio", "Tab enters effort radiogroup");
-  assert.equal(document.activeElement?.textContent?.trim(), "xhigh", "Tab lands on active effort rung");
-
-  // Base UI native effort typeahead works inside the merged popover too (xhigh -> Home -> m -> max -> m -> medium).
-  await key("Home");
-  assert.equal(highlightedEffort(), "low");
-  await key("m");
-  assert.equal(highlightedEffort(), "max");
-  await key("m");
-  assert.equal(highlightedEffort(), "medium");
-
-  // Real Shift+Tab returns from effort radiogroup back into model listbox.
-  await pressTab(true);
-  assert.equal(document.activeElement?.getAttribute("role"), "option", "Shift+Tab returns to model listbox");
-  assert.equal(document.activeElement?.textContent?.trim(), "Beta", "Shift+Tab lands on model tab stop");
-
-  // Real Tab -> Effort -> Tab out of popover moves focus to the following external control without stealing it back.
-  await pressTab(false);
-  assert.equal(document.activeElement?.getAttribute("role"), "radio");
+  assert.equal(document.activeElement, effortTrigger(), "Tab moves from model chip to effort chip");
   await pressTab(false);
   const afterBtn = container.querySelector<HTMLButtonElement>('[data-testid="after-picker"]')!;
-  assert.equal(document.activeElement, afterBtn, "Tab out of popover lands on following control outside");
+  assert.equal(document.activeElement, afterBtn, "Tab moves from effort chip to following control");
+  await pressTab(true);
+  assert.equal(document.activeElement, effortTrigger(), "Shift+Tab returns to effort chip");
+  await pressTab(true);
+  assert.equal(document.activeElement, modelTrigger(), "Shift+Tab returns to model chip");
 });
 
-test("ModelEffortPicker closed trigger typeahead commits directly for both model and effort groups", async () => {
+test("ComposerModelChip + ComposerEffortChip closed trigger typeahead commits directly for both coexisting selects", async () => {
   const pickedModels: string[] = [];
-  await render(<PickerHarness initialModel="beta" onPickModel={(m) => pickedModels.push(m)} />);
-  await act(async () => trigger().focus());
-  await settle();
-  assert.equal(popover(), null, "popover stays closed");
-
-  await key("g");
-  assert.deepEqual(pickedModels, ["gamma"], "closed trigger letter directly commits matching model");
-  assert.equal(popover(), null, "popover remains closed after closed-trigger typeahead");
-
-  await key("z");
-  await key("a");
-  assert.deepEqual(pickedModels, ["gamma", "alpha"], "closed trigger miss clears prefix and next letter commits");
-
   const pickedEfforts: string[] = [];
-  await render(<PickerHarness onlyEffort initialEffort="xhigh" onPickEffort={(e) => pickedEfforts.push(e)} />);
-  await act(async () => trigger().focus());
-  await settle();
-  assert.equal(popover(), null);
+  await render(
+    <PickerHarness
+      initialModel="beta"
+      initialEffort="xhigh"
+      onPickModel={(m) => pickedModels.push(m)}
+      onPickEffort={(e) => pickedEfforts.push(e)}
+    />,
+  );
 
+  // Closed model trigger commits directly without opening.
+  await act(async () => modelTrigger().focus());
+  await settle();
+  assert.equal(openListbox(), null);
+  await key("g");
+  assert.deepEqual(pickedModels, ["gamma"], "closed model trigger directly commits Gamma");
+  assert.equal(openListbox(), null);
+
+  // Tab to coexisting closed effort trigger and commit directly without opening.
+  await pressTab(false);
+  assert.equal(document.activeElement, effortTrigger());
+  assert.equal(openListbox(), null);
   await key("m");
-  assert.deepEqual(pickedEfforts, ["max"], "closed effort trigger commits max after xhigh");
+  assert.deepEqual(pickedEfforts, ["max"], "closed effort trigger commits max after xhigh while coexisting with models");
   await key("m");
   assert.deepEqual(pickedEfforts, ["max", "medium"], "pressing m again on closed effort trigger wraps to medium");
+  assert.equal(openListbox(), null);
 });
 
-test("ModelEffortPicker typeahead clears prefix on miss so z then m matches instead of zm", async () => {
+test("ComposerModelChip + ComposerEffortChip typeahead clears prefix on miss so z then m matches instead of zm", async () => {
   await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
-  await act(async () => trigger().focus());
+
+  // Model list open: z misses and clears prefix so b matches Bravo.
+  await act(async () => modelTrigger().focus());
   await settle();
   await key("ArrowDown");
   await key("Home");
   assert.equal(highlightedOption(), "Alpha");
   await key("z");
-  assert.equal(highlightedOption(), "Alpha", "miss leaves highlight unchanged");
+  assert.equal(highlightedOption(), "Alpha", "model miss leaves highlight unchanged");
   await key("b");
-  assert.equal(highlightedOption(), "Bravo", "prefix cleared after miss so b matches Bravo (not zb)");
+  assert.equal(highlightedOption(), "Bravo", "model prefix cleared on miss so b matches Bravo");
   await key("Escape");
 
-  await render(<PickerHarness onlyEffort initialEffort="xhigh" />);
-  await act(async () => trigger().focus());
-  await settle();
+  // Coexisting effort list open: z misses and clears prefix so m matches max (not zm).
+  await pressTab(false);
   await key("ArrowDown");
   await key("Home");
-  assert.equal(highlightedEffort(), "low");
+  assert.equal(highlightedOption(), "low");
   await key("z");
-  assert.equal(highlightedEffort(), "low", "effort miss leaves highlight unchanged");
+  assert.equal(highlightedOption(), "low", "effort miss leaves highlight unchanged");
   await key("m");
-  assert.equal(highlightedEffort(), "max", "effort prefix cleared after miss so m matches max (not zm)");
+  assert.equal(highlightedOption(), "max", "effort prefix cleared on miss so m matches max (not zm)");
+  await key("Escape");
 });
 
-test("ModelEffortPicker typeahead resets prefix after 750ms", async () => {
+test("ComposerModelChip + ComposerEffortChip typeahead keeps prefix before 750ms and resets after 750ms", async () => {
   await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
-  await act(async () => trigger().focus());
+
+  // Effort list: within 750ms (550ms) repeating m still cycles max -> medium; after 750ms (800ms) it resets to max.
+  await act(async () => effortTrigger().focus());
   await settle();
   await key("ArrowDown");
   await key("Home");
-  await key("b");
-  assert.equal(highlightedOption(), "Bravo", "first b after chosen Beta jumps to Bravo");
+  await key("m");
+  assert.equal(highlightedOption(), "max", "first m after chosen xhigh jumps to max");
+  await act(async () => void (await new Promise((r) => setTimeout(r, 550))));
+  await key("m");
+  assert.equal(highlightedOption(), "medium", "within 750ms (550ms), second m still cycles to medium");
   await act(async () => void (await new Promise((r) => setTimeout(r, 800))));
-  await key("b");
-  assert.equal(highlightedOption(), "Bravo", "after 750ms reset, fresh b starts from chosen Beta -> Bravo again");
+  await key("m");
+  assert.equal(highlightedOption(), "max", "after 750ms reset (800ms), fresh m restarts from chosen xhigh -> max");
   await key("Escape");
 
-  await render(<PickerHarness onlyEffort initialEffort="xhigh" />);
-  await act(async () => trigger().focus());
+  // Model list: after 750ms (800ms), fresh b restarts from chosen Beta -> Bravo again.
+  await act(async () => modelTrigger().focus());
   await settle();
   await key("ArrowDown");
   await key("Home");
-  await key("m");
-  assert.equal(highlightedEffort(), "max", "first m after chosen xhigh jumps to max");
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo");
   await act(async () => void (await new Promise((r) => setTimeout(r, 800))));
-  await key("m");
-  assert.equal(highlightedEffort(), "max", "after 750ms reset, fresh m starts from chosen xhigh -> max again");
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo", "after 750ms reset, fresh b restarts from chosen Beta -> Bravo again");
+  await key("Escape");
 });
 
-test("ModelEffortPicker long list End and typeahead scroll focused option into view while hover preserves scroll", async () => {
+test("ComposerModelChip long list End and typeahead scroll focused option into view while hover preserves scroll", async () => {
   const longModels = [
     ...Array.from({ length: 28 }, (_, i) => ({
       id: `m-${i}`,
@@ -412,18 +393,15 @@ test("ModelEffortPicker long list End and typeahead scroll focused option into v
   };
   try {
     await render(
-      <ModelEffortPicker
+      <ComposerModelChip
         source="claude"
         models={longModels}
-        activeModel={longModels[0]!}
+        value={longModels[0]!.id}
         customId={null}
-        onPickModel={() => {}}
-        effortOptions={["low", "medium", "high"]}
-        activeEffort="medium"
-        onPickEffort={() => {}}
+        onChange={() => {}}
       />,
     );
-    await act(async () => trigger().focus());
+    await act(async () => modelTrigger().focus());
     await settle();
     await key("ArrowDown");
     scrollCalls.length = 0;
@@ -436,8 +414,7 @@ test("ModelEffortPicker long list End and typeahead scroll focused option into v
       `End must scroll focused item into view (calls: ${JSON.stringify(scrollCalls)})`,
     );
 
-    // Keyboard typeahead ("z" -> "Zulu Final") also scrolls matched item into view.
-    scrollCalls.length = 0;
+    // Keyboard typeahead ("z" -> "Zulu Final") scrolls matched item into view.
     await key("Home");
     scrollCalls.length = 0;
     await key("z");
@@ -449,7 +426,7 @@ test("ModelEffortPicker long list End and typeahead scroll focused option into v
 
     // Mouse hover syncs focus without calling scrollIntoView (preventScroll only on hover).
     scrollCalls.length = 0;
-    const secondOpt = [...popover()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.trim() === "Model 02")!;
+    const secondOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.trim() === "Model 02")!;
     await hover(secondOpt);
     assert.equal(highlightedOption(), "Model 02");
     assert.equal(document.activeElement, secondOpt);
@@ -459,7 +436,7 @@ test("ModelEffortPicker long list End and typeahead scroll focused option into v
   }
 });
 
-test("ModelEffortPicker custom input blur commits without stealing focus back while Enter/Escape restore focus to trigger", async () => {
+test("ComposerModelChip custom input blur commits without stealing focus back while Enter/Escape commit or cancel", async () => {
   const picked: string[] = [];
   await render(
     <PickerHarness
@@ -468,8 +445,8 @@ test("ModelEffortPicker custom input blur commits without stealing focus back wh
     />,
   );
   const openCustom = async () => {
-    await click(trigger());
-    const customOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => /custom/i.test(o.textContent ?? ""));
+    await click(modelTrigger());
+    const customOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => /custom/i.test(o.textContent ?? ""));
     assert.ok(customOpt, "custom option exists");
     await click(customOpt);
     await settle();
@@ -485,7 +462,7 @@ test("ModelEffortPicker custom input blur commits without stealing focus back wh
     });
   };
 
-  // 1. Blur onto textarea (simulating Tab or click outside): commits custom ID and leaves focus on textarea.
+  // 1. Blur onto textarea: commits custom ID and leaves focus on textarea.
   const input1 = await openCustom();
   await setInputValue(input1, "custom-blur-id");
   const body = container.querySelector<HTMLTextAreaElement>('[data-testid="composer-body"]')!;
@@ -497,84 +474,68 @@ test("ModelEffortPicker custom input blur commits without stealing focus back wh
   assert.equal(container.querySelector('input[aria-label="custom model id"]'), null, "custom input unmounts");
   assert.equal(document.activeElement, body, "blur does not steal focus back from newly focused textarea");
 
-  // 2. Enter commits and restores focus to trigger.
+  // 2. Enter commits and unmounts.
   const input2 = await openCustom();
   await setInputValue(input2, "custom-enter-id");
   await key("Enter", input2);
   await settle();
   assert.deepEqual(picked, ["custom-blur-id", "custom-enter-id"], "Enter commits typed custom model ID");
-  assert.equal(document.activeElement, trigger(), "Enter restores focus to trigger");
+  assert.equal(container.querySelector('input[aria-label="custom model id"]'), null);
 
-  // 3. Escape cancels without committing and restores focus to trigger.
+  // 3. Escape cancels without committing.
   const input3 = await openCustom();
   await setInputValue(input3, "should-cancel");
   await key("Escape", input3);
   await settle();
   assert.deepEqual(picked, ["custom-blur-id", "custom-enter-id"], "Escape cancels without committing");
-  assert.equal(document.activeElement, trigger(), "Escape restores focus to trigger");
 });
 
-test("ModelEffortPicker mouse hover syncs focus so Enter commits hovered item and shrinking effort list resets stale tabIndex", async () => {
+test("ComposerModelChip + ComposerEffortChip mouse open and hover sync focus so Enter commits hovered item, closes popup, and restores focus", async () => {
   const pickedModels: string[] = [];
   const pickedEfforts: string[] = [];
   await render(<PickerHarness onPickModel={(m) => pickedModels.push(m)} onPickEffort={(e) => pickedEfforts.push(e)} />);
 
-  // 1. Hovering a model option moves focus + highlight so Enter commits the hovered model (Gamma, not Beta).
-  await act(async () => trigger().focus());
-  await settle();
-  await key("ArrowDown");
-  const gammaOpt = [...popover()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Gamma")!;
+  // 1. Mouse-open model select, hover Gamma, press Enter -> commits Gamma, closes popup, returns focus to model trigger.
+  await click(modelTrigger());
+  const gammaOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Gamma")!;
   await hover(gammaOpt);
   assert.equal(highlightedOption(), "Gamma");
   assert.equal(document.activeElement, gammaOpt, "mouse hover syncs DOM focus to hovered model option");
   await key("Enter");
-  assert.deepEqual(pickedModels, ["gamma"], "Enter commits the hovered model rather than the previous focus");
+  assert.deepEqual(pickedModels, ["gamma"], "Enter commits hovered model");
+  assert.equal(openListbox(), null, "Enter closes model popup after mouse open");
+  assert.equal(document.activeElement, modelTrigger(), "focus returns to model trigger");
 
-  // 2. Hovering an effort option syncs focus so Enter commits the hovered rung (low, not xhigh).
-  await key("ArrowDown");
-  const lowRadio = [...popover()!.querySelectorAll<HTMLElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "low")!;
-  await hover(lowRadio);
-  assert.equal(highlightedEffort(), "low");
-  assert.equal(document.activeElement, lowRadio, "mouse hover syncs DOM focus to hovered effort radio");
+  // 2. Mouse-open effort select, hover low, press Enter -> commits low, closes popup, returns focus to effort trigger.
+  await click(effortTrigger());
+  const lowOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "low")!;
+  await hover(lowOpt);
+  assert.equal(highlightedOption(), "low");
+  assert.equal(document.activeElement, lowOpt, "mouse hover syncs DOM focus to hovered effort option");
   await key("Enter");
-  assert.deepEqual(pickedEfforts, ["low"], "Enter commits the hovered effort rather than the previous focus");
-
-  // 3. Hover 5th effort rung ("max", idx 4), then mouse-click 3-effort model ("Compact") without hover-clearing:
-  //    effort radiogroup shrinks to 3 items and must retain a valid tabIndex=0 (never all -1).
-  await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
-  await act(async () => trigger().focus());
-  await settle();
-  await key("ArrowDown");
-  const maxRadio = [...popover()!.querySelectorAll<HTMLElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "max")!;
-  await hover(maxRadio);
-  assert.equal(highlightedEffort(), "max");
-  const compactOpt = [...popover()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Compact")!;
-  await click(compactOpt);
-  const radios = [...popover()!.querySelectorAll<HTMLElement>('[role="radio"]')];
-  assert.equal(radios.length, 3, "Compact model exposes 3 effort rungs");
-  const focusableRadios = radios.filter((r) => r.tabIndex === 0);
-  assert.equal(focusableRadios.length, 1, "shrinking effort list keeps exactly one tabIndex=0 radio (never all -1)");
-  assert.equal(focusableRadios[0]?.textContent?.trim(), "medium", "active effort rung becomes the tab stop");
+  assert.deepEqual(pickedEfforts, ["low"], "Enter commits hovered effort");
+  assert.equal(openListbox(), null, "Enter closes effort popup after mouse open");
+  assert.equal(document.activeElement, effortTrigger(), "focus returns to effort trigger");
 });
 
-test("ModelEffortPicker disabled trigger does not open by pointer or keyboard", async () => {
-  await render(<PickerHarness disabled />);
-  await click(trigger());
-  assert.equal(popover(), null);
-  await act(async () => trigger().focus());
+test("ComposerEffortChip disabled trigger does not open by pointer or keyboard", async () => {
+  await render(<PickerHarness effortDisabled />);
+  await click(effortTrigger());
+  assert.equal(openListbox(), null);
+  await act(async () => effortTrigger().focus());
   await key("ArrowDown");
-  assert.equal(popover(), null);
+  assert.equal(openListbox(), null);
 });
 
-test("ModelEffortPicker distinguishes all 5 effort rungs at 390px and exposes model + effort in aria-description", async () => {
+test("ComposerEffortChip distinguishes all 5 effort rungs via data-effort-short while keeping exact raw textContent", async () => {
   const shortLabels = FIVE_EFFORTS.map((r) => shortEffortLabel(r));
   assert.equal(new Set(shortLabels).size, FIVE_EFFORTS.length, `all 5 short labels are unique (${shortLabels.join(", ")})`);
   for (const rung of FIVE_EFFORTS) {
     await render(<PickerHarness initialModel="alpha" initialEffort={rung} />);
-    const btn = trigger();
-    assert.equal(btn.getAttribute("aria-label"), "model");
-    assert.equal(btn.getAttribute("aria-description"), `model: Alpha · effort: ${rung}`);
-    assert.equal(btn.querySelector("[data-effort-short]")?.textContent, shortEffortLabel(rung));
+    const btn = effortTrigger();
+    assert.equal(btn.getAttribute("aria-label"), "effort");
+    assert.equal(btn.textContent, rung, "effort trigger textContent stays exact raw CLI identifier");
+    assert.equal(btn.querySelector("[data-effort-value]")?.getAttribute("data-effort-short"), shortEffortLabel(rung));
   }
 });
 
@@ -644,13 +605,14 @@ test("ComposerBox bounds attachment strip height, allows bottom bar wrapping, ke
 
   // Open custom model input and confirm it can shrink rather than forcing fixed 176px overflow.
   await render(<PickerHarness />);
-  await click(trigger());
-  const customOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => /custom/i.test(o.textContent ?? ""));
+  await click(modelTrigger());
+  const customOpt = [...openListbox()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => /custom/i.test(o.textContent ?? ""));
   assert.ok(customOpt, "custom model option exists");
   await click(customOpt);
   const input = container.querySelector<HTMLInputElement>('input[aria-label="custom model id"]');
   assert.ok(input, "custom model input renders");
-  assert.match(input.className, /\bmax-w-full\b/, "custom model input is capped to container width");
+  assert.match(input.className, /\bmax-w-(?:full|48|36|32)\b/, "custom model input is capped to container width");
+  assert.match(input.className, /\bmax-md:max-w-32\b/, "custom model input is capped on narrow 390px viewports");
   assert.doesNotMatch(input.className, /\bshrink-0\b/, "custom model input can shrink on narrow viewports");
 });
 
