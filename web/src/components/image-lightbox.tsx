@@ -56,6 +56,7 @@ export function LightboxImage({
   source,
   alt,
   caption,
+  frameClassName,
   thumbClassName,
   zoom = true,
 }: {
@@ -63,18 +64,30 @@ export function LightboxImage({
   alt: string;
   /** Shown under the thumbnail and the full-size picture; the alt text is not, by default. */
   caption?: string;
+  /** Width constraint on the thumbnail's outer button frame (and on the image directly when `zoom={false}`). */
+  frameClassName?: string;
   thumbClassName?: string;
   zoom?: boolean;
 }) {
   const { t } = useTranslation();
   if (source.kind === "github") {
-    return <GithubLightboxImage url={source.url} alt={alt} caption={caption} thumbClassName={thumbClassName} zoom={zoom} />;
+    return (
+      <GithubLightboxImage
+        url={source.url}
+        alt={alt}
+        caption={caption}
+        frameClassName={frameClassName}
+        thumbClassName={thumbClassName}
+        zoom={zoom}
+      />
+    );
   }
   if (source.kind === "host") {
     return (
       <Lightbox
         alt={alt}
         caption={caption}
+        frameClassName={frameClassName}
         thumbClassName={thumbClassName}
         zoom={zoom}
         draw={({ className, thumb, onFail }) => (
@@ -94,7 +107,16 @@ export function LightboxImage({
       />
     );
   }
-  return <DirectLightboxImage url={source.url} alt={alt} caption={caption} thumbClassName={thumbClassName} zoom={zoom} />;
+  return (
+    <DirectLightboxImage
+      url={source.url}
+      alt={alt}
+      caption={caption}
+      frameClassName={frameClassName}
+      thumbClassName={thumbClassName}
+      zoom={zoom}
+    />
+  );
 }
 
 /**
@@ -149,12 +171,14 @@ function DirectLightboxImage({
   url,
   alt,
   caption,
+  frameClassName,
   thumbClassName,
   zoom,
 }: {
   url: string;
   alt: string;
   caption?: string;
+  frameClassName?: string;
   thumbClassName?: string;
   zoom: boolean;
 }) {
@@ -167,6 +191,7 @@ function DirectLightboxImage({
     <Lightbox
       alt={alt}
       caption={caption}
+      frameClassName={frameClassName}
       thumbClassName={thumbClassName}
       zoom={zoom}
       original={url}
@@ -189,12 +214,14 @@ function GithubLightboxImage({
   url,
   alt,
   caption,
+  frameClassName,
   thumbClassName,
   zoom,
 }: {
   url: string;
   alt: string;
   caption?: string;
+  frameClassName?: string;
   thumbClassName?: string;
   zoom: boolean;
 }) {
@@ -207,6 +234,7 @@ function GithubLightboxImage({
     <Lightbox
       alt={alt}
       caption={caption}
+      frameClassName={frameClassName}
       thumbClassName={thumbClassName}
       zoom={zoom}
       original={url}
@@ -230,6 +258,7 @@ function GithubLightboxImage({
 function Lightbox({
   alt,
   caption,
+  frameClassName,
   thumbClassName,
   zoom,
   draw,
@@ -238,6 +267,7 @@ function Lightbox({
 }: {
   alt: string;
   caption?: string;
+  frameClassName?: string;
   thumbClassName?: string;
   zoom: boolean;
   draw: Draw;
@@ -269,7 +299,11 @@ function Lightbox({
   if (failed) {
     return <ImageFallback alt={alt} href={zoom ? original : null} reason={failed.reason || t("image could not be loaded")} />;
   }
-  const picture = draw({ className: thumbClassName, thumb: true, onFail: (reason) => setFailed({ reason }) });
+  const picture = draw({
+    className: cn(thumbClassName, frameClassName ? (zoom ? "max-w-full" : frameClassName) : undefined),
+    thumb: true,
+    onFail: (reason) => setFailed({ reason }),
+  });
   if (!zoom) return picture;
 
   return (
@@ -278,14 +312,16 @@ function Lightbox({
         type="button"
         title={caption || t("view image")}
         onClick={() => setOpen(true)}
-        // `min-w-0` so the button can be narrower than the image it holds: as
-        // a flex item its automatic minimum is the picture's own width, which
-        // is what let a thumbnail hang out of a narrow pane and take the
-        // transcript's horizontal scroll with it. With the floor gone the
-        // button shrinks to the row and the `max-w` on the image follows it.
+        // Keep percentage-bearing width bounds on the button itself (via
+        // `frameClassName`) rather than on the inner `<img>`: a shrink-to-fit
+        // button has an indefinite width during intrinsic sizing, so a
+        // percentage `max-width` on its child `<img>` is ignored and widens
+        // the button to the unclipped aspect width. `self-start` also stops a
+        // flex row from stretching a short wide thumbnail to a taller sibling.
         className={cn(
-          "min-w-0 cursor-zoom-in",
-          caption && "inline-flex max-w-full flex-col items-start gap-0.5 align-top",
+          "inline-flex min-w-0 self-start cursor-zoom-in flex-col items-start align-top",
+          caption && "gap-0.5",
+          frameClassName ?? "max-w-full",
         )}
       >
         {picture}

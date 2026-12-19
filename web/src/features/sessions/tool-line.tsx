@@ -314,13 +314,14 @@ function diffRowsAsText(rows: DiffRow[]): string {
 /** Thumbnails for images a result carried, rather than the literal `[1 image]`. */
 function ResultImages({ paths }: { paths: string[] }) {
   return (
-    <div className="flex flex-wrap gap-1.5 px-2.5 py-2">
+    <div className="flex flex-wrap items-start gap-1.5 px-2.5 py-2">
       {paths.map((p) => (
         <LightboxImage
           key={p}
           source={{ kind: "host", path: p }}
           alt={p}
-          thumbClassName="max-h-40 max-w-[min(15rem,100%)] border border-border object-contain"
+          frameClassName="max-w-[min(15rem,100%)]"
+          thumbClassName="max-h-40 border border-border object-contain"
         />
       ))}
     </div>

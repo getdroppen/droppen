@@ -773,13 +773,14 @@ const ItemRow = memo(function ItemRow({
         streaming={streaming}
       />
       {item.images && item.images.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-1.5">
+        <div className="mt-1.5 flex flex-wrap items-start gap-1.5">
           {item.images.map((p) => (
             <LightboxImage
               key={p}
               source={{ kind: "host", path: p }}
               alt={p}
-              thumbClassName="max-h-40 max-w-[min(15rem,100%)] border border-border object-contain"
+              frameClassName="max-w-[min(15rem,100%)]"
+              thumbClassName="max-h-40 border border-border object-contain"
             />
           ))}
         </div>
