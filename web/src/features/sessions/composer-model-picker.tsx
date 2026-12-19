@@ -2,14 +2,17 @@
  * Merged Model + Thinking Effort picker for the nested composer card.
  *
  * Combines the model list (plus custom model ID input when allowed) and the
- * model's thinking-effort segmented selector into a single 2C popover while
- * preserving full keyboard navigation (Arrow keys, Home/End, typeahead, Enter/
- * Space pick, Escape cancel, focus on active option, focus restoration to
- * trigger), server preference writes, and raw CLI effort identifiers.
+ * model's thinking-effort segmented selector into a single 2C popover built on
+ * Base UI's native `Select` (`@base-ui/react/select`) for both groups so closed
+ * and open typeahead (selected-item start, rapid cycling, prefix accumulation,
+ * miss-clears-prefix, 750ms auto-reset), arrow/Home/End navigation, keyboard
+ * scroll-into-view (`block: "nearest"`), hover `preventScroll` focus sync, and
+ * focus restoration match Base UI `Select` semantics verbatim.
  */
-import { Popover as BasePopover } from "@base-ui/react/popover";
+import { Select as BaseSelect } from "@base-ui/react/select";
 import { CaretDownIcon, CheckIcon, CpuIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { GlyphIcon } from "@/components/glyph";
@@ -76,69 +79,128 @@ export function EffortMeter({
   );
 }
 
-const TYPEAHEAD_RESET_MS = 500;
-
-interface TypeaheadState {
-  group: "model" | "effort" | null;
-  query: string;
-  lastMatchIdx: number;
-  timer: ReturnType<typeof setTimeout> | null;
+/** Map horizontal arrows in the effort grid onto vertical arrows handled by Base UI `Select`'s list navigation. */
+function handleEffortGridKeyDown(e: React.KeyboardEvent, stopShiftTab = false) {
+  if (stopShiftTab && e.key === "Tab" && e.shiftKey) {
+    // Let native browser Shift+Tab move focus back to the model listbox instead of letting
+    // the inner Select's useListNavigation stopEvent() and treat it as a submenu close.
+    e.stopPropagation();
+    return;
+  }
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    e.preventDefault();
+    e.stopPropagation();
+    const mapped = e.key === "ArrowRight" ? "ArrowDown" : "ArrowUp";
+    e.target.dispatchEvent(new KeyboardEvent("keydown", { key: mapped, bubbles: true, cancelable: true }));
+  }
 }
 
 /**
- * Closed, wrapping typeahead matching Base UI Select semantics:
- * - A fresh search starts after `selectedIdx` (the currently chosen option) and
- *   wraps around the full list (e.g. chosen `xhigh` -> Home -> `m` -> `max`,
- *   second `m` -> `medium`).
- * - Repeated same-letter presses cycle from after `lastMatchIdx` unless a
- *   literal repeated-letter prefix exists.
- * - Distinct characters within `TYPEAHEAD_RESET_MS` accumulate a multi-char
- *   prefix and search inclusively from `lastMatchIdx`, wrapping across the list.
+ * Effort radiogroup backed by Base UI `Select` (`@base-ui/react/select`) when
+ * mounted inline inside the merged Model + Effort popover.
+ *
+ * Rendered as a React sibling of the outer `BaseSelect.Portal` and portaled via
+ * `createPortal` into the popover slot so `usePortalContext()` stays `null`
+ * (preventing duplicate focus-guard collisions) while inheriting Base UI's full
+ * native `useTypeahead` (selected-item start, rapid cycling, prefix accumulation,
+ * miss-clears-prefix, 750ms auto-reset), `useListNavigation`, keyboard
+ * `scrollIntoView({ block: "nearest" })`, and hover `preventScroll` focus sync.
  */
-function findTypeaheadMatch(
-  labels: readonly string[],
-  selectedIdx: number,
-  prevQuery: string,
-  prevMatchIdx: number,
-  char: string,
-): { match: number; nextQuery: string } {
-  const n = labels.length;
-  if (n === 0) return { match: -1, nextQuery: "" };
-  const ch = char.toLowerCase();
-  const combined = prevQuery + ch;
+function InlineEffortSelect({
+  effortOptions,
+  activeEffort,
+  effortCols,
+  onPickEffort,
+  onCloseOuter,
+  onUserInteract,
+}: {
+  effortOptions: readonly string[];
+  activeEffort: string;
+  effortCols: string;
+  onPickEffort: (effort: string) => void;
+  onCloseOuter: () => void;
+  onUserInteract: () => void;
+}) {
+  const { t } = useTranslation();
+  const [focusedRung, setFocusedRung] = useState<string | null>(null);
+  const lastInputRef = useRef<"keyboard" | "pointer">("pointer");
+  const safeFocused = focusedRung && effortOptions.includes(focusedRung) ? focusedRung : null;
+  const tabRung = safeFocused ?? (effortOptions.includes(activeEffort) ? activeEffort : (effortOptions[0] ?? null));
 
-  const searchAfter = (from: number, needle: string): number => {
-    const start = from >= 0 && from < n ? from : -1;
-    for (let offset = 1; offset <= n; offset++) {
-      const idx = (start + offset) % n;
-      if (labels[idx]?.toLowerCase().startsWith(needle)) return idx;
-    }
-    return -1;
-  };
-
-  const searchFrom = (from: number, needle: string): number => {
-    const start = from >= 0 && from < n ? from : 0;
-    for (let offset = 0; offset < n; offset++) {
-      const idx = (start + offset) % n;
-      if (labels[idx]?.toLowerCase().startsWith(needle)) return idx;
-    }
-    return -1;
-  };
-
-  if (prevQuery.length === 0) {
-    return { match: searchAfter(selectedIdx, ch), nextQuery: ch };
-  }
-
-  const allSame = [...combined].every((c) => c === ch);
-  if (allSame) {
-    const base = prevMatchIdx >= 0 ? prevMatchIdx : selectedIdx;
-    const exact = searchFrom(base, combined);
-    if (exact >= 0) return { match: exact, nextQuery: combined };
-    return { match: searchAfter(base, ch), nextQuery: ch };
-  }
-
-  const base = prevMatchIdx >= 0 ? prevMatchIdx : selectedIdx;
-  return { match: searchFrom(base, combined), nextQuery: combined };
+  return (
+    <BaseSelect.Root
+      open
+      modal={false}
+      value={activeEffort}
+      onOpenChange={(nextOpen, details) => {
+        if (!nextOpen) {
+          if (details.reason === "escape-key" || (details.reason === "item-press" && lastInputRef.current === "keyboard")) {
+            onCloseOuter();
+          }
+          details.cancel();
+        }
+      }}
+      onValueChange={(next) => {
+        if (next && next !== activeEffort) onPickEffort(next);
+      }}
+    >
+      <BaseSelect.Positioner
+        alignItemWithTrigger={false}
+        disableAnchorTracking
+        className="!static !inset-auto !transform-none"
+        style={{ position: "static", transform: "none" }}
+      >
+        <BaseSelect.Popup
+          finalFocus={false}
+          onPointerDown={() => {
+            lastInputRef.current = "pointer";
+            onUserInteract();
+          }}
+          onMouseMove={() => onUserInteract()}
+          onKeyDown={(e) => {
+            lastInputRef.current = "keyboard";
+            onUserInteract();
+            if (e.key !== "Tab") e.stopPropagation();
+          }}
+          className="flex flex-col outline-none"
+        >
+          <div className="px-3 pt-1.5 pb-1.5 text-xs font-medium text-faint first-letter:uppercase">{t("effort")}</div>
+          <BaseSelect.List
+            role="radiogroup"
+            aria-label={t("effort")}
+            onKeyDown={(e) => handleEffortGridKeyDown(e, true)}
+            className={cn("grid gap-1", effortCols)}
+          >
+            {effortOptions.map((rung) => {
+              const selected = rung === activeEffort;
+              return (
+                <BaseSelect.Item
+                  key={rung}
+                  value={rung}
+                  label={rung}
+                  role="radio"
+                  aria-checked={selected}
+                  aria-selected={undefined}
+                  data-effort-option={rung}
+                  tabIndex={rung === tabRung ? 0 : -1}
+                  onFocus={() => setFocusedRung(rung)}
+                  onMouseEnter={() => setFocusedRung(rung)}
+                  className={cn(
+                    "flex h-12 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-sm border px-1 font-mono text-xs outline-none transition-colors select-none",
+                    "data-[selected]:border-border-strong data-[selected]:bg-selected data-[selected]:font-medium data-[selected]:text-fg",
+                    "not-data-[selected]:border-border not-data-[selected]:text-muted data-[highlighted]:not-data-[selected]:bg-hover data-[highlighted]:not-data-[selected]:text-fg",
+                  )}
+                >
+                  <EffortMeter effort={rung} options={effortOptions} active={selected} />
+                  <BaseSelect.ItemText className="truncate">{rung}</BaseSelect.ItemText>
+                </BaseSelect.Item>
+              );
+            })}
+          </BaseSelect.List>
+        </BaseSelect.Popup>
+      </BaseSelect.Positioner>
+    </BaseSelect.Root>
+  );
 }
 
 /**
@@ -177,27 +239,15 @@ export function ModelEffortPicker({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
-  const [highlightedModel, setHighlightedModel] = useState<number>(-1);
-  const [highlightedEffort, setHighlightedEffort] = useState<number>(-1);
+  const [effortSlotEl, setEffortSlotEl] = useState<HTMLDivElement | null>(null);
+  const [focusedModelVal, setFocusedModelVal] = useState<string | null>(null);
   const settled = useRef(false);
+  const pendingCustomRef = useRef(false);
+  const lastModelInputRef = useRef<"keyboard" | "pointer">("pointer");
+  const effortInteractedRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const modelRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const effortRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const typeaheadRef = useRef<TypeaheadState>({ group: null, query: "", lastMatchIdx: -1, timer: null });
-
-  const resetTypeahead = () => {
-    const state = typeaheadRef.current;
-    if (state.timer !== null) {
-      clearTimeout(state.timer);
-      state.timer = null;
-    }
-    state.group = null;
-    state.query = "";
-    state.lastMatchIdx = -1;
-  };
-
-  useEffect(() => () => resetTypeahead(), []);
+  const modelListRef = useRef<HTMLDivElement>(null);
 
   const hasModels = models.length > 0;
   const hasEffort = activeEffort !== null && effortOptions.length > 0;
@@ -211,49 +261,40 @@ export function ModelEffortPicker({
     return () => clearTimeout(timer);
   }, [editing]);
 
-  // Latest option snapshot so the open-transition focus effect never depends on array identity.
-  const latestFocus = useRef({ hasModels, hasEffort, options, activeModelId: activeModel.id, effortOptions, activeEffort });
-  latestFocus.current = { hasModels, hasEffort, options, activeModelId: activeModel.id, effortOptions, activeEffort };
-
-  // Move focus onto the active option when opened (matching Base UI Select semantics).
+  // Keep initial focus anchored on the active model option when opening the merged popover
+  // (preventing InlineEffortSelect's first-mount focus manager from overtaking it before the user
+  // Tabs/hovers/clicks into the effort group).
   useEffect(() => {
     if (!open) {
-      resetTypeahead();
-      setHighlightedModel(-1);
-      setHighlightedEffort(-1);
+      setFocusedModelVal(null);
+      effortInteractedRef.current = false;
       return;
     }
-    const timer = setTimeout(() => {
-      const snap = latestFocus.current;
-      if (snap.hasModels) {
-        const idx = Math.max(0, snap.options.findIndex((o) => o.value === snap.activeModelId));
-        setHighlightedModel(idx);
-        setHighlightedEffort(-1);
-        modelRefs.current[idx]?.focus();
-      } else if (snap.hasEffort && snap.activeEffort !== null) {
-        const idx = Math.max(0, snap.effortOptions.indexOf(snap.activeEffort));
-        setHighlightedEffort(idx);
-        setHighlightedModel(-1);
-        effortRefs.current[idx]?.focus();
-      }
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [open]);
-
-  // Reset out-of-range highlight indices when the model or effort list shrinks (e.g. 5-rung -> 3-rung model).
-  useEffect(() => {
-    setHighlightedModel((prev) => (prev >= options.length ? -1 : prev));
-  }, [options.length]);
-
-  useEffect(() => {
-    setHighlightedEffort((prev) => (prev >= effortOptions.length ? -1 : prev));
-  }, [effortOptions.length]);
-
-  const closeAndFocusTrigger = () => {
-    resetTypeahead();
-    setOpen(false);
-    setTimeout(() => triggerRef.current?.focus(), 0);
-  };
+    if (!hasModels || !hasEffort) return;
+    const onDocTab = (e: KeyboardEvent) => {
+      if (e.key === "Tab") effortInteractedRef.current = true;
+    };
+    document.addEventListener("keydown", onDocTab, true);
+    const keepModelFocused = () => {
+      if (effortInteractedRef.current) return;
+      const list = modelListRef.current;
+      if (!list) return;
+      const activeEl = document.activeElement;
+      if (activeEl && list.contains(activeEl)) return;
+      const selectedEl = list.querySelector<HTMLElement>('[role="option"][data-selected]') ?? list.querySelector<HTMLElement>('[role="option"]');
+      selectedEl?.focus();
+    };
+    const f1 = requestAnimationFrame(() => {
+      keepModelFocused();
+      f2 = requestAnimationFrame(keepModelFocused);
+    });
+    let f2 = 0;
+    return () => {
+      document.removeEventListener("keydown", onDocTab, true);
+      cancelAnimationFrame(f1);
+      cancelAnimationFrame(f2);
+    };
+  }, [open, hasModels, hasEffort, effortSlotEl]);
 
   const finishCustom = (raw: string | null, restoreFocus: boolean) => {
     if (settled.current) return;
@@ -300,273 +341,217 @@ export function ModelEffortPicker({
           ? "grid-cols-4"
           : "grid-cols-3";
 
-  const focusModel = (idx: number) => {
-    if (idx < 0 || idx >= options.length) return;
-    setHighlightedModel(idx);
-    setHighlightedEffort(-1);
-    modelRefs.current[idx]?.focus({ preventScroll: true });
-  };
+  const triggerEl = (
+    <BaseSelect.Trigger
+      ref={triggerRef}
+      type="button"
+      disabled={disabled}
+      data-chip="model-effort"
+      aria-label={t("model")}
+      aria-description={triggerTitle}
+      title={triggerTitle}
+      className="group inline-flex h-7.5 min-w-0 max-w-full shrink cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-left text-ui text-muted transition-colors hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg disabled:cursor-default disabled:opacity-40 max-md:px-2"
+    >
+      {!hideIcon &&
+        (source !== "acp" ? (
+          <GlyphIcon glyph={cliGlyph(source)} className="size-3.5 shrink-0 text-muted" />
+        ) : (
+          <CpuIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
+        ))}
+      {hasModels && <span data-model-value="" className="min-w-0 truncate font-medium text-fg">{activeModelLabel}</span>}
+      {hasEffort && (
+        <>
+          <span data-effort-value="" className="shrink-0 font-mono text-xs text-faint max-md:hidden">
+            {activeEffort}
+          </span>
+          <span data-effort-short="" aria-hidden="true" className="shrink-0 font-mono text-2xs text-faint md:hidden">
+            {shortEffortLabel(activeEffort)}
+          </span>
+          <EffortMeter effort={activeEffort} options={effortOptions} />
+        </>
+      )}
+      <CaretDownIcon
+        aria-hidden="true"
+        className="size-3 shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"
+      />
+    </BaseSelect.Trigger>
+  );
 
-  const focusEffort = (idx: number) => {
-    if (idx < 0 || idx >= effortOptions.length) return;
-    setHighlightedEffort(idx);
-    setHighlightedModel(-1);
-    effortRefs.current[idx]?.focus({ preventScroll: true });
-  };
-
-  const selectModel = (opt: (typeof options)[number], closeOnPick: boolean) => {
-    resetTypeahead();
-    if (opt.value === CUSTOM_MODEL) {
-      setOpen(false);
-      settled.current = false;
-      setDraft(customId ?? "");
-      return;
-    }
-    if (opt.value !== activeModel.id) {
-      setHighlightedEffort(-1);
-      onPickModel(opt.value);
-    }
-    if (closeOnPick || !hasEffort) closeAndFocusTrigger();
-  };
-
-  const runTypeahead = (group: "model" | "effort", labels: readonly string[], selectedIdx: number, char: string): number => {
-    const state = typeaheadRef.current;
-    if (state.group !== group) {
-      resetTypeahead();
-      state.group = group;
-    }
-    if (state.timer !== null) clearTimeout(state.timer);
-    const { match, nextQuery } = findTypeaheadMatch(labels, selectedIdx, state.query, state.lastMatchIdx, char);
-    state.query = nextQuery;
-    if (match >= 0) state.lastMatchIdx = match;
-    state.timer = setTimeout(() => {
-      state.query = "";
-      state.lastMatchIdx = -1;
-      state.timer = null;
-    }, TYPEAHEAD_RESET_MS);
-    return match;
-  };
-
-  const selectedModelIdx = options.findIndex((o) => o.value === activeModel.id);
-  const activeEffortIdx = hasEffort ? Math.max(0, effortOptions.indexOf(activeEffort)) : 0;
-
-  const handleModelKeyDown = (e: React.KeyboardEvent, idx: number) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      resetTypeahead();
-      focusModel(Math.min(options.length - 1, idx + 1));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      resetTypeahead();
-      focusModel(Math.max(0, idx - 1));
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      resetTypeahead();
-      focusModel(0);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      resetTypeahead();
-      focusModel(options.length - 1);
-    } else if (e.key === "Enter" || (e.key === " " && typeaheadRef.current.query.length === 0)) {
-      e.preventDefault();
-      const opt = options[idx];
-      if (opt) selectModel(opt, true);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      closeAndFocusTrigger();
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const match = runTypeahead("model", options.map((o) => o.label), selectedModelIdx, e.key);
-      if (match >= 0) {
-        e.preventDefault();
-        focusModel(match);
-      }
-    }
-  };
-
-  const handleEffortKeyDown = (e: React.KeyboardEvent, idx: number) => {
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      e.preventDefault();
-      resetTypeahead();
-      focusEffort(Math.min(effortOptions.length - 1, idx + 1));
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      e.preventDefault();
-      resetTypeahead();
-      focusEffort(Math.max(0, idx - 1));
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      resetTypeahead();
-      focusEffort(0);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      resetTypeahead();
-      focusEffort(effortOptions.length - 1);
-    } else if (e.key === "Enter" || (e.key === " " && typeaheadRef.current.query.length === 0)) {
-      e.preventDefault();
-      const rung = effortOptions[idx];
-      if (rung && rung !== activeEffort) onPickEffort(rung);
-      closeAndFocusTrigger();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      closeAndFocusTrigger();
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const match = runTypeahead("effort", effortOptions, activeEffortIdx, e.key);
-      if (match >= 0) {
-        e.preventDefault();
-        focusEffort(match);
-      }
-    }
-  };
-
-  const safeHighlightedModel = highlightedModel >= 0 && highlightedModel < options.length ? highlightedModel : -1;
-  const modelTabIdx = safeHighlightedModel >= 0 ? safeHighlightedModel : Math.max(0, selectedModelIdx);
-  const safeHighlightedEffort = highlightedEffort >= 0 && highlightedEffort < effortOptions.length ? highlightedEffort : -1;
-  const effortTabIdx = safeHighlightedEffort >= 0 ? safeHighlightedEffort : activeEffortIdx;
-
-  return (
-    <BasePopover.Root open={open} onOpenChange={setOpen}>
-      <BasePopover.Trigger
-        ref={triggerRef}
-        type="button"
+  // Effort-only mode (no models): single native Base UI Select with radiogroup semantics.
+  if (!hasModels && hasEffort) {
+    return (
+      <BaseSelect.Root
+        open={open}
+        onOpenChange={setOpen}
+        modal={false}
+        value={activeEffort}
         disabled={disabled}
-        data-chip="model-effort"
-        aria-label={t("model")}
-        aria-description={triggerTitle}
-        title={triggerTitle}
-        onKeyDown={(e) => {
-          if (disabled || open) return;
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            e.preventDefault();
-            setOpen(true);
-          }
+        onValueChange={(next) => {
+          if (next && next !== activeEffort) onPickEffort(next);
         }}
-        className="group inline-flex h-7.5 min-w-0 max-w-full shrink cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-left text-ui text-muted transition-colors hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg disabled:cursor-default disabled:opacity-40 max-md:px-2"
       >
-        {!hideIcon &&
-          (source !== "acp" ? (
-            <GlyphIcon glyph={cliGlyph(source)} className="size-3.5 shrink-0 text-muted" />
-          ) : (
-            <CpuIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
-          ))}
-        {hasModels && <span data-model-value="" className="min-w-0 truncate font-medium text-fg">{activeModelLabel}</span>}
-        {hasEffort && (
-          <>
-            <span data-effort-value="" className="shrink-0 font-mono text-xs text-faint max-md:hidden">
-              {activeEffort}
-            </span>
-            <span data-effort-short="" aria-hidden="true" className="shrink-0 font-mono text-2xs text-faint md:hidden">
-              {shortEffortLabel(activeEffort)}
-            </span>
-            <EffortMeter effort={activeEffort} options={effortOptions} />
-          </>
-        )}
-        <CaretDownIcon
-          aria-hidden="true"
-          className="size-3 shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"
-        />
-      </BasePopover.Trigger>
-      <BasePopover.Portal>
-        <BasePopover.Positioner side="top" align="start" sideOffset={6} collisionPadding={8} className="z-50 outline-none">
-          <BasePopover.Popup
-            data-composer-model-popover=""
-            initialFocus={false}
-            finalFocus={false}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                closeAndFocusTrigger();
-              }
-            }}
-            className="popup-motion max-h-[min(var(--available-height),24rem)] w-72 max-w-[min(var(--available-width),calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none"
+        {triggerEl}
+        <BaseSelect.Portal>
+          <BaseSelect.Positioner
+            side="top"
+            align="start"
+            sideOffset={6}
+            collisionPadding={8}
+            alignItemWithTrigger={false}
+            className="z-50 outline-none"
           >
-            {hasModels && (
-              <div role="listbox" aria-label={t("model")} className="flex flex-col">
-                <div className="px-3 pt-2 pb-1 text-xs font-medium text-faint first-letter:uppercase">{t("model")}</div>
-                {options.map((opt, idx) => {
-                  const selected = opt.value === activeModel.id;
-                  const highlighted = idx === safeHighlightedModel;
-                  const isCustomEntry = opt.value === CUSTOM_MODEL;
-                  return (
-                    <button
-                      key={opt.value}
-                      ref={(el) => {
-                        modelRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      data-selected={selected ? "" : undefined}
-                      data-highlighted={highlighted ? "" : undefined}
-                      tabIndex={idx === modelTabIdx ? 0 : -1}
-                      onFocus={() => {
-                        setHighlightedModel(idx);
-                        setHighlightedEffort(-1);
-                      }}
-                      onMouseEnter={() => focusModel(idx)}
-                      onKeyDown={(e) => handleModelKeyDown(e, idx)}
-                      onClick={() => selectModel(opt, false)}
-                      className={cn(
-                        "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-[11px] py-1 text-left text-ui transition-colors pointer-coarse:min-h-11",
-                        selected ? "bg-selected font-medium text-fg" : highlighted ? "bg-hover text-fg" : "text-muted hover:bg-hover hover:text-fg",
-                        isCustomEntry && "text-faint",
-                      )}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-                      <CheckIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-fg", !selected && "invisible")} />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {hasModels && hasEffort && <div className="my-1 h-px bg-border" />}
-            {hasEffort && (
+            <BaseSelect.Popup
+              data-composer-model-popover=""
+              className="popup-motion max-h-[min(var(--available-height),24rem)] w-72 max-w-[min(var(--available-width),calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none"
+            >
               <div className="flex flex-col">
                 <div className="px-3 pt-1.5 pb-1.5 text-xs font-medium text-faint first-letter:uppercase">{t("effort")}</div>
-                <div role="radiogroup" aria-label={t("effort")} className={cn("grid gap-1", effortCols)}>
-                  {effortOptions.map((rung, idx) => {
+                <BaseSelect.List
+                  role="radiogroup"
+                  aria-label={t("effort")}
+                  onKeyDown={(e) => handleEffortGridKeyDown(e, false)}
+                  className={cn("grid gap-1", effortCols)}
+                >
+                  {effortOptions.map((rung) => {
                     const selected = rung === activeEffort;
-                    const highlighted = idx === safeHighlightedEffort;
                     return (
-                      <button
+                      <BaseSelect.Item
                         key={rung}
-                        ref={(el) => {
-                          effortRefs.current[idx] = el;
-                        }}
-                        type="button"
+                        value={rung}
+                        label={rung}
                         role="radio"
                         aria-checked={selected}
-                        data-selected={selected ? "" : undefined}
-                        data-highlighted={highlighted ? "" : undefined}
+                        aria-selected={undefined}
                         data-effort-option={rung}
-                        tabIndex={idx === effortTabIdx ? 0 : -1}
-                        onFocus={() => {
-                          setHighlightedEffort(idx);
-                          setHighlightedModel(-1);
-                        }}
-                        onMouseEnter={() => focusEffort(idx)}
-                        onKeyDown={(e) => handleEffortKeyDown(e, idx)}
-                        onClick={() => {
-                          if (rung !== activeEffort) onPickEffort(rung);
-                        }}
                         className={cn(
-                          "flex h-12 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-sm border px-1 font-mono text-xs transition-colors",
-                          selected
-                            ? "border-border-strong bg-selected font-medium text-fg"
-                            : highlighted
-                              ? "border-border bg-hover text-fg"
-                              : "border-border text-muted hover:bg-hover hover:text-fg",
+                          "flex h-12 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-sm border px-1 font-mono text-xs outline-none transition-colors select-none",
+                          "data-[selected]:border-border-strong data-[selected]:bg-selected data-[selected]:font-medium data-[selected]:text-fg",
+                          "not-data-[selected]:border-border not-data-[selected]:text-muted data-[highlighted]:not-data-[selected]:bg-hover data-[highlighted]:not-data-[selected]:text-fg",
                         )}
                       >
                         <EffortMeter effort={rung} options={effortOptions} active={selected} />
-                        <span className="truncate">{rung}</span>
-                      </button>
+                        <BaseSelect.ItemText className="truncate">{rung}</BaseSelect.ItemText>
+                      </BaseSelect.Item>
                     );
                   })}
-                </div>
+                </BaseSelect.List>
               </div>
-            )}
-          </BasePopover.Popup>
-        </BasePopover.Positioner>
-      </BasePopover.Portal>
-    </BasePopover.Root>
+            </BaseSelect.Popup>
+          </BaseSelect.Positioner>
+        </BaseSelect.Portal>
+      </BaseSelect.Root>
+    );
+  }
+
+  const safeFocusedModel = focusedModelVal && options.some((o) => o.value === focusedModelVal) ? focusedModelVal : null;
+  const modelTabValue = safeFocusedModel ?? (options.some((o) => o.value === activeModel.id) ? activeModel.id : (options[0]?.value ?? null));
+
+  const closeFromEffort = () => {
+    setOpen(false);
+    setTimeout(() => triggerRef.current?.focus(), 0);
+  };
+
+  return (
+    <>
+      {hasEffort &&
+        effortSlotEl &&
+        createPortal(
+          <InlineEffortSelect
+            effortOptions={effortOptions}
+            activeEffort={activeEffort}
+            effortCols={effortCols}
+            onPickEffort={onPickEffort}
+            onCloseOuter={closeFromEffort}
+            onUserInteract={() => {
+              effortInteractedRef.current = true;
+            }}
+          />,
+          effortSlotEl,
+        )}
+      <BaseSelect.Root
+        open={open}
+        modal={false}
+        value={activeModel.id}
+        disabled={disabled}
+        onOpenChange={(nextOpen, details) => {
+          if (!nextOpen && details.reason === "item-press") {
+            const enteringCustom = pendingCustomRef.current;
+            pendingCustomRef.current = false;
+            if (!enteringCustom && hasEffort && lastModelInputRef.current === "pointer") {
+              details.cancel();
+              return;
+            }
+          }
+          setOpen(nextOpen);
+        }}
+        onValueChange={(next) => {
+          if (next === CUSTOM_MODEL) {
+            pendingCustomRef.current = true;
+            setOpen(false);
+            settled.current = false;
+            setDraft(customId ?? "");
+            return;
+          }
+          if (next && next !== activeModel.id) onPickModel(next);
+        }}
+      >
+        {triggerEl}
+        <BaseSelect.Portal>
+          <BaseSelect.Positioner
+            side="top"
+            align="start"
+            sideOffset={6}
+            collisionPadding={8}
+            alignItemWithTrigger={false}
+            className="z-50 outline-none"
+          >
+            <BaseSelect.Popup
+              data-composer-model-popover=""
+              className="popup-motion max-h-[min(var(--available-height),24rem)] w-72 max-w-[min(var(--available-width),calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none"
+            >
+              <div className="px-3 pt-2 pb-1 text-xs font-medium text-faint first-letter:uppercase">{t("model")}</div>
+              <BaseSelect.List
+                ref={modelListRef}
+                role="listbox"
+                aria-label={t("model")}
+                onPointerDown={() => {
+                  lastModelInputRef.current = "pointer";
+                }}
+                onKeyDown={() => {
+                  lastModelInputRef.current = "keyboard";
+                }}
+                className="flex flex-col"
+              >
+                {options.map((opt) => {
+                  const selected = opt.value === activeModel.id;
+                  const isCustomEntry = opt.value === CUSTOM_MODEL;
+                  return (
+                    <BaseSelect.Item
+                      key={opt.value}
+                      value={opt.value}
+                      label={opt.label}
+                      tabIndex={open && opt.value === modelTabValue ? 0 : -1}
+                      onFocus={() => setFocusedModelVal(opt.value)}
+                      onMouseEnter={() => setFocusedModelVal(opt.value)}
+                      className={cn(
+                        "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-[11px] py-1 text-left text-ui outline-none transition-colors select-none pointer-coarse:min-h-11",
+                        "data-[selected]:bg-selected data-[selected]:font-medium data-[selected]:text-fg",
+                        "not-data-[selected]:text-muted data-[highlighted]:not-data-[selected]:bg-hover data-[highlighted]:not-data-[selected]:text-fg",
+                        isCustomEntry && "not-data-[selected]:text-faint",
+                      )}
+                    >
+                      <BaseSelect.ItemText className="min-w-0 flex-1 truncate">{opt.label}</BaseSelect.ItemText>
+                      <CheckIcon aria-hidden="true" className={cn("size-3.5 shrink-0 text-fg", !selected && "invisible")} />
+                    </BaseSelect.Item>
+                  );
+                })}
+              </BaseSelect.List>
+              {hasEffort && <div className="my-1 h-px bg-border" />}
+              {hasEffort && <div ref={setEffortSlotEl} className="flex flex-col" />}
+            </BaseSelect.Popup>
+          </BaseSelect.Positioner>
+        </BaseSelect.Portal>
+      </BaseSelect.Root>
+    </>
   );
 }

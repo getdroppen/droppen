@@ -133,9 +133,55 @@ function PickerHarness({
 }
 
 const trigger = () => container.querySelector<HTMLButtonElement>('[data-chip="model-effort"]')!;
-const popover = () => document.querySelector<HTMLElement>("[data-composer-model-popover]");
+const popover = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-composer-model-popover]")].find((p) => !p.closest("[hidden]")) ?? null;
 const highlightedOption = () => popover()?.querySelector<HTMLElement>('[role="option"][data-highlighted]')?.textContent?.trim() ?? null;
 const highlightedEffort = () => popover()?.querySelector<HTMLElement>('[role="radio"][data-highlighted]')?.textContent?.trim() ?? null;
+
+async function hover(el: HTMLElement): Promise<void> {
+  await act(async () => {
+    el.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false, pointerType: "mouse" }));
+    el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", movementX: 1, movementY: 1 } as PointerEventInit));
+    el.dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true, movementX: 1, movementY: 1 } as MouseEventInit));
+  });
+  await settle();
+}
+
+/** Collect document-order tabbable elements, excluding hidden/inert/disabled/negative-tabIndex nodes. */
+function documentTabbables(): HTMLElement[] {
+  const candidates = [...document.querySelectorAll<HTMLElement>("button, input, textarea, select, a[href], [tabindex]")];
+  return candidates.filter((el) => {
+    if (el.closest("[hidden], [inert]")) return false;
+    if ((el as HTMLButtonElement).disabled) return false;
+    if (el.getAttribute("aria-hidden") === "true" && !el.hasAttribute("data-base-ui-focus-guard")) return false;
+    return el.tabIndex >= 0;
+  });
+}
+
+/**
+ * Simulate real Tab / Shift+Tab focus traversal through document-order tabbable
+ * elements (including Base UI focus guards) without manually targeting popup internals.
+ */
+async function pressTab(shiftKey = false): Promise<void> {
+  const active = (document.activeElement as HTMLElement | null) ?? document.body;
+  const ev = new window.KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+  await act(async () => {
+    active.dispatchEvent(ev);
+  });
+  if (!ev.defaultPrevented) {
+    const order = documentTabbables();
+    const idx = order.indexOf(active);
+    const next = shiftKey
+      ? (idx > 0 ? order[idx - 1] : order[order.length - 1])
+      : (idx >= 0 && idx + 1 < order.length ? order[idx + 1] : order[0]);
+    if (next) {
+      await act(async () => {
+        next.focus();
+      });
+    }
+  }
+  await settle();
+}
 
 test("ModelEffortPicker keyboard navigation: arrows open and move, Home/End and typeahead jump, Enter picks and restores focus, Escape cancels", async () => {
   const pickedModels: string[] = [];
@@ -174,8 +220,11 @@ test("ModelEffortPicker keyboard navigation: arrows open and move, Home/End and 
   await key("e");
   assert.equal(highlightedOption(), "Beta", "multi-char prefix 'be' narrows to Beta");
 
-  // Closed wrap across end of list back to index 0 ("Alpha").
+  // Closed wrap across end of list back to index 0 ("Alpha") after previous prefix clears.
+  await key("Escape");
+  await key("ArrowDown");
   await key("End");
+  assert.equal(highlightedOption(), "custom…");
   await key("a");
   assert.equal(highlightedOption(), "Alpha", "typeahead wraps past end of list back to Alpha");
 
@@ -237,30 +286,18 @@ test("ModelEffortPicker Tab traverses between model listbox, effort radiogroup, 
     />,
   );
   await act(async () => trigger().focus());
+  await settle();
   await key("ArrowDown");
   const pop = popover()!;
   assert.ok(pop, "merged popover opens");
+  assert.equal(document.activeElement?.textContent?.trim(), "Beta", "initial focus lands on chosen model");
 
-  // Exactly two roving tab stops in DOM order: active model in listbox, active effort in radiogroup.
-  const tabStops = () => [...pop.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.tabIndex === 0);
-  const initialStops = tabStops();
-  assert.equal(initialStops.length, 2, "one tab stop per group");
-  assert.equal(initialStops[0]?.getAttribute("role"), "option");
-  assert.equal(initialStops[0]?.textContent?.trim(), "Beta");
-  assert.equal(initialStops[1]?.getAttribute("role"), "radio");
-  assert.equal(initialStops[1]?.textContent?.trim(), "xhigh");
+  // Real document-order Tab from model listbox lands on active effort radio ("xhigh").
+  await pressTab(false);
+  assert.equal(document.activeElement?.getAttribute("role"), "radio", "Tab enters effort radiogroup");
+  assert.equal(document.activeElement?.textContent?.trim(), "xhigh", "Tab lands on active effort rung");
 
-  // Tab from model option is not swallowed by keydown and moves focus into the effort radiogroup.
-  const tabOutModel = new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
-  await act(async () => {
-    initialStops[0]!.dispatchEvent(tabOutModel);
-  });
-  assert.equal(tabOutModel.defaultPrevented, false, "Tab must not be prevented inside model listbox");
-  await act(async () => initialStops[1]!.focus());
-  assert.equal(highlightedEffort(), "xhigh", "focusing effort stop highlights effort group");
-  assert.equal(highlightedOption(), null, "model group highlight clears when focus moves to effort");
-
-  // Effort typeahead works inside the merged popover too (xhigh -> Home -> m -> max -> m -> medium).
+  // Base UI native effort typeahead works inside the merged popover too (xhigh -> Home -> m -> max -> m -> medium).
   await key("Home");
   assert.equal(highlightedEffort(), "low");
   await key("m");
@@ -268,21 +305,158 @@ test("ModelEffortPicker Tab traverses between model listbox, effort radiogroup, 
   await key("m");
   assert.equal(highlightedEffort(), "medium");
 
-  // Shift+Tab back to model group restores model highlight cleanly.
-  const shiftTabEffort = new window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
-  await act(async () => {
-    document.activeElement?.dispatchEvent(shiftTabEffort);
-  });
-  assert.equal(shiftTabEffort.defaultPrevented, false, "Shift+Tab must not be prevented inside effort radiogroup");
-  await act(async () => tabStops()[0]!.focus());
-  assert.equal(highlightedOption(), "Beta");
-  assert.equal(highlightedEffort(), null);
+  // Real Shift+Tab returns from effort radiogroup back into model listbox.
+  await pressTab(true);
+  assert.equal(document.activeElement?.getAttribute("role"), "option", "Shift+Tab returns to model listbox");
+  assert.equal(document.activeElement?.textContent?.trim(), "Beta", "Shift+Tab lands on model tab stop");
 
-  // Tabbing out of the popover to a following control does not yank focus back to trigger.
+  // Real Tab -> Effort -> Tab out of popover moves focus to the following external control without stealing it back.
+  await pressTab(false);
+  assert.equal(document.activeElement?.getAttribute("role"), "radio");
+  await pressTab(false);
   const afterBtn = container.querySelector<HTMLButtonElement>('[data-testid="after-picker"]')!;
-  await act(async () => afterBtn.focus());
+  assert.equal(document.activeElement, afterBtn, "Tab out of popover lands on following control outside");
+});
+
+test("ModelEffortPicker closed trigger typeahead commits directly for both model and effort groups", async () => {
+  const pickedModels: string[] = [];
+  await render(<PickerHarness initialModel="beta" onPickModel={(m) => pickedModels.push(m)} />);
+  await act(async () => trigger().focus());
   await settle();
-  assert.equal(document.activeElement, afterBtn, "outside focus is not stolen back to trigger");
+  assert.equal(popover(), null, "popover stays closed");
+
+  await key("g");
+  assert.deepEqual(pickedModels, ["gamma"], "closed trigger letter directly commits matching model");
+  assert.equal(popover(), null, "popover remains closed after closed-trigger typeahead");
+
+  await key("z");
+  await key("a");
+  assert.deepEqual(pickedModels, ["gamma", "alpha"], "closed trigger miss clears prefix and next letter commits");
+
+  const pickedEfforts: string[] = [];
+  await render(<PickerHarness onlyEffort initialEffort="xhigh" onPickEffort={(e) => pickedEfforts.push(e)} />);
+  await act(async () => trigger().focus());
+  await settle();
+  assert.equal(popover(), null);
+
+  await key("m");
+  assert.deepEqual(pickedEfforts, ["max"], "closed effort trigger commits max after xhigh");
+  await key("m");
+  assert.deepEqual(pickedEfforts, ["max", "medium"], "pressing m again on closed effort trigger wraps to medium");
+});
+
+test("ModelEffortPicker typeahead clears prefix on miss so z then m matches instead of zm", async () => {
+  await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
+  await act(async () => trigger().focus());
+  await settle();
+  await key("ArrowDown");
+  await key("Home");
+  assert.equal(highlightedOption(), "Alpha");
+  await key("z");
+  assert.equal(highlightedOption(), "Alpha", "miss leaves highlight unchanged");
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo", "prefix cleared after miss so b matches Bravo (not zb)");
+  await key("Escape");
+
+  await render(<PickerHarness onlyEffort initialEffort="xhigh" />);
+  await act(async () => trigger().focus());
+  await settle();
+  await key("ArrowDown");
+  await key("Home");
+  assert.equal(highlightedEffort(), "low");
+  await key("z");
+  assert.equal(highlightedEffort(), "low", "effort miss leaves highlight unchanged");
+  await key("m");
+  assert.equal(highlightedEffort(), "max", "effort prefix cleared after miss so m matches max (not zm)");
+});
+
+test("ModelEffortPicker typeahead resets prefix after 750ms", async () => {
+  await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
+  await act(async () => trigger().focus());
+  await settle();
+  await key("ArrowDown");
+  await key("Home");
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo", "first b after chosen Beta jumps to Bravo");
+  await act(async () => void (await new Promise((r) => setTimeout(r, 800))));
+  await key("b");
+  assert.equal(highlightedOption(), "Bravo", "after 750ms reset, fresh b starts from chosen Beta -> Bravo again");
+  await key("Escape");
+
+  await render(<PickerHarness onlyEffort initialEffort="xhigh" />);
+  await act(async () => trigger().focus());
+  await settle();
+  await key("ArrowDown");
+  await key("Home");
+  await key("m");
+  assert.equal(highlightedEffort(), "max", "first m after chosen xhigh jumps to max");
+  await act(async () => void (await new Promise((r) => setTimeout(r, 800))));
+  await key("m");
+  assert.equal(highlightedEffort(), "max", "after 750ms reset, fresh m starts from chosen xhigh -> max again");
+});
+
+test("ModelEffortPicker long list End and typeahead scroll focused option into view while hover preserves scroll", async () => {
+  const longModels = [
+    ...Array.from({ length: 28 }, (_, i) => ({
+      id: `m-${i}`,
+      label: `Model ${String(i + 1).padStart(2, "0")}`,
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
+    })),
+    { id: "m-zulu", label: "Zulu Final", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  ];
+  const scrollCalls: { text: string; arg: unknown }[] = [];
+  const origScrollIntoView = window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView = function (arg?: unknown) {
+    scrollCalls.push({ text: this.textContent?.trim() ?? "", arg });
+  };
+  try {
+    await render(
+      <ModelEffortPicker
+        source="claude"
+        models={longModels}
+        activeModel={longModels[0]!}
+        customId={null}
+        onPickModel={() => {}}
+        effortOptions={["low", "medium", "high"]}
+        activeEffort="medium"
+        onPickEffort={() => {}}
+      />,
+    );
+    await act(async () => trigger().focus());
+    await settle();
+    await key("ArrowDown");
+    scrollCalls.length = 0;
+
+    // Keyboard End scrolls last option into view with block: "nearest".
+    await key("End");
+    assert.equal(highlightedOption(), "custom…");
+    assert.ok(
+      scrollCalls.some((c) => c.text === "custom…" && (c.arg as ScrollIntoViewOptions | undefined)?.block === "nearest"),
+      `End must scroll focused item into view (calls: ${JSON.stringify(scrollCalls)})`,
+    );
+
+    // Keyboard typeahead ("z" -> "Zulu Final") also scrolls matched item into view.
+    scrollCalls.length = 0;
+    await key("Home");
+    scrollCalls.length = 0;
+    await key("z");
+    assert.equal(highlightedOption(), "Zulu Final");
+    assert.ok(
+      scrollCalls.some((c) => c.text === "Zulu Final" && (c.arg as ScrollIntoViewOptions | undefined)?.block === "nearest"),
+      `typeahead must scroll matched item into view (calls: ${JSON.stringify(scrollCalls)})`,
+    );
+
+    // Mouse hover syncs focus without calling scrollIntoView (preventScroll only on hover).
+    scrollCalls.length = 0;
+    const secondOpt = [...popover()!.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.trim() === "Model 02")!;
+    await hover(secondOpt);
+    assert.equal(highlightedOption(), "Model 02");
+    assert.equal(document.activeElement, secondOpt);
+    assert.equal(scrollCalls.length, 0, "mouse hover must not force scrollIntoView");
+  } finally {
+    window.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+  }
 });
 
 test("ModelEffortPicker custom input blur commits without stealing focus back while Enter/Escape restore focus to trigger", async () => {
@@ -347,11 +521,10 @@ test("ModelEffortPicker mouse hover syncs focus so Enter commits hovered item an
 
   // 1. Hovering a model option moves focus + highlight so Enter commits the hovered model (Gamma, not Beta).
   await act(async () => trigger().focus());
+  await settle();
   await key("ArrowDown");
-  const gammaOpt = [...popover()!.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Gamma")!;
-  await act(async () => {
-    gammaOpt.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
-  });
+  const gammaOpt = [...popover()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Gamma")!;
+  await hover(gammaOpt);
   assert.equal(highlightedOption(), "Gamma");
   assert.equal(document.activeElement, gammaOpt, "mouse hover syncs DOM focus to hovered model option");
   await key("Enter");
@@ -359,10 +532,8 @@ test("ModelEffortPicker mouse hover syncs focus so Enter commits hovered item an
 
   // 2. Hovering an effort option syncs focus so Enter commits the hovered rung (low, not xhigh).
   await key("ArrowDown");
-  const lowRadio = [...popover()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "low")!;
-  await act(async () => {
-    lowRadio.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
-  });
+  const lowRadio = [...popover()!.querySelectorAll<HTMLElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "low")!;
+  await hover(lowRadio);
   assert.equal(highlightedEffort(), "low");
   assert.equal(document.activeElement, lowRadio, "mouse hover syncs DOM focus to hovered effort radio");
   await key("Enter");
@@ -372,15 +543,14 @@ test("ModelEffortPicker mouse hover syncs focus so Enter commits hovered item an
   //    effort radiogroup shrinks to 3 items and must retain a valid tabIndex=0 (never all -1).
   await render(<PickerHarness initialModel="beta" initialEffort="xhigh" />);
   await act(async () => trigger().focus());
+  await settle();
   await key("ArrowDown");
-  const maxRadio = [...popover()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "max")!;
-  await act(async () => {
-    maxRadio.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
-  });
+  const maxRadio = [...popover()!.querySelectorAll<HTMLElement>('[role="radio"]')].find((b) => b.textContent?.trim() === "max")!;
+  await hover(maxRadio);
   assert.equal(highlightedEffort(), "max");
-  const compactOpt = [...popover()!.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Compact")!;
+  const compactOpt = [...popover()!.querySelectorAll<HTMLElement>('[role="option"]')].find((b) => b.textContent?.trim() === "Compact")!;
   await click(compactOpt);
-  const radios = [...popover()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  const radios = [...popover()!.querySelectorAll<HTMLElement>('[role="radio"]')];
   assert.equal(radios.length, 3, "Compact model exposes 3 effort rungs");
   const focusableRadios = radios.filter((r) => r.tabIndex === 0);
   assert.equal(focusableRadios.length, 1, "shrinking effort list keeps exactly one tabIndex=0 radio (never all -1)");

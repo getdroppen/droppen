@@ -1851,10 +1851,70 @@ async function auditComposerLayout(theme, view, context) {
     fail("composer.attachments.overflow", attachMetrics.overflow, "no horizontal overflow with 20 long-named attachments");
   }
 
-  // 2. New-session toolbar with custom model input open: zero overlap between any visible controls.
+  // 2. New-session merged ModelEffortPicker: real browser Tab between model & effort groups and scroll-into-view on End/typeahead.
   await page.goto(`${base}ui-audit/index.html?fixture=composer&view=new&theme=${theme}`);
   await page.evaluate(() => document.fonts.ready);
   await page.waitForSelector('[data-chip="model-effort"]', { timeout: 5_000 });
+  await page.locator('[data-chip="model-effort"]').focus();
+  await page.waitForTimeout(50);
+  await page.keyboard.press("ArrowDown");
+  await page.waitForSelector('[data-composer-model-popover] [role="option"]', { timeout: 5_000 });
+  await page.waitForTimeout(100);
+
+  const tabFlow = {};
+  tabFlow.openedRole = await page.evaluate(() => document.activeElement?.getAttribute("role") ?? null);
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(80);
+  tabFlow.afterTabRole = await page.evaluate(() => document.activeElement?.getAttribute("role") ?? null);
+  await page.keyboard.press("Shift+Tab");
+  await page.waitForTimeout(80);
+  tabFlow.afterShiftTabRole = await page.evaluate(() => document.activeElement?.getAttribute("role") ?? null);
+
+  // Verify End and letter typeahead scroll the focused option into the visible viewport when the popover scrolls.
+  await page.evaluate(() => {
+    const pop = document.querySelector("[data-composer-model-popover]");
+    if (pop) pop.style.maxHeight = "80px";
+  });
+  const readScroll = () =>
+    page.evaluate(() => {
+      const pop = document.querySelector("[data-composer-model-popover]");
+      const active = document.activeElement;
+      if (!pop || !active) return null;
+      const pr = pop.getBoundingClientRect();
+      const ar = active.getBoundingClientRect();
+      return {
+        text: active.textContent?.trim() ?? "",
+        scrollTop: Math.round(pop.scrollTop),
+        inView: ar.top >= pr.top - 1 && ar.bottom <= pr.bottom + 1,
+      };
+    });
+  await page.keyboard.press("End");
+  await page.waitForTimeout(100);
+  const endScroll = await readScroll();
+  await page.keyboard.press("Home");
+  await page.waitForTimeout(80);
+  await page.keyboard.press("c");
+  await page.waitForTimeout(100);
+  const typeaheadScroll = await readScroll();
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(80);
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(100);
+  tabFlow.exitedPopover = await page.evaluate(() => {
+    const pop = document.querySelector("[data-composer-model-popover]");
+    return !pop || !pop.contains(document.activeElement);
+  });
+
+  if (tabFlow.openedRole !== "option" || tabFlow.afterTabRole !== "radio" || tabFlow.afterShiftTabRole !== "option" || !tabFlow.exitedPopover) {
+    fail("composer.model-picker.tab-flow", tabFlow, "real Tab moves focus option -> radio -> Shift+Tab -> option, and Tab exits popover");
+  }
+  if (!endScroll || endScroll.scrollTop <= 0 || !endScroll.inView || !typeaheadScroll || typeaheadScroll.scrollTop <= 0 || !typeaheadScroll.inView) {
+    fail("composer.model-picker.keyboard-scroll", { endScroll, typeaheadScroll }, "End and typeahead scroll the focused option into the visible popover viewport");
+  }
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+
+  // 3. New-session toolbar with custom model input open: zero overlap between any visible controls.
   await page.locator('[data-chip="model-effort"]').click();
   await page.waitForSelector('[data-composer-model-popover] [role="option"]', { timeout: 5_000 });
   await page.locator('[data-composer-model-popover] [role="option"]').last().click();
