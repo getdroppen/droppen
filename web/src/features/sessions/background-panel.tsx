@@ -287,10 +287,9 @@ function SubtaskRow({
       {/* A `run_in_background` launch has no agent type — it is a shell command
           the CLI is minding — so it is labelled by what it is instead. */}
       <span
-        data-signal={subtask.background ? "background" : undefined}
         className={cn(
           "shrink-0 rounded-sm px-1",
-          subtask.background ? "bg-warn/15 text-warn-fg" : "text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
+          subtask.background ? "bg-raised text-muted" : "text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
         )}
       >
         {subtask.background ? t("bg") : (type ?? t("subagent"))}

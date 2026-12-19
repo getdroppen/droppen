@@ -160,7 +160,7 @@ export function SessionAccountBadge({
             // `min-w-0` so the label is one of the things that gives when the
             // header row runs out of width, rather than pushing a phone's
             // second line into a third.
-            "inline-flex min-w-0 items-center gap-0.5 rounded-sm px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap pointer-coarse:h-9 pointer-coarse:px-2",
+            "inline-flex min-w-0 items-center gap-0.5 rounded-sm px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap pointer-coarse:h-9",
             unbound ? "bg-warn/15 text-warn-fg" : "bg-raised text-muted hover:bg-hover hover:text-fg",
           )}
           title={
@@ -282,7 +282,7 @@ function LocalLoginBadge({
           data-signal={signedOut ? "failed" : undefined}
           title={signedOut ? `${why}\n${localLoginHint("claude", t)}` : why}
           className={cn(
-            "inline-flex min-w-0 items-center gap-0.5 rounded-sm px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap pointer-coarse:h-9 pointer-coarse:px-2",
+            "inline-flex min-w-0 items-center gap-0.5 rounded-sm px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap pointer-coarse:h-9",
             signedOut ? "bg-danger/15 text-danger hover:bg-danger/25" : "bg-raised text-muted hover:bg-hover hover:text-fg",
           )}
         >
