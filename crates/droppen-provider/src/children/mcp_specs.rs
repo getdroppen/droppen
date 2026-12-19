@@ -1,3 +1,12 @@
+//! Configured and heuristic stdio MCP server process matching.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::basename;
+use crate::StdioMcpServer;
+
 /// One configured stdio MCP server command read from MCP configuration files or
 /// injected [`StdioMcpServer`] descriptors.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -17,7 +17,7 @@
 mod mcp_specs;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,7 +25,10 @@ use droppen_base::procs::ProcessInfo;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use crate::StdioMcpServer;
+pub use mcp_specs::{
+    collect_codex_toml_mcp_specs, collect_mcp_specs_from_codex_toml, collect_mcp_specs_from_codex_toml_str, collect_mcp_specs_from_json,
+    is_mcp_process, McpSpec,
+};
 
 /// How long a successful process-table snapshot is shared across concurrent
 /// residents (avoiding a `ps` fork storm at boot or simultaneous idle checks).
