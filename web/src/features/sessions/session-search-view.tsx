@@ -1048,7 +1048,7 @@ export function SearchButton({ onClick }: { onClick: () => void }) {
       title={t("search in this session")}
       aria-label={t("search in this session")}
       onClick={onClick}
-      className={cn(ICON_BUTTON, "pointer-coarse:-mx-1 pointer-coarse:size-9")}
+      className={cn(ICON_BUTTON, "pointer-coarse:-mx-1 pointer-coarse:size-9 pointer-coarse:focus-visible:-outline-offset-2")}
     >
       <MagnifyingGlassIcon className="size-3.5" />
     </button>

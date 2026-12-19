@@ -20,10 +20,11 @@ import type { InputRailView } from "./use-input-rail";
 /**
  * The header's icon buttons (the search's beside it is the same): 36px under a
  * finger, as the back button, and side by side there (`-mx-1` takes back the
- * row's 8px gap), so the title keeps its room beside a long status.
+ * row's 8px gap), so the title keeps its room beside a long status. With no
+ * gap left, the keyboard ring is drawn inside each button.
  */
 const ICON_BUTTON =
-  "flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 pointer-coarse:-mx-1 pointer-coarse:size-9";
+  "flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 pointer-coarse:-mx-1 pointer-coarse:size-9 pointer-coarse:focus-visible:-outline-offset-2";
 
 /** The popover's surface: the menus' and the cards' (`pop`, 1px `border-pop`, `md` corners, 1px in, the popover elevation). */
 export const LIST_POPUP =

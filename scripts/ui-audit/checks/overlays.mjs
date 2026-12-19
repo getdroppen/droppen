@@ -61,9 +61,11 @@ function layerFacts({ sel, rows }) {
 
 /**
  * Where the focused element's 2px ring is drawn, and the box of every
- * ancestor that clips it: the ring must lie inside each one.
+ * ancestor that clips it: the ring must lie inside each one. `ends` also
+ * holds the top and bottom to it (an element at the start of a layer, where
+ * no scrolling brings the ring into view).
  */
-function focusRing() {
+function focusRing(ends = false) {
   const el = document.activeElement;
   if (!el || el === document.body) return null;
   const st = getComputedStyle(el);
@@ -80,10 +82,12 @@ function focusRing() {
     const inner = { left: b.left + bl, top: b.top + bt, right: b.left + bl + a.clientWidth, bottom: b.top + bt + a.clientHeight };
     // A scroller clips only across its scrolling axis' ends when they are in view; its sides always.
     const sideOut = ring.left < inner.left - 0.5 || ring.right > inner.right + 0.5;
-    if (sideOut) clipped.push({ tag: a.tagName, inner, ring });
+    const endOut = ends && (ring.top < inner.top - 0.5 || ring.bottom > inner.bottom + 0.5);
+    if (sideOut || endOut) clipped.push({ tag: a.tagName, inner, ring });
   }
   return {
     visible: st.outlineStyle !== "none" && (parseFloat(st.outlineWidth) || 0) >= 2,
+    box: ring,
     width: st.outlineWidth,
     color: st.outlineColor,
     clipped,
@@ -100,10 +104,12 @@ function focusRing() {
  * the layer inside the viewport and nothing in it wider than its box. The
  * input list's and the search's rows show the reader's row in `selected` and
  * the pointer's in `hover`, with a keyboard ring the scroller does not cut.
- * The shared dialog's × is 20px, 36px under a finger; the guide's toast and
+ * The shared dialog's × is 20px, 36px under a finger, its keyboard ring
+ * inside the dialog's top edge; the guide's toast and
  * the download list float on the same surface (the toast in ink). On a phone,
  * a running session's header still shows its title beside the status and the
- * four 36px buttons, and its first row is not wider than the screen.
+ * four 36px buttons (each keyboard ring on its own button), and its first
+ * row is not wider than the screen.
  */
 export function createOverlaysCheck({ base, out, results, failures, snap }) {
   return async function auditOverlays(theme, view, context) {
@@ -301,6 +307,15 @@ export function createOverlaysCheck({ base, out, results, failures, snap }) {
       const close = await page.locator('[role="dialog"] button[aria-label]').first().boundingBox();
       const want = coarse ? 36 : 20;
       if (!close || !near(close.width, want) || !near(close.height, want)) fail("dialog.close", close, `a ${want}px ×`);
+      // The ×'s keyboard ring: it sits at the dialog's top edge, which clips.
+      const closeSel = '[role="dialog"] button[aria-label]';
+      // A key first, so the browser draws focus as it does for the keyboard; Tab would leave through the trap's guards.
+      await page.keyboard.press("Shift");
+      await page.locator(closeSel).first().focus();
+      const closeFocused = await page.evaluate((s) => document.activeElement === document.querySelector(s), closeSel);
+      const closeRing = await page.evaluate(focusRing, true);
+      if (!closeFocused || !closeRing?.visible) fail("dialog.close-ring", { focused: closeFocused, ring: closeRing }, "a 2px ring on the × from the keyboard");
+      else if (closeRing.clipped.length) fail("dialog.close-ring-clipped", closeRing.clipped.slice(0, 2), "the ring inside the dialog");
       await shot("dialog");
 
       // The guide's toast (ink) and the download list.
@@ -332,7 +347,7 @@ export function createOverlaysCheck({ base, out, results, failures, snap }) {
       }
 
       // A running session's header on a phone: the title keeps two characters' width beside the
-      // longest status, the row fits, and the four buttons are 36px and side by side.
+      // longest status, the row fits, and the four buttons are 36px, side by side, each ring on its own button.
       if (coarse) {
         await visit("header");
         await page.waitForSelector('header [data-activity="working"]', { timeout: 10_000 });
@@ -366,6 +381,16 @@ export function createOverlaysCheck({ base, out, results, failures, snap }) {
         const row4 = four.flat().sort((a, b) => a.left - b.left);
         for (let i = 1; i < row4.length; i++) {
           if (!near(row4[i].left, row4[i - 1].right)) fail("header.button-gap", { from: row4[i - 1].label, to: row4[i].label, gap: row4[i].left - row4[i - 1].right }, "side by side, no gap");
+        }
+        // With no gap between them, each one's keyboard ring stays on its own button (and on the screen).
+        for (const b of row4) {
+          await page.keyboard.press("Shift");
+          await page.locator(`header button[aria-label="${b.label}"]`).first().focus();
+          const ring = await page.evaluate(focusRing, true);
+          if (!ring?.visible) fail("header.button-ring", { label: b.label, ring }, "a 2px ring from the keyboard");
+          else if (ring.box.left < b.left - 0.5 || ring.box.right > b.right + 0.5 || ring.clipped.length) {
+            fail("header.button-ring-inside", { label: b.label, ring: ring.box, button: { left: b.left, right: b.right }, clipped: ring.clipped.length }, "the ring inside its own button");
+          }
         }
         await shot("header");
       }

@@ -18,7 +18,7 @@ export function SessionActionsMenu({
       <DropdownMenuTrigger
         title={t("session actions")}
         aria-label={t("session actions")}
-        className="flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg pointer-coarse:-mx-1 pointer-coarse:size-9"
+        className="flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg pointer-coarse:-mx-1 pointer-coarse:size-9 pointer-coarse:focus-visible:-outline-offset-2"
       >
         {archiving ? <CircleNotchIcon className="size-3.5 animate-spin" /> : <DotsThreeIcon className="size-3.5" />}
       </DropdownMenuTrigger>

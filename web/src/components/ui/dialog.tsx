@@ -40,7 +40,7 @@ export function DialogContent({
           <BaseDialog.Title className="min-w-0 py-1.5 text-[13px] leading-5 font-semibold break-words text-fg">
             {title}
           </BaseDialog.Title>
-          <BaseDialog.Close aria-label={closeLabel ?? "close"} className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9">
+          <BaseDialog.Close aria-label={closeLabel ?? "close"} className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9 pointer-coarse:focus-visible:-outline-offset-2">
             <XIcon className="size-3.5" />
           </BaseDialog.Close>
         </div>
