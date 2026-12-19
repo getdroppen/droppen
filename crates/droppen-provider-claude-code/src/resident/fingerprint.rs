@@ -118,7 +118,7 @@ pub(crate) struct Fingerprint {
 }
 
 /// The mode the CLI runs in when nothing on its command line names one.
-pub(crate) const CLI_DEFAULT_PERMISSION: &str = "default";
+const CLI_DEFAULT_PERMISSION: &str = "default";
 
 impl Fingerprint {
     /// The permission mode a process started with `self` runs in, as the
@@ -130,7 +130,7 @@ impl Fingerprint {
     ///
     /// `None` for an instant chat, which runs with every tool disabled and has
     /// no permission mode to speak of.
-    pub(crate) fn running_permission(&self, reported: Option<&str>) -> Option<String> {
+    pub(super) fn running_permission(&self, reported: Option<&str>) -> Option<String> {
         if self.chat {
             return None;
         }

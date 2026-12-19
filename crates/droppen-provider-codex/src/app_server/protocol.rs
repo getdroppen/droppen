@@ -160,8 +160,9 @@ pub(super) enum SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    /// The policy a Droppen permission id runs its turns under: the mapping
-    /// [`build_message`] makes. `None` for an id Codex has no mode for.
+    /// The policy a Droppen permission id runs its turns under, as
+    /// [`build_message`] sends it. `None` for an id Codex has no mode for,
+    /// which [`codex_permission_flags`] refuses.
     fn of_permission(permission: &str) -> Option<Self> {
         match permission {
             "auto" | "workspace-write" => Some(Self::WorkspaceWrite),
@@ -199,7 +200,7 @@ pub(super) fn names_policy(sandbox_policy: &Value, permission: &str) -> bool {
 /// the ids that map to it. Otherwise the policy's own id; and for
 /// `dangerFullAccess` nothing, because either guess would tell a client that
 /// picked the other one that its pick is still waiting to apply.
-pub(crate) fn permission_mode(sandbox_policy: &Value, named: Option<&str>) -> Option<String> {
+pub(super) fn permission_mode(sandbox_policy: &Value, named: Option<&str>) -> Option<String> {
     let running = SandboxPolicy::of_value(sandbox_policy)?;
     if let Some(named) = named.filter(|named| SandboxPolicy::of_permission(named) == Some(running)) {
         // The picker's ids for the two raw sandbox names older picks stored.
@@ -426,11 +427,7 @@ fn build_message(
     let sandbox_policy = match permission {
         Some(permission) => {
             codex_permission_flags(permission)?;
-            Some(match permission {
-                "auto" | "workspace-write" => SandboxPolicy::WorkspaceWrite,
-                "read-only" => SandboxPolicy::ReadOnly,
-                _ => SandboxPolicy::DangerFullAccess,
-            })
+            SandboxPolicy::of_permission(permission)
         }
         None => None,
     };
