@@ -1954,7 +1954,11 @@ test("M1, L1, N3 & N4: sign-out, wipe, and cross-tab BroadcastChannel seal host-
       try {
         backing.set(hostNamesKey(a.account), JSON.stringify({ "m-host1": "Raced Write" }));
         otherTab.postMessage({ type: "seal", account: a.account });
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        // BroadcastChannel delivers asynchronously after libuv's timers phase; wait for the seal condition rather than a fixed sleep.
+        const deadline = Date.now() + 5_000;
+        for (let turn = 0; !isRememberedHostNamesSealed(a.account) && (turn < 2 || Date.now() < deadline); turn++) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
         assert.equal(isRememberedHostNamesSealed(a.account), true, "cross-tab BroadcastChannel seal reaches this tab");
         assert.equal(backing.has(hostNamesKey(a.account)), false, "R2: BroadcastChannel seal deletes stray key written during sign-out race");
         assert.equal(rememberHostName(a.account, "m-host1", "New Name"), false, "writes blocked after cross-tab seal");
