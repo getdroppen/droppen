@@ -591,6 +591,17 @@ impl StatusReceipts {
         }
     }
 
+    /// The `qid`s of the inputs noted for `session` that no turn's end has
+    /// taken yet, for a test.
+    #[cfg(test)]
+    pub(crate) fn inputs_waiting(&self, session: &str) -> Vec<Option<String>> {
+        self.tracker()
+            .sessions
+            .get(session)
+            .map(|track| track.inputs.iter().map(|input| input.qid.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// The longest a `turn_end` is held for the sessions its subject started:
     /// `[agents] status_waiting_minutes`, or its default when that is off.
     pub fn hold_cap(&self) -> Duration {

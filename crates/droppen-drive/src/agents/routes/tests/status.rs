@@ -104,6 +104,7 @@ async fn send(state: &DriveState, caller: &str, target: &str, message: &str) {
             delivery: SendDeliveryMode::Queue,
             queue_position: None,
             reason: None,
+            idempotency_key: None,
         }),
     )
     .await
@@ -1066,6 +1067,7 @@ async fn messages_and_receipts_pass_six_hops_and_stop_at_the_depth_cap_and_the_p
                 delivery: SendDeliveryMode::Queue,
                 queue_position: None,
                 reason: None,
+                idempotency_key: None,
             }),
         )
         .await

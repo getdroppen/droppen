@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use super::quota_tests::{appends, checkpoints, Rig, Source, MK};
 use super::retention::DAY_MS;
 use super::source::StreamSource;
-use super::store::{Kind, Pending};
+use super::store::{Kind, NewStream, Pending};
 use super::{
     compact_retry_wait, ms_iso, Budget, Event, BACKFILL_BYTES_PER_SEC, COMPACT_IDLE, COMPACT_MIN_BYTES, COMPACT_RETRY_INITIAL, COMPACT_RETRY_MAX,
     MAX_IN_FLIGHT,
@@ -25,10 +25,17 @@ fn seed_missing_head_streams(r: &Rig, count: usize, idle_ms: u64) -> Vec<StreamI
     for i in 0..count {
         let id = format!("missing-{i}");
         let stream = record::stream_id(&MK, "claude", &id).unwrap();
-        r.sync
-            .writer
-            .store
-            .create(&stream, Kind::Session, "claude", &id, 0, None, idle_ms);
+        r.sync.writer.store.create(
+            &stream,
+            NewStream {
+                kind: Kind::Session,
+                source: "claude",
+                id: &id,
+                epoch: 0,
+                name_epoch: None,
+            },
+            idle_ms,
+        );
         let mut lw = record::LogWriter::new(&MK, 0, stream, 0, [0; 32]);
         let rec = lw
             .append(record::FMT_FEED_V1, b"{}", record::Compression::None, &mut rand::rngs::OsRng)

@@ -14,8 +14,10 @@
 //!
 //! **The uuid is what a machine key is bound to.** The server's `agent` refuses a
 //! stored key whose recorded uuid differs, so a key cannot be carried onto a
-//! server wearing another identity. It is otherwise local: not on the wire, not
-//! in any row but its own.
+//! server wearing another identity. It is otherwise local: not on the wire, and
+//! in no row but its own and the composer store's marks of the messages this
+//! server has on their way, in the machine's state database, which tell its
+//! runs from those of another server of the same name.
 //!
 //! # What changes and what does not
 //!

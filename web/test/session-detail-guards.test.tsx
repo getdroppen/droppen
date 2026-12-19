@@ -1,8 +1,13 @@
 // The session view, routed as the app routes it, with its feed on a fake
-// socket — at a press that must not go where it cannot be meant: stopping a
-// background task cannot be undone, so it is asked first — in the app's own
-// dialog, because the macOS app's WKWebView answers `window.confirm` with no,
-// unseen, and the press did nothing there.
+// socket — at two presses that must not go where they cannot be meant:
+//
+// - a question card in a session this page cannot answer for (another
+//   instance's, an offline copy, another device's) is a record, not a form:
+//   its buttons would send an answer the server refuses, or answer for a
+//   session that is not this page's to drive;
+// - stopping a background task cannot be undone, so it is asked first — in
+//   the app's own dialog, because the macOS app's WKWebView answers
+//   `window.confirm` with no, unseen, and the press did nothing there.
 //
 // `import * as React` because the test directory is outside the tsconfig's
 // `include`, so tsx compiles JSX here with the classic runtime.
@@ -22,6 +27,7 @@ const { GlobalFeedProvider } = await import("../src/app/global-feed.js");
 const { constantStore } = await import("../src/lib/machines/store.js");
 const { SessionDetail } = await import("../src/features/sessions/session-detail.js");
 const { ConfirmHost } = await import("../src/components/confirm-dialog.js");
+const { questionDraftKey } = await import("../src/features/sessions/question-draft.js");
 type Transport = import("../src/lib/transport/types.js").Transport;
 
 // The browser's own dialog as WKWebView has it: answered at once, with no.
@@ -32,7 +38,25 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const settle = (ms = 80) => React.act(async () => void (await sleep(ms)));
 const click = (el: Element) => el.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
 
+const COLOUR = {
+  question: "Which colour do you prefer?",
+  header: "Colour",
+  multiSelect: false,
+  options: [
+    { label: "Red", description: "Warm" },
+    { label: "Blue", description: "Cool" },
+  ],
+};
+const ask = {
+  role: "assistant", kind: "tool_use", toolName: "AskUserQuestion", toolUseId: "toolu-ask", text: COLOUR.question, detail: null,
+  meta: null, isError: false, question: [COLOUR], timestamp: null, truncated: false,
+};
 const said = { role: "user", kind: "text", text: "pick a colour for the chart", detail: null, isError: false, meta: null, question: null, timestamp: null, toolName: null, truncated: false };
+const QUESTION = {
+  requestId: "req-ask", toolUseId: "toolu-ask", questions: [COLOUR], state: "pending",
+  answers: null, response: null, answeredBy: null, answeredAt: null, createdAt: "2026-12-01T10:00:00Z",
+};
+
 function row(id: string, over: Record<string, unknown> = {}) {
   return {
     source: "claude", id, title: "a demo session", cwd: "/home/demo/app", filePath: "/x.jsonl", gitBranch: "main", repoKey: null,
@@ -139,6 +163,54 @@ async function open(id: string) {
     });
   return { page, errors, sent, feed };
 }
+
+const card = () => document.querySelector<HTMLElement>("[data-question]");
+const cardButtons = () => [...(card()?.querySelectorAll("button") ?? [])].map((b) => b.textContent ?? "");
+
+test("a session of another instance: its open question is drawn as a record, with nothing to press", async (t) => {
+  const { page, errors, sent, feed } = await open("s-external");
+  t.after(() => page.unmount());
+  await feed([said, ask], { summary: row("s-external", { scope: "external" }), questions: [QUESTION] });
+  await until("the question card", () => card() !== null);
+  await settle();
+  assert.equal(card()!.getAttribute("data-question"), "pending");
+  assert.deepEqual(cardButtons(), [], `no option, no Other field's send, no decline (${JSON.stringify(cardButtons())})`);
+  assert.equal(card()!.querySelector("input"), null, "and no field to type an answer into");
+  assert.match(card()!.textContent ?? "", /waiting for your answer/, "it says it is open");
+  assert.deepEqual(sent, []);
+  assert.deepEqual(errors, []);
+});
+
+test("this instance's own session: the same question can be answered", async (t) => {
+  const { page, errors, sent, feed } = await open("s-owned");
+  t.after(() => page.unmount());
+  await feed([said, ask], { summary: row("s-owned"), questions: [QUESTION] });
+  await until("the question card", () => card() !== null);
+  await settle();
+  assert.ok(cardButtons().some((text) => text.includes("Red")), "its options are offered");
+  // Its state just came off the socket, so it is current: the tap is the answer.
+  const red = [...card()!.querySelectorAll("button")].find((b) => b.textContent?.includes("Red"))!;
+  await React.act(async () => void click(red));
+  await until("the answer", () => sent.length > 0);
+  assert.deepEqual(sent, [{ method: "POST", path: "/api/sessions/claude/s-owned/questions/req-ask/answer" }]);
+  assert.deepEqual(errors, []);
+});
+
+test("a card drawn first as a record, then answerable in place, finds what was typed into it before", async (t) => {
+  const { page, errors, feed } = await open("s-draft");
+  t.after(() => page.unmount());
+  // Typed on this page earlier, before a reload drew the session from another instance's view of it.
+  const key = questionDraftKey(LOCAL, { source: "claude", id: "s-draft" }, "toolu-ask");
+  localStorage.setItem(key, JSON.stringify({ version: 1, picked: {}, other: { 0: "Teal, like the logo" } }));
+  await feed([said, ask], { summary: row("s-draft", { scope: "external" }), questions: [QUESTION] });
+  await until("the question card, as a record", () => card() !== null && cardButtons().length === 0);
+  await feed([said, ask], { summary: row("s-draft"), questions: [QUESTION] });
+  await until("the card, answerable", () => cardButtons().some((text) => text.includes("Red")));
+  const other = card()!.querySelector<HTMLInputElement>('input[aria-label="other answer…"]');
+  assert.equal(other?.value, "Teal, like the logo", "the stored answer is back in its field");
+  assert.match(localStorage.getItem(key) ?? "", /Teal, like the logo/, "and still stored, not overwritten by an empty draft");
+  assert.deepEqual(errors, []);
+});
 
 test("stopping a background task asks in the app's dialog, and stops it only on yes", async (t) => {
   const { page, errors, sent, feed } = await open("s-tasks");

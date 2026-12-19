@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -102,6 +102,9 @@ pub(crate) struct Handle {
     /// The extra MCP servers its process was given changed: it is started
     /// anew, its session reloaded, before the next turn ([`Handle::refresh_mcp`]).
     pub(super) mcp_refresh: Arc<AtomicBool>,
+    /// Why its process could not be started, once that is known
+    /// ([`Handle::fail`]).
+    failed: Arc<OnceLock<InjectError>>,
 }
 
 /// A message on its way to the driver: what its sender waits on.
@@ -152,7 +155,21 @@ impl Handle {
             retire: Arc::default(),
             leaving: Arc::default(),
             mcp_refresh: Arc::default(),
+            failed: Arc::default(),
         }
+    }
+
+    /// Its process could not be started, for `error`: said before the
+    /// messages on their way to it are dropped, so that each of their senders
+    /// is told why ([`Handle::failure`]) rather than retrying a start that
+    /// ended that way.
+    pub(crate) fn fail(&self, error: InjectError) {
+        let _ = self.failed.set(error);
+    }
+
+    /// Why its process could not be started, if it could not.
+    pub(crate) fn failure(&self) -> Option<InjectError> {
+        self.failed.get().cloned()
     }
 
     /// Whether this is a session of the agent `agent`.

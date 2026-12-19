@@ -7,6 +7,8 @@
 //! variable of its own — so these tests never touch `PATH`. It gives every
 //! session it creates the same id, which is what two different agents may do.
 
+mod given_up;
+
 use crate::common;
 
 use std::os::unix::fs::PermissionsExt;

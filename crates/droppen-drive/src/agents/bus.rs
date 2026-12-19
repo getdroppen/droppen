@@ -107,6 +107,8 @@ impl BusState {
 #[derive(Default)]
 pub struct AgentsBus {
     state: Mutex<BusState>,
+    /// Sends made under an idempotency key.
+    pub(crate) keyed: super::routes::KeyedSends,
 }
 
 /// A reserved rate-limit slot and hop count awaiting provider delivery.
@@ -530,6 +532,17 @@ impl AgentsBus {
     pub(crate) fn hop_for(&self, key: &str) -> Option<u32> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.hop_state.get(key).map(|(h, _)| *h)
+    }
+
+    /// How many of the minute's sends from `from_key` to `to_key` are spent,
+    /// those still on their way included.
+    #[cfg(test)]
+    pub(crate) fn rate_spent(&self, from_key: &str, to_key: &str) -> usize {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .rate_windows
+            .get(&(from_key.to_string(), to_key.to_string()))
+            .map_or(0, VecDeque::len)
     }
 
     #[cfg(test)]
