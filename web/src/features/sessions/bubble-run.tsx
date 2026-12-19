@@ -30,7 +30,7 @@ export const ROLE_STYLE: Record<string, { label: string; className: string }> = 
  * Shared with another session's message (`peer-message.tsx`), whose head is
  * its sender's name rather than a role, so the two read as one kind of head.
  */
-export const MESSAGE_HEAD_CLASS = "mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-[10px] leading-[14px]";
+export const MESSAGE_HEAD_CLASS = "mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono text-2xs leading-4";
 
 export function MessageHead({
   role,
@@ -44,7 +44,7 @@ export function MessageHead({
   const { t } = useTranslation();
   return (
     <div className={MESSAGE_HEAD_CLASS}>
-      <span data-label="" className={cn("label-caps shrink-0 font-semibold", role.className)}>{t(role.label)}</span>
+      <span data-label="" className={cn("shrink-0 font-sans text-2xs font-semibold", role.className)}>{t(role.label)}</span>
       {model && (
         <span className="min-w-0 break-words text-muted" title={model}>
           {model}
@@ -79,10 +79,10 @@ export function BubbleRun({
   const isUser = role === "user";
   const style = ROLE_STYLE[role]!;
   return (
-    <div className={cn("flex px-4 py-1", isUser ? "justify-end" : "justify-start")}>
+    <div className={cn("flex px-4 py-1.5", isUser ? "justify-end" : "justify-start")}>
       <div
         className={cn(
-          "min-w-0 max-w-[85%] border px-3 py-2",
+          "min-w-0 max-w-[85%] rounded-md border px-3.5 py-2.5",
           isUser ? "border-border bg-raised" : "border-border bg-bg",
         )}
       >
@@ -102,8 +102,8 @@ export function BubbleRun({
  */
 export function PeerBubble({ children }: { children: React.ReactNode }) {
   return (
-    <div data-peer-bubble="" className="flex justify-start px-4 py-1">
-      <div className="min-w-0 max-w-[85%] border border-border bg-bg px-3 py-2">
+    <div data-peer-bubble="" className="flex justify-start px-4 py-1.5">
+      <div className="min-w-0 max-w-[85%] rounded-md border border-border bg-bg px-3.5 py-2.5">
         <InBubbleContext.Provider value={true}>{children}</InBubbleContext.Provider>
       </div>
     </div>

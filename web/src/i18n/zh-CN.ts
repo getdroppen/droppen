@@ -379,6 +379,7 @@ export const zhCN: Record<string, string> = {
   "start wizard": "启动向导",
   "waiting for the authorization url…": "等待授权 URL…",
   "open this url yourself to authorize": "自己打开这个 URL 完成授权",
+  code: "代码",
   copy: "复制",
   copied: "已复制",
   "paste the code the page gave you": "粘贴页面给你的验证码",

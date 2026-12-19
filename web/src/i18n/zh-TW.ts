@@ -379,6 +379,7 @@ export const zhTW: Record<string, string> = {
   "start wizard": "啟動精靈",
   "waiting for the authorization url…": "等待授權 URL…",
   "open this url yourself to authorize": "自己開啟這個 URL 完成授權",
+  code: "程式碼",
   copy: "複製",
   copied: "已複製",
   "paste the code the page gave you": "貼上頁面給你的驗證碼",

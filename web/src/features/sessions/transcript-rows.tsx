@@ -180,87 +180,101 @@ export const StepGroup = memo(function StepGroup({
     const hasStatusEdge = failedCount > 0 || rejectedCount > 0;
     return { steps, failedCount, rejectedCount, fullSummary, summary, groupDuration, summarySignal, stepNumbers, hasStatusEdge };
   }, [items, groupPairing, externalResults, t]);
-  return (
-    <details
-      ref={detailsRef}
-      data-step-group=""
-      data-ti-group={base}
-      className={cn("group/steps", !inBubble && "border-b border-border")}
-      open={open}
-      onToggle={(e) => {
-        if (e.target !== e.currentTarget) return;
-        const nextOpen = e.currentTarget.open;
-        if (nextOpen !== expectedOpenRef.current) {
-          expectedOpenRef.current = nextOpen;
-          userPrefRef.current = nextOpen ? "open" : "closed";
+  const statusEdgeStyle =
+    failedCount > 0
+      ? {
+          borderImage:
+            "linear-gradient(to bottom, transparent 4px, var(--color-danger) 4px, var(--color-danger) calc(100% - 4px), transparent calc(100% - 4px)) 1",
         }
-        setOpen(nextOpen);
-      }}
-    >
-      <summary
-        data-signal={summarySignal}
-        className={cn(
-          "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
-          inBubble
-            ? hasStatusEdge
-              ? "-mx-1 pl-[2px] pr-1"
-              : "-mx-1 px-1"
-            : hasStatusEdge
-              ? "pl-[14px] pr-4"
-              : "px-4",
-          failedCount > 0
-            ? "border-l-2 border-danger"
-            : rejectedCount > 0
-              ? "border-l-2 border-warn-fg"
-              : null,
-        )}
+      : rejectedCount > 0
+        ? {
+            borderImage:
+              "linear-gradient(to bottom, transparent 4px, var(--color-warn-fg) 4px, var(--color-warn-fg) calc(100% - 4px), transparent calc(100% - 4px)) 1",
+          }
+        : undefined;
+  return (
+    <div className={inBubble ? "my-1.5" : "px-4 py-1.5"}>
+      <details
+        ref={detailsRef}
+        data-step-group=""
+        data-ti-group={base}
+        className="group/steps w-fit max-w-full overflow-hidden rounded-sm border border-border bg-raised/40 open:w-full open:rounded-md"
+        open={open}
+        onToggle={(e) => {
+          if (e.target !== e.currentTarget) return;
+          const nextOpen = e.currentTarget.open;
+          if (nextOpen !== expectedOpenRef.current) {
+            expectedOpenRef.current = nextOpen;
+            userPrefRef.current = nextOpen ? "open" : "closed";
+          }
+          setOpen(nextOpen);
+        }}
       >
-        <span className="flex min-h-6.5 items-center gap-1.5 py-1 font-mono text-2xs">
-          <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
-          <span data-label="" data-group-label="" className="label-caps shrink-0 text-[10px] text-fg">{t("{{n}} steps", { n: steps })}</span>
-          <span className="min-w-0 truncate text-muted" title={fullSummary}>{summary}</span>
-          {failedCount > 0 && (
-            <span
-              data-signal="failed"
-              className="inline-flex shrink-0 items-center gap-1 tabular-nums text-danger"
-              title={t("contains a failed tool call")}
-            >
-              <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
-              <span>{t("{{n}} failed", { n: failedCount })}</span>
-            </span>
+        <summary
+          data-signal={summarySignal}
+          style={statusEdgeStyle}
+          className={cn(
+            "block cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden",
+            inBubble
+              ? hasStatusEdge
+                ? "pl-[6px] pr-2"
+                : "px-2"
+              : hasStatusEdge
+                ? "pl-[10px] pr-3"
+                : "px-3",
+            failedCount > 0
+              ? "border-l-2 border-danger"
+              : rejectedCount > 0
+                ? "border-l-2 border-warn-fg"
+                : null,
           )}
-          {rejectedCount > 0 && (
-            <span
-              data-signal="rejected"
-              className="inline-flex shrink-0 items-center gap-1 tabular-nums text-warn-fg"
-              title={t("contains a rejected tool call")}
-            >
-              <ProhibitIcon aria-hidden="true" className="size-3 shrink-0" />
-              <span>{t("{{n}} rejected", { n: rejectedCount })}</span>
-            </span>
-          )}
-          {groupDuration && (
-            <span className="ml-auto shrink-0 tabular-nums text-faint">{groupDuration}</span>
-          )}
-        </span>
-      </summary>
-      <div
-        data-step-guide=""
-        className={cn("mb-2 border-l border-border pl-[11px]", inBubble ? "ml-1.5" : "mr-4 ml-[22px]")}
-      >
-        <InStepGroupContext.Provider value={true}>
-          {items.map((item, i) => (
-            <div key={stepRowKey(item, base + i)} data-ti={base + i}>
-              {open && (
-                <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
-                  <ItemBlock item={item} />
-                </StepNumberContext.Provider>
-              )}
-            </div>
-          ))}
-        </InStepGroupContext.Provider>
-      </div>
-    </details>
+        >
+          <span className={cn("flex min-h-7.5 items-center py-1 font-mono text-2xs", inBubble ? "gap-1" : "gap-1.5")}>
+            <CaretRightIcon data-group-caret="" className="size-3 shrink-0 text-faint group-open/steps:rotate-90" />
+            <span data-label="" data-group-label="" className="shrink-0 font-sans text-xs font-medium text-fg">{t("{{n}} steps", { n: steps })}</span>
+            <span className={cn("min-w-0 truncate text-muted", !inBubble && "mr-1.5")} title={fullSummary}>{summary}</span>
+            {failedCount > 0 && (
+              <span
+                data-signal="failed"
+                className="inline-flex shrink-0 items-center gap-1 tabular-nums text-danger"
+                title={t("contains a failed tool call")}
+              >
+                <XCircleIcon aria-hidden="true" className="size-3 shrink-0" />
+                <span>{t("{{n}} failed", { n: failedCount })}</span>
+              </span>
+            )}
+            {rejectedCount > 0 && (
+              <span
+                data-signal="rejected"
+                className="inline-flex shrink-0 items-center gap-1 tabular-nums text-warn-fg"
+                title={t("contains a rejected tool call")}
+              >
+                <ProhibitIcon aria-hidden="true" className="size-3 shrink-0" />
+                <span>{t("{{n}} rejected", { n: rejectedCount })}</span>
+              </span>
+            )}
+            {groupDuration && (
+              <span className={cn("ml-auto shrink-0 tabular-nums text-faint", !inBubble && "pl-1.5")}>{groupDuration}</span>
+            )}
+          </span>
+        </summary>
+        <div className="border-t border-border px-[1px] pt-[3px] pb-[1px]">
+          <div data-step-guide="" className="ml-[17px] pl-[11px]">
+            <InStepGroupContext.Provider value={true}>
+              {items.map((item, i) => (
+                <div key={stepRowKey(item, base + i)} data-ti={base + i}>
+                  {open && (
+                    <StepNumberContext.Provider value={stepNumbers[i] ?? null}>
+                      <ItemBlock item={item} />
+                    </StepNumberContext.Provider>
+                  )}
+                </div>
+              ))}
+            </InStepGroupContext.Provider>
+          </div>
+        </div>
+      </details>
+    </div>
   );
 }, (prev, next) =>
   prev.base === next.base &&
@@ -472,6 +486,7 @@ export const SubagentTool = memo(function SubagentTool({
   defaultResultOpen?: boolean;
 }) {
   const { t } = useTranslation();
+  const inBubble = useContext(InBubbleContext);
   const [open, setOpen] = useState(false);
   const [openLive, setOpenLive] = useState(false);
 
@@ -503,33 +518,35 @@ export const SubagentTool = memo(function SubagentTool({
           : t("no result and nothing is minding it any more — how this subagent ended is unknown");
 
   return (
-    <div className="border-b border-border">
-      {open && needsLive && <SubagentLivePoller onLive={setOpenLive} />}
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full cursor-pointer items-center gap-1.5 px-3 py-1 text-left font-mono text-2xs hover:bg-hover"
-      >
-        <CaretRightIcon className={cn("size-3 shrink-0 text-faint transition-transform", open && "rotate-90")} />
-        <span className="shrink-0 text-accent">⚡ {t("subagent")}</span>
-        <span className="min-w-0 flex-1 truncate text-muted">{data?.description ?? item.text}</span>
-        {data && (
-          <span className="shrink-0 text-faint">
-            {data.agentType ?? ""} · {t("{{n}} items", { n: data.totalItems })}
-          </span>
-        )}
-        {needsLive ? (
-          <LiveSubagentMark fallbackTitle={markTitle} />
-        ) : mark ? (
-          <span className={cn("shrink-0", mark.className)} title={markTitle}>
-            {mark.glyph}
-          </span>
-        ) : (
-          <LiveDot className="bg-ok" title={t("this subagent is still running")} />
-        )}
-      </button>
-      {result && <AgentResultLine result={result} defaultOpen={defaultResultOpen} />}
-      {open && <AgentTranscriptBody query={query} session={session} />}
+    <div className={inBubble ? "my-1.5" : "px-4 py-1.5"}>
+      <div className="overflow-hidden rounded-md border border-border bg-raised/40">
+        {open && needsLive && <SubagentLivePoller onLive={setOpenLive} />}
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          className="flex w-full cursor-pointer items-center gap-1.5 px-3 py-1.5 text-left font-mono text-2xs hover:bg-hover"
+        >
+          <CaretRightIcon className={cn("size-3 shrink-0 text-faint transition-transform", open && "rotate-90")} />
+          <span className="shrink-0 text-accent">⚡ {t("subagent")}</span>
+          <span className="min-w-0 flex-1 truncate text-muted">{data?.description ?? item.text}</span>
+          {data && (
+            <span className="shrink-0 text-faint">
+              {data.agentType ?? ""} · {t("{{n}} items", { n: data.totalItems })}
+            </span>
+          )}
+          {needsLive ? (
+            <LiveSubagentMark fallbackTitle={markTitle} />
+          ) : mark ? (
+            <span className={cn("shrink-0", mark.className)} title={markTitle}>
+              {mark.glyph}
+            </span>
+          ) : (
+            <LiveDot className="bg-ok" title={t("this subagent is still running")} />
+          )}
+        </button>
+        {result && <AgentResultLine result={result} defaultOpen={defaultResultOpen} />}
+        {open && <AgentTranscriptBody query={query} session={session} />}
+      </div>
     </div>
   );
 });
@@ -593,11 +610,14 @@ const ThinkingRow = memo(function ThinkingRow({
   const stepNo = useContext(StepNumberContext);
   const inStepGroup = useContext(InStepGroupContext);
   const fold = useLazyFold(false);
-  const rowClass = inBubble
-    ? "py-[3px]"
-    : inStepGroup
-      ? "border-b border-border py-[3px]"
-      : "border-b border-border px-4 py-[3px]";
+  const rowClass = inStepGroup ? undefined : inBubble ? "py-0.5" : "px-4 py-0.5";
+  const summaryClass = inStepGroup
+    ? inBubble
+      ? "-ml-[28px] block cursor-pointer list-none rounded-sm py-1 pr-2 pl-[23px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+      : "-ml-[28px] block cursor-pointer list-none rounded-sm py-1 pr-2.5 pl-[29px] [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+    : inBubble
+      ? "-mx-1 block cursor-pointer list-none rounded-sm px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden"
+      : "block cursor-pointer list-none rounded-sm px-2.5 py-1 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden";
   return (
     <details
       ref={fold.ref}
@@ -608,7 +628,7 @@ const ThinkingRow = memo(function ThinkingRow({
     >
       {/* The fold's caret, so a thinking row reads as something that opens
           rather than as a line that ends in an ellipsis. */}
-      <summary className="-mx-1 block cursor-pointer list-none px-1 py-0.5 [&:hover]:bg-hover [&::-webkit-details-marker]:hidden">
+      <summary className={summaryClass}>
         <span className="flex min-w-0 flex-nowrap items-center gap-1.5 font-mono text-2xs leading-4 text-faint italic">
           <CaretRightIcon data-row-caret="" className="size-3 shrink-0 not-italic group-open/thinking:rotate-90" />
           {stepNo !== null && (
@@ -623,7 +643,7 @@ const ThinkingRow = memo(function ThinkingRow({
         </span>
       </summary>
       {fold.open && (
-        <div className="mt-1 mb-1 text-2xs leading-4 whitespace-pre-wrap text-faint italic">{item.text}</div>
+        <div className="mt-1 mb-1.5 pr-2.5 text-2xs leading-4 whitespace-pre-wrap text-faint italic">{item.text}</div>
       )}
     </details>
   );
@@ -664,7 +684,7 @@ const ItemRow = memo(function ItemRow({
   const bubbleModel = useContext(BubbleModelContext);
   const model = modelOf(item);
   const modelSaidAbove = model === null || model === bubbleModel;
-  const rowClass = inBubble ? "py-[3px]" : "border-b border-border px-4 py-[3px]";
+  const rowClass = inBubble ? "py-[3px]" : "px-4 py-1";
   if (item.kind === "tool_use" && item.agent && subagentSession) {
     return (
       <SubagentTool
@@ -712,7 +732,7 @@ const ItemRow = memo(function ItemRow({
     return (
       <SyntheticNotice
         item={item}
-        rowClass={inBubble ? "py-1" : "border-b border-border px-4 py-1.5"}
+        rowClass={inBubble ? "my-1 rounded-sm px-2.5 py-1.5" : "mx-4 my-1.5 rounded-md border border-border px-3 py-2"}
       />
     );
   }
@@ -745,13 +765,8 @@ const ItemRow = memo(function ItemRow({
     // Another session's message: signed by that session, not by the person.
     if (classified.kind === "peer") return <PeerMessageRow item={item} message={classified.message} inBubble={inBubble} />;
   }
-  return (
-    <div
-      className={cn(
-        inBubble ? "py-1" : "border-b border-border px-4 pt-2 pb-2.5",
-        !inBubble && item.role === "user" && "bg-raised",
-      )}
-    >
+  const messageBody = (
+    <>
       {/* In a bubble the wrapper already labelled the turn — unless it cannot
           have named this model, which is a subagent's message under a card. */}
       {inBubble ? (
@@ -773,27 +788,41 @@ const ItemRow = memo(function ItemRow({
         streaming={streaming}
       />
       {item.images && item.images.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap items-start gap-1.5">
+        <div className="mt-2 flex flex-wrap items-start gap-1.5">
           {item.images.map((p) => (
             <LightboxImage
               key={p}
               source={{ kind: "host", path: p }}
               alt={p}
               frameClassName="max-w-[min(15rem,100%)]"
-              thumbClassName="max-h-40 border border-border object-contain"
+              thumbClassName="max-h-40 rounded-sm border border-border object-contain"
             />
           ))}
         </div>
       )}
       {item.files && item.files.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-1.5">
+        <div className="mt-2 flex flex-wrap gap-1.5">
           {item.files.map((f) => (
             <FileChip key={f.path} name={f.name} path={f.path} />
           ))}
         </div>
       )}
       {item.truncated && <span data-signal="truncated" className="font-mono text-2xs text-warn-fg"> {t("…[truncated]")}</span>}
-    </div>
+    </>
   );
+
+  if (inBubble) {
+    return <div className="py-1">{messageBody}</div>;
+  }
+  if (item.role === "user") {
+    return (
+      <div className="px-4 py-1.5">
+        <div data-message-card="user" className="rounded-md border border-border bg-raised px-3.5 py-2.5">
+          {messageBody}
+        </div>
+      </div>
+    );
+  }
+  return <div className="px-4 py-2.5">{messageBody}</div>;
 });
 
