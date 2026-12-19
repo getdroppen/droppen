@@ -382,7 +382,7 @@ impl Sync {
         self.names.insert(stream, (summary.source().to_string(), summary.id().to_string()));
         let sig = summary.signature().await.ok_or("unreadable")?;
         let transcript = summary.transcript(&sig).await.ok_or("unreadable")?;
-        self.rebuild_session(&row, &*transcript, &sig, 0, true)
+        self.rebuild_session(&row, &*transcript, &sig, 0)
     }
 
     /// Copies of sessions outside the window go (relay-and-plans §3.4): the
