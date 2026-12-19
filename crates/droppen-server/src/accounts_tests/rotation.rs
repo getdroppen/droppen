@@ -76,7 +76,8 @@ fn only_limits_that_outlast_a_respawn_trigger_a_rotation() {
 async fn default_for(accounts: &AccountsStore, quota: &QuotaCache, default_id: &str, model: Option<&str>) -> String {
     let pool = pool_of(accounts, quota, AccountProvider::Claude).await;
     let family = accounts.logins().claude.model_family(model);
-    PoolView::new(&pool, family, droppen_accounts::rest::now_ms()).default_for_new_session(default_id, ahead_threshold_from_env())
+    let ahead = ahead_threshold_from_env();
+    PoolView::new(&pool, family, droppen_accounts::rest::now_ms()).default_for_new_session(default_id, ahead)
 }
 
 /// The same rule against a real store: the default resting under the

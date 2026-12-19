@@ -366,7 +366,16 @@ pub struct PoolView<'a> {
 }
 
 impl<'a> PoolView<'a> {
-    /// Create a read-only view over `pool` for sessions of `family` at `now_ms`.
+    /// Build a read-only selection view over `pool` for `family` at `now_ms`.
+    ///
+    /// `family` is `None` when the caller does not know which model family the
+    /// session will run; in that case the view conservatively avoids *every*
+    /// family-scoped rest rather than ignoring family rests (see [`rest_covers`]
+    /// and [`relevant`]).
+    ///
+    /// `now_ms` is the caller-supplied evaluation instant in epoch milliseconds;
+    /// every freshness, reset, and grace check on this view uses it directly
+    /// without reading a wall clock.
     pub fn new(pool: &'a [PoolAccount], family: Option<&'a str>, now_ms: i64) -> Self {
         Self { pool, family, now_ms }
     }
