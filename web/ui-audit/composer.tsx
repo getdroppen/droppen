@@ -50,12 +50,16 @@ const SYNTHETIC_MODELS: ModelList = {
 
 const FLAME_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#18181b"/><rect x="4" y="48" width="56" height="8" fill="#52525b"/><rect x="4" y="38" width="32" height="8" fill="#71717a"/><rect x="38" y="38" width="22" height="8" fill="#a1a1aa"/><rect x="8" y="28" width="20" height="8" fill="#d4d4d8"/><rect x="38" y="28" width="16" height="8" fill="#a1a1aa"/><rect x="40" y="18" width="10" height="8" fill="#f4f4f5"/></svg>`;
 
-function withSyntheticImage(base: Transport): Transport {
+function withSyntheticImage(base: Transport, holdSend = false): Transport {
   return {
     ...base,
     tunneled: true,
     fetch: async (input, opts) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (opts?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      if (holdSend && method === "POST" && /\/api\/sessions\/[^/]+\/[^/]+\/messages/.test(url)) {
+        return new Promise<Response>(() => undefined);
+      }
       if (url.includes("/api/fs/raw") || url.includes("flamegraph.png")) {
         return new Response(FLAME_SVG, { status: 200, headers: { "content-type": "image/svg+xml" } });
       }
@@ -68,6 +72,7 @@ function registerDevice(
   key: MachineKey,
   info: MachineInfo,
   customize: (state: ReturnType<typeof createDefaultMockState>, clock: ReturnType<typeof createClock>) => void,
+  holdSend = false,
 ) {
   const clock = createClock();
   const state = createDefaultMockState(clock);
@@ -78,7 +83,7 @@ function registerDevice(
     replyDelayMs: 0,
     reconnectHoldMs: Infinity,
   });
-  const transport = withSyntheticImage(server.transport);
+  const transport = withSyntheticImage(server.transport, holdSend);
   openMachine(key, transport, { ...server.driver, info: constantStore(info), hold: () => noop });
   return server;
 }
@@ -255,6 +260,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
       codex: null,
     };
 
+    const readOnlyCopy = scenario === "disabled" || offlinePrimary;
     const mainSummary = createSessionSummary(
       {
         id: SESSION_ID,
@@ -263,12 +269,9 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         cwd,
         gitBranch,
         updatedAt: clock.minutesAgo(1),
-        activity: scenario === "busy" ? "working" : "idle",
-        status: scenario === "busy" ? "working" : "idle",
-        resident: createResident({
-          phase: scenario === "busy" ? "working" : "idle",
-          turnStartedAt: scenario === "busy" ? clock.minutesAgo(1) : null,
-        }),
+        activity: "idle",
+        status: "idle",
+        resident: createResident({ phase: "idle", turnStartedAt: null }),
       },
       clock,
     );
@@ -300,21 +303,23 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         }),
       ],
       {
-        account: { id: ACCOUNT_WORK, label: "Work" },
-        contextTokens: 46_000,
+        account: readOnlyCopy ? undefined : { id: ACCOUNT_WORK, label: "Work" },
+        contextTokens: readOnlyCopy ? undefined : 46_000,
         contextWindow: 200_000,
-        canSend: scenario !== "disabled" && !offlinePrimary,
+        canSend: !readOnlyCopy,
         sendBlockReason: scenario === "disabled" ? "read-only preview" : null,
-        cliChoice: { model: "model-alpha", effort: "high", permission: "auto", at: clock.minutesAgo(2) },
-        checklist: {
-          done: 2,
-          total: 3,
-          items: [
-            { id: "1", title: "Handle trailing CR across chunks", status: "completed" },
-            { id: "2", title: "Add unit tests for split boundaries", status: "completed" },
-            { id: "3", title: "Verify throughput benchmark", status: "in_progress" },
-          ],
-        },
+        cliChoice: readOnlyCopy ? undefined : { model: "model-alpha", effort: "high", permission: "auto", at: clock.minutesAgo(2) },
+        checklist: readOnlyCopy
+          ? undefined
+          : {
+              done: 2,
+              total: 3,
+              items: [
+                { id: "1", title: "Handle trailing CR across chunks", status: "completed" },
+                { id: "2", title: "Add unit tests for split boundaries", status: "completed" },
+                { id: "3", title: "Verify throughput benchmark", status: "in_progress" },
+              ],
+            },
       },
     );
     state.sessions.set(sessionRecordKey("claude", SESSION_ID), record);
@@ -353,10 +358,12 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         state: "online",
         since: 0,
         canManage: true,
-        live: "live",
+        readOnly: scenario === "disabled",
+        live: scenario === "disabled" ? "copy" : "live",
         path: { kind: "relay", relay: "nrt-1", rttMs: 18 },
       },
       setupState,
+      scenario === "busy",
     );
     registerDevice(
       "m-runner",
@@ -379,6 +386,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
         state: "offline",
         since: 0,
         canManage: true,
+        readOnly: true,
         live: "copy",
         copyAsOf: Date.now() - 3 * 3600_000,
       },
@@ -387,7 +395,7 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
     setShell("hub", primaryKey);
   }
 
-  if (scenario === "attach" || scenario === "default") {
+  if (scenario === "attach" || scenario === "default" || scenario === "busy") {
     const key = sessionDraftKey({ machine: primaryKey, source: "claude", id: SESSION_ID });
     const draftAttachments =
       scenario === "attach"
@@ -399,7 +407,9 @@ export async function mountComposerAudit(query: URLSearchParams): Promise<void> 
     const draftText =
       scenario === "attach"
         ? "Also make finish() flush a lone trailing \\r at EOF, and cover it with a test."
-        : "Also make finish() flush a lone trailing \\r at EOF.";
+        : scenario === "busy"
+          ? "Run the benchmark suite across both chunk sizes."
+          : "Also make finish() flush a lone trailing \\r at EOF.";
     writeSessionDraft(localStorage, key, draftText, draftAttachments);
   }
 

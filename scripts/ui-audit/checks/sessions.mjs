@@ -504,12 +504,21 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     const box = document.querySelector("[data-session-view] textarea");
     const send = document.querySelector('[data-session-view] button[data-variant="primary"]');
+    const isVisible = (e) => {
+      if (!e) return false;
+      const r = e.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const s = getComputedStyle(e);
+      return s.display !== "none" && s.visibility !== "hidden";
+    };
     const composerBox = document.querySelector("[data-session-view] [data-composer]");
-    // The composer's bottom toolbar row (attach, model+effort, permission, send)
-    // and its tray run-context slot (quota, context, checklist).
+    // Only visible controls count: bottom toolbar row + visible tray slot (wide extra or narrow summary chip).
     const chips = document.querySelector("[data-session-view] [data-composer-bar]") ?? composerBox?.lastElementChild ?? null;
-    const trayExtra = document.querySelector("[data-session-view] [data-tray-extra]");
-    const chipRoots = [chips, trayExtra].filter(Boolean);
+    const trayExtraEl = document.querySelector("[data-session-view] [data-tray-extra]");
+    const traySummaryEl = document.querySelector("[data-session-view] [data-tray-summary]");
+    const trayExtraVisible = isVisible(trayExtraEl);
+    const traySummaryVisible = isVisible(traySummaryEl);
+    const visibleRoots = [chips, trayExtraVisible ? trayExtraEl : null].filter(Boolean);
     // The header's second row: the session's source, account, branch, model drift and size.
     const metadata = document.querySelector("[data-session-view] header")?.children[1] ?? null;
     // The chip that copies the name other agents message the session by.
@@ -529,20 +538,33 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
         cut: !name || name.scrollWidth > name.clientWidth,
       };
     }
+    const barText = chips ? chips.innerText.replace(/\s+/g, " ").trim() : "";
+    const modelTrigger = chips?.querySelector('[data-chip="model-effort"]');
+    const modelAriaDesc = modelTrigger?.getAttribute("aria-description") ?? "";
+    const visibleOpeners = (root) =>
+      [...root.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]')].filter(isVisible).length;
+    const visibleEnabled = (root) =>
+      [...root.querySelectorAll("button")].filter((b) => isVisible(b) && !b.disabled).length;
+    const visibleMarks = (root) =>
+      [...root.querySelectorAll("[data-signal]")].filter(isVisible).length;
     return {
       agentName,
       banner: words,
       composer: box ? { placeholder: box.getAttribute("placeholder"), editable: !box.disabled, send: send ? !send.disabled : null } : null,
       composerBox: rect(composerBox),
+      trayExtraVisible,
+      traySummaryVisible,
+      traySummaryText: traySummaryVisible ? traySummaryEl.innerText.replace(/\s+/g, " ").trim() : "",
       chips: chips
         ? {
             rect: rect(chips),
-            text: chipRoots.map((r) => (r.textContent ?? "").replace(/\s+/g, " ").trim()).filter(Boolean).join(" "),
-            // Every control that opens something: a picker, the quota's overview.
-            openers: chipRoots.reduce((n, r) => n + r.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]').length, 0),
-            // What in the row can still be pressed, and any mark it carries (the model list's fallback warning).
-            enabled: chipRoots.reduce((n, r) => n + [...r.querySelectorAll("button")].filter((b) => !b.disabled).length, 0),
-            marks: chipRoots.reduce((n, r) => n + r.querySelectorAll("[data-signal]").length, 0),
+            barText,
+            modelAriaDesc,
+            text: visibleRoots.map((r) => r.innerText.replace(/\s+/g, " ").trim()).filter(Boolean).join(" "),
+            // Every visible control that opens something: model+effort, permission, and visible quota/summary trigger.
+            openers: visibleRoots.reduce((n, r) => n + visibleOpeners(r), 0) + (traySummaryVisible ? 1 : 0),
+            enabled: visibleRoots.reduce((n, r) => n + visibleEnabled(r), 0),
+            marks: visibleRoots.reduce((n, r) => n + visibleMarks(r), 0),
             // What the row holds, and where: a value arriving moves what comes after it.
             items: [...chips.children].map((e) => ({ text: e.innerText.trim(), ...rect(e) })).filter((e) => e.w > 1),
           }
@@ -555,17 +577,33 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
     };
   });
+  // On narrow viewports (`!trayExtraVisible`) in live state, open the visible summary chip and verify its popover contents.
+  let summaryPopoverText = "";
+  if (live && !state.trayExtraVisible) {
+    if (state.traySummaryVisible) {
+      await page.locator("[data-session-view] [data-tray-summary]").click();
+      await page.waitForSelector("[data-tray-summary-popover]", { timeout: 3000 }).catch(() => undefined);
+      await page.waitForTimeout(150);
+      summaryPopoverText = await page.evaluate(() => {
+        const pop = document.querySelector("[data-tray-summary-popover]");
+        return pop ? pop.innerText.replace(/\s+/g, " ").trim() : "";
+      });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+    }
+  }
   if (state.agentName) state.agentName.corners = await cornerProblems(page, "[data-session-view] header [data-agent-name]");
   const tag = `${variant === "copy" ? "" : `-${variant}`}${lang === "en" ? "" : `-${lang}`}`;
   await snap(page, { path: `${out}/session-from-copy${tag}-${theme}-${view.name}.png`, animations: "disabled" });
   const { text, ...measured } = state;
-  results.push({ mode: `session-from-copy${variant === "copy" ? "" : `-${variant}`}`, lang, theme, viewport: view.name, ...measured });
+  results.push({ mode: `session-from-copy${variant === "copy" ? "" : `-${variant}`}`, lang, theme, viewport: view.name, ...measured, summaryPopoverText });
   const where = { lang, state: variant };
   if (!text.includes(COPY_FIRST_WORDS) || !text.includes(COPY_LAST_WORDS)) fail("session-from-copy.transcript", where, "the copy's transcript drawn, first item to last");
   if (state.opening > 0) fail("session-from-copy.opening", { ...where, opening: state.opening }, "no loading line over a drawn transcript");
   if (state.overflow.doc > state.overflow.win + 1) fail("session-from-copy.overflow", { ...where, ...state.overflow }, "no horizontal overflow");
   const c = state.composer;
   const chipWords = state.chips?.text ?? "";
+  const barWords = state.chips?.barText ?? "";
   const header = state.metadata?.text ?? "";
   // The agent name: the live machine's, on a 20px mono 11px chip in the
   // metadata row, whole, its corner on the ladder, with its tooltip; never the copy's.
@@ -593,9 +631,12 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     }
     // The row as it is while the machine's state is not in, with attach (and
     // the camera, on a phone) and send disabled as the read-only box has them.
-    const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => chipWords.includes(w));
-    if (!state.chips || chipWords !== "" || state.chips.openers > 0 || state.chips.enabled > 0 || state.chips.marks > 0) {
-      fail("session-from-copy.offline-chips", { ...where, chips: state.chips, shown: shownWords }, "no model, effort, permission, quota or context in the composer's row, no mark, and nothing there to press or open");
+    // On mobile the offline tray summary chip may surface connection state alone — never quota/context/model/effort/permission.
+    const visibleOfflineText = [chipWords, state.traySummaryText].filter(Boolean).join(" ");
+    const shownWords = [...COPY_DEFAULT_WORDS, ...COPY_OWN_WORDS].filter((w) => visibleOfflineText.includes(w));
+    const barOpeners = state.chips ? state.chips.openers - (state.traySummaryVisible ? 1 : 0) : 0;
+    if (!state.chips || chipWords !== "" || barOpeners > 0 || state.chips.enabled > 0 || state.chips.marks > 0 || shownWords.length > 0) {
+      fail("session-from-copy.offline-chips", { ...where, chips: state.chips, traySummaryText: state.traySummaryText, shown: shownWords }, "no model, effort, permission, quota or context in the composer's row, no mark, and nothing there to press or open");
     }
     if (header.includes(COPY_ACCOUNT_WORDS) || header.includes(COPY_UNBOUND_WORDS[lang])) {
       fail("session-from-copy.offline-account", { ...where, header }, "no account in the header while the page is on the copy");
@@ -607,10 +648,17 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     if (!c || c.placeholder === COPY_COMPOSER_WORDS[lang] || !c.editable) {
       fail("session-from-copy.live-composer", { ...where, composer: c }, "an editable box that no longer waits for the session");
     }
-    const missing = COPY_OWN_WORDS.filter((w) => !chipWords.includes(w));
-    const defaults = COPY_DEFAULT_WORDS.filter((w) => chipWords.includes(w));
-    if (missing.length || defaults.length || CJK.test(chipWords) || (state.chips?.openers ?? 0) < 3) {
-      fail("session-from-copy.live-chips", { ...where, chips: state.chips, missing, defaults }, `the session's own ${COPY_OWN_WORDS.join(", ")}, untranslated, and its model, effort and permission pickers`);
+    if (!state.trayExtraVisible && (!state.traySummaryVisible || !summaryPopoverText)) {
+      fail("session-from-copy.live-summary", { ...where, traySummaryVisible: state.traySummaryVisible, summaryPopoverText }, "visible narrow tray summary chip opening its details popover on mobile");
+    }
+    // Visible surface combines the composer bar, visible wide tray (or opened mobile summary popover), and the model trigger's aria-description for mobile's short effort label.
+    const liveSurface = state.trayExtraVisible
+      ? chipWords
+      : [barWords, state.chips?.modelAriaDesc ?? "", summaryPopoverText].filter(Boolean).join(" ");
+    const missing = COPY_OWN_WORDS.filter((w) => !liveSurface.includes(w));
+    const defaults = COPY_DEFAULT_WORDS.filter((w) => liveSurface.includes(w));
+    if (missing.length || defaults.length || CJK.test(barWords) || (state.chips?.openers ?? 0) < 3) {
+      fail("session-from-copy.live-chips", { ...where, chips: state.chips, summaryPopoverText, missing, defaults }, `the session's own ${COPY_OWN_WORDS.join(", ")}, untranslated, and its model, effort and permission pickers`);
     }
     if (!header.includes(COPY_ACCOUNT_WORDS)) fail("session-from-copy.live-account", { ...where, header }, `the account the session runs on, "${COPY_ACCOUNT_WORDS}"`);
     return state;

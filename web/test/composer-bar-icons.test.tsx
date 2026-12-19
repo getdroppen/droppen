@@ -17,15 +17,19 @@ import {
   CalendarDotsIcon,
   ClockIcon,
   CpuIcon,
+  GaugeIcon,
   ShieldCheckIcon,
   ShieldWarningIcon,
   StackIcon,
   TimerIcon,
+  WarningIcon,
 } from "@phosphor-icons/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
+import { GlyphIcon } from "../src/components/glyph.js";
+import { cliGlyph } from "../src/components/source-icon.js";
 import { QuotaGauges } from "../src/features/accounts/quota-bits.js";
 import type { QuotaWindow } from "../src/features/accounts/use-accounts.js";
 import {
@@ -35,6 +39,7 @@ import {
   ModelSelect,
   PERMISSION_OPTIONS,
 } from "../src/features/sessions/composer-controls.js";
+import { TraySummaryChip } from "../src/features/sessions/composer-tray-summary.js";
 import { MachineProvider } from "../src/lib/machines/context.js";
 import { LOCAL } from "../src/lib/machines/key.js";
 import { mq } from "../src/lib/machines/query.js";
@@ -50,7 +55,10 @@ function iconBody(node: React.ReactElement): string {
   return match[1]!;
 }
 
+const SVG_CLAUDE_GLYPH = iconBody(<GlyphIcon glyph={cliGlyph("claude")} />);
 const SVG_CPU = iconBody(<CpuIcon />);
+const SVG_GAUGE = iconBody(<GaugeIcon />);
+const SVG_WARNING = iconBody(<WarningIcon />);
 const SVG_SHIELD_CHECK = iconBody(<ShieldCheckIcon />);
 const SVG_SHIELD_WARNING = iconBody(<ShieldWarningIcon />);
 const SVG_CLOCK = iconBody(<ClockIcon />);
@@ -124,7 +132,14 @@ function makeChoice(permission: string, extra: Record<string, unknown> = {}) {
   };
 }
 
-test("ComposerChoiceChips renders merged model+effort chip icons and ShieldCheckIcon/ShieldWarningIcon without altering text or aria-labels", async () => {
+function spanByDataAttr(html: string, attr: string): { attrs: string; inner: string } {
+  const re = new RegExp(`<span([^>]*${attr}[^>]*)>(.*?)<\\/span>`, "s");
+  const match = html.match(re);
+  assert.ok(match, `expected span matching ${attr} in:\n${html}`);
+  return { attrs: match[1]!, inner: match[2]! };
+}
+
+test("ComposerChoiceChips renders agent/CpuIcon, 4-bar effort meter, separate raw model & effort values, accessible names, and ShieldCheckIcon/ShieldWarningIcon", async () => {
   await i18n.changeLanguage("en");
 
   const safeHtml = draw(<ComposerChoiceChips source="claude" choice={makeChoice("acceptEdits")} />);
@@ -132,23 +147,77 @@ test("ComposerChoiceChips renders merged model+effort chip icons and ShieldCheck
   const safePermBtn = buttonByAriaLabel(safeHtml, "permission");
 
   assert.match(modelBtn.attrs, /data-chip="model-effort"/, "merged model+effort chip");
+  assert.match(
+    modelBtn.attrs,
+    /aria-description="model: claude-opus-5-5 · effort: xhigh"/,
+    "accessible description names both model and effort",
+  );
+  assert.ok(modelBtn.inner.includes(SVG_CLAUDE_GLYPH), "CLI model+effort chip renders the CLI glyph");
   assert.ok(safePermBtn.inner.includes(SVG_SHIELD_CHECK), "safe permission chip renders ShieldCheckIcon");
   assert.ok(!safePermBtn.inner.includes(SVG_SHIELD_WARNING), "safe permission chip does not render ShieldWarningIcon");
+
+  // 4-bar neutral effort meter is present, decorative, and lights all 4 bars for `xhigh`.
+  const meterMatch = modelBtn.inner.match(/<span[^>]*data-effort-meter="xhigh"[^>]*>(.*?)<\/span>/s);
+  assert.ok(meterMatch, "merged chip renders 4-bar effort meter for xhigh");
+  assert.match(modelBtn.inner, /data-effort-meter="xhigh"[^>]*data-effort-level="4"/, "xhigh lights level 4");
+  assert.match(modelBtn.inner, /aria-hidden="true"[^>]*data-effort-meter="xhigh"/, "effort meter is aria-hidden");
+  assert.equal((modelBtn.inner.match(/data-bar-lit="true"/g) ?? []).length, 4, "4 lit bars for xhigh");
+
+  // Model, effort, and permission visible values are verified separately (never concatenated).
+  const modelSpan = spanByDataAttr(modelBtn.inner, 'data-model-value=""');
+  const effortSpan = spanByDataAttr(modelBtn.inner, 'data-effort-value=""');
+  const effortShortSpan = spanByDataAttr(modelBtn.inner, 'data-effort-short=""');
+  assert.equal(visibleText(modelSpan.inner), "claude-opus-5-5", "model visible text stays exact");
+  assert.equal(visibleText(effortSpan.inner), "xhigh", "effort visible text stays exact");
+  assert.equal(visibleText(effortShortSpan.inner), "XH", "mobile short effort label distinguishes xhigh");
+  assert.match(effortShortSpan.attrs, /aria-hidden="true"/, "mobile short effort label does not duplicate screen-reader text");
+  assert.equal(visibleText(safePermBtn.inner), "acceptEdits", "permission visible text stays exact");
 
   // ACP source falls back to CpuIcon on the merged chip.
   const acpHtml = draw(<ComposerChoiceChips source="acp" choice={makeChoice("acceptEdits")} />);
   const acpModelBtn = buttonByAriaLabel(acpHtml, "model");
   assert.ok(acpModelBtn.inner.includes(SVG_CPU), "ACP model chip renders CpuIcon");
 
-  // Pure decorative SVGs: aria-hidden="true", no <title>, and raw visible text untouched.
-  for (const [name, btn, expectedText] of [
-    ["model+effort", modelBtn, "claude-opus-5-5xhigh"],
-    ["permission", safePermBtn, "acceptEdits"],
+  // Pure decorative SVGs: aria-hidden="true" and no <title>.
+  for (const [name, btn] of [
+    ["model+effort", modelBtn],
+    ["acp model+effort", acpModelBtn],
+    ["permission", safePermBtn],
   ] as const) {
-    assert.equal(visibleText(btn.inner), expectedText, `${name} chip visible text stays exact`);
     assert.doesNotMatch(btn.inner, /<title>/, `${name} chip icon has no <title>`);
     assert.match(btn.inner, /<svg[^>]*aria-hidden="true"/, `${name} chip icon is aria-hidden`);
   }
+
+  // Narrow tray summary chip renders GaugeIcon at rest and WarningIcon on alert.
+  const healthyInfo = {
+    key: LOCAL,
+    name: "Workstation",
+    state: "online" as const,
+    since: 0,
+    canManage: true,
+    live: "live" as const,
+    path: { kind: "direct" as const, rttMs: 12 },
+  };
+  const summaryOkHtml = draw(
+    <TraySummaryChip
+      info={healthyInfo}
+      summary={{ kind: "session", quota: null, checklist: null, contextTokens: 40_000, contextWindow: 200_000 }}
+    />,
+  );
+  const summaryOkBtn = buttonByAriaLabel(summaryOkHtml, "run details");
+  assert.ok(summaryOkBtn.inner.includes(SVG_GAUGE), "healthy TraySummaryChip renders GaugeIcon");
+  assert.doesNotMatch(summaryOkBtn.inner, /<title>/, "TraySummaryChip icon has no <title>");
+  assert.match(summaryOkBtn.inner, /<svg[^>]*aria-hidden="true"/, "TraySummaryChip icon is aria-hidden");
+
+  const summaryWarnHtml = draw(
+    <TraySummaryChip
+      info={healthyInfo}
+      summary={{ kind: "session", quota: null, checklist: null, contextTokens: 180_000, contextWindow: 200_000 }}
+    />,
+  );
+  const summaryWarnBtn = buttonByAriaLabel(summaryWarnHtml, "run details");
+  assert.ok(summaryWarnBtn.inner.includes(SVG_WARNING), "alerting TraySummaryChip renders WarningIcon");
+  assert.match(summaryWarnBtn.attrs, /data-signal="failed"/, "high context surfaces failed signal");
 
   // Danger permission mode (`bypassPermissions`) swaps to ShieldWarningIcon tinted danger.
   const dangerHtml = draw(<ComposerChoiceChips source="claude" choice={makeChoice("bypassPermissions")} />);

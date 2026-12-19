@@ -90,17 +90,19 @@ function effortValue(): string {
   return el.textContent ?? "";
 }
 
-/** Each effort option inside the open merged model+effort popover. */
-async function effortRows(): Promise<{ label: string; hint: string | null }[]> {
+/** Each effort option inside the open merged model+effort popover, located by its localized group name. */
+async function effortRows(using: I18n = i18n): Promise<{ label: string; hint: string | null }[]> {
   await press(modelEffortChip());
-  const group = [...document.querySelectorAll<HTMLElement>('[data-composer-model-popover] [role="radiogroup"]')].find(
-    (g) => !g.closest("[hidden]"),
-  );
-  assert.ok(group, "the effort group is open");
-  return [...group.querySelectorAll<HTMLElement>('[role="radio"]')].map((row) => ({
-    label: row.textContent ?? "",
-    hint: null,
-  }));
+  const effortName = using.t("effort");
+  const group = [
+    ...document.querySelectorAll<HTMLElement>(`[data-composer-model-popover] [role="radiogroup"][aria-label="${effortName}"]`),
+  ].find((g) => !g.closest("[hidden]"));
+  assert.ok(group, `the "${effortName}" effort group is open`);
+  return [...group.querySelectorAll<HTMLElement>('[role="radio"]')].map((row) => {
+    const text = row.textContent ?? "";
+    const hint = row.querySelector("[data-option-hint]")?.textContent ?? null;
+    return { label: hint && text.endsWith(hint) ? text.slice(0, -hint.length) : text, hint };
+  });
 }
 
 /** Each row of the list `trigger` opens: its name, apart from what it says after it. */
@@ -244,7 +246,7 @@ test("a table that translates the identifiers, or the words #724 named them with
   assert.equal(effortValue(), "xhigh");
   assert.equal(chip(poisoned.t("permission")).textContent, "bypassPermissions");
   await render(<ComposerChoiceChips source="claude" choice={cliChoice("claude", CLAUDE_EFFORTS, "low", "plan")} />, poisoned);
-  assert.deepEqual((await effortRows()).map((r) => r.label), CLAUDE_EFFORTS);
+  assert.deepEqual((await effortRows(poisoned)).map((r) => r.label), CLAUDE_EFFORTS);
   await render(<ComposerChoiceChips source="claude" choice={cliChoice("claude", CLAUDE_EFFORTS, "low", "plan")} />, poisoned);
   assert.deepEqual((await rows(chip(poisoned.t("permission")))).map((r) => r.label), PERMISSION_OPTIONS.claude);
   await render(<ComposerChoiceChips source="codex" choice={cliChoice("codex", EFFORT_FALLBACK.codex, "high", "full-access")} />, poisoned);
