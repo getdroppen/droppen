@@ -4,11 +4,13 @@
  * guide's "More"), `inputs` (the input rail with its card and its list, and
  * the header's list button: a popover, or a bottom sheet under a finger),
  * `search` (a session's search bar and its list of matches), `dialog` (the
- * shared dialog), `notices` (the guide's toast over the download list) and
- * `security` (the security page, whose contents open as a sheet below
- * 1280px); `header` is a session's own view, its turn running for weeks with
- * two messages queued, the longest status its header's first row has to fit
- * beside the title and the header's buttons. The real components with
+ * shared dialog), `notices` (the guide's toast over the download list),
+ * `screen-notices` (a screen's sync notices over its panes), `switcher` (the
+ * cloud bar's device switch, three devices, the one in view not the main
+ * one) and `security` (the security page, whose contents open as a sheet
+ * below 1280px); `header` is a session's own view, its turn running for weeks
+ * with two messages queued, the longest status its header's first row has to
+ * fit beside the title and the header's buttons. The real components with
  * synthetic props; the check
  * (`scripts/ui-audit/checks/overlays.mjs`) opens each one. 100% synthetic data.
  */
@@ -16,12 +18,16 @@ import "@/index.css";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { ScreensContext, type ScreensApi } from "@/app/screens";
 import { TransferList, type Transfer } from "@/components/blob-transfers";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription } from "@/components/ui/dialog";
 import { RowMenu, type RowMenuItem } from "@/components/ui/row-menu";
 import { Button } from "@/components/ui/button";
+import { MachineSwitcher } from "@/features/cloud/cloud-bar";
+import type { HubShell } from "@/features/cloud/hub-shell";
 import SecurityPage from "@/features/landing/security/security";
+import { ScreenSyncNotices } from "@/features/screens/screen-frames";
 import type { SessionInput } from "@/features/sessions/input-index";
 import { InputListButton, InputRail } from "@/features/sessions/input-rail";
 import { SessionActionsMenu } from "@/features/sessions/session-actions-menu";
@@ -34,6 +40,9 @@ import { IDLE_CARD } from "@/features/setup/tools-model";
 import { SetupToasts, showSetupToast } from "@/features/setup/toast";
 import type { SetupTool, ToolsReport } from "@/features/setup/types";
 import { applyLanguage, type LanguagePref } from "@/i18n";
+import { setCurrentShell } from "@/lib/machines/registry";
+import type { AppShell, MachineInfo } from "@/lib/machines/runtime";
+import { constantStore } from "@/lib/machines/store";
 import { createResident, createTranscriptItem } from "../fixtures/datasets/sessions";
 import { sessionRecordKey } from "../fixtures/mock-transport";
 import { clearLocalStorageSafely, mountMockMachine, noop, renderAuditApp } from "./harness";
@@ -275,6 +284,67 @@ function NoticesPart() {
   );
 }
 
+const SCREEN_ID = "fixture-screen";
+/** A screen's state as its notices read it: replaced by another device's copy, and its other devices' panes dropped by an older device. */
+const SCREENS = {
+  conflictNoticeAt: () => BASE_MS,
+  dismissConflictNotice: noop,
+  machinesDropped: () => true,
+  dismissMachinesDropped: noop,
+  isScreenUnsaved: () => false,
+  screenSaveError: () => null,
+} as unknown as ScreensApi;
+
+/** A screen's panes with both of its sync notices over them. */
+function ScreenNoticesPart() {
+  return (
+    <div data-fixture-root="" className="relative h-full bg-bg p-4 text-xs text-muted">
+      {PREVIEWS[3]}
+      <ScreensContext.Provider value={SCREENS}>
+        <ScreenSyncNotices id={SCREEN_ID} />
+      </ScreensContext.Provider>
+    </div>
+  );
+}
+
+const SWITCHER_MACHINES: readonly MachineInfo[] = [
+  { key: "studio-mac", name: "studio-mac", state: "online", since: 0, canManage: true, live: "copy" },
+  { key: "macbook-air", name: "macbook-air", state: "online", since: 0, canManage: true, live: "live" },
+  { key: "build-box", name: "build-box", state: "offline", since: 0, canManage: true, live: "copy", copyAsOf: BASE_MS },
+];
+const switcherMachines = constantStore(SWITCHER_MACHINES);
+/** What the switcher reads of droppen.app's shell: the account's devices, the main one, and the account (its hints). */
+const SWITCHER_SHELL = {
+  kind: "hub" as const,
+  home: "studio-mac",
+  account: { account: "fixture-account", isAdmin: true },
+  machines: () => switcherMachines,
+  runtime: () => {
+    throw new Error("the switcher fixture opens no device");
+  },
+  machine: () => null,
+  setMain: noop,
+};
+
+/** The cloud bar's device switch on the device in view (not the main one), under a router of its own: it navigates. */
+async function mountSwitcher(): Promise<void> {
+  mountMockMachine();
+  setCurrentShell(SWITCHER_SHELL as unknown as AppShell);
+  const rootRoute = createRootRoute({
+    component: () => (
+      <div data-fixture-root="" className="h-full bg-bg p-4 text-fg">
+        <div data-overlay-host="switcher" className="flex h-8 items-center gap-2 border-b border-border font-mono text-2xs">
+          macbook-air
+          <MachineSwitcher shell={SWITCHER_SHELL as unknown as HubShell} current="macbook-air" />
+        </div>
+      </div>
+    ),
+  });
+  const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/"] }) });
+  await router.load();
+  renderAuditApp(<RouterProvider router={router} />, { icons: true });
+}
+
 /** The shared mock's working session, its turn 33 days 23 hours old with two messages queued behind it. */
 const WORKING_ID = "sess-design-tokens";
 
@@ -308,6 +378,7 @@ export async function mountOverlays(query: URLSearchParams): Promise<void> {
   await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");
   const part = query.get("part") ?? "menus";
   if (part === "header") return mountWorkingSession();
+  if (part === "switcher") return mountSwitcher();
   mountMockMachine();
   if (part === "notices") showSetupToast("The release checklist is ready to review.", undefined, 3_600_000);
   const page =
@@ -319,6 +390,8 @@ export async function mountOverlays(query: URLSearchParams): Promise<void> {
       <DialogPart />
     ) : part === "notices" ? (
       <NoticesPart />
+    ) : part === "screen-notices" ? (
+      <ScreenNoticesPart />
     ) : part === "security" ? (
       <div data-fixture-root="" className="h-full">
         <SecurityPage />

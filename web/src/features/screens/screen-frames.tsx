@@ -17,7 +17,7 @@ import { useVisited } from "@/lib/use-visited";
  * out of the way — neither blocks the panes, and the rail carries the unsaved
  * mark too where there is a rail.
  */
-function ScreenSyncNotices({ id }: { id: string }) {
+export function ScreenSyncNotices({ id }: { id: string }) {
   const { t } = useTranslation();
   const { isScreenUnsaved, screenSaveError, conflictNoticeAt, dismissConflictNotice, machinesDropped, dismissMachinesDropped } = useScreens();
   const noticeAt = conflictNoticeAt(id);
