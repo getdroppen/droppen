@@ -1071,13 +1071,12 @@ function BoundAccountRest({ accountId }: { accountId: string | null | undefined 
 }
 
 /** Shared quota snapshot + panel data for both inline ComposerQuota and the narrow tray summary popover. */
-export function useComposerQuotaData(source: Source, accountId?: string | null, enabled = true) {
+export function useComposerQuotaData(source: Source, accountId?: string | null) {
   const { t } = useTranslation();
-  const activeQuery = enabled && source !== "acp";
-  const { data } = useQuota({ enabled: activeQuery });
+  const { data } = useQuota();
   const localSupport = useLocalAccountSupport();
   const allowLegacy = localSupport.ready && !localSupport.supported;
-  if (!activeQuery) return null;
+  if (source === "acp") return null;
 
   const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === source);
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : (accounts.find((a) => a.kind === "local") ?? null);
@@ -1145,9 +1144,14 @@ export function ComposerQuotaView({ quota }: { quota: ComposerQuotaData }) {
   );
 }
 
-export function ComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
+function ActiveComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
   const quota = useComposerQuotaData(source, accountId);
   return quota ? <ComposerQuotaView quota={quota} /> : null;
+}
+
+export function ComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
+  if (source === "acp") return null;
+  return <ActiveComposerQuota source={source} accountId={accountId} />;
 }
 
 export { ChecklistChip, ContextRing } from "./composer-status";

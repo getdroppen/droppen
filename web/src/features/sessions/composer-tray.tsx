@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
-import { ComposerQuotaView, useComposerQuotaData } from "@/features/sessions/composer-controls";
+import { ComposerQuotaView, useComposerQuotaData, type ComposerQuotaData } from "@/features/sessions/composer-controls";
 import { ChecklistChipView, ContextRing, useChecklist } from "@/features/sessions/composer-status";
 import { TraySummaryChip, type TraySummaryData } from "@/features/sessions/composer-tray-summary";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
@@ -23,6 +23,7 @@ import { useInfoOf, useMachine } from "@/lib/machines/context";
 import type { MachineInfo } from "@/lib/machines/runtime";
 
 type Source = components["schemas"]["Source"];
+type Checklist = components["schemas"]["Checklist"];
 
 /** Shared tray chip look: 32px tall, 4px corners (concentric inside 8px tray at 4px inset), truncatable. */
 export const TRAY_CHIP_CLASS =
@@ -153,26 +154,19 @@ export function ComposerTrayTop({
   );
 }
 
-/** Presentational tray top bar for an existing session composer (lifts shared quota & checklist queries once). */
-export function SessionComposerTray({
-  source,
-  id,
+function SessionComposerTrayBody({
   detail,
   chat,
-  toolTick,
+  checklist,
+  quota,
   stateIn,
 }: {
-  source: Source;
-  id: string;
   detail: FeedState;
   chat: boolean;
-  toolTick: number;
+  checklist: Checklist | null;
+  quota: ComposerQuotaData | null;
   stateIn: boolean;
 }) {
-  // Lifted once so desktop inline controls and the narrow summary chip share
-  // a single checklist timer and strictly gate quota probing on `stateIn`.
-  const quota = useComposerQuotaData(source, detail.account?.id ?? null, stateIn);
-  const checklist = useChecklist(source, id, toolTick);
   return (
     <ComposerTrayTop
       cwd={chat ? null : detail.summary.cwd}
@@ -193,4 +187,45 @@ export function SessionComposerTray({
       }}
     />
   );
+}
+
+/** Mounted only when `stateIn && source !== "acp"` so neither `useQuota` nor `useLocalAccountSupport` probes early. */
+function LiveSessionComposerTray({
+  source,
+  detail,
+  chat,
+  checklist,
+}: {
+  source: Source;
+  detail: FeedState;
+  chat: boolean;
+  checklist: Checklist | null;
+}) {
+  const quota = useComposerQuotaData(source, detail.account?.id ?? null);
+  return <SessionComposerTrayBody detail={detail} chat={chat} checklist={checklist} quota={quota} stateIn />;
+}
+
+/** Presentational tray top bar for an existing session composer (lifts shared checklist once and mounts quota only when live). */
+export function SessionComposerTray({
+  source,
+  id,
+  detail,
+  chat,
+  toolTick,
+  stateIn,
+}: {
+  source: Source;
+  id: string;
+  detail: FeedState;
+  chat: boolean;
+  toolTick: number;
+  stateIn: boolean;
+}) {
+  // Checklist stays in the outer tray so wide and narrow layouts share one
+  // refetch timer across stateIn changes; quota hooks mount only when stateIn.
+  const checklist = useChecklist(source, id, toolTick);
+  if (stateIn && source !== "acp") {
+    return <LiveSessionComposerTray source={source} detail={detail} chat={chat} checklist={checklist} />;
+  }
+  return <SessionComposerTrayBody detail={detail} chat={chat} checklist={checklist} quota={null} stateIn={stateIn} />;
 }

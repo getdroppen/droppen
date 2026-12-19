@@ -63,7 +63,7 @@ function ConnectionSection({ info }: { info: MachineInfo }) {
   if (path?.relay) parts.push(path.relay);
   if (path && path.rttMs !== null) parts.push(`${Math.round(path.rttMs)} ms`);
   return (
-    <div className="flex flex-col gap-1">
+    <div data-summary-section="connection" className="flex flex-col gap-1">
       <div className="text-xs font-medium text-faint first-letter:uppercase">{t("connection")}</div>
       <div className="flex items-center justify-between gap-2 rounded-sm border border-border px-2.5 py-1.5 font-mono text-2xs">
         <span className="flex min-w-0 items-center gap-1.5 text-fg">
@@ -103,16 +103,17 @@ function SessionTraySummaryChip({
   if (!activeQuota && pct === null && !checklist && !hasConnection) return null;
 
   const tightest = activeQuota ? tightestWindow(activeQuota.gaugeWindows) : null;
+  const windowDoubt = tightest ? (activeQuota?.gaugeDoubt ?? null) : null;
   const quotaAlert: AlertLevel = activeQuota?.isBlocked || (tightest && tightest.remainingPercent <= 10)
     ? "failed"
-    : (tightest && tightest.remainingPercent <= 30) || activeQuota?.gaugeDoubt
+    : (tightest && tightest.remainingPercent <= 30) || windowDoubt
       ? "warn"
       : null;
   const ctxAlert: AlertLevel = pct !== null ? contextSignal(pct) : null;
   const alert: AlertLevel = worseAlert(offline ? "failed" : null, worseAlert(quotaAlert, ctxAlert));
 
   const formatQuotaPct = (p: number) =>
-    `${Math.round(p)}%${activeQuota?.gaugeDoubt ? "~" : ""}${activeQuota?.isBlocked ? "!" : ""}`;
+    `${Math.round(p)}%${windowDoubt ? "~" : ""}${activeQuota?.isBlocked ? "!" : ""}`;
 
   const chipText = offline
     ? t("offline")
@@ -138,11 +139,11 @@ function SessionTraySummaryChip({
       onOpenChange={setOpen}
       alert={alert}
       label={chipText}
-      title={activeQuota?.gaugeDoubt ?? undefined}
+      title={windowDoubt ?? undefined}
     >
       <ConnectionSection info={info} />
       {pct !== null && data.contextTokens !== null && data.contextTokens !== undefined && (
-        <div className="flex flex-col gap-1">
+        <div data-summary-section="context" className="flex flex-col gap-1">
           <div className="text-xs font-medium text-faint first-letter:uppercase">{t("context")}</div>
           <div
             data-signal={ctxAlert ?? undefined}
@@ -164,13 +165,13 @@ function SessionTraySummaryChip({
         </div>
       )}
       {activeQuota && (
-        <div className="flex flex-col gap-1">
+        <div data-summary-section="quota" className="flex flex-col gap-1">
           <div className="text-xs font-medium text-faint first-letter:uppercase">{t("subscription quota")}</div>
           <ComposerQuotaPanel quota={activeQuota} />
         </div>
       )}
       {checklist && (
-        <div className="flex flex-col gap-1">
+        <div data-summary-section="checklist" className="flex flex-col gap-1">
           <div className="flex items-center justify-between text-xs font-medium text-faint">
             <span className="first-letter:uppercase">{t("task checklist")}</span>
             <span className="font-mono text-2xs tabular-nums">
@@ -204,13 +205,13 @@ function NewSessionTraySummaryChip({
   const resolved = account ? resolveAccountTrigger(account, data.quota, t) : null;
   const summaryWin = resolved?.summary ?? null;
   const signedOut = resolved?.signedOutPick ?? false;
-  const doubt = resolved?.doubt ?? null;
+  const windowDoubt = summaryWin ? (resolved?.doubt ?? null) : null;
   const blocked = resolved?.blocked ?? false;
-  const doubtTitle = doubt ? quotaDoubtLabel(doubt, t) : null;
+  const doubtTitle = windowDoubt ? quotaDoubtLabel(windowDoubt, t) : null;
 
   const quotaAlert: AlertLevel = blocked || (summaryWin && summaryWin.remainingPercent <= 10)
     ? "failed"
-    : signedOut || doubt !== null || (summaryWin && summaryWin.remainingPercent <= 30)
+    : signedOut || windowDoubt !== null || (summaryWin && summaryWin.remainingPercent <= 30)
       ? "warn"
       : null;
   const alert: AlertLevel = worseAlert(offline ? "failed" : null, quotaAlert);
@@ -225,7 +226,7 @@ function NewSessionTraySummaryChip({
   const chipMetric = offline
     ? undefined
     : summaryWin
-      ? `${Math.round(summaryWin.remainingPercent)}%${doubt ? "~" : ""}${blocked ? "!" : ""}`
+      ? `${Math.round(summaryWin.remainingPercent)}%${windowDoubt ? "~" : ""}${blocked ? "!" : ""}`
       : blocked
         ? "!"
         : undefined;
@@ -241,7 +242,7 @@ function NewSessionTraySummaryChip({
     >
       <ConnectionSection info={info} />
       {account && (
-        <div className="flex flex-col gap-1">
+        <div data-summary-section="account" className="flex flex-col gap-1">
           <div className="text-xs font-medium text-faint first-letter:uppercase">{t("account")}</div>
           <AccountRows
             {...account}

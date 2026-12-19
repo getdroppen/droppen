@@ -76,16 +76,69 @@ export function EffortMeter({
   );
 }
 
-/** Find next index starting after `from` whose label begins with `char` (case-insensitive, wrapping). */
-function nextTypeaheadIndex(labels: readonly string[], from: number, char: string): number {
-  if (labels.length === 0) return -1;
-  const needle = char.toLowerCase();
-  const start = from >= 0 ? from : -1;
-  for (let offset = 1; offset <= labels.length; offset++) {
-    const idx = (start + offset) % labels.length;
-    if (labels[idx]?.toLowerCase().startsWith(needle)) return idx;
+const TYPEAHEAD_RESET_MS = 500;
+
+interface TypeaheadState {
+  group: "model" | "effort" | null;
+  query: string;
+  lastMatchIdx: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+/**
+ * Closed, wrapping typeahead matching Base UI Select semantics:
+ * - A fresh search starts after `selectedIdx` (the currently chosen option) and
+ *   wraps around the full list (e.g. chosen `xhigh` -> Home -> `m` -> `max`,
+ *   second `m` -> `medium`).
+ * - Repeated same-letter presses cycle from after `lastMatchIdx` unless a
+ *   literal repeated-letter prefix exists.
+ * - Distinct characters within `TYPEAHEAD_RESET_MS` accumulate a multi-char
+ *   prefix and search inclusively from `lastMatchIdx`, wrapping across the list.
+ */
+function findTypeaheadMatch(
+  labels: readonly string[],
+  selectedIdx: number,
+  prevQuery: string,
+  prevMatchIdx: number,
+  char: string,
+): { match: number; nextQuery: string } {
+  const n = labels.length;
+  if (n === 0) return { match: -1, nextQuery: "" };
+  const ch = char.toLowerCase();
+  const combined = prevQuery + ch;
+
+  const searchAfter = (from: number, needle: string): number => {
+    const start = from >= 0 && from < n ? from : -1;
+    for (let offset = 1; offset <= n; offset++) {
+      const idx = (start + offset) % n;
+      if (labels[idx]?.toLowerCase().startsWith(needle)) return idx;
+    }
+    return -1;
+  };
+
+  const searchFrom = (from: number, needle: string): number => {
+    const start = from >= 0 && from < n ? from : 0;
+    for (let offset = 0; offset < n; offset++) {
+      const idx = (start + offset) % n;
+      if (labels[idx]?.toLowerCase().startsWith(needle)) return idx;
+    }
+    return -1;
+  };
+
+  if (prevQuery.length === 0) {
+    return { match: searchAfter(selectedIdx, ch), nextQuery: ch };
   }
-  return -1;
+
+  const allSame = [...combined].every((c) => c === ch);
+  if (allSame) {
+    const base = prevMatchIdx >= 0 ? prevMatchIdx : selectedIdx;
+    const exact = searchFrom(base, combined);
+    if (exact >= 0) return { match: exact, nextQuery: combined };
+    return { match: searchAfter(base, ch), nextQuery: ch };
+  }
+
+  const base = prevMatchIdx >= 0 ? prevMatchIdx : selectedIdx;
+  return { match: searchFrom(base, combined), nextQuery: combined };
 }
 
 /**
@@ -131,6 +184,20 @@ export function ModelEffortPicker({
   const inputRef = useRef<HTMLInputElement>(null);
   const modelRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const effortRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const typeaheadRef = useRef<TypeaheadState>({ group: null, query: "", lastMatchIdx: -1, timer: null });
+
+  const resetTypeahead = () => {
+    const state = typeaheadRef.current;
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    state.group = null;
+    state.query = "";
+    state.lastMatchIdx = -1;
+  };
+
+  useEffect(() => () => resetTypeahead(), []);
 
   const hasModels = models.length > 0;
   const hasEffort = activeEffort !== null && effortOptions.length > 0;
@@ -151,6 +218,7 @@ export function ModelEffortPicker({
   // Move focus onto the active option when opened (matching Base UI Select semantics).
   useEffect(() => {
     if (!open) {
+      resetTypeahead();
       setHighlightedModel(-1);
       setHighlightedEffort(-1);
       return;
@@ -172,18 +240,28 @@ export function ModelEffortPicker({
     return () => clearTimeout(timer);
   }, [open]);
 
+  // Reset out-of-range highlight indices when the model or effort list shrinks (e.g. 5-rung -> 3-rung model).
+  useEffect(() => {
+    setHighlightedModel((prev) => (prev >= options.length ? -1 : prev));
+  }, [options.length]);
+
+  useEffect(() => {
+    setHighlightedEffort((prev) => (prev >= effortOptions.length ? -1 : prev));
+  }, [effortOptions.length]);
+
   const closeAndFocusTrigger = () => {
+    resetTypeahead();
     setOpen(false);
     setTimeout(() => triggerRef.current?.focus(), 0);
   };
 
-  const finishCustom = (raw: string | null) => {
+  const finishCustom = (raw: string | null, restoreFocus: boolean) => {
     if (settled.current) return;
     settled.current = true;
     setDraft(null);
     const id = raw === null ? null : commitCustomModel(raw);
     if (id && id !== activeModel.id) onPickModel(id);
-    setTimeout(() => triggerRef.current?.focus(), 0);
+    if (restoreFocus) setTimeout(() => triggerRef.current?.focus(), 0);
   };
 
   if (!hasModels && !hasEffort) return null;
@@ -197,9 +275,9 @@ export function ModelEffortPicker({
         onKeyDown={(e) => {
           if ((e.key !== "Enter" && e.key !== "Escape") || isImeKeydown(e)) return;
           e.preventDefault();
-          finishCustom(e.key === "Enter" ? draft : null);
+          finishCustom(e.key === "Enter" ? draft : null, true);
         }}
-        onBlur={() => finishCustom(draft)}
+        onBlur={() => finishCustom(draft, false)}
         autoComplete="off"
         spellCheck={false}
         aria-label={t("custom model id")}
@@ -226,41 +304,70 @@ export function ModelEffortPicker({
     if (idx < 0 || idx >= options.length) return;
     setHighlightedModel(idx);
     setHighlightedEffort(-1);
-    modelRefs.current[idx]?.focus();
+    modelRefs.current[idx]?.focus({ preventScroll: true });
   };
 
   const focusEffort = (idx: number) => {
     if (idx < 0 || idx >= effortOptions.length) return;
     setHighlightedEffort(idx);
     setHighlightedModel(-1);
-    effortRefs.current[idx]?.focus();
+    effortRefs.current[idx]?.focus({ preventScroll: true });
   };
 
   const selectModel = (opt: (typeof options)[number], closeOnPick: boolean) => {
+    resetTypeahead();
     if (opt.value === CUSTOM_MODEL) {
       setOpen(false);
       settled.current = false;
       setDraft(customId ?? "");
       return;
     }
-    if (opt.value !== activeModel.id) onPickModel(opt.value);
+    if (opt.value !== activeModel.id) {
+      setHighlightedEffort(-1);
+      onPickModel(opt.value);
+    }
     if (closeOnPick || !hasEffort) closeAndFocusTrigger();
   };
+
+  const runTypeahead = (group: "model" | "effort", labels: readonly string[], selectedIdx: number, char: string): number => {
+    const state = typeaheadRef.current;
+    if (state.group !== group) {
+      resetTypeahead();
+      state.group = group;
+    }
+    if (state.timer !== null) clearTimeout(state.timer);
+    const { match, nextQuery } = findTypeaheadMatch(labels, selectedIdx, state.query, state.lastMatchIdx, char);
+    state.query = nextQuery;
+    if (match >= 0) state.lastMatchIdx = match;
+    state.timer = setTimeout(() => {
+      state.query = "";
+      state.lastMatchIdx = -1;
+      state.timer = null;
+    }, TYPEAHEAD_RESET_MS);
+    return match;
+  };
+
+  const selectedModelIdx = options.findIndex((o) => o.value === activeModel.id);
+  const activeEffortIdx = hasEffort ? Math.max(0, effortOptions.indexOf(activeEffort)) : 0;
 
   const handleModelKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      resetTypeahead();
       focusModel(Math.min(options.length - 1, idx + 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      resetTypeahead();
       focusModel(Math.max(0, idx - 1));
     } else if (e.key === "Home") {
       e.preventDefault();
+      resetTypeahead();
       focusModel(0);
     } else if (e.key === "End") {
       e.preventDefault();
+      resetTypeahead();
       focusModel(options.length - 1);
-    } else if (e.key === "Enter" || e.key === " ") {
+    } else if (e.key === "Enter" || (e.key === " " && typeaheadRef.current.query.length === 0)) {
       e.preventDefault();
       const opt = options[idx];
       if (opt) selectModel(opt, true);
@@ -268,7 +375,7 @@ export function ModelEffortPicker({
       e.preventDefault();
       closeAndFocusTrigger();
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const match = nextTypeaheadIndex(options.map((o) => o.label), idx, e.key);
+      const match = runTypeahead("model", options.map((o) => o.label), selectedModelIdx, e.key);
       if (match >= 0) {
         e.preventDefault();
         focusModel(match);
@@ -279,17 +386,21 @@ export function ModelEffortPicker({
   const handleEffortKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (e.key === "ArrowRight" || e.key === "ArrowDown") {
       e.preventDefault();
+      resetTypeahead();
       focusEffort(Math.min(effortOptions.length - 1, idx + 1));
     } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
       e.preventDefault();
+      resetTypeahead();
       focusEffort(Math.max(0, idx - 1));
     } else if (e.key === "Home") {
       e.preventDefault();
+      resetTypeahead();
       focusEffort(0);
     } else if (e.key === "End") {
       e.preventDefault();
+      resetTypeahead();
       focusEffort(effortOptions.length - 1);
-    } else if (e.key === "Enter" || e.key === " ") {
+    } else if (e.key === "Enter" || (e.key === " " && typeaheadRef.current.query.length === 0)) {
       e.preventDefault();
       const rung = effortOptions[idx];
       if (rung && rung !== activeEffort) onPickEffort(rung);
@@ -298,7 +409,7 @@ export function ModelEffortPicker({
       e.preventDefault();
       closeAndFocusTrigger();
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const match = nextTypeaheadIndex(effortOptions, idx, e.key);
+      const match = runTypeahead("effort", effortOptions, activeEffortIdx, e.key);
       if (match >= 0) {
         e.preventDefault();
         focusEffort(match);
@@ -306,7 +417,10 @@ export function ModelEffortPicker({
     }
   };
 
-  const activeEffortIdx = hasEffort ? Math.max(0, effortOptions.indexOf(activeEffort)) : 0;
+  const safeHighlightedModel = highlightedModel >= 0 && highlightedModel < options.length ? highlightedModel : -1;
+  const modelTabIdx = safeHighlightedModel >= 0 ? safeHighlightedModel : Math.max(0, selectedModelIdx);
+  const safeHighlightedEffort = highlightedEffort >= 0 && highlightedEffort < effortOptions.length ? highlightedEffort : -1;
+  const effortTabIdx = safeHighlightedEffort >= 0 ? safeHighlightedEffort : activeEffortIdx;
 
   return (
     <BasePopover.Root open={open} onOpenChange={setOpen}>
@@ -355,7 +469,13 @@ export function ModelEffortPicker({
           <BasePopover.Popup
             data-composer-model-popover=""
             initialFocus={false}
-            finalFocus={triggerRef}
+            finalFocus={false}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                closeAndFocusTrigger();
+              }
+            }}
             className="popup-motion max-h-[min(var(--available-height),24rem)] w-72 max-w-[min(var(--available-width),calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-px text-fg shadow-popover outline-none"
           >
             {hasModels && (
@@ -363,9 +483,8 @@ export function ModelEffortPicker({
                 <div className="px-3 pt-2 pb-1 text-xs font-medium text-faint first-letter:uppercase">{t("model")}</div>
                 {options.map((opt, idx) => {
                   const selected = opt.value === activeModel.id;
-                  const highlighted = idx === highlightedModel;
+                  const highlighted = idx === safeHighlightedModel;
                   const isCustomEntry = opt.value === CUSTOM_MODEL;
-                  const tabStop = highlightedModel >= 0 ? idx === highlightedModel : selected || (idx === 0 && !options.some((o) => o.value === activeModel.id));
                   return (
                     <button
                       key={opt.value}
@@ -377,9 +496,12 @@ export function ModelEffortPicker({
                       aria-selected={selected}
                       data-selected={selected ? "" : undefined}
                       data-highlighted={highlighted ? "" : undefined}
-                      tabIndex={tabStop ? 0 : -1}
-                      onFocus={() => setHighlightedModel(idx)}
-                      onMouseEnter={() => setHighlightedModel(idx)}
+                      tabIndex={idx === modelTabIdx ? 0 : -1}
+                      onFocus={() => {
+                        setHighlightedModel(idx);
+                        setHighlightedEffort(-1);
+                      }}
+                      onMouseEnter={() => focusModel(idx)}
                       onKeyDown={(e) => handleModelKeyDown(e, idx)}
                       onClick={() => selectModel(opt, false)}
                       className={cn(
@@ -402,8 +524,7 @@ export function ModelEffortPicker({
                 <div role="radiogroup" aria-label={t("effort")} className={cn("grid gap-1", effortCols)}>
                   {effortOptions.map((rung, idx) => {
                     const selected = rung === activeEffort;
-                    const highlighted = idx === highlightedEffort;
-                    const tabStop = highlightedEffort >= 0 ? idx === highlightedEffort : idx === activeEffortIdx;
+                    const highlighted = idx === safeHighlightedEffort;
                     return (
                       <button
                         key={rung}
@@ -416,9 +537,12 @@ export function ModelEffortPicker({
                         data-selected={selected ? "" : undefined}
                         data-highlighted={highlighted ? "" : undefined}
                         data-effort-option={rung}
-                        tabIndex={tabStop ? 0 : -1}
-                        onFocus={() => setHighlightedEffort(idx)}
-                        onMouseEnter={() => setHighlightedEffort(idx)}
+                        tabIndex={idx === effortTabIdx ? 0 : -1}
+                        onFocus={() => {
+                          setHighlightedEffort(idx);
+                          setHighlightedModel(-1);
+                        }}
+                        onMouseEnter={() => focusEffort(idx)}
                         onKeyDown={(e) => handleEffortKeyDown(e, idx)}
                         onClick={() => {
                           if (rung !== activeEffort) onPickEffort(rung);
