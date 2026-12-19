@@ -113,6 +113,7 @@ import { mountSessionList } from "./session-list";
 import { mountSearchLazyFold } from "./search-lazy-fold";
 import { mountCrossSession } from "./cross-session";
 import { mountMcpNotice } from "./mcp-notice";
+import { mountMessageImages } from "./message-images";
 import { mountToolUse } from "./tool-use";
 import { mountUpdates } from "./updates";
 import { mountMcp } from "./mcp";
@@ -1002,6 +1003,8 @@ if (fixture === "new-chat") {
   await mountSearchLazyFold();
 } else if (fixture === "tool-use") {
   await mountToolUse(query);
+} else if (fixture === "message-images") {
+  await mountMessageImages(query);
 } else if (fixture === "cross-session") {
   await mountCrossSession(query);
 } else if (fixture === "mcp-notice") {
