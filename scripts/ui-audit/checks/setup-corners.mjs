@@ -41,7 +41,9 @@ export function createSetupCornersCheck({ base, out, results, failures, snap }) 
           const wide = [container, ...container.querySelectorAll("*")]
             .filter((e) => {
               const st = getComputedStyle(e);
+              const srOnly = st.position === "absolute" && e.clientWidth <= 1 && e.clientHeight <= 1;
               return (
+                !srOnly &&
                 e.clientWidth > 0 &&
                 e.scrollWidth > e.clientWidth &&
                 st.overflowX !== "visible" &&

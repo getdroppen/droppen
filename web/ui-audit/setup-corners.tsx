@@ -239,6 +239,8 @@ function ToolsExpandedPart() {
           method: "native",
           command: "/bin/sh -c 'curl -fsSL https://example.test/install.sh | sh'",
           running: false,
+          failed: true,
+          failure: "network",
           exitCode: 22,
           terminalId: null,
           startedAt: "2026-11-15T08:58:00Z",
