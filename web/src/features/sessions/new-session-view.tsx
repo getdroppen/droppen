@@ -602,7 +602,7 @@ export function NewSessionView({
                   }
                   directoryControl={<DirectoryChip cwd={cwd} onShow={showList} disabled={busy} />}
                   extra={accountProps ? <AccountPicker tray {...accountProps} /> : undefined}
-                  summary={{ kind: "new", account: accountProps }}
+                  summary={{ kind: "new", account: accountProps, quota }}
                 />
               );
             })()}

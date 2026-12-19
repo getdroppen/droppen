@@ -13,8 +13,8 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
-import { ComposerQuota } from "@/features/sessions/composer-controls";
-import { ChecklistChip, ContextRing } from "@/features/sessions/composer-status";
+import { ComposerQuotaView, useComposerQuotaData } from "@/features/sessions/composer-controls";
+import { ChecklistChipView, ContextRing, useChecklist } from "@/features/sessions/composer-status";
 import { TraySummaryChip, type TraySummaryData } from "@/features/sessions/composer-tray-summary";
 import type { FeedState } from "@/features/sessions/session-feed-pool";
 import { cn } from "@/lib/cn";
@@ -153,7 +153,7 @@ export function ComposerTrayTop({
   );
 }
 
-/** Presentational tray top bar for an existing session composer. */
+/** Presentational tray top bar for an existing session composer (lifts shared quota & checklist queries once). */
 export function SessionComposerTray({
   source,
   id,
@@ -169,26 +169,27 @@ export function SessionComposerTray({
   toolTick: number;
   stateIn: boolean;
 }) {
+  // Lifted once so desktop inline controls and the narrow summary chip share
+  // a single checklist timer and strictly gate quota probing on `stateIn`.
+  const quota = useComposerQuotaData(source, detail.account?.id ?? null, stateIn);
+  const checklist = useChecklist(source, id, toolTick);
   return (
     <ComposerTrayTop
       cwd={chat ? null : detail.summary.cwd}
       gitBranch={detail.summary.gitBranch}
       extra={
         <>
-          {stateIn && <ComposerQuota source={source} accountId={detail.account?.id ?? null} />}
+          {quota && <ComposerQuotaView quota={quota} />}
           {stateIn && <ContextRing used={detail.contextTokens} contextWindow={detail.contextWindow} />}
-          <ChecklistChip source={source} id={id} toolTick={toolTick} />
+          {checklist && <ChecklistChipView data={checklist} />}
         </>
       }
       summary={{
         kind: "session",
-        source,
-        id,
-        accountId: detail.account?.id ?? null,
-        contextTokens: detail.contextTokens,
+        quota,
+        checklist,
+        contextTokens: stateIn ? detail.contextTokens : null,
         contextWindow: detail.contextWindow,
-        toolTick,
-        stateIn,
       }}
     />
   );

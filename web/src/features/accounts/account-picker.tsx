@@ -20,6 +20,7 @@ import {
   type AccountProvider,
   type AccountUsageState,
   type LocalLogin,
+  type Quota,
   type QuotaWindow,
   type StartReason,
 } from "@/features/accounts/use-accounts";
@@ -328,27 +329,24 @@ export function AccountRows({
 }
 
 /**
- * The rows behind a select-shaped trigger, for forms. The trigger repeats the
- * chosen login's tightest window, so the quota is legible without opening it.
+ * Shared trigger summary resolver for `AccountPicker` and the narrow composer
+ * tray summary chip: resolves label, legacy local quota window, staleness
+ * doubt (`~`), signed-out state, and blocked flag in one place.
  */
-export function AccountPicker({
-  accounts,
-  value,
-  onSelect,
-  allowAuto = false,
-  autoAccount = null,
-  autoReason = null,
-  legacyLocal,
-  provider = "claude",
-  disabled = false,
-  ghost = false,
-  tray = false,
-}: AccountRowsProps) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const { data: quota } = useQuota();
+export function resolveAccountTrigger(
+  {
+    accounts,
+    value,
+    allowAuto = false,
+    autoAccount = null,
+    autoReason = null,
+    legacyLocal,
+    provider = "claude",
+  }: Pick<AccountRowsProps, "accounts" | "value" | "allowAuto" | "autoAccount" | "autoReason" | "legacyLocal" | "provider">,
+  quota: Quota | undefined,
+  t: (key: string) => string,
+) {
   const legacyMode = legacyLocal !== undefined;
-
   const selected = value === null ? null : (accounts.find((a) => a.id === value) ?? null);
   const shown = selected ?? (!legacyMode && allowAuto ? autoAccount : null);
   const activeQuota = shown ? quota?.accounts.find((a) => a.id === shown.id) : undefined;
@@ -380,23 +378,58 @@ export function AccountPicker({
             ? `${selected.label} (${t("signed out")})`
             : selected.label
           : t("no account");
-  const legacyQuota = legacyMode && value === null
-    ? provider === "codex"
-      ? quota?.codex
-      : provider === "agy"
-        ? quota?.agy
-        : quota?.claude
-    : null;
+  const shortLabel = legacyMode
+    ? selected
+      ? selected.label
+      : localLoginLabel(legacyLocal, t)
+    : shown
+      ? shown.label
+      : label;
+  const legacyQuota =
+    legacyMode && value === null
+      ? provider === "codex"
+        ? quota?.codex
+        : provider === "agy"
+          ? quota?.agy
+          : quota?.claude
+      : null;
   const windows = legacyQuota ? legacyQuota.windows : (activeQuota?.windows ?? []);
-  // The trigger repeats the tightest window whenever there is one, whatever
-  // the usage state (sessions report windows for any account), and marks it
-  // with the composer gauges' `~` once it has aged; the rows inside say why.
   const summary = tightestWindow(windows);
   const doubt = legacyQuota
     ? quotaDoubt("ready", legacyQuota.updatedAt ?? null)
     : shown
       ? quotaDoubt(accountUsageState(shown.kind, shown.usageEnabled, activeQuota?.error), activeQuota?.updatedAt ?? null)
       : null;
+  const blocked =
+    activeQuota?.blocked === true || (legacyQuota != null && "blocked" in legacyQuota && legacyQuota.blocked === true);
+  return { legacyMode, selected, shown, activeQuota, signedOutPick, label, shortLabel, legacyQuota, windows, summary, doubt, blocked };
+}
+
+/**
+ * The rows behind a select-shaped trigger, for forms. The trigger repeats the
+ * chosen login's tightest window, so the quota is legible without opening it.
+ */
+export function AccountPicker({
+  accounts,
+  value,
+  onSelect,
+  allowAuto = false,
+  autoAccount = null,
+  autoReason = null,
+  legacyLocal,
+  provider = "claude",
+  disabled = false,
+  ghost = false,
+  tray = false,
+}: AccountRowsProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const { data: quota } = useQuota();
+  const { signedOutPick, label, summary, doubt } = resolveAccountTrigger(
+    { accounts, value, allowAuto, autoAccount, autoReason, legacyLocal, provider },
+    quota,
+    t,
+  );
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -409,7 +442,7 @@ export function AccountPicker({
           tray
             ? "flex h-8 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-2 font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected data-[popup-open]:text-fg"
             : ghost
-              ? "flex h-6 max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-sm pr-1 pl-1.5 font-mono text-2xs hover:bg-hover data-[popup-open]:bg-selected data-[popup-open]:text-fg"
+              ? "flex h-6 min-w-0 max-w-44 shrink cursor-pointer items-center gap-1 rounded-sm pr-1 pl-1.5 font-mono text-2xs hover:bg-hover data-[popup-open]:bg-selected data-[popup-open]:text-fg max-md:max-w-32"
               : "flex h-6 max-w-full cursor-pointer items-center gap-1 rounded-sm border border-border-field bg-bg px-1.5 font-mono text-2xs focus:border-fg",
           signedOutPick ? "text-warn-fg" : "text-muted hover:text-fg",
           "focus:outline-none disabled:cursor-default disabled:opacity-40",

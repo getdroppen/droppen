@@ -363,7 +363,7 @@ function AttachmentThumb({ attachment: a, onRemove }: { attachment: ComposerAtta
       data-signal={a.status === "error" ? "failed" : undefined}
       title={a.error ?? a.name}
       className={cn(
-        "group relative inline-flex h-[52px] max-w-60 shrink-0 items-center rounded-sm border bg-hover p-px pr-1.5",
+        "group relative inline-flex h-[52px] max-w-60 shrink-0 items-center rounded-sm border bg-hover p-px pr-1.5 max-md:max-w-[calc(50%-0.25rem)]",
         frame,
       )}
     >
@@ -421,6 +421,7 @@ export function ComposerBox({
   onTextLive = onText,
   disabled = false,
   placeholder,
+  placeholderImportant = false,
   onSubmit,
   chips,
   rightChips,
@@ -441,6 +442,8 @@ export function ComposerBox({
   /** Nothing can be typed or attached (a send being settled, a read-only copy). */
   disabled?: boolean;
   placeholder: string;
+  /** True when the placeholder conveys blocking/queued/offline/loading state (uses >= 4.5:1 `faint` instead of `dim`). */
+  placeholderImportant?: boolean;
   onSubmit: () => void;
   /** Left-side pickers next to attach (agent, model + effort). */
   chips?: ReactNode;
@@ -557,7 +560,10 @@ export function ComposerBox({
     >
       {allowVoice && <VoiceCancelled here={voice.here} />}
       {attachments.attachments.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 px-[7px] pt-[7px]">
+        <div
+          data-attachments-strip=""
+          className="flex max-h-32 flex-wrap items-center gap-2 overflow-y-auto overscroll-contain px-[7px] pt-[7px] max-md:max-h-28"
+        >
           {attachments.attachments.map((a) => (
             <AttachmentThumb key={a.key} attachment={a} onRemove={() => attachments.remove(a.key)} />
           ))}
@@ -622,12 +628,15 @@ export function ComposerBox({
         }}
         rows={2}
         placeholder={placeholder}
-        className="max-h-40 min-h-12 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm leading-5.5 text-fg placeholder:text-dim focus:outline-none disabled:opacity-40 max-md:px-3.5 max-md:text-base max-md:leading-6 md:max-h-72"
+        className={cn(
+          "max-h-40 min-h-12 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-sm leading-5.5 text-fg focus:outline-none disabled:cursor-not-allowed disabled:text-muted max-md:px-3.5 max-md:text-base max-md:leading-6 md:max-h-72",
+          placeholderImportant ? "placeholder:text-faint" : "placeholder:text-dim",
+        )}
       />
       {allowVoice && voice.visible && <VoiceNotice voice={voice} />}
       {allowVoice && <VoiceModal voice={voice} finalFocus={voiceFinalFocus} popupRef={voiceModalRef} />}
-      {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. */}
-      <div data-composer-bar="" className="flex items-center gap-1 px-[7px] pb-[7px]">
+      {/* Inner card bottom bar: 8px inset from card outer edge (>= 5px card radius), 30px controls. Wraps cleanly when custom model input or long labels need room. */}
+      <div data-composer-bar="" className="flex flex-wrap items-center gap-1 px-[7px] pb-[7px]">
         {allowAttach && (
           <>
             <input
@@ -676,9 +685,9 @@ export function ComposerBox({
             </button>
           </>
         )}
-        <div className="flex min-w-0 flex-1 items-center gap-1">{chips}</div>
-        {/* Permission, voice input and send stay together at the right. */}
-        <span className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{chips}</div>
+        {/* Permission, voice input and send stay together at the right; wraps cleanly without overlapping left chips. */}
+        <span className="ml-auto flex max-w-full shrink-0 items-center gap-1">
           {rightChips}
           {allowVoice && voice.visible && <VoiceControls voice={voice} disabled={disabled} />}
           <button

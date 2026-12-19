@@ -873,7 +873,7 @@ export function ComposerPermissionChip({ source, choice }: { source: Source; cho
       options={permissionOptions}
       onChange={choice.setPermission}
       danger={permissionDanger}
-      className="h-7.5 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:px-2"
+      className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:px-2"
       iconClassName="max-md:hidden"
       note={
         turboUnavailable
@@ -1071,12 +1071,13 @@ function BoundAccountRest({ accountId }: { accountId: string | null | undefined 
 }
 
 /** Shared quota snapshot + panel data for both inline ComposerQuota and the narrow tray summary popover. */
-export function useComposerQuotaData(source: Source, accountId?: string | null) {
+export function useComposerQuotaData(source: Source, accountId?: string | null, enabled = true) {
   const { t } = useTranslation();
-  const { data } = useQuota();
+  const activeQuery = enabled && source !== "acp";
+  const { data } = useQuota({ enabled: activeQuery });
   const localSupport = useLocalAccountSupport();
   const allowLegacy = localSupport.ready && !localSupport.supported;
-  if (source === "acp") return null;
+  if (!activeQuery) return null;
 
   const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === source);
   const active = accountId ? (accounts.find((a) => a.id === accountId) ?? null) : (accounts.find((a) => a.kind === "local") ?? null);
@@ -1117,10 +1118,9 @@ export function ComposerQuotaPanel({ quota }: { quota: ComposerQuotaData }) {
   );
 }
 
-export function ComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
+/** Pure quota trigger + popover view consuming already-lifted `quota` data (avoids duplicate subscriptions). */
+export function ComposerQuotaView({ quota }: { quota: ComposerQuotaData }) {
   const { t } = useTranslation();
-  const quota = useComposerQuotaData(source, accountId);
-  if (!quota) return null;
   const { gaugeWindows, isBlocked, gaugeDoubt, legacyCodex } = quota;
   return (
     <Popover>
@@ -1143,6 +1143,11 @@ export function ComposerQuota({ source, accountId }: { source: Source; accountId
       </PopoverContent>
     </Popover>
   );
+}
+
+export function ComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
+  const quota = useComposerQuotaData(source, accountId);
+  return quota ? <ComposerQuotaView quota={quota} /> : null;
 }
 
 export { ChecklistChip, ContextRing } from "./composer-status";

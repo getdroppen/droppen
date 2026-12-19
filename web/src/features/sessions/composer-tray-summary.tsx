@@ -4,50 +4,42 @@
  * Collapses right-side run context (quota, context usage, task checklist,
  * connection/relay latency, and new-session account selection) into a single
  * non-scrolling chip that opens one flat popover — never nesting a popover
- * inside another popover. Surfaces offline, quota, context, and signed-out
- * alerts on the chip itself (V4: neutral at rest, state colour only on alert).
+ * inside another popover. Surfaces offline, quota, context, staleness (`~`),
+ * blocked, and signed-out alerts on the chip itself (V4: neutral at rest,
+ * state colour only on alert).
+ *
+ * Consumes lifted quota and checklist snapshots from the parent tray so wide
+ * and narrow layouts never mount duplicate queries or refetch timers.
  */
 import { Popover as BasePopover } from "@base-ui/react/popover";
 import { CaretDownIcon, GaugeIcon, StackIcon, WarningIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
-import { AccountRows, type AccountRowsProps } from "@/features/accounts/account-picker";
-import {
-  isLocalAccountSignedOut,
-  localLoginSignedOut,
-  tightestWindow,
-  useQuota,
-} from "@/features/accounts/use-accounts";
+import { AccountRows, resolveAccountTrigger, type AccountRowsProps } from "@/features/accounts/account-picker";
+import { quotaDoubtLabel } from "@/features/accounts/providers";
+import { tightestWindow, type Quota } from "@/features/accounts/use-accounts";
 import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
-import { ComposerQuotaPanel, useComposerQuotaData } from "@/features/sessions/composer-controls";
-import {
-  ChecklistItems,
-  contextPct,
-  contextSignal,
-  contextTone,
-  useChecklist,
-} from "@/features/sessions/composer-status";
+import { ComposerQuotaPanel, type ComposerQuotaData } from "@/features/sessions/composer-controls";
+import { ChecklistItems, contextPct, contextSignal, contextTone } from "@/features/sessions/composer-status";
 import { cn } from "@/lib/cn";
 import { formatInt } from "@/lib/format";
 import type { MachineInfo } from "@/lib/machines/runtime";
 
-type Source = components["schemas"]["Source"];
+type Checklist = components["schemas"]["Checklist"];
 
 export interface SessionSummaryProps {
   kind: "session";
-  source: Source;
-  id: string;
-  accountId: string | null;
+  quota: ComposerQuotaData | null;
+  checklist: Checklist | null;
   contextTokens: number | null | undefined;
   contextWindow: number;
-  toolTick: number;
-  stateIn: boolean;
 }
 
 export interface NewSessionSummaryProps {
   kind: "new";
   account?: AccountRowsProps;
+  quota?: Quota;
 }
 
 export type TraySummaryData = SessionSummaryProps | NewSessionSummaryProps;
@@ -103,10 +95,8 @@ function SessionTraySummaryChip({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const quota = useComposerQuotaData(data.source, data.accountId);
-  const checklist = useChecklist(data.source, data.id, data.toolTick);
-  const activeQuota = data.stateIn ? quota : null;
-  const pct = data.stateIn ? contextPct(data.contextTokens, data.contextWindow) : null;
+  const { quota: activeQuota, checklist } = data;
+  const pct = contextPct(data.contextTokens, data.contextWindow);
   const offline = info.state === "offline";
   const hasConnection = offline || Boolean(info.path && (info.path.rttMs !== null || info.path.relay));
 
@@ -121,24 +111,35 @@ function SessionTraySummaryChip({
   const ctxAlert: AlertLevel = pct !== null ? contextSignal(pct) : null;
   const alert: AlertLevel = worseAlert(offline ? "failed" : null, worseAlert(quotaAlert, ctxAlert));
 
+  const formatQuotaPct = (p: number) =>
+    `${Math.round(p)}%${activeQuota?.gaugeDoubt ? "~" : ""}${activeQuota?.isBlocked ? "!" : ""}`;
+
   const chipText = offline
     ? t("offline")
     : quotaAlert && tightest
-      ? `${Math.round(tightest.remainingPercent)}%`
-      : ctxAlert && pct !== null
-        ? `${Math.round(pct)}%`
-        : tightest
-          ? `${Math.round(tightest.remainingPercent)}%`
-          : pct !== null
-            ? `${Math.round(pct)}%`
-            : checklist
-              ? `${checklist.done}/${checklist.total}`
-              : info.path?.rttMs !== null && info.path?.rttMs !== undefined
-                ? `${Math.round(info.path.rttMs)} ms`
-                : info.path?.relay ?? "";
+      ? formatQuotaPct(tightest.remainingPercent)
+      : activeQuota?.isBlocked
+        ? t("blocked")
+        : ctxAlert && pct !== null
+          ? `${Math.round(pct)}%`
+          : tightest
+            ? formatQuotaPct(tightest.remainingPercent)
+            : pct !== null
+              ? `${Math.round(pct)}%`
+              : checklist
+                ? `${checklist.done}/${checklist.total}`
+                : info.path?.rttMs !== null && info.path?.rttMs !== undefined
+                  ? `${Math.round(info.path.rttMs)} ms`
+                  : info.path?.relay ?? "";
 
   return (
-    <SummaryPopoverShell open={open} onOpenChange={setOpen} alert={alert} label={chipText}>
+    <SummaryPopoverShell
+      open={open}
+      onOpenChange={setOpen}
+      alert={alert}
+      label={chipText}
+      title={activeQuota?.gaugeDoubt ?? undefined}
+    >
       <ConnectionSection info={info} />
       {pct !== null && data.contextTokens !== null && data.contextTokens !== undefined && (
         <div className="flex flex-col gap-1">
@@ -195,40 +196,49 @@ function NewSessionTraySummaryChip({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const { data: quota } = useQuota();
   const offline = info.state === "offline";
   const hasConnection = offline || Boolean(info.path && (info.path.rttMs !== null || info.path.relay));
   const account = data.account;
   if (!account && !hasConnection) return null;
 
-  const legacyMode = account?.legacyLocal !== undefined;
-  const selected = account && account.value !== null ? (account.accounts.find((a) => a.id === account.value) ?? null) : null;
-  const shown = selected ?? (account && !legacyMode && account.allowAuto ? (account.autoAccount ?? null) : null);
-  const activeQuota = shown ? quota?.accounts.find((a) => a.id === shown.id) : undefined;
-  const signedOut = account
-    ? legacyMode
-      ? account.value === null && localLoginSignedOut(account.legacyLocal ?? null)
-      : isLocalAccountSignedOut(shown, activeQuota)
-    : false;
-  const summaryWin = activeQuota ? tightestWindow(activeQuota.windows) : null;
-  const quotaAlert: AlertLevel = summaryWin && summaryWin.remainingPercent <= 10
+  const resolved = account ? resolveAccountTrigger(account, data.quota, t) : null;
+  const summaryWin = resolved?.summary ?? null;
+  const signedOut = resolved?.signedOutPick ?? false;
+  const doubt = resolved?.doubt ?? null;
+  const blocked = resolved?.blocked ?? false;
+  const doubtTitle = doubt ? quotaDoubtLabel(doubt, t) : null;
+
+  const quotaAlert: AlertLevel = blocked || (summaryWin && summaryWin.remainingPercent <= 10)
     ? "failed"
-    : signedOut || (summaryWin && summaryWin.remainingPercent <= 30)
+    : signedOut || doubt !== null || (summaryWin && summaryWin.remainingPercent <= 30)
       ? "warn"
       : null;
   const alert: AlertLevel = worseAlert(offline ? "failed" : null, quotaAlert);
 
   const chipLabel = offline
     ? t("offline")
-    : shown
-      ? shown.label
+    : resolved
+      ? resolved.shortLabel
       : info.path?.rttMs !== null && info.path?.rttMs !== undefined
         ? `${Math.round(info.path.rttMs)} ms`
         : t("account");
-  const chipMetric = !offline && shown && summaryWin ? `${Math.round(summaryWin.remainingPercent)}%` : undefined;
+  const chipMetric = offline
+    ? undefined
+    : summaryWin
+      ? `${Math.round(summaryWin.remainingPercent)}%${doubt ? "~" : ""}${blocked ? "!" : ""}`
+      : blocked
+        ? "!"
+        : undefined;
 
   return (
-    <SummaryPopoverShell open={open} onOpenChange={setOpen} alert={alert} label={chipLabel} metric={chipMetric}>
+    <SummaryPopoverShell
+      open={open}
+      onOpenChange={setOpen}
+      alert={alert}
+      label={chipLabel}
+      metric={chipMetric}
+      title={doubtTitle ?? undefined}
+    >
       <ConnectionSection info={info} />
       {account && (
         <div className="flex flex-col gap-1">
@@ -253,6 +263,7 @@ function SummaryPopoverShell({
   alert,
   label,
   metric,
+  title,
   children,
 }: {
   open: boolean;
@@ -260,6 +271,7 @@ function SummaryPopoverShell({
   alert: AlertLevel;
   label: string;
   metric?: string;
+  title?: string;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -276,7 +288,7 @@ function SummaryPopoverShell({
         data-tray-summary=""
         data-signal={alert ?? undefined}
         aria-label={t("run details")}
-        title={t("run details")}
+        title={title ? `${t("run details")} · ${title}` : t("run details")}
         className={cn(
           "group inline-flex h-8 max-w-36 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected",
           tone,
@@ -288,7 +300,16 @@ function SummaryPopoverShell({
           <GaugeIcon aria-hidden="true" className="size-3.5 shrink-0 text-faint" />
         )}
         {label && <span className="min-w-0 truncate tabular-nums">{label}</span>}
-        {metric && <span className="shrink-0 text-faint tabular-nums">· {metric}</span>}
+        {metric && (
+          <span
+            className={cn(
+              "shrink-0 tabular-nums",
+              alert === "failed" ? "text-danger" : alert === "warn" ? "text-warn-fg" : "text-faint",
+            )}
+          >
+            · {metric}
+          </span>
+        )}
         <CaretDownIcon
           aria-hidden="true"
           className="size-2.5 shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"

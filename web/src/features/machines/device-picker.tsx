@@ -165,10 +165,15 @@ function DeviceRow({
 function Chosen({ machine, tray = false }: { machine: MachineKey; tray?: boolean }) {
   const { t } = useTranslation();
   const info = useInfoOf(machine);
+  const offline = info.state === "offline";
   return (
     <>
       {tray ? (
-        <DesktopIcon aria-hidden="true" className={cn("size-4 shrink-0", info.state === "offline" ? "text-danger" : "text-faint")} />
+        <DesktopIcon
+          aria-hidden="true"
+          data-signal={offline ? "offline" : undefined}
+          className={cn("size-4 shrink-0", offline ? "text-danger" : "text-faint")}
+        />
       ) : (
         <DeviceDot state={info.state} />
       )}

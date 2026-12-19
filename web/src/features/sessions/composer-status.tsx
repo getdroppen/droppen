@@ -134,23 +134,9 @@ export function ChecklistItems({ items }: { items: Checklist["items"] }) {
   );
 }
 
-/**
- * `☑ done/total` for the task checklist Claude Code keeps beside a session,
- * with the list itself one tap away. Claude-only (codex has no such sidecar),
- * and absent until the session has actually planned something.
- */
-export function ChecklistChip({
-  source,
-  id,
-  toolTick,
-}: {
-  source: Source;
-  id: string;
-  toolTick: number;
-}) {
+/** Pure checklist chip view consuming lifted `useChecklist` data (avoids duplicate query/timers). */
+export function ChecklistChipView({ data }: { data: Checklist }) {
   const { t } = useTranslation();
-  const data = useChecklist(source, id, toolTick);
-  if (!data) return null;
   return (
     <Popover>
       <PopoverTrigger
@@ -169,4 +155,22 @@ export function ChecklistChip({
       </PopoverContent>
     </Popover>
   );
+}
+
+/**
+ * `☑ done/total` for the task checklist Claude Code keeps beside a session,
+ * with the list itself one tap away. Claude-only (codex has no such sidecar),
+ * and absent until the session has actually planned something.
+ */
+export function ChecklistChip({
+  source,
+  id,
+  toolTick,
+}: {
+  source: Source;
+  id: string;
+  toolTick: number;
+}) {
+  const data = useChecklist(source, id, toolTick);
+  return data ? <ChecklistChipView data={data} /> : null;
 }

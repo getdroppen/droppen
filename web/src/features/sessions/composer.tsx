@@ -171,6 +171,7 @@ function ComposerDraftBox({
   attachments,
   disabled,
   placeholder,
+  placeholderImportant,
   onSubmit,
   tray,
   chips,
@@ -186,6 +187,7 @@ function ComposerDraftBox({
   attachments: ComposerAttachments;
   disabled: boolean;
   placeholder: string;
+  placeholderImportant?: boolean;
   onSubmit: () => void;
   tray?: ReactNode;
   chips: ReactNode;
@@ -269,6 +271,7 @@ function ComposerDraftBox({
       disabled={disabled}
       onSubmit={onSubmit}
       placeholder={placeholder}
+      placeholderImportant={placeholderImportant}
       chips={chips}
       rightChips={rightChips}
       send={{
@@ -962,6 +965,7 @@ export const Composer = memo(function Composer({
           attachments={{ ...attachmentState, heldBack: queue.some((m) => m.clientMessageId === attachmentState.heldBackFor) ? attachmentState.heldBack : 0 }}
           disabled={shut}
           onSubmit={() => void submit()}
+          placeholderImportant={shut || !stateIn || questionPending || !canSend}
           placeholder={
             shut
               ? (detail.sendBlockReason ?? t("the device is offline — this is a read-only copy"))
