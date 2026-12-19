@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CpuIcon, ShieldCheckIcon, ShieldWarningIcon, WarningIcon } from "@phosphor-icons/react";
+import { CpuIcon, WarningIcon } from "@phosphor-icons/react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { components } from "@/api/schema";
@@ -7,6 +7,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { glyphValue, OptionLabel, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, useLatest, useStableOptions } from "@/components/ui/select";
 import type { Glyph } from "@/components/glyph";
 import { ComposerEffortChip, ComposerModelChip } from "./composer-model-picker";
+import { ComposerPermissionChip, usePermissionSave } from "./permission-chip";
+import { DANGER_PERMISSIONS, TURBO_PERMISSION } from "./permission-status";
 import { activeRests, restChipText, restTitle, restTone } from "@/features/accounts/account-rest";
 import { isDynamicCatalogSource, PROVIDER_SPEC, quotaDoubtLabel } from "@/features/accounts/providers";
 import { ClaudeQuotaOverview, QuotaBlock, QuotaGauges, quotaGaugesAriaLabel } from "@/features/accounts/quota-bits";
@@ -82,21 +84,7 @@ export const PERMISSION_DEFAULT: Record<"claude" | "codex", string> = {
   codex: "auto",
 };
 
-/**
- * Turbo, for an ACP session: the server restarts that session's agent process
- * with the agent's own skip-all-permissions flag (Antigravity's
- * `--dangerously-skip-permissions`). Offered only where that flag is known,
- * after the agent's own modes. It is never a default: not the agent's, and not
- * the latest pick a new session starts from.
- */
-export const TURBO_PERMISSION = "turbo";
-
-/**
- * Permission modes that drop the guard rails, drawn in the danger colour wherever they are picked.
- * An ACP agent's list also says so itself (`PermissionModeInfo.dangerous`); this set is what
- * Claude and Codex offer, and what an older server's list did not mark.
- */
-export const DANGER_PERMISSIONS = new Set(["bypassPermissions", "full-access", "danger-full-access", "bypass-all", "yolo", TURBO_PERMISSION]);
+export { ComposerPermissionChip, DANGER_PERMISSIONS, TURBO_PERMISSION };
 
 /**
  * A mode adopted from somewhere other than the session's own pick.
@@ -493,11 +481,14 @@ export function useComposerChoice(
    * which a long session leaves far behind. Absent when no process runs.
    */
   liveTurbo?: TurboLive | null,
+  /** Live process phase, so an idle Turbo toggle can show "restarting agent…" immediately. */
+  residentPhase?: components["schemas"]["ResidentPhase"] | null,
 ) {
   const api = useApi();
   const machine = useMachine();
   const queryClient = useQueryClient();
   const prefsKey = scope ? `${source}/${scope}` : null;
+  const permSave = usePermissionSave({ source, scope, liveTurbo, residentPhase });
   // Hooks below that only apply to built-in CLIs still run, as hooks must,
   // against a stand-in `CliSource` that ACP branches ignore.
   const acp = source === "acp";
@@ -693,7 +684,7 @@ export function useComposerChoice(
         setTurboHere(v === TURBO_PERMISSION);
         if (v === TURBO_PERMISSION) return;
       }
-      save.mutate({ permission: v });
+      permSave.save(v);
     };
     return {
       models,
@@ -708,9 +699,13 @@ export function useComposerChoice(
       permissionOptions: acpPermissionOptions,
       activePermission: acpActivePermission,
       setPermission: acpPermissionOptions.length ? pickAcpPermission : () => {},
+      permissionSaving: permSave.permissionSaving,
+      permissionSaveError: permSave.permissionSaveError,
+      clearPermissionSaveError: permSave.clearPermissionSaveError,
       turboStillOn: !!scope && turboOn && acpActivePermission !== TURBO_PERMISSION,
       turboPending: !!scope && !turboOn && !turboFellBack && acpActivePermission === TURBO_PERMISSION && (liveTurbo ? true : !!cliChoice),
       turboUnavailable: turboFellBack,
+      turboRestarting: permSave.turboRestarting,
     };
   }
 
@@ -733,10 +728,14 @@ export function useComposerChoice(
     setEffort,
     permissionOptions: PERMISSION_OPTIONS[cli].map((p) => ({ value: p, label: p })),
     activePermission,
-    setPermission: (v: string) => save.mutate({ permission: v }),
+    setPermission: permSave.save,
+    permissionSaving: permSave.permissionSaving,
+    permissionSaveError: permSave.permissionSaveError,
+    clearPermissionSaveError: permSave.clearPermissionSaveError,
     turboStillOn: false,
     turboPending: false,
     turboUnavailable: false,
+    turboRestarting: false,
   };
 }
 
@@ -853,41 +852,6 @@ export function ModelSelect({
   );
 }
 
-/** The permission-mode chip for the composer card bar (2C 30px rounded-sm trigger). */
-export function ComposerPermissionChip({ source, choice }: { source: Source; choice: ReturnType<typeof useComposerChoice> }) {
-  const { t } = useTranslation();
-  const dynamic = isDynamicCatalogSource(source);
-  if (choice.permissionOptions.length === 0) return null;
-  const activeOption = choice.permissionOptions.find((o) => o.value === choice.activePermission);
-  const turboStillOn = choice.turboStillOn === true;
-  const turboUnavailable = choice.turboUnavailable === true;
-  const permissionDanger =
-    DANGER_PERMISSIONS.has(choice.activePermission) || (activeOption !== undefined && "danger" in activeOption && activeOption.danger === true) || turboStillOn;
-  const permissionOptions = dynamic ? choice.permissionOptions.map((option) => turboWords(option, t)) : choice.permissionOptions;
-  return (
-    <ComposerSelect
-      ghost
-      icon={permissionDanger ? ShieldWarningIcon : ShieldCheckIcon}
-      label={t("permission")}
-      value={choice.activePermission}
-      options={permissionOptions}
-      onChange={choice.setPermission}
-      danger={permissionDanger}
-      className="h-7.5 max-w-36 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:max-w-28 max-md:gap-1 max-md:px-1.5"
-      iconClassName="max-md:hidden"
-      note={
-        turboUnavailable
-          ? t("Turbo unavailable: the agent would not start with its skip-all flag")
-          : turboStillOn
-            ? t("Turbo stays on until the current turn ends")
-            : choice.turboPending === true
-              ? t("Turbo applies after the current turn")
-              : undefined
-      }
-    />
-  );
-}
-
 /** The composer's own pickers: independent model and effort chips, optional account, and optional permission. */
 export function ComposerChoiceChips({
   source, choice, permission = true, hideModelIcon = false, account,
@@ -924,23 +888,6 @@ export function ComposerChoiceChips({
       {showPermission && <ComposerPermissionChip source={source} choice={choice} />}
     </>
   );
-}
-
-/**
- * Turbo's row: Droppen's own mode, not the agent's, so what it does is said in
- * Droppen's words, in this page's language. Its name is "Turbo" in every
- * language, as every other mode's name is the agent's own.
- */
-function turboWords<O extends { value: string; label: string; hint?: string; about?: string }>(option: O, t: (key: string) => string): O {
-  if (option.value !== TURBO_PERMISSION) return option;
-  return {
-    ...option,
-    label: "Turbo",
-    hint: t("restarts agent, skips all prompts"),
-    about: t(
-      "restarts this session's agent with its skip-all-permissions flag and its most permissive mode: every tool call, terminal commands included, goes ahead unasked. Switching it on or off restarts the agent, which stops its background tasks (dev servers, sub-agents)",
-    ),
-  };
 }
 
 /**
@@ -1227,6 +1174,8 @@ type ComposerSelectProps = {
   note?: string;
   /** Optional leading Phosphor icon rendered before the value on the closed trigger. */
   icon?: IconComponent;
+  /** Optional status dot rendered after the value on the closed trigger. */
+  indicator?: ReactNode;
 };
 
 export function ComposerSelect({ options, onChange, ...rest }: ComposerSelectProps) {
@@ -1248,6 +1197,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
   label,
   note,
   icon: Icon,
+  indicator,
 }: Omit<ComposerSelectProps, "options"> & { items: readonly { value: string; label: string; glyph?: Glyph; hint?: string; about?: string }[] }) {
   const active = items.find((o) => o.value === value);
   const activeAbout = note ?? active?.about ?? active?.hint;
@@ -1285,6 +1235,7 @@ const ComposerSelectView = memo(function ComposerSelectView({
             one freakish value cannot stretch the row, and the toolbar wraps
             rather than scrolls, so a long name costs a line, not a cut-off. */}
         <SelectValue className={ghost ? "max-w-48" : undefined}>{glyphValue(items)}</SelectValue>
+        {indicator}
       </SelectTrigger>
       {/* Anchored to the chip like every select: a chip at the bottom of the
           composer opens upward, over the message box. */}
