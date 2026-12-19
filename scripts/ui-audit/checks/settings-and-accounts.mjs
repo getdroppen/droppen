@@ -1074,7 +1074,7 @@ async function auditAccounts(theme, view, context) {
   const sessionHeader = await page.evaluate(() => {
     const rows = [...document.querySelectorAll("[data-session-header-row]")].map((row) => {
       const trigger = row.querySelector("button");
-      const chip = row.querySelector("[data-signal]");
+      const chip = row.querySelector("span[data-signal]");
       return {
         kind: row.getAttribute("data-session-header-row"),
         triggerH: trigger ? +trigger.getBoundingClientRect().height.toFixed(1) : null,
@@ -1243,9 +1243,10 @@ async function auditAccounts(theme, view, context) {
     }
   }
   if (sessionHeader.overflow.doc > sessionHeader.overflow.win + 1) fail("accounts.session-header.overflow", sessionHeader.overflow, "no horizontal overflow");
+  const wantTriggerH = view.name === "mobile" ? 36 : 18;
   for (const row of sessionHeader.rows) {
-    if (row.triggerH !== 18 || row.chipH !== 18) {
-      fail("accounts.session-header.rest-chip-height", row, "RestChip keeps 18px height aligned with adjacent SessionAccountBadge trigger");
+    if (row.triggerH !== wantTriggerH || row.chipH !== 18) {
+      fail("accounts.session-header.rest-chip-height", row, `RestChip keeps compact 18px height while clickable SessionAccountBadge trigger measures ${wantTriggerH}px`);
     }
   }
   if (initial.inlineCompact !== 0) fail("accounts.no-inline-compact", initial.inlineCompact, "no inline auto-compact buttons or editors in account rows");

@@ -640,9 +640,10 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
   const chipWords = state.chips?.text ?? "";
   const barWords = state.chips?.barText ?? "";
   const header = state.metadata?.text ?? "";
-  // The agent name: the live machine's, on a 20px mono 11px chip in the
-  // metadata row, whole, its corner on the ladder, with its tooltip; never the copy's.
+  // The agent name: the live machine's, on a mono 11px chip (20px desktop,
+  // 36px touch) in the metadata row, whole, its corner on the ladder, with its tooltip; never the copy's.
   const name = state.agentName;
+  const wantAgentH = view.name === "mobile" ? 36 : 20;
   if (live) {
     if (
       !name ||
@@ -651,11 +652,11 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       !name.inRow ||
       name.size !== "11px" ||
       !/mono/i.test(name.font) ||
-      Math.abs(name.rect.h - 20) > 0.5 ||
+      Math.abs(name.rect.h - wantAgentH) > 0.5 ||
       name.corners.length ||
       name.cut
     ) {
-      fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a 20px chip in the metadata row, its corner on the ladder, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);
+      fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a ${wantAgentH}px chip in the metadata row, its corner on the ladder, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);
     }
   } else if (name) {
     fail("session-from-copy.agent-name", { ...where, agentName: name }, "no agent name while the header shows the copy: its CLI may be long gone");
