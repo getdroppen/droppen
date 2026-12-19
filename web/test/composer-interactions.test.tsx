@@ -1,8 +1,14 @@
 // The session composer, mounted for real against a fake device, at the
 // moments its guards have to hold:
 //
+// - a question the agent is blocked on, or a composer that is shut, holds this
+//   tab's queue too, not only what is typed: a queued message sent then would
+//   be taken by the server as the question's answer, or go to an agent that is
+//   gone;
 // - a failed attachment can be removed with no pointer to hover with (a phone,
 //   a keyboard), or the composer could never send again;
+// - two presses before the next render send one message, not two under two ids;
+// - two panes on one session share one draft, attachments and all;
 // - a permission prompt is decided only where the session can be reached, and
 //   for an ACP session only once the device's list says its agent is there;
 // - an ACP session its device's list last said was without its agent takes
@@ -15,14 +21,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { until } from "./live-dom.js";
 import { bootLiveTest } from "./live-harness.js";
+import { messageRoute, seedId, type MessageRoute } from "./message-route.js";
 
 const harness = await bootLiveTest({ act: true, resizeObserver: true });
 const { act } = await import("react");
 const { Composer } = await import("../src/features/sessions/composer.js");
 const { createDraftStore } = await import("../src/features/sessions/stream-draft.js");
-const { flushSessionDraft } = await import("../src/features/sessions/session-draft.js");
-const { acpAgentsKey } = await import("../src/features/sessions/acp-agent.js");
+const { flushSessionDraft, readSessionDraftSnapshot, sessionDraftKey, writeSessionDraft } = await import("../src/features/sessions/session-draft.js");
 const { machineStorageKey } = await import("../src/lib/machines/storage.js");
+const { acpAgentsKey } = await import("../src/features/sessions/acp-agent.js");
 type FeedState = import("../src/features/sessions/session-feed-pool.js").FeedState;
 type Transport = import("../src/lib/transport/index.js").Transport;
 type Source = "claude" | "codex" | "acp";
@@ -51,13 +58,15 @@ const READS: Record<string, unknown> = {
 
 /**
  * The device: uploads land (or fail, or wait), messages and decisions are
- * recorded. `upload` is told which upload this is, counting from 1: the
- * multipart body a jsdom form makes is not one Node can read back.
+ * recorded, a message answered as its route answers it (`route`). `upload` is
+ * told which upload this is, counting from 1: the multipart body a jsdom form
+ * makes is not one Node can read back.
  */
 function device(
   posted: Posted[],
   upload: (n: number) => Promise<Response> | Response = (n) => uploaded(n),
   agents: () => Promise<Response> | Response = () => Response.json(READS["/api/acp/agents"]),
+  route: MessageRoute = messageRoute(),
 ): Transport {
   let n = 0;
   return {
@@ -70,7 +79,7 @@ function device(
       if (request.method === "POST") {
         const body = ((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
         posted.push({ path: url.pathname, body });
-        if (url.pathname.endsWith("/message")) return Response.json({ ok: true, qid: `q-${posted.length}` });
+        if (url.pathname.endsWith("/message")) return route.answer(body);
         return Response.json({});
       }
       return Response.json({});
@@ -126,6 +135,17 @@ function feed(source: Source, id: string, over: Partial<FeedState> & { summary?:
   } as unknown as FeedState;
 }
 
+const QUESTION = {
+  requestId: "ask-1",
+  toolUseId: "toolu-ask-1",
+  state: "pending",
+  questions: [{ question: "Which branch?", header: "branch", multiSelect: false, options: [{ label: "main", description: "" }, { label: "next", description: "" }] }],
+  answers: null,
+  response: null,
+  answeredBy: null,
+  answeredAt: null,
+};
+
 const PERMISSION = {
   requestId: "perm-1",
   toolCallId: "call-1",
@@ -143,6 +163,12 @@ const PERMISSION = {
   answeredAt: null,
   createdAt: "2026-12-01T10:00:00Z",
 };
+
+/** This tab's outbox for a session, as an earlier visit left it. */
+function seedOutbox(source: Source, id: string, texts: string[]) {
+  const outbox = texts.map((text) => ({ clientMessageId: seedId(), text, state: "saved" }));
+  localStorage.setItem(machineStorageKey(LOCAL, `queue.${source}.${id}`), JSON.stringify(outbox));
+}
 
 /**
  * A composer whose feed state the test moves on. The device's ACP agents are
@@ -198,6 +224,58 @@ function paste(field: HTMLTextAreaElement, file: File) {
   Object.defineProperty(event, "clipboardData", { value: { files: [file] } });
   field.dispatchEvent(event);
 }
+
+/* ── a question, or a shut composer, holds the queue ────────────────────── */
+
+test("a pending question holds the queued messages: neither the drain nor ▶ sends one as its answer", async (t) => {
+  const posted: Posted[] = [];
+  const id = "hold-question";
+  seedOutbox("claude", id, ["and then update the changelog"]);
+  // The device takes a message as the answer while the question is open.
+  let open = false;
+  const route = messageRoute({ asking: () => open });
+  const page = await mountComposer(device(posted, undefined, undefined, route), "claude", id, feed("claude", id, { canSend: false }));
+  t.after(() => page.unmount());
+  assert.ok(document.body.textContent?.includes("and then update the changelog"), "the queued message is listed");
+
+  // The agent asks; the server still takes a message — as the question's free-text answer.
+  open = true;
+  await page.move(feed("claude", id, { questions: [QUESTION] as never }));
+  await settle(80);
+  assert.deepEqual(messages(posted), [], "the drain does not send it as the answer");
+  const play = button("send this queued message now");
+  if (play) {
+    assert.ok(play.disabled, "▶ is held too");
+    await act(async () => void click(play));
+    await settle();
+  }
+  assert.deepEqual(messages(posted), [], "▶ does not send it either");
+
+  // Answered in the card: the queue goes on.
+  open = false;
+  await page.move(feed("claude", id, { questions: [{ ...QUESTION, state: "answered" }] as never }));
+  await settle(80);
+  assert.deepEqual(messages(posted), ["and then update the changelog"], "once the question settles it goes, as an ordinary message");
+  assert.equal(route.answers[0]?.answered, undefined, "the device took it as one, no question open");
+  await until("off the queue", () => JSON.parse(localStorage.getItem(machineStorageKey(LOCAL, `queue.claude.${id}`)) ?? "[]").length === 0);
+});
+
+test("a shut composer (its ACP agent removed) holds the queued messages too", async (t) => {
+  const posted: Posted[] = [];
+  const id = "hold-removed";
+  seedOutbox("acp", id, ["one more thing"]);
+  const page = await mountComposer(device(posted), "acp", id, feed("acp", id, { summary: { acpAgent: "gone-agent" } }));
+  t.after(() => page.unmount());
+  await settle(120);
+  assert.ok(document.querySelector("textarea")?.disabled, "the composer is shut: its agent is not on this device any more");
+  assert.deepEqual(messages(posted), [], "and nothing queued goes to the agent that is gone");
+  const play = button("send this queued message now");
+  if (play) {
+    await act(async () => void click(play));
+    await settle();
+  }
+  assert.deepEqual(messages(posted), [], "not by ▶ either");
+});
 
 /* ── a failed attachment can always be removed ──────────────────────────── */
 
@@ -257,6 +335,104 @@ test("a ready attachment's remove button is reachable without a hover: by Tab, a
     assert.ok(classes.includes(shown), `${shown} (${remove.className})`);
   }
   assert.ok(classes.some((c) => /^after:-inset-/.test(c)), "and a press target larger than the 14px mark");
+});
+
+/* ── one press, one message ─────────────────────────────────────────────── */
+
+test("two presses before the next render send one message, under one id", async (t) => {
+  const posted: Posted[] = [];
+  const id = "double-press";
+  // A draft with an uploaded attachment, as a reload restores it.
+  writeSessionDraft(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }), "", [
+    { path: "/uploads/u-0/diagram.png", name: "diagram.png", isImage: true },
+  ]);
+  const page = await mountComposer(device(posted), "claude", id, feed("claude", id));
+  t.after(() => page.unmount());
+  const send = document.querySelector<HTMLButtonElement>('button[aria-label="send"]');
+  assert.ok(send && !send.disabled, "the attachment alone can be sent");
+  await act(async () => {
+    click(send);
+    click(send);
+  });
+  await settle(60);
+  assert.equal(messages(posted).length, 1, `one message, not a second "look at the attached file(s)" (${JSON.stringify(messages(posted))})`);
+  assert.deepEqual(posted[0]?.body.images, ["/uploads/u-0/diagram.png"]);
+
+  // Enter, then Enter again before a render: the same.
+  const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    typeInto(box, "and the legend");
+  });
+  await act(async () => {
+    box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await settle(60);
+  assert.deepEqual(messages(posted).slice(1), ["and the legend"]);
+});
+
+/* ── two panes, one draft ───────────────────────────────────────────────── */
+
+test("two panes on one session: an attachment added in one is not wiped by typing in the other", async (t) => {
+  const posted: Posted[] = [];
+  const id = "two-panes";
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  harness.openLocalMachine(
+    // Pane B's file is the first upload, and is held; pane A's, the second, lands at once.
+    device(posted, async (n) => {
+      if (n === 1) await held;
+      return uploaded(n, n === 1 ? "slow.txt" : "photo.png");
+    }),
+  );
+  const drafts = createDraftStore();
+  const pane = (name: string) => (
+    <div data-pane={name}>
+      <Composer source="claude" id={id} detail={feed("claude", id)} drafts={drafts} subtasks={[]} onQueueChanged={() => undefined} />
+    </div>
+  );
+  const page = await harness.mountTree(
+    <>
+      {pane("a")}
+      {pane("b")}
+    </>,
+    { flushMs: 60 },
+  );
+  t.after(() => {
+    release();
+    flushSessionDraft();
+    page.unmount();
+    localStorage.clear();
+  });
+  const field = (name: string) => document.querySelector<HTMLTextAreaElement>(`[data-pane="${name}"] textarea`)!;
+  const thumbs = (name: string) => document.querySelectorAll(`[data-pane="${name}"] [data-attachment]`).length;
+  const stored = () => readSessionDraftSnapshot(localStorage, sessionDraftKey({ machine: LOCAL, source: "claude", id }));
+
+  // Pane B starts an upload that is still on its way when pane A's lands.
+  await act(async () => void paste(field("b"), new window.File(["s"], "slow.txt", { type: "text/plain" })));
+  await settle();
+  await act(async () => void paste(field("a"), new window.File(["p"], "photo.png", { type: "image/png" })));
+  await settle(60);
+  assert.deepEqual(stored().attachments?.map((a) => a.name), ["photo.png"], "pane A's upload is in the draft");
+  assert.equal(thumbs("b"), 2, "pane B shows it beside its own upload, which is still going");
+
+  // Typing in pane B writes the draft back with pane A's attachment in it.
+  await act(async () => void typeInto(field("b"), "both files"));
+  flushSessionDraft();
+  assert.deepEqual(stored().attachments?.map((a) => a.name), ["photo.png"], "typing in pane B keeps pane A's attachment");
+  assert.equal(stored().text, "both files");
+
+  // Pane B's upload lands: both are in the draft, and in both panes.
+  await act(async () => {
+    release();
+    await sleep(60);
+  });
+  flushSessionDraft();
+  assert.deepEqual(stored().attachments?.map((a) => a.name).sort(), ["photo.png", "slow.txt"]);
+  assert.equal(thumbs("a"), 2, "pane A shows pane B's upload too");
+  assert.equal(thumbs("b"), 2);
 });
 
 /* ── a permission is decided only where the session can be reached ─────── */

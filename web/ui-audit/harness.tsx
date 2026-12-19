@@ -36,6 +36,8 @@ export const NO_ATTACHMENTS = {
   clear: noop,
   take: () => [],
   putBack: noop,
+  refused: [],
+  heldBack: 0,
   anyUploading: false,
   anyFailed: false,
 } as unknown as ComposerAttachments;

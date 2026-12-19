@@ -26,6 +26,11 @@ const LOOK: Record<DeliveryState, { label: string; title: string; tone: string }
     title: "the server never received it, so sending it again cannot run it twice",
     tone: "text-warn-fg",
   },
+  refused: {
+    label: "refused · resend with ▶",
+    title: "the server refused it and kept nothing of it, so sending it again cannot run it twice",
+    tone: "text-warn-fg",
+  },
   failed: { label: "failed", title: "not delivered — the server refused or dropped it", tone: "text-danger" },
 };
 
@@ -43,6 +48,7 @@ function Icon({ state }: { state: DeliveryState }) {
     case "unknown":
       return <QuestionIcon className={className} />;
     case "unsent":
+    case "refused":
       return <ArrowClockwiseIcon className={className} />;
     case "failed":
       return <XCircleIcon className={className} />;

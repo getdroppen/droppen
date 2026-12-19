@@ -38,6 +38,11 @@ interface SessionFeedResult {
   /** True while `data` is an unconfirmed cached copy awaiting its first live frame. */
   awaitingLive: boolean;
   /**
+   * Whether `data`'s state is the session's as it is now ([`FeedView.stateLive`]),
+   * and this view is drawing it: never while the view is hidden, its frames held.
+   */
+  stateLive: boolean;
+  /**
    * What the feed waits for while there is nothing to show (`data` is
    * `null`): connecting, the server's answer, the offline copy's download
    * from the hub, or another try at a session the server said `closed` to.
@@ -77,7 +82,7 @@ interface SessionFeedResult {
    * and costs far too much: it re-attaches the socket, which replaces the
    * window and throws away every earlier page the user scrolled back to load.
    */
-  refreshState: () => void;
+  refreshState: (opts?: { doubt?: boolean }) => void;
 }
 
 /**
@@ -111,9 +116,10 @@ const sessionFeedsFor = perMachine((machine: MachineKey) =>
       if (res.error) return { status: res.response.status, error: res.error.error };
       return { status: res.response.status, page: res.data as TranscriptHistoryPage | undefined };
     },
-    async fetchState(source, id, held) {
+    async fetchState(source, id, held, signal) {
       const res = await apiFor(machine).GET("/api/sessions/{source}/{id}", {
         params: { path: { source: source as Source, id }, query: held },
+        signal,
       });
       return res.error || !res.data ? null : res.data;
     },
@@ -179,6 +185,7 @@ export function useSessionFeed(
     data,
     connection,
     awaitingLive,
+    stateLive,
     isLoadingEarlier,
     isLoadingLater,
     isResyncing,
@@ -225,7 +232,8 @@ export function useSessionFeed(
   const saveScroll = useCallback((saved: SavedScroll | null) => feed.saveScroll(saved), [feed]);
   const getSavedScroll = useCallback(() => feed.getSavedScroll(), [feed]);
   const refresh = useCallback(() => feed.reattach(), [feed]);
-  const refreshState = useCallback(() => feed.refreshState(), [feed]);
+  // `doubt`: the state on screen is not taken as current until it is read again (`doubtState`).
+  const refreshState = useCallback((opts?: { doubt?: boolean }) => (opts?.doubt ? feed.doubtState() : feed.refreshState()), [feed]);
   return {
     data,
     drafts: feed.drafts,
@@ -235,6 +243,8 @@ export function useSessionFeed(
     isError: connection === "gone" && data === null,
     connection,
     awaitingLive,
+    // A hidden view's frames are held: what it last drew is no current state.
+    stateLive: visible && stateLive,
     opening,
     loadEarlier,
     loadLater,

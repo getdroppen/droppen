@@ -577,6 +577,7 @@ export function ItemBlock(props: ItemBlockProps) {
       question={question}
       questionSession={asks ? questions.session : undefined}
       questionAnswers={asks && questions.answers}
+      questionHeld={asks && questions.held}
     />
   );
 }
@@ -637,6 +638,7 @@ const ItemRow = memo(function ItemRow({
   question,
   questionSession,
   questionAnswers = false,
+  questionHeld = false,
   subagentSession,
   streaming = false,
 }: ItemBlockProps & {
@@ -648,8 +650,9 @@ const ItemRow = memo(function ItemRow({
   question?: SessionQuestion;
   /** The session that question was asked in; stable for the life of the view. */
   questionSession?: SubagentCtx;
-  /** Whether this page answers it there. */
+  /** Whether this page answers it there, and whether an answer waits for the state to be current. */
   questionAnswers?: boolean;
+  questionHeld?: boolean;
 }) {
   const { t } = useTranslation();
   const inBubble = useContext(InBubbleContext);
@@ -674,7 +677,7 @@ const ItemRow = memo(function ItemRow({
     );
   }
   if (item.kind === "tool_use" && item.toolName === "AskUserQuestion") {
-    return <QuestionCard item={item} record={question} session={questionSession} answerable={questionAnswers} />;
+    return <QuestionCard item={item} record={question} session={questionSession} answerable={questionAnswers} held={questionHeld} />;
   }
   if (item.kind === "tool_use" || item.kind === "tool_result") {
     return <ToolLine item={item} result={result} />;

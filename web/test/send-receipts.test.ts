@@ -110,15 +110,18 @@ test("a network error, a timeout and an unrecognisable 5xx are unknown — not f
   assert.equal(outbox.length, 2);
 });
 
-test("a clean 4xx is a refusal: back to saved where it was, or out if its draft was restored", () => {
+test("a clean 4xx is a refusal: held as refused where it was, for ▶ to send again under its id, or out if its draft was restored", () => {
   assert.equal(classifySendFailure({ kind: "http", status: 409, body: { error: "a message is already running" } }), "refused");
   assert.equal(classifySendFailure({ kind: "http", status: 400, body: { error: "text is empty" } }), "refused");
   assert.equal(classifySendFailure({ kind: "http", status: 500, body: { error: "cannot record the message" } }), "refused", "a 5xx this server wrote is still its verdict");
 
   const sending = withState([message("a"), message("b")], "a", "sending");
   const back = afterSend(sending, "a", "refused");
-  assert.equal(outboxState(back[0]!), "saved");
+  assert.equal(outboxState(back[0]!), "refused");
   assert.equal(back[0]!.clientMessageId, "a", "same message, same id");
+  assert.equal(headSendable(back), false, "the drain stops at it, in every pane");
+  assert.equal(outboxState(readOutbox(JSON.parse(JSON.stringify(back)))[0]!), "refused", "and after a reload");
+  assert.equal(prepareResend(back[0]!).clientMessageId, "a", "▶ sends it under the same id: the server kept nothing of it");
   assert.deepEqual(afterSend(sending, "a", "refused", true).map((m) => m.clientMessageId), ["b"], "its text is in the composer instead");
 });
 
