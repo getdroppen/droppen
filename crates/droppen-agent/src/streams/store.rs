@@ -209,6 +209,18 @@ pub(crate) struct NewStream<'a> {
     pub(crate) name_epoch: Option<u32>,
 }
 
+/// A hub-acknowledged checkpoint to persist for a stream.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Checkpoint<'a> {
+    pub(crate) epoch: u32,
+    pub(crate) next_seq: u64,
+    pub(crate) link: &'a [u8; 32],
+    pub(crate) cursor: &'a str,
+    pub(crate) pages: &'a [PageRef],
+    pub(crate) state_bytes: i64,
+    pub(crate) rows: Option<&'a [(String, String)]>,
+}
+
 /// The rows an index append adds or removes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct IndexDiff {
@@ -457,22 +469,10 @@ impl Store {
     /// the acknowledged rows. An append written ahead stays when the stream
     /// stands where it did (a compaction: the append carries on from there,
     /// as sealed), and goes when it moved (a rebase).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn commit_checkpoint(
-        &self,
-        stream: &StreamId,
-        epoch: u32,
-        next_seq: u64,
-        link: &[u8; 32],
-        cursor: &str,
-        pages: &[PageRef],
-        state_bytes: i64,
-        rows: Option<&[(String, String)]>,
-        now: u64,
-    ) -> rusqlite::Result<()> {
-        let pages = serde_json::to_string(pages).unwrap_or_else(|_| "[]".into());
+    pub(crate) fn commit_checkpoint(&self, stream: &StreamId, checkpoint: Checkpoint<'_>, now: u64) -> rusqlite::Result<()> {
+        let pages = serde_json::to_string(checkpoint.pages).unwrap_or_else(|_| "[]".into());
         self.db.write(|tx| {
-            if let Some(rows) = rows {
+            if let Some(rows) = checkpoint.rows {
                 tx.execute("DELETE FROM index_rows", [])?;
                 for (key, json) in rows {
                     tx.execute("INSERT INTO index_rows (key, json) VALUES (?1, ?2)", params![key, json])?;
@@ -481,13 +481,22 @@ impl Store {
             tx.execute(
                 "UPDATE streams SET pending = NULL, pending_next = NULL, pending_link = NULL, pending_cursor = NULL, pending_diff = NULL
                  WHERE stream = ?1 AND (next_seq != ?2 OR link != ?3)",
-                params![&stream.0[..], next_seq as i64, &link[..]],
+                params![&stream.0[..], checkpoint.next_seq as i64, &checkpoint.link[..]],
             )?;
             tx.execute(
                 "UPDATE streams SET epoch = ?2, next_seq = ?3, link = ?4, cursor = ?5, pages = ?6, manifest_upto = ?3, tail_records = 0, tail_bytes = 0,
                      tail_since_ms = NULL, state_bytes = ?7, checkpoint_ms = ?8
                  WHERE stream = ?1",
-                params![&stream.0[..], epoch, next_seq as i64, &link[..], cursor, pages, state_bytes, now as i64],
+                params![
+                    &stream.0[..],
+                    checkpoint.epoch,
+                    checkpoint.next_seq as i64,
+                    &checkpoint.link[..],
+                    checkpoint.cursor,
+                    pages,
+                    checkpoint.state_bytes,
+                    now as i64
+                ],
             )?;
             Ok(())
         })
@@ -640,7 +649,21 @@ mod tests {
         assert!(row.pending.is_none());
         assert_eq!(again.index_rows().get("claude/a").map(String::as_str), Some("{\"id\":\"a\"}"));
         assert!(!again.commit_pending(&stream, 3).unwrap(), "nothing pending any more");
-        again.commit_checkpoint(&stream, 0, 1, &row.link, &row.cursor, &[], 10, None, 4).unwrap();
+        again
+            .commit_checkpoint(
+                &stream,
+                Checkpoint {
+                    epoch: 0,
+                    next_seq: 1,
+                    link: &row.link,
+                    cursor: &row.cursor,
+                    pages: &[],
+                    state_bytes: 10,
+                    rows: None,
+                },
+                4,
+            )
+            .unwrap();
         let row = again.get(&stream).unwrap();
         assert_eq!(
             (row.tail_records, row.tail_since_ms, row.checkpoint_ms, row.updated_ms),

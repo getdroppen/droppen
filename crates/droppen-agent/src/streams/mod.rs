@@ -82,7 +82,7 @@ use rounds::manifests_to_resign;
 use rounds::save_resign;
 use source::StreamSource;
 #[cfg(test)]
-use store::{Kind, NewStream, PageRef};
+use store::{Checkpoint, Kind, NewStream, PageRef};
 use store::{Row, Store};
 use writer::Writer;
 #[cfg(test)]
@@ -732,7 +732,21 @@ mod tests {
             },
             1,
         );
-        store.commit_checkpoint(&with, 0, 2, &[0; 32], "c", &[], 0, None, 1).unwrap();
+        store
+            .commit_checkpoint(
+                &with,
+                Checkpoint {
+                    epoch: 0,
+                    next_seq: 2,
+                    link: &[0; 32],
+                    cursor: "c",
+                    pages: &[],
+                    state_bytes: 0,
+                    rows: None,
+                },
+                1,
+            )
+            .unwrap();
         let (old, new) = ([7; 32], [8; 32]);
         assert!(manifests_to_resign(&store, &old).is_empty(), "the first key it signs with");
         assert!(manifests_to_resign(&store, &old).is_empty(), "the same key again");
