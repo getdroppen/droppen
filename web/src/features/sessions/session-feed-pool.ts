@@ -139,6 +139,18 @@ export interface FeedView {
   connection: FeedConnection;
   /** True while `data` is an unconfirmed cached copy waiting for its first live frame. */
   awaitingLive: boolean;
+  /**
+   * Whether `data`'s state (its questions, permissions, queue, whether it can
+   * send) is the session's as it is now: told by a frame of this socket, or a
+   * re-read while it is up, to a page that is shown. Not for a copy read back
+   * from the device, after a drop until the state is told again, nor from the
+   * moment the page is hidden: a page put away may be suspended, and comes
+   * back with the state it had then. Not `awaitingLive`'s opposite — a
+   * transcript frame (`delta`, `reset`) ends that wait and says nothing of
+   * the state, so it asks for the state instead. What acts on the state for
+   * the reader (a queued message sent, a decision) waits for this.
+   */
+  stateLive: boolean;
   isLoadingEarlier: boolean;
   /** Whether a newer history page is currently being fetched while scrolled above the tail. */
   isLoadingLater: boolean;
@@ -211,6 +223,16 @@ export interface FeedSocket {
 
 /** `WebSocket.OPEN`, spelled out so this module runs where there is no `WebSocket`. */
 const SOCKET_OPEN = 1;
+
+/**
+ * How long a re-read of the state may take before it is given up on, and how
+ * soon one that failed for a state not live is tried again (doubling, up to
+ * `maxRetryMs`); a test sets its own.
+ */
+export const stateReadTiming = { timeoutMs: 10_000, retryMs: 1_000, maxRetryMs: 30_000 };
+
+/** Whether the page is on screen: a hidden one may be suspended, its state as it was. */
+const pageShown = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /** What a feed asks the page's shared socket for; see `app/feed-hub.ts`. */
 export interface FeedOpen {
@@ -309,7 +331,7 @@ export interface FeedPoolDeps {
     signal?: AbortSignal,
   ): Promise<{ page?: TranscriptHistoryPage; status: number; error?: string }>;
   /** `GET /api/sessions/{source}/{id}` with `after`/`sig`, for its state fields. */
-  fetchState(source: string, id: string, held: { after: number; sig: string }): Promise<Partial<FeedState> | null>;
+  fetchState(source: string, id: string, held: { after: number; sig: string }, signal?: AbortSignal): Promise<Partial<FeedState> | null>;
   /**
    * Hear when where the machine is reached changes under the feeds (cloud
    * mode: the machine and its offline copy, `Transport.onChange`). The switch
@@ -414,6 +436,10 @@ interface Run {
   // once, over a socket of its own.
   retrying: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
+  // The socket whose subscription has answered (its first snapshot, delta or
+  // reset): the one a state read answers for. Not one still connecting, nor
+  // one opened but not yet subscribed.
+  answered: FeedSocket | null;
   // One resync in flight per socket: every delta that misses while it is out
   // is covered by its answer, which is cut from the server's latest read.
   resyncPending: boolean;
@@ -436,6 +462,7 @@ export class SessionFeed {
     data: null,
     connection: "live",
     awaitingLive: false,
+    stateLive: false,
     isLoadingEarlier: false,
     isLoadingLater: false,
     isResyncing: false,
@@ -462,6 +489,25 @@ export class SessionFeed {
   /** The last {@link refreshState} sent, and the newest one whose answer was folded in. */
   private refreshSeq = 0;
   private refreshLanded = 0;
+  /**
+   * The last re-read sent ({@link refreshState}), not yet back: asked
+   * outright or because the state was not live, a frame does not ask for
+   * another while it is out ([`askStateIfStale`]).
+   */
+  private stateAsked = false;
+  /**
+   * Bumped whenever what told the state stops telling it ([`endLive`]), and
+   * when the last view goes ([`detach`]): a re-read sent before answers for a
+   * moment that is gone, and is not the state now — not on a new socket
+   * before its first frame, nor on a page shown again since it was put away,
+   * nor for a view that has gone (called off, it may answer all the same).
+   */
+  private liveGeneration = 0;
+  /** A failed re-read waiting to be tried again ([`retryStateLater`]), and how many have failed in a row. */
+  private stateRetry: ReturnType<typeof setTimeout> | undefined;
+  private stateRetries = 0;
+  /** The state reads out, each called off when it is given up on or answers for nothing any more ([`dropStateReads`]). */
+  private readonly stateReads = new Set<AbortController>();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private resyncTimer: ReturnType<typeof setTimeout> | undefined;
   /** Leftover older items from a 200-item server history page, committed in 100-item client steps. */
@@ -539,6 +585,7 @@ export class SessionFeed {
       merged.data === this.view.data &&
       merged.connection === this.view.connection &&
       merged.awaitingLive === this.view.awaitingLive &&
+      merged.stateLive === this.view.stateLive &&
       merged.isLoadingEarlier === this.view.isLoadingEarlier &&
       merged.isLoadingLater === this.view.isLoadingLater &&
       merged.isResyncing === this.view.isResyncing &&
@@ -600,6 +647,88 @@ export class SessionFeed {
     this.patch({ data: update(this.view.data) });
   }
 
+  /** The state was just told, on a socket that is up, to a page that is shown. */
+  private markStateLive(): void {
+    if (this.run === null || this.view.data === null || this.view.stateLive || !pageShown()) return;
+    this.stateRetries = 0;
+    clearTimeout(this.stateRetry);
+    this.stateRetry = undefined;
+    this.patch({ stateLive: true });
+  }
+
+  /** What told the state stops telling it: a drop, a `closed` frame, the page put away, the feed let go. */
+  private endLive(): void {
+    this.liveGeneration++;
+    this.dropStateReads();
+    clearTimeout(this.stateRetry);
+    this.stateRetry = undefined;
+    if (this.view.stateLive) this.patch({ stateLive: false });
+  }
+
+  /** The state on screen is in doubt (a refusal it did not foresee): not live until it is read again. */
+  doubtState(): void {
+    this.endLive();
+    this.refreshState();
+  }
+
+  /** Call off every state read out: what it would say is wanted by nobody. */
+  private dropStateReads(): void {
+    this.stateAsked = false;
+    for (const read of this.stateReads) read.abort();
+    this.stateReads.clear();
+  }
+
+  /**
+   * A re-read for a state not live failed (no answer, refused, or none in
+   * time): tried again, later each time (twice as late, up to
+   * `maxRetryMs`), while somebody is looking at a page on screen and nothing
+   * else has told the state. An idle session sends no next frame to ask it,
+   * and a busy one's frames do not ask past the wait ([`askStateIfStale`]).
+   */
+  private retryStateLater(generation: number): void {
+    if (generation !== this.liveGeneration || this.view.stateLive || this.stateRetry !== undefined) return;
+    if (this.run === null || !this.watched || !pageShown()) return;
+    const delay = Math.min(stateReadTiming.retryMs * 2 ** this.stateRetries, stateReadTiming.maxRetryMs);
+    this.stateRetries++;
+    this.stateRetry = setTimeout(() => {
+      this.stateRetry = undefined;
+      if (generation === this.liveGeneration) this.askStateIfStale();
+    }, delay);
+  }
+
+  /**
+   * Whether a state read now answers for the state the socket keeps current:
+   * a page on screen, and a socket that is open and whose subscription has
+   * answered. Read before that, the device's answer may predate what the
+   * subscription starts from, and is the state of no moment this page lives in.
+   */
+  private stateReadable(): boolean {
+    const ws = this.run?.ws;
+    return !!ws && this.run?.answered === ws && ws.readyState === SOCKET_OPEN && pageShown();
+  }
+
+  /**
+   * The window moved on or the page came back, over a state not told since,
+   * for somebody looking at it: ask for it — unless a read is out, or one
+   * failed and its wait ([`retryStateLater`]) is not over: a frame does not
+   * ask past it. With nobody looking (a socket kept open a while after the
+   * last view went) a frame asks nothing: the next view to come asks
+   * ([`attach`]).
+   */
+  private askStateIfStale(): void {
+    if (!this.watched || this.view.stateLive || this.view.data === null || this.stateAsked || this.stateRetry !== undefined || !this.stateReadable()) return;
+    this.refreshState();
+  }
+
+  /** Hidden, the state stops being live; shown again, it is asked for. */
+  private readonly onPageShown = () => {
+    if (!pageShown()) {
+      this.endLive();
+    } else {
+      this.askStateIfStale();
+    }
+  };
+
   /** Whether anybody is showing this feed. */
   get watched(): boolean {
     return this.viewers.size > 0;
@@ -644,13 +773,19 @@ export class SessionFeed {
 
   // ------------------------------------------------------------ lifecycle
 
-  /** A view starts showing this feed; `pinned` is its follow-the-tail flag. */
+  /**
+   * A view starts showing this feed; `pinned` is its follow-the-tail flag.
+   * The first view back on a socket kept open while nobody looked asks for
+   * the state not told since: an idle session sends no frame to ask it.
+   */
   attach(pinned: PinSource, anchorSource?: AnchorSource): void {
+    const first = this.viewers.size === 0;
     this.viewers.add(pinned);
     if (anchorSource) this.anchorSources.set(pinned, anchorSource);
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     this.start();
+    if (first) this.askStateIfStale();
   }
 
   /**
@@ -666,11 +801,20 @@ export class SessionFeed {
     this.idleTimer = setTimeout(() => this.stop(), idleMs);
   }
 
-  /** That view stops; `idleMs` later the socket follows, if nobody came back. */
+  /**
+   * That view stops; `idleMs` later the socket follows, if nobody came back.
+   * A state read waiting to be tried again waits for nobody now, and one out
+   * answers for nobody: whatever it says is not folded in.
+   */
   detach(pinned: PinSource, idleMs: number): void {
     this.viewers.delete(pinned);
     this.anchorSources.delete(pinned);
     if (this.viewers.size > 0) return;
+    clearTimeout(this.stateRetry);
+    this.stateRetry = undefined;
+    this.stateRetries = 0;
+    this.liveGeneration++;
+    this.dropStateReads();
     // The window as the reader left it, rather than a save that would now be
     // skipped because nobody is reading.
     if (this.saveTimer !== undefined) this.persistNow();
@@ -715,8 +859,11 @@ export class SessionFeed {
     this.historyGeneration++;
     this.loadingEarlier = false;
     this.loadingLater = false;
-    // Nothing is being waited for with no socket; the next attach says what it waits on.
-    this.patch({ isLoadingEarlier: false, isLoadingLater: false, isResyncing: false, opening: null });
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.onPageShown);
+    // Nothing is being waited for with no socket; the next attach says what it
+    // waits on. Nor is the state told: whatever the socket said is history now.
+    this.endLive();
+    this.patch({ isLoadingEarlier: false, isLoadingLater: false, isResyncing: false, opening: null, stateLive: false });
   }
 
   /**
@@ -732,7 +879,7 @@ export class SessionFeed {
     this.savedScroll = null;
     this.drafts.clear();
     this.patch({
-      data: null, connection: "live", awaitingLive: false,
+      data: null, connection: "live", awaitingLive: false, stateLive: false,
       historyError: null,
       laterHistoryError: null,
       isLoadingEarlier: false,
@@ -755,9 +902,11 @@ export class SessionFeed {
       resyncPending: false,
       resyncNeedsReset: false,
       refused: false,
+      answered: null,
     };
     this.run = run;
     this.drafts.clear();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.onPageShown);
     // A window read back from the device stays marked as such until a frame
     // has confirmed or replaced it.
     this.patch({ connection: this.view.awaitingLive ? "cached" : "live", historyError: null });
@@ -898,6 +1047,7 @@ export class SessionFeed {
       if (typeof m !== "object" || m === null) return;
       if (!answered && (m.type === "snapshot" || m.type === "delta" || m.type === "reset")) {
         answered = true;
+        run.answered = ws;
         connLog.emit("reconnect.replay", {
           feedResume: m.type,
           held,
@@ -911,6 +1061,8 @@ export class SessionFeed {
     ws.onclose = () => {
       if (run.stopped || run.ws !== ws) return;
       this.clearResync(run);
+      // Whatever the state was, nothing tells this page of it now.
+      this.endLive();
       // A think may have ended while nobody was listening; the next attach
       // opens with the count as it is then, if there is one.
       this.drafts.clear();
@@ -974,6 +1126,7 @@ export class SessionFeed {
       run.retrying = false;
       // A window, so nothing is waited for any more (`patch` clears `opening`).
       this.patch({ data: snapshot, historyError: null, laterHistoryError: null, connection: "live", awaitingLive: false, isResyncing: false });
+      this.markStateLive();
     } else if (m.type === "reset") {
       clearTimeout(this.resyncTimer);
       this.resyncTimer = undefined;
@@ -1018,12 +1171,14 @@ export class SessionFeed {
         }
       }
       this.patch({ data: nextData, historyError: null, laterHistoryError: null, connection: "live", awaitingLive: false, isResyncing: false });
+      this.askStateIfStale();
     } else if (m.type === "delta") {
       const delta = transcriptDeltaOf(m);
       // A resumed attach opens with a delta rather than a snapshot, and is
-      // just as much proof that the session is there.
+      // just as much proof that the session is there — and none of its state.
       run.closedFrames = 0;
       run.retrying = false;
+      this.askStateIfStale();
       const prev = this.view.data;
       if (!prev) {
         this.patch({ connection: "live", awaitingLive: false, opening: null });
@@ -1108,6 +1263,7 @@ export class SessionFeed {
       // whose state it is, the machine's or its offline copy's
       // ([`foldState`]).
       this.setData((prev) => (prev ? foldState(prev, m) : prev));
+      this.markStateLive();
     } else if (m.type === "draft") {
       // Its own store, never the window's state, and only the count of a
       // think in flight out of it (`stream-draft.ts`): nothing in a draft
@@ -1146,9 +1302,11 @@ export class SessionFeed {
       // before "session not found" (a backoff of 1 + 2 + 4 + 8 s), so it is
       // said; the connection's own retries are the cloud bar's to say.
       const gone = run.closedFrames >= CLOSED_FRAMES_BEFORE_GONE;
+      this.endLive();
       this.patch({
         connection: gone ? "gone" : "reconnecting",
         opening: gone ? null : { stage: run.retrying ? "retrying" : "connecting" },
+        stateLive: false,
       });
       run.ws?.close();
     }
@@ -1304,14 +1462,44 @@ export class SessionFeed {
    * answered or a block already lifted.
    */
   refreshState(): void {
-    if (!isSessionSource(this.source)) return;
+    // Not on a socket still connecting or not yet subscribed, nor on a page
+    // put away: its first frame, or the page shown again, asks then. With no
+    // socket at all, what the device says is folded in, and live it is not.
+    const run = this.run;
+    if (!isSessionSource(this.source) || (run !== null && !this.stateReadable())) return;
+    // Asked for outright (not by a frame): a failed read's wait is not waited out.
+    clearTimeout(this.stateRetry);
+    this.stateRetry = undefined;
     const epoch = this.epoch;
     const version = this.stateVersion;
     const seq = ++this.refreshSeq;
+    // What it answers for: this moment's socket, and this showing of the page.
+    const generation = this.liveGeneration;
+    const ws = this.run?.ws;
     const held = { after: this.view.data?.totalItems ?? 0, sig: this.view.data?.sig ?? "" };
-    void this.deps.fetchState(this.source, this.id, held).then(
+    // Given up on in time, it is called off too, not left to answer nobody.
+    const read = new AbortController();
+    this.stateReads.add(read);
+    this.stateAsked = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        read.abort(new DOMException("timed out", "TimeoutError"));
+        resolve(null);
+      }, stateReadTiming.timeoutMs);
+    });
+    void Promise.race([this.deps.fetchState(this.source, this.id, held, read.signal), late]).finally(() => {
+      clearTimeout(timer);
+      this.stateReads.delete(read);
+    }).then(
       (fresh) => {
-        if (this.epoch !== epoch || !fresh) return;
+        if (seq === this.refreshSeq) this.stateAsked = false;
+        // Sent for a moment since gone: whatever it says is not the state now,
+        // and none of it is folded in. Nor is an answer for a socket that is
+        // not the one up now.
+        if (generation !== this.liveGeneration || this.epoch !== epoch) return;
+        if (this.run !== run || (run !== null && (run.ws !== ws || ws?.readyState !== SOCKET_OPEN || !pageShown()))) return;
+        if (!fresh) return this.retryStateLater(generation);
         if (this.stateVersion !== version || seq <= this.refreshLanded) return;
         this.refreshLanded = seq;
         // State only. The response can carry a transcript delta and merging it
@@ -1321,8 +1509,13 @@ export class SessionFeed {
         // state fields off `fresh` and is blind to the rest of it, which is
         // what makes it the right merge for both writers.
         this.setData((prev) => (prev ? foldState(prev, fresh) : prev));
+        // Told by the device itself, while the socket it was asked on, which keeps it current, is up.
+        this.markStateLive();
       },
-      () => undefined,
+      () => {
+        if (seq === this.refreshSeq) this.stateAsked = false;
+        this.retryStateLater(generation);
+      },
     );
   }
 }

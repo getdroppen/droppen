@@ -4,7 +4,8 @@
 // composition first and then deliver that Enter as an ordinary keydown —
 // `isComposing` false, `keyCode` 13 — a few milliseconds later. Read as a
 // send, half a sentence went to the agent; read as a submit, the Files path
-// bar jumped to a folder nobody typed.
+// bar jumped to a folder nobody typed. And a key held down repeats its
+// keydown: one press is one message.
 //
 // The events here are the ones such an input method fires, in that order.
 //
@@ -45,7 +46,7 @@ function type(field: HTMLTextAreaElement | HTMLInputElement, value: string) {
   field.dispatchEvent(new window.Event("input", { bubbles: true }));
 }
 
-test("an Enter just after a composition ended on the same field is the input method's", async (t) => {
+test("an Enter just after a composition ended on the same field is the input method's, and a held one is not a second press", async (t) => {
   const seen: { field: string; send: boolean; ime: boolean }[] = [];
   function Fields() {
     const record = (field: string) => (e: React.KeyboardEvent<HTMLTextAreaElement>) =>
@@ -78,6 +79,10 @@ test("an Enter just after a composition ended on the same field is the input met
   assert.equal(seen.at(-1)?.send, false, "keyCode 229 is the input method's");
   await act(async () => void b.dispatchEvent(keydown("Enter", { isComposing: true })));
   assert.equal(seen.at(-1)?.send, false, "isComposing is the input method's");
+
+  // Held down: the first keydown sends, its repeats do not.
+  await act(async () => void b.dispatchEvent(keydown("Enter", { repeat: true })));
+  assert.deepEqual(seen.at(-1), { field: "b", send: false, ime: false }, "a repeat is not a press");
 });
 
 test("past the grace window an Enter on the field that composed is the reader's again", async (t) => {
@@ -203,7 +208,8 @@ test("the input method's Enter held down when focus leaves the field: its key-up
   g.later(300);
   await act(async () => void g.field.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true })));
   await g.key(keydown("Enter", { repeat: true }));
-  assert.deepEqual(g.seen.map((s) => s.send), [false, true], "after focus went, the field's Enter is the reader's");
+  // A repeat is never a press here, so whose it is says it.
+  assert.deepEqual(g.seen.map((s) => s.ime), [true, false], "after focus went, the field's Enter is the reader's");
 });
 
 test("a key let go ends the grace: a candidate picked with Space, and Enter 60 ms later, sends", async (t) => {
@@ -258,7 +264,7 @@ test("only Enter and Esc take the grace, only on the field that composed, and a 
 
 /* ── the instant chat's API composer ────────────────────────────────────── */
 
-test("the API chat box: the candidate's Enter sends nothing, and the reader's Enter after it sends", async (t) => {
+test("the API chat box: the candidate's Enter sends nothing, and a held Enter sends once and types no newlines", async (t) => {
   const posted: string[] = [];
   const transport: Transport = {
     fetch: async (request: Request) => {
@@ -293,13 +299,18 @@ test("the API chat box: the candidate's Enter sends nothing, and the reader's En
   assert.deepEqual(posted, [], "the candidate's Enter is not a send");
   assert.equal(box.value, "你好", "and the text stays in the box");
 
-  // Well after the composition, the reader's Enter sends.
+  // Well after the composition, the reader's Enter sends, and holding it on does not.
   await act(async () => void (await sleep(ime.COMPOSITION_END_GRACE_MS + 20)));
   const press = keydown("Enter");
-  await act(async () => void box.dispatchEvent(press));
+  const held = [keydown("Enter", { repeat: true }), keydown("Enter", { repeat: true })];
+  await act(async () => {
+    box.dispatchEvent(press);
+    for (const repeat of held) box.dispatchEvent(repeat);
+  });
   await settle(80);
   assert.deepEqual(posted, ["你好"], "one press, one message");
   assert.ok(press.defaultPrevented, "the press is the send, not a newline");
+  assert.ok(held.every((repeat) => repeat.defaultPrevented), "the repeats are swallowed, not typed into the emptied box");
 });
 
 /* ── the Files path bar ─────────────────────────────────────────────────── */

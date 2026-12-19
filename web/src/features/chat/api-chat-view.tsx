@@ -11,7 +11,7 @@ import { takePendingMessage } from "@/features/chat/pending-message";
 import { authHeader, noteUnauthorized } from "@/lib/auth";
 import { cn } from "@/lib/cn";
 import { useUnsavedState } from "@/lib/unsaved-state";
-import { isSendKeydown } from "@/lib/ime";
+import { isSendChord, isSendKeydown } from "@/lib/ime";
 import { useApi, useMachine } from "@/lib/machines/context";
 import type { MachineKey } from "@/lib/machines/key";
 import { usePrefs } from "@/lib/machines/queries";
@@ -168,6 +168,11 @@ const ApiChatInput = memo(function ApiChatInput({
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
+          // A held Enter sends once; its repeats are not newlines either.
+          if (e.repeat && isSendChord(e, enterSendsModifier)) {
+            e.preventDefault();
+            return;
+          }
           if (!isSendKeydown(e, enterSendsModifier)) return;
           e.preventDefault();
           submit();

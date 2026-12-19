@@ -325,6 +325,8 @@ export function ServerQueue({
   const setNotice = (next: QueueNotice | null, at: string = session) => setHeld(next ? { session: at, notice: next } : null);
 
   const act = useMutation({
+    // As the composer's: a steer or a drop goes now, never later on its own.
+    networkMode: "always",
     mutationFn: async ({ qid, steer }: { qid: string; steer: boolean; restart?: boolean; session: string }) => {
       const params = { path: { source, id, qid } };
       const res = steer

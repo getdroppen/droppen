@@ -62,7 +62,8 @@ export function usePressedStart({
   };
 
   const putBack = (held: ComposerAttachment[]) => {
-    const dropped = attachments.putBack(held);
+    // Never `null` here: a new session's draft is this composer's alone.
+    const dropped = attachments.putBack(held) ?? [];
     if (dropped.length) setNoRoom(dropped.map((a) => a.name));
     else setNoRoom([]);
   };
