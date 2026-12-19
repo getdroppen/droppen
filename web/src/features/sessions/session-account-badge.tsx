@@ -155,11 +155,12 @@ export function SessionAccountBadge({
         }}
       >
         <PopoverTrigger
+          data-signal={unbound ? "warn" : undefined}
           className={cn(
             // `min-w-0` so the label is one of the things that gives when the
             // header row runs out of width, rather than pushing a phone's
             // second line into a third.
-            "inline-flex min-w-0 items-center gap-0.5 rounded px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap",
+            "inline-flex min-w-0 items-center gap-0.5 rounded-sm px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap pointer-coarse:h-9",
             unbound ? "bg-warn/15 text-warn-fg" : "bg-raised text-muted hover:bg-hover hover:text-fg",
           )}
           title={
@@ -196,7 +197,7 @@ export function SessionAccountBadge({
                   type="button"
                   disabled={bind.isPending}
                   onClick={() => bind.mutate(pending.id)}
-                  data-variant="primary" className="flex h-6.5 items-center gap-1.5 bg-fg px-2.5 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40"
+                  data-variant="primary" className="flex h-6.5 items-center gap-1.5 rounded-sm bg-fg px-2.5 text-xs font-medium text-bg hover:bg-fg/85 disabled:opacity-40"
                 >
                   {bind.isPending && <CircleNotchIcon className="size-3 animate-spin" />}
                   {t("switch")}
@@ -204,7 +205,7 @@ export function SessionAccountBadge({
                 <button
                   type="button"
                   onClick={() => setPending(null)}
-                  className="flex h-6.5 items-center rounded border border-border px-2.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+                  className="flex h-6.5 items-center rounded-sm border border-border px-2.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
                 >
                   {t("cancel")}
                 </button>
@@ -278,9 +279,10 @@ function LocalLoginBadge({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           data-local-badge={badgeState}
+          data-signal={signedOut ? "failed" : undefined}
           title={signedOut ? `${why}\n${localLoginHint("claude", t)}` : why}
           className={cn(
-            "inline-flex min-w-0 items-center gap-0.5 rounded px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap",
+            "inline-flex min-w-0 items-center gap-0.5 rounded-sm px-1.5 py-px font-mono text-2xs leading-4 whitespace-nowrap pointer-coarse:h-9",
             signedOut ? "bg-danger/15 text-danger hover:bg-danger/25" : "bg-raised text-muted hover:bg-hover hover:text-fg",
           )}
         >

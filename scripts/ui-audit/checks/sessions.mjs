@@ -640,9 +640,10 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
   const chipWords = state.chips?.text ?? "";
   const barWords = state.chips?.barText ?? "";
   const header = state.metadata?.text ?? "";
-  // The agent name: the live machine's, on a 20px mono 11px chip in the
-  // metadata row, whole, its corner on the ladder, with its tooltip; never the copy's.
+  // The agent name: the live machine's, on a mono 11px chip (20px desktop,
+  // 36px touch) in the metadata row, whole, its corner on the ladder, with its tooltip; never the copy's.
   const name = state.agentName;
+  const wantAgentH = view.name === "mobile" ? 36 : 20;
   if (live) {
     if (
       !name ||
@@ -651,11 +652,11 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       !name.inRow ||
       name.size !== "11px" ||
       !/mono/i.test(name.font) ||
-      Math.abs(name.rect.h - 20) > 0.5 ||
+      Math.abs(name.rect.h - wantAgentH) > 0.5 ||
       name.corners.length ||
       name.cut
     ) {
-      fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a 20px chip in the metadata row, its corner on the ladder, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);
+      fail("session-from-copy.live-agent-name", { ...where, agentName: name }, `"${COPY_AGENT_NAME}" whole on a ${wantAgentH}px chip in the metadata row, its corner on the ladder, mono 11px, titled "${COPY_AGENT_HINT[lang]}"`);
     }
   } else if (name) {
     fail("session-from-copy.agent-name", { ...where, agentName: name }, "no agent name while the header shows the copy: its CLI may be long gone");
@@ -2234,6 +2235,258 @@ async function auditTranscriptCards(theme, view, context) {
   await page.close();
 }
 
+/**
+ * Session decision cards, header metadata chips, activity bar, jump-to-latest
+ * button, background task panel, and split-pane picker (`?fixture=session-mobile`):
+ * verifies V1–V5 (concentricity, shadows, borders, signal-gated colors), strict
+ * zero horizontal/vertical overflow across en / zh-CN / ja (especially 390px
+ * permission & question badges), and 36px touch targets on clickable header chips.
+ */
+async function auditSessionMobile(theme, view, context) {
+  const page = await context.newPage();
+  const fail = (id, actual, expected) => failures.push({ theme, viewport: view.name, fixture: "session-mobile", id, actual, expected });
+
+  // 1. Permission & Question cards across en, zh-CN, ja (strict overflow, V1–V5, radii, touch targets).
+  for (const lang of ["en", "zh-CN", "ja"]) {
+    const where = { lang };
+    await page.setViewportSize({ width: view.width, height: view.height });
+    await page.goto(`${base}ui-audit/index.html?fixture=session-mobile&part=cards&theme=${theme}&lang=${lang}`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForSelector('[data-permission="pending"]', { timeout: 5_000 });
+    await page.waitForSelector('[data-question="pending"]', { timeout: 5_000 });
+    await page.waitForTimeout(80);
+
+    const tall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+    await page.setViewportSize({ width: view.width, height: Math.max(view.height, tall + 24) });
+    await page.waitForTimeout(60);
+
+    const visuals = await inspectVisualInvariants(page);
+    const cardMetrics = await page.evaluate(() => {
+      const root = document.querySelector("[data-fixture-root]");
+      const directSections = root ? root.querySelectorAll(":scope > [data-audit-case] > [data-audit-case]").length : 0;
+      const permCards = [...document.querySelectorAll("[data-permission]")];
+      const questionCards = [...document.querySelectorAll("[data-question]")];
+      const warnBadges = [...document.querySelectorAll('[data-permission="pending"] [data-signal="warn"], [data-question="pending"] [data-signal="warn"]')]
+        .filter((el) => el.tagName === "SPAN")
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          const st = getComputedStyle(el);
+          return {
+            text: (el.textContent ?? "").trim(),
+            w: +r.width.toFixed(1),
+            h: +r.height.toFixed(1),
+            radius: st.borderTopLeftRadius,
+            scrollW: el.scrollWidth,
+            clientW: el.clientWidth,
+            scrollH: el.scrollHeight,
+            clientH: el.clientHeight,
+            overflowX: el.scrollWidth > el.clientWidth,
+            overflowY: el.scrollHeight > el.clientHeight,
+          };
+        });
+      const actionBtns = [...document.querySelectorAll('[data-permission="pending"] fieldset button, [data-question="pending"] fieldset button')]
+        .map((btn) => {
+          const r = btn.getBoundingClientRect();
+          const st = getComputedStyle(btn);
+          return {
+            text: (btn.textContent ?? "").trim() || btn.getAttribute("aria-label") || "",
+            h: +r.height.toFixed(1),
+            radius: st.borderTopLeftRadius,
+          };
+        });
+      const checkboxes = [...document.querySelectorAll('[data-question="pending"] [role="checkbox"] > span[aria-hidden="true"]')]
+        .map((el) => getComputedStyle(el).borderTopLeftRadius);
+      return {
+        directSections,
+        permRadii: permCards.map((el) => getComputedStyle(el).borderTopLeftRadius),
+        questionRadii: questionCards.map((el) => getComputedStyle(el).borderTopLeftRadius),
+        warnBadges,
+        actionBtns,
+        checkboxes,
+        overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+      };
+    });
+
+    results.push({ mode: `session-mobile-cards-${lang}`, theme, viewport: view.name, ...cardMetrics });
+    if (cardMetrics.directSections === 0) fail("session-mobile.cards.sections", { ...where, count: 0 }, "> 0 card fixture sections matched by :scope >");
+    if (cardMetrics.overflow.doc > cardMetrics.overflow.win) fail("session-mobile.cards.overflow", { ...where, ...cardMetrics.overflow }, "strict scrollWidth <= innerWidth");
+    if (visuals.invalidRadiusShadow.length) fail("session-mobile.cards.radius-shadow", { ...where, items: visuals.invalidRadiusShadow.slice(0, 5) }, "V1/V2");
+    if (visuals.invalidBorderW.length) fail("session-mobile.cards.border-width", { ...where, items: visuals.invalidBorderW.slice(0, 5) }, "V3");
+    if (visuals.invalidColor.length) fail("session-mobile.cards.color", { ...where, items: visuals.invalidColor.slice(0, 5) }, "V4/V5");
+    if (cardMetrics.permRadii.length < 2 || cardMetrics.permRadii.some((r) => r !== "6px")) {
+      fail("session-mobile.permission.radius", { ...where, radii: cardMetrics.permRadii }, "permission cards use 6px rounded-md");
+    }
+    if (cardMetrics.questionRadii.length < 3 || cardMetrics.questionRadii.some((r) => r !== "6px")) {
+      fail("session-mobile.question.radius", { ...where, radii: cardMetrics.questionRadii }, "question cards use 6px rounded-md");
+    }
+    if (cardMetrics.warnBadges.length < 3) fail("session-mobile.badges.count", { ...where, count: cardMetrics.warnBadges.length }, ">= 3 pending warn badges");
+    for (const badge of cardMetrics.warnBadges) {
+      if (badge.overflowX || badge.overflowY || badge.radius !== "4px") {
+        fail("session-mobile.badges.no-overflow", { ...where, badge }, "warn badge has 4px radius and strict zero X/Y overflow");
+      }
+    }
+    if (cardMetrics.actionBtns.length < 5) fail("session-mobile.actions.count", { ...where, count: cardMetrics.actionBtns.length }, ">= 5 decision action buttons");
+    for (const btn of cardMetrics.actionBtns) {
+      if (btn.radius !== "4px") fail("session-mobile.actions.radius", { ...where, btn }, "decision action buttons use 4px rounded-sm");
+      if (view.name === "mobile" && btn.h < 35.5) fail("session-mobile.actions.touch-height", { ...where, btn }, "touch decision action buttons >= 36px");
+    }
+    if (cardMetrics.checkboxes.length === 0 || cardMetrics.checkboxes.some((r) => r !== "3px")) {
+      fail("session-mobile.question.checkbox-radius", { ...where, checkboxes: cardMetrics.checkboxes }, "question checkboxes use 3px rounded-xs");
+    }
+    if (lang === "en") {
+      await snap(page.locator("[data-fixture-root]"), { path: `${out}/session-mobile-cards-${theme}-${view.name}.png`, animations: "disabled" });
+    }
+  }
+
+  // 2. Real SessionDetail: header metadata chips (AgentName, AccountBadge, ModelDrift, SessionMeta),
+  //    ActivityBar Stop button, and Jump-to-latest button.
+  await page.setViewportSize({ width: view.width, height: view.height });
+  await page.goto(`${base}ui-audit/index.html?fixture=session-mobile&part=session&theme=${theme}&lang=en`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("button[data-agent-name]", { timeout: 5_000 });
+  await page.waitForSelector('button[aria-label="session details"]', { timeout: 5_000 });
+  await page.waitForSelector("[data-activity-bar] button", { timeout: 5_000 });
+  await page.waitForSelector('header button[data-signal="warn"]', { timeout: 5_000 });
+  await page.waitForTimeout(120);
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".transcript-scroll");
+    if (scroller) {
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    }
+  });
+  await page.waitForSelector('button[aria-label="jump to the newest messages"]:not([inert])', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+
+  const sessionVisuals = await inspectVisualInvariants(page);
+  const sessionMetrics = await page.evaluate(() => {
+    const header = document.querySelector("header");
+    const headerRows = header ? header.querySelectorAll(":scope > div").length : 0;
+    const measureBtn = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      return { w: +r.width.toFixed(1), h: +r.height.toFixed(1), radius: st.borderTopLeftRadius };
+    };
+    const agent = document.querySelector("header button[data-agent-name]");
+    const meta = document.querySelector('header button[aria-label="session details"]');
+    const drift = document.querySelector('header button[data-signal="warn"]');
+    const account = [...document.querySelectorAll("header button")].find((b) => b.getAttribute("title") === "switch account") ?? null;
+    const jump = document.querySelector('button[aria-label="jump to the newest messages"]');
+    const stop = document.querySelector("[data-activity-bar] button");
+    return {
+      headerRows,
+      agent: measureBtn(agent),
+      meta: measureBtn(meta),
+      drift: measureBtn(drift),
+      account: measureBtn(account),
+      jump: measureBtn(jump),
+      stop: measureBtn(stop),
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+    };
+  });
+  results.push({ mode: "session-mobile-session", theme, viewport: view.name, ...sessionMetrics });
+  if (sessionMetrics.headerRows < 2) fail("session-mobile.header.rows", { count: sessionMetrics.headerRows }, "SessionHeader renders 2 rows via :scope > div");
+  if (sessionMetrics.overflow.doc > sessionMetrics.overflow.win) fail("session-mobile.session.overflow", sessionMetrics.overflow, "strict scrollWidth <= innerWidth");
+  if (sessionVisuals.invalidRadiusShadow.length) fail("session-mobile.session.radius-shadow", sessionVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+  if (sessionVisuals.invalidBorderW.length) fail("session-mobile.session.border-width", sessionVisuals.invalidBorderW.slice(0, 5), "V3");
+  if (sessionVisuals.invalidColor.length) fail("session-mobile.session.color", sessionVisuals.invalidColor.slice(0, 5), "V4/V5");
+  for (const [label, chip] of [
+    ["agent", sessionMetrics.agent],
+    ["meta", sessionMetrics.meta],
+    ["drift", sessionMetrics.drift],
+    ["account", sessionMetrics.account],
+    ["jump", sessionMetrics.jump],
+    ["stop", sessionMetrics.stop],
+  ]) {
+    if (!chip) {
+      fail(`session-mobile.session.${label}.present`, null, `${label} button present`);
+      continue;
+    }
+    if (chip.radius !== "4px") fail(`session-mobile.session.${label}.radius`, chip, `${label} uses 4px rounded-sm`);
+    if (view.name === "mobile" && ["agent", "meta", "drift", "account"].includes(label) && Math.abs(chip.h - 36) > 1) {
+      fail(`session-mobile.session.${label}.touch-height`, chip, `${label} measures 36px on touch`);
+    }
+  }
+  if (view.name === "desktop") {
+    for (const w of [1280, 1225]) {
+      await page.setViewportSize({ width: w, height: 800 });
+      await page.waitForTimeout(40);
+      const ov = await page.evaluate(() => ({ doc: document.documentElement.scrollWidth, win: window.innerWidth }));
+      if (ov.doc > ov.win) fail(`session-mobile.session.overflow-${w}`, ov, `strict scrollWidth <= ${w}`);
+    }
+    await page.setViewportSize({ width: view.width, height: view.height });
+  }
+
+  // 3. BackgroundTaskPanel & SecondaryPane (PanePicker + SessionPickerPanel PickerShell).
+  await page.goto(`${base}ui-audit/index.html?fixture=session-mobile&part=bg-pane&theme=${theme}&lang=en`);
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForSelector("[data-background-panel]", { timeout: 5_000 });
+  await page.waitForSelector('[data-audit-case="secondary-pane"]', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const bgPaneTall = await page.evaluate(() => Math.ceil(document.querySelector("[data-fixture-root]")?.getBoundingClientRect().height ?? 0));
+  await page.setViewportSize({ width: view.width, height: Math.max(view.height, bgPaneTall + 24) });
+  await page.waitForTimeout(60);
+
+  const bgPaneVisuals = await inspectVisualInvariants(page);
+  const bgPaneMetrics = await page.evaluate(() => {
+    const bgFrames = [...document.querySelectorAll("[data-background-panel] > div")].map((el) => {
+      const st = getComputedStyle(el);
+      const row = el.querySelector("summary, button");
+      return {
+        radius: st.borderTopLeftRadius,
+        rowRadius: row ? getComputedStyle(row).borderTopLeftRadius : null,
+      };
+    });
+    const pickerCards = [...document.querySelectorAll('[data-audit-case="secondary-pane"] button')]
+      .filter((b) => !b.getAttribute("aria-label"))
+      .map((b) => getComputedStyle(b).borderTopLeftRadius);
+    return {
+      bgFrames,
+      pickerCards,
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+    };
+  });
+  if (bgPaneMetrics.overflow.doc > bgPaneMetrics.overflow.win) fail("session-mobile.bg-pane.overflow", bgPaneMetrics.overflow, "strict scrollWidth <= innerWidth");
+  if (bgPaneVisuals.invalidRadiusShadow.length) fail("session-mobile.bg-pane.radius-shadow", bgPaneVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+  if (bgPaneVisuals.invalidBorderW.length) fail("session-mobile.bg-pane.border-width", bgPaneVisuals.invalidBorderW.slice(0, 5), "V3");
+  if (bgPaneVisuals.invalidColor.length) fail("session-mobile.bg-pane.color", bgPaneVisuals.invalidColor.slice(0, 5), "V4/V5");
+  if (bgPaneMetrics.bgFrames.length < 2 || bgPaneMetrics.bgFrames.some((f) => f.radius !== "6px" || f.rowRadius !== "4px")) {
+    fail("session-mobile.background.frame", bgPaneMetrics.bgFrames, "background panel frames use 6px rounded-md with concentric 4px rounded-sm rows");
+  }
+  if (bgPaneMetrics.pickerCards.length < 4 || bgPaneMetrics.pickerCards.some((r) => r !== "6px")) {
+    fail("session-mobile.pane-picker.cards", bgPaneMetrics.pickerCards, ">= 4 pane picker cards use 6px rounded-md");
+  }
+
+  // Click "Session" to open SessionPickerPanel (PickerShell) and verify V1–V5 + 6px shell + overflow.
+  await page.locator('[data-audit-case="secondary-pane"] button', { hasText: "Session" }).click();
+  await page.waitForSelector('[data-audit-case="secondary-pane"] input', { timeout: 5_000 });
+  await page.waitForTimeout(80);
+  const shellVisuals = await inspectVisualInvariants(page);
+  const shellMetrics = await page.evaluate(() => {
+    const pane = document.querySelector('[data-audit-case="secondary-pane"]');
+    const headers = pane ? [...pane.querySelectorAll("header")] : [];
+    const shell = headers[1]?.parentElement ?? null;
+    const st = shell ? getComputedStyle(shell) : null;
+    return {
+      headerCount: headers.length,
+      shellRadius: st?.borderTopLeftRadius ?? null,
+      shellOverflow: st?.overflow ?? null,
+      overflow: { doc: document.documentElement.scrollWidth, win: window.innerWidth },
+    };
+  });
+  results.push({ mode: "session-mobile-bg-pane", theme, viewport: view.name, ...bgPaneMetrics, shellMetrics });
+  if (shellMetrics.overflow.doc > shellMetrics.overflow.win) fail("session-mobile.picker-shell.overflow", shellMetrics.overflow, "strict scrollWidth <= innerWidth");
+  if (shellMetrics.headerCount < 2 || shellMetrics.shellRadius !== "6px" || shellMetrics.shellOverflow !== "hidden") {
+    fail("session-mobile.picker-shell.frame", shellMetrics, "PickerShell uses 6px rounded-md + overflow-hidden");
+  }
+  if (shellVisuals.invalidRadiusShadow.length) fail("session-mobile.picker-shell.radius-shadow", shellVisuals.invalidRadiusShadow.slice(0, 5), "V1/V2");
+  if (shellVisuals.invalidBorderW.length) fail("session-mobile.picker-shell.border-width", shellVisuals.invalidBorderW.slice(0, 5), "V3");
+  if (shellVisuals.invalidColor.length) fail("session-mobile.picker-shell.color", shellVisuals.invalidColor.slice(0, 5), "V4/V5");
+
+  await page.close();
+}
+
   return {
     auditNewChat,
     auditSessionOpening,
@@ -2248,5 +2501,6 @@ async function auditTranscriptCards(theme, view, context) {
     auditMessageImages,
     auditComposerLayout,
     auditTranscriptCards,
+    auditSessionMobile,
   };
 }

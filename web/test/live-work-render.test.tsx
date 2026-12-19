@@ -200,7 +200,7 @@ test("a background launch is labelled as one, not as a subagent", () => {
     />,
   );
   assert.match(html, /pnpm build/);
-  assert.match(html, /text-warn/, "a minded shell command is not a subagent");
+  assert.match(html, /bg-raised text-muted">bg</, "a minded shell command is not a subagent");
   assert.doesNotMatch(html, /subagent/);
 });
 
