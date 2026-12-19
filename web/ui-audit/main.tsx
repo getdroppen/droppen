@@ -38,7 +38,11 @@
  * `voice.tsx`), `?fixture=voice-recording` (the recording modal,
  * `&state=starting|recording|ending|transcribing|failed|denied`, `&lang=`:
  * `voice-recording.tsx`), `?fixture=mcp` (MCP servers), `?fixture=list` (List rows and states),
- * `?fixture=rail-hint` (the rail's hover hint: `rail-hint.tsx`), plus `?theme=dark`.
+ * `?fixture=rail-hint` (the rail's hover hint: `rail-hint.tsx`),
+ * `?fixture=overlays` (menus, the input list and cards, search matches, the
+ * shared dialog, notices, a page's contents sheet and a running session's
+ * header, `&part=`:
+ * `overlays.tsx`), plus `?theme=dark`.
  * `?fixture=session-audit` is a synthetic transcript for
  * display audits (wide table and code, a failed step, statuses, a question,
  * compaction, an interruption, a cross-session title) with `&phase=after` and
@@ -125,6 +129,7 @@ import { mountVoice } from "./voice";
 import { mountLazyBoundary } from "./lazy-boundary";
 import { mountVoiceRecording } from "./voice-recording";
 import { mountWelcome } from "./welcome";
+import { mountOverlays } from "./overlays";
 
 const query = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
@@ -1045,6 +1050,8 @@ if (fixture === "new-chat") {
   await mountVoiceRecording(query);
 } else if (fixture === "rail-hint") {
   mountRailHint();
+} else if (fixture === "overlays") {
+  await mountOverlays(query);
 } else {
   if (fixture === "agents" || fixture === "session-opening")
     await applyLanguage((query.get("lang") as LanguagePref | null) ?? "en");

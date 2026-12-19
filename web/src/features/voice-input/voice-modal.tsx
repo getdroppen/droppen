@@ -1,8 +1,8 @@
 /*
  * The recording modal. Pressing the microphone opens it and starts
  * recording: a centred dialog on a desktop, a sheet from the bottom edge on
- * a phone (< 768px), with the app's dialog surface (`bg`, a 1px
- * `border-strong` line, square corners, no shadow). It shows the live
+ * a phone (< 768px), with the app's dialog surface (`pop`, a 1px
+ * `border-pop` line, `md` corners, the popover elevation). It shows the live
  * waveform (`voice-waveform.tsx`) and the time (two minutes at most), and
  * two 44px buttons: "cancel", and the larger "stop and transcribe", which
  * has the focus, so Enter or Space stops. Cancel, Esc and × throw the
@@ -33,10 +33,10 @@ import { VoiceWaveform } from "./voice-waveform";
 
 /** The shared dialog's place and surface (`components/ui/dialog.tsx`). */
 const CENTRED =
-  "fixed top-[calc(50%+env(safe-area-inset-top,0px)/2)] left-1/2 z-50 max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto border border-border-strong bg-bg outline-none";
+  "fixed top-[calc(50%+env(safe-area-inset-top,0px)/2)] left-1/2 z-50 max-h-[calc(100dvh-2rem-env(safe-area-inset-top,0px))] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-md border border-border-pop bg-pop shadow-popover outline-none";
 /** The phone's bottom sheet (`components/ui/bottom-sheet.tsx`). */
 const SHEET =
-  "popup-motion fixed inset-x-0 bottom-0 z-50 flex max-h-[70dvh] flex-col overflow-y-auto border-t border-border-strong bg-bg pb-safe px-safe outline-none";
+  "popup-motion fixed inset-x-0 bottom-0 z-50 flex max-h-[70dvh] flex-col overflow-y-auto rounded-t-md border-t border-border-pop bg-pop pb-safe px-safe shadow-popover outline-none";
 
 /** The last part of a recording that says how long is left. */
 const LAST_MS = 15_000;
@@ -212,7 +212,7 @@ export function VoiceModal({
               onPointerDown={(e) => {
                 if (e.button === 0) voice.dropHeld();
               }}
-              className={cn("flex shrink-0 items-center justify-center text-muted hover:bg-hover hover:text-fg", desktop ? "size-5" : "size-9")}
+              className={cn("flex shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg", desktop ? "size-5" : "size-9")}
             >
               <XIcon className={desktop ? "size-3.5" : "size-4"} />
             </BaseDialog.Close>
