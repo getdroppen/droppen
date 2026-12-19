@@ -157,7 +157,7 @@ export function BackgroundTaskPanel({
       data-background-panel=""
       className="max-h-[min(18rem,45%)] shrink-0 overflow-x-hidden overflow-y-auto border-b border-border bg-bg px-2 py-1.5"
     >
-      <div className="border border-border-strong bg-bg">
+      <div className="overflow-hidden rounded-md border border-border bg-bg">
         {foldable && (
           // The summary is the fold control rather than sitting beside one: on
           // a phone the whole line is the target, and a 12px chevron is not.
@@ -291,8 +291,9 @@ function SubtaskRow({
       {/* A `run_in_background` launch has no agent type — it is a shell command
           the CLI is minding — so it is labelled by what it is instead. */}
       <span
+        data-signal={subtask.background ? "background" : undefined}
         className={cn(
-          "shrink-0 rounded px-1",
+          "shrink-0 rounded-sm px-1",
           subtask.background ? "bg-warn/15 text-warn-fg" : "text-fg shadow-[inset_0_0_0_1px_var(--color-border-strong)]",
         )}
       >
@@ -337,7 +338,8 @@ function SubtaskRow({
             event.stopPropagation();
             onStop(subtask);
           }}
-          className="-my-0.5 shrink-0 self-center rounded p-1 text-faint hover:bg-danger/15 hover:text-danger disabled:opacity-50"
+          data-signal="stop"
+          className="-my-0.5 shrink-0 self-center rounded-sm p-1 text-faint hover:bg-danger/15 hover:text-danger disabled:opacity-50"
         >
           {stopping?.has(subtask.taskId) ? (
             <CircleNotchIcon className="size-3 animate-spin" />
@@ -372,7 +374,7 @@ function SubtaskRow({
         /* The transcript's own `DetailPre`, in the panel's smaller box: the
            prompt is the thing being quoted, so it is drawn where the rest of
            this UI draws quoted tool input. */
-        <pre className="mx-2.5 mt-0.5 mb-1.5 max-h-48 overflow-y-auto rounded bg-raised p-2 font-mono text-2xs leading-4 whitespace-pre-wrap text-muted">
+        <pre className="mx-2.5 mt-0.5 mb-1.5 max-h-48 overflow-y-auto rounded-sm bg-raised p-2 font-mono text-2xs leading-4 whitespace-pre-wrap text-muted">
           {subtask.detail}
         </pre>
       )}

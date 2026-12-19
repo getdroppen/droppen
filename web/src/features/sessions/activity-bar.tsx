@@ -102,7 +102,7 @@ export function ActivityBar({
             title={t("interrupt the running message")}
             disabled={stopping}
             onClick={onStop}
-            className="ml-auto flex h-6 shrink-0 items-center gap-1.5 border border-border-strong bg-bg px-2 font-sans text-2xs font-medium text-fg hover:bg-hover disabled:opacity-50"
+            className="ml-auto flex h-6 shrink-0 items-center gap-1.5 rounded-sm border border-border-strong bg-bg px-2 font-sans text-2xs font-medium text-fg hover:bg-hover disabled:opacity-50"
           >
             {stopping ? <CircleNotchIcon className="size-3 animate-spin" /> : <span data-signal="stop" aria-hidden="true" className="size-2 bg-danger" />}
             {t("stop")}

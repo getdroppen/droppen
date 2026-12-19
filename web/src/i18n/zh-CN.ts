@@ -876,7 +876,7 @@ export const zhCN: Record<string, string> = {
   "the device turned this down, and shows it open again": "设备拒绝了这次决定，且显示此项仍待处理",
   "the device did not answer, and could not say whether it took the decision": "设备未回应，也无法确认它是否已收到这个决定",
   "the device lists this as decided, but the session has not said so yet": "设备显示这一项已决定，但会话还没有确认",
-  "PERMISSION": "权限请求",
+  "Permission": "权限请求",
   "decided": "已处理",
   "cancelled": "已取消",
   // The activity bar while the agent thinks (turn-status.tsx).
@@ -1162,7 +1162,7 @@ export const zhCN: Record<string, string> = {
   "no terminals — create one with +": "还没有终端，点 + 新建一个",
   "select or create a terminal": "选择一个终端，或新建一个",
   "Archive all {{n}} sessions under \"{{dir}}\"?": "归档「{{dir}}」下的全部 {{n}} 个会话？",
-  "QUESTION": "提问",
+  "Question": "提问",
   "USER": "你",
   "AGENT": "智能体",
   "SYS": "系统",

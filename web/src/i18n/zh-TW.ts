@@ -876,7 +876,7 @@ export const zhTW: Record<string, string> = {
   "the device turned this down, and shows it open again": "裝置拒絕了這次決定，且顯示此項仍待處理",
   "the device did not answer, and could not say whether it took the decision": "裝置未回應，也無法確認它是否已收到這個決定",
   "the device lists this as decided, but the session has not said so yet": "裝置顯示這一項已決定，但工作階段還沒有確認",
-  "PERMISSION": "權限請求",
+  "Permission": "權限請求",
   "decided": "已處理",
   "cancelled": "已取消",
   // The activity bar while the agent thinks (turn-status.tsx).
@@ -1162,7 +1162,7 @@ export const zhTW: Record<string, string> = {
   "no terminals — create one with +": "還沒有終端機，點 + 新增一個",
   "select or create a terminal": "選擇一個終端機，或新增一個",
   "Archive all {{n}} sessions under \"{{dir}}\"?": "封存「{{dir}}」下的全部 {{n}} 個工作階段？",
-  "QUESTION": "提問",
+  "Question": "提問",
   "USER": "你",
   "AGENT": "代理",
   "SYS": "系統",

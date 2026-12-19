@@ -72,7 +72,7 @@ export function AgentNameChip({ name }: { name: string }) {
       data-agent-name=""
       title={copied ? t("copied") : t("other agent sessions can message this session by this name")}
       onClick={() => copy(name)}
-      className="flex h-5 min-w-0 items-center gap-1 px-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg"
+      className="flex h-5 min-w-0 items-center gap-1 rounded-sm px-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg pointer-coarse:h-9 pointer-coarse:px-2"
     >
       {copied ? <CheckIcon aria-hidden="true" className="size-3 shrink-0" /> : <AtIcon aria-hidden="true" className="size-3 shrink-0" />}
       <span className="truncate">{name}</span>
@@ -116,7 +116,7 @@ export function SessionMetaChip({ facts }: { facts: SessionMetaFacts }) {
       <PopoverTrigger
         title={t("session details")}
         aria-label={t("session details")}
-        className="flex h-5 shrink-0 items-center gap-1 px-1.5 font-mono text-2xs text-faint hover:bg-hover hover:text-fg"
+        className="flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 font-mono text-2xs text-faint hover:bg-hover hover:text-fg pointer-coarse:h-9 pointer-coarse:px-2"
       >
         <InfoIcon className="size-3 shrink-0" />
         <span className="tabular-nums">{formatCompact(facts.items)}</span>
@@ -135,7 +135,7 @@ export function SessionMetaChip({ facts }: { facts: SessionMetaFacts }) {
                   title={copied ? t("copied") : t("copy")}
                   aria-label={copied ? t("copied") : t("copy")}
                   onClick={() => copy(cwd)}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg"
+                  className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-fg pointer-coarse:size-9"
                 >
                   {copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
                 </button>
