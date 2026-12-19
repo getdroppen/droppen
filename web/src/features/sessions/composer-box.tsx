@@ -685,7 +685,7 @@ export function ComposerBox({
             </button>
           </>
         )}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{chips}</div>
+        {chips}
         {/* Permission, voice input and send stay together at the right; wraps cleanly without overlapping left chips. */}
         <span className="ml-auto flex max-w-full shrink-0 items-center gap-1">
           {rightChips}

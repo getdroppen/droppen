@@ -58,7 +58,7 @@ function withSyntheticImage(base: Transport, holdSend = false): Transport {
     fetch: async (input, opts) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const method = (opts?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-      if (holdSend && method === "POST" && /\/api\/sessions\/[^/]+\/[^/]+\/messages/.test(url)) {
+      if (holdSend && method === "POST" && /\/api\/sessions\/[^/]+\/[^/]+\/message(?:\?|$)/.test(url)) {
         return new Promise<Response>(() => undefined);
       }
       if (url.includes("/api/fs/raw") || url.includes("flamegraph.png")) {
