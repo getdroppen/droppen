@@ -12,14 +12,14 @@ use super::source::{Fingerprints, Items, Transcript};
 use super::store::{PageRef, Row};
 use super::writer::{PageSpec, Plan, Step};
 
-/// How [`session_plan`] handles the stream's link and prior manifest pages.
-/// A fresh link (`Rebase`) never reuses pages from the previous manifest.
+/// How [`session_plan`] handles the stream's link and prior manifest pages:
+/// either [`Compact`](Self::Compact) (keep the existing link and reuse
+/// unchanged pages) or [`Rebase`](Self::Rebase) (mint a fresh link and
+/// re-upload every page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SessionPlanMode {
     /// Keep the existing link and reuse unchanged pages from the last manifest.
     Compact,
-    /// Keep the existing link and re-upload every page without reusing prior ones.
-    CompactNoReuse,
     /// Mint a fresh link and upload every page without reusing prior ones.
     Rebase,
 }
