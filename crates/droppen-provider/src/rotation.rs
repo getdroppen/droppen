@@ -172,42 +172,125 @@ pub async fn choose_account(
     }
 }
 
-/// Evaluate whether a limit `verdict` on `from_id` triggers a rotation, and if
-/// so return `(from_ref, hit, choice)`.
-#[allow(clippy::too_many_arguments)]
-pub async fn plan_after_limit(
-    host: &RunHost,
-    provider: AccountProvider,
-    session_id: &str,
-    from_id: &str,
-    verdict: &Verdict,
-    family: Option<&str>,
-    switches: u8,
-    now_ms: i64,
-) -> Option<(AccountRef, LimitHit, Choice)> {
-    let from = host.accounts.get(from_id).await;
-    if provider == AccountProvider::Claude && from.as_ref().is_some_and(|a| a.kind == AccountKind::Local) {
-        return None;
+/// Shared session and account context for planning a mid-session rotation.
+#[derive(Clone, Copy)]
+pub struct RotationScope<'a> {
+    /// Shared provider host carrying accounts, quota cache, and logs.
+    pub host: &'a RunHost,
+    /// Provider whose account pool is being consulted.
+    pub provider: AccountProvider,
+    /// Identifier of the session being evaluated.
+    pub session_id: &'a str,
+    /// Account identifier the session is currently running on.
+    pub from_id: &'a str,
+    /// Model family used to scope per-family limits and quota windows, if known.
+    pub family: Option<&'a str>,
+}
+
+impl<'a> RotationScope<'a> {
+    /// Evaluate whether a limit `verdict` on `from_id` triggers a rotation, and if
+    /// so return `(from_ref, hit, choice)`.
+    pub async fn plan_after_limit(&self, verdict: &Verdict, switches: u8, now_ms: i64) -> Option<(AccountRef, LimitHit, Choice)> {
+        let from = self.host.accounts.get(self.from_id).await;
+        if self.provider == AccountProvider::Claude && from.as_ref().is_some_and(|a| a.kind == AccountKind::Local) {
+            return None;
+        }
+        let bound = self.host.accounts.session_account_id_for(self.session_id, self.provider).await;
+        let rebound = bound.as_deref().is_some_and(|b| b != self.from_id);
+        if !rotation::triggers(self.host.accounts.logins(), verdict.class, from.as_ref(), rebound) {
+            return None;
+        }
+        let from = from?;
+        let until_ms = self
+            .host
+            .accounts
+            .limit_log()
+            .rest_until(self.from_id, &verdict.scope, now_ms)
+            .flatten()
+            .or(verdict.until_ms);
+        let hit = LimitHit::new(verdict.class, &verdict.scope, until_ms);
+        let from_ref = AccountRef {
+            id: from.id,
+            label: from.label,
+        };
+        let choice = choose_account(self.host, self.provider, self.session_id, &from_ref.id, self.family, switches, now_ms).await;
+        Some((from_ref, hit, choice))
     }
-    let bound = host.accounts.session_account_id_for(session_id, provider).await;
-    let rebound = bound.as_deref().is_some_and(|b| b != from_id);
-    if !rotation::triggers(host.accounts.logins(), verdict.class, from.as_ref(), rebound) {
-        return None;
+
+    /// Evaluate whether `session_id` should proactively rotate off `from_id` ahead
+    /// of an approaching quota limit.
+    ///
+    /// Performs the cheap single-account `near_window` check first, verifies the
+    /// session is still bound to `from_id`, consults both `last_ahead_ms` and
+    /// `bound_by_hand_ms` from the rotation log, and deduplicates `NoCandidate`
+    /// info logs via `ahead_noted`.
+    pub async fn plan_ahead_switch(&self, threshold: f64, is_background: bool, ahead_noted: &mut Option<String>, now_ms: i64) -> Option<AheadSwitch> {
+        let own: Vec<rotation::Window> = self
+            .host
+            .quota
+            .cached(&UsageLogin::Account(self.from_id.to_string()))
+            .windows
+            .iter()
+            .map(rotation::Window::from_quota)
+            .collect();
+        rotation::near_window(&own, self.family, threshold, now_ms)?;
+
+        if self.provider == AccountProvider::Claude
+            && self
+                .host
+                .accounts
+                .get(self.from_id)
+                .await
+                .is_some_and(|account| account.kind == AccountKind::Local)
+        {
+            return None;
+        }
+        let bound = self.host.accounts.session_account_id_for(self.session_id, self.provider).await;
+        if bound.as_deref() != Some(self.from_id) {
+            return None;
+        }
+        let log = self.host.accounts.rotation_log();
+        let guards = AheadGuards {
+            background: is_background,
+            last_ahead_ms: log.last_ahead_ms(self.session_id),
+            bound_by_hand_ms: log.bound_by_hand_ms(self.session_id),
+        };
+        let pool = mid_session_pool(self.host, self.provider).await;
+        match rotation::plan_ahead(&pool, self.from_id, self.family, threshold, guards, now_ms) {
+            AheadPlan::Stay => None,
+            AheadPlan::Defer(near, why) => {
+                tracing::debug!(
+                    session = %self.session_id,
+                    account = %self.from_id,
+                    window = %near.label,
+                    used = near.used_percent,
+                    ?why,
+                    "a window of this session's account is about to run out; not moving it yet"
+                );
+                None
+            }
+            AheadPlan::NoCandidate(near) => {
+                let crossing = format!("{} {} {}", self.from_id, near.label, near.resets_at_ms.unwrap_or_default());
+                if ahead_noted.as_deref() != Some(crossing.as_str()) {
+                    tracing::info!(
+                        session = %self.session_id,
+                        account = %self.from_id,
+                        window = %near.label,
+                        used = near.used_percent,
+                        threshold,
+                        "a window of this session's account is about to run out and no pool account is known to have room; staying"
+                    );
+                    *ahead_noted = Some(crossing);
+                }
+                Some(AheadSwitch::Stuck(rotation::account_ref(&pool, self.from_id), near))
+            }
+            AheadPlan::Switch(to, near) => Some(AheadSwitch::Move(
+                rotation::account_ref(&pool, self.from_id),
+                rotation::account_ref(&pool, &to),
+                near,
+            )),
+        }
     }
-    let from = from?;
-    let until_ms = host
-        .accounts
-        .limit_log()
-        .rest_until(from_id, &verdict.scope, now_ms)
-        .flatten()
-        .or(verdict.until_ms);
-    let hit = LimitHit::new(verdict.class, &verdict.scope, until_ms);
-    let from_ref = AccountRef {
-        id: from.id,
-        label: from.label,
-    };
-    let choice = choose_account(host, provider, session_id, &from_ref.id, family, switches, now_ms).await;
-    Some((from_ref, hit, choice))
 }
 
 /// Result of checking a held session's status at a quiet point.
@@ -247,7 +330,7 @@ pub async fn evaluate_hold(
     }
 }
 
-/// What [`plan_ahead_switch`] decided, when there is something to do.
+/// What [`RotationScope::plan_ahead_switch`] decided, when there is something to do.
 pub enum AheadSwitch {
     /// Move the session from the first account to the second ahead of `Near`.
     Move(AccountRef, AccountRef, Near),
@@ -255,84 +338,6 @@ pub enum AheadSwitch {
     /// account is known to have room: the session stays, and its user is to
     /// be told, once a window ([`StuckNotices`]).
     Stuck(AccountRef, Near),
-}
-
-/// Evaluate whether `session_id` should proactively rotate off `from_id` ahead
-/// of an approaching quota limit.
-///
-/// Performs the cheap single-account `near_window` check first, verifies the
-/// session is still bound to `from_id`, consults both `last_ahead_ms` and
-/// `bound_by_hand_ms` from the rotation log, and deduplicates `NoCandidate`
-/// info logs via `ahead_noted`.
-#[allow(clippy::too_many_arguments)]
-pub async fn plan_ahead_switch(
-    host: &RunHost,
-    provider: AccountProvider,
-    session_id: &str,
-    from_id: &str,
-    family: Option<&str>,
-    threshold: f64,
-    background: bool,
-    ahead_noted: &mut Option<String>,
-    now_ms: i64,
-) -> Option<AheadSwitch> {
-    let own: Vec<rotation::Window> = host
-        .quota
-        .cached(&UsageLogin::Account(from_id.to_string()))
-        .windows
-        .iter()
-        .map(rotation::Window::from_quota)
-        .collect();
-    rotation::near_window(&own, family, threshold, now_ms)?;
-
-    if provider == AccountProvider::Claude && host.accounts.get(from_id).await.is_some_and(|account| account.kind == AccountKind::Local) {
-        return None;
-    }
-    let bound = host.accounts.session_account_id_for(session_id, provider).await;
-    if bound.as_deref() != Some(from_id) {
-        return None;
-    }
-    let log = host.accounts.rotation_log();
-    let guards = AheadGuards {
-        background,
-        last_ahead_ms: log.last_ahead_ms(session_id),
-        bound_by_hand_ms: log.bound_by_hand_ms(session_id),
-    };
-    let pool = mid_session_pool(host, provider).await;
-    match rotation::plan_ahead(&pool, from_id, family, threshold, guards, now_ms) {
-        AheadPlan::Stay => None,
-        AheadPlan::Defer(near, why) => {
-            tracing::debug!(
-                session = %session_id,
-                account = %from_id,
-                window = %near.label,
-                used = near.used_percent,
-                ?why,
-                "a window of this session's account is about to run out; not moving it yet"
-            );
-            None
-        }
-        AheadPlan::NoCandidate(near) => {
-            let crossing = format!("{from_id} {} {}", near.label, near.resets_at_ms.unwrap_or_default());
-            if ahead_noted.as_deref() != Some(crossing.as_str()) {
-                tracing::info!(
-                    session = %session_id,
-                    account = %from_id,
-                    window = %near.label,
-                    used = near.used_percent,
-                    threshold,
-                    "a window of this session's account is about to run out and no pool account is known to have room; staying"
-                );
-                *ahead_noted = Some(crossing);
-            }
-            Some(AheadSwitch::Stuck(rotation::account_ref(&pool, from_id), near))
-        }
-        AheadPlan::Switch(to, near) => Some(AheadSwitch::Move(
-            rotation::account_ref(&pool, from_id),
-            rotation::account_ref(&pool, &to),
-            near,
-        )),
-    }
 }
 
 /// Two readings of a window whose resets are this close are of one window:
@@ -561,9 +566,16 @@ mod tests {
             .await
             .expect("bind local");
         assert!(
-            plan_after_limit(&host, AccountProvider::Claude, "s-claude-local", &claude_local.id, &verdict, None, 0, now)
-                .await
-                .is_none(),
+            RotationScope {
+                host: &host,
+                provider: AccountProvider::Claude,
+                session_id: "s-claude-local",
+                from_id: &claude_local.id,
+                family: None,
+            }
+            .plan_after_limit(&verdict, 0, now)
+            .await
+            .is_none(),
             "Claude Local must never mid-session rotate off Local"
         );
 
@@ -572,9 +584,16 @@ mod tests {
             .bind_session_account("s-claude-a", Some(&claude_a.id), AccountProvider::Claude)
             .await
             .expect("bind a");
-        let (_, _, choice_a) = plan_after_limit(&host, AccountProvider::Claude, "s-claude-a", &claude_a.id, &verdict, None, 0, now)
-            .await
-            .expect("plan for managed session");
+        let (_, _, choice_a) = RotationScope {
+            host: &host,
+            provider: AccountProvider::Claude,
+            session_id: "s-claude-a",
+            from_id: &claude_a.id,
+            family: None,
+        }
+        .plan_after_limit(&verdict, 0, now)
+        .await
+        .expect("plan for managed session");
         assert!(
             matches!(choice_a, Choice::Nowhere(_)),
             "Claude managed session must never mid-session rotate onto Local"
@@ -597,9 +616,16 @@ mod tests {
             .bind_session_account("s-agy-1", Some(&agy_local.id), AccountProvider::Agy)
             .await
             .expect("bind agy local");
-        let (_, _, agy_from_local) = plan_after_limit(&host, AccountProvider::Agy, "s-agy-1", &agy_local.id, &verdict, None, 0, now)
-            .await
-            .expect("agy plan from local");
+        let (_, _, agy_from_local) = RotationScope {
+            host: &host,
+            provider: AccountProvider::Agy,
+            session_id: "s-agy-1",
+            from_id: &agy_local.id,
+            family: None,
+        }
+        .plan_after_limit(&verdict, 0, now)
+        .await
+        .expect("agy plan from local");
         assert!(
             matches!(agy_from_local, Choice::Switch(ref to) if to.id == agy_native.id),
             "AGY Local must rotate seamlessly to NativeLogin"
@@ -610,9 +636,16 @@ mod tests {
             .bind_session_account("s-agy-2", Some(&agy_native.id), AccountProvider::Agy)
             .await
             .expect("bind agy native");
-        let (_, _, agy_to_local) = plan_after_limit(&host, AccountProvider::Agy, "s-agy-2", &agy_native.id, &verdict, None, 0, now)
-            .await
-            .expect("agy plan to local");
+        let (_, _, agy_to_local) = RotationScope {
+            host: &host,
+            provider: AccountProvider::Agy,
+            session_id: "s-agy-2",
+            from_id: &agy_native.id,
+            family: None,
+        }
+        .plan_after_limit(&verdict, 0, now)
+        .await
+        .expect("agy plan to local");
         assert!(
             matches!(agy_to_local, Choice::Switch(ref to) if to.id == agy_local.id),
             "AGY NativeLogin must rotate seamlessly to Local"

@@ -1,7 +1,7 @@
 //! Rate-limit tracking, account rotation, hold management, and ahead-of-limit switching.
 
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, AheadSwitch, Choice, Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, AheadSwitch, Choice, Hold, HoldCheck, LimitHit, RotationScope,
 };
 
 use super::*;
@@ -399,18 +399,14 @@ impl Driver {
             return false;
         }
         let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
-        let Some((from, hit, choice)) = plan_after_limit(
-            &self.runs.host,
-            AccountProvider::Claude,
-            &self.id,
-            &from_id,
-            verdict,
+        let scope = RotationScope {
+            host: &self.runs.host,
+            provider: AccountProvider::Claude,
+            session_id: &self.id,
+            from_id: &from_id,
             family,
-            switches,
-            rest::now_ms(),
-        )
-        .await
-        else {
+        };
+        let Some((from, hit, choice)) = scope.plan_after_limit(verdict, switches, rest::now_ms()).await else {
             return false;
         };
         let outcome = match choice {
@@ -696,18 +692,16 @@ impl Driver {
         }
         let family = ClaudeCodeLogin.model_family(live.resolved.as_deref().or(live.model.as_deref()));
         let background = self.minding_background().await;
-        let Some(AheadSwitch::Move(from, to, near)) = plan_ahead_switch(
-            &self.runs.host,
-            AccountProvider::Claude,
-            &self.id,
-            &from_id,
+        let scope = RotationScope {
+            host: &self.runs.host,
+            provider: AccountProvider::Claude,
+            session_id: &self.id,
+            from_id: &from_id,
             family,
-            threshold,
-            background,
-            &mut self.ahead_noted,
-            rest::now_ms(),
-        )
-        .await
+        };
+        let Some(AheadSwitch::Move(from, to, near)) = scope
+            .plan_ahead_switch(threshold, background, &mut self.ahead_noted, rest::now_ms())
+            .await
         else {
             return false;
         };

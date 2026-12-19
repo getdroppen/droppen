@@ -6,8 +6,8 @@ use droppen_accounts::rotation::{self, Near};
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::transcript::{recent_handoff_context, Record};
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, record_decision_and_alert, AheadSwitch, Choice,
-    Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, record_decision_and_alert, AheadSwitch, Choice, Hold, HoldCheck, LimitHit,
+    RotationScope,
 };
 use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
@@ -57,18 +57,14 @@ impl Driver {
             return RotationAction::NotHandled;
         }
         let family = agy_model_family(current_model);
-        let Some((from_ref, hit, choice)) = plan_after_limit(
-            &self.host,
-            AccountProvider::Agy,
-            &self.session_id,
-            &from_id,
-            verdict,
+        let scope = RotationScope {
+            host: &self.host,
+            provider: AccountProvider::Agy,
+            session_id: &self.session_id,
+            from_id: &from_id,
             family,
-            switches,
-            rest::now_ms(),
-        )
-        .await
-        else {
+        };
+        let Some((from_ref, hit, choice)) = scope.plan_after_limit(verdict, switches, rest::now_ms()).await else {
             return RotationAction::NotHandled;
         };
         let outcome = match choice {
@@ -100,18 +96,16 @@ impl Driver {
             return;
         }
         let family = agy_model_family(current_model);
-        let (from_ref, to_ref, near) = match plan_ahead_switch(
-            &self.host,
-            AccountProvider::Agy,
-            &self.session_id,
-            &from_id,
+        let scope = RotationScope {
+            host: &self.host,
+            provider: AccountProvider::Agy,
+            session_id: &self.session_id,
+            from_id: &from_id,
             family,
-            threshold,
-            false,
-            &mut self.rotation.ahead_noted,
-            rest::now_ms(),
-        )
-        .await
+        };
+        let (from_ref, to_ref, near) = match scope
+            .plan_ahead_switch(threshold, false, &mut self.rotation.ahead_noted, rest::now_ms())
+            .await
         {
             Some(AheadSwitch::Move(from_ref, to_ref, near)) => (from_ref, to_ref, near),
             // Nowhere to go: said in the session, not only in the log, so a
