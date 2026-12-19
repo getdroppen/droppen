@@ -2,12 +2,12 @@
 //! Antigravity (`agy`) session drivers.
 
 use droppen_accounts::rest;
-use droppen_accounts::rotation::{self, Near};
+use droppen_accounts::rotation;
 use droppen_accounts::store::AccountProvider;
 use droppen_acp::transcript::{recent_handoff_context, Record};
 use droppen_provider::rotation::{
-    build_hold_decision, build_switch_decision, evaluate_hold, plan_after_limit, plan_ahead_switch, record_decision_and_alert, AheadSwitch, Choice,
-    Hold, HoldCheck, LimitHit,
+    build_hold_decision, build_switch_decision, evaluate_hold, record_decision_and_alert, AheadSwitch, Choice, Hold, HoldCheck, LimitHit,
+    RotationScope, SwitchPlan,
 };
 use droppen_sessions::account::{AccountRef, RotationOutcome, RotationTrigger};
 use droppen_sessions::Source;
@@ -57,24 +57,30 @@ impl Driver {
             return RotationAction::NotHandled;
         }
         let family = agy_model_family(current_model);
-        let Some((from_ref, hit, choice)) = plan_after_limit(
-            &self.host,
-            AccountProvider::Agy,
-            &self.session_id,
-            &from_id,
-            verdict,
+        let scope = RotationScope {
+            host: &self.host,
+            provider: AccountProvider::Agy,
+            session_id: &self.session_id,
+            from_id: &from_id,
             family,
-            switches,
-            rest::now_ms(),
-        )
-        .await
-        else {
+        };
+        let Some((from_ref, hit, choice)) = scope.plan_after_limit(verdict, switches, rest::now_ms()).await else {
             return RotationAction::NotHandled;
         };
         let outcome = match choice {
             Choice::Switch(to_ref) => {
                 if self
-                    .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, switches, failed_msg)
+                    .execute_account_switch(
+                        SwitchPlan {
+                            from: &from_ref,
+                            to: &to_ref,
+                            hit: &hit,
+                            trigger: RotationTrigger::Limit,
+                            ahead: None,
+                        },
+                        switches,
+                        failed_msg,
+                    )
                     .await
                 {
                     return RotationAction::Switched;
@@ -100,18 +106,16 @@ impl Driver {
             return;
         }
         let family = agy_model_family(current_model);
-        let (from_ref, to_ref, near) = match plan_ahead_switch(
-            &self.host,
-            AccountProvider::Agy,
-            &self.session_id,
-            &from_id,
+        let scope = RotationScope {
+            host: &self.host,
+            provider: AccountProvider::Agy,
+            session_id: &self.session_id,
+            from_id: &from_id,
             family,
-            threshold,
-            false,
-            &mut self.rotation.ahead_noted,
-            rest::now_ms(),
-        )
-        .await
+        };
+        let (from_ref, to_ref, near) = match scope
+            .plan_ahead_switch(threshold, false, &mut self.rotation.ahead_noted, rest::now_ms())
+            .await
         {
             Some(AheadSwitch::Move(from_ref, to_ref, near)) => (from_ref, to_ref, near),
             // Nowhere to go: said in the session, not only in the log, so a
@@ -130,41 +134,41 @@ impl Driver {
         };
         let hit = LimitHit::new(near.class, &near.scope, near.resets_at_ms);
         let _ = self
-            .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Ahead, Some(&near), 0, None)
+            .execute_account_switch(
+                SwitchPlan {
+                    from: &from_ref,
+                    to: &to_ref,
+                    hit: &hit,
+                    trigger: RotationTrigger::Ahead,
+                    ahead: Some(&near),
+                },
+                0,
+                None,
+            )
             .await;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_account_switch(
-        &mut self,
-        from: &AccountRef,
-        to: &AccountRef,
-        hit: &LimitHit,
-        trigger: RotationTrigger,
-        ahead: Option<&Near>,
-        switches: u8,
-        failed_msg: Option<&Message>,
-    ) -> bool {
+    async fn execute_account_switch(&mut self, plan: SwitchPlan<'_>, switches: u8, failed_msg: Option<&Message>) -> bool {
         if let Err(error) = self
             .host
             .accounts
-            .bind_session_account(&self.session_id, Some(&to.id), AccountProvider::Agy)
+            .bind_session_account(&self.session_id, Some(&plan.to.id), AccountProvider::Agy)
             .await
         {
             tracing::warn!(session = %self.session_id, %error, "cannot rebind AGY session during rotation");
             return false;
         }
-        if let Err(error) = self.respawn(Some(to.id.clone()), self.turbo, true, false).await {
+        if let Err(error) = self.respawn(Some(plan.to.id.clone()), self.turbo, true, false).await {
             tracing::warn!(session = %self.session_id, %error, "cannot respawn AGY process on target account");
             let _ = self
                 .host
                 .accounts
-                .bind_session_account(&self.session_id, Some(&from.id), AccountProvider::Agy)
+                .bind_session_account(&self.session_id, Some(&plan.from.id), AccountProvider::Agy)
                 .await;
             return false;
         }
 
-        let (decision, notice_text) = build_switch_decision(&self.session_id, from, to, hit, 0, trigger, ahead);
+        let (decision, notice_text) = build_switch_decision(&self.session_id, plan, 0);
         self.append_records(&[Record::Notice { message: &notice_text }.stamped()]).await;
         record_decision_and_alert(&self.host, Source::Agy, &decision, &notice_text);
 
@@ -174,15 +178,15 @@ impl Driver {
             guard.preparing = false;
             guard.turn_started_at = None;
             for queued in &mut guard.queue {
-                queued.account = Some(to.id.clone());
+                queued.account = Some(plan.to.id.clone());
             }
         }
         self.host.poke_feed(Source::Agy, &self.session_id);
 
         // For a limit hit, push a continuation carrying recent context so the
         // new account finishes the interrupted turn seamlessly.
-        if trigger == RotationTrigger::Limit {
-            let mut prompt = rotation::continuation_prompt(&from.label, &to.label, &hit.reason, hit.until.as_deref(), &[]);
+        if plan.trigger == RotationTrigger::Limit {
+            let mut prompt = rotation::continuation_prompt(&plan.from.label, &plan.to.label, &plan.hit.reason, plan.hit.until.as_deref(), &[]);
             if let Some(recap) = recent_handoff_context(self.transcript.path(), HANDOFF_CONTEXT_CHARS).await {
                 prompt.push_str("\n\nRecent conversation context before account switch:\n");
                 prompt.push_str(&recap);
@@ -201,7 +205,7 @@ impl Driver {
                 model: failed_msg.and_then(|m| m.model.clone()),
                 effort: failed_msg.and_then(|m| m.effort.clone()),
                 permission: failed_msg.and_then(|m| m.permission.clone()),
-                account: Some(to.id.clone()),
+                account: Some(plan.to.id.clone()),
                 pinned_account: false,
                 switches: switches.saturating_add(1),
                 is_continuation: true,
@@ -277,7 +281,17 @@ impl Driver {
                 self.rotation.hold = None;
                 self.set_holding(false);
                 if !self
-                    .execute_account_switch(&from_ref, &to_ref, &hit, RotationTrigger::Limit, None, hold.switches, None)
+                    .execute_account_switch(
+                        SwitchPlan {
+                            from: &from_ref,
+                            to: &to_ref,
+                            hit: &hit,
+                            trigger: RotationTrigger::Limit,
+                            ahead: None,
+                        },
+                        hold.switches,
+                        None,
+                    )
                     .await
                     && self.fatal.is_none()
                 {
