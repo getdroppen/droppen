@@ -34,12 +34,12 @@
 | 面板页头图标操作 | 20×20px / `size-5`，图标 14px | 折叠、展开、新建、共享弹窗关闭 |
 | 文件浏览工具栏 | 32×32px / `size-8`，图标 16px | 前后、刷新、隐藏文件；排序框高 32px |
 | rail 导航 | 桌面 32×32px，手机 36×36px，`rounded-sm`；悬停 `hover` 底，当前项 `selected` 底、图标 `fg` | 保留现有 desktop rail / mobile nav 布局 |
-| transcript composer 工具 | 有边框 select 高 22px；ghost 高 24px | `ComposerSelect`；新建会话用同一个 composer（`ComposerBox`），智能体、工作目录、设备、账号也是 24px ghost chip |
+| transcript composer 工具 | 嵌套双层：外层托盘 `tray` 底、`border-tray`、`rounded-xl`（8px），顶条 38px 放「在哪跑」（设备、目录、分支）与右侧运行状态（额度、上下文、清单、中继延迟；容器 `<40rem` 时收成一个汇总芯片 + 扁平弹层，不横向滚动、不套娃）；内卡 `card` 底、`border-card`、`rounded-card`（5px = 8 − 3），底栏控件高 30px / `h-7.5`、`rounded-sm`，合并后的模型 + 深度选择器用中性墨色 4 格深度条；发送键 30×30px `rounded-send`（5px）墨色实心 | `ComposerBox`、`ComposerTrayTop`、`TraySummaryChip`、`ModelEffortPicker`、`ComposerPermissionChip`；新建会话共用同一个双层 composer，顶条左侧放设备与目录、右侧放账号 |
 | 云端页面 | 主操作与输入 36px，顶栏 56px；「我的设备」的行操作 28px（触屏 36px） | 只用于 cloud 登录 / 「我的设备」 |
 
 选择框的弹出列表与按钮下拉菜单（会话操作、语言、新建…）同一张浮层：`pop` 底 + 1px `border-pop`、`rounded-md`、`shadow-popover`、四边 1px 内边距，所以每一行（含首尾行）离浮层外缘在两轴上都是 2px，行本身 `rounded-sm`，按下面的同心规则：浮层 6 = 行 4 + 内缩 2；高亮行与选中行的底色就是这张 4px 圆角小卡片。行桌面 32px、触屏 44px，行内左右 11px，文字距浮层外缘 13px（1 + 1 + 11，与表单字段的 1 + 12 对齐），字体随触发器（表单字段 sans 13px，composer chip 为 mono 11px，路径建议为 mono 12px）；高亮行（指针与键盘同一种）`hover` 底；选中行 `selected` 底、右侧 14px 墨色 ✓、字重 500，没有蓝色；分组标题 10–11px mono uppercase muted，分隔线 1px；空列表显示一句 13px muted。宽度不小于触发器与 10rem 中的较大者，不超过 20rem 和视口；列表贴着触发器：间隔 4px、与触发器左边对齐（右侧放不下时改为右边对齐），默认在下方，下方放不下时翻到上方，不盖住触发器，以该侧可用高度为限（最高 20rem）在列表内滚动、不出视口；滚动箭头占据列表内的一行，不覆盖首尾行。开合 120–150ms ease-out（opacity + 2px 位移），`prefers-reduced-motion` 下只保留 opacity。composer 里的 ghost chip 也一样：composer 在窗格底部时列表在 chip 正上方打开、盖在输入框上，不跳到整个 composer 卡片之外。
 
-composer 的附加文件/拍照与 ghost 选项为 24px，主发送按钮为 26px 墨色实心，是主操作层级的合理差异。消息图片查看器使用 28px 工具按钮，区别于共享表单弹窗的 20px 关闭按钮。
+composer 内卡的附加文件/拍照与底栏芯片为 30px（`h-7.5`），主发送按钮为 30×30px `rounded-send`（5px）墨色实心，离内卡边缘 8px（不小于内卡 5px 圆角）；附件卡高 52px、`rounded-sm`（4px），缩略图 48×48px、`rounded-thumb`（2px = 4 − 2）。消息图片查看器使用 28px 工具按钮，区别于共享表单弹窗的 20px 关闭按钮。
 
 同一上下文控件共用高度和对齐方式。文本链接、breadcrumb、checkbox、badge 和清单行属于不同角色，不因与按钮同排就拉成同尺寸。图标为 Phosphor（`@phosphor-icons/react`，按规范的 `*Icon` 命名，如 `CheckIcon`、`CaretDownIcon`），默认 `weight="regular"`，视觉上等同原先 lucide 的 1.5px 描边；Phosphor 不描边，所以**不再有 `strokeWidth`**，粗细只由 `weight` 决定（默认值只在 `lib/icon.ts` 里写一处，调用点不写）。尺寸档位不变：通常 12/14/16px（手机 18px），选择用途已有档位。
 

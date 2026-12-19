@@ -17,7 +17,6 @@ import {
   CalendarDotsIcon,
   ClockIcon,
   CpuIcon,
-  GaugeIcon,
   ShieldCheckIcon,
   ShieldWarningIcon,
   StackIcon,
@@ -52,7 +51,6 @@ function iconBody(node: React.ReactElement): string {
 }
 
 const SVG_CPU = iconBody(<CpuIcon />);
-const SVG_GAUGE = iconBody(<GaugeIcon />);
 const SVG_SHIELD_CHECK = iconBody(<ShieldCheckIcon />);
 const SVG_SHIELD_WARNING = iconBody(<ShieldWarningIcon />);
 const SVG_CLOCK = iconBody(<ClockIcon />);
@@ -126,23 +124,25 @@ function makeChoice(permission: string, extra: Record<string, unknown> = {}) {
   };
 }
 
-test("ComposerChoiceChips renders CpuIcon, GaugeIcon, and ShieldCheckIcon/ShieldWarningIcon without altering text or aria-labels", async () => {
+test("ComposerChoiceChips renders merged model+effort chip icons and ShieldCheckIcon/ShieldWarningIcon without altering text or aria-labels", async () => {
   await i18n.changeLanguage("en");
 
   const safeHtml = draw(<ComposerChoiceChips source="claude" choice={makeChoice("acceptEdits")} />);
   const modelBtn = buttonByAriaLabel(safeHtml, "model");
-  const effortBtn = buttonByAriaLabel(safeHtml, "effort");
   const safePermBtn = buttonByAriaLabel(safeHtml, "permission");
 
-  assert.ok(modelBtn.inner.includes(SVG_CPU), "model chip renders CpuIcon");
-  assert.ok(effortBtn.inner.includes(SVG_GAUGE), "effort chip renders GaugeIcon");
+  assert.match(modelBtn.attrs, /data-chip="model-effort"/, "merged model+effort chip");
   assert.ok(safePermBtn.inner.includes(SVG_SHIELD_CHECK), "safe permission chip renders ShieldCheckIcon");
   assert.ok(!safePermBtn.inner.includes(SVG_SHIELD_WARNING), "safe permission chip does not render ShieldWarningIcon");
 
+  // ACP source falls back to CpuIcon on the merged chip.
+  const acpHtml = draw(<ComposerChoiceChips source="acp" choice={makeChoice("acceptEdits")} />);
+  const acpModelBtn = buttonByAriaLabel(acpHtml, "model");
+  assert.ok(acpModelBtn.inner.includes(SVG_CPU), "ACP model chip renders CpuIcon");
+
   // Pure decorative SVGs: aria-hidden="true", no <title>, and raw visible text untouched.
   for (const [name, btn, expectedText] of [
-    ["model", modelBtn, "claude-opus-5-5"],
-    ["effort", effortBtn, "xhigh"],
+    ["model+effort", modelBtn, "claude-opus-5-5xhigh"],
     ["permission", safePermBtn, "acceptEdits"],
   ] as const) {
     assert.equal(visibleText(btn.inner), expectedText, `${name} chip visible text stays exact`);

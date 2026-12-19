@@ -1,0 +1,322 @@
+/*
+ * Narrow-width (< 40rem tray width) summary chip for the composer tray top bar.
+ *
+ * Collapses right-side run context (quota, context usage, task checklist,
+ * connection/relay latency, and new-session account selection) into a single
+ * non-scrolling chip that opens one flat popover — never nesting a popover
+ * inside another popover. Surfaces offline, quota, context, and signed-out
+ * alerts on the chip itself (V4: neutral at rest, state colour only on alert).
+ */
+import { Popover as BasePopover } from "@base-ui/react/popover";
+import { CaretDownIcon, GaugeIcon, StackIcon, WarningIcon } from "@phosphor-icons/react";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { components } from "@/api/schema";
+import { AccountRows, type AccountRowsProps } from "@/features/accounts/account-picker";
+import {
+  isLocalAccountSignedOut,
+  localLoginSignedOut,
+  tightestWindow,
+  useQuota,
+} from "@/features/accounts/use-accounts";
+import { deviceLabel, deviceNote } from "@/features/machines/device-picker";
+import { ComposerQuotaPanel, useComposerQuotaData } from "@/features/sessions/composer-controls";
+import {
+  ChecklistItems,
+  contextPct,
+  contextSignal,
+  contextTone,
+  useChecklist,
+} from "@/features/sessions/composer-status";
+import { cn } from "@/lib/cn";
+import { formatInt } from "@/lib/format";
+import type { MachineInfo } from "@/lib/machines/runtime";
+
+type Source = components["schemas"]["Source"];
+
+export interface SessionSummaryProps {
+  kind: "session";
+  source: Source;
+  id: string;
+  accountId: string | null;
+  contextTokens: number | null | undefined;
+  contextWindow: number;
+  toolTick: number;
+  stateIn: boolean;
+}
+
+export interface NewSessionSummaryProps {
+  kind: "new";
+  account?: AccountRowsProps;
+}
+
+export type TraySummaryData = SessionSummaryProps | NewSessionSummaryProps;
+
+type AlertLevel = "failed" | "warn" | null;
+
+function worseAlert(a: AlertLevel, b: AlertLevel): AlertLevel {
+  if (a === "failed" || b === "failed") return "failed";
+  if (a === "warn" || b === "warn") return "warn";
+  return null;
+}
+
+/** Connection + relay/latency readout rendered inside the narrow summary popover. */
+function ConnectionSection({ info }: { info: MachineInfo }) {
+  const { t, i18n } = useTranslation();
+  const offline = info.state === "offline";
+  const path = info.path;
+  if (!offline && (!path || (path.rttMs === null && !path.relay))) return null;
+  const note = deviceNote(info, t, { lang: i18n.language });
+  const parts: string[] = [];
+  if (path?.relay) parts.push(path.relay);
+  if (path && path.rttMs !== null) parts.push(`${Math.round(path.rttMs)} ms`);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="text-xs font-medium text-faint first-letter:uppercase">{t("connection")}</div>
+      <div className="flex items-center justify-between gap-2 rounded-sm border border-border px-2.5 py-1.5 font-mono text-2xs">
+        <span className="flex min-w-0 items-center gap-1.5 text-fg">
+          <span
+            data-shape="dot"
+            data-signal={offline ? "offline" : "online"}
+            className={cn("size-1.5 shrink-0 rounded-full", offline ? "bg-danger" : "bg-ok")}
+          />
+          <span className="truncate">{deviceLabel(info, t)}</span>
+        </span>
+        <span
+          data-signal={offline ? "offline" : undefined}
+          className={cn("shrink-0 tabular-nums", offline ? "text-danger" : "text-faint")}
+        >
+          {offline ? (note ?? t("offline")) : parts.join(" · ")}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Narrow summary chip for an existing session: quota + context + checklist + connection. */
+function SessionTraySummaryChip({
+  info,
+  data,
+}: {
+  info: MachineInfo;
+  data: SessionSummaryProps;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const quota = useComposerQuotaData(data.source, data.accountId);
+  const checklist = useChecklist(data.source, data.id, data.toolTick);
+  const activeQuota = data.stateIn ? quota : null;
+  const pct = data.stateIn ? contextPct(data.contextTokens, data.contextWindow) : null;
+  const offline = info.state === "offline";
+  const hasConnection = offline || Boolean(info.path && (info.path.rttMs !== null || info.path.relay));
+
+  if (!activeQuota && pct === null && !checklist && !hasConnection) return null;
+
+  const tightest = activeQuota ? tightestWindow(activeQuota.gaugeWindows) : null;
+  const quotaAlert: AlertLevel = activeQuota?.isBlocked || (tightest && tightest.remainingPercent <= 10)
+    ? "failed"
+    : (tightest && tightest.remainingPercent <= 30) || activeQuota?.gaugeDoubt
+      ? "warn"
+      : null;
+  const ctxAlert: AlertLevel = pct !== null ? contextSignal(pct) : null;
+  const alert: AlertLevel = worseAlert(offline ? "failed" : null, worseAlert(quotaAlert, ctxAlert));
+
+  const chipText = offline
+    ? t("offline")
+    : quotaAlert && tightest
+      ? `${Math.round(tightest.remainingPercent)}%`
+      : ctxAlert && pct !== null
+        ? `${Math.round(pct)}%`
+        : tightest
+          ? `${Math.round(tightest.remainingPercent)}%`
+          : pct !== null
+            ? `${Math.round(pct)}%`
+            : checklist
+              ? `${checklist.done}/${checklist.total}`
+              : info.path?.rttMs !== null && info.path?.rttMs !== undefined
+                ? `${Math.round(info.path.rttMs)} ms`
+                : info.path?.relay ?? "";
+
+  return (
+    <SummaryPopoverShell open={open} onOpenChange={setOpen} alert={alert} label={chipText}>
+      <ConnectionSection info={info} />
+      {pct !== null && data.contextTokens !== null && data.contextTokens !== undefined && (
+        <div className="flex flex-col gap-1">
+          <div className="text-xs font-medium text-faint first-letter:uppercase">{t("context")}</div>
+          <div
+            data-signal={ctxAlert ?? undefined}
+            className="flex flex-col gap-1 rounded-sm border border-border px-2.5 py-1.5 font-mono text-2xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className={cn("flex items-center gap-1.5 tabular-nums", contextTone(pct))}>
+                <StackIcon aria-hidden="true" className="size-3 shrink-0" />
+                <span>{Math.round(pct)}%</span>
+              </span>
+              <span className="text-faint tabular-nums">
+                {formatInt(data.contextTokens)} / {formatInt(data.contextWindow)}
+              </span>
+            </div>
+            <div className="h-1 w-full bg-border">
+              <div className={cn("h-full", pct > 85 ? "bg-danger" : pct >= 60 ? "bg-warn" : "bg-fg/70")} style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        </div>
+      )}
+      {activeQuota && (
+        <div className="flex flex-col gap-1">
+          <div className="text-xs font-medium text-faint first-letter:uppercase">{t("subscription quota")}</div>
+          <ComposerQuotaPanel quota={activeQuota} />
+        </div>
+      )}
+      {checklist && (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between text-xs font-medium text-faint">
+            <span className="first-letter:uppercase">{t("task checklist")}</span>
+            <span className="font-mono text-2xs tabular-nums">
+              {checklist.done}/{checklist.total}
+            </span>
+          </div>
+          <div className="rounded-sm border border-border px-2.5 py-2">
+            <ChecklistItems items={checklist.items} />
+          </div>
+        </div>
+      )}
+    </SummaryPopoverShell>
+  );
+}
+
+/** Narrow summary chip for the new-session view: account rows + connection/relay status. */
+function NewSessionTraySummaryChip({
+  info,
+  data,
+}: {
+  info: MachineInfo;
+  data: NewSessionSummaryProps;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const { data: quota } = useQuota();
+  const offline = info.state === "offline";
+  const hasConnection = offline || Boolean(info.path && (info.path.rttMs !== null || info.path.relay));
+  const account = data.account;
+  if (!account && !hasConnection) return null;
+
+  const legacyMode = account?.legacyLocal !== undefined;
+  const selected = account && account.value !== null ? (account.accounts.find((a) => a.id === account.value) ?? null) : null;
+  const shown = selected ?? (account && !legacyMode && account.allowAuto ? (account.autoAccount ?? null) : null);
+  const activeQuota = shown ? quota?.accounts.find((a) => a.id === shown.id) : undefined;
+  const signedOut = account
+    ? legacyMode
+      ? account.value === null && localLoginSignedOut(account.legacyLocal ?? null)
+      : isLocalAccountSignedOut(shown, activeQuota)
+    : false;
+  const summaryWin = activeQuota ? tightestWindow(activeQuota.windows) : null;
+  const quotaAlert: AlertLevel = summaryWin && summaryWin.remainingPercent <= 10
+    ? "failed"
+    : signedOut || (summaryWin && summaryWin.remainingPercent <= 30)
+      ? "warn"
+      : null;
+  const alert: AlertLevel = worseAlert(offline ? "failed" : null, quotaAlert);
+
+  const chipText = offline
+    ? t("offline")
+    : shown
+      ? summaryWin
+        ? `${shown.label} · ${Math.round(summaryWin.remainingPercent)}%`
+        : shown.label
+      : info.path?.rttMs !== null && info.path?.rttMs !== undefined
+        ? `${Math.round(info.path.rttMs)} ms`
+        : t("account");
+
+  return (
+    <SummaryPopoverShell open={open} onOpenChange={setOpen} alert={alert} label={chipText}>
+      <ConnectionSection info={info} />
+      {account && (
+        <div className="flex flex-col gap-1">
+          <div className="text-xs font-medium text-faint first-letter:uppercase">{t("account")}</div>
+          <AccountRows
+            {...account}
+            onSelect={(id) => {
+              account.onSelect(id);
+              setOpen(false);
+            }}
+          />
+        </div>
+      )}
+    </SummaryPopoverShell>
+  );
+}
+
+/** Shared trigger + flat popover shell for the narrow tray summary chip. */
+function SummaryPopoverShell({
+  open,
+  onOpenChange,
+  alert,
+  label,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  alert: AlertLevel;
+  label: string;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const tone =
+    alert === "failed"
+      ? "text-danger hover:text-danger data-[popup-open]:text-danger"
+      : alert === "warn"
+        ? "text-warn-fg hover:text-warn-fg data-[popup-open]:text-warn-fg"
+        : "text-muted hover:text-fg data-[popup-open]:text-fg";
+  return (
+    <BasePopover.Root open={open} onOpenChange={onOpenChange}>
+      <BasePopover.Trigger
+        type="button"
+        data-tray-summary=""
+        data-signal={alert ?? undefined}
+        aria-label={t("run details")}
+        title={t("run details")}
+        className={cn(
+          "group inline-flex h-8 max-w-28 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-2 font-mono text-2xs transition-colors hover:bg-hover data-[popup-open]:bg-selected",
+          tone,
+        )}
+      >
+        {alert ? (
+          <WarningIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        ) : (
+          <GaugeIcon aria-hidden="true" className="size-3.5 shrink-0 text-faint" />
+        )}
+        {label && <span className="min-w-0 truncate tabular-nums">{label}</span>}
+        <CaretDownIcon
+          aria-hidden="true"
+          className="size-2.5 shrink-0 text-faint transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"
+        />
+      </BasePopover.Trigger>
+      <BasePopover.Portal>
+        <BasePopover.Positioner side="top" align="end" sideOffset={10} collisionPadding={8} className="z-50 outline-none">
+          <BasePopover.Popup
+            data-tray-summary-popover=""
+            className="popup-motion flex max-h-[min(var(--available-height),24rem)] w-80 max-w-[min(var(--available-width),calc(100vw-1rem))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-md border border-border-pop bg-pop p-2.5 text-fg shadow-popover outline-none"
+          >
+            {children}
+          </BasePopover.Popup>
+        </BasePopover.Positioner>
+      </BasePopover.Portal>
+    </BasePopover.Root>
+  );
+}
+
+/** Narrow-width tray summary chip dispatcher. */
+export function TraySummaryChip({
+  info,
+  summary,
+}: {
+  info: MachineInfo;
+  summary: TraySummaryData;
+}) {
+  return summary.kind === "session" ? (
+    <SessionTraySummaryChip info={info} data={summary} />
+  ) : (
+    <NewSessionTraySummaryChip info={info} data={summary} />
+  );
+}

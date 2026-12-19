@@ -416,7 +416,7 @@ test("ComposerChoiceChips renders ACP permission select with labels, hides it wh
       choice={{ ...baseChoice, models: [model], activeModel: model, permissionOptions: [], activePermission: "" }}
     />,
   );
-  const onlyModel = [...container.querySelectorAll<HTMLElement>('[role="combobox"]')];
+  const onlyModel = [...container.querySelectorAll<HTMLElement>('[role="combobox"], [data-chip="model-effort"]')];
   assert.equal(onlyModel.length, 1);
   assert.equal(onlyModel[0]!.getAttribute("aria-label"), "model");
 });

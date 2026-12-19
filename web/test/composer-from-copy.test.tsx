@@ -208,16 +208,26 @@ const enter = async () => {
   });
 };
 const outbox = () => JSON.parse(localStorage.getItem(machineStorageKey(LOCAL, `queue.claude.${SESSION}`)) ?? "[]") as { text: string }[];
-/** The composer's one toolbar row: attach, the chips, send. */
-const toolbar = () => first((n) => n.hasAttribute("data-composer"))?.lastElementChild ?? null;
-/** What the row says: attach and send are icons, so only the chips have words. */
-const chipWords = () => (toolbar()?.textContent ?? "").trim();
-/** Every control in the row that opens something: a picker, the quota's overview. */
-const openers = () => [...(toolbar()?.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]') ?? [])];
+/** The composer's bottom toolbar row (attach, model+effort, permission, send) and its tray run-context slot (quota, context, checklist). */
+const toolbar = () => first((n) => n.hasAttribute("data-composer-bar")) ?? first((n) => n.hasAttribute("data-composer"))?.lastElementChild ?? null;
+const trayExtra = () => first((n) => n.hasAttribute("data-tray-extra")) ?? null;
+const controlRoots = () => [toolbar(), trayExtra()].filter((n): n is NonNullable<typeof n> => n !== null);
+/** What the composer controls say: attach and send are icons, so only the chips and meters have words. */
+const chipWords = () => controlRoots().map((n) => (n.textContent ?? "").trim()).filter(Boolean).join(" ");
+/** Every control that opens something: a picker, the quota's overview. */
+const openers = () => controlRoots().flatMap((n) => [...n.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]')]);
 /** The row's pickers, by the value each shows: model, effort, permission. */
-const pickers = () => [...(toolbar()?.querySelectorAll('[role="combobox"]') ?? [])].map((p) => p.textContent);
+const pickers = () =>
+  [...(toolbar()?.querySelectorAll('[data-chip="model-effort"], [role="combobox"]') ?? [])].flatMap((p) => {
+    if (p.getAttribute("data-chip") === "model-effort") {
+      return [p.querySelector("[data-model-value]")?.textContent, p.querySelector("[data-effort-value]")?.textContent].filter(
+        (v): v is string => !!v,
+      );
+    }
+    return [p.textContent];
+  });
 /** Whatever in the row can still be pressed. */
-const pressable = () => [...(toolbar()?.querySelectorAll("button") ?? [])].filter((b) => !b.disabled);
+const pressable = () => controlRoots().flatMap((n) => [...n.querySelectorAll("button")]).filter((b) => !b.disabled);
 const showsOwn = (what: string) => {
   for (const word of OWN) assert.ok(chipWords().includes(word), `${what}: ${word} (${chipWords()})`);
   for (const word of DEFAULTS) assert.ok(!chipWords().includes(word), `${what}, and not ${word} (${chipWords()})`);

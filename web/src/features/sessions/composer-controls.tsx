@@ -873,7 +873,7 @@ export function ComposerPermissionChip({ source, choice }: { source: Source; cho
       options={permissionOptions}
       onChange={choice.setPermission}
       danger={permissionDanger}
-      className="h-7.5 gap-1.5 rounded-sm px-2.5 font-sans text-[13px] max-md:px-2"
+      className="h-7.5 gap-1.5 rounded-sm px-2.5 font-sans text-ui max-md:px-2"
       iconClassName="max-md:hidden"
       note={
         turboUnavailable
@@ -1070,19 +1070,12 @@ function BoundAccountRest({ accountId }: { accountId: string | null | undefined 
   );
 }
 
-export function ComposerQuota({
-  source,
-  accountId,
-}: {
-  source: Source;
-  /** Account this session runs under; null/undefined falls back to the provider's local row if any. */
-  accountId?: string | null;
-}) {
+/** Shared quota snapshot + panel data for both inline ComposerQuota and the narrow tray summary popover. */
+export function useComposerQuotaData(source: Source, accountId?: string | null) {
   const { t } = useTranslation();
   const { data } = useQuota();
   const localSupport = useLocalAccountSupport();
   const allowLegacy = localSupport.ready && !localSupport.supported;
-  // This server reads no quota for an ACP agent: its provider is the agent's to configure.
   if (source === "acp") return null;
 
   const accounts: AccountQuota[] = (data?.accounts ?? []).filter((a) => (a.provider ?? "claude") === source);
@@ -1099,56 +1092,55 @@ export function ComposerQuota({
     ? quotaDoubtLabel((() => { const a = quotaAge(legacyCodex.updatedAt); return a === "stale" || a === "unknown" ? a : null; })(), t)
     : quotaDoubtLabel(quotaDoubt(active ? accountUsageState(active.kind, active.usageEnabled, active.error) : "ready", active ? active.updatedAt : (legacyLocal?.updatedAt ?? null)), t);
 
+  return { source, accountId, accounts, active, legacyCodex, legacyLocal, gaugeWindows, isBlocked, gaugeDoubt };
+}
+
+export type ComposerQuotaData = NonNullable<ReturnType<typeof useComposerQuotaData>>;
+
+/** Pure quota overview body, reusable inside any popover without nesting popovers. */
+export function ComposerQuotaPanel({ quota }: { quota: ComposerQuotaData }) {
+  if (quota.legacyCodex) {
+    return (
+      <QuotaBlock
+        provider="codex" title={quota.legacyCodex.plan ?? "codex"} windows={quota.legacyCodex.windows} current
+        updatedAt={quota.legacyCodex.updatedAt} source={quota.legacyCodex.source} blocked={quota.legacyCodex.blocked}
+        notice={<BoundAccountRest accountId={quota.accountId} />}
+      />
+    );
+  }
+  return (
+    <ClaudeQuotaOverview
+      provider={quota.source} local={quota.legacyLocal} accounts={quota.accounts}
+      accountId={quota.active?.id ?? quota.accountId}
+      activeNotice={quota.active?.id || quota.accountId ? <BoundAccountRest accountId={quota.active?.id ?? quota.accountId} /> : undefined}
+    />
+  );
+}
+
+export function ComposerQuota({ source, accountId }: { source: Source; accountId?: string | null }) {
+  const { t } = useTranslation();
+  const quota = useComposerQuotaData(source, accountId);
+  if (!quota) return null;
+  const { gaugeWindows, isBlocked, gaugeDoubt, legacyCodex } = quota;
   return (
     <Popover>
       <PopoverTrigger
-        openOnHover
-        delay={150}
-        aria-label={quotaGaugesAriaLabel(gaugeWindows, t)}
+        openOnHover delay={150} aria-label={quotaGaugesAriaLabel(gaugeWindows, t)}
         className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 hover:bg-hover"
       >
         {gaugeWindows.length > 0 ? (
           <>
             <QuotaGauges windows={gaugeWindows} showIcons />
-            {isBlocked && (
-              <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>
-                !
-              </span>
-            )}
-            {gaugeDoubt && (
-              <span data-signal="warn" className="font-mono text-[9px] leading-none text-warn-fg" title={gaugeDoubt}>
-                ~
-              </span>
-            )}
+            {isBlocked && <span data-signal="failed" className="font-mono text-[9px] leading-none text-danger" title={t("blocked")}>!</span>}
+            {gaugeDoubt && <span data-signal="warn" className="font-mono text-[9px] leading-none text-warn-fg" title={gaugeDoubt}>~</span>}
           </>
         ) : (
           <span className="font-mono text-[9px] leading-none text-faint">{t("no current data")}</span>
         )}
       </PopoverTrigger>
-      {legacyCodex ? (
-        <PopoverContent className="w-64 max-w-[calc(100vw-2rem)]">
-          <QuotaBlock
-            provider="codex"
-            title={legacyCodex.plan ?? "codex"}
-            windows={legacyCodex.windows}
-            current
-            updatedAt={legacyCodex.updatedAt}
-            source={legacyCodex.source}
-            blocked={legacyCodex.blocked}
-            notice={<BoundAccountRest accountId={accountId} />}
-          />
-        </PopoverContent>
-      ) : (
-        <PopoverContent className="max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
-          <ClaudeQuotaOverview
-            provider={source}
-            local={legacyLocal}
-            accounts={accounts}
-            accountId={active?.id ?? accountId}
-            activeNotice={active?.id || accountId ? <BoundAccountRest accountId={active?.id ?? accountId} /> : undefined}
-          />
-        </PopoverContent>
-      )}
+      <PopoverContent className={legacyCodex ? "w-64 max-w-[calc(100vw-2rem)]" : "max-h-[60vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-2"}>
+        <ComposerQuotaPanel quota={quota} />
+      </PopoverContent>
     </Popover>
   );
 }

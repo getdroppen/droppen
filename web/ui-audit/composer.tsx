@@ -13,10 +13,13 @@
  */
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import type { components } from "@/api/schema";
+import { AccountSettings } from "@/features/cloud/account-settings";
 import { NewSessionView } from "@/features/sessions/new-session-view";
 import { SessionDetailInner } from "@/features/sessions/session-detail";
 import { sessionDraftKey, writeSessionDraft } from "@/features/sessions/session-draft";
 import { applyLanguage, type LanguagePref } from "@/i18n";
+import type { CloudAccount } from "@/lib/hub/account";
+import type { SignInMethods } from "@/lib/hub/api";
 import { LOCAL, type MachineKey } from "@/lib/machines/key";
 import { openMachine, setShell } from "@/lib/machines/registry";
 import type { MachineInfo } from "@/lib/machines/runtime";
@@ -83,10 +86,74 @@ function registerDevice(
 
 export async function mountComposerAudit(query: URLSearchParams): Promise<void> {
   clearLocalStorageSafely();
-  const view = query.get("view") === "new" ? "new" : "session";
+  const view = query.get("view") === "new" ? "new" : query.get("view") === "passkey" ? "passkey" : "session";
   const scenario = (query.get("scenario") ?? "default") as ComposerScenario;
   const lang = (query.get("lang") as LanguagePref | null) ?? "en";
   await applyLanguage(lang);
+
+  if (view === "passkey") {
+    const now = Date.now();
+    const fakeAccount = {
+      account: "acct_demo_01",
+      standing: "active",
+      isAdmin: true,
+      upgraded: true,
+      hasPasskeyJoin: true,
+      hasRecovery: true,
+      passkeySlotFor: (hash: string) => (hash === "hash-1" ? { slot: 1 } : null),
+      deviceName: "Workstation",
+      deviceId: "dev_demo_01",
+      api: {},
+    } as unknown as CloudAccount;
+    const methods: SignInMethods = {
+      hasPassword: true,
+      max: 10,
+      passkeys: [
+        {
+          id: "pk-1",
+          credentialId: "Y3JlZC0x",
+          label: "Primary Security Passkey",
+          provider: "Platform Authenticator",
+          backupEligible: true,
+          backupState: true,
+          createdMs: now - 14 * 86_400_000,
+          lastUsedMs: now - 3 * 3_600_000,
+        },
+        {
+          id: "pk-2",
+          credentialId: "Y3JlZC0y",
+          label: "Hardware Token",
+          provider: "USB Key",
+          backupEligible: false,
+          backupState: false,
+          createdMs: now - 60 * 86_400_000,
+          lastUsedMs: null,
+        },
+      ],
+    };
+    const hashes = new Map<string, string>([
+      ["pk-1", "hash-1"],
+      ["pk-2", "hash-2"],
+    ]);
+    renderAuditApp(
+      <div data-fixture-root="" className="min-h-full w-full bg-bg">
+        <AccountSettings
+          account={fakeAccount}
+          email="dev@example.test"
+          verified
+          methods={methods}
+          hashes={hashes}
+          loadError={null}
+          rpId="example.test"
+          token="demo-token"
+          onChanged={noop}
+          onWords={noop}
+        />
+      </div>,
+      { icons: true },
+    );
+    return;
+  }
 
   const clock = createClock();
   const cwd =

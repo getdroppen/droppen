@@ -223,7 +223,7 @@ export function DevicePicker({
         aria-label={t("device")}
         className={cn(
           tray
-            ? "group inline-flex h-8 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg max-md:px-2"
+            ? "group inline-flex h-8 max-w-44 min-w-0 shrink-[0.5] cursor-pointer items-center gap-1.5 overflow-hidden rounded-sm px-2.5 text-ui text-muted transition-colors hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg max-md:px-1.5"
             : ghost
               ? "group flex h-6 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-sm pr-1 pl-1.5 font-mono text-2xs text-muted hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg"
               : "group flex h-8 max-w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-border-field bg-bg px-3 text-[13px] text-fg transition-colors hover:border-border-strong data-[popup-open]:border-fg max-md:h-10",

@@ -127,8 +127,8 @@ async function auditNewChat(theme, view, context) {
   }
   if (!claude.textarea) fail("new-chat.textarea", null, "a textarea inside the composer");
   if (!claude.tabs || Math.round(claude.tabs.rect.h) !== 32) fail("new-chat.segmented-height", claude.tabs?.rect.h, "32px");
-  if (!claude.send || Math.round(claude.send.rect.w) !== 26 || Math.round(claude.send.rect.h) !== 26) {
-    fail("new-chat.send-size", claude.send?.rect, "26 x 26 px");
+  if (!claude.send || Math.round(claude.send.rect.w) !== 30 || Math.round(claude.send.rect.h) !== 30) {
+    fail("new-chat.send-size", claude.send?.rect, "30 x 30 px");
   }
   if (claude.overflow.doc > claude.overflow.win + 1) fail("new-chat.overflow", claude.overflow, "no horizontal overflow");
   if (view.name === "desktop") {
@@ -505,8 +505,11 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
     const box = document.querySelector("[data-session-view] textarea");
     const send = document.querySelector('[data-session-view] button[data-variant="primary"]');
     const composerBox = document.querySelector("[data-session-view] [data-composer]");
-    // The composer's one toolbar row: attach, the chips, send.
-    const chips = composerBox?.lastElementChild ?? null;
+    // The composer's bottom toolbar row (attach, model+effort, permission, send)
+    // and its tray run-context slot (quota, context, checklist).
+    const chips = document.querySelector("[data-session-view] [data-composer-bar]") ?? composerBox?.lastElementChild ?? null;
+    const trayExtra = document.querySelector("[data-session-view] [data-tray-extra]");
+    const chipRoots = [chips, trayExtra].filter(Boolean);
     // The header's second row: the session's source, account, branch, model drift and size.
     const metadata = document.querySelector("[data-session-view] header")?.children[1] ?? null;
     // The chip that copies the name other agents message the session by.
@@ -534,12 +537,12 @@ async function auditSessionFromCopyState(page, theme, view, lang, variant, fail)
       chips: chips
         ? {
             rect: rect(chips),
-            text: chips.innerText.replace(/\s+/g, " ").trim(),
-            // Every control in the row that opens something: a picker, a gauge's overview.
-            openers: chips.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]').length,
+            text: chipRoots.map((r) => (r.textContent ?? "").replace(/\s+/g, " ").trim()).filter(Boolean).join(" "),
+            // Every control that opens something: a picker, the quota's overview.
+            openers: chipRoots.reduce((n, r) => n + r.querySelectorAll('[role="combobox"], [aria-haspopup], [aria-expanded]').length, 0),
             // What in the row can still be pressed, and any mark it carries (the model list's fallback warning).
-            enabled: [...chips.querySelectorAll("button")].filter((b) => !b.disabled).length,
-            marks: chips.querySelectorAll("[data-signal]").length,
+            enabled: chipRoots.reduce((n, r) => n + [...r.querySelectorAll("button")].filter((b) => !b.disabled).length, 0),
+            marks: chipRoots.reduce((n, r) => n + r.querySelectorAll("[data-signal]").length, 0),
             // What the row holds, and where: a value arriving moves what comes after it.
             items: [...chips.children].map((e) => ({ text: e.innerText.trim(), ...rect(e) })).filter((e) => e.w > 1),
           }
@@ -909,7 +912,13 @@ async function auditAcpPermission(theme, view, context) {
   // The foot of the page, where the composer is and its lists open upward.
   const foot = { x: 0, y: view.height - 400, width: view.width, height: 400 };
   const chip = (name) => page.locator(`[data-audit-row="composer"] [role="combobox"][aria-label="${name}"]`);
+  const modelEffortChip = () => page.locator('[data-audit-row="composer"] [data-chip="model-effort"]');
   const closedOf = (trigger) => trigger.evaluate((el) => ({ text: el.textContent, signal: el.getAttribute("data-signal") }));
+  const closedEffort = () =>
+    modelEffortChip().evaluate((el) => ({
+      text: el.querySelector("[data-effort-value]")?.textContent ?? null,
+      signal: el.getAttribute("data-signal"),
+    }));
   // The list a chip opens, read whole: each row's name apart from the hint after it.
   const openList = async (trigger) => {
     await trigger.click();
@@ -929,8 +938,28 @@ async function auditAcpPermission(theme, view, context) {
       };
     });
   };
-  const listShape = (open, where) => {
-    for (const o of open.options) if (Math.round(o.h) !== rowH) fail("acp-permission.row-height", { ...where, ...o }, `${rowH}px`);
+  // Effort cells inside the merged model + effort popover (`h-12` = 48px segmented grid).
+  const openEffortGroup = async () => {
+    await modelEffortChip().click();
+    await page.waitForSelector('[data-composer-model-popover] [role="radiogroup"] [role="radio"]');
+    await page.waitForTimeout(250);
+    return page.evaluate(() => {
+      const popup = document.querySelector("[data-composer-model-popover]");
+      const rows = [...(popup?.querySelectorAll('[role="radiogroup"] [role="radio"]') ?? [])];
+      const box = popup?.getBoundingClientRect();
+      return {
+        options: rows.map((row) => ({
+          text: row.textContent ?? "",
+          label: row.textContent ?? "",
+          h: row.getBoundingClientRect().height,
+          hint: null,
+        })),
+        popup: box ? { w: box.width, h: box.height } : null,
+      };
+    });
+  };
+  const listShape = (open, where, expectedRowH = rowH) => {
+    for (const o of open.options) if (Math.round(o.h) !== expectedRowH) fail("acp-permission.row-height", { ...where, ...o }, `${expectedRowH}px`);
     if (!open.popup || open.popup.w > 320.5) fail("acp-permission.popup-width", { ...where, popup: open.popup }, "<= 20rem");
   };
   const sameList = (id, open, expected, where) => {
@@ -948,7 +977,7 @@ async function auditAcpPermission(theme, view, context) {
       const trigger = chip(names.permission);
       await trigger.waitFor();
       const closed = await closedOf(trigger);
-      const effort = await closedOf(chip(names.effort));
+      const effort = await closedEffort();
       const trace = await page.evaluate(() => {
         const line = document.querySelector("[data-turbo]");
         return line ? { text: line.textContent, signal: line.getAttribute("data-signal"), color: getComputedStyle(line).color } : null;
@@ -981,9 +1010,8 @@ async function auditAcpPermission(theme, view, context) {
         await chip(names.permission).waitFor();
       };
       await load();
-      const effortChip = chip(names.effort);
       const permissionChip = chip(names.permission);
-      const effort = await closedOf(effortChip);
+      const effort = await closedEffort();
       const closed = await closedOf(permissionChip);
       await snap(page, { path: `${out}/acp-permission-${state}${tag}-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
       if (effort.text !== CLAUDE_EFFORT) fail("acp-permission.claude-effort-label", { ...where, effort }, CLAUDE_EFFORT);
@@ -994,14 +1022,14 @@ async function auditAcpPermission(theme, view, context) {
         results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort });
         continue;
       }
-      const efforts = await openList(effortChip);
+      const efforts = await openEffortGroup();
       await snap(page, { path: `${out}/acp-permission-${state}${tag}-effort-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
       await load();
       const permissions = await openList(permissionChip);
       await snap(page, { path: `${out}/acp-permission-${state}${tag}-permission-open-${theme}-${view.name}.png`, clip: foot, animations: "disabled" });
       await page.keyboard.press("Escape");
       results.push({ mode: "acp-permission", state, lang, theme, viewport: view.name, closed, effort, efforts, permissions });
-      listShape(efforts, { ...where, picker: "effort" });
+      listShape(efforts, { ...where, picker: "effort" }, 48);
       listShape(permissions, { ...where, picker: "permission" });
       sameList("acp-permission.claude-efforts", efforts, CLAUDE_EFFORTS, where);
       sameList("acp-permission.claude-permissions", permissions, CLAUDE_PERMISSIONS, where);

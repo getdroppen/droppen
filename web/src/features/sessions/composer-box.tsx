@@ -394,7 +394,7 @@ function AttachmentThumb({ attachment: a, onRemove }: { attachment: ComposerAtta
         title={t("remove attachment")}
         aria-label={t("remove {{name}}", { name: a.name })}
         onClick={onRemove}
-        className="flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-faint transition-colors hover:bg-selected hover:text-fg"
+        className="relative flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-faint opacity-75 transition-all after:absolute after:-inset-1 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-selected hover:text-fg focus-visible:opacity-100 any-pointer-coarse:opacity-100 any-pointer-coarse:after:-inset-2"
       >
         <XIcon className="size-3" />
       </button>
@@ -695,7 +695,7 @@ export function ComposerBox({
             ) : send.queues ? (
               <ListPlusIcon className="size-4" />
             ) : (
-              <ArrowUpIcon weight="bold" className="size-4" />
+              <ArrowUpIcon className="size-4" />
             )}
           </button>
         </span>
@@ -705,7 +705,7 @@ export function ComposerBox({
 
   if (!tray) return card;
   return (
-    <div data-composer-tray="" className="rounded-xl border border-border-tray bg-tray px-0.5 pb-0.5">
+    <div data-composer-tray="" className="@container/tray rounded-xl border border-border-tray bg-tray px-0.5 pb-0.5">
       {tray}
       {card}
     </div>

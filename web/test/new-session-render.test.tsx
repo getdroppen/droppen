@@ -653,10 +653,15 @@ function componentProps(node: FakeNode | undefined, name: string): Record<string
   assert.ok(node, "the element is on the page");
   const key = Object.keys(node).find((k) => k.startsWith("__reactFiber$"));
   assert.ok(key, "rendered by React");
-  let fiber = (node as unknown as Record<string, { type?: { name?: string }; return?: unknown; memoizedProps?: unknown }>)[key];
-  while (fiber && fiber.type?.name !== name) fiber = fiber.return as typeof fiber;
+  type Fiber = { type?: { name?: string }; return?: Fiber | null; alternate?: Fiber | null; stateNode?: { current?: Fiber }; memoizedProps?: unknown };
+  let fiber = (node as unknown as Record<string, Fiber | undefined>)[key];
+  while (fiber && fiber.type?.name !== name) fiber = fiber.return ?? undefined;
   assert.ok(fiber, `inside ${name}`);
-  return fiber.memoizedProps as Record<string, (...args: unknown[]) => unknown>;
+  // DOM nodes keep the fiber from mount; on odd re-renders `alternate` is the current tree.
+  let root: Fiber = fiber;
+  while (root.return) root = root.return;
+  const current = root.stateNode?.current === root ? fiber : (fiber.alternate ?? fiber);
+  return current.memoizedProps as Record<string, (...args: unknown[]) => unknown>;
 }
 
 test("an account picked here is sent as the session's own, whatever the server would have chosen", async (t) => {
@@ -929,7 +934,7 @@ test("N2b: legacy 0.2.155 NewSessionView keeps legacy picker mode without flashi
   storedModel = "opus";
   const modelBtn = first((n) => n.nodeName === "BUTTON" && n.getAttribute("aria-label") === "model");
   assert.ok(modelBtn, "model picker trigger exists");
-  componentProps(modelBtn, "ModelSelect").onChange!("opus");
+  componentProps(modelBtn, "ModelEffortPicker").onPickModel!("opus");
   await until("opus start requested while pending", () => opusRequested);
   await flush(40);
 

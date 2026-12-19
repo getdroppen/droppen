@@ -157,7 +157,7 @@ export function ModelEffortPicker({
         data-chip="model-effort"
         aria-label={t("model")}
         title={triggerTitle}
-        className="group inline-flex h-7.5 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-left text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg disabled:cursor-default disabled:opacity-40 max-md:px-2"
+        className="group inline-flex h-7.5 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-left text-ui text-muted transition-colors hover:bg-hover hover:text-fg data-[popup-open]:bg-selected data-[popup-open]:text-fg disabled:cursor-default disabled:opacity-40 max-md:px-2"
       >
         {!hideIcon &&
           (source !== "acp" ? (
@@ -165,7 +165,7 @@ export function ModelEffortPicker({
           ) : (
             <CpuIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
           ))}
-        {hasModels && <span className="min-w-0 truncate font-medium text-fg">{activeModelLabel}</span>}
+        {hasModels && <span data-model-value="" className="min-w-0 truncate font-medium text-fg">{activeModelLabel}</span>}
         {hasEffort && (
           <>
             <span data-effort-value="" className="shrink-0 font-mono text-xs text-faint max-md:hidden">
@@ -208,7 +208,7 @@ export function ModelEffortPicker({
                         if (!hasEffort) setOpen(false);
                       }}
                       className={cn(
-                        "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-[11px] py-1 text-left text-[13px] transition-colors pointer-coarse:min-h-11",
+                        "flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-[11px] py-1 text-left text-ui transition-colors pointer-coarse:min-h-11",
                         selected ? "bg-selected font-medium text-fg" : "text-muted hover:bg-hover hover:text-fg",
                         isCustomEntry && "text-faint",
                       )}

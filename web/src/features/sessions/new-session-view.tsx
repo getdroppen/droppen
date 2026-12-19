@@ -578,32 +578,34 @@ export function NewSessionView({
             </Notice>
           )}
           <ComposerBox
-            tray={
-              <ComposerTrayTop
-                deviceControl={
-                  onDevice && writableDevices >= 2 ? (
-                    <DevicePicker tray forStarting writable value={machine} onSelect={switchDevice} disabled={busy} />
-                  ) : undefined
-                }
-                directoryControl={<DirectoryChip cwd={cwd} onShow={showList} disabled={busy} />}
-                extra={
-                  !acp && accounts.length > 0 ? (
-                    <AccountPicker
-                      tray
-                      accounts={accounts}
-                      value={!legacyMode ? picked : effectiveAccountId}
-                      autoAccount={!legacyMode ? resolvedAccount : null}
-                      autoReason={!legacyMode ? (startAccount?.reason ?? null) : null}
-                      legacyLocal={!legacyMode ? undefined : legacyLocal}
-                      onSelect={(id) => setAccountChoice(legacyMode && id === null ? "__legacy_local__" : id)}
-                      allowAuto={!legacyMode}
-                      provider={source}
-                      disabled={busy}
-                    />
-                  ) : undefined
-                }
-              />
-            }
+            tray={(() => {
+              const accountProps =
+                !acp && accounts.length > 0
+                  ? {
+                      accounts,
+                      value: !legacyMode ? picked : effectiveAccountId,
+                      autoAccount: !legacyMode ? resolvedAccount : null,
+                      autoReason: !legacyMode ? (startAccount?.reason ?? null) : null,
+                      legacyLocal: !legacyMode ? undefined : legacyLocal,
+                      onSelect: (id: string | null) => setAccountChoice(legacyMode && id === null ? "__legacy_local__" : id),
+                      allowAuto: !legacyMode,
+                      provider: source,
+                      disabled: busy,
+                    }
+                  : undefined;
+              return (
+                <ComposerTrayTop
+                  deviceControl={
+                    onDevice && writableDevices >= 2 ? (
+                      <DevicePicker tray forStarting writable value={machine} onSelect={switchDevice} disabled={busy} />
+                    ) : undefined
+                  }
+                  directoryControl={<DirectoryChip cwd={cwd} onShow={showList} disabled={busy} />}
+                  extra={accountProps ? <AccountPicker tray {...accountProps} /> : undefined}
+                  summary={{ kind: "new", account: accountProps }}
+                />
+              );
+            })()}
             attachments={attachments}
             text={text}
             onText={setText}
